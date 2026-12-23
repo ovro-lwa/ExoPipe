@@ -29,13 +29,15 @@ class serve(_Section):
     # keys no --set / --config can change (DESIGN 11.4; honoured by config/__init__.py)
     PROTECTED_KEYS = ('RUN_ROOT_KEY', 'HUB_DIR', 'LISTS_DIR', 'INSPECTION_GREENLIT', 'EXCLUSION_GATE_TIERS',
                       'OTHER_SERVED_PORTS', 'JUPITER_ROOTS', 'HUB_TIERS', 'HUB_LINKS', 'TWO_PORT_DIR', 'TWO_PORT_REGISTRY',
-                      'TWO_PORT_REGISTERED', 'TWO_PORT_GREENLIT', 'TWO_PORT_LOCK',
+                      'TWO_PORT_REGISTERED', 'TWO_PORT_GREENLIT', 'TWO_PORT_LOCK', 'TWO_PORT_PINNED',
                       'FORCED_GENERATIONS',          # the samples each cutout generation measured: V2 of its evaluations
                       'SNAPVIEW_TIERS', 'SNAPVIEW_STOKES', 'SNAPVIEW_PAGE_SUFFIX',   # the combined view's layout: what the page code
                                                                                     # reads (mirrors of snapshot_combined_view.py)
                       'SNAPVIEW_FLOOD_FACTOR', 'SNAPVIEW_FLOOD_MIN', 'SNAPVIEW_ALIGN_FAILED', 'SNAPVIEW_ALIGN_HELD',
                       'SNAPVIEW_FP_ALIGN', 'SNAPVIEW_FP_FLOOD',   # the view's default hides: the snapshot chat's ruled content
-                      'RUN_VERSIONS_SUFFIX')                                        # the pointer form (lib/serve/versions.py)
+                      'RUN_VERSIONS_SUFFIX',                                        # the pointer form (lib/serve/versions.py)
+                      'SUBLST_REMOVALS_MATCH_ARCMIN', 'SUBLST_REMOVALS_MATCH_PIXELS',   # the 10-minute served-removals
+                      'SUBLST_REMOVALS_GRID_FILE')                                      # gate's match (tenmin_removals)
 
     # ---- served runs (production product roots, from config.paths; PROTECTED) ----------------------------------------
     RUN_ROOT_KEY = {'deep': 'TRANSIENTS_ROOT',        # /data07/gh/phase3/transients; p3s3_serve_stokes.sh:9
@@ -49,6 +51,24 @@ class serve(_Section):
     SUBLST_LST_RUN = 'Run_SLST{hh}B'        # sublst_cumulative.py:23; sublst_publish_lst.sh:16
     SUBLST_LST_RUN_GLOB = 'Run_SLST[0-9][0-9]B'   # sublst_publish_lst.sh:42; sublst_catalog_publish.sh:96
     SUBLST_BUILD_SUFFIX = '.build'          # sublst_cumulative.sh:15
+    # the 10-minute switch's served-removals gate (lib/serve/tenmin_removals.match): a served row and a new row of the same
+    # LST, window, band and Stokes are the same detection when their search positions (peak_ra, peak_dec) lie within this
+    # radius, any S/N - HALF the band's 10-minute beam FWHM (arcmin): half the median BMAJ of one window image per LST,
+    # band and Stokes (48 per band; 46 at 73MHz), the headers of tenmin_root_x2/<LST>_<band>/subtracted/*_sub_<band>.fits,
+    # read 2026-12-21 (the refactor chat 2026-12-19: "position within half the band's beam FWHM (any S/N)")
+    SUBLST_REMOVALS_MATCH_ARCMIN = {'18MHz': 16.71, '23MHz': 14.06, '27MHz': 12.09, '32MHz': 10.6, '36MHz': 9.47,
+                                    '41MHz': 8.42, '46MHz': 7.66, '50MHz': 7.06, '55MHz': 6.5, '59MHz': 6.16, '64MHz': 5.68,
+                                    '69MHz': 5.37, '73MHz': 5.09, '78MHz': 4.83, '82MHz': 4.7, 'Blue': 5.21, 'Green': 7.18,
+                                    'Red': 10.56}
+    # its second pass (the refactor chat 2026-12-22, the check of the rows not re-detected: near the horizon a 1-2 pixel
+    # shift of the search peak exceeds half a beam): over the rows both sides left unmatched, a pair whose search positions
+    # lie within this many pixels on the band's master grid (or whose served catalog position lies within the radius) is
+    # the same detection, one to one, nearest first; the grid is the celestial WCS of this file under
+    # catalog_sublst.COADD_DIR (the LST's I master of the band). The pixel route admits a pair only within 2 radii of search
+    # separation and with consistent peak fluxes (tenmin_removals.PIXEL_CAP_RADII, FLUX_SIGMA, FLUX_FRACTION; the review of
+    # PR 295, 2026-12-22)
+    SUBLST_REMOVALS_MATCH_PIXELS = 2.0
+    SUBLST_REMOVALS_GRID_FILE = '{lst}_{band}/coadd_final/I_deep_Taper_R0_{band}.fits'
     # ---- run versions and the pointer (lib/serve/versions.py; plan/CUTOVER_REMAINING_20261124.md row 8, CUTOVER_READINESS.md:
     # 333-344): a served run U is a symbolic link to <dir>/<name><RUN_VERSIONS_SUFFIX>/<vid>/<name>, switched by one atomic rename
     # once the new version is sealed; the sub-LST swap places its build as a new version (production instead renames U to
@@ -58,10 +78,18 @@ class serve(_Section):
                                             # version the pointer or another link names, a held one, one being built and an
                                             # adopted one without its manifest; the others are retired only by `serve --stages
                                             # retire` (a dry run first, then --retire-plan)
-    RUN_VERSIONS_MUTABLE = ('judgements*/judgements.jsonl', 'incremental.log', 'page_index/*', 'page_index_build.log',
+    LABEL_FILES = ('judgements.jsonl', 'merge_conflicts.jsonl')   # what a page server appends to in a labels directory: the
+                                            # journal, and the conflicting verdicts of merged pages (label_identity
+                                            # .MERGE_CONFLICTS); every switch carries the lines of both
+    RUN_VERSIONS_MUTABLE = ('judgements*/judgements.jsonl', 'judgements*/merge_conflicts.jsonl',
+                            'judgements*/carry_report.csv',   # (a design-B switch appends the rows of the labels it carries
+                                            # after the seal: grouping_stage.carry_judgements, append)
+                            'judgements*/*.labels.*.tmp',   # (the temporary file of a catch-up killed while it wrote: journals)
+                            'incremental.log', 'page_index/*', 'page_index_build.log',
                             'PUBLISH_IN_PROGRESS.txt*')   # (fnmatch, relative to the run) the review state appended while a
                                             # version is served: left out of its manifest (classify_transients.py:3147 journal,
-                                            # common.inc_log, register.lift_hold) - and the page index, which serve --stages
+                                            # label_identity.append_conflict, common.inc_log, register.lift_hold) - and the
+                                            # page index, which serve --stages
                                             # page-index rebuilds in place on the served version (flow.build_page_index: its
                                             # DIRTY marker, build_detections_index.mark_run_dirty, and its repair); the seal
                                             # still requires the index current (sublst_build.index_check)
@@ -192,6 +220,20 @@ class serve(_Section):
     #   10-minute singles pages (two-port registry p8766/p8768: both, p8787/p8788: the queue;
     #   IMPL-MULTIPLES-CHAIN-SAMPLE-20261027)
     #   (family pinned only) run, code, env, title, extra: see the pinned pages below
+    # THE RETIRED DEEP PAGES (lib/serve/retired.py): retired page -> the main page in its place. Gregg 2026-10-27, the ruling
+    # above: "there is no need for a "multiples" page on the hub". Under catalog_grouping.MULTIPLES_RULE 'one-rule' a deep
+    # serve that is not a parity serve publishes neither: their registry entries leave at the registration
+    # (register.prepare), an old link gets a page naming the successor (two_port.retired_reply), and the main page's chain is
+    # judgements/queue_p3s3_<S>_multi.txt written from the one rule's flag (its mchain_catalog is dropped: the chain names
+    # sources of the main catalog only). Their PAGES entries stay for a parity serve, for --restart / --stop, for their ports
+    # and for the way back (deep.restore_stage)
+    DEEP_RETIRED_PAGES = {'V-multi': 'V', 'I-multi': 'I'}
+    # what leaves with a retired page (and with the fork's chain on the main page, the same sources) leaves without an approval
+    # of its own only below this |S/N| (sigma): a source not on the new main page when every detection of it is below, and a
+    # detection that a source which stays there no longer holds. A
+    # source or a detection at or above it, or without an S/N, refuses at the served-removals gate until an approval names it
+    # (retired.split). Gregg, the same row: "Which ever approach is taken (e.g. dropping <7-sigma is fine), let's be consistent"
+    DEEP_RETIRED_SNR_FLOOR = 7.0
     # the grouping design B preview pages p9300 / p9301 (PAGES family pinned): their page code and title, as registered
     GROUPB_PREVIEW_CODE = '/lustre/gh/main/phase3/refactor_analysis/grouping_20261026/preview/page_code/classify_transients.py'
     GROUPB_PREVIEW_TITLE = ("PREVIEW, no production change - 10-minute MULTIPLES under grouping design B, Stokes {S}: one row per "
@@ -407,6 +449,8 @@ class serve(_Section):
     TWO_PORT_REGISTRY = 'registry.json'             # register_page.py:25 (REG): what the server reads
     TWO_PORT_REGISTERED = 'registered_pages.json'   # register_page.py:25 (REGD): the registered entries (the re-seed keeps them)
     TWO_PORT_GREENLIT = 'greenlit_pages.json'       # greenlit_overlay.py:16: Gregg's list (read only; applied to every write)
+    TWO_PORT_PINNED = 'pinned_pages.json'           # reseed_loop_v5.sh: the last known entry of every page ever served; a page
+                                                    # retired by a serve leaves it too, or the next re-seed brings it back
     TWO_PORT_LOCK = '.registry.lock'                # register_page.py LOCK (2026-11-13): the registry lock - an exclusive flock
                                                     # every writer of the registry holds for its whole read-modify-write
                                                     # (register_page.py, reseed_loop_v5.sh, register.registry_lock)
@@ -584,6 +628,8 @@ class serve(_Section):
                        '# selection: FORKED CHAIN v1 - {T} multi-epoch (n_det>=2 under the ratified association; ordered by SNR_rep, the repeat significance): repeat class identified after mstruct/size/ephemeris/A-team and before the table, CUSTOM per-band multiples table, no sigma_stack (SNR-sorted)',
                        '# selection: FORKED CHAIN v1 - {T} repeat-class positions that cluster as SINGLE under the ratified association (partner within one beam width in another cell only; SNR-sorted)',
                        '# tiers: {counts} (one page per Stokes, Gregg 2026-09-06)'),   # p3s3_serve_multiples.sh:64-65,77
+        # the deep main page's multiples chain (lib/serve/retired.py chain_queue; its first line is deep_multi's)
+        'deep_chain': '# selection: MULTIPLES CHAIN - every multiple of the one multiples rule on this page, in queue order',
         'sublst_multi_marker': '# selection: MULTI-INTEGRATION'}   # sublst_cumulative.sh:79
     # The review_dir merge into the union survivors belongs to `pages` (decision 6, group 12): deep views READ the merged
     # union and refuse when the merge is absent or older than a page index (views.deep_merge_current); the sub-LST cumulative

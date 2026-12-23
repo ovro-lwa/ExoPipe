@@ -15,6 +15,7 @@ import sys
 
 from exopipe.phase3.core import placement
 from exopipe.phase3.core.record import NoInput, Refusal
+from exopipe.phase3.lib.masters import provisional as PV
 
 
 def _cfg():
@@ -114,7 +115,9 @@ def provisional_problem(cd, cell):
     """Why the cell cannot measure an admitted night's stage-2 values, else None: the provisional master of a Stokes whose
     stage-2 values the build recorded (residuals_provisional.csv: I always, V when a member has one) is missing - the
     admitted night's value would be blank, the search-tier gate would find it unmeasured and, under the ruled B-30 policy,
-    refuse the cell's whole search (eighth review: 41 installed cells keep no coadd_provisional/). A rebuild decides."""
+    refuse the cell's whole search (eighth review: 41 installed cells keep no coadd_provisional/). A rebuild decides. Or a
+    file is there that is not the one the recorded stage-2 values were measured against (provisional.problem: the cell's
+    coadd_provisional/PROVENANCE.json missing, or not of the files and the stage-2 records on disk)."""
     import csv
     import math
     from exopipe.phase3.lib.masters import admit as A
@@ -136,7 +139,7 @@ def provisional_problem(cd, cell):
             return (f'{pp} missing: the provisional {st} master the build measured stage 2 against - an admitted night\'s '
                     f'stage-2 {st} value (the search-tier gate\'s) cannot be measured, and the search would refuse the cell '
                     f'for it; not admitted (a rebuild decides)')
-    return None
+    return PV.problem(cd)
 
 
 def off_grid(d, img, target_shape, cutover):
@@ -316,7 +319,7 @@ ADMISSION_COLS = ('date', 'verdict', 'reason', 'image', 'image_sha1', 'v_image',
                   'qa3_scale', 'qa3_window', 'stage2_i_rms_mjy', 'stage2_i', 'stage2_v_rms_mjy', 'stage2_v', 'qa3_rms_mjy',
                   'beam_area', 'beam_gate', 'build_stats_sha1', 'screen_md5', 'commit', 'utc')
 PRODUCTS = tuple((st, kind) for st in ('I', 'V') for kind in ('epoch', 'sub', 'clean'))
-PROV = (('I', 'I_deep_Taper_R075'), ('V', 'V_deep_Taper_R0'))      # coadd_provisional/: the build's provisional masters
+PROV = PV.PROV
 LOCK = '.admit.lock'
 
 
@@ -470,8 +473,8 @@ def admit_inputs(cell, args, co, out, held=()):
     """(todo, inputs, admit-prep record, flow record) of the admit stage, as the stage records them - also its --resume
     identity: the nights admit-prep prepared that still qualify now, with every input (prep_inputs' records, masters and
     images; the admit-prep and flow records; each night's scaled input, flow, V image and beam-gate image; the reference
-    copies; the provisional masters; the scale and correction tables; a master-dewarped cell's screen record and screen,
-    admit.screen_inputs). Refuses without a done admit-prep record or a done
+    copies; the provisional masters and their identity record; the scale and correction tables; a master-dewarped cell's
+    screen record and screen, admit.screen_inputs). Refuses without a done admit-prep record or a done
     flow admit record made from it. ``held``: the unit's own nights, for a --resume check (prep_inputs)."""
     from exopipe.phase3.core import record as R
     from exopipe.phase3.lib.masters import admit as A, deep_stages as DS
@@ -496,6 +499,7 @@ def admit_inputs(cell, args, co, out, held=()):
                              fs.SCALE_TABLE, fs.FLUXCORR_TABLE]
     inputs += [os.path.join(W, 'ref', f'{v}_{sc}.fits') for _st, v in PROV]
     inputs += [p for p in (os.path.join(cd, 'coadd_provisional', f'{v}_{sc}.fits') for _st, v in PROV) if os.path.exists(p)]
+    inputs += [p for p in (PV.path_of(cd),) if os.path.exists(p)]   # their identity record, which the stage's gate reads
     inputs += A.screen_inputs(cell, A.master_path(cd), _cfg().masters_verify.DEWARP_SCREEN_RECORD)   # item 7
     freq_str = DS._freq(sc)
     for d, sd, _img in todo:

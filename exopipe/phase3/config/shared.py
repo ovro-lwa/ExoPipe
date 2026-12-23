@@ -48,6 +48,25 @@ _SERVE_SUBLST_ROOTS = ((f'{_T}/_records/serve', f'{_T}/Run_SLSTB', f'{_T}/Run_SL
                         '/lustre/gh/main/phase3/serve/.registry.lock',
                         '/lustre/gh/main/phase3/scintillation_index_cache/table_index_v2.json'))
 del _T
+# THE WAY BACK of a deep publish: the two commands lib/serve/retired.rollback prints (cli.PERHOUR_BACKFILLS), with the roots
+# each writes. The first names an earlier sealed version again (--out: _records/serve, the pointer; the versions' directory:
+# the labels carried over, the coalescing slot), the second registers the former entries of the retired pages (--out; the
+# two-port registry serve.TWO_PORT_DIR). They enter paths.PRODUCTION_WRITES_ALLOWED no later than the first key that
+# publishes the deep run or its pages (DEEP_PUBLISH_KEYS): check_deep_way_back refuses the configuration otherwise, at load.
+DEEP_WAY_BACK_ROOTS = {
+    'serve:deep:switch-to': ('/data07/gh/phase3/transients', '/fast/gh/main/phase3/Run_P3S5.versions'),
+    'serve:deep:restore-pages': ('/data07/gh/phase3/transients', '/lustre/gh/main/phase3/serve')}
+DEEP_PUBLISH_KEYS = ('serve:deep:switch', 'serve:deep:epoch', 'pages:deep:epoch')
+
+
+def check_deep_way_back(allowed):
+    """paths.PRODUCTION_WRITES_ALLOWED (VALIDATE): with a key that publishes the deep run, both commands of its way back open
+    their roots too - a publish that nobody may take back does not go out."""
+    pub = [k for k in DEEP_PUBLISH_KEYS if k in (allowed or {})]
+    bad = [k for k, roots in DEEP_WAY_BACK_ROOTS.items() if not set(roots) <= set((allowed or {}).get(k) or ())] if pub else []
+    if bad:
+        raise ValueError(f'{", ".join(pub)} is entered without its way back: {", ".join(bad)} must open '
+                         + '; '.join(f'{k}: {", ".join(DEEP_WAY_BACK_ROOTS[k])}' for k in bad) + ' in the same commit or before')
 
 
 class paths(_Section):
@@ -208,6 +227,14 @@ class paths(_Section):
         # a record): <cell>/coadd_final/build_stats.json, the run records under the generation root. Same check (its step
         # 0: 19 cells, 19 done).
         'masters:deep:build-stats': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
+        # the one-time identity records of the provisional masters (cli.PERHOUR_BACKFILLS: `masters --tier deep --stages
+        # provisional-identity` over the cells, never --fresh, so it never replaces a record), without which the admission
+        # refuses the cell (admit_stages.provisional_problem): <cell>/coadd_provisional/PROVENANCE.json, the run records under
+        # the generation root. Its check (2026-12-22, this command form on the production paths, both roots behind
+        # copy-on-write overlays, every real file system read-only): 456 of 456 cells done, 456 PROVENANCE.json and no other
+        # file written in the cell tree, a separate content test of the 912 masters without a difference, the admission's
+        # gate refusing 456 cells before and none after.
+        'masters:deep:provisional-identity': ('/data07/gh/phase3/coadd_sb', '/fast/gh/main/phase3/rebuild_20261007'),
         # the one-time 10-minute gate-population backfill the per-hour append needs (cli.PERHOUR_BACKFILLS: `search --tier
         # sublst --stages gate-backfill --gate-backfill-write`): gate_population.csv in each published attempt under
         # paths.SUBLST_ROOT (search_B/<cell>_<S>/transients/Run_<label>/; the root is search_B alone, the committed
@@ -228,9 +255,43 @@ class paths(_Section):
         # its lock, the run records; the overlays' ADOPT_ROOT below it is only read, each overlay sha1-checked at every lay),
         # the engine's work root (search_run.PRODUCTION_WORK_ROOT: the flow root and the engine's tmp too), the staged
         # attempts (search_run.PRODUCTION_ATTEMPT_ROOT) and the archive (paths.PHASE3_ARCHIVE_ROOT: the night's new search
-        # frames only; an append never quarantines).
+        # frames, and the quarantine Run that takes the night's frames an earlier try left when it did not publish) with the
+        # records of that quarantine (the manifests of archive.SEARCH_QUARANTINE_RECORDS_DIR, under archive.RECORDS_ROOT):
+        # gate G3 asks for both, so no archived frame is replaced by a run that cannot keep it (2026-12-22: the retries of
+        # the night 2026-12-12 had replaced 30 frames in place).
         'search:deep:epoch': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
-                              '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3'),
+                              '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3',
+                              '/lustre/gh/main/phase3/archive_ops/frame_quarantine'),
+        # the rebase of a per-hour deep chain onto its adopted base (`search --tier deep --rebase-adopted`, cli.
+        # PERHOUR_BACKFILLS; lib/search/deep_step.run_rebase), under the same ruling as the per-hour deep search (Gregg
+        # 2026-12-14 item (2): "the per-hour 10-minute and deep steps may write under production roots, each step entering
+        # only after its check passes"): the per-hour deep search's roots WITHOUT the archive - a rebase never writes the
+        # archive (P3_ARCHIVE_WRITE=0; the frames of its re-appended nights must equal the archived ones pixel for pixel,
+        # deep_step.rebase_frames), so gate G3 does not ask for it. Its check: the scratch check of 2026-12-19 (every production
+        # root read-only; 11h Full I at a47ba65b, 11h Red I, 23h Red I and 23h Red V at 53d5ae6e, each published once into a
+        # scratch --out): 28 of 28 frames of the re-appended nights equal their archived copies pixel for pixel; the finals
+        # and ledger rows equal the current attempts' except the 6 row-line finals, now row-line rows (conform_check.on_line
+        # finds 0 finals on a line), and in 23h Red I the 19 finals (772 ledger rows) of 2026-12-12, a night the original
+        # append (2026-12-15T22:44Z) never searched: its wideband member admission did not find the night's wideband I image
+        # ("wideband I image not found") and the append still published (deep_step.append_images_missing now refuses that);
+        # the image is found now (a rebase searches with the admission and inputs of its own run; the coordinator,
+        # 2026-12-19: no replay - additions need no approval).
+        'search:deep:rebase': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
+                               '/fast/gh/main/phase3/p3s5_staging/attempts'),
+        # the per-hour deep forced photometry (`photometry --tier deep --run P3S5 --parent-dir pass --epochs ITEM`:
+        # stages frames, stage, measure, on the frames of the hour's published search attempts, read only), after its
+        # sandbox check on 10h 2026-12-12 with every production root read-only
+        # (RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212): the deep run's forced root
+        # photometry.OUT_ROOT['deep']/Run_P3S5, whose epoch_<item> is the step's --out (default_out; the frame lists,
+        # out/forced_NNN.csv.gz, blank_NNN.csv, frames_NNN.csv, hour_account.csv, _records/photometry and the engine logs).
+        # The node-local stage copies go to scratch; a stage root under a production root this key does not open refuses
+        # (lib/photometry/steps_deep.stage_write_refusal).
+        'photometry:deep:epoch': ('/fast/gh/main/phase3/deep_forced/Run_P3S5',),
+        # the closing step before the hour's email (`peelqa --epochs ITEM`, runner.CHAIN_FINALLY): the hour's two measurements
+        # from its sky peel solutions, read only. Its check: LST 02h 2026-12-13 into a scratch --out with every production root
+        # read-only, 15 of 15 subbands, exit 0, every array of the 30 reductions equal to an independent run of the two tools
+        # (PR #320, its review and its difference check, 2026-12-23).
+        'peelqa:epoch': ('/lustre/gh/main/phase3/peel_qa',),
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
         # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
         # fixes its launch epoch from it before any unit and refuses while it is absent; one launch begins the per-hour era.
@@ -260,15 +321,19 @@ class paths(_Section):
     # 'frames:sublst:epoch' and 'flow:sublst:epoch' (2026-12-14, their scratch first-hour check passed), 'search:sublst:epoch'
     # (2026-12-14, its scratch first-hour check passed: 34 of the 36 units of 10h_2026-12-12 appended, 2 refused as
     # designed); 'masters:deep:epoch' and 'flow:deep:epoch' (2026-12-14, the deep admission's scratch first-hour check
-    # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; the 10-minute
+    # passed: 18 cells admitted) with the build-statistics backfill key 'masters:deep:build-stats'; the backfill key of the
+    # provisional masters' identity records 'masters:deep:provisional-identity' (2026-12-22, its sandbox check on the 456
+    # cells passed); the 10-minute
     # gate-population backfill key 'search:sublst:gate-backfill' (2026-12-14); the option B adoption key 'search:deep:adopt'
     # (2026-12-15, its report-only check at the merged code passed: 912 of 912 accepted); 'search:deep:epoch' with the launch
     # key 'archive:search_deep' (2026-12-15, the per-hour deep search's scratch first-hour check passed);
     # the sub-LST pages' re-place key 'pages:sublst:replace' (2026-12-17, refactor chat, with the guards of its place
     # stage); 'catalog:sublst:epoch' (2026-12-17, its scratch first-hour check passed, every production root read-only);
-    # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only); the sub-LST cumulative
-    # serve's one-time key 'serve:sublst:replace' (2026-12-17, with the guards of its writes); each other key enters in
-    # a pull request citing its passed check.
+    # 'pages:sublst:epoch' (2026-12-17, its scratch check with every production root read-only); the rebase key
+    # 'search:deep:rebase' (the pull request that added it, its scratch check of 2026-12-19, with its entry above);
+    # 'photometry:deep:epoch' (its sandbox check, RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212);
+    # 'peelqa:epoch' (2026-12-23, its scratch check on LST 02h 2026-12-13, with its entry above);
+    # each other key enters in a pull request citing its passed check.
     # Planned keys and the roots each will need (the map of the pull request that added this block; every entry
     # ENTERS AFTER ITS CHECK):
     #   deep tier (/data07/gh/phase3/transients/Run_P3S5 is a link to /fast/gh/main/phase3/Run_P3S5: a guard resolves
@@ -286,9 +351,11 @@ class paths(_Section):
     #   'search:deep:epoch'     /lustre/gh/main/phase3_collect (search_run.COLLECT_ROOT, --out: published_<S>.csv),
     #                           /fast/gh/main/phase3/s2work_p3s5 (search_run.PRODUCTION_WORK_ROOT),
     #                           /fast/gh/main/phase3/p3s5_staging/attempts (search_run.PRODUCTION_ATTEMPT_ROOT),
-    #                           /lustre/pipeline/exopipe/phase3 (paths.PHASE3_ARCHIVE_ROOT: the archived frames)
+    #                           /lustre/pipeline/exopipe/phase3 (paths.PHASE3_ARCHIVE_ROOT: the archived frames),
+    #                           /lustre/gh/main/phase3/archive_ops/frame_quarantine (the manifests of the frames it moves out)
     #                                                                                                 ENTERED 2026-12-15
-    #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)    enters after its check
+    #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)
+    #                                          ENTERED (RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212)
     #   'catalog:deep:epoch'    W (_nights/<LST>/<date> --out, _per_hour/nights.csv, the grouping state,
     #                           commit_pending.json)                                              enters after its check
     #   'forced:deep:epoch'     W (--out) + its writer lock
@@ -299,6 +366,26 @@ class paths(_Section):
     #                           (served through the pointer), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR: the
     #                           two-port registry)
     #                                                                                                 enters after its check
+    #   the deep switch (cli.PERHOUR_BACKFILLS, whole commands, once; V = /fast/gh/main/phase3/Run_P3S5.versions, W as above)
+    #   'serve:deep:convert'    /data07/gh/phase3/transients (--out: _records/serve, the pointer Run_P3S5 and its temporary
+    #                           name), /fast/gh/main/phase3/Run_P3S5 (moved into W), V, its writer lock
+    #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                  enters after its check
+    #   'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union'
+    #                           W (--out) + its writer lock                                          enter after their check
+    #   'pages:deep:rebuild'    /data07/gh/phase3/transients (--out: _records/pages, the lease) + W + its writer lock
+    #                                                                                                 enters after its check
+    #   'serve:deep:switch'     /data07/gh/phase3/transients (--out: _records/serve, the pointer; review_hub), V (W, the
+    #                           sealed versions, the journals' store, the coalescing slot) + its writer lock,
+    #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                     enters after its check
+    #   'serve:deep:switch-to'  /data07/gh/phase3/transients (--out, the pointer), V                  enters after its check
+    #   'serve:deep:restore-pages'  /data07/gh/phase3/transients (--out), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)
+    #                                                                                                 enters after its check
+    #                           These two are the way back of a deep publish (DEEP_WAY_BACK_ROOTS): they enter no later than
+    #                           the first of 'serve:deep:switch', 'serve:deep:epoch' and 'pages:deep:epoch'
+    #                           (check_deep_way_back: the configuration does not load otherwise)
+    #   'search:deep:pulsar-cells'  the five roots of 'search:deep:epoch': the archive (a new search replaces the archived
+    #                           frames of the cells' nights) and the records of the quarantine that takes those frames first
+    #                           (gate G3 refuses without both)                                       enters after its check
     #   10-minute tier
     #   'frames:sublst:epoch'   /lustre/gh/main/phase3/sublst (paths.SUBLST_ROOT: <LST>/<LST>_<night>/ stacks, arm-A residuals,
     #                           <LST>_x2/ wideband, the tree entry, _records/, _plans/) + OPS file
@@ -315,6 +402,36 @@ class paths(_Section):
     #   'catalog:sublst:epoch'  /data07/gh/phase3/transients/sublst_nights (the night directory, --out),
     #                           /data07/gh/phase3/transients/grouping_sublst (the 10-minute grouping and its lock),
     #                           /fast/gh/main/phase3/sublst_heavy.lock (the node's heavy-stage lock)  ENTERED 2026-12-17
+    #   'catalog:sublst:audit'  the same three (lib/catalog/audit_sublst.py, on demand, no chain step): _audit/<id>/ and
+    #                           _superseded/ beside the night directories, the links at the old nights' paths, the
+    #                           regrouping and its records in the served grouping                    enters after its check
+    #   'catalog:sublst:allnights'  the 10-minute switch's all-nights rebuild of one re-searched LST, preflight..veto in
+    #                           place (cli.PERHOUR_BACKFILLS; docs/specs/tenmin_switch.md): /fast/gh/main/phase3/
+    #                           sublst_catalogs (catalog_sublst.CAT_ROOT: --out catalog_<SFX>, collect_<SFX>, state_<SFX>),
+    #                           /fast/gh/main/phase3/sublst_heavy.lock, /fast/gh/main/phase3/sublst_pertie_scratch (the
+    #                           window tie's own scratch default, sublst_pertie.py:452/:850; unguarded: listed so the
+    #                           allowance names every production path the key writes) + OPS files sublst_catalog_chain_
+    #                           <SFX>.log and sublst_parentcheck_<LST>.txt of each LST (exact; chain_log_refusal,
+    #                           pcheck_refusal). The catalog directory only from absent (allnights_out_refusal)
+    #                                                                       enters after its check (a sandbox run, the spec)
+    #   'catalog:sublst:omit-splice'  the switch's re-rate of the re-searched LSTs, every other row carried (cli.
+    #                           PERHOUR_BACKFILLS; lib/catalog/deep_omission.splice_tenmin): /data07/gh/phase3/transients/
+    #                           deep_omission_sublst_B_switch (--out, deep_omission.default_out; its cache/ and rerated/
+    #                           inside). Never over a finished splice    enters after its check (a sandbox run, the spec)
+    #   'catalog:sublst:regroup'  the switch's regroup of the tier-wide grouping on the splice table (cli.PERHOUR_BACKFILLS;
+    #                           lib/catalog/grouping_stage.regroup_key_refusal): /data07/gh/phase3/transients/grouping_sublst
+    #                           (--out, grouping_stage.default_out: its tables, state, records and the items' lock). Every
+    #                           input exactly the present grouping's, the all-nights directories every LST's catalog
+    #                           directory                                enters after its check (a sandbox run, the spec)
+    #   'search:sublst:promote'  the switch's promotion of the 324 re-searched cells (cli.PERHOUR_BACKFILLS; lib/search/
+    #                           sublst_switch, --out paths.SUBLST_ROOT exactly): /lustre/gh/main/phase3/sublst (search_B/<cell>
+    #                           renamed, _quarantine/<search_sublst.SWITCH_RUN>/ with its manifests, _records/search),
+    #                           /fast/gh/main/phase3/sublst_catalogs (catalog_/collect_/state_<SFX> of the nine LSTs renamed
+    #                           out) and /fast/gh/main/phase3/_quarantine/<SWITCH_RUN> (search_sublst.SWITCH_CAT_QUARANTINE),
+    #                           /data07/gh/phase3/transients (sublst_nights: the 23h night copies and the night set aside;
+    #                           the census's re-pointed links in Run_SLST*, sublst_nights, _sublst_pages_night) and
+    #                           /fast/gh/main/phase3/sublst_pages (re-pointed links); the research root is only read and
+    #                           emptied of the cells it promotes                 enters after its check (a sandbox run, the spec)
     #   'pages:sublst:epoch'    /fast/gh/main/phase3/sublst_pages (pages.PRODUCTION_OUT['sublst'], --out) and,
     #                           in the place target's local directory /data07/gh/phase3/transients,
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and
@@ -322,7 +439,7 @@ class paths(_Section):
     #                           'pages:sublst:replace')                                          ENTERED 2026-12-17
     #                           + /data07/gh/phase3/transients/_sublst_pages_night (pages_sublst.NIGHT_OUT: the
     #                           night's page runs and staged views, Fix A)          enters after its clone check
-    #   'serve:sublst:epoch'    _SERVE_SUBLST_ROOTS, as the entered one-time key 'serve:sublst:replace': in
+    #   'serve:sublst:epoch'    _SERVE_SUBLST_ROOTS, as the one-time key 'serve:sublst:replace': in
     #                           /data07/gh/phase3/transients (--out, admitted through serve.keyed_out_writes) the
     #                           records _records/serve, Run_SLSTB, Run_SLSTB.versions, Run_SLSTB.build, the build lock
     #                           and review_hub's three files (not review_lists: the server writes those); the two-port
@@ -330,17 +447,22 @@ class paths(_Section):
     #                           (12 roots) + OPS file
     #                           /lustre/gh/main/exopipe_ops/sublst_cumulative.log (production's merge log)
     #                           enters after 'pages:sublst:epoch', with its check
+    #   the closing step before the hour's email (runner.CHAIN_FINALLY; it has no tier)
+    #   'peelqa:epoch'          /lustre/gh/main/phase3/peel_qa (paths.PEEL_QA_ROOT: --out; <LST>/<date>/ the reductions, the
+    #                           hour's products and its record, _records/)                            ENTERED 2026-12-23
     #   No key: the 10-second tier (not covered by the ruling), `archive push --epochs` (its push class's own key,
     #   archive:<class>), every whole-cell, --parity or injected run.
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a
     # frozen master tree, a tier-rule pin). They are protected like the keys in PROTECTED (DESIGN 11.4, 11.6).
     PINNED_INPUTS = ()
+    VALIDATE = {'PRODUCTION_WRITES_ALLOWED': check_deep_way_back}   # a deep publish key only with its way back
     # Canonical shared roots used by several steps (one name each - steps reference these, never their own copy).
     # Production roots of TODAY (no renames in the refactor window).
     COADD_SB_ROOT = '/data07/gh/phase3/coadd_sb'                 # deep working tree <LST>_<scope>/{coadd_final,subtracted,flow}
     TRANSIENTS_ROOT = '/data07/gh/phase3/transients'             # deep / sub-LST run dirs Run_<label>/
     ARCHIVE_RUN = 'Run_20260909_000000'                          # current Phase 3 archive generation under PHASE3_ARCHIVE_ROOT
     SUBLST_ROOT = '/lustre/gh/main/phase3/sublst'                # sub-LST products (coadd, stacks, search_B, code_frozen)
+    PEEL_QA_ROOT = '/lustre/gh/main/phase3/peel_qa'              # peelqa: <LST>/<date>/ the hour's products and its reductions
     SNAPSHOT_FLEET_OUT = '/lustre/gh/main/exopipe_ops/snapshot_fleet_out'   # snapshot per-cell outputs (production)
     SNAPSHOT_FLOW_ROOT = '/lustre/pipeline/exopipe/phase3/snapshot_flow'
     SNAPSHOT_CUBES_ROOT = '/lustre/pipeline/exopipe/phase3/snapshot_cubes'
@@ -721,17 +843,16 @@ class runner(_Section):
                   'frames --tier sublst --stages nonmember-list,stack,nonmember --epochs {item}',
                   'flow --tier sublst --stages refine-nonmember --epochs {item}',
                   'frames --tier sublst --stages wideband,tree-nonmember --epochs {item}',
-                  # THE SIZE RULE OF THE 864 PUBLISHED 10-MINUTE ATTEMPTS (Gregg 2026-12-14 "Both approved",
-                  # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED, extending (B) of
-                  # R-GREGG-20261127-ALL-RECOMMENDATIONS-APPROVED-DELETION-MANIFEST-DRY-RUN-JOVIAN-MINIMAL): a new night
-                  # appended to them is searched, catalogued and served under production's fixed rule, as every other night
-                  # of its cell, until the post-cutover 10-minute re-search under the envelope rule. These are the three
-                  # per-hour steps that read search_sublst.SIZE_RULE (the search's gate epoch.size_rule_of_the_base, the
-                  # catalog's one-rule check and the omit unit's 7-8 sigma gate, the cumulative build's G12 and its gate).
-                  'search --tier sublst --epochs {item} --set search_sublst.SIZE_RULE=production '
-                  '--ruling-for search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
-                  'catalog --tier sublst --incremental --resume --epochs {item} --set search_sublst.SIZE_RULE=production '
-                  '--ruling-for search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
+                  # THE SIZE RULE OF A NEW NIGHT is its LST's, search_sublst.SIZE_RULE_BY_LST (a cell is judged by one
+                  # rule): envelope at the 9 LSTs searched again whole under it (Gregg 2026-12-17 "The newer \"envelope\"
+                  # rule", R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE), production's fixed rule at the
+                  # others (Gregg 2026-12-14 "Both approved", R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-
+                  # ALLOWANCE-APPROVED (1)) until their re-search. The three per-hour steps that read it - the search's gate
+                  # epoch.size_rule_of_the_base, the catalog's one-rule check (S-G7) and the omit unit's 7-8 sigma gate, the
+                  # cumulative build's G12 and its gate - read the committed mapping: no chain line overrides it, and a
+                  # keyed run may not (cli.KEYED_GATE_KEYS).
+                  'search --tier sublst --epochs {item}',
+                  'catalog --tier sublst --incremental --resume --epochs {item}',
                   # the rest of the 10-second tier: the search (it writes the 10-s cutouts), the light curves, the night's
                   # forced photometry stage 1 (the production fleet's snapshot_forced_fleet.sh; the catalog step's gate SI-G8
                   # reads its done measure records), then the incremental catalog: its per-cell stage runs, its
@@ -747,9 +868,8 @@ class runner(_Section):
                   # no-input) and the cumulative Run_SLSTB re-served from the placed hour runs with its reuses (design 2.3a
                   # stages 3 and 4); after the deep tier's, so a 10-minute refusal never holds the deep pages back
                   'pages --tier sublst --epochs {item}',
-                  # (the size rule of the 864 published attempts: see the 10-minute search line above)
-                  'serve --tier sublst --epochs {item} --set search_sublst.SIZE_RULE=production '
-                  '--ruling-for search_sublst.SIZE_RULE=R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
+                  # (the size rule of each LST: see the 10-minute search line above)
+                  'serve --tier sublst --epochs {item}',
                   'archive push --epochs {item}'],
         # survey build of one deep cell (item kind: cell 04h_Full); dewarp (per LST) and install follow separately
         'deep-build-cell': ['masters --tier deep --stages stage-in --cells {item}',
@@ -776,7 +896,15 @@ class runner(_Section):
     # {record}; their exit codes are recorded and never change the item's status. The per-hour chain closes with the ONE email
     # of the hour (Gregg 2026-11-12: "one email at the end of Phase 3 that is close to identical to the current one in
     # what is included, just with the transient and forced photometry highlights added").
-    CHAIN_FINALLY = {'epoch': ['notify --epochs {item} --chain-record {record}']}
+    # Before the email, the hour's two measurements from its sky peel solutions (steps/peelqa.py). A closing step, not a
+    # step of the chain: only the email reads its products, so its failure must not stop or hold up any step of the hour, and
+    # it runs whatever the chain's outcome. The email says when it failed, was killed or is not switched on. A closing step
+    # before the last one that keeps dying is given up so that the email is still sent (driver.run_finally), and one that
+    # hangs is stopped (CLOSING_STEP_LIMIT_S).
+    CHAIN_FINALLY = {'epoch': ['peelqa --epochs {item}', 'notify --epochs {item} --chain-record {record}']}
+    # s: the longest one closing step may run under the runner; then it is stopped and the next one (the email) runs. The same
+    # hour as the per-hour driver's closing job (driver.FINALLY_RESOURCES): the largest hour measured took 482 s.
+    CLOSING_STEP_LIMIT_S = 3600
     # Roots a chain's steps read that must be directories on the node running an item (core/runner.py gate R-ROOTS: refused
     # before the first step, naming each root, instead of a step crashing on the missing path; a root the site file's
     # NODE_LOCAL_ROOTS give to another host refuses too). Config names ('section.KEY'), resolved at submit; hosts come only

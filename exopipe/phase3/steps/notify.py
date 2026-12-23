@@ -12,6 +12,8 @@ highlights of the hour:
      probability, no radius);
   3. the most significant transient candidates of the hour that pass every default filter of their served page: Stokes V
      first, then Stokes I (notify.TOP_N of each, default 10).
+Below Phase 2's thermal noise and ionosphere sections stands the ionosphere's diffractive scale from the hour's peel solutions,
+or the reason there is none (lib/notify/peelqa.py; measured by the closing step before this one, `exopipe3 peelqa`).
 Nothing is computed: the block is read from the tables the hour's searches, catalogs, forced photometry and pages wrote.
 
     exopipe3 notify --epochs 04h_2025-10-14                               # the closing step of the per-hour chain: sends when
@@ -32,7 +34,7 @@ Failure modes (exit 2 = refused; 3 = no input; 1 = error):
   N2  a table a tier's reader needs is missing or lacks a column: NOT a refusal - the block says which tier is missing
       and why, and the email is sent (a failed or refused hour is reported, never silent).
   N3  the mailer raises: exit 1 (the block is kept under <out>/notify/).
-Per hour: the closing step of the 'epoch' chain (runner.CHAIN_FINALLY): it runs whatever the chain's outcome. Phase 2 runs
+Per hour: the last closing step of the 'epoch' chain (runner.CHAIN_FINALLY): it runs whatever the chain's outcome. Phase 2 runs
 with --defer_email in that mode, so the hour sends one email, not two.
 """
 import os
@@ -41,7 +43,7 @@ import sys
 SUMMARY = "the hour's one email: the Phase 2 report plus the Phase 3 highlights (target detections, top transients)"
 TIERS = ()
 SELECTORS = ('epochs',)
-CONFIG = ('notify', 'paths', 'runner')
+CONFIG = ('notify', 'paths', 'runner', 'peelqa')
 WRITES = True
 PRODUCTS = False   # writes no data product (no GITTAG to stamp): cli.main skips the code-identity check
 SPACE_GATE = False  # no space gate (cli.space_gate_of): a notice is kilobytes, and an alert must go out when room is low
@@ -65,7 +67,7 @@ def run(args, run):
     from exopipe.phase3 import cli
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import cells, inputs, record
-    from exopipe.phase3.lib.notify import block, qa, sources, wideband
+    from exopipe.phase3.lib.notify import block, peelqa, qa, sources, wideband
     if not args.epochs:
         raise record.Refusal('notify needs --epochs <LST>_<date>')
     items = cells.expand_epochs(args.epochs)
@@ -108,6 +110,7 @@ def run(args, run):
             limits += lim
             iono, lim = qa.ionosphere_rank(rd, item, CFG, run.out_root)
             limits += lim
+            qa_html += peelqa.report(item, CFG, args.chain_record, run.out_root)
             # the wideband step's deferred report (post_process_science --defer_email), its own section after the highlights
             wb_html, wb_atts, lim, wb_rec = wideband.report(rd, lst, date, CFG)
             limits += lim

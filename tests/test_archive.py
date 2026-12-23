@@ -118,6 +118,122 @@ def test_config():
        'archive_retire.EXCLUDED_QUARANTINE_RUN carries its ruling')
 
 
+def pruned_attempts(out, root, att, sync):
+    """An attempt named by --attempt or by a stored record whose image files were removed after later attempts superseded it
+    (search/attempts.pruned, with PRUNED.json and without it): it holds no frame, so a plan made from it would retire every
+    archive frame of the cell and Stokes. Each refuses, naming the removal; the archive is as it was."""
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.archive import sync as SY
+    from exopipe.phase3.lib.search import attempts as AT
+    old = os.path.join(os.path.dirname(att), '12h_27MHz_V_20261003T000000')          # an older attempt with the same frames
+    shutil.copytree(att, old)
+    tdir = os.path.join(old, 'transients', 'Run_P3S5')
+    os.makedirs(tdir)
+    with open(os.path.join(tdir, 'v_deep_images.csv'), 'w') as fh:
+        fh.write('stokes,date,n_raw_floor\nV,2025-01-01,7\n')
+    args = [old if x == att else x for x in sync]
+    frames, side = os.path.join(old, 'Run_P3S5'), old + '_frames'
+    marker = os.path.join(old, AT.PRUNED)
+
+    def archive():
+        return sorted((p, os.stat(p).st_mtime_ns) for p in glob.glob(os.path.join(root, '**', '*.fits'), recursive=True))
+
+    def mark(state='done'):
+        with open(marker, 'w') as fh:
+            json.dump(dict(state=state, removed={'Run_P3S5/vresid': dict(files=3, folders=2)}, successor='12h_27MHz_V_x', utc='u'), fh)
+    before = archive()
+    rcs = [main_cli([a] + args) for a in ('sync', 'retire-refused')]
+    sr, rr = rec(out, 'sync_12h_27MHz_V'), rec(out, 'retire-refused_12h_27MHz_V')
+    stored = {o['class']: o['path'] for r in (sr, rr) for o in r['outputs']}
+    ok(rcs == [0, 0] and sr['meta']['counts'] == dict(keep=3, publish=0, replace=0, retire=0) and rr['meta']['n_refused_night_frames'] == 0
+       and all(validate.run(k, stored[k])[0]['passed'] for k in ('archive_sync_record', 'retirement_audit')),
+       f"an older attempt with its frames: planned as before ({sr['meta'].get('counts')})")
+    os.rename(frames, side)
+    for how, needle in (('PRUNED.json', AT.PRUNED), ('no marker', 'holds no image files (none of')):
+        if how == 'PRUNED.json':
+            mark()
+        for a in (['sync'], ['sync', '--apply', '--apply-ruling', RULING], ['retire-refused'],
+                  ['retire-refused', '--apply', '--apply-ruling', RULING, '--manifest', stored['quarantine_manifest']]):
+            rc = main_cli(a + args)
+            why = rec(out, f'{a[0]}_12h_27MHz_V')['reason']
+            ok(rc == 2 and needle in why and os.path.basename(old) in why and 'would retire every archive frame' in why,
+               f'{" ".join(a[:2])} of a pruned attempt ({how}): refused ({why[:60]})')
+        for a in ('sync', 'retire-refused'):
+            ok(main_cli([a, '--dry-run'] + args) == 2, f'{a} --dry-run of a pruned attempt ({how}): refused')
+        for k in ('archive_sync_record', 'retirement_audit'):
+            t = [x for x in validate.run(k, stored[k]) if not x['passed']]
+            ok(t and 'the record cannot be derived again' in t[0]['detail'] and needle in t[0]['detail'],
+               f'the stored {k} of an attempt pruned since ({how}): its content test fails and says why')
+        if how == 'PRUNED.json':
+            os.remove(marker)
+    os.rename(side, frames)
+
+    # a removal that begins while the plan lists the frames: PRUNED.json is written before the first file goes
+    S = SY.legacy_module()
+    real, roots = S.plan, tests_roots(root)
+
+    def plan_of(listing, pixels):
+        S.plan = listing
+        try:
+            return SY.plan(S, roots, old, '12h_27MHz', 'V', pixels=pixels)
+        except (record.Refusal, FileNotFoundError) as e:
+            return f'{type(e).__name__}: {e}'
+        finally:
+            S.plan = real
+            if os.path.exists(marker):
+                os.remove(marker)
+
+    def during(*a):
+        mark('started')
+        return real(*a)
+
+    def gone(*a):
+        mark('started')
+        raise FileNotFoundError('a frame')
+
+    def other(*a):
+        raise FileNotFoundError('a frame')
+    for pixels in (True, False):
+        ok(sorted({x for x, _a, _p in plan_of(real, pixels)}) == ['keep'], f'the plan of the whole attempt (pixels {pixels})')
+        for f in (during, gone):
+            why = plan_of(f, pixels)
+            ok(str(why).startswith('Refusal') and AT.PRUNED in why, f'a removal that begins during the listing ({f.__name__}, '
+                                                                    f'pixels {pixels}): refused')
+        ok(plan_of(other, pixels) == 'FileNotFoundError: a frame', 'a frame missing for another reason: its own error')
+
+    ok(archive() == before, 'the archive is as it was')
+
+    # the same after an apply moved its files: the closing plan refuses, and says that files were moved
+    a = os.path.basename(sorted(glob.glob(os.path.join(frames, 'vresid', '*', '*.fits')))[0])[:10]
+    fa = archive_frame(root, a, '27MHz', 'V', frame_name('27MHz', 'V', a))
+    write_fits(fa, 2.0, prodname=frame_name('27MHz', 'V', a))
+    n, planned = [0], SY.plan
+
+    def second(*x, **k):
+        n[0] += 1
+        if n[0] == 2:
+            mark('started')
+        return planned(*x, **k)
+    SY.plan = second
+    try:
+        rc = main_cli(['sync', '--apply', '--apply-ruling', RULING] + args)
+    finally:
+        SY.plan = planned
+    why = rec(out, 'sync_12h_27MHz_V')['reason']
+    ok(rc == 2 and n[0] == 2 and 'G17' in why and '1 archive file(s) were moved or written' in why and AT.PRUNED in why,
+       f'a removal that begins during an apply: the closing plan refuses ({why[:80]})')
+    with fits.open(fa) as h:
+        ok(float(np.nanmax(h[0].data)) == 1.0, '(the frame had been replaced)')
+    os.remove(os.path.join(root, 'Run_SEARCH_QUARANTINE_20261004', os.path.relpath(fa, root)))
+    ok(len(archive()) == len(before), 'and nothing else moved')
+    shutil.rmtree(old)
+
+
+def tests_roots(root):
+    from exopipe.phase3.lib.archive import tests as ATT
+    return ATT._Roots(root, RUN)
+
+
 def test_deep(out, root, E, A):
     a, b, c, d = A
     # ---- the mirror archive: 27MHz V and I frames on 5 nights, epoch images, a 10min file of the excluded night
@@ -216,6 +332,7 @@ def test_deep(out, root, E, A):
     ok(os.path.exists(os.path.join(root, 'Run_SEARCH_QUARANTINE_20261004', '12h', d, RUN, '27MHz', 'V', 'deep',
                                    frame_name('27MHz', 'V', d) + '.fits')), 'retired frame in the sync quarantine')
     ok(not glob.glob(os.path.join(root, '12h', '*', RUN, '27MHz', 'V', 'deep', '*.part')), 'no .part left')
+    pruned_attempts(out, root, att, sync)
 
     # ---- G20: an attempt holding a frame of the EXCLUDED night (its archive copy retired above) would publish it back
     att2 = os.path.join(BASE, 'collect', 'attempts', '12h_27MHz_V_20261005T000000')

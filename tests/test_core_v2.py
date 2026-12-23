@@ -167,7 +167,8 @@ def test_item1_narrow_cutover_allowance():
                for st in sts}       # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (planned keys)
     backfill = set(CLI.PERHOUR_BACKFILLS)      # one-time backfills a per-hour step needs (cutover rows)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= ({'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5',
-                                                        'archive:search_deep'}      # the deep search's launch file (12-15)
+                                                        'archive:search_deep',      # the deep search's launch file (12-15)
+                                                        'peelqa:epoch'}             # the closing step before the email (12-23)
                                                        | perhour | backfill)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) <= set(CFG.paths.PRODUCTION_WRITES_ALLOWED)
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('frames:sublst:epoch') == (
@@ -185,17 +186,20 @@ def test_item1_narrow_cutover_allowance():
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:epoch') == (                             # 12-17
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), '/fast/gh/main/phase3/sublst_heavy.lock')
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('photometry:deep:epoch') == (                    # checked on 10h 2026-12-12
+        os.path.join(CFG.photometry.OUT_ROOT['deep'], 'Run_P3S5'),)
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('peelqa:epoch') == (CFG.paths.PEEL_QA_ROOT,)        # the email's closing step, 12-23
     serve = CFG.paths.PRODUCTION_WRITES_ALLOWED.get('serve:sublst:replace')                            # entered 12-17
     assert len(serve) == 12 and tra not in serve and os.path.join(tra, 'Run_SLSTB') in serve
     assert 'serve:sublst:epoch' not in CFG.paths.PRODUCTION_WRITES_ALLOWED      # after pages:sublst:epoch
     deep = (CFG.paths.COADD_SB_ROOT, CFG.masters.DEEP_GEN_ROOT)                                            # entered 12-14
-    for k in ('masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats'):
+    for k in ('masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats', 'masters:deep:provisional-identity'):
         assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get(k) == deep, k
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:sublst:gate-backfill') == (
         os.path.join(CFG.paths.SUBLST_ROOT, 'search_B'),)                                                  # 12-14
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:deep:epoch') == (                                # 12-15
         '/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5', '/fast/gh/main/phase3/p3s5_staging/attempts',
-        CFG.paths.PHASE3_ARCHIVE_ROOT)
+        CFG.paths.PHASE3_ARCHIVE_ROOT, os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine'))         # + the quarantine
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('archive:search_deep') == (
         os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine'),)                                       # 12-15
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES.get('frames:sublst:epoch') == (
@@ -950,6 +954,40 @@ def test_item4_chain_closing_steps_run_whatever_the_outcome():
             runner.worker(job7)
             st = runner.item_state(job7, good)
             assert st['status'] == 'done' and 'finally' not in st and 'chain_status' not in st, st
+
+
+def test_item4_a_closing_step_that_hangs_is_stopped_and_the_next_one_runs():
+    """runner.CLOSING_STEP_LIMIT_S: a closing step that does not end (one that ignores SIGTERM, one that ends on it) is stopped
+    and recorded as an error with the reason, and the closing step after it (the email) runs."""
+    import socket
+    from exopipe.phase3.core import runner
+    conf = runner._cfg().runner
+    with Scratch('item4hang') as d:
+        prog = os.path.join(d, 'step.py')
+        with open(prog, 'w') as f:                    # it ends by itself after 12 s, so that a runner without a limit gets there too
+            f.write('import signal, sys, time\n'
+                    'if sys.argv[1] == "deaf":\n    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                    'if sys.argv[1] == "polite":\n    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n'
+                    'print("started", sys.argv[1], flush=True)\n'
+                    'time.sleep(0 if sys.argv[1] in ("quick", "mail") else 12)\n'
+                    'if sys.argv[1] == "mail":\n    print("email of", sys.argv[2], flush=True)\n')
+        rec_path, log = os.path.join(d, 'item.json'), os.path.join(d, 'log.txt')
+        j = {'chain_finally': [['quick'], ['deaf'], ['polite'], ['mail', '{record}']], 'forward_argv': [], 'pkg_root': REPO}
+        rec, old, t0 = {}, (getattr(conf, 'CLOSING_STEP_LIMIT_S', None), getattr(runner, '_CLOSING_STOP_S', None)), time.time()
+        conf.CLOSING_STEP_LIMIT_S, runner._CLOSING_STOP_S = 3, 2.0
+        try:
+            runner._closing_steps(j, '03h_2024-12-22', rec_path, rec, log, socket.gethostname(), 0, 1, 'done', 0,
+                                  [sys.executable, prog], d)
+        finally:
+            conf.CLOSING_STEP_LIMIT_S, runner._CLOSING_STOP_S = old
+        quick, deaf, polite, mail = json.load(open(rec_path))['finally']
+        why = 'stopped at its time limit of 0.05 minutes (runner.CLOSING_STEP_LIMIT_S)'
+        assert (deaf['status'], deaf.get('reason'), deaf['rc']) == ('error', why, -9), deaf
+        assert (polite['status'], polite['reason'], polite['rc']) == ('error', why, 0), polite        # its exit code says done
+        assert quick['status'] == mail['status'] == 'done' and 'reason' not in quick and 'reason' not in mail, (quick, mail)
+        text = open(log).read()
+        assert f'email of {rec_path}' in text and text.count(why) == 2 and time.time() - t0 < 25, text
+        assert rec['chain_status'] == 'done' and not [p for p in (deaf['pid'], polite['pid']) if os.path.exists(f'/proc/{p}')]
 
 
 def test_item4_submit_forwards_set_and_config():
@@ -1800,7 +1838,8 @@ def test_item7_gittag_fallback_site():
     from exopipe.phase3.core import fallback, record
     from exopipe.phase3.steps import notify, status
     k = 'fallbacks.GITTAG_FALLBACK'
-    with cfg_restored() as CFG, Scratch('gittag') as d:
+    # os.environ restored: check_code_identity exports the step's code tags (record.GITTAG_TREES_ENV) to every child
+    with cfg_restored() as CFG, Scratch('gittag') as d, mock.patch.dict(os.environ):
         assert record.code_identity_problems() == [], record.code_identity_problems()
         m = fallback.mark()
         record.check_code_identity()
@@ -1991,7 +2030,7 @@ def test_item7_parity_file_keys():
              'R-GREGG-20261023-WIDEBAND-MEMBER-SEARCH-ADMISSION',            # the wideband member admission (deep search)
              'R-GREGG-20261017-18MHZ-CARVEOUT-MEANS-RED-FROM-4',             # the 18 MHz carve-out of the search's master check
              'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS',   # the size / axis rule at every S/N (search_detect /
-                                                                             # search_sublst SIZE_RULE; production 'production')
+                                                                             # search_sublst SIZE_RULE_BY_LST; production 'production')
              'R-GREGG-20261026-GROUPING-DESIGN-B-APPROVED-IDENTITY-097-MULTIPLES-085-DEEPV-IDENTITY-ONLY-PREVIEW-THEN-REFACTOR',
              'R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER',   # the grouping and the ONE multiples
                                                                              # rule (catalog_grouping.GROUPING / MULTIPLES_RULE,
@@ -2012,9 +2051,12 @@ def test_item7_parity_file_keys():
              'R-REFACTOR-20261104-ABSENT-WITH-SERVED-REFUSE',   # the refactor chat under R-GREGG-20261016-REFACTOR-DECIDES-BY-
                                                                              # GOALS: catalog_omission.ABSENT_WITH_SERVED 'refuse'
                                                                              # (G6, a data-integrity guard; production 'production')
-             'R-GREGG-20261107-HEADER-REPAIR-GO'}                            # the Release 1 header-repair cards written by the
+             'R-GREGG-20261107-HEADER-REPAIR-GO',                            # the Release 1 header-repair cards written by the
                                                                              # producing steps (install.RELEASE1_CARDS True; the
                                                                              # production of 2026-10-13 wrote none)
+             'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED'}   # the floor's exact AltAz elevation
+                                                                             # (catalog_conform.DEEP_ELEV_FUNCTION 'exact-altaz', PR
+                                                                             # #290; production 'formula')
     PROPOSED = {'masters_pbmaps.PB_QA_MISSING_MAX_FRAC'}   # 2026-10-14: proposed to Gregg (DECISIONS_PENDING open item 4); MASTER_SPAN_SOURCE and
                                                              # EPOCH_GATE_MAX_PASSES ruled (DECISIONS-LIST-RECOMMENDATIONS)
     PROPOSED |= {'forced_wide.EVENT_ORDER', 'forced_wide.TARGET_MEMBER',   # 2026-11-03 (forced family W, the wide-area burst

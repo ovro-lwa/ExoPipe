@@ -796,7 +796,7 @@ def seed_base_beam(label_root, exclude=()):
     ex = EX.load()
     area = lambda d: WBA.beam_area(src, SC, LST, d)
     fac, mn = float(CFG.search_detect.BEAM_GATE_RATIO), int(CFG.search_detect.BEAM_GATE_MIN_NIGHTS)
-    r, rep = GP.backfill_attempt(att, CELL, 'I', src, fac, mn, area, set(ADS.nights(src, SC, 'deep')[0]),
+    r, rep = GP.backfill_attempt(att, CELL, 'I', src, fac, mn, area, ADS.nights(src, SC, 'deep')[0],
                                  lambda d: ex.is_excluded(LST, SC, d))
     if r is None:
         raise RuntimeError(f'seed_base_beam: the backfill of {att} refused: {rep.get("refused")}')
@@ -822,6 +822,8 @@ def engine(root, work, label_root, policy, dates, fail_i=None, rules=None, b02=N
                P3_REFINE_OFF='1', P3_ARCHIVE_WRITE='0', P3_V110_OFF='1', P3_MASTER_GEN='ivw-mean-v3',
                P3_FLOW_LOCK=os.path.join(work, '.flow.lock'))
     env[ADS.POLICY_ENV] = policy
+    from exopipe.phase3.lib.search import removal_rules as RR
+    env[RR.ELEV_FUNCTION_ENV] = CFG.catalog_conform.DEEP_ELEV_FUNCTION   # the floor's function, as the step hands it
     if rules:                                        # B-02: the search's removal rules (else the config's, as the step passes)
         env['EXOPIPE3_REMOVAL_RULES'] = rules
     if b02 is not None:
@@ -1174,6 +1176,8 @@ def test_b02_end_to_end(wt, work, b3):
 
     def reach(r):                                    # past the A-team veto and the floor: v110 (V), the table, the row line,
         return r['final'] == '1' or r['veto_reason'] in ('table', 'row-line') or r['veto_reason'].startswith('v110:')   # a final
+    def band_key(ra, de, h):                         # the elevation that chooses the table's band: the formula, clamped at the
+        return RR.deep_table_key(RR.frame_band_elevation(LST, ra, de, h), RR.frame_elevation(LST, ra, de, h)[0])   # lowest band
     key = lambda r: (r['date'], r['ra'], r['dec'])
     pkey = lambda r: (r['date'], str(int(float(r['pix_x']))), str(int(float(r['pix_y']))))
     cols = ('n_ident5', 'n_after_morph', 'n_after_mstruct', 'n_after_jupiter', 'n_final', 'n_raw_floor')
@@ -1201,8 +1205,8 @@ def test_b02_end_to_end(wt, work, b3):
 
         def cuts(rows, k_):
             return sum(bool(PCT.removals(st, SC, par, tbn[r['date']] * k_, float(fhp[r['date']]['BMAJ']), [sky(r)[0]],
-                                         [sky(r)[1]], elev=[RR.frame_elevation(LST, *sky(r), fhp[r['date']])[0]],
-                                         phase_centre=pc0)[0][0]) for r in rows)
+                                         [sky(r)[1]], elev=[RR.frame_band_elevation(LST, *sky(r), fhp[r['date']])],
+                                         phase_centre=pc0, band_elev=[band_key(*sky(r), fhp[r['date']])])[0][0]) for r in rows)
         scale, frac = None, None
         if trow:
             opts = [(k_, cuts(trow, k_) / len(trow)) for k_ in (1.0, 0.5, 0.3, 0.2, 0.1, 0.05)]
@@ -1277,8 +1281,9 @@ def test_b02_end_to_end(wt, work, b3):
         for r in tab:
             h = fh[r['date']]
             ra5, de5 = sky(r)
-            c3, n3 = PCT.removals(st, SC, par, tbr[r['date']] * k_, float(h['BMAJ']), [ra5], [de5], elev=[el[key(r)]],
-                                  phase_centre=pc0)
+            c3, n3 = PCT.removals(st, SC, par, tbr[r['date']] * k_, float(h['BMAJ']), [ra5], [de5],
+                                  elev=[RR.frame_band_elevation(LST, ra5, de5, h)],   # the row's own: the formula
+                                  phase_centre=pc0, band_elev=[band_key(ra5, de5, h)])
             if psr_r is not None and pkey(r) == pkey(psr_r):
                 continue                             # the forced decision (below)
             if bool(c3[0]) != (r['veto_reason'] == 'table'):
@@ -1300,8 +1305,8 @@ def test_b02_end_to_end(wt, work, b3):
         print(f'  (B-02 step 3b {st}: {len(own)} rows reached the table (the forced one aside), {ncut} cut; production\'s '
               f'inputs would decide {dist} of them otherwise)')
         check(f"B-02 step 3b ({st}): every table verdict recomputed from the record - S over its TBLNOISE (x the device's "
-              f"{k_:g}), the distance in the frame's BMAJ from the catalogue position, the band table of the frame-mid "
-              f"elevation - is the search's, with cuts and keeps among them ({len(own)} rows, {ncut} cut){dev}",
+              f"{k_:g}), the distance in the frame's BMAJ from the catalogue position, the band table keyed by the formula "
+              f"elevation at the frame mid-time - is the search's, with cuts and keeps among them ({len(own)} rows, {ncut} cut){dev}",
               own and not mism and (scale is None or len(own) < 6 or 0 < ncut < len(own)), mism[:4])
         # ---- step 3b: the pulsar decisions - exactly the forced one and any the recomputation names
         want_p = set(psr) | ({(*pkey(psr_r), 1)} if psr_r is not None else set())

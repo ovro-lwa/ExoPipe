@@ -8,7 +8,12 @@ inputs: under production's conventions it is p3s2_conform.py (deep tier, main ch
 same words, the same conformant rows, the same printed lines (tests/test_removal_rules.py, on Run_P3S5).
 
 Conventions (catalog_conform): DEEP_ELEV_EPOCH 'mid-hour' (production: LST + 0.5 h) or 'frame-mid' (the frame's own
-mid-time, B02_DESIGN question 2). The inputs a rule reads are passed in; nothing here writes outside the caller's files.
+mid-time, B02_DESIGN question 2); DEEP_ELEV_FUNCTION, the floor's elevation at 'frame-mid': 'exact-altaz' (astropy AltAz,
+core/astrometry.elevation_exact_deg; R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED) or 'formula' (the
+spherical formula at the apparent LST: attempts searched before it, and production). The elevation that keys the bright-source
+table's band stays on the formula at the same time (deep_band_elevation): the tables were derived with it. A row the exact floor
+keeps whose formula elevation is below the lowest band's edge takes the lowest band (deep_table_key). The inputs a rule reads
+are passed in; nothing here writes outside the caller's files.
 """
 import collections
 import csv
@@ -23,6 +28,7 @@ import numpy as np
 from exopipe.phase3.config import CFG
 
 ELEV_EPOCHS = ('mid-hour', 'frame-mid')
+ELEV_FUNCTIONS = ('formula', 'exact-altaz')        # catalog_conform.DEEP_ELEV_FUNCTION: the floor's elevation at 'frame-mid'
 SEARCH_RULES = ('once-in-search', 'production')   # search_detect.REMOVAL_RULES
 RECORD_VALUES = SEARCH_RULES + ('adopted',)       # what an attempt's RULES_RECORD may read (attempt_rules): a search's rules, or
                                                   # 'adopted' - a RECORDED value, never a config value (option B,
@@ -50,6 +56,7 @@ ADOPTED_RECORDS = ('master_catalog.csv', 'v_deep_ledger.csv', 'v_deep_images.csv
                                                   # archived attempt's transients/Run_<label>/, with refusals/*.csv: the record
                                                   # files adoption.json checksums (archived_records)
 ELEV_EPOCH_ENV = 'EXOPIPE3_DEEP_ELEV_EPOCH'         # the elevation convention the step hands the engine (catalog_conform)
+ELEV_FUNCTION_ENV = 'EXOPIPE3_DEEP_ELEV_FUNCTION'   # the floor's elevation function the step hands the engine (catalog_conform)
 FRAME_NOISE = 'frame_noise.csv'                   # in the search's run directory (step 3b): each frame's noise, the medians
 FRAME_NOISE_COLS = ['lst', 'scope', 'stokes', 'date', 'noise_jy', 'admitted', 'population', 'tblnoise_jy', 'vsanmed_jy',
                     'vsanity_x', 'attempt']       # it was judged by, and the cell's population (an append reads it)
@@ -196,6 +203,19 @@ def adopted_dates(adoption):
     return {st: {d[:10] for d in ds} for st, ds in adoption['adopted_nights'].items()}
 
 
+def adopted_of(dates, stokes):
+    """The adopted nights of ``stokes`` ({date part}) of an adopted attempt's adopted_dates ``dates``. REFUSES
+    (RuntimeError) when the adoption adopts no night of that Stokes: every reader tells an adopted attempt's nights
+    apart by this set (the catalog's judge-again, the search's content tests), so an empty set would pass every night
+    of the attempt as appended - read_adoption asks for a night of some Stokes, not of the attempt's own."""
+    got = set(dates.get(stokes) or ())
+    if not got:
+        raise RuntimeError(f"its adoption.json adopts no night of Stokes {stokes} (adopted_nights holds "
+                           f"{sorted(s for s, d in dates.items() if d)}) - an adopted attempt without an adopted night "
+                           f"of its Stokes is refused")
+    return got
+
+
 def archived_records(attempt_dir):
     """{path relative to ``attempt_dir``: path} of an attempt's record files that adoption.json checksums (archived_sha1): the
     ADOPTED_RECORDS and refusals/*.csv present in each transients/Run_<label>/."""
@@ -304,18 +324,117 @@ def frame_mid_lst_deg(date_obs, date_end):
     return float(tm.sidereal_time('apparent', longitude=CFG.catalog.SITE_LON_DEG * u.deg).deg)
 
 
-def deep_elevation(lst, ra, dec, epoch=None, frame_time=None):
-    """(elevation deg, the words naming the time) under catalog_conform.DEEP_ELEV_EPOCH (or `epoch`: the engine passes the
-    step's value, engine_elev_epoch). 'frame-mid' needs the frame's (DATE-OBS, DATE-END); without them it refuses - an
-    elevation it could not judge is never a pass."""
+@functools.lru_cache(maxsize=8192)
+def frame_mid_unix(date_obs, date_end):
+    """The frame's mid-time (unix s, utc): core/astrometry.frame_mid_utc of its (DATE-OBS, DATE-END); memoized as
+    frame_mid_lst_deg. ValueError when either is missing or the end precedes the start."""
+    from exopipe.phase3.core import astrometry as A
+    return float(A.frame_mid_utc(date_obs, date_end).unix)
+
+
+def _function(function):
+    function = function or _cc().DEEP_ELEV_FUNCTION
+    if function not in ELEV_FUNCTIONS:
+        raise ValueError(f'catalog_conform.DEEP_ELEV_FUNCTION {function!r}: one of {ELEV_FUNCTIONS}')
+    return function
+
+
+def deep_elevation(lst, ra, dec, epoch=None, frame_time=None, function=None):
+    """(elevation deg, the words naming the time) of the deep FLOOR under catalog_conform.DEEP_ELEV_EPOCH and
+    DEEP_ELEV_FUNCTION (or `epoch` / `function`: the engine passes the step's values, engine_elev_epoch and
+    engine_elev_function). 'frame-mid' needs the frame's (DATE-OBS, DATE-END); without them it refuses - an elevation it could
+    not judge is never a pass. 'frame-mid' + 'exact-altaz': core/astrometry.elevation_exact_deg at the frame's mid-time;
+    'frame-mid' + 'formula': the formula at the apparent LST of the mid-time; 'mid-hour' (production's convention, which has
+    no instant): the formula at LST + 0.5 h, whatever the function."""
     epoch = epoch or _cc().DEEP_ELEV_EPOCH
+    function = _function(function)
     if epoch == 'mid-hour':
         return mid_hour_elevation(lst, ra, dec), 'at mid-hour'
     if epoch == 'frame-mid':
         if not frame_time:
             raise ValueError(f'{lst}: the frame-mid elevation needs the frame\'s DATE-OBS/DATE-END')
+        if function == 'exact-altaz':
+            from exopipe.phase3.core import astrometry as A
+            return float(A.elevation_exact_deg(ra, dec, frame_mid_unix(*frame_time))[0]), 'at the frame mid-time'
         return float(_elevation(frame_mid_lst_deg(*frame_time), ra, dec)), 'at the frame mid-time'
     raise ValueError(f'catalog_conform.DEEP_ELEV_EPOCH {epoch!r}: one of {ELEV_EPOCHS}')
+
+
+def deep_elevations(lst, ra, dec, frame_times, epoch=None, function=None):
+    """deep_elevation's values over arrays (one frame time (DATE-OBS, DATE-END) per position): one exact AltAz evaluation per
+    distinct frame (the check judges a whole attempt; one call per row would cost ~3 ms each). numpy array of deg."""
+    epoch = epoch or _cc().DEEP_ELEV_EPOCH
+    function = _function(function)
+    ra, dec = np.asarray(ra, float), np.asarray(dec, float)
+    if epoch == 'mid-hour':
+        return _elevation(15.0 * (int(lst.rstrip('h')) + 0.5), ra, dec)
+    if epoch != 'frame-mid':
+        raise ValueError(f'catalog_conform.DEEP_ELEV_EPOCH {epoch!r}: one of {ELEV_EPOCHS}')
+    if any(not ft for ft in frame_times):
+        raise ValueError(f'{lst}: the frame-mid elevation needs every frame\'s DATE-OBS/DATE-END')
+    if function == 'exact-altaz':
+        from exopipe.phase3.core import astrometry as A
+        return A.elevation_exact_deg(ra, dec, np.array([frame_mid_unix(*ft) for ft in frame_times], float))
+    return _elevation(np.array([frame_mid_lst_deg(*ft) for ft in frame_times], float), ra, dec)
+
+
+def deep_band_elevation(lst, ra, dec, epoch=None, frame_time=None):
+    """The elevation that keys the bright-source table's band: the FORMULA at the floor's time (deep_elevation with
+    function 'formula'), whatever DEEP_ELEV_FUNCTION is - the band tables were derived and recorded with it (the
+    exact-elevation design, 2026-12-19: the floor moves to the exact elevation, the band key does not). deep_table_key gives
+    the value the band is chosen with."""
+    return deep_elevation(lst, ra, dec, epoch=epoch, frame_time=frame_time, function='formula')[0]
+
+
+class TableKeyRefused(RuntimeError):
+    """deep_table_key found a row the exact floor keeps that no band can judge."""
+
+
+def deep_table_key(band_el, floor_el, epoch=None, function=None):
+    """The elevation (deg) that CHOOSES the bright-source table's band of a detection, from its formula elevation ``band_el``
+    (deep_band_elevation) and its floor elevation ``floor_el`` (deep_elevation), scalars or arrays; ``epoch`` / ``function`` as
+    deep_elevation's. It is ``band_el``, but for one case (DECISION-20261222-DEEP-BRIGHT-SOURCE-TABLE-BAND-KEY-CLAMPED-LIKE-
+    TENMIN): under 'frame-mid' + 'exact-altaz' the floor and the key are two elevations of one instant, and a row the floor
+    keeps can have a formula elevation below the lowest band's lower edge. No band holds it, and parent_curve_table would judge
+    it by the all-elevation table, which has other radii. Such a row's key is the lowest band's lower edge when its formula
+    elevation is at least catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG; below that the two elevations contradict each other:
+    TableKeyRefused, as when the lowest edge is not the floor. A row the floor removes is returned as it is (no table judges
+    it). Under 'mid-hour' or 'formula' the floor's elevation is the key: ``band_el`` for every row.
+    Only the choice of the band uses this value; the pulsar test's systematic keeps the row's own elevation (parent_curve_table
+    .removals, band_elev), and the gate ledger's table_key names the table applied."""
+    epoch, function, c = epoch or _cc().DEEP_ELEV_EPOCH, _function(function), _cc()
+    if epoch not in ELEV_EPOCHS:
+        raise ValueError(f'catalog_conform.DEEP_ELEV_EPOCH {epoch!r}: one of {ELEV_EPOCHS}')
+    el, fl = np.array(band_el, float), np.asarray(floor_el, float)      # el: a copy
+    if el.shape != fl.shape:
+        raise ValueError(f'deep_table_key: {el.shape} formula elevations, {fl.shape} floor elevations')
+    if epoch == 'frame-mid' and function == 'exact-altaz':
+        from exopipe.phase3.lib.search import parent_curve_table as PCT
+        edge, floor, lowest = float(PCT.ELEV_BANDS[0][0]), float(c.DEEP_ELEV_FLOOR_DEG), float(c.DEEP_TABLE_CLAMP_MIN_DEG)
+        m = ~(fl < floor) & (el < edge)                                 # kept by the floor (elevation_reason), in no band
+        if m.any():
+            if edge != floor:
+                raise TableKeyRefused(f'{int(m.sum())} row(s) the floor keeps are below the lowest band of the bright-source '
+                                      f'table, whose edge {edge:g} deg is not the floor {floor:g} deg - REFUSING')
+            if (el[m] < lowest).any():
+                raise TableKeyRefused(f'{int((el[m] < lowest).sum())} row(s) at an exact elevation of at least {floor:g} deg have '
+                                      f'a formula elevation below {lowest:g} deg (lowest {el[m].min():.3f} deg): more than '
+                                      f'precession can make (catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG) - REFUSING')
+            el[m] = edge
+    return float(el) if el.ndim == 0 else el
+
+
+def engine_elev_function():
+    """The floor's elevation function in the engine child: the step's value (ELEV_FUNCTION_ENV), which every launcher sets from
+    catalog_conform.DEEP_ELEV_FUNCTION (the search step's deep_step.engine_env, the frames step's deep_engine.child_env, the test
+    harnesses). Unset, empty or not one of ELEV_FUNCTIONS REFUSES (RuntimeError): the engine never falls back to a function the
+    step did not hand it (the review of 2026-12-19: a launcher without the variable judged the formula silently)."""
+    v = os.environ.get(ELEV_FUNCTION_ENV)
+    if v not in ELEV_FUNCTIONS:
+        raise RuntimeError(f'{ELEV_FUNCTION_ENV} = {v!r} ' + ('(unset: the launcher did not hand the engine the floor\'s '
+                                                               'function)' if v is None else f'is not one of {ELEV_FUNCTIONS}')
+                           + ' - REFUSING')
+    return v
 
 
 def engine_elev_epoch():
@@ -888,10 +1007,18 @@ def frame_noise_summary(path, stokes):
                 tblnoise_median_jy=float(tb[0]) if tb else None, vsanmed_jy=[float(x) for x in vs])
 
 
-def frame_elevation(lst, ra, dec, header, epoch=None):
-    """(elevation deg, the words naming its time) of (ra, dec) under ``epoch`` (else catalog_conform.DEEP_ELEV_EPOCH), the time
-    from the archived frame's own header (DATE-OBS, DATE-END) - deep_elevation, the function the check re-evaluates a row with."""
-    return deep_elevation(lst, ra, dec, epoch=epoch, frame_time=(str(header['DATE-OBS']), str(header['DATE-END'])))
+def frame_elevation(lst, ra, dec, header, epoch=None, function=None):
+    """(elevation deg, the words naming its time) of the FLOOR for (ra, dec) under ``epoch`` / ``function`` (else catalog_conform's
+    DEEP_ELEV_EPOCH / DEEP_ELEV_FUNCTION), the time from the archived frame's own header (DATE-OBS, DATE-END) - deep_elevation,
+    the function the check re-evaluates a row with."""
+    return deep_elevation(lst, ra, dec, epoch=epoch, frame_time=(str(header['DATE-OBS']), str(header['DATE-END'])),
+                          function=function)
+
+
+def frame_band_elevation(lst, ra, dec, header, epoch=None):
+    """deep_band_elevation of (ra, dec) on the frame whose header gives the time: the formula elevation the table band's key is
+    made of (deep_table_key)."""
+    return deep_band_elevation(lst, ra, dec, epoch=epoch, frame_time=(str(header['DATE-OBS']), str(header['DATE-END'])))
 
 
 def names_pulsar(note):

@@ -17,12 +17,15 @@ bright-source screen, control-derived thresholds and completeness.
 
 Per hour vs intermittent (DESIGN 12): per hour, --epochs <LST>_<date> measures ONE night of one LST hour - deep: the
 frames, stage and measure stages over every band of that LST, restricted to that night (the Stokes V 3x noise gate still
-decided over the cell's full night list); snapshot: the measure stage of that night cell (the snapshot-cell chain step after
-`search --tier snapshot`). The evaluation (thresholds from the controls, completeness, the >= 4 sigma lists) is a CAMPAIGN
-step over a whole measurement (intermittent, DESIGN 12.2): deep `--stages evaluate` on a run directory, snapshot
-`--stages evaluate` over the measured cells. Item kinds (core/cells): deep cell 04h_Full (--cells), epoch 04h_2025-10-14
-(--epochs), snapshot night cell 18h_2025-04-11[_<band>] (--cells / --epochs). Tier sublst: the 10-minute tier cutouts and
-their forced measurement only, named with --stages (no default); any other stage refused (no production engine).
+decided over the cell's full night list), on the frames of the hour's PUBLISHED search attempts (the shared resolver,
+lib/catalog/incremental_deep.hour_attempts, as the per-hour deep catalog reads them; not the searched run's links, which
+never gain a new night: a departure from production, which has no per-hour photometry); snapshot: the measure stage of
+that night cell (the snapshot-cell chain step after `search --tier snapshot`). The evaluation (thresholds from the
+controls, completeness, the >= 4 sigma lists) is a CAMPAIGN step over a whole measurement (intermittent, DESIGN 12.2):
+deep `--stages evaluate` on a run directory, snapshot `--stages evaluate` over the measured cells. Item kinds
+(core/cells): deep cell 04h_Full (--cells), epoch 04h_2025-10-14 (--epochs), snapshot night cell 18h_2025-04-11[_<band>]
+(--cells / --epochs). Tier sublst: the 10-minute tier cutouts and their forced measurement only, named with --stages (no
+default); any other stage refused (no production engine).
 
 Deep tier (lib/photometry/steps_deep.py). --out = the RUN directory (default <photometry.OUT_ROOT[deep]>/Run_<label>).
 Inputs:  the searched run (--src-run DIR or --run LABEL -> <paths.TRANSIENTS_ROOT>/Run_<LABEL>; required, no default):
@@ -32,11 +35,14 @@ Inputs:  the searched run (--src-run DIR or --run LABEL -> <paths.TRANSIENTS_ROO
          sample lists (photometry.SAMPLE_FILES, sha1-pinned); data_decisions.csv; the solar audit; parent_curve_tables.json.
 Outputs: frames_07.csv (photometry_frame_list); stage: frames_09.csv (photometry_frame_list), stage_list.txt
          (photometry_stage_list), node-local copies under --stage-root; out/forced_NNN.csv.gz (photometry_table),
-         out/blank_NNN.csv (photometry_blank_null), out/frames_NNN.csv (photometry_admission), NNN = shard; out/eval/
+         out/blank_NNN.csv (photometry_blank_null), out/frames_NNN.csv (photometry_admission), NNN = shard; per hour
+         hour_account.csv (photometry_hour_account: one row per (cell, Stokes, night), measured or why not); out/eval/
          {exceedance, thresholds, completeness, targets_ge4, targets_above_threshold}.csv + exceedance.png (photometry_eval).
 Stages:  frames (deep_forced_frames.py in place, on the host that reads the cell roots), stage (copies the inputs this host
          cannot read; skipped when every input is readable), measure (deep_forced_phot.py, one child per shard owning cells,
-         one BLAS thread each), evaluate (deep_forced_eval.py). Units: frames, stage, measure.shard_NN, evaluate.
+         one BLAS thread each), evaluate (deep_forced_eval.py). Units: frames, stage, measure.shard_NN, evaluate; per hour also
+         hour (the account) and one refused unit hour.<cell> per cell it cannot account for as measured or as a verdict on
+         the night.
 
 Snapshot tier (lib/photometry/steps_snapshot.py). --out = the snapshot forced root (default photometry.OUT_ROOT[snapshot]).
 Inputs:  the photometry cutouts of the SERVED GENERATION <cutout root>/<sample>/<band>/<object>/<object>_<LST>_<UTC>_<S>.fits
@@ -76,7 +82,18 @@ Failure modes (exit 2 = refused, the gate named in the record; 3 = nothing to do
   previous stage, a frame list changed since its record, a staged list made from another frame list, inputs not readable
   without a stage, shards missing, forced or blank files no shard record lists); F-NOFRAMES vs F-PARENTS/F-PB when the
   frame-list engine wrote no row (exit 3 only when no selected cell has a search frame, else refused); E-ORDER /
-  E-POSCOLS / E-RADIO (the evaluation's own refusals); M-NOISE per hour (item refusal).
+  E-POSCOLS / E-RADIO (the evaluation's own refusals); M-NOISE per hour (item refusal). Per hour, after measure, one refused
+  unit hour.<cell> that names its cell, so that the chain records the step as cells-refused and goes on (core/runner.
+  cell_refusals): F-MISSING (a (cell, Stokes) neither measured nor explained by any record), F-UPSTREAM (the deep search or
+  the deep co-add's admission refused it: the record is quoted), F-PARENTS / F-PB (this step refused it), UPSTREAM-REFUSED (an
+  earlier step of this chain item did). A night refused by a verdict (data_decisions, a refusal ledger of the search, M-NOISE, an
+  admission reason of the engine) or without input upstream is named in the account and is complete, as in the search.
+  Per hour, before the first stage: M-STRAY: --out holds files of a night --epochs does not name, or shard files and nothing
+  that says of which hour. The shards of an earlier run of the same hour that are not this frame list's (another cell under
+  the number, no such number, cut short) are moved to <out>/quarantine_superseded_photometry_<run id>/stray/ before any
+  shard is measured.
+  deep (not cutouts, cutmeasure): M-LOCK (another run holds --out), M-BLAS (no threadpoolctl: this process measures its units in
+  threads and must hold BLAS to one).
   snapshot: SM-NOCUT (no cutout: exit 3), SM-DONE (a band refused, a REFUSED manifest row, no ok row; a crash = error),
   SM-SUBSET (a band subset over a full-band manifest), SM-STALE (npz of measured bands not rewritten; --fresh moves them
   to <out>/quarantine_superseded_photometry_<run id>/<cell>/ with a sha256 manifest - never deleted), SE-LISTED, SE-NONE,
@@ -111,6 +128,7 @@ Failure modes (exit 2 = refused, the gate named in the record; 3 = nothing to do
   Any failing content test refuses its unit.
 """
 import importlib
+import os
 import sys
 
 SUMMARY = 'photometry of input samples (HWJ, 10 pc; snapshot also LPT; flare/UCD and 25 pc listed, not measured): deep and snapshot'
@@ -215,9 +233,25 @@ def default_out(args):
     return '/tmp/exopipe3_photometry_%s' % tier
 
 
+def keyed_no_bytecode():
+    """A run holding an allowance key (the per-hour 'photometry:deep:epoch') writes no Python bytecode:
+    PYTHONDONTWRITEBYTECODE=1 in the environment every engine inherits (core/legacy.run copies os.environ), and none in
+    this process. The in-place engines import modules beside them and under the legacy package (deep_forced_phot.py:
+    gate_inputs, deep_forced_radio under paths.OPS_ROOT; exopipe.phase3.* under /lustre/gh/main/exopipe), whose
+    __pycache__ lies outside the key's roots; a stale one would be rewritten by a write no guard sees. As
+    steps/serve.keyed_no_bytecode (PR #265) for the cumulative serve. True when set (a keyed run), else False."""
+    from exopipe.phase3.config import CFG
+    if not getattr(CFG, 'allow_key', None):
+        return False
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    sys.dont_write_bytecode = True
+    return True
+
+
 def run(args, run):
     from exopipe.phase3.core import record
     from exopipe.phase3.lib.photometry import steps_common as K
+    keyed_no_bytecode()                    # a keyed run: no __pycache__ written beside the engines' imported code
     K.gate_tier(args.tier, args.stages)
     K.gate_env()
     K.gate_samples(args.tier)

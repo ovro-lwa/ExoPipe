@@ -66,7 +66,8 @@ LABELS (carry_judgements): a journal of Gregg's judgements keyed by the OLD page
   detections: a new identity whose old judged pages all agree on (confidence, reason, reason 2) takes that judgement UNCHANGED
   (carried_* fields record from where); disagreement is a CONFLICT - reported, never carried; an old judgement that reaches no
   detection is reported. Output: judgements.jsonl (refuses to write over a non-empty journal) + carry_report.csv - the
-  preview's mechanism (grouping_20261026/preview/build_preview.py carry_labels), generalised.
+  preview's mechanism (grouping_20261026/preview/build_preview.py carry_labels), generalised. A judgement under an id that is
+  no page row of the old version (rows renamed since) is first placed on the page row at its stored position (rows_at).
 """
 import collections
 import csv
@@ -97,8 +98,10 @@ MULT_COLS = ('multiples_id', 'multiples_name', 'multiple', 'multiplicity', 'n_id
 # the builder's extra source columns under design B (lib/catalog/wraps/builder_grouping.py writes them; tests read them)
 SOURCE_COLS = ('group_identity_id', 'multiples_id', 'multiples_name', 'multiple', 'multiples_multiplicity',
                'multiples_n_identities', 'multiples_identities')
-CARRY_COLS = ('new_source', 'new_identity_id', 'n_detections', 'old_sources', 'outcome', 'verdicts')   # production's
-#                                                       carry report (deep_carry_judgements.py) + the stable identity ID
+# production's carry report (deep_carry_judgements.py) + the stable identity ID + how a judgement was placed by its position
+CARRY_COLS = ('new_source', 'new_identity_id', 'n_detections', 'old_sources', 'outcome', 'verdicts', 'position_row',
+              'position_band', 'sep_arcmin', 'offset_sigma', 'offset_percentile', 'p_one_source', 'p_chance')
+REAL_VERDICTS = ('real', 'probably-real', 'lean-real')         # Gregg's labels that a rebuild must not drop
 TIER_OF = {'deep': 'deep', 'sublst': '10min', '10min': '10min'}
 csv.field_size_limit(1 << 30)
 
@@ -292,10 +295,11 @@ def _utc():
 class _Lock:
     """An exclusive flock on ``path`` held for a with-block: a second holder REFUSES (StageRefusal, naming the holder written
     into the file) - two grouping runs never share a state (review 2026-11-04, F2). ``wait_s`` > 0: poll for up to that many
-    seconds first (the per-hour 10-minute items, lib/catalog/incremental_sublst.night_lock); default 0, refuse at once."""
+    seconds first (the per-hour 10-minute items, lib/catalog/incremental_sublst.night_lock); default 0, refuse at once.
+    ``shared``: a shared flock (several holders at once, none beside an exclusive one: incremental_sublst.lst_lock)."""
 
-    def __init__(self, path, what, wait_s=0):
-        self.path, self.what, self.fd, self.wait_s = path, what, None, float(wait_s or 0)
+    def __init__(self, path, what, wait_s=0, shared=False):
+        self.path, self.what, self.fd, self.wait_s, self.shared = path, what, None, float(wait_s or 0), shared
 
     def __enter__(self):
         import fcntl
@@ -305,7 +309,7 @@ class _Lock:
         t_end = time.time() + max(0.0, self.wait_s)
         while True:
             try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(self.fd, (fcntl.LOCK_SH if self.shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
                 break
             except (BlockingIOError, PermissionError):
                 if time.time() < t_end:
@@ -337,7 +341,7 @@ def state_lock_path(state_dir, tier, stokes):
 
 
 def run_group(det, tier, stokes, out_dir, state_dir, run_label, inputs, group_mode=None, new_state=False, check=None,
-              reserved_names=None):
+              reserved_names=None, partition=None):
     """Group det (one tier and Stokes) against the saved state and replace grouping_<S>/ only when every check passed
     (review 2026-11-04, F2): the products are written into a TEMPORARY directory beside it; ``check`` (a callable (paths) ->
     [failures]: the content tests) runs there; on a failure the directory is renamed grouping_<S>.refused_<UTC> (kept for
@@ -347,6 +351,8 @@ def run_group(det, tier, stokes, out_dir, state_dir, run_label, inputs, group_mo
     reserved_names: the display names no identity here may take (default: those of the tier's other Stokes in out_dir now,
     present_names; the cross-Stokes link, lib/catalog/stokes_link.py). A run that groups both Stokes passes naming_order's
     (THE NAMING RULE).
+    partition: with group_mode 'audit', the directory whose saved state of this tier and Stokes gives the partition (the audit
+    pass's replayed grouping, grouping.group_catalog); this directory's state still gives the IDs.
     Returns (paths, summary, result) with the final paths and the table's sha1 (paths['detections_sha1'])."""
     m = mode()
     if not m.design_b:
@@ -355,12 +361,13 @@ def run_group(det, tier, stokes, out_dir, state_dir, run_label, inputs, group_mo
     with _Lock(state_lock_path(state_dir, tier, stokes), f'grouping {tier} {stokes}'):
         try:
             st = G.GroupingState.load(state_dir, tier, stokes, new=new_state)
+            part = G.GroupingState.load(partition, tier, stokes) if partition else None
         except G.GroupingRefused as e:
             raise StageRefusal(str(e)) from None
         try:
             res = G.group_catalog(det, tier, stokes, state=st, run_label=run_label, mode=group_mode,
                                   reserved_names=present_names(out_dir, other_stokes(stokes)) if reserved_names is None
-                                  else reserved_names)
+                                  else reserved_names, partition=part)
         except G.GroupingRefused as e:
             raise StageRefusal(str(e)) from None
         tmp = f'{final}.tmp.{os.getpid()}'
@@ -452,6 +459,19 @@ def builder_runner():
 
 
 UNIT_LOCK = '.grouping.lock'              # the 10-minute unit's lock in its output (the shared state's) directory
+AUDIT_SWITCH = '.audit_switch.json'       # stands while an audit pass replaces the grouping (audit_sublst._Audit.switch)
+
+
+def refuse_in_audit_switch(grouping_dir):
+    """Refuses while an audit pass's marker stands in the 10-minute grouping: the audit was cut off while it replaced it, so its
+    tables, states and records may not belong together. The same audit command puts the grouping back first."""
+    p = os.path.join(grouping_dir, AUDIT_SWITCH)
+    if not os.path.exists(p):
+        return
+    with open(p) as f:
+        m = json.load(f)
+    raise StageRefusal(f'the audit {m["audit"]} was cut off while it replaced the grouping {grouping_dir} ({p}, {m["written"]}): '
+                       f'run its command again first (with --until compare it only puts the grouping back)')
 
 
 def _latest_group_record(grouping_dir, stokes):
@@ -596,6 +616,31 @@ def covers(table_path, selected_csv, omission=None):
     if unc:
         bad.insert(0, f'S-G28 {om.uncovered(unc, selected_csv)}')
     return bad
+
+
+def omitted_in(selected_csv, cands, omission):
+    """{cand_id}: the detections of ``cands`` whose row of the builder's input ``selected_csv`` lies in an OMIT cell of
+    ``omission`` (the Omission the stage read once; the same test as covers: Omission.omitted on the row's cand_id, Stokes and
+    LST) - the rows the runner drops from the builder input, which no catalog of the build can hold. A detection of ``cands``
+    without a row in the input is not counted (the delta content test then finds it in no source); no omission: none. A row
+    of ``cands`` whose cell the table does not decide, or whose cand_id names no cell, REFUSES (StageRefusal, S-G28)."""
+    if omission is None:
+        return set()
+    want, out, unc = set(cands), set(), set()
+    with open(selected_csv, newline='') as f:
+        for r in csv.DictReader(f):
+            if r['cand_id'] not in want:
+                continue
+            try:
+                if omission.omitted(r['cand_id'], r.get('stokes'), r.get('lst', '')):
+                    out.add(r['cand_id'])
+            except _bg().Uncovered as e:
+                unc.add(e.cell)
+            except _bg().Refused as e:
+                raise StageRefusal(f'S-G28 {e}')
+    if unc:
+        raise StageRefusal(f'S-G28 {omission.uncovered(unc, selected_csv)}')
+    return out
 
 
 # =====================================================================================================================
@@ -882,17 +927,28 @@ def _lst_of(cand_id):
     return parts[1] if len(parts) >= 4 and len(parts[1]) == 3 and parts[1].endswith('h') else ''
 
 
+def _survivor_rows(d):
+    """{(source_id, band): row} of the survivors files of a catalogue directory"""
+    rows = {}
+    for p in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+        if p.endswith('_sources_survivors.csv') and not p.startswith('ALL_'):
+            with open(os.path.join(d, p), newline='') as f:
+                for r in csv.DictReader(f):
+                    rows[(r['source_id'], r['band'])] = r
+    return rows
+
+
+def _page_id(r):
+    """the page row of a survivors row: its identity_id, else its source_id"""
+    return (r.get('identity_id') or '').strip() or r['source_id']
+
+
 def _member_dets(d, with_identity=False):
     """[(page id, detection)] of a catalogue directory: every member of a survivors row (page id = identity_id, else
     source_id); a detection = dict(cand_id, band, lst, date, ra, dec) (+ name, id: the row's source_id and group_identity_id)"""
     if not os.path.isdir(d):
         return []
-    rows = {}
-    for p in sorted(os.listdir(d)):
-        if p.endswith('_sources_survivors.csv') and not p.startswith('ALL_'):
-            with open(os.path.join(d, p), newline='') as f:
-                for r in csv.DictReader(f):
-                    rows[(r['source_id'], r['band'])] = r
+    rows = _survivor_rows(d)
     out = []
     for p in sorted(os.listdir(d)):
         if p.endswith('_source_members.csv'):
@@ -905,7 +961,7 @@ def _member_dets(d, with_identity=False):
                                date=m.get('det_date', ''), ra=float(m['det_ra']), dec=float(m['det_dec']))
                     if with_identity:
                         det.update(name=r['source_id'], id=r.get('group_identity_id', ''))
-                    out.append(((r.get('identity_id') or '').strip() or r['source_id'], det))
+                    out.append((_page_id(r), det))
     return out
 
 
@@ -921,6 +977,67 @@ def page_members(cat_dirs):
                 seen.add((pg, det['cand_id']))
                 out[pg].append(det)
     return dict(out)
+
+
+def rows_at(labels, cat_dirs, P=None):
+    """The page rows of the catalogue directories at the stored positions of judgements: {id: (rows, nearest)} for ``labels``
+    {id: record with src_ra, src_dec (deg)}. ``rows``: the page rows the label may belong to, [] = none, two or more =
+    ambiguous; each a dict of CARRY_COLS' position fields.
+    The review page stored the position of ONE band row of the page (its largest S/N), so a page row is compared band row by
+    band row, with the grouping's own test of one source (core/astrometry.identity_association: probability >= P_IDENTITY
+    0.97 against the density of the other page rows there, stokes_link.background, and offset <= U_CAP 4 sigma). The record
+    holds no position error: the label takes the error of the band row it is compared with. A page row belongs to the label
+    when one of its band rows passes; the page row whose band row lies nearest is always among the candidates, so a label
+    beside its own row, which fails the density test, is ambiguous and not another row's. ``nearest``: the fields of the
+    nearest page row (for the report), {} without one within the search radius."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    from exopipe.phase3.core import astrometry as A
+    from exopipe.phase3.lib.catalog import stokes_link
+    P = P or G.Params()
+    seen = {}
+    for d in cat_dirs:
+        for k, r in _survivor_rows(d).items():
+            seen.setdefault(k, r)
+    rr = list(seen.values())
+    try:
+        ra, dec, err, snr = (np.array([float(r[k]) for r in rr]) for k in ('ra', 'dec', 'pos_err_arcsec', 'best_snr'))
+        at = {s0: (float(j['src_ra']), float(j['src_dec'])) for s0, j in labels.items()
+              if not {j.get('src_ra'), j.get('src_dec')} & {None, ''}}
+    except (KeyError, ValueError) as e:
+        raise StageRefusal(f'carry: a page row or a judgement without a usable position ({type(e).__name__}: {e}) - '
+                           f'REFUSING') from None
+    out = {s0: ([], {}) for s0 in labels}
+    if not rr or not at:
+        return out
+    pages = np.array([_page_id(r) for r in rr])
+    cov = (err ** 2)[:, None, None] * np.eye(2)[None]
+    other = A.identity_means(ra, dec, cov, np.abs(snr), np.unique(pages, return_inverse=True)[1])
+    band, lst = np.array([r['band'] for r in rr]), np.array([_lst_of(r['best_cand_id']) for r in rr])
+    tree = cKDTree(G._unit(ra, dec))
+    for s0, (ra0, de0) in at.items():
+        k = np.array(sorted(tree.query_ball_point(G._unit(np.array([ra0]), np.array([de0]))[0], G._chord(P.rnb))), int)
+        if not len(k):
+            continue
+        rho = stokes_link.background(dict(ids=pages[k], ra=ra[k], dec=dec[k], lst=lst[k], band=band[k]), other, P)
+        a = A.identity_association(ra[k], dec[k], cov[k], np.full(len(k), ra0), np.full(len(k), de0), cov[k], rho, P.prof_ws,
+                                   P.floor, P.p_thr, P.u_cap)
+
+        def fields(i):
+            return dict(position_row=str(pages[k[i]]), position_band=str(band[k[i]]),
+                        sep_arcmin='%.3f' % (a['offset_arcsec'][i] / 60.0), offset_sigma='%.3f' % a['u'][i],
+                        offset_percentile='%.2f' % A.offset_pct_profile(a['u'][i], P.prof_ws), p_one_source='%.6f' % a['p'][i],
+                        p_chance='%.3g' % A.p_chance_ellipse(rho[i], a['u'][i], a['detS'][i]))
+        best = {}                                        # page row -> its band row: the one of highest probability
+        for i in np.flatnonzero(a['associated']):
+            pg = pages[k[i]]
+            if pg not in best or a['p'][i] > a['p'][best[pg]]:
+                best[pg] = i
+        near = int(np.argmin(a['offset_arcsec']))
+        if best:
+            best.setdefault(pages[k[near]], near)
+        out[s0] = ([fields(best[pg]) for pg in sorted(best)], fields(near))
+    return out
 
 
 def identities_of_catalogs(cat_dirs):
@@ -982,6 +1099,7 @@ class _Matcher:
 
 _VERDICT_KEYS = ('judge_confidence', 'judge_fp_reason', 'judge_fp_reason_2')
 MERGE_CONFLICTS = 'merge_conflicts.jsonl'      # = lib/serve/label_identity.MERGE_CONFLICTS
+LOST_CONFLICT = 'old merge conflict reached no new detection'
 
 
 def _verdict(r):
@@ -1029,6 +1147,17 @@ def _open_conflicts(journal, J):
     return {s0: r for s0, r in last.items() if not conflict_settled(r, [J[s0]] if s0 in J else [])}
 
 
+def _placed_conflicts(old_conf, row_of):
+    """The unsettled merge-conflict records of _open_conflicts by page row: one kept under a former id goes to the row that the
+    judgements of the same id were placed on (row_of, _placed_judgements), so that a judgement never leaves its conflict. The
+    record of a row that several reach lists the verdicts of all."""
+    out = {}
+    for s0, r in sorted(old_conf.items()):
+        row = row_of.get(s0, s0)
+        out[row] = dict(r, verdicts=(out[row]['verdicts'] if row in out else []) + r.get('verdicts', []))
+    return out
+
+
 def _latest_state(path):
     """{source_id: its latest source-scope record} of a journal file (classify sets, retract clears; any writer, carried or not)
     - the state the review server shows"""
@@ -1047,8 +1176,39 @@ def _latest_state(path):
     return st
 
 
+def _placed_judgements(raw, J, old_members, cat_dirs):
+    """The judgements J of a journal (its lines ``raw``) with every one whose id is no page row of the old version moved to the
+    page row at its stored position (rows_at): (J, at, row_of, newest) - ``at`` rows_at's answer for each such id, ``row_of``
+    {id: its one page row} (also for an id whose judgement was retracted), ``newest`` {page row: the id whose judgement it now
+    holds}: of the row's own and the moved ones the last given (the journal's lines are in order of time)."""
+    line_no, given = {}, {}
+    for i, ln in enumerate(raw):
+        r = json.loads(ln) if ln.strip() else {}
+        if r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
+            line_no[r['source_id']] = i
+            if r['source_id'] not in old_members:
+                given[r['source_id']] = r
+    at = rows_at(given, cat_dirs) if given else {}
+    row_of = {s0: rows[0]['position_row'] for s0, (rows, _near) in at.items() if len(rows) == 1}
+    ids = collections.defaultdict(list)
+    for s0 in J:
+        ids[row_of.get(s0, s0)].append(s0)
+    newest = {row: max(ids[row], key=line_no.get) for row in set(row_of.values()) if row in ids}
+    out = {s0: r for s0, r in J.items() if s0 not in row_of}
+    out.update({row: J[s0] for row, s0 in newest.items()})
+    return out, at, row_of, newest
+
+
+WAYS_OUT = ('Two ways out for each, on the reviewer\'s word: RETRACT it (append to that journal a line with action "retract", scope '
+            '"source" and the id above as source_id; the page itself has no such button), or MOVE it (label the page row it '
+            'belongs to on the served page, then retract this one). Then run the step again')
+WAYS_OUT_CONFLICT = ('. A merge conflict is kept in %s beside that journal: to RETRACT it, append there a line with the id above as '
+                     'source_id and an empty list as "verdicts"; to MOVE it, append its line under the id of the page row it '
+                     'belongs to first' % MERGE_CONFLICTS)
+
+
 def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', carried_from_run='', on_page=None,
-                     lines=None, append=False, since=0):
+                     lines=None, append=False, since=0, old_catalogs=None, check=False, explain=None):
     """Carry the judgements of ``journal`` (judgements.jsonl, keyed by the OLD page ids) to the NEW identities by member
     detections - the existing carry rule (exopipe_ops deep_carry_judgements.py; the preview's carry_labels): ``old_members`` =
     {old page id: [detection dicts: cand_id, band, lst, date, ra, dec]} (the membership the judgements were made on, e.g.
@@ -1065,7 +1225,9 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     reported. An UNSETTLED merge conflict of the old labels directory (<dirname(journal)>/merge_conflicts.jsonl, the newest
     record of an old page; label_identity.conflict_settled against that page's final verdict) is carried like a judgement:
     its verdicts join those of the old pages reaching the same new identity, so the new identity is a CONFLICT again, its
-    record listing every verdict - the ambiguity lasts until a reviewer judges the page, never dropped by a rebuild.
+    record listing every verdict - the ambiguity lasts until a reviewer judges the page, never dropped by a rebuild. With
+    ``old_catalogs`` (below) it follows the judgements of its id to their page row, and one that lists a real-type verdict and
+    reaches no new detection refuses as such a judgement does.
     Writes out_dir/judgements.jsonl and out_dir/carry_report.csv (production's columns + new_identity_id).
     append=False: the SEED carry - it REFUSES a non-empty journal (the carry only seeds).
     append=True (review 2026-11-04, F1): ``lines`` is the FULL old journal and ``since`` the number of its lines the seed carry
@@ -1074,12 +1236,27 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     one verdict -> a carried classify (unless it already holds exactly that verdict, those old pages and that note); a disagreement -> a CONFLICT row and, when the
     identity holds a carried judgement, a retract (never an override: the outcome does not depend on when a label was made);
     no judged page left (all retracted) -> a retract of its carried judgement. An identity judged directly on the new page (a
-    record without carried_from_run) is never overridden ('not carried: judged on the new page'). Returns the counts."""
+    record without carried_from_run) is never overridden ('not carried: judged on the new page'). Returns the counts.
+    ``old_catalogs`` (the catalogue directories of the old pages): a judgement whose id is no key of old_members - the page
+    renamed its rows after it was given - counts as one of the page row at its stored position (rows_at) and goes on from
+    there by that row's detections; of a row's own and the so placed judgements the newest line of the journal is carried
+    (carried_by_position names the id it was given under), the report names the others. One that fits no page row or more
+    than one is not carried: reported with the row(s) and the numbers. And no real-type judgement (REAL_VERDICTS) is
+    dropped: the seed carry REFUSES, nothing written, when one reaches no new detection for any reason. An append does so
+    with ``check``: it writes nothing at all, and the switch runs it before it switches (serve.journals.sublst_carry_between);
+    without it, after the switch, the append reports and counts it (real_unmatched). The refusal names the id the judgement
+    was given under, its page row, why each of the row's detections left - ``explain``, a function [cand_id] -> {cand_id: why}
+    - and the two ways out."""
     newdets = table_detections(new) if isinstance(new, str) else list(new)
     match = _Matcher(newdets)
     raw = lines if lines is not None else open(journal).read().splitlines()
     J = read_journal(None, lines=raw)
     old_conf = _open_conflicts(journal, J)               # old page -> its unsettled merge-conflict record
+    J0, at, row_of, newest, placed_conf = J, {}, {}, {}, []
+    if old_catalogs is not None:
+        J, at, row_of, newest = _placed_judgements(raw, J, old_members, old_catalogs)
+        placed_conf = sorted(set(old_conf) & set(row_of))
+        old_conf = _placed_conflicts(old_conf, row_of)
     touched_pages = set()
     if append:
         for ln in raw[since:]:
@@ -1087,6 +1264,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                 sid = json.loads(ln).get('source_id')
                 if sid:
                     touched_pages.add(sid)
+        touched_pages |= {row_of[s0] for s0 in touched_pages if s0 in row_of}
         touched_pages |= set(old_conf)                   # re-derived each time (an identical record is not written twice)
     reach = {}                                           # old page -> {(name, id): shared detections}
     for s0 in sorted(set(J) | touched_pages | set(old_conf)):
@@ -1114,8 +1292,11 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                  judge_note=human_note(J[s0].get('judge_note', '')))
         if queue_name:
             r['queue_name'] = queue_name
-        for k in ('src_ra', 'src_dec'):
+        for k in ('src_ra', 'src_dec', 'carried_by_position'):
             r.pop(k, None)
+        by = [newest[o] for o in sorted(olds) if newest.get(o, o) != o]
+        if by:
+            r['carried_by_position'] = ';'.join(by)
         return r
 
     def retract_record(name, iid, why):
@@ -1123,7 +1304,8 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                     group_identity_id=iid, retract_carried_from_run=carried_from_run, retract_reason=why)
 
     recs, rows, conflicts = [], [], []
-    os.makedirs(out_dir, exist_ok=True)
+    if not check:
+        os.makedirs(out_dir, exist_ok=True)
     jp, rp = os.path.join(out_dir, 'judgements.jsonl'), os.path.join(out_dir, 'carry_report.csv')
     cnt = collections.Counter()
     if not append:
@@ -1136,11 +1318,41 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         targets = sorted({n for p in touched_pages for n in reach.get(p, ())})
         cur = _latest_state(jp)
         done = set()
-        if os.path.exists(rp):
+        if os.path.exists(rp) and not check:             # one listed as another verdict's can be a real-type one now
             with open(rp, newline='') as f:
                 done = {r['old_sources'] for r in csv.DictReader(f) if r['outcome'].startswith('old judgement')}
         unmatched = [s0 for s0 in sorted(touched_pages) if s0 in J and not reach[s0] and s0 not in done]
+    real_unmatched = [s0 for s0 in unmatched if J[s0].get('judge_confidence') in REAL_VERDICTS]
     lost_conf = [s0 for s0 in sorted(old_conf) if not reach[s0]]
+    real_conf = [s0 for s0 in lost_conf if s0 not in real_unmatched
+                 and any(v.get('judge_confidence') in REAL_VERDICTS for v in old_conf[s0].get('verdicts', []))]
+
+    def why_unmatched(s0):
+        rows_, near = at.get(s0, ([], {}))
+        if s0 in real_conf:
+            return LOST_CONFLICT, [{}]
+        if s0 in old_members:
+            return 'old judgement reached no new detection', [{}]
+        if len(rows_) > 1:
+            return 'old judgement AMBIGUOUS: %d page rows at its stored position - not carried' % len(rows_), rows_
+        return 'old judgement reached no new detection' + (
+            ': no page row at its stored position' if near else ': no page row has its id, none lies near a stored position'
+            if s0 in at else ''), [near]
+    if (real_unmatched or real_conf) and old_catalogs is not None and (check or not append):
+        dets = {s0: [d['cand_id'] for d in old_members.get(s0, [])] for s0 in real_unmatched + real_conf}
+        left = explain(sorted(set(sum(dets.values(), [])))) if explain and any(dets.values()) else {}
+        raise StageRefusal('%d real-type judgement(s) of %s would be dropped, nothing written - REFUSING: %s. %s' % (
+            len(dets), journal, '; '.join('%s (%s): %s%s%s' % (
+                newest.get(s0, s0), '|'.join(v.get('judge_confidence') or '' for v in old_conf[s0]['verdicts'])
+                if s0 in real_conf else J[s0]['judge_confidence'], why_unmatched(s0)[0], ''.join(
+                    ' [%s %s: %s arcmin, %s sigma, probability of one source %s]' % tuple(c[k] for k in (
+                        'position_row', 'position_band', 'sep_arcmin', 'offset_sigma', 'p_one_source'))
+                    for c in why_unmatched(s0)[1] if c),
+                ' - page row %s: %s' % (s0, ', '.join('%s %s' % (c, left.get(c, 'reason not read')) for c in dets[s0]))
+                if dets[s0] else '') for s0 in dets),
+            WAYS_OUT + (WAYS_OUT_CONFLICT if real_conf else '')))
+    if check:
+        return {}
     have_conf = set()
     if append and os.path.exists(os.path.join(out_dir, MERGE_CONFLICTS)):
         with open(os.path.join(out_dir, MERGE_CONFLICTS)) as f:
@@ -1164,7 +1376,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                              verdicts='|'.join('/'.join(str(x) for x in v) for v in sorted(kinds if prior else verdicts,
                                                                                                key=str))))
             vs, seen = [], set()
-            for v in [dict({k: J[s0].get(k, '') or '' for k in _VERDICT_KEYS + ('judge_note',)}, source=s0,
+            for v in [dict({k: J[s0].get(k, '') or '' for k in _VERDICT_KEYS + ('judge_note',)}, source=newest.get(s0, s0),
                            identity=J[s0].get('group_identity_id', ''), ts=J[s0].get('ts', '')) for s0 in sorted(olds)
                       if s0 in J] + [dict(v) for v in prior]:
                 k = _vnorm(v) + (v.get('source', ''), v.get('identity', ''), str(v.get('ts', '')))
@@ -1196,7 +1408,8 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         # detections, identity, detection count) are compared directly, so a record is written exactly when it was before.
         if now_rec is not None and _verdict(now_rec) == _verdict(r) and \
                 all(now_rec.get(k) == r.get(k) for k in ('carried_from_run', 'carried_from_source', 'shared_detections',
-                                                         'group_identity_id', 'new_source_detections')) and \
+                                                         'group_identity_id', 'new_source_detections',
+                                                         'carried_by_position')) and \
                 now_rec.get('judge_note', '') == r.get('judge_note', ''):
             cnt['unchanged'] += 1
             continue
@@ -1204,11 +1417,21 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         rows.append(dict(base, outcome='carried', verdicts='/'.join(str(x) for x in _verdict(r))))
         cnt['carried'] += 1
     for s0 in unmatched:
-        rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=s0,
-                         outcome='old judgement reached no new detection', verdicts=J[s0].get('judge_confidence', '')))
+        outcome, cands = why_unmatched(s0)
+        for c in cands:
+            rows.append(dict(c, new_source='', new_identity_id='', n_detections=0, old_sources=s0, outcome=outcome,
+                             verdicts=J[s0].get('judge_confidence', '')))
+    by_position = [s0 for s0 in sorted(J0) if s0 in row_of and (not append or {s0, row_of[s0]} & touched_pages)]
+    for s0 in by_position:
+        rows.append(dict(at[s0][0][0], new_source='', new_identity_id='', n_detections=0, old_sources=s0,
+                         outcome='placed on page row %s by its position' % row_of[s0] + (
+                             '' if newest[row_of[s0]] == s0 else ', not carried: the row has a newer judgement'),
+                         verdicts=J0[s0].get('judge_confidence', '')))
+    for s0 in placed_conf if not append else ():
+        rows.append(dict(at[s0][0][0], new_source='', new_identity_id='', n_detections=0, old_sources=s0,
+                         outcome='old merge conflict placed on page row %s by its position' % row_of[s0], verdicts=''))
     for s0 in lost_conf:
-        rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=s0,
-                         outcome='old merge conflict reached no new detection',
+        rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=s0, outcome=LOST_CONFLICT,
                          verdicts='|'.join('/'.join(_vnorm(v)) for v in old_conf[s0].get('verdicts', []))))
     with open(jp, 'a' if append else 'w') as f:
         for r in recs:
@@ -1222,7 +1445,8 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
             csv.DictWriter(f, fieldnames=list(CARRY_COLS)).writerows(rows)
     else:
         _write_csv(rp, CARRY_COLS, rows)
-    return dict(judged_old=len(J), carried=cnt['carried'], conflicts=cnt['conflicts'], unmatched=len(unmatched),
+    return dict(judged_old=len(J0), carried=cnt['carried'], conflicts=cnt['conflicts'], unmatched=len(unmatched),
+                real_unmatched=len(real_unmatched), placed_by_position=len(by_position),
                 new_identities_touched=len(targets), retracted=cnt['retracted'], unchanged=cnt['unchanged'],
                 judged_on_new_page=cnt['own'], lines=len(raw), between_lines=(len(raw) - since) if append else 0,
                 ambiguous_kept=len(conflicts), conflicts_carried=sum(1 for r in conflicts if r.get('carried_conflict_from')),
@@ -1242,9 +1466,13 @@ def add_arguments(p):
     p.add_argument('--group-new-state', action='store_true',
                    help='the first grouping run of a tier and Stokes: start the stable IDs (refused where a state exists; '
                         'without it a missing state refuses - IDs never restart at 1 silently)')
-    p.add_argument('--group-mode', choices=('batch', 'incremental', 'regroup'),
+    p.add_argument('--group-mode', choices=('batch', 'incremental', 'regroup', 'audit'),
                    help="grouping.group_catalog mode: default 'batch' for a new state, else 'incremental' (pure appends; a "
-                        "re-searched window refuses, naming 'regroup'); 'regroup' recomputes the partition and carries the IDs")
+                        "re-searched window refuses, naming 'regroup'); 'regroup' recomputes the partition and carries the IDs; "
+                        "'audit' takes the partition of --group-partition and carries the IDs (the audit pass, --audit)")
+    p.add_argument('--group-partition', metavar='DIR',
+                   help="--group-mode audit: the grouping directory whose saved state gives the partition (the audit pass's "
+                        'replayed grouping; it must hold exactly the detections grouped here)')
     p.add_argument('--group-omission', metavar='DIR|CSV',
                    help='tier sublst (required): the deep-omission decision table the grouping input is filtered by - the '
                         '10-minute omit stage\'s --out (`--tier sublst --stages omit --lsts <every grouped LST> --out DIR`: '
@@ -1473,6 +1701,201 @@ def grouping_omission(grouping_dir, stokes=('I', 'V')):
         raise StageRefusal(f'S-G28 the table the grouping {grouping_dir} recorded: {e}')
 
 
+def present_floor_list(grouping_dir, stokes):
+    """The sha256 of the below-floor list (wraps/builder_grouping, module text) of the table the latest 10-minute grouping run of
+    any Stokes in ``stokes`` was made with, or was refused for not having (its record's meta 'floor_list'); '' without one, or
+    without a grouping. From the records only."""
+    for S in stokes:
+        try:
+            sha = (_latest_group_record(grouping_dir, S)[2].get('meta') or {}).get('floor_list')
+        except StageRefusal:                      # no grouping of this Stokes yet
+            continue
+        if sha:
+            return sha
+    return ''
+
+
+def nights_left_out(grouping_dir):
+    """[(LST, night directory)] that the switch's regroup left out of the 10-minute grouping (switch_nights) and that no later run
+    has taken in: the latest run's meta 'nights_left_out', kept from run to run as the below-floor list is. [] without any."""
+    out = []
+    for S in ('I', 'V'):
+        try:
+            m = _latest_group_record(grouping_dir, S)[2].get('meta') or {}
+        except StageRefusal:                      # no grouping of this Stokes yet
+            continue
+        out += [(L, os.path.abspath(D)) for L, D in m.get('nights_left_out') or []]
+    return sorted(set(out))
+
+
+def switch_nights(present, cfg=None):
+    """([(LST, night directory)] the switch's regroup takes in, [(LST, night directory)] it leaves out) of the present grouping's
+    record ``present``: its night directories in their order, without those of search_sublst.SWITCH_NIGHTS_LEFT_OUT."""
+    skip = {(L, n) for L, ns in (cfg or _cfg()).search_sublst.SWITCH_NIGHTS_LEFT_OUT.items() for n in ns}
+    m = present.get('meta') or {}
+    nd = [(L, os.path.abspath(D)) for L, D in m.get('input_nights') or []]
+    before = [(L, os.path.abspath(D)) for L, D in m.get('nights_left_out') or []]
+    off = [x for x in nd if (x[0], os.path.basename(x[1])) in skip]
+    return [x for x in nd if x not in off], sorted(set(before + off))
+
+
+# ---- THE 10-MINUTE SWITCH'S REGROUP (docs/specs/tenmin_switch.md, route R1) --------------------------------------------
+# After the promotion of the re-searched cells, the all-nights rebuild of the re-searched LSTs and the re-rate (the splice,
+# lib/catalog/deep_omission.splice_tenmin), the tier-wide grouping is recomputed once in regroup mode over every LST's
+# catalog directory and the present grouping's night directories, filtered by the splice table. Under its key the run
+# regroups EXACTLY those inputs (regroup_key_refusal) while holding the per-hour items' lock; a run that does not end done
+# leaves the grouping standing on the record it replaced (incremental_sublst._keep_last_done, as a per-hour item does).
+REGROUP_KEY = 'catalog:sublst:regroup'        # its allowance key (cli.PERHOUR_BACKFILLS)
+REGROUP_REPLACED = 'replaced'                 # _records/catalog/<this>/: the present record the regroup replaced, kept
+
+
+def regroup_present(out):
+    """(record path, its bytes, the record) of the present 10-minute grouping in ``out``, as the switch's regroup replaces
+    it: the LATEST group record of Stokes I and of Stokes V must be ONE record (one run grouped both), done, with both tables
+    as it recorded them (recorded_table). StageRefusal otherwise."""
+    ri, rv = _latest_group_record(out, 'I'), _latest_group_record(out, 'V')
+    if ri[1] != rv[1]:
+        raise StageRefusal(f'the latest Stokes I and V groupings in {out} are different records ({os.path.basename(ri[1])}, '
+                           f'{os.path.basename(rv[1])}): the regroup replaces one grouping of both Stokes')
+    for S in ('I', 'V'):
+        recorded_table(out, S, _rec=ri)
+    with open(ri[1], 'rb') as f:
+        data = f.read()
+    rec = json.loads(data.decode('utf-8'))
+    if rec != ri[2]:
+        raise StageRefusal(f'{ri[1]} changed while it was read')
+    return ri[1], data, rec
+
+
+def _kv_dirs(vals, what):
+    out = []
+    for x in vals or []:
+        if '=' not in x:
+            raise StageRefusal(f'{what} {x!r}: LST=DIR')
+        from exopipe.phase3.core import cells
+        k, v = x.split('=', 1)
+        out.append((cells.parse_lst(k), os.path.abspath(v)))
+    return out
+
+
+def regroup_key_refusal(args, out, lsts, stokes, present, cfg=None):
+    """Under the switch's regroup key (REGROUP_KEY): None when this run regroups exactly the present grouping's inputs on
+    the switch's splice table, else the reason. ``present``: regroup_present's record.
+    (1) --out is the 10-minute grouping directory (sublst_dir); every LST (no --lsts) and both Stokes are grouped;
+    (2) --group-lst-dir names every LST once, each its catalog directory (lib/catalog/tier_sublst.lst_catalog_dir);
+    (3) --group-night-dir is the present record's night directories exactly, in their order, without the nights the switch leaves
+        out (switch_nights); none of those has rows in its LST's catalog directory;
+    (4) --group-omission is the splice table (<paths.TRANSIENTS_ROOT>/deep_omission.SPLICE_DIR/deep_omission.csv) as its
+        splice record (deep_omission.SPLICE_RECORD) names it, the record's parent is the table the present grouping
+        recorded, its content test passes (deep_omission.splice_check), and each re-rated LST's --group-lst-dir is the
+        directory the splice rated, holding the finished all-nights rebuild (tier_sublst.allnights_built_refusal);
+    (5) O1: no (LST, night) of a night directory has rows in that LST's catalog directory (the night would be grouped twice);
+    (6) every cell of those directories holds exactly the detections the splice table's coverage record lists for it, and
+        every covered cell with detections is among them - the table rated exactly what is grouped (it keeps the verdicts of
+        the nights left out: their cells are the only ones it may hold beyond it);
+    (7) the splice table's below-floor list was made for exactly those directories, from their tables as they are now
+        (deep_omission.floor_refusal): no detection below the elevation floor is grouped, whichever directory it is in."""
+    from exopipe.phase3.core import cells
+    from exopipe.phase3.lib.catalog import deep_omission as DO
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    cfg = cfg or _cfg()
+    if os.path.abspath(out) != os.path.abspath(sublst_dir(cfg)):
+        return f'--out {out} is not the 10-minute grouping directory {sublst_dir(cfg)}'
+    if list(lsts) != list(cells.LSTS) or list(stokes) != ['I', 'V']:
+        return f'the regroup groups every LST and both Stokes (LSTs {",".join(lsts)}; Stokes {",".join(stokes)})'
+    ld = _kv_dirs(getattr(args, 'group_lst_dir', None), '--group-lst-dir')
+    arm = cfg.catalog_sublst.ARM
+    want = [(L, os.path.abspath(TS.lst_catalog_dir(L, arm))) for L in cells.LSTS]
+    if sorted(ld) != want:
+        bad = sorted(set(ld) ^ set(want))
+        return ('--group-lst-dir must name every LST once, each its catalog directory: ' +
+                '; '.join(f'{L}={D}' + (' (not given)' if (L, D) in want else ' (not its catalog directory)')
+                          for L, D in bad[:6]))
+    ld = dict(ld)
+    nd = _kv_dirs(getattr(args, 'group_night_dir', None), '--group-night-dir')
+    pn, left = switch_nights(present, cfg)
+    if nd != pn:
+        return (f'--group-night-dir must be the present grouping\'s {len(pn)} night director(ies) exactly, in order'
+                + (f', without the {len(left)} the switch leaves out ({", ".join(f"{L} {os.path.basename(D)}" for L, D in left)})'
+                   if left else '') + f' (given {len(nd)}; first difference: ' + next((f'#{i + 1} {a} vs {b}' for i, (a, b) in
+                                                                 enumerate(zip(nd + [None] * len(pn), pn + [None] * len(nd)))
+                                                                 if a != b), '?') + ')')
+    om = omission_of(getattr(args, 'group_omission', None))
+    sdir = os.path.join(cfg.paths.TRANSIENTS_ROOT, DO.SPLICE_DIR)
+    if om.path != os.path.join(sdir, OMISSION_TABLE):
+        return f'--group-omission {om.path} is not the switch\'s splice table {os.path.join(sdir, OMISSION_TABLE)}'
+    rp = os.path.join(sdir, DO.SPLICE_RECORD)
+    try:
+        with open(rp) as f:
+            srec = json.load(f)
+    except (OSError, ValueError) as e:
+        return f'the splice record {rp}: {type(e).__name__}: {e}'
+    if srec.get('table') != om.ref():
+        return f'the splice record {rp} names another table than {om.path} as it is now (path or sha256)'
+    keys = ('path', 'sha256', 'cells_path', 'cells_sha256')
+    pref = {k: ((present.get('meta') or {}).get('omission') or {}).get(k) for k in keys}
+    if {k: (srec.get('parent') or {}).get(k) for k in keys} != pref:
+        return (f'the splice was made from {(srec.get("parent") or {}).get("path")} (sha256 '
+                f'{str((srec.get("parent") or {}).get("sha256"))[:12]}), not from the table the present grouping recorded '
+                f'({pref["path"]}, sha256 {str(pref["sha256"])[:12]}): splice again from the present table')
+    msgs, _n, _d = DO.splice_check(rp)
+    if msgs:
+        return f'the splice\'s content test fails: {"; ".join(msgs[:3])}'
+    for L in srec.get('lsts') or []:
+        sd = os.path.abspath((srec.get('lst_dirs') or {}).get(L) or '')
+        if sd != ld.get(L):
+            return f'{L}: the splice rated {sd or "no directory"}, the regroup is given {ld.get(L)}'
+        why = TS.allnights_built_refusal(sd)
+        if why:
+            return f'{L}: {why}'
+    reader, have, mine = DO.Reader(), collections.Counter(), {}
+    for L, D in sorted(ld.items()) + nd:
+        n, bad = DO.dir_cells(D, reader)
+        if bad:
+            return f'{D}: {len(bad)} detection(s) whose cand_id names no cell, e.g. {bad[0]}'
+        mine[(L, D)] = n
+        for k, v in n.items():
+            have[k] += v
+    twice = sorted({(L, k[2]) for L, D in nd for k in mine[(L, D)] if any(c[2] == k[2] for c in mine[(L, ld[L])])})
+    if twice:
+        return ('O1: night(s) of a --group-night-dir with rows in the LST\'s catalog directory (they would be grouped twice): '
+                + ', '.join(f'{L} {n}' for L, n in twice[:8]))
+    off = {(L, os.path.basename(D)) for L, D in left}
+    kept = sorted({(k[0], k[2]) for k in have} & off)
+    if kept:
+        return ('night(s) the switch leaves out with rows in the LST\'s catalog directory: '
+                + ', '.join(f'{L} {n}' for L, n in kept))
+    cov = {k: int(v or 0) for k, v in om.detections.items() if (k[0], k[2]) not in off}
+    diff = sorted(k for k in set(have) | {k for k, v in cov.items() if v} if have.get(k, 0) != cov.get(k, 0))
+    if diff:
+        return (f'{len(diff)} cell(s) whose detections in the grouped directories differ from the splice table\'s coverage '
+                f'record (the table did not rate what is grouped): ' + ', '.join(
+                    f'{"_".join(k)} {have.get(k, 0)} vs {cov.get(k, "not covered")}' for k in diff[:6]))
+    return DO.floor_refusal(srec, ld, nd)
+
+
+def _regroup_checked(args, out, lsts, stokes, held):
+    """The switch's regroup under its key, before its unit: the items' lock ``held`` (incremental_sublst.night_lock, no
+    wait) taken, the present record read (regroup_present) and the run checked (regroup_key_refusal). Refuses
+    (record.Refusal, no unit record) otherwise. Returns regroup_present's (path, bytes, record)."""
+    from exopipe.phase3.core.record import Refusal
+    why = None
+    if os.path.abspath(out) != os.path.abspath(sublst_dir()):
+        why = f'--out {out} is not the 10-minute grouping directory {sublst_dir()}'
+    else:
+        try:
+            if held is not None:
+                held.__enter__()
+            present = regroup_present(out)
+            why = regroup_key_refusal(args, out, lsts, stokes, present[2])
+        except StageRefusal as e:
+            why = str(e)
+    if why:
+        why = why[:-len(' - REFUSING')] if why.endswith(' - REFUSING') else why
+        raise Refusal(f'the 10-minute switch\'s regroup under its key {REGROUP_KEY!r}: {why} - REFUSING')
+    return present
+
+
 def run(args, run):
     """`exopipe3 catalog --tier sublst --stages group`: one unit '<label>.group' grouping each Stokes of the cumulative - the
     published LST runs of --lsts (default: every LST), or --group-input DIR."""
@@ -1484,37 +1907,80 @@ def run(args, run):
     from exopipe.phase3.core import cells
     raw = getattr(args, 'lsts', None)
     lsts = [cells.parse_lst(x) for x in cells.expand(raw or ','.join(cells.LSTS), universe=cells.LSTS, kind='LST')]
+    key = getattr(_cfg(), 'allow_key', None) == REGROUP_KEY
     if run.dry_run:
+        if key:                               # the key's checks read only: the dry run refuses as the run would
+            _regroup_checked(args, out, lsts, stokes, None)
         print(f'[{label}.{STAGE}] tier sublst: grouping {m!r}; input '
               + (src if src else f'the published LST runs {lsts[0]}..{lsts[-1]} ({len(lsts)})')
               + f' after the deep omission {getattr(args, "group_omission", None) or "(none named: the unit refuses, S-G28)"}'
-              + f'; out {out} (state in the same directory); Stokes {",".join(stokes)}')
+              + f'; out {out} (state in the same directory); Stokes {",".join(stokes)}'
+              + (f'; the switch\'s regroup ({REGROUP_KEY!r}): its checks pass now' if key else ''))
         return 0
     from exopipe.phase3.core.record import NoInput
-    with run.unit(f'{label}.{STAGE}', tier='sublst', stage=STAGE) as u:
-        u.meta['mode'] = m.as_dict()
-        u.meta['stokes'] = stokes
-        if not m.design_b:
-            raise NoInput("catalog_grouping.GROUPING = 'production': production groups per LST in the builder and joins LSTs "
-                          "by J-name (the parity file) - no grouping stage")
-        lock = _Lock(os.path.join(out, UNIT_LOCK), 'the 10-minute grouping')
-        try:
-            lock.__enter__()                  # the whole unit: one grouping of the shared 10-minute state at a time (F2)
-        except StageRefusal as e:
-            u.refuse(str(e))
-        try:
-            _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells)
-        finally:
-            lock.__exit__()
+    held = present = u = None
+    if key:
+        from exopipe.phase3.lib.catalog import incremental_sublst as IS
+        held = IS.night_lock(out, 0, "the 10-minute switch's regroup")
+    try:
+        if key:
+            present = _regroup_checked(args, out, lsts, stokes, held)
+            kept = os.path.join(os.path.dirname(present[0]), REGROUP_REPLACED,
+                                f'{os.path.basename(present[0])[:-5]}.{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.json')
+            placement.make_dirs(os.path.dirname(kept))
+            with placement.atomic(kept) as tmp, open(tmp, 'wb') as f:
+                f.write(present[1])
+        with run.unit(f'{label}.{STAGE}', tier='sublst', stage=STAGE) as u:
+            u.meta['mode'] = m.as_dict()
+            u.meta['stokes'] = stokes
+            if key:                           # what the regroup replaced (the content test of the switch reads it)
+                u.meta['switch_regroup'] = dict(replaced=present[0], replaced_sha256=hashlib.sha256(present[1]).hexdigest(),
+                                                replaced_kept=kept, replaced_omission=present[2]['meta']['omission']['path'],
+                                                replaced_omission_sha256=present[2]['meta']['omission']['sha256'])
+                u.meta['nights_left_out'] = [list(x) for x in switch_nights(present[2])[1]]
+            if not m.design_b:
+                raise NoInput("catalog_grouping.GROUPING = 'production': production groups per LST in the builder and joins "
+                              "LSTs by J-name (the parity file) - no grouping stage")
+            lock = _Lock(os.path.join(out, UNIT_LOCK), 'the 10-minute grouping')
+            try:
+                if getattr(args, 'group_mode', None) != 'audit':
+                    refuse_in_audit_switch(out)
+                lock.__enter__()              # the whole unit: one grouping of the shared 10-minute state at a time (F2)
+            except StageRefusal as e:
+                u.refuse(str(e))
+            try:
+                _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells)
+            finally:
+                lock.__exit__()
+    finally:
+        if key and present is not None and (u is None or u.status != 'done'):
+            from exopipe.phase3.lib.catalog import incremental_sublst as IS
+            moved = IS._keep_last_done(out, u, present[:2])
+            print(f'the switch\'s regroup ended {u.status if u is not None else "before its unit"}: its record moved to '
+                  f'{moved}; the grouping stands on {present[0]} as it was', flush=True)
+        if held is not None:
+            held.__exit__()
     return None
 
 
 def _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells):
     """the body of the 10-minute group unit (run holds the unit lock)"""
     try:
+        off = [tuple(x) for x in u.meta.get('nights_left_out') or nights_left_out(out)]
+        if off:
+            u.meta['nights_left_out'] = [list(x) for x in off]      # as the list: kept in the record of a refused run too
+        had = present_floor_list(out, ('I', 'V'))
+        if had:
+            u.meta['floor_list'] = had            # kept in the record of a refused run too
         omission = omission_of(getattr(args, 'group_omission', None))
-        u.add_input(omission.path)
-        u.add_input(omission.cells_path)
+        if omission.floor_sha256:
+            u.meta['floor_list'] = omission.floor_sha256
+        elif had:
+            raise StageRefusal(f'S-G28 {omission.path} has no below-floor list, the table of the present grouping has one (sha256 '
+                               f'{had[:12]}): the detections below the elevation floor it drops would come back - run the omit '
+                               f'stage again - REFUSING')
+        for p in omission.files():
+            u.add_input(p)
         if src:
             for n in ('master_catalog.csv', 'pertie_detections.csv'):
                 u.add_input(os.path.join(src, n))
@@ -1537,6 +2003,12 @@ def _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells):
             u.meta['input'] = {L: R for L, R in runs.items()}
             if nd:
                 u.meta['input_nights'] = [[L, D] for L, D in nd]
+            left = [list(x) for x in off if x not in nd]
+            if left:                              # until a run takes them in
+                u.meta['nights_left_out'] = left
+                u.note('nights left out of the grouping since the 10-minute switch: ' + ', '.join(f'{L} {D}' for L, D in left))
+            else:
+                u.meta.pop('nights_left_out', None)
             for R in list(runs.values()) + [D for _, D in nd]:
                 u.add_input(os.path.join(R, 'master_catalog.csv'))
                 u.add_input(_pertie_of(R))
@@ -1566,7 +2038,8 @@ def _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells):
                                           group_mode=getattr(args, 'group_mode', None),
                                           new_state=bool(getattr(args, 'group_new_state', False)),
                                           check=lambda pp, S=S: TG.failures(pp, tier='10min', stokes=S, input=mc),
-                                          reserved_names=reserved.get(S))
+                                          reserved_names=reserved.get(S),
+                                          partition=getattr(args, 'group_partition', None))
         except (StageRefusal, G.GroupingRefused) as e:
             u.refuse(f'{S}: {e}')
         u.meta.setdefault('summary', {})[S] = summ['counts']

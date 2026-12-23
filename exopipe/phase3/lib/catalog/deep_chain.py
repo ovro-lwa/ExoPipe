@@ -26,6 +26,7 @@ here, the modules are called IN PLACE unchanged, DESIGN 11.1):
 - every in-place module runs through core.legacy.run (site interpreter catalog.DEEP_PYTHON, inherited P3_* cleared, parity
   guard in the child, child code fingerprint in the unit record) with the stage's environment set explicitly.
 """
+import contextlib
 import csv
 import fnmatch
 import hashlib
@@ -43,6 +44,8 @@ from exopipe.phase3.lib.catalog import deep_binding, deep_ported, deep_records
 
 _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 CHECK_MODULE = 'exopipe.phase3.lib.catalog.conform_check'   # B-02 steps 2 and 4 (catalog_conform.MODE 'check')
+CHECK_HOLD_NOTE = 'deep conform check: the served state'     # the note and kind of the check's hold of the served
+CHECK_HOLD_KIND = 'deep-conform-check'                       # version (versions.hold; retention names a dead one)
 ENV_PREFIXES = ('P3S', 'FORK_', 'BDSF_')   # module switches blanked in the child unless the stage sets them (core.legacy.run
                                            # also clears runner.CHILD_ENV_CLEAR_PREFIXES; BDSF_ is not among those)
 CACHES = ('frame_times.csv', 'frame_beam_ratio.csv', 'frame_beam_bmaj.csv', 'fit_positions_cache.csv', 'stale_attempts.csv')
@@ -59,6 +62,7 @@ LIVE_KEYS = {
                 'DEEP_ASSOC_WORKERS', 'DEEP_LOG', 'DEEP_PYTHON', 'PARENTS_COMMAND', 'BINDING_CHECK', 'FORCED_STEP'),
     'catalog_merge': ('HARVEST_STOKES', 'HARVEST_SSH_SLEEP_S', 'HARVEST_DEST_ROOT', 'UNHARVESTED', 'TEST_BACKING_KEYS'),
     'catalog_conform': ('SIZE_STEP', 'TABLE_ELEV', 'MODE', 'DEEP_ELEV_EPOCH',   # MODE, DEEP_ELEV_EPOCH: B-02 steps 2 and 4 (the
+                        'DEEP_ELEV_FUNCTION',                                   # (and the floor's function, 2026-12-19)
                         'CONFORM_AXIS_UNDER_RULE'),                             # check judges with the epoch; 'remove' must name
                                                                                 # production's, first_unit_gates); the axis step on
                                                                                 # attempts under the size / axis rule (size_rule)
@@ -130,6 +134,17 @@ def ops_root(cfg):
 def python_for(cfg):
     """The interpreter of the in-place calls: the site PYTHON key catalog.DEEP_PYTHON (refuses when absent)."""
     return legacy.interpreter(cfg.catalog.DEEP_PYTHON)
+
+
+def leftover_check_holds(P):
+    """[(hold file, holder)] of the version the deep run's pointer ``P`` serves that a conform check took (its kind
+    CHECK_HOLD_KIND) and whose holder no longer runs (versions.alive: its pid with its start time on this host, its
+    lease on another): the leftovers of a crashed check (a hold is removed on every other exit: versions.hold's
+    finally, SIGTERM a KeyboardInterrupt in the CLI). retire() does not count them and names them in a retire reason;
+    the chain names them in the unit and removes them before it holds the version again."""
+    from exopipe.phase3.lib.serve import versions as V
+    v = V.served(P)
+    return [(p, h) for p, h in v.holds() if h.get('kind') == CHECK_HOLD_KIND and not V.alive(h)] if v else []
 
 
 def _rows_n(path):
@@ -889,9 +904,9 @@ class DeepRun:
             # from each attempt's record before the merge joins their ledgers (a mix would also join two ledger headers)
             from exopipe.phase3.lib.search import size_rule as SZ
             with open(man, newline='') as f:
-                rds = [os.path.join(r['dir'], 'transients', f'Run_{self.label}') for r in csv.DictReader(f)]
+                rds = [(r['stokes'], os.path.join(r['dir'], 'transients', f'Run_{self.label}')) for r in csv.DictReader(f)]
             try:
-                u.meta['size_rule'] = SZ.one_rule(rds)
+                u.meta['size_rule'] = SZ.one_rule_of('deep', rds, check=False)
                 u.meta['conform_axis'] = ('production\'s step' if u.meta['size_rule']['rule'] == 'production'
                                           else SZ.conform_axis_mode())
             except RuntimeError as e:
@@ -902,7 +917,8 @@ class DeepRun:
                                               'the deep pass (its conformance and multiples fork)')   # its axis step switched
                 if why:                                                                              # off needs the switch:
                     u.refuse(why)                                                                    # refused here, early
-            rc, tail, hits = self.call(u, 'p3s3_merge.py', [self.U], env, self.log,
+            merge, margs = SZ.merge_command(u.meta['size_rule'], self.script('p3s3_merge.py'), [self.U])
+            rc, tail, hits = self.call(u, merge, margs, env, self.log,
                                        keep=('merge gate:', 'merge: WARNING', 'merge refresh:', 'merge (test/plan run)'))
             if rc != 0:
                 self.say('merge gate REFUSED - pass aborted')
@@ -1132,10 +1148,33 @@ class DeepRun:
             self.ensure_master(u, pred, 'conform')
             d = self.stage_dir(u, 'conform')
             if mode == 'check':
-                rc, tail, hits = self.call(u, CHECK_MODULE, ['check', self.U, man, self.label, merge_copy, pc[CC.PULSAR_RECORD],
-                                                             pc[CC.PULSAR_REMOVED]]
-                                           + ([f'--left-out={left}'] if left else []),
-                                           self.env(parent_dir=par), self.log, keep=('conform check:', 'REFUSED'), module=True)
+                # the served state of each judge-again removal: the version the deep run's pointer names, held for the
+                # check (retire() never deletes a held version) when this chain writes that pointer's work directory
+                # (CC.served_run); else none, and why - refused once the deep run is a versioned run
+                # (CC.unserved_refusal: 'none' is accepted only before the convert)
+                served, why = CC.served_run(self.U, self.label, c)
+                bad = None if served else CC.unserved_refusal(self.label, why, c)
+                if bad:
+                    u.refuse(f'{bad} - REFUSING')
+                P = os.path.join(c.paths.TRANSIENTS_ROOT, f'Run_{self.label}')
+                gone = leftover_check_holds(P) if served else []
+                if gone:                     # a crashed check's holds: named in the unit, removed
+                    u.meta['leftover_holds'] = [dict(file=p_, pid=h.get('pid'), host=h.get('host'), utc=h.get('utc'))
+                                                for p_, h in gone]
+                    for p_, _h in gone:
+                        with contextlib.suppress(FileNotFoundError):
+                            os.unlink(p_)
+                    self.say(f'removed {len(gone)} hold(s) of a crashed conform check on {served}: ' + ', '.join(
+                        f'pid {h.get("pid")} on {h.get("host")} ({h.get("utc")})' for _p, h in gone[:3]))
+                from exopipe.phase3.lib.serve import versions as _versions
+                with (_versions.hold(P, note=CHECK_HOLD_NOTE, kind=CHECK_HOLD_KIND) if served
+                      else contextlib.nullcontext(f'none: {why}')) as sv:
+                    u.meta['served_run'] = sv if served else f'none ({why})'
+                    rc, tail, hits = self.call(u, CHECK_MODULE, ['check', self.U, man, self.label, merge_copy,
+                                                                 pc[CC.PULSAR_RECORD], pc[CC.PULSAR_REMOVED], sv]
+                                               + ([f'--left-out={left}'] if left else []),
+                                               self.env(parent_dir=par), self.log, keep=('conform check:', 'REFUSED'),
+                                               module=True)
                 rep = os.path.join(self.U, CC.CHECK_REPORT)
                 if rc != 0:
                     if os.path.exists(rep):
@@ -1156,8 +1195,17 @@ class DeepRun:
                 self.copy(u, os.path.join(self.U, name), d)
             for name in ('master_catalog.csv', 'master_catalog_asrun.csv', 'master_catalog_removed.csv'):
                 self.out(u, os.path.join(self.U, name))
+            if mode == 'check':              # option B: the judge-again's removals on adopted nights, one line each
+                jp = os.path.join(self.U, CC.JUDGE_AGAIN_REPORT)
+                if not os.path.exists(jp):
+                    u.refuse(f'the conform check passed without its {CC.JUDGE_AGAIN_REPORT} - REFUSING')
+                other = CC.served_mismatch(jp, u.meta['served_run'])   # each line's served state: the run held
+                if other:
+                    u.refuse(f'{other} - REFUSING')
+                u.meta['judged_again'] = self.copy(u, jp, d)
             self.write_stage_json(d, merge_copy=merge_copy, parent_dir=par, mode=mode,
-                                  elev_epoch=c.catalog_conform.DEEP_ELEV_EPOCH if mode == 'check' else 'mid-hour')
+                                  elev_epoch=c.catalog_conform.DEEP_ELEV_EPOCH if mode == 'check' else 'mid-hour',
+                                  elev_function=c.catalog_conform.DEEP_ELEV_FUNCTION if mode == 'check' else 'formula')
             self.out(u, os.path.join(d, 'master_catalog.csv'), 'conformant_catalog', merge_copy=merge_copy,
                      **({CC.PULSAR_RECORD: pc[CC.PULSAR_RECORD]} if mode == 'check' else {}))   # the copy the check read
             for name in ('frame_times.csv', 'frame_beam_ratio.csv', 'frame_beam_bmaj.csv'):   # bmaj: D8, ops 283a513
@@ -1331,7 +1379,7 @@ class DeepRun:
                 from exopipe.phase3.lib.catalog import incremental as _inc      # silently when its source cannot be read
                 u.meta['sstack_threshold'] = list(_inc.sstack_threshold())
             from exopipe.phase3.lib.search import size_rule as SZ    # under the size / axis rule the builder's 7-8 sigma gate
-            szr = self.size_rule()                                      # for unpromoted singles never acts (replaced by the rule)
+            szr = SZ.record_of(self.size_rule(), st)                    # for unpromoted singles never acts (replaced by the rule)
             u.meta['size_rule'] = szr['rule']
             bargs = [f'selected_{st}_{tier}.csv', f'source_catalogs_{K}', 'v_deep_images.csv']
             if self.design_b:
@@ -1826,7 +1874,10 @@ class DeepRun:
                 p('    writes: stage_harvest/harvest_manifest.csv; class harvest_manifest')
             elif stage == 'merge':
                 preds(self.u('merge'))
-                cmd([self.py, self.script('p3s3_merge.py'), self.U], self.env(state_dir=env_state)[1], self.log)
+                from exopipe.phase3.lib.search import size_rule as SZ
+                merge, margs = SZ.merge_command(SZ.one_rule_of('deep', []) if SZ.two_products('deep') else {},
+                                                self.script('p3s3_merge.py'), [self.U])
+                cmd([self.py, merge] + margs, self.env(state_dir=env_state)[1], self.log)
                 p('    writes: master_catalog.csv, master_catalog_refused.csv, selected_all.csv, v_deep_ledger.csv, '
                   'v_deep_images.csv, stale_attempts.csv (append), candidates/ refusals/ sigstack/ vresid/ iresid/ '
                   'v110_products/ parent_catalogs/; stage copies; class merged_record')
@@ -1856,11 +1907,12 @@ class DeepRun:
                 p('    reads: master_catalog.csv (the pulsar stage record copy), every merged attempt\'s rules record, '
                   'frame_noise.csv, gate ledger, refusals and search frames; the tables, parents, exclusions, solar audit, '
                   'weights.csv of every cell')
-                p('    writes (passed): master_catalog.csv (conformant, nothing removed), master_catalog_asrun.csv (the merge '
-                  'output), master_catalog_removed.csv (the pulsar stage\'s removals), the frame caches; refused: '
-                  'conform_check.csv, nothing published')
+                p('    writes (passed): master_catalog.csv (conformant), master_catalog_asrun.csv (the merge output), '
+                  'master_catalog_removed.csv (the pulsar stage\'s removals, the judge-again\'s on adopted nights), '
+                  'conform_judged_again.csv, the frame caches; refused: conform_check.csv, nothing published')
                 p('    gates: B-02 (a) - every removal rule re-evaluated both ways (a: a published row a rule removes; b: a '
-                  'removal no rule makes today); any finding refuses')
+                  'removal no rule makes today); any finding refuses, but a rule\'s (a) on an adopted night, which the '
+                  'judge-again removes (option B)')
                 p(f'    {self.axis_plan()}')
             elif stage == 'conform':
                 preds(self.u('conform'))

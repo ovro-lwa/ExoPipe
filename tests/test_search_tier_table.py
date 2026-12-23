@@ -359,7 +359,7 @@ def _cands(stokes):
     out = []
     for i, (ra, x, snr) in enumerate(((10.0, 101, 9.0), (10.5, 202, 8.0), (11.0, 303, 7.0))):
         out.append(dict(coord=_Coord(ra, 20.0), ra=None, pix_x=x, pix_y=400 + i, local_snr=snr, flux=0.5 + i,
-                        global_snr=10.0, _pm=1, _b02_pos=(ra + 1e-5, 20.0), _b02_el=40.0))
+                        global_snr=10.0, _pm=1, _b02_pos=(ra + 1e-5, 20.0), _b02_el=40.0, _b02_key=40.0))
     return out
 
 
@@ -383,7 +383,8 @@ def _table_ns(stokes, cadence, b02, calls):
                 _PCT=_PCT, _table_and_inputs=lambda cands, st, band, *a, **k: removals(st, band, *a, **k),
                 _b02_tnoise=lambda st, d: 0.2, _b02_psr=lambda *a: None, _fhI={'2025-01-02': {'BMAJ': 0.12}},
                 _fhV={'2025-01-02': {'BMAJ': 0.13}}, _mid_hour_elev=lambda lst, ra, dec: np.full(len(ra), 45.0), drI_=0.25,
-                d_='2025-01-02', d='2025-01-02', str_rows=[], gled_rows=[], _str_row=D._str_row, _gled_row=D._gled_row)
+                d_='2025-01-02', d='2025-01-02', str_rows=[], gled_rows=[], _str_row=D._str_row, _gled_row=D._gled_row,
+                _tcut=[], _after=[])                                 # the epoch's removals the row line counts (V, I)
 
 
 def run_table(src, stokes, cadence, b02):

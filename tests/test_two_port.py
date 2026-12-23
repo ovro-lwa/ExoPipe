@@ -8,7 +8,8 @@
    URLs become '/'; '/imgs/...' and file paths are left alone; the filters script is keyed by the legacy port, and a filters
    script the rewrite cannot key is refused.
 3. The registry refuses malformed entries, duplicate ids, duplicate legacy ports and argv carrying --port / --inspect, and
-   entries whose values have the wrong JSON type. 3b: a store takes the other entries; any failure of a registry read keeps
+   entries whose values have the wrong JSON type; the seed from the running servers leaves out one whose code or run lies under
+   /tmp or does not exist. 3b: a store takes the other entries; any failure of a registry read keeps
    the registry read before and never fails a request; the hub page (its own, a static hub site) carries a banner naming the
    refusal; LIVE_PATH answers at once without asking a backend; write_json leaves no temporary file. 3c: a backend's report
    reads no file - while its file checks are stalled it answers at once, its checks reported stale.
@@ -241,6 +242,61 @@ def test_registry():
         except TP.RegistryError:
             ok = True
         check(f'registry refuses: {what}', ok)
+
+
+def test_seed():
+    """The registry of the running servers holds pages only: a server whose code or --run directory lies under /tmp (a test's)
+    or does not exist is left out and named; everything else of the seed is as before. No real server is started or read."""
+    import contextlib
+    import io
+    d = os.path.realpath(TMP) + '/seed'                     # (the tests' own scratch lies under /tmp: "/tmp" is d/tmp here)
+    for p in ('code', 'runs/Run_A', 'tmp/code', 'tmp/Run_T', 'tmp2/Run_N'):
+        os.makedirs(f'{d}/{p}')
+    code, tcode = f'{d}/code/classify_transients.py', f'{d}/tmp/code/classify_transients.py'
+    for f in (code, tcode):
+        open(f, 'w').close()
+    os.symlink(f'{d}/tmp/Run_T', f'{d}/runs/Run_L')
+    os.symlink(f'{d}/runs/Run_A', f'{d}/tmp/Run_K')
+    run = f'{d}/runs/Run_A'
+    servers = {                                             # pid: (argv after the interpreter, the reason or '' when a page)
+        '11': ([code, '--run', run, '--port', '8101'], ''),
+        '12': ([code, '--run', run, '--port', '8102', '--inspect'], ''),        # the read-only twin of 11
+        '13': (['classify_transients.py', '--run', '../runs/Run_A', '--port', '8103', '--title', 'relative'], ''),
+        '14': ([code, '--port', '8104'], ''),                                  # no --run: the server's own default
+        '15': ([code, '--run', f'{d}/tmp2/Run_N', '--port', '8105'], ''),       # beside /tmp, not under it
+        '21': ([tcode, '--run', run, '--port', '8201'], f'its code {tcode} lies under'),
+        '22': ([code, '--run', f'{d}/tmp/Run_T', '--port', '8202'], f'its --run {d}/tmp/Run_T lies under'),
+        '23': ([code, f'--run={d}/tmp/Run_T', '--port', '8203'], f'its --run {d}/tmp/Run_T lies under'),
+        '24': ([code, '--run', f'{d}/runs/Run_L', '--port', '8204'], f'its --run {d}/runs/Run_L lies under'),
+        '28': ([code, '--run', f'{d}/tmp/Run_K', '--port', '8208'], f'its --run {d}/tmp/Run_K lies under'),   # a link kept there
+        '25': ([code, '--run', f'{d}/runs/Run_gone', '--port', '8205'], f'its --run {d}/runs/Run_gone does not exist'),
+        '26': ([f'{d}/gone/classify_transients.py', '--run', run, '--port', '8206'],
+               f'its code {d}/gone/classify_transients.py does not exist'),
+        '27': ([code, '--run', f'{d}/tmp/Run_T', '--port', '8207', '--inspect'], f'its --run {d}/tmp/Run_T lies under'),
+    }
+    import glob as G
+    check('the seed leaves out what lies under /tmp', TP.SEED_NEVER == '/tmp', TP.SEED_NEVER)
+    real, err = (TP._proc_args, G.glob, TP.SEED_NEVER), io.StringIO()
+    TP._proc_args = lambda pid: (['/usr/bin/python3', *servers[pid][0]], {'P3_X': '1', 'HOME': '/'}, f'{d}/code')
+    G.glob = lambda pat: [f'/proc/{pid}' for pid in servers] if pat == '/proc/[0-9]*' else real[1](pat)
+    TP.SEED_NEVER = f'{d}/tmp'
+    try:
+        with contextlib.redirect_stderr(err):
+            pages = TP.seed_from_proc()
+    finally:
+        TP._proc_args, G.glob, TP.SEED_NEVER = real
+    said = err.getvalue().splitlines()
+    check('seed: the servers of real runs are its pages, the inspection twin marks its page',
+          [(p['id'], p['greenlit'], p['code'], p['env']) for p in pages] == [
+              (i, i == 'p8101', code, {'P3_X': '1'}) for i in ('p8101', 'p8103', 'p8104', 'p8105')], pages)
+    for pid, (argv, why) in servers.items():
+        port = next(argv[i + 1] for i, x in enumerate(argv) if x == '--port')
+        got = [x for x in said if f'the server {pid} (port {port})' in x]
+        if why:
+            check(f'seed: left out and named: {why[:60]}', not any(p['legacy_port'] == int(port) for p in pages) and len(got) == 1
+                  and why in got[0], (got, pages))
+        else:
+            check(f'seed: the server of port {port} is not named as left out', not got, got)
 
 
 def test_registry_errors():
@@ -973,6 +1029,7 @@ def main():
         test_rewrite()
         test_registry()
         test_registry_errors()
+        test_seed()
         test_report_checks()
         test_static_lists()
         test_pages()

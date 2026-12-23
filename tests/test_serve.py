@@ -2710,6 +2710,29 @@ def _rules_entry(d, pid_, title='Page', run=None, extra=()):
                 legacy_port=None, greenlit=False, inspection_legacy_port=None, inspection_title=None, title=title)
 
 
+def _get_until(srv, pid, want, timeout_s=60.0, fresh=True):
+    """The body of a GET of the page (fresh by default) once it shows ``want`` (a text, or a test of (body, headers)), else the
+    last body after ``timeout_s``. Since the blue-green page backends (#209, 2026-12-07; Gregg 2026-12-01 "only swapped in when
+    ready") a page to be rebuilt is built by a new backend and swapped in when it answers (~3 s): until then the page built
+    before answers, a fresh GET waits only for a rebuild the supervisor has queued (its next round: TICK_S after a registry
+    change, REPORT_S after a lifted hold), and production's own reader polls the build state (register.wait_built). A change
+    the server does not see queues no rebuild: the old page answers to the end."""
+    ok_ = want if callable(want) else (lambda b, h: want in b)
+    t_end = time.time() + timeout_s
+    while True:
+        _st, h, b = srv.get(pid, fresh=fresh)
+        if ok_(b, h) or time.time() >= t_end:
+            return b
+        time.sleep(0.2)
+
+
+def _page_status(srv, page):
+    """The /_status reports of one page's backends (each page has its own since #209): its serving backend ('active') and a
+    candidate building it."""
+    st = register.server_status(srv.ports[0]) or {}
+    return [x for x in st.get('backends') or [] if x.get('page') == page]
+
+
 def test_two_port_rules(srv):
     """The server (an isolated instance of this tree's two_port.py, default options): (1) a REGISTRY CHANGE is a change of the
     file's inode, size OR modification time (two_port.registry_state) - a new file of the same size and the same time (the
@@ -2733,14 +2756,14 @@ def test_two_port_rules(srv):
     os.utime(srv.reg, ns=(s0.st_atime_ns, s0.st_mtime_ns))
     s1 = os.stat(srv.reg)
     assert s1.st_ino != s0.st_ino and (s1.st_size, s1.st_mtime_ns) == (s0.st_size, s0.st_mtime_ns)
-    st_, h, b = srv.get('pcd')
+    b = _get_until(srv, 'pcd', 'Title B')
     assert 'Title B' in b, b[:200]
     with open(srv.reg, 'w') as f:                    # the same file (inode), another size, the same time
         f.write(txt.replace('Title B', 'Title CC'))
     os.utime(srv.reg, ns=(s0.st_atime_ns, s0.st_mtime_ns))
     s2 = os.stat(srv.reg)
     assert s2.st_ino == s1.st_ino and s2.st_size != s1.st_size and s2.st_mtime_ns == s1.st_mtime_ns
-    st_, h, b = srv.get('pcd')
+    b = _get_until(srv, 'pcd', 'Title CC')
     assert 'Title CC' in b, b[:200]
     g0 = srv.backend().get('gen')
     os.utime(srv.reg, ns=(s2.st_atime_ns, s2.st_mtime_ns + 10 ** 9))      # the time alone
@@ -2758,13 +2781,25 @@ def test_two_port_rules(srv):
     st_, h, b = srv.get('pmark', fresh=True)
     s_1 = _stamp(b)
     assert st_ == 200 and s_1 and 'class="banner"' not in b, b[:200]
+    pid_1 = [x['pid'] for x in _page_status(srv, 'pmark') if x.get('role') == 'active']
+    assert len(pid_1) == 1, _page_status(srv, 'pmark')
     register.set_hold(RH, 'publish in progress (test)')
     os.utime(srv.reg, ns=(time.time_ns(), os.stat(srv.reg).st_mtime_ns + 10 ** 9))      # any registry change
     st_, h, b = srv.get('pmark')
-    be = srv.backend()
     assert _stamp(b) == s_1 and two_port.STALE_HEADER.lower() in h and two_port.HELD_HEADER.lower() not in h, (h, b[:200])
-    assert not be['held'] and not be['built']['pmark']['held'] and 'pmark' in be['rebuild_queue'], be
-    st_, h, b = srv.get('pmark', fresh=True)
+    # queued, never held. Since the blue-green page backends (#209) the front's supervisor queues the rebuild at its next round
+    # (TICK_S): the page's backend is reported stale, then a candidate builds it and is swapped in - one of the three is seen,
+    # and no report of the page is held meanwhile
+    t_end = time.time() + 60
+    while True:
+        ps = _page_status(srv, 'pmark')
+        assert not any(x.get('held') or any(k.get('held') for k in (x.get('built') or {}).values()) for x in ps), ps
+        if any(x.get('role') == 'candidate' or (x.get('role') == 'active' and x.get('pid') != pid_1[0])
+               or any(k.get('stale') for k in (x.get('built') or {}).values()) for x in ps):
+            break
+        assert time.time() < t_end, ('no rebuild of pmark queued within 60 s', ps)
+        time.sleep(0.1)
+    b = _get_until(srv, 'pmark', 'publish in progress (test)')
     assert _stamp(b) not in (None, s_1) and 'publish in progress (test)' in b, b[:300]
     register.lift_hold(RH)
     ok('two-port server, default (production): no publish hold - a page of a marked run is rebuilt at a registry change (the '
@@ -2800,12 +2835,23 @@ def test_publish_hold_option(srvh):
     assert now and open(hp).read() == 'publish in progress (test)\n'
     os.utime(srvh.reg, ns=(time.time_ns(), os.stat(srvh.reg).st_mtime_ns + 10 ** 9))      # any registry change
     st_, h, b = srvh.get('phold')
-    assert _stamp(b) == s_1 and h.get(two_port.HELD_HEADER.lower()) == hp and two_port.STALE_HEADER.lower() in h, (h, b[:200])
+    assert _stamp(b) == s_1 and two_port.STALE_HEADER.lower() in h, (h, b[:200])
+    # since the per-page backends (#209) the front's supervisor marks the page held at its next round (TICK_S): an answer
+    # before it carries no held header yet; every answer is the build before
+    t_end = time.time() + 10
+    while h.get(two_port.HELD_HEADER.lower()) != hp:
+        assert time.time() < t_end, ('no held header within 10 s', h)
+        time.sleep(0.1)
+        st_, h, b = srvh.get('phold')
+        assert _stamp(b) == s_1, b[:200]
     t = time.time()
     st_, h, b = srvh.get('phold', fresh=True)
-    assert _stamp(b) == s_1 and time.time() - t < 5 and 'class="banner"' not in b, b[:200]
-    be = srvh.backend()
-    assert be['built']['phold']['held'] and 'phold' in be['held'] and 'phold' not in be['rebuild_queue'], be
+    assert _stamp(b) == s_1 and time.time() - t < 5 and 'class="banner"' not in b and h.get(two_port.HELD_HEADER.lower()) == hp \
+        and two_port.STALE_HEADER.lower() in h, (h, b[:200])
+    ps = _page_status(srvh, 'phold')
+    assert [x.get('role') for x in ps] == ['active'] and ps[0]['built']['phold']['held'] \
+        and not ps[0]['built']['phold']['stale'], ps
+    pid_h = ps[0]['pid']
     try:
         register.wait_built(srvh.ports[0], res['entries'][0], time.time(), d=d, poll=0.2, stall_s=10)
         raise AssertionError('a held page passed the build wait')
@@ -2814,14 +2860,25 @@ def test_publish_hold_option(srvh):
     lifted = register.lift_hold(RH)
     assert lifted and os.path.exists(lifted) and not os.path.exists(hp) and '.removed_' in lifted
     st_, h, b = srvh.get('phold')
-    be = srvh.backend()
-    assert _stamp(b) == s_1 and ('phold' in be['rebuild_queue'] or 'phold' in be['building']) and not be['held'], be
-    st_, h, b = srvh.get('phold', fresh=True)
-    assert _stamp(b) not in (None, s_1) and 'class="banner"' not in b and two_port.HELD_HEADER.lower() not in h, b[:200]
+    assert _stamp(b) == s_1, b[:200]
+    # lifted: the supervisor's next report round (REPORT_S) queues its rebuild - the page reported stale, a candidate building
+    # it, or another backend swapped in - and a GET gets the rebuilt page
+    t_end = time.time() + 60
+    while True:
+        ps = _page_status(srvh, 'phold')
+        if any(x.get('role') == 'candidate' or (x.get('role') == 'active' and x.get('pid') != pid_h)
+               or any(k.get('stale') for k in (x.get('built') or {}).values()) for x in ps):
+            break
+        assert time.time() < t_end, ('no rebuild of phold queued within 60 s of the lift', ps)
+        time.sleep(0.2)
+    hh = {}
+    b = _get_until(srvh, 'phold', lambda b_, h_: _stamp(b_) not in (None, s_1) and not hh.update(h_))
+    assert _stamp(b) not in (None, s_1) and 'class="banner"' not in b and two_port.HELD_HEADER.lower() not in hh, (hh, b[:200])
     register.set_hold(RH, 'publish in progress (test 2)')
     register.register([dict(eh, argv=eh['argv'][:-1] + ['Held page 2'], title='Held page 2')], d)
-    st_, h, b = srvh.get('phold')
-    assert 'Held page 2' in b and 'publish in progress (test 2)' in b and two_port.HELD_HEADER.lower() not in h, b[:300]
+    hh = {}
+    b = _get_until(srvh, 'phold', lambda b_, h_: 'Held page 2' in b_ and not hh.update(h_))
+    assert 'Held page 2' in b and 'publish in progress (test 2)' in b and two_port.HELD_HEADER.lower() not in hh, (hh, b[:300])
     register.lift_hold(RH)
     ok('publish hold OPTION (--publish-hold): a held page keeps its build at a registry change (a fresh GET too; held and stale '
        'headers; /_status held, not queued; the build wait refuses it, G16); lifted, its rebuild is queued and a fresh GET '
@@ -2866,16 +2923,18 @@ def test_build_state_wait(srv):
     not know is refused (G16, 404); no build starting or finishing on the server for the stall limit is refused (G16)."""
     import threading
     d, port = srv.d, srv.ports[0]
-    ea, eb = _rules_entry(d, 'pslowa', extra=('--slow', '3')), _rules_entry(d, 'pslowb', extra=('--slow', '3'))
-    res = register.register([ea, eb], d)
+    # since the blue-green page backends (#209) the server builds up to two_port.MAX_BUILDS pages at once: the last of
+    # MAX_BUILDS + 1 slow pages is queued behind the others' builds
+    slow = [_rules_entry(d, f'pslow{chr(97 + i)}', extra=('--slow', '3')) for i in range(two_port.MAX_BUILDS + 1)]
+    res = register.register(slow, d)
     th = threading.Thread(target=lambda: srv.get('pslowa', fresh=True))
     th.start()
     time.sleep(0.4)
     t = time.time()
-    b = register.wait_built(port, res['entries'][1], res['t'], d=d, poll=0.2, stall_s=4)
+    b = register.wait_built(port, res['entries'][-1], res['t'], d=d, poll=0.2, stall_s=4)
     dt = time.time() - t
     th.join()
-    assert b['state'] == 'built' and dt > 4 and 'building' in b['states'] and b['entry'] == two_port.entry_md5(res['entries'][1]) \
+    assert b['state'] == 'built' and dt > 4 and 'building' in b['states'] and b['entry'] == two_port.entry_md5(res['entries'][-1]) \
         and b['build_start'] >= res['t'], (round(dt, 1), b)
     ok(f'build wait: a page queued behind another page\'s build is waited for {dt:.1f} s (stall limit 4 s: builds progressed; '
        f'states {" -> ".join(b["states"])})')
@@ -2931,8 +2990,10 @@ def test_build_state_wait(srv):
         and b['waited_s'] < 3, (got['early'][0], b, res['t'], t_after)
     ok('build wait: the registration time is taken before the registry write - a build started in the window between the write '
        'and the end of the registration is the page\'s build (accepted at once, not waited for until the stall limit)')
-    # a page whose build kills its backend (each request restarts the backend, so builds "progress"): refused after
-    # TWO_PORT_MAX_FAILED_REQUESTS requests in a row without a 200
+    # a page whose build kills its backend: since the blue-green page backends (#209) the build runs in a candidate backend of
+    # its own, and its exit is a failed build the server reports (/_status) - refused at once with that error (G24), long
+    # before the stall limit (before #209 each request restarted the one backend and the wait counted
+    # TWO_PORT_MAX_FAILED_REQUESTS requests in a row without a 200)
     ed = _rules_entry(d, 'pdie', extra=('--die',))
     res = register.register([ed], d)
     t = time.time()
@@ -2940,9 +3001,10 @@ def test_build_state_wait(srv):
         register.wait_built(port, res['entries'][0], res['t'], d=d, poll=0.2, stall_s=60)
         raise AssertionError('a page whose build kills its backend passed')
     except Refusal as x:
-        assert 'G24' in str(x) and f'{CFG.serve.TWO_PORT_MAX_FAILED_REQUESTS} requests in a row got no 200' in str(x), x
-    ok(f'build wait: a page whose build kills its backend is refused after {CFG.serve.TWO_PORT_MAX_FAILED_REQUESTS} requests '
-       f'in a row without a 200 (G24, {time.time() - t:.1f} s; the stall limit was 60 s)')
+        assert 'G24 page pdie: its build on the two-port server failed: its backend (pid ' in str(x) \
+            and ') exited' in str(x) and time.time() - t < 30, (x, time.time() - t)
+    ok(f'build wait: a page whose build kills its backend is refused with its failed build (G24, {time.time() - t:.1f} s; the '
+       f'stall limit was 60 s)')
     es = _rules_entry(d, 'pstall', extra=('--slow', '8'))
     res = register.register([es], d)
     t = time.time()
@@ -3111,15 +3173,21 @@ def test_start_registers():
         assert writes == {'registered_pages.json': 1, 'registry.json': 1}, writes
         st_, h, b = srv.get('p29766')
         assert 'served 2026-11-02 07:00 UT' in b and 'publish 2 (test)' not in b, b[:300]
+        # the refused page is rebuilt like any other, never held. Since the blue-green page backends (#209) its rebuild runs in
+        # a candidate backend beside the registered page's build (up to two_port.MAX_BUILDS at once) and is swapped in when
+        # ready: by the end of the stage it may already answer the rebuilt page
         st_, h, b = srv.get('p29768')
-        be = srv.backend()
-        assert _stamp(b) == s_old and two_port.HELD_HEADER.lower() not in h and not be['held'], (h, be['held'])
-        assert 'p29768' in be['rebuild_queue'] or 'p29768' in be['building'] or _stamp(srv.get('p29768', fresh=True)[2]) != s_old
+        ps = _page_status(srv, 'p29768')
+        assert _stamp(b) and two_port.HELD_HEADER.lower() not in h \
+            and not any(k.get('held') for x in ps for k in (x.get('built') or {}).values()), (h, ps)
+        b = _get_until(srv, 'p29768', lambda b_, h_: _stamp(b_) not in (None, s_old))
+        assert _stamp(b) not in (None, s_old), b[:200]
         wu = u['deep_Run_TEST_register_warm']
         assert wu.status == 'done', (wu.status, wu.reason)
         rows = list(csv.DictReader(open(wu.outputs[0]['path'])))
         assert [(x['page'], x['status'], x['registered_now']) for x in rows] == [('p29766', '200', '1')], rows
-        x = srv.backend()['built'].get('p29766:inspection') or {}
+        x = next((b_['built']['p29766:inspection'] for b_ in _page_status(srv, 'p29766')        # the page's own backend (#209)
+                  if b_.get('role') == 'active' and 'p29766:inspection' in (b_.get('built') or {})), {})
         assert x.get('entry') == two_port.entry_md5(next(e_ for e_ in json.load(open(f'{d}/registry.json'))['pages']
                                                          if e_['id'] == 'p29766')), x
         ok('start stage, a page refused at start: the other page registered (one change), the publish marker removed all the '
@@ -3281,6 +3349,21 @@ def _frozen_to_live(live, pid, ops):
     return [base + x[len(root):] if x.startswith(root + '/') else x for x in live], root
 
 
+def _plan_as_served(a, root):
+    """The plan of the pages production serves today: the deep tier's with its multiples pages, which a publish by v2 retires
+    under the one multiples rule (lib/serve/retired.py). After that switch production's registry no longer has them and this
+    helper goes."""
+    from exopipe.phase3.lib.serve import retired
+    if a.tier != 'deep':
+        return planmod.make(a, root)
+    keep = retired.applies
+    retired.applies = lambda parity: False
+    try:
+        return planmod.make(a, root)
+    finally:
+        retired.applies = keep
+
+
 def test_production_readonly():
     import argparse
     import re
@@ -3324,7 +3407,7 @@ def test_production_readonly():
     for tier, run in (('deep', 'P3S5'), ('sublst', None)):
         a = argparse.Namespace(tier=tier, run_label=run, port_offset=0, pages=None, stokes=None, lsts=None, label=None,
                                source=None, family=None, forced_tag=None, restart=None, stop=None)
-        p = planmod.make(a, CFG.paths.TRANSIENTS_ROOT)
+        p = _plan_as_served(a, CFG.paths.TRANSIENTS_ROOT)
         for pg in p.pages:
             e = entries.get(pg.port)
             if e is None:
@@ -3348,23 +3431,42 @@ def test_production_readonly():
     ok(f'planned argv and environment == the live two-port registry entries on {n_pages} deep and sub-LST pages (multiples '
        f'chain on {n_chain}: p8766/p8768 queue + view, p8787/p8788 queue; the deep pages\' P3_LOC_COMMON_LINKS / '
        f'P3_XTIER_FRAME; the deep multiples pages\' title), read only')
+    # the deep pages as v2 publishes them: the two main pages, each production's argv without the chain's second catalog
+    # (every multiple of the one rule is in the page's own catalog), and the two multiples pages retired
+    a = argparse.Namespace(tier='deep', run_label='P3S5', port_offset=0, pages=None, stokes=None, lsts=None, label=None,
+                           source=None, family=None, forced_tag=None, restart=None, stop=None)
+    p = planmod.make(a, CFG.paths.TRANSIENTS_ROOT)
+    assert [pg.port for pg in p.pages] == [8766, 8768] and [pg.port for pg in p.retired] == [8772, 8773], \
+        ([pg.port for pg in p.pages], [pg.port for pg in p.retired])
+    for pg in p.pages:
+        live = list(entries[pg.port]['argv'])
+        if '--mchain-catalog-dir' in live:
+            k = live.index('--mchain-catalog-dir')
+            del live[k:k + 2]
+        m = re.search(r'served (\d{4}-\d\d-\d\d \d\d:\d\d UT)', procs.argv_value(live, '--title') or '')
+        mine = p.argv(pg, m.group(1) if m else '')
+        i = mine.index('--port')
+        assert mine[2:i] + mine[i + 2:] == live and '--mchain-queue' in live, (pg.key, mine, live)
+    ok('the deep pages as v2 publishes them: p8766/p8768 with the live entry\'s argv less the chain\'s second catalog, '
+       'p8772/p8773 retired, read only')
     # the ENTRY each page would be registered as (register.page_entry with Gregg's greenlit layer, both read only) = the live
     # entry, every key: deep and 10-minute (the 10-minute pages' code is the frozen tree their run was published from, B-51:
     # same file name, the live tree in the window) and the forced pages (their siblings from the live registry, as the gen5
-    # serve's AFTER; the title in the gen5 serve's words, served time from the live title)
+    # serve's AFTER; the title in the words of the generation served - gen6 since the gen6 forced switch of 2026-11 (Gregg
+    # "Approve gen6 with the LPTs included"), gen5 before -, served time from the live title)
     green = register.greenlit(os.path.join(CFG.serve.TWO_PORT_DIR, CFG.serve.TWO_PORT_GREENLIT))
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.serve import stokes_banner
     n_entries = n_partner = 0
     n_family = {}
     for tier, run, extra in (('deep', 'P3S5', {}), ('sublst', None, {}),
-                             ('snapshot', None, {'family': 'forced', 'forced_tag': 'gen5'}),
+                             ('snapshot', None, {'family': 'forced', 'forced_tag': 'gen6'}),
                              ('snapshot', None, {'family': 'forced-tier'}), ('deep', None, {'family': 'pinned'}),
                              ('sublst', None, {'family': 'pinned'})):
         a = argparse.Namespace(tier=tier, run_label=run, port_offset=0, pages=None, stokes=None, lsts=None, label=None,
                                source=None, family=extra.get('family'), forced_tag=extra.get('forced_tag'), restart=None,
                                stop=None)
-        p = planmod.make(a, CFG.paths.SNAPSHOT_REVIEW_ROOT if tier == 'snapshot' else CFG.paths.TRANSIENTS_ROOT)
+        p = _plan_as_served(a, CFG.paths.SNAPSHOT_REVIEW_ROOT if tier == 'snapshot' else CFG.paths.TRANSIENTS_ROOT)
         for pg in p.pages:
             e = entries.get(pg.port)
             if e is None:
@@ -3394,13 +3496,13 @@ def test_production_readonly():
     assert n_entries == 22 and n_family.get('forced-tier') == 4 and n_family.get('pinned') == 6, (n_entries, n_family)
     ok(f'planned registry ENTRIES == the live two-port registry entries on {n_entries} pages (deep, 10-minute, forced, the '
        f'10-minute / deep forced pages p9120-p9123 and the pinned pages p9411-p9414 / p9300 / p9301: id, kind, code, argv '
-       f'without --port, env, legacy and inspection ports, the greenlit layer, title - the forced pages\' in the gen5 words, '
+       f'without --port, env, legacy and inspection ports, the greenlit layer, title - the forced pages\' in the gen6 words, '
        f'the 10-minute / deep forced pages\' from their runs\' queue headers), read only; under design B {n_partner} deep and '
        f'10-minute review pages also name their other-Stokes pages (stokes_partner, the cross-Stokes link banner), the '
        f'forced and pinned pages none')
     hubreg = json.load(open(f'{CFG.serve.HUB_DIR}/registry.json'))
     a = argparse.Namespace(tier='snapshot', run_label=None, port_offset=0, pages=None, stokes=None, lsts=None, label=None,
-                           source=None, family='forced', forced_tag='gen5', restart=None, stop=None)
+                           source=None, family='forced', forced_tag='gen6', restart=None, stop=None)
     p = planmod.make(a, CFG.paths.SNAPSHOT_REVIEW_ROOT)
     for pg in p.pages:
         S_, tier_, kvs = p.hub_entry(pg, 'UTC')
@@ -3412,13 +3514,14 @@ def test_production_readonly():
         S_, tier_, kvs = p.hub_entry(pg, 'UTC')
         e, kv = hubreg[S_][tier_], dict(x.split('=', 1) for x in kvs)
         assert (kv['generation'], kv['run'], kv['port']) == (e['generation'], e['run'], str(e['port'])), (pg.key, kv, e)
-    ok('forced hub entries: the planned generation text == the live hub registry\'s (gen5 words; the 10-minute / deep forced '
+    ok('forced hub entries: the planned generation text == the live hub registry\'s (gen6 words; the 10-minute / deep forced '
        'buttons p9120-p9123 with their run and port too), read only')
     env = dict(os.environ, PYTHONPATH=ROOT)
     p = subprocess.run([PY, '-m', 'exopipe.phase3', 'serve', '--tier', 'deep', '--run', 'P3S5', '--dry-run', '--cores', 'none'],
                        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
     txt = p.stdout.decode()
-    assert p.returncode == 0 and 'PLAN exopipe3 serve --tier deep' in txt and 'page V-multi: p8772 [registered' in txt \
+    assert p.returncode == 0 and 'PLAN exopipe3 serve --tier deep' in txt and 'page V: p8766 [registered' in txt \
+        and 'page V-multi' not in txt and 'multiples pages retired' in txt and 'p8772 -> p8766, p8773 -> p8768' in txt \
         and f'pages registered in {TWO_PORT_REGISTRY} (one registration)' in txt, txt[-600:]
     ok('serve --tier deep --run P3S5 --dry-run: plan printed (the pages registered in the live registry, read only), exit 0, '
        'nothing written')

@@ -17,7 +17,9 @@ Two operating modes (DESIGN 12):
 - per hour (a night cell or --epochs <LST>_<date>): that night's windows only, run_deep_cell included_dates = the night's
   window keys (every admission gate still runs on the whole cell), appended to a copy of the cell's PUBLISHED records
   (catalogue, ledgers, refusal records, persisted sigma-stack maps); the publish is transactional (the replaced cumulative
-  files are backed up under <out>/_superseded/, the published cell is verified, and a failure rolls it back). Needs the
+  files are backed up under <out>/_superseded/, the published cell is verified - the files the append wrote by their
+  content tests, every other file by proof that it is unchanged since its tests last passed (verify_append) - and a
+  failure rolls it back). Needs the
   cell's full search published first; a night already in the published image ledger refuses - except in a rerun of the
   per-hour chain's own step (the key PERHOUR_KEY, not --fresh: `run retry` of an hour), where a unit whose last record is
   the hour's own done search, and whose night's windows are ALL in the published image ledger, stands (skipped-valid,
@@ -52,6 +54,13 @@ Stages (search_sublst.STAGES; --stages/--from/--until of the step pick a subset,
              The catalogue keeps the peak position; catalog's fitpos stays the operative fit in the window (spec K14).
   verify     the content test of every product (pre-publish): catalogue, gate ledger (zero in-search 'table' removals -
              the record-only rule, SP:49-50), image ledger, refusal records, sigma-stack maps, search frames, stamps.
+             Per-hour mode verifies the published cell after the publish (verify_append): nothing but the publish's own
+             files changed (else refused, rolled back); every cumulative record and the night's frames and stamps are
+             tested; an older search frame or stamp is not read again when the cell before the publish is, entry for
+             entry (inode, size, mtime, ctime), the state a done record verified with the same tests, settings and code
+             (search_sublst.VERIFY_SCOPE; 'full' tests every product), except a rotating 1/VERIFY_REREAD_EVERY share of
+             them, re-read at each append. The products are recorded with those results. An error in that verify, as a
+             failed test, rolls the publish back.
   publish    copy Run_<label>/, transients/, <cell>.log, catdir/, v110_out/ (+ the fit sidecar) to
              <out>/search_<arm>/<cell>_<S>/ (SP:53-55) and record every product there; the attempt is removed on success
              (SP:57), kept on any failure.
@@ -79,6 +88,7 @@ import contextlib
 from astropy.io import fits as _fits_nommap   # noqa: E402
 _fits_nommap.conf.use_memmap = False   # never memory-map a Lustre file, also when run by path (R-GREGG-20261117-NO-MMAP-OF-LUSTRE-FILES-READ-OR-WRITE)
 import csv
+import datetime
 import glob
 import hashlib
 import json
@@ -574,6 +584,9 @@ def add_arguments(p):
                         'injections (default search_sublst.ARM); sets the label SLST<hh><arm> and <out>/search_<arm>/')
     g.add_argument('--sublst-keep-attempt', action='store_true',
                    help='keep the node-local attempt dir after a published success (default: removed, as SP:57)')
+    g.add_argument('--promote-plan', default=None, metavar='DIR',
+                   help='the 10-minute switch (--stages promote, or promote-plan to carry unchanged md5s): the directory '
+                        'of a promote-plan run, its files checked by sha256 (lib/search/sublst_switch)')
 
 
 def default_out(args):
@@ -729,6 +742,164 @@ def perhour_own_done(run, unit):
     """The run id of perhour_own_record(run, unit), or None."""
     rec = perhour_own_record(run, unit)
     return (rec.get('run_id') or '(no run id)') if rec else None
+
+
+# THE GROUPED-NIGHT GATE of a per-hour append (the refactor chat 2026-12-22, PR 295; Gregg's standing rule that a new night
+# does not change earlier verdicts: a grouped night is judged again only by the audit pass, ruling 4 of
+# R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, not built). The append of night N of LST L to the cell C (<cell>_<Stokes>)
+# REFUSES when the present 10-minute grouping holds N of L from a night directory whose night pass read windows of N from C
+# (its night view's manifest, lib/catalog/night_view.py: image rows of N in C's view) while C's published image ledger holds
+# no window of N: the cell was replaced since (the 10-minute switch), and the append would put into it a night the grouping
+# already holds from its night directory. A cell the night pass read no window of N from (refused or not searched then; a
+# retry of the hour searches it late) appends as before, and its unit's record carries meta late_for_grouping (every night
+# directory of the night with its view manifest's path and sha256) so the audit pass can list the late searches; the
+# grouping takes their rows only at that pass. The grouping's record is one file (Run_SLSTB.group.json) that every group
+# run overwrites: a record whose latest run is not done does not stop the search of every LST - the night is then judged
+# by the record's input_nights (when it lists them) together with the LST's own night directory of the night on disk.
+GROUPED_GATE = 'epoch.not_grouped_elsewhere'
+_GROUPED_CACHE = {}
+
+
+def _grouping_nights(gdir):
+    """{Stokes: dict(status, path, nights=[(LST, night directory), ...])} of the LATEST group run of each Stokes recorded
+    under <gdir>/_records/catalog (status: the run's, any; nights: meta input_nights, [] when the record lists none - a
+    grouping of the all-nights catalogs only, or a run that stopped before its input), or raises ValueError naming what
+    cannot be read: an unreadable record file (never skipped: the latest run could be the one skipped), a Stokes with no
+    group run while the other has one, an input_nights that is present but not a list of [LST, directory] pairs. {} when
+    the directory holds no group record (no grouping)."""
+    rdir = os.path.join(gdir, '_records', 'catalog')
+    files = sorted(glob.glob(os.path.join(rdir, '*.json')))
+    stamp = tuple((p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in files)
+    if _GROUPED_CACHE.get(gdir, (None,))[0] == stamp:
+        return _GROUPED_CACHE[gdir][1]
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    latest = {}
+    for p in files:
+        try:
+            with open(p) as f:
+                r = json.load(f)
+            meta = r.get('meta') or {}
+        except (OSError, ValueError, AttributeError) as e:
+            raise ValueError(f'the grouping record {p} cannot be read ({type(e).__name__}: {e})')
+        if meta.get('stage') != GS.STAGE:
+            continue
+        for S in meta.get('stokes') or ():
+            k = (r.get('finished') or '', p)
+            if S in ('I', 'V') and k > latest.get(S, (('', ''),))[0]:
+                latest[S] = (k, r)
+    if not latest:
+        out = {}
+    elif sorted(latest) != ['I', 'V']:
+        raise ValueError(f'{rdir} records a group run of Stokes {", ".join(sorted(latest))} only')
+    else:
+        out = {}
+        for S, ((fin, p), r) in latest.items():
+            nights = (r.get('meta') or {}).get('input_nights')
+            if nights is None:
+                nights = []                   # listed none (grouping_stage writes the key only with night directories)
+            if not isinstance(nights, list) or not all(isinstance(x, (list, tuple)) and len(x) == 2
+                                                       and all(isinstance(y, str) and y for y in x) for x in nights):
+                raise ValueError(f'the latest group run of Stokes {S} ({p}) records input_nights that are not a list of '
+                                 f'[LST, night directory] pairs: {str(nights)[:200]}')
+            out[S] = dict(status=r.get('status'), path=p, nights=[tuple(x) for x in nights])
+    _GROUPED_CACHE[gdir] = (stamp, out)
+    return out
+
+
+def grouped_night_refusal(lst, night, arm, ledger, job):
+    """(refusal or None, detail, late) of the gate GROUPED_GATE for the per-hour append of ``night`` of ``lst`` to the
+    published cell ``job`` (<cell>_<Stokes>) whose image ledger ``ledger`` holds no window of the night (the caller's
+    epoch.not_yet_searched passed). Every LST, no list. The night directories that hold the night: those the 10-minute
+    grouping's latest run of either Stokes recorded (meta input_nights; the I and V lists may differ) whose gate record
+    frozen_state.json names this night, and - when that latest run is not done - also the LST's own night directory of the
+    night on disk (catalog_sublst.NIGHT_DIR). It REFUSES when the night pass of ANY of them read image rows of the night from
+    ``job`` (its night view manifest <night dir>/_side/night_view/night_view.json: jobs[job].records['v_deep_images.csv'] =
+    [rows, rows of the night]), and when that cannot be told: paths.TRANSIENTS_ROOT not visible on this node, a grouping
+    record that cannot be read or is malformed (_grouping_nights), a recorded night directory of the LST whose gate record
+    cannot be read, a night directory of the night whose view manifest cannot be read or is not the view of this night, or
+    no grouping record while night directories of the LST exist.
+    It PASSES, for a named reason, when: the search arm is not the catalog's (catalog_sublst.ARM: no grouping reads its
+    cells); NO GROUPING YET - the grouping directory holds no group record at all and the LST has no night directory (no
+    night of it can be grouped); no night directory holds the night (the grouping holds other nights of the LST, or none:
+    its all-nights catalog only); every night directory of the night read no window of it from ``job`` (absent from the
+    view, or no image row of the night in it) - a LATE search: ``late`` is then [dict(night_dir, manifest,
+    manifest_sha256, view_rows)] for the unit's record (meta late_for_grouping), else []."""
+    c = cfg()
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    cs = c.catalog_sublst
+    if arm != cs.ARM:
+        return None, f'arm {arm} is not the catalog\'s arm {cs.ARM}: no 10-minute grouping reads its cells', []
+    troot = c.paths.TRANSIENTS_ROOT
+    gdir = GS.sublst_dir(c)
+    head = f'{GROUPED_GATE}: the per-hour append of {lst} {night} (published image ledger {ledger}, no window of the night)'
+    if not os.path.isdir(troot):
+        return (f'{head}: paths.TRANSIENTS_ROOT {troot} is not visible on {socket.gethostname()}, so whether the 10-minute '
+                f'grouping holds the night cannot be read - REFUSING'), None, []
+    own = sorted(glob.glob(cs.NIGHT_DIR.format(transients_root=troot, lst=lst, arm=cs.ARM, night='*')))
+    try:
+        by_s = _grouping_nights(gdir)
+    except (OSError, ValueError) as e:
+        return f'{head}: the 10-minute grouping {gdir} cannot be read: {e} - REFUSING', None, []
+    if not by_s:
+        if own:
+            return (f'{head}: the 10-minute grouping {gdir} holds no group record, but {len(own)} night director(ies) of '
+                    f'{lst} exist ({", ".join(own[:3])}{" ..." if len(own) > 3 else ""}): a grouping is expected and cannot '
+                    f'be read - REFUSING'), None, []
+        return None, (f'no grouping yet: {gdir} holds no group record and {lst} has no night directory '
+                      f'({cs.NIGHT_DIR}): no night of {lst} can be grouped'), []
+    undone = sorted(f'{S}: {x["status"]!r} ({x["path"]})' for S, x in by_s.items() if x['status'] != 'done')
+    src = (f'the 10-minute grouping {gdir}' if not undone else
+           f'the 10-minute grouping {gdir} (latest run not done - {"; ".join(undone)}: judged by its recorded '
+           f'input_nights and the night directory of the night on disk)')
+    dirs = sorted({D for x in by_s.values() for L, D in x['nights'] if L == lst})
+    holding = []
+    for D in dirs:
+        try:
+            with open(os.path.join(D, 'frozen_state.json')) as f:       # incremental_sublst.GATE_RECORD
+                held = json.load(f).get('night')
+        except (OSError, ValueError, AttributeError) as e:
+            return (f'{head}: {src} holds a night of {lst} from {D}, whose gate record frozen_state.json cannot be read '
+                    f'({type(e).__name__}: {e}): which night it holds cannot be told - REFUSING'), None, []
+        if held == night:
+            holding.append(D)
+    mine = cs.NIGHT_DIR.format(transients_root=troot, lst=lst, arm=cs.ARM, night=night)
+    if undone and os.path.isdir(mine) and os.path.realpath(mine) not in {os.path.realpath(D) for D in holding}:
+        holding.append(mine)
+    from exopipe.phase3.lib.catalog import night_view as NV
+    late = []
+    for D in holding:
+        mp = os.path.join(D, '_side', 'night_view', NV.MANIFEST)     # catalog/tier_sublst.py Stage.src: <night dir>/_side/night_view
+        try:
+            with open(mp, 'rb') as f:
+                raw = f.read()
+            man = json.loads(raw)
+            if man.get('night') != night or man.get('mode') != 'night' or not isinstance(man.get('jobs'), dict):
+                raise ValueError(f'not the night view of {night} (night {man.get("night")!r}, mode {man.get("mode")!r}, '
+                                 f'jobs {type(man.get("jobs")).__name__})')
+            got = man['jobs'].get(job)
+            rows = None if got is None else got['records']['v_deep_images.csv']
+            if rows is not None and not (isinstance(rows, list) and len(rows) == 2 and all(isinstance(x, int) for x in rows)):
+                raise ValueError(f'jobs[{job!r}] records v_deep_images.csv {rows!r}: not [rows, rows of the night]')
+        except (OSError, ValueError, AttributeError, KeyError, TypeError) as e:
+            return (f'{head}: {src} holds the night {night} of {lst} from {D}, whose night view manifest {mp} cannot be '
+                    f'read ({type(e).__name__}: {e}): whether its night pass read {job} cannot be told - REFUSING'), None, []
+        if rows and rows[1] > 0:
+            return (f'{head}: {src} holds the night {night} of {lst} from the night directory {D}, whose night pass read '
+                    f'{rows[1]} image row(s) of the night from {job} ({mp}), and the published image ledger {ledger} holds '
+                    f'no window of it (the published cell was replaced since the night was grouped): appending it would '
+                    f'put into the cell a night the grouping already holds. A grouped night is judged again only by the '
+                    f'audit pass (ruling 4 of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, not built) - REFUSING'), None, []
+        late.append(dict(night_dir=D, manifest=mp, manifest_sha256=hashlib.sha256(raw).hexdigest(), view_rows=rows))
+    if late:
+        return None, (f'{src} holds the night {night} of {lst} from {len(late)} night director(ies) '
+                      f'({", ".join(x["night_dir"] for x in late)}), but no night pass of them read a window of it from '
+                      f'{job} (' + '; '.join(f'{"absent from" if x["view_rows"] is None else "no image row of the night in"} '
+                                             f'{x["manifest"]}' for x in late)
+                      + '): a late search of the cell (refused or not searched then); recorded as meta late_for_grouping '
+                        'for the audit pass, which alone takes its rows into the grouping'), late
+    tail = '' if not undone else f'; {lst} has no night directory of {night} on disk ({mine})'
+    return None, ((f'{src} holds {len(dirs)} night director(ies) of {lst}, none of them of {night}' if dirs else
+                   f'{src} holds no night of {lst} (its all-nights catalog only)') + tail), []
 
 
 def _coadd_inputs(coadd, band):
@@ -887,11 +1058,21 @@ def preflight(args, run, cell, lst, band, stokes, date):
             if s.PA_NULL_REQUIRED:
                 plan['refuse'] = f'G2: {pa} missing and search_sublst.PA_NULL_REQUIRED is True'
                 return plan
-    if s.SIZE_RULE == 'envelope':         # the size / axis rule's 10-minute calibration product (R-GREGG-20261022-ALL-APPROVED-...),
-        from exopipe.phase3.lib.search import size_rule as SZ     # its floors and the imaging configuration it was calibrated on
-        try:
-            SZ.step_env_for('10min', size_rule_frames(arm))
-            ok_, why_ = True, f'{SZ.resolve(s.SIZE_ENVELOPE)} md5 {s.SIZE_ENVELOPE_MD5}, frames {size_rule_frames(arm)}'
+    from exopipe.phase3.lib.search import size_rule as SZ     # the LST's size / axis rule: search_sublst.SIZE_RULE_BY_LST,
+    try:                                                      # the one mapping of the tier (R-GREGG-20261217-TENMIN-RESEARCH-
+        rule = SZ.lst_rule(lst)                               # 9-LSTS-UNDER-ENVELOPE-SIZE-RULE)
+        ok_, why_ = True, f'{SZ.lst_key(lst)} = {rule!r}'
+    except RuntimeError as e:
+        rule, ok_, why_ = None, False, str(e)
+    plan['size_rule'] = rule
+    if not gate('G2.size_rule_of_the_lst', ok_, why_):
+        plan['refuse'] = f'G2: the size / axis rule of {lst} cannot be read: {why_}'
+        return plan
+    if rule == 'envelope':                # the size / axis rule's 10-minute calibration product (R-GREGG-20261022-ALL-APPROVED-...),
+        try:                              # its floors and the imaging configuration it was calibrated on
+            SZ.step_env_for('10min', size_rule_frames(arm), lst=lst, stokes=stokes)
+            env_path, env_md5 = SZ.product('10min', stokes)
+            ok_, why_ = True, f'{SZ.resolve(env_path)} md5 {env_md5}, frames {size_rule_frames(arm)}'
         except RuntimeError as e:
             ok_, why_ = False, str(e)
         if not gate('G2.size_envelope', ok_, why_):
@@ -941,6 +1122,7 @@ def preflight(args, run, cell, lst, band, stokes, date):
             if not gate('epoch.searched_by_this_hour', why is None,
                         why or f'all {len(inc)} windows of {date} are in {prev_led}; the unit\'s last record is the hour\'s '
                                f'own done search {own}; the night is admitted and its inputs are unchanged'):
+                plan['untouched'] = date in plan['admitted']     # (a night excluded since: its done record does not stay)
                 plan['refuse'] = (f'windows {dup} of {date} are already in the published attempt {pub} (the hour\'s own '
                                   f'search {own}), but {why}: a re-search of a night is a full run of the cell (--fresh), '
                                   f'never a second append')
@@ -950,12 +1132,20 @@ def preflight(args, run, cell, lst, band, stokes, date):
                              f'unchanged - a rerun of the hour\'s chain step does not append them again')
             return plan
         if not gate('epoch.not_yet_searched', not dup, f'already in the published image ledger: {dup}'):
+            # every window is published and the night is admitted: a done record of the unit is still true, and stays
+            plan['untouched'] = set(dup) == set(inc) and date in plan['admitted']
             plan['refuse'] = (f'windows {dup} of {date} are already in the published attempt {pub}: a re-search of a night '
                               f'is a full run of the cell (--fresh), never a second append')
             return plan
+        why, detail, late = grouped_night_refusal(lst, date, arm, prev_led, f'{cell}_{stokes}')   # the ledger lacks the night
+        if not gate(GROUPED_GATE, why is None, why or detail):
+            plan['refuse'] = why
+            return plan
+        if late:                          # a late search of a grouped night: the unit's record names it for the audit pass
+            plan['late_for_grouping'] = late
         from exopipe.phase3.lib.search.deep_step import base_size_refusal     # one attempt, one size / axis rule
-        why = base_size_refusal(pub, label, cadence='10min')
-        if not gate('epoch.size_rule_of_the_base', why is None, why or f'{s.SIZE_RULE}, as the published attempt'):
+        why = base_size_refusal(pub, label, cadence='10min', lst=lst, stokes=stokes)   # the LST's rule (SIZE_RULE_BY_LST)
+        if not gate('epoch.size_rule_of_the_base', why is None, why or f'{rule}, as the published attempt'):
             plan['refuse'] = why
             return plan
         why = gate_population_refusal(os.path.join(pub, 'transients', f'Run_{label}'), lst, band)   # before the work, not after
@@ -992,9 +1182,8 @@ def preflight(args, run, cell, lst, band, stokes, date):
                                          os.path.join(phase3_dir(), '..', 'common', 'parent_curve_tables.json')]
     if stokes == 'V':
         ins += [s.V110_NULL_TRIALS, s.V110_PA_NULL]
-    if s.SIZE_RULE == 'envelope':
-        from exopipe.phase3.lib.search import size_rule as SZ
-        ins += [SZ.resolve(s.SIZE_ENVELOPE)]
+    if rule == 'envelope':
+        ins += [SZ.resolve(SZ.product('10min', stokes)[0])]
     ins += [os.path.join(phase3_dir(), x) for x in ENGINE_SOURCES]
     plan['inputs'] = [os.path.normpath(p) for p in ins if os.path.exists(p)]
     return plan
@@ -1015,8 +1204,9 @@ def engine_env(plan, attempt, tmpdir=None):
     from exopipe.phase3.core.record import Refusal
     s = cfg().search_sublst
     label = plan['label']
-    try:                                    # the size / axis rule and its 10-minute calibration product, checked (floors, frames)
-        size_env = SZ.step_env_for('10min', size_rule_frames(plan['arm']))
+    try:                                    # the LST's size / axis rule (search_sublst.SIZE_RULE_BY_LST) and its 10-minute
+        size_env = SZ.step_env_for('10min', size_rule_frames(plan['arm']), lst=plan['lst'],   # product, checked (floors, frames)
+                                   stokes=plan.get('stokes', 'IV'))
     except RuntimeError as e:
         raise Refusal(str(e))
     return dict({
@@ -1993,9 +2183,11 @@ def fit_sidecar(root, label, out_dir, prev_dir=None, only_dates=None, nproc=None
 
 def products(root, plan):
     """[(path, class, ctx)] of the products under an attempt or published dir (published layout = attempt layout). ctx
-    tells the class tests the tier, unit and the master a parent catalogue was made on."""
+    tells the class tests the tier, unit and the master a parent catalogue was made on; the two tests that judge the row
+    dates against data_decisions are also told the night a per-hour append adds (``appended``: search/tests._excluded_since)."""
     label, cell, S, band = plan['label'], plan['cell'], plan['stokes'], plan['band']
     unit = dict(tier=TIER, stokes=S, cell=cell)
+    dated = dict(unit, appended=plan['date']) if plan.get('date') else unit
     rr = _run_root(root, label)
     out = []
     from exopipe.phase3.lib.search import gate_population as GP
@@ -2004,7 +2196,7 @@ def products(root, plan):
                       ('v_deep_images.csv', 'image_ledger'), ('search_table_record.csv', 'search_table_record')):   # the table's
         p = os.path.join(rr, name)                                                                                # record: 55b0263
         if os.path.exists(p):
-            out.append((p, cls, unit))
+            out.append((p, cls, dated if cls in ('detections', 'image_ledger') else unit))
     for p in sorted(glob.glob(os.path.join(rr, 'refusals', '*_excluded.csv'))):
         out.append((p, 'refusal_record', unit))
     for p in sorted(glob.glob(os.path.join(rr, 'sigstack', '*_sigstack.fits'))):
@@ -2033,22 +2225,450 @@ def products(root, plan):
     return out
 
 
-def verify(u, root, plan, label='verify'):
-    """The content test of every product under root (precheck: recorded as checks, not as outputs)."""
+def verify(u, root, plan, label='verify', prods=None, unchanged=frozenset(), stamps_only=None):
+    """The content test of every product under root (precheck: recorded as checks, not as outputs). A per-hour append's
+    verify (verify_append) passes the products it listed, the search frames ``unchanged`` (paths) whose tests are not run
+    again, and ``stamps_only``: the cand_ids whose stamps are read (the candidate_stamps test still matches the stamp
+    directories against every catalogue row); see verify_append for when a file may be left out."""
     from exopipe.phase3.core import validate
     ok = True
     n = 0
-    for p, cls, ctx in products(root, plan):
+    for p, cls, ctx in (products(root, plan) if prods is None else prods):
         n += 1
         if not has_tests(cls):
             _untested(u, cls, p)
             ok = False
             continue
+        if p in unchanged:
+            continue
+        if cls == 'candidate_stamps' and stamps_only is not None:
+            ctx = dict(ctx, only=stamps_only)
         for r in validate.run(cls, p, **ctx):
             u.check(f"{label}:{r['name']}", r['passed'], value=r['value'], detail=r['detail'], cls=cls, path=p)
             ok = ok and r['passed']
     u.check(f'{label}:products_found', n > 0, value=n, detail=f'products under {root}')
     return ok and n > 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the verify of a per-hour append: the files the append wrote are tested; every other file of the published cell is
+# proven unchanged, by its inode, size and times, since a content test of the whole cell passed
+# ---------------------------------------------------------------------------------------------------------------------
+
+SKIPPABLE = ('search_frame', 'candidate_stamps')    # the classes whose older files a per-hour verify may leave unread
+
+
+def _entry_state(path):
+    """The state cell_manifest keeps of one non-directory entry (os.lstat; never follows a link)."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return ('unreadable', type(e).__name__)
+    if stat.S_ISREG(st.st_mode):
+        if st.st_size == 0 and path.endswith('.lock'):
+            return ('lock', st.st_ino)          # an empty lock file: a writer's open() changes its times, never its bytes
+        return ('f', st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns)
+    return ('o', st.st_mode, st.st_ino, st.st_ctime_ns)   # a link or special file: never changed but by a new inode
+
+
+def cell_manifest(root, threads=1):
+    """{path relative to ``root``: state} of every entry under ``root`` ({} when there is no ``root``): a directory
+    ('d', inode); a file ('f', size, mtime_ns, inode, ctime_ns); an empty *.lock file ('lock', inode); anything else (a
+    symbolic link: never followed) ('o', mode, inode, ctime_ns); an entry that cannot be listed or stat'ed
+    ('unreadable', error). Directories are listed level by level and files stat'ed by ``threads`` threads: a cold stat
+    on Lustre is a round trip to the servers (~50 ms measured on lwacalim07, 2026-12-21)."""
+    from concurrent.futures import ThreadPoolExecutor
+    if not os.path.isdir(root):
+        return {}
+    out, files = {}, []
+
+    def listing(d):
+        try:
+            with os.scandir(d) as it:
+                return [(e.path, e.is_dir(follow_symlinks=False), e.inode()) for e in it], None
+        except OSError as e:
+            return [], type(e).__name__
+    with ThreadPoolExecutor(max(1, int(threads))) as ex:
+        level = [root]
+        while level:
+            nxt = []
+            for d, (ents, err) in zip(level, ex.map(listing, level)):
+                if err:
+                    out[os.path.relpath(d, root)] = ('unreadable', err)
+                for p, isdir, ino in ents:
+                    if isdir:
+                        out[os.path.relpath(p, root)] = ('d', ino)
+                        nxt.append(p)
+                    else:
+                        files.append(p)
+            level = nxt
+        for p, st in zip(files, ex.map(_entry_state, files)):
+            out[os.path.relpath(p, root)] = st
+    return out
+
+
+def manifest_digest(man):
+    """sha256 (hex) of a cell_manifest."""
+    return hashlib.sha256(json.dumps(sorted(man.items()), separators=(',', ':')).encode()).hexdigest()
+
+
+def products_digest(prods, root):
+    """sha256 (hex) of a product list (products(root, plan)): each product's path relative to ``root``, class and test
+    context, without the night the append adds (``appended``: it differs for every append to one cell, and the digest of one
+    append is compared by the next)."""
+    items = sorted((os.path.relpath(p, root), cls,
+                    json.dumps({k: v for k, v in ctx.items() if k != 'appended'}, sort_keys=True, default=str))
+                   for p, cls, ctx in prods)
+    return hashlib.sha256(json.dumps(items).encode()).hexdigest()
+
+
+def window_changes(pre, post, written):
+    """What changed in a published cell between ``pre`` and ``post`` (its cell_manifest right before and right after a
+    publish) that the publish of ``written`` (paths relative to the cell) does not explain: [text], empty when nothing.
+    The publish writes only the files of ``written``, each copied to a temporary name beside it and renamed over it
+    (copy_tree -> core/placement.copy), makes the directories they need, and sweeps its own files' stale temporary names
+    (placement.sweep). Every written file must be a file afterwards; every other entry must be exactly as it was. An
+    entry that cannot be listed or stat'ed, before or after, is a change (nothing proves it unchanged): so a manifest
+    that holds one is never recorded as verified."""
+    from exopipe.phase3.core import tempnames
+    made = set()
+    for w in written:
+        d = os.path.dirname(w)
+        while d and d not in made:
+            made.add(d)
+            d = os.path.dirname(d)
+    bad = []
+    for rel in sorted(set(pre) | set(post)):
+        a, b = pre.get(rel), post.get(rel)
+        if 'unreadable' in ((a or ('',))[0], (b or ('',))[0]):
+            bad.append(f'{rel}: unreadable {list(a) if a else None} -> {list(b) if b else None}')
+            continue
+        if rel in written:
+            if not b or b[0] not in ('f', 'lock'):
+                bad.append(f'{rel}: written by the publish but not a file after it ({b})')
+            continue
+        if a == b:
+            continue
+        if a is None and rel in made:
+            continue                                # a directory the publish made for its files (a written file is in it)
+        prod = tempnames.product_of(os.path.basename(rel))
+        if b is None and prod and os.path.join(os.path.dirname(rel), prod) in written:
+            continue                                # a written file's stale temporary file, swept by the publish
+        bad.append(f'{rel}: ' + ('added' if a is None else 'missing' if b is None else f'changed {list(a)} -> {list(b)}'))
+    return bad
+
+
+def _catalog_rows(pub, label):
+    """({cand_id: (header, row)}, '') of the cell's master_catalog.csv as read from disk (a cand_id on two rows keeps the
+    last: the candidate_stamps test refuses such a catalogue whatever it reads, its directories never match the rows);
+    (None, why) when it cannot be read as UTF-8 CSV (UnicodeError, csv.Error - a NUL byte -, OSError): no proof of which
+    rows changed, so the append tests every product and the content tests say what is wrong."""
+    p = os.path.join(_run_root(pub, label), 'master_catalog.csv')
+    rows = {}
+    if not os.path.exists(p):
+        return rows, ''
+    try:
+        with open(p, newline='', encoding='utf-8') as f:
+            rd = csv.reader(f)
+            head = tuple(next(rd, []))
+            i = head.index('cand_id') if 'cand_id' in head else None
+            for row in rd:
+                rows[row[i] if i is not None and i < len(row) else None] = (head, tuple(row))
+    except (UnicodeError, csv.Error, OSError) as e:
+        return None, f'{p} cannot be read as CSV ({type(e).__name__}: {e})'
+    return rows, ''
+
+
+def _plain_frame(rel):
+    """The plain search frame of a frame path (a pbcorr frame's plain partner; a plain frame itself)."""
+    return rel.replace('_redo_resid_pbcorr_', '_redo_resid_', 1)
+
+
+_FRAME_NIGHT = re.compile(r'(\d{4})-(\d\d)-(\d\d)(?:T(\d\d))?_')
+
+
+def _reread_share(key, every):
+    """The re-read share (0 .. every-1) of an older search frame or stamp, keyed by its plain search frame's path
+    relative to the cell (_plain_frame; a stamp: the frame it is compared with), so a frame, its pbcorr partner and its
+    stamps are re-read together. The share is (the day number of the frame's night + its 10-minute window) mod every,
+    read from the <YYYY-MM-DD>[T<NN>]_ that opens the frame's name (tests.frame_path; T00 to T05: the six 10-minute
+    windows of the hour searched): the window frames of a night take consecutive shares and each next night starts one
+    share later, so the frames of consecutive nights fill the shares evenly and an append opens about 1/every of them
+    (a hash of the path spread them unevenly: 10 to 32 of 149 frames per share on 06h Red I). A name that does not open
+    with a date: sha1 of the key. Fixed per file, so the share an append re-reads, advancing by one at each append,
+    reaches every older file within ``every`` appends."""
+    m = _FRAME_NIGHT.match(os.path.basename(str(key)))
+    if m:
+        try:
+            day = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3))).toordinal()
+            return (day + int(m.group(4) or 0)) % every
+        except ValueError:                      # not a calendar date: the hash below
+            pass
+    return int.from_bytes(hashlib.sha1(str(key).encode()).digest()[:8], 'big') % every
+
+
+def verify_context(plan):
+    """(sha256, parts) of what the content tests of an older search frame or stamp read besides the published cell and
+    the code: the tests' names (core/validate.tests_for of the SKIPPABLE classes), the engine values they read
+    (lib/frames/deep_engine.engine_values, this tier's and 'deep'), the PB maps the pbcorr test may resolve
+    (lib/frames/tests._resolve_pb: the co-add root table's root of the cell, every <root>/<cell>/coadd_final/PB_* with
+    its size, times and inode) and the numpy and astropy versions. When any of these differs from the record that
+    verified the cell, the append tests every product (verify_append). The code is the verified state's code map
+    (verified_link: record.code_current, DESIGN 11.5)."""
+    import astropy
+    import numpy
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.frames.deep_engine import engine_values
+    names = {cls: sorted(n for n, _fn in validate.tests_for(cls)) for cls in SKIPPABLE}
+    try:
+        from exopipe.phase3.lib.frames.deep_cells import roots_table
+        root = roots_table().get(plan['cell'])
+    except Exception as e:                      # noqa: BLE001 - the pbcorr test then resolves no map either
+        root = f'unreadable: {type(e).__name__}'
+    pb = {}
+    if root and not root.startswith('unreadable'):
+        d = os.path.join(root, plan['cell'], 'coadd_final')
+        try:
+            pb = {n: _entry_state(os.path.join(d, n)) for n in sorted(os.listdir(d)) if n.startswith('PB_')}
+        except OSError as e:
+            pb = {'unreadable': type(e).__name__}
+    parts = dict(tests=names, engine_values={t: engine_values(t) for t in (TIER, 'deep')}, pb_root=root,
+                 pb_maps=pb, numpy=numpy.__version__, astropy=astropy.__version__)
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest(), parts
+
+
+def verified_link(out_root, plan, manifest, prods, context, threads=1):
+    """The record that verified the published cell in the state whose cell_manifest digest is ``manifest``: (unit name,
+    '', its meta.verified_cell) or (None, why not, {}). The search records of this cell and Stokes
+    (<out>/_records/search/<unit>[_<night>].json) are read newest first; the first done one that verified the cell
+    (meta.verified_cell, written by verify_append) decides: it must name this published dir, this manifest, this product
+    list (products_digest) and this verify_context, and the code map it names (verified_cell.code: the code that ran in
+    that verify, merged with its own link's map for the modules it did not load - every link of the chain of scoped
+    verifies back to the last full one) must be the code this process would run (record.code_current, the --resume rule
+    of DESIGN 11.5: every module in the map has, on disk now, the hash of the code that ran; append_window has checked
+    that no module this process loaded changed on disk since).
+    Its manifest holds every file's inode and change time (ctime, set by the kernel on every change and never settable by
+    a writer): a cell changed since, by anyone, has another manifest, and the append then tests every product."""
+    from concurrent.futures import ThreadPoolExecutor
+    from exopipe.phase3.core import record
+    d = os.path.join(out_root, '_records', 'search')
+    base = _unit_name(plan['arm'], plan['cell'], plan['stokes'])
+    pat = re.compile(re.escape(base) + r'(_\d{4}-\d\d-\d\d)?\.json')
+    try:
+        names = [n for n in os.listdir(d) if pat.fullmatch(n)]
+    except OSError:
+        names = []
+
+    def mtime(n):
+        try:
+            return os.lstat(os.path.join(d, n)).st_mtime_ns
+        except OSError:
+            return -1
+    with ThreadPoolExecutor(max(1, int(threads))) as ex:
+        order = sorted(zip(ex.map(mtime, names), names), reverse=True)
+    for _t, n in order:
+        try:
+            with open(os.path.join(d, n)) as f:
+                rec = json.load(f)
+        except (OSError, ValueError):
+            continue
+        vc = (rec.get('meta') or {}).get('verified_cell') or {}
+        if rec.get('status') != 'done' or not vc:
+            continue
+        unit = n[:-len('.json')]
+        if os.path.realpath(vc.get('dir') or '') != os.path.realpath(plan['publish']):
+            return None, f'the last record that verified the cell, {unit}, names another published dir ({vc.get("dir")})', {}
+        if vc.get('manifest') != manifest:
+            return None, (f'the published cell is not in the state {unit} verified (a file or directory changed, appeared '
+                          f'or vanished since)'), {}
+        if vc.get('products') != prods:
+            return None, f'the product list differs from the one {unit} verified', {}
+        if vc.get('context') != context:
+            return None, (f'the content tests or their settings differ from those {unit} verified the cell with '
+                          f'(verify_context)'), {}
+        code = vc.get('code')
+        if not isinstance(code, dict) or not code:
+            return None, f'the state {unit} verified names no code map (verified_cell.code)', {}
+        same, why = record.code_current(dict(code=code, code_files=vc.get('code_files') or {}))
+        if not same:
+            return None, f'the code is not the code that verified the cell ({unit} and its links): {why}', {}
+        return unit, '', vc
+    return None, f'no done record of {base} ({len(names)} record(s)) verified the published cell', {}
+
+
+def append_window(run, plan, attempt):
+    """Taken under the cell's lease right before a per-hour publish (after seed_changed): the files the publish will
+    write (paths relative to the published cell), the cell's catalogue rows and then its cell_manifest (in that order: a
+    catalogue changed after its rows were read is in the manifest), the verify_context, and the record that verified the
+    cell in this very state (verified_link; None = the append tests every product, 'why' says why) with the re-read
+    share this append takes (its 'reread.next'). verify_append reads it after the publish."""
+    from exopipe.phase3.core import record
+    s = cfg().search_sublst
+    if s.VERIFY_SCOPE not in ('append', 'full'):
+        raise refusal(f"search_sublst.VERIFY_SCOPE {s.VERIFY_SCOPE!r} is neither 'append' nor 'full'")
+    every = s.VERIFY_REREAD_EVERY
+    if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+        raise refusal(f'search_sublst.VERIFY_REREAD_EVERY {every!r} is not a whole number >= 1')
+    pub, t0 = plan['publish'], time.time()
+    rows, rows_why = _catalog_rows(pub, plan['label'])
+    w = dict(pub=pub, written={os.path.relpath(dst, pub) for _src, dst in _publish_files(plan, attempt)}, rows=rows,
+             link=None, link_code=({}, {}), reread_every=every, reread_slice=0)
+    w['pre'] = cell_manifest(pub, s.VERIFY_STAT_THREADS)
+    w['context'], _parts = verify_context(plan)
+    changed = {}
+    record.code_fingerprint(changed)
+    if s.VERIFY_SCOPE == 'full':
+        w['why'] = "search_sublst.VERIFY_SCOPE = 'full'"
+    elif changed:
+        w['why'] = f'code this process loaded was edited on disk since: {", ".join(sorted(changed)[:5])}'
+    elif rows is None:
+        w['why'] = f'the published catalogue before the publish: {rows_why}'
+    else:
+        prods = products(pub, plan) if os.path.isdir(pub) else []
+        w['link'], w['why'], vc = verified_link(run.out_root, plan, manifest_digest(w['pre']),
+                                                products_digest(prods, pub), w['context'], s.VERIFY_STAT_THREADS)
+        try:
+            w['reread_slice'] = int((vc.get('reread') or {}).get('next') or 0) % every
+        except (TypeError, ValueError):
+            w['reread_slice'] = 0
+        if w['link']:
+            w['link_code'] = (dict(vc['code']), dict(vc.get('code_files') or {}))
+    w['seconds'] = round(time.time() - t0, 1)
+    return w
+
+
+def _unchanged_since_verified(pub, plan, prods, w):
+    """(search frames not to read again, cand_ids whose stamps are read, number of catalogue rows, {'frames', 'stamps':
+    how many older ones are re-read as this append's share}, '') of a per-hour append whose published cell was, before
+    the publish, the state record w['link'] verified; (None, None, 0, {}, why) when the catalogue after the publish
+    cannot be read (the append then tests every product). A search frame is read when the publish wrote it or its plain
+    partner (the pbcorr test reads both); a stamp when its catalogue row is new, changed (any byte of the header or the
+    row), when the publish wrote a file of its directory, or when it wrote the frame the stamp is compared with. Every
+    other frame and stamp is read when the _reread_share of its plain frame is the append's w['reread_slice'] (a check
+    below the file system: a lost or silently corrupted object keeps its inode and times)."""
+    from exopipe.phase3.lib.search import tests as ST
+    written, label, every, share = w['written'], plan['label'], w['reread_every'], w['reread_slice']
+    after, why = _catalog_rows(pub, label)
+    if after is None:
+        return None, None, 0, {}, f'the published catalogue after the publish: {why}'
+    frames, reread = set(), dict(frames=0, stamps=0)
+    for p, cls, _ctx in prods:
+        if cls == 'search_frame':
+            rel = os.path.relpath(p, pub)
+            if rel not in written and _plain_frame(rel) not in written:
+                if _reread_share(_plain_frame(rel), every) == share:
+                    reread['frames'] += 1
+                else:
+                    frames.add(p)
+    before = w['rows']
+    pre = os.path.join(os.path.relpath(_run_root(pub, label), pub), 'candidates') + os.sep
+    stamped = {x[len(pre):].split(os.sep, 1)[0] for x in written if x.startswith(pre)}
+    only = set()
+    for c, row in after.items():
+        if c in stamped or before.get(c) != row:
+            only.add(c)
+            continue
+        r = dict(zip(row[0], row[1]))
+        fr = ST.frame_path(pub, label, *(str(r.get(k, '')) for k in ('lst', 'band', 'date', 'stokes')))
+        if os.path.relpath(fr, pub) in written:
+            only.add(c)
+        elif _reread_share(os.path.relpath(fr, pub), every) == share:
+            only.add(c)
+            reread['stamps'] += 1
+    return frames, frozenset(only), len(after), reread, ''
+
+
+def verify_append(u, plan, w):
+    """The verify of a per-hour append, on the published cell right after the publish (``w`` = append_window, taken right
+    before it). Returns (passed, the products tested or proven unchanged). run_unit rolls the publish back when it does
+    not pass or raises.
+
+    1. The publish changed nothing but its own files: the cell's cell_manifest now and before the publish differ only in
+       the files written, the directories made for them and their swept temporary files (window_changes); anything else
+       changed, missing, added or unreadable refuses (check verify:older_files_unchanged), as a failed content test does.
+    2. When record w['link'] verified the cell in the state it was in before the publish (verified_link: same inodes,
+       sizes and times, product list, verify_context and code), the content tests of every product run except those of
+       the older search frames and stamps that nothing written touches and that are not this append's re-read share
+       (_unchanged_since_verified): every cumulative record, log and map, the night's frames, the stamps of new or
+       changed rows and 1/VERIFY_REREAD_EVERY of the older frames and stamps are tested, and the candidate_stamps test
+       still matches the stamp directories against every catalogue row. Otherwise (or when the catalogue cannot be read)
+       every product is tested (the verify before this change), with a note saying why.
+    3. When the tests pass, the cell's state after the publish (its manifest, taken BEFORE the tests, its product list,
+       its verify_context, the next re-read share and its code map: the code this run executed, merged - after a scoped
+       verify - with the link's map for the modules this run did not load) is recorded as verified (meta.verified_cell)
+       for the next append - unless code this process loaded was edited on disk during the run
+       (record.code_fingerprint), or a module this run loaded has another hash than the link's map names for it (a
+       module the run had not loaded when verified_link checked the map, edited before its first import): then nothing
+       is recorded and the next append tests every product. A file changed after the manifest was taken - while the
+       tests ran or at any time later - has another inode or ctime, so the next append finds no verified state and tests
+       every product.
+
+    Limit: Lustre keeps a file's times in whole seconds, taken from the clock of the node that writes. A write in place
+    that keeps the size and lands in the same second as the file's last change - or, with clocks that differ between
+    nodes, within that offset of it - leaves (inode, size, mtime, ctime) as they were; the rotating re-read reads such a
+    file again within VERIFY_REREAD_EVERY appends. `lfs data_version` (a data version the storage servers keep per file,
+    changed by every write) would tell such a write apart without clocks; it is not used here."""
+    from exopipe.phase3.core import record
+    s = cfg().search_sublst
+    pub, threads, t0 = w['pub'], s.VERIFY_STAT_THREADS, time.time()
+    post = cell_manifest(pub, threads)
+    bad = window_changes(w['pre'], post, w['written'])
+    older = sum(1 for r in w['pre'] if r not in w['written'])
+    u.check('verify:older_files_unchanged', not bad, value=len(bad) if bad else older,
+            detail=(f'{len(bad)} change(s) the publish does not explain: ' + '; '.join(bad[:5]) +
+                    (' ...' if len(bad) > 5 else '')) if bad else
+            f'{older} older entries of {pub} as before the publish; {len(w["written"])} file(s) written')
+    scope = dict(mode='append' if w['link'] else 'full', why=w.get('why') or '', verified_by=w['link'],
+                 written=len(w['written']), entries=len(post), window_s=w.get('seconds'))
+    u.meta['verify_scope'] = scope
+    if bad:
+        return False, []
+    prods = products(pub, plan)
+    frames, only = frozenset(), None
+    if w['link']:
+        fr, on, n_rows, reread, why = _unchanged_since_verified(pub, plan, prods, w)
+        if why:
+            scope.update(mode='full', why=why)
+        else:
+            frames, only = fr, on
+            n_frames = sum(1 for _p, c, _x in prods if c == 'search_frame')
+            scope.update(frames_tested=n_frames - len(frames), frames_unchanged=len(frames), stamps_tested=len(only),
+                         rows=n_rows, reread=dict(reread, share=w['reread_slice'], every=w['reread_every']))
+            u.check('verify:unchanged_since_verified', True, value=len(frames) + n_rows - len(only),
+                    detail=f'{len(frames)} search frame(s) and {n_rows - len(only)} stamp(s) not read again: unchanged '
+                           f'(inode, size, mtime, ctime) since {w["link"]} verified the cell; {n_frames - len(frames)} '
+                           f'frame(s) and {len(only)} stamp(s) tested, of which {reread["frames"]} and '
+                           f'{reread["stamps"]} older ones as re-read share {w["reread_slice"]} of {w["reread_every"]}')
+    if only is None:
+        u.note(f'verify: every product of the published cell tested: {scope["why"]}')
+    t1 = time.time()
+    ok = verify(u, pub, plan, label='verify', prods=prods, unchanged=frames, stamps_only=only)
+    scope.update(post_s=round(t1 - t0, 1), tests_s=round(time.time() - t1, 1))
+    if ok:
+        changed, files = {}, {}
+        code = record.code_fingerprint(changed, files)
+        # the link's map (a scoped verify: the files proven unchanged were tested by the links' code); a module this run
+        # loaded with another hash than the map names was edited between verified_link's check and its first import
+        link_code, link_files = w['link_code'] if only is not None else ({}, {})
+        drift = sorted(m for m, h in code.items() if m in link_code and link_code[m] != h)
+        if changed:
+            u.note(f'verify: no verified state recorded: code this process loaded was edited on disk during the run '
+                   f'({", ".join(sorted(changed)[:5])}); the next append tests every product')
+        elif drift:
+            u.note(f'verify: no verified state recorded: code this run loaded after the check before the publish is '
+                   f'not the code its link verified with ({", ".join(drift[:5])}: edited on disk in between); the next '
+                   f'append tests every product')
+        else:
+            nxt = (w['reread_slice'] + 1) % w['reread_every'] if only is not None else 0
+            code_map, files_map = dict(link_code), dict(link_files)
+            code_map.update(code)
+            files_map.update(files)
+            u.meta['verified_cell'] = dict(dir=pub, manifest=manifest_digest(post), entries=len(post),
+                                           products=products_digest(prods, pub), context=w['context'],
+                                           reread=dict(every=w['reread_every'], next=nxt), code=code_map,
+                                           code_files=files_map)
+    return ok, prods
 
 
 def _publish_files(plan, attempt):
@@ -2076,13 +2696,15 @@ def _publish_files(plan, attempt):
 def publish(u, run, plan, attempt):
     """Copy the attempt's products to <out>/search_<arm>/<cell>_<S>/ (SP:53-55). Returns (pub, rollback) - rollback()
     restores the published dir as it was before this publish (per-hour mode: the published cumulative files are backed up
-    under <out>/_superseded/<unit>_<UTC>/ first; new files are removed). A file that cannot be placed (copy_tree:
-    PlacementRefusal) rolls the publish back here and refuses, saying whether the rollback succeeded."""
+    under <out>/_superseded/<unit>_<UTC>/ first; new files are removed, then the directories made for them, deepest
+    first, each only when empty). A file that cannot be placed (copy_tree: PlacementRefusal) rolls the publish back here
+    and refuses, saying whether the rollback succeeded (_undo_publish); any other error in the copies (an OSError, a
+    kill) rolls it back too, is noted in the record with what the rollback did, and is raised."""
     from exopipe.phase3.core import placement
     pub = plan['publish']
     pairs = _publish_files(plan, attempt)
     backup = os.path.join(run.out_root, '_superseded', f'{plan["unit"]}_{utc_stamp()}')
-    saved, created = [], []
+    saved, created, made, seen = [], [], [], set()
 
     def rollback():
         for b, dst in saved:
@@ -2092,31 +2714,63 @@ def publish(u, run, plan, attempt):
                 os.remove(dst)
             except OSError:
                 pass
+        for d in sorted(made, key=lambda x: x.count(os.sep), reverse=True):    # the directories this publish made,
+            try:                                                                # deepest first, each only when empty
+                os.rmdir(d)
+            except OSError:
+                pass
     try:
         for src, dst in pairs:
-            if os.path.exists(dst):             # the published file kept first: a verified copy, placed by the
-                b = os.path.join(backup, os.path.relpath(dst, pub))     # backup directory's rule (core/placement.copy)
-                os.makedirs(os.path.dirname(b), exist_ok=True)
-                placement.copy(dst, b, times=True)
+            if os.path.lexists(dst):            # the published file kept first: a verified copy, placed by the
+                b = os.path.join(backup, os.path.relpath(dst, pub))     # backup directory's rule (core/placement.copy);
+                os.makedirs(os.path.dirname(b), exist_ok=True)          # a dangling link is not new: its copy fails
+                placement.copy(dst, b, times=True)                      # and the publish rolls back, the link kept
                 saved.append((b, dst))
             else:
                 created.append(dst)
+                d = os.path.dirname(dst)
+                while d and d not in seen and not os.path.isdir(d):    # the directories the copy will make for it
+                    made.append(d)
+                    seen.add(d)
+                    d = os.path.dirname(d)
+                seen.add(d)
             copy_tree(src, dst)
-    except placement.PlacementRefusal as e:     # a file not placed (it is as it was): the publish is undone, not left partial
-        if saved and saved[-1][1] == dst:       # the refused file itself is as it was: not restored, not removed
+    except BaseException as e:                  # a file not placed, an OSError, a kill: the publish is undone
+        refused = isinstance(e, placement.PlacementRefusal)
+        if refused and saved and saved[-1][1] == dst:   # the refused file itself is as it was: not restored or removed
             saved.pop()
-        elif created and created[-1] == dst:
+        elif refused and created and created[-1] == dst:
             created.pop()
         n = len(saved) + len(created)
-        try:
-            rollback()
-            what = f'the {n} file(s) published before it rolled back (replaced ones restored from {backup}, new ones removed)'
-        except Exception as e2:                 # noqa: B902 - the refusal says what is on disk either way
-            what = (f'the rollback of the {n} file(s) published before it FAILED ({type(e2).__name__}: {e2}) - {pub} may hold '
-                    f'a partial publish; the replaced files are in {backup}')
-        raise placement.PlacementRefusal(f'publish: {e} - {what}; attempt kept: {attempt}') from e
+        of = f'the {n} file(s) published before it' if refused else f'the publish ({n} file(s) placed or being placed)'
+        done, what = _undo_publish(u, rollback, pub, backup if saved else None, of)
+        if done:
+            what = f'{of} rolled back (' + (f'replaced ones restored from {backup}, ' if saved else '') + \
+                'new ones removed)'
+        if refused:
+            raise placement.PlacementRefusal(f'publish: {e} - {what}; attempt kept: {attempt}') from e
+        u.note(f'publish raised ({type(e).__name__}: {e}): {what}; attempt kept: {attempt}')
+        raise                                   # the error itself, whether or not the rollback succeeded
     u.meta['published'] = dict(dir=pub, files=len(pairs), replaced=len(saved), backup=backup if saved else None)
     return pub, rollback
+
+
+def _undo_publish(u, rollback, pub, backup, of='the publish'):
+    """publish's rollback() of a publish that raised or of a per-hour append whose verify failed or raised: what
+    happened, to say in the record - rolled back, or the rollback of ``of`` FAILED (it raised; the published cell
+    ``pub`` may then hold a partial publish), with where the replaced files are (``backup``; None: no file was
+    replaced). Returns (rolled back, text). A kill during the rollback (KeyboardInterrupt, SystemExit) is noted here
+    and raised."""
+    try:
+        rollback()
+        return True, 'publish rolled back'
+    except BaseException as e:                  # noqa: B902 - the record says what is on disk either way
+        what = (f'the rollback of {of} FAILED ({type(e).__name__}: {e}) - {pub} may hold a partial publish; the '
+                f'replaced files are in {backup or "(none: no file was replaced)"}')
+        if not isinstance(e, Exception):        # a second Ctrl-C, a kill: said in the record, then raised
+            u.note(what)
+            raise
+        return False, what
 
 
 def _write_report(u, out_dir, root, plan):
@@ -2199,6 +2853,7 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
         if not date and 'publish' in stages and os.path.isdir(plan['publish']) and not run.fresh and not plan['refuse'] \
                 and not plan['noinput']:
             plan['gates'].append(('publish.starts_clean', False, f'{plan["publish"]} exists'))
+            plan['untouched'] = True
             plan['refuse'] = (f'{plan["publish"]} holds the published search of an earlier run: a pass starts clean '
                               f'(NOCAT:62-68) - --fresh moves it to {run.out_root}/_superseded/ first, or search one '
                               f'night with --epochs')
@@ -2257,11 +2912,14 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
         u.meta.update(stages=stages, tree=plan['tree'], coadd=plan['coadd'], windows=len(plan['windows']),
                       excluded_nights=plan['excluded_nights'], gates=plan['gates'],
                       included_dates=plan['included_dates'])
+        if plan.get('late_for_grouping'):     # GROUPED_GATE: what the audit pass lists (a late search of a grouped night)
+            u.meta['late_for_grouping'] = plan['late_for_grouping']
         for name, ok, det in plan['gates']:
             if ok or not (plan['noinput'] and not plan['refuse']):
                 u.check(f'preflight:{name}', ok, detail=det)
         if plan['refuse']:
-            u.refuse(plan['refuse'])
+            # already searched: the published cell is as it was, and so is a done record of the unit (RefusedUntouched)
+            u.refuse(plan['refuse'], untouched=plan.get('untouched', False))
         if plan['noinput']:
             raise no_input(plan['noinput'])
         u.set_admitted(plan['admitted'])
@@ -2327,7 +2985,8 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
                     record_output(u, os.path.join(side, 'fit_positions.csv'), 'detection_positions', tier=TIER,
                                   stokes=stokes, cell=cell, attempt=root)
         if 'verify' in stages and not (own and date and 'publish' in stages):
-            # per-hour mode verifies AFTER the transactional publish (the attempt holds only the new night's frames)
+            # per-hour mode verifies AFTER the transactional publish (the attempt holds only the new night's frames):
+            # append_window before it, verify_append after it
             ok = verify(u, root, plan, label='verify')
             if not own or 'publish' not in stages:
                 record_output(u, _write_report(u, side, root, plan), 'sublst_verify_report')
@@ -2351,15 +3010,31 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
                 if why:
                     u.refuse(f'publish: {why}: the night\'s rows are NOT published (the copy would drop the rows added '
                              f'meanwhile) - run the unit again; attempt kept: {attempt}')
+            window = append_window(run, plan, attempt) if date and 'verify' in stages else None
             pub, rollback = publish(u, run, plan, attempt)
-            if date and 'verify' in stages:
-                if not verify(u, pub, plan, label='verify'):
-                    rollback()
-                    u.note(f'verify of the published cell failed after the per-hour append: publish rolled back; '
-                           f'attempt kept: {attempt}')
+            if window is not None:
+                backup = u.meta['published']['backup']
+                try:
+                    ok, verified = verify_append(u, plan, window)
+                except BaseException:           # an error in the verify (a catalogue it cannot read, a kill) is no pass
+                    _done, what = _undo_publish(u, rollback, pub, backup)
+                    u.note(f'verify of the published cell raised after the per-hour append: {what}; attempt kept: '
+                           f'{attempt}')
+                    raise                       # the verify's own error, whether or not the rollback succeeded
+                if not ok:
+                    done, what = _undo_publish(u, rollback, pub, backup)
+                    if not done:
+                        u.refuse(f'verify of the published cell failed after the per-hour append ('
+                                 f'{"; ".join(t["name"] for t in u.failed_tests()[:3])}), and {what}; attempt kept: '
+                                 f'{attempt}')
+                    u.note(f'verify of the published cell failed after the per-hour append: {what}; attempt kept: '
+                           f'{attempt}')
                     return
-            for p, cls, ctx in products(pub, plan):
-                record_output(u, p, cls, **ctx)
+                for p, cls, ctx in verified:        # tested (or proven unchanged) by verify_append: recorded, not re-run
+                    u.add_output(p, cls, test=False, **ctx)
+            else:
+                for p, cls, ctx in products(pub, plan):
+                    record_output(u, p, cls, **ctx)
             print(f'[{unit}] published -> {pub}', flush=True)
             if not u.failed_tests() and not (getattr(args, 'sublst_keep_attempt', False) or s.KEEP_ATTEMPT_ON_SUCCESS):
                 shutil.rmtree(attempt, ignore_errors=True)
@@ -2386,6 +3061,20 @@ def run(args, run):
         return gate_backfill(args, run)
     if getattr(args, 'gate_backfill_write', False):
         raise refusal(f'--gate-backfill-write is a switch of --stages {GP.BACKFILL_STAGE} only; this run lists '
+                      f'{listed or "all stages"}')
+    from exopipe.phase3.lib.search import sublst_switch as SW
+    sw = [x for x in listed if x in SW.STAGES]
+    if sw:                              # the 10-minute switch's promotion (docs/specs/tenmin_switch.md step P), alone
+        if listed != sw[:1]:
+            raise refusal(f'--stages {sw[0]} runs alone; also listed: {[x for x in listed if x != sw[0]]}')
+        sel = [f'--{a.replace("_", "-")}' for a in ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'epochs')
+               if getattr(args, a, None)]
+        if sel:
+            raise refusal(f'--stages {sw[0]} acts on every unit of the switch together (search_sublst.SWITCH_LSTS); '
+                          f'it takes none of {sel}')
+        return SW.run_stage(sw[0], args, run)
+    if getattr(args, 'promote_plan', None):
+        raise refusal(f'--promote-plan is an argument of --stages {SW.STAGE_APPLY} / {SW.STAGE_PLAN} only; this run lists '
                       f'{listed or "all stages"}')
     stages = stage_list(args, c.search_sublst.STAGES, tier=TIER)
     workers = max(1, int(getattr(args, 'workers', None) or 1))

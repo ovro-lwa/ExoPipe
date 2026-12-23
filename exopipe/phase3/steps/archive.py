@@ -69,7 +69,8 @@ Outputs (product classes; content tests in lib/archive/tests.py):
          ROUND.json); sync / retire-refused / push --class epoch where production keeps them (p3s5_state/frame_quarantine/
          <cell>_<S>.csv, frame_publish/) - only when paths.PRODUCTION_WRITES is True.
 Failure modes (exit 2 = refused, the gate named): G1 data_decisions.csv unreadable; G2 an apply under a production tree while
-         paths.PRODUCTION_WRITES is False (the refactor window: plan only, or a mirror --archive-root); G3 cross-filesystem
+         paths.PRODUCTION_WRITES is False (the refactor window: plan only, or a mirror --archive-root; the search's own frame
+         quarantine: unless the run's allowance key opens the archive and the round's records directory); G3 cross-filesystem
          move; G4 quarantine destination exists; G5 move not verified (moved back); G6 copy checksum mismatch ('.part'
          removed, nothing replaced); G7 membership precheck failed / no cell inputs; G8 attempt frame without a search-frame
          PRODNAME; G9 push preconditions (non-Taper, intermediate file, existing destination); G10 ruled action without

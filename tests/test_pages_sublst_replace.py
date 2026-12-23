@@ -390,8 +390,9 @@ def test_staging_space_gate():
                         assert str(e) == (
                             f'P17 staging space, 14h: {need - 1} bytes ({(need - 1) / 2 ** 30:.1f} GiB) free on the '
                             f'file system of {E}; {need} bytes ({need / 2 ** 30:.1f} GiB) needed: the base run, {base} '
-                            f'bytes ({how}), plus pages_sublst.STAGING_MIN_FREE_BYTES {S.STAGING_MIN_FREE_BYTES} - '
-                            f'nothing of the hour\'s page run written'), e
+                            f'bytes ({how}), plus 0 window Masters written anew x {S.STAGING_MASTER_EST_BYTES} bytes '
+                            f'({NONE_COUNTED}), plus pages_sublst.STAGING_MIN_FREE_BYTES '
+                            f'{S.STAGING_MIN_FREE_BYTES} - nothing of the hour\'s page run written'), e
                     free['n'] = need
                     u = _U()
                     TS.gate_staging_space(c, u, '14h', P)
@@ -399,8 +400,132 @@ def test_staging_space_gate():
                           'not the pages of a night: what is carried may be copied')
                     assert u.meta['staging_space'] == dict(path=E, free_bytes=need, need_bytes=need, base_bytes=base,
                                                            linked_bytes=0, linked=lk, base=how,
-                                                           margin_bytes=S.STAGING_MIN_FREE_BYTES), u.meta
+                                                           margin_bytes=S.STAGING_MIN_FREE_BYTES, new_masters=0,
+                                                           master_bytes=S.STAGING_MASTER_EST_BYTES,
+                                                           masters=NONE_COUNTED), u.meta
             assert not os.path.exists(P)
+    finally:
+        shutil.rmtree(D, ignore_errors=True)
+        shutil.rmtree(E, ignore_errors=True)
+
+
+NONE_COUNTED = 'none counted: the base run is no sealed served version with a readable manifest'
+
+
+def sealed_version(U, vid, n_bytes, entries):
+    """``U`` made a pointer to the sealed version ``vid`` (VERSION.json n_bytes ``n_bytes``) whose MANIFEST.tsv lists
+    ``entries`` [(kind, relative path, size)]."""
+    R = os.path.join(U + '.versions', vid)
+    put(os.path.join(R, 'VERSION.json'), '{"state": "sealed", "version": "%s", "n_bytes": %d, "manifest": '
+                                         '"MANIFEST.tsv"}' % (vid, n_bytes))
+    put(os.path.join(R, 'MANIFEST.tsv'), ''.join(f'{k}\t{rel}\t{n}\t0\t{"x" if k == "l" else ""}\t\n'
+                                                 for k, rel, n in entries))
+    os.makedirs(os.path.join(R, os.path.basename(U)))
+    os.symlink(os.path.join(os.path.basename(U) + '.versions', vid, os.path.basename(U)), U)
+
+
+def member_tables(cat, S, T, members, survivors):
+    """<cat>/source_catalogs_noveto_<S>_<T>/a_source_members.csv (rows (source_id, cand_id, det_date, band)) and, unless
+    ``survivors`` is None, a_sources_survivors.csv (its source_ids)."""
+    d = os.path.join(cat, f'source_catalogs_noveto_{S}_{T}')
+    put(os.path.join(d, 'a_source_members.csv'), 'source_id,cand_id,det_date,band,det_snr\n'
+        + ''.join(f'{a},{b},{n},{bd},5\n' for a, b, n, bd in members))
+    if survivors is not None:
+        put(os.path.join(d, 'a_sources_survivors.csv'), 'source_id,n\n' + ''.join(f'{a},1\n' for a in survivors))
+
+
+def test_new_masters_and_render_space():
+    """The follow-up of #284 (07h's 0.90 GB unlinked write was ~40 new window Masters): prep's staging space adds the
+    leave-one-out window Masters sublst_pages_prep.py makes from the catalog directory (masters_prep_makes: a surviving
+    source's member of the hour, by its night and window, both Stokes) that the served version's manifest does not hold,
+    each at the mean size of the version's Masters; without a catalog directory, or a sealed version with its manifest,
+    none are counted. The build's render space gate (gate_render_space) needs the blocks to render times the mean size
+    of a block in the version it carries from (the bytes under candidates/ over its rank*.png), else
+    pages_sublst.STAGING_BLOCK_EST_BYTES, plus the margin: one byte less REFUSES, naming the figures; exactly enough
+    passes; outside the production roots nothing is checked."""
+    from exopipe.phase3.lib.serve import versions
+    S = CFG.pages_sublst
+    assert S.STAGING_BLOCK_EST_BYTES == 258143 and S.STAGING_MASTER_EST_BYTES == 18892011
+    D, E = tmpdir('mastprod'), tmpdir('mastout')
+    P, U, C = os.path.join(E, 'Run_SLST07B'), os.path.join(D, 'Run_SLST07B'), os.path.join(E, 'cat07')
+    c = ctx_of(E, U)
+    N1, N2, N3 = '2026-12-01', '2026-12-02', '2026-12-03'
+    free = {'n': 0}
+    try:
+        member_tables(C, 'V', 'sb', [('s1', 'x_07h_1', f'{N1}T3', '32MHz'),       # held, both Stokes: none new
+                                     ('s1', 'x_07h_2', f'{N1}T4', '32MHz'),       # new: 2
+                                     ('s2', 'x_07h_3', f'{N2}T0', '41MHz'),       # not a survivor
+                                     ('s1', 'x_08h_4', f'{N1}T5', '32MHz'),       # another hour
+                                     ('s1', 'x_07h_5', N1, '32MHz'),              # no window
+                                     ('s1', 'x_07h_6', f'{N1}T4', '32MHz')], ['s1'])   # the same key again
+        member_tables(C, 'I', 'wb', [('s3', 'y_07h_1', f'{N3}T1', '32-41MHz')], ['s3'])   # new: 2
+        member_tables(C, 'I', 'sb', [('s4', 'z_07h_1', f'{N3}T2', '32MHz')], None)        # no survivors table
+        assert TS.masters_prep_makes(C, '07h') == {(N1, 3, '32MHz'), (N1, 4, '32MHz'), (N3, 1, '32-41MHz')}
+        assert TS.masters_prep_makes(os.path.join(E, 'absent'), '07h') == set()
+        sealed_version(U, '20261218T000000Z', 5000, [
+            ('f', f'loo_masters/07h_{N1}/32MHz/I/loo_master_w3.fits', 100),
+            ('f', f'loo_masters/07h_{N1}/32MHz/V/loo_master_w3.fits', 300),
+            ('f', 'candidates/V/c1/rank00001_07h_x.png', 500), ('f', 'candidates/V/c1/page.json', 100),
+            ('f', 'candidates/I/c2/rank00002_07h_x.png', 700), ('l', 'candidates/V/c3/rank00003_07h_x.png', 0),
+            ('f', 'source_catalogs/x.csv', 4000)])
+        v = versions.served(U)
+        with patched((TS, 'free_bytes', lambda p: (free['n'], p))):
+            with keyed(None, (), (D,)):
+                mhow = (f'6 Masters of {C} (sublst_pages_prep.py:93-127), 2 held by the served version; the mean of '
+                        f'the 2 in the served version')
+                need = 5000 + 4 * 200 + S.STAGING_MIN_FREE_BYTES
+                sp = TS.staging_space(c, P, C, '07h')
+                assert (sp['masters'], sp['master_bytes'], sp['masters_how'], sp['need']) == (4, 200, mhow, need), sp
+                sp = TS.staging_space(c, P, None, '07h')
+                assert (sp['masters'], sp['masters_how'], sp['need']) == (
+                    0, 'none counted: no catalog directory', 5000 + S.STAGING_MIN_FREE_BYTES), sp
+                free['n'] = need - 1
+                try:
+                    TS.gate_staging_space(c, _U(), '07h', P, C)
+                    raise AssertionError('one byte short of the new Masters: no refusal')
+                except Refusal as e:
+                    assert f'needed: the base run, 5000 bytes (the served version {v.vid} of {U} (VERSION.json ' \
+                           f'n_bytes)), plus 4 window Masters written anew x 200 bytes ({mhow}), plus ' in str(e), e
+                free['n'] = need
+                u = _U()
+                TS.gate_staging_space(c, u, '07h', P, C)
+                assert u.meta['staging_space']['new_masters'] == 4 and u.meta['staging_space']['masters'] == mhow
+                # the render space gate: 3 blocks to render at the version's mean block, 650 bytes
+                bhow = 'the mean of the 2 in the served version'
+                for blocks_v, each, how in ((v, 650, bhow), (None, S.STAGING_BLOCK_EST_BYTES,
+                                                             'pages_sublst.STAGING_BLOCK_EST_BYTES')):
+                    need = 3 * each + S.STAGING_MIN_FREE_BYTES
+                    free['n'] = need - 1
+                    try:
+                        TS.gate_render_space(c, _U(), '07h', P, 3, blocks_v)
+                        raise AssertionError('one byte short of the blocks: no refusal')
+                    except Refusal as e:
+                        assert str(e) == (
+                            f'P17 render space, 07h: {need - 1} bytes ({(need - 1) / 2 ** 30:.1f} GiB) free on the '
+                            f'file system of {E}; {need} bytes ({need / 2 ** 30:.1f} GiB) needed: 3 blocks to render x '
+                            f'{each} bytes ({how}), plus pages_sublst.STAGING_MIN_FREE_BYTES '
+                            f'{S.STAGING_MIN_FREE_BYTES} - no block rendered'), e
+                    free['n'] = need
+                    u = _U()
+                    TS.gate_render_space(c, u, '07h', P, 3, blocks_v)
+                    assert u.meta['render_space'] == dict(path=E, free_bytes=need, need_bytes=need, blocks=3,
+                                                          block_bytes=each, block=how,
+                                                          margin_bytes=S.STAGING_MIN_FREE_BYTES), u.meta
+            with keyed(None, (), ()):                                       # no production root: not checked
+                free['n'] = 0
+                u = _U()
+                TS.gate_render_space(c, u, '07h', P, 3, v)
+                assert u.meta['render_space']['checked'] is False, u.meta
+        os.unlink(v.path('MANIFEST.tsv'))                                   # no manifest: the configured estimates
+        with patched((TS, 'free_bytes', lambda p: (free['n'], p))), keyed(None, (), (D,)):
+            sp = TS.staging_space(c, P, C, '07h')
+            assert (sp['masters'], sp['master_bytes'], sp['masters_how']) == (0, S.STAGING_MASTER_EST_BYTES,
+                                                                              NONE_COUNTED), sp
+            free['n'] = 10 ** 15
+            u = _U()
+            TS.gate_render_space(c, u, '07h', P, 3, v)
+            assert u.meta['render_space']['block_bytes'] == S.STAGING_BLOCK_EST_BYTES, u.meta
+        assert not os.path.exists(P)
     finally:
         shutil.rmtree(D, ignore_errors=True)
         shutil.rmtree(E, ignore_errors=True)
@@ -719,10 +844,15 @@ def test_frozen_catalogs_refuse_before_any_write():
                 assert not os.path.exists(out), os.listdir(out)                       # nothing written
             args = parse(['--tier', 'sublst', '--lsts', '10h,11h', '--sublst-catalog-frozen', '--out', out,
                           '--dry-run'])
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            buf, real_sp, sp_args = io.StringIO(), TS.staging_space, []
+
+            def spy_sp(c_, P_, cat=None, lst=None):            # the dry run counts Masters from the catalog it reads
+                sp_args.append((cat, lst))
+                return real_sp(c_, P_, cat, lst)
+            with contextlib.redirect_stdout(buf), patched((TS, 'staging_space', spy_sp)):
                 rc = TS.run(args, _Run(out))
             txt = buf.getvalue()
+            assert sp_args == [(f'{root}/catalog_10h_B', '10h'), (f'{root}/catalog_11h_B', '11h')], sp_args
             assert rc == 2 and 'WOULD REFUSE: 11h: P18 frozen catalog' in txt and 'table_filter.csv' in txt, txt
             assert f'catalogue {root}/catalog_10h_B' in txt and 'WOULD REFUSE: 10h: P18' not in txt, txt
             assert txt.count('gate staging space: not checked (neither the out root nor the place target') == 2, txt
@@ -758,9 +888,14 @@ def test_prep_reads_the_frozen_catalog_and_its_tie():
             # GUARD), the records naming the pinned file
             copies.append((script, kw.get('record_as'), os.path.isfile(script) and open(script, 'rb').read()))
             return types.SimpleNamespace(ok=ok['ok'], reason='stub')
+        real_sp, sp_args = TS.staging_space, []
+
+        def spy_sp(c_, P_, cat=None, lst=None):                # the follow-up of #284: the catalog read counts Masters
+            sp_args.append((cat, lst))
+            return real_sp(c_, P_, cat, lst)
         with patched((CFG.catalog_sublst, 'CAT_ROOT', root), (CFG.pages_sublst, 'CODE_TREE', tree),
                      (CI, 'check', lambda *a: (True, 'stub')), (TS.mirror, 'gate', lambda *a: []),
-                     (common, 'lrun', fake_lrun), (CFG.site, 'REVIEW_HOST', None)):
+                     (common, 'lrun', fake_lrun), (CFG.site, 'REVIEW_HOST', None), (TS, 'staging_space', spy_sp)):
             args = parse(['--tier', 'sublst', '--lsts', '19h', '--sublst-catalog-frozen', '--out', out])
             c = TS.context(args, _Run(out))
             try:
@@ -811,6 +946,7 @@ def test_prep_reads_the_frozen_catalog_and_its_tie():
         assert a == [os.path.join(tree, 'exopipe_ops', 'sublst_pages_prep.py'), 'B',
                      os.path.join(out, 'Run_SLST19B')], a
         assert env['EXOPIPE3_PAGES_CATALOG'] == os.path.join(root, 'catalog_B'), env
+        assert sp_args and set(sp_args) == {(os.path.join(root, 'catalog_B'), '19h')}, sp_args
         assert env['EXOPIPE3_PAGES_TIE'] == os.path.join(root, 'catalog_B', '_side', 'compare_19h', 'new_B', 'tie',
                                                          'tie_members.csv'), env
         assert env['SUBLST_LST'] == '19h' and env['SUBLST_CODE_ROOT'] == tree, env

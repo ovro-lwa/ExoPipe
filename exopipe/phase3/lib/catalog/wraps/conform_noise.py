@@ -54,8 +54,52 @@ EXOPIPE3_CONFORM_NOISE_MODE:
                and reads the pulsar evidence EXOPIPE3_CONFORM_NOISE_EVIDENCE of the same LST-wide run (no evidence
                record, one of another module version, or an evidence row a group needs that holds no position error:
                refusals).
+  frozen-lst   the same frozen values for a WHOLE LST: an all-nights REBUILD of an LST whose noise values are on record is
+               judged by them, never by values recomputed from its own rows, so that the bright-parent table is applied
+               with one noise value per (LST, band, Stokes) in the rebuild and in every later night (the
+               refactor chat 2026-12-22, one rule for both cases under ruling (2) above: the recorded values judge until a
+               ruling or the audit pass replaces them; found on LST 19h, where recomputed medians removed 11 served
+               detections though neither the detection nor the Master image had changed). Through the frozen mode's own
+               reader and its tests of the module version and of the record, and in addition: the record's md5 must be
+               EXOPIPE3_CONFORM_NOISE_MD5 (config catalog_conform.REBUILD_NOISE_MD5); a (LST, band, Stokes) of this
+               run's rows that the record does not hold REFUSES (no own median, no other fall-back); a night
+               (EXOPIPE3_CONFORM_NOISE_NIGHT) refuses. When the module has ended the record is carried byte for byte to
+               EXOPIPE3_CONFORM_NOISE_COPY, the rebuilt catalog's own record, which later nights read frozen. The
+               pulsar evidence - rows, not a statistic, and this run holds every night's - is recorded as in the record
+               mode.
 The records are written and read at the 10-minute cadence only (P3_CADENCE=10min; the pulsar step's frame beam and position
 error are that cadence's); another cadence refuses in the record and frozen modes.
+
+THE TABLE'S ELEVATION BAND KEY (P6; clv15 fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A5-TENMIN-CONFORM-BRIGHT-SOURCE-
+TABLE-BAND-KEY-CLAMPED, with A4 under DECISION-20261218-ELEVATION-FIX-CONVENTIONS): the 10-minute floor is the EXACT AltAz
+elevation at the window's own mid-time, but the module's 10-minute table step picks each row's bright-parent table by the
+nominal-LST FORMULA elevation it computes inline (p3s2_conform.py:285-293; the input the tables were derived with, which
+the conventions keep). A row the exact floor admitted whose formula elevation is below the tables' lowest edge (25 deg) got
+no band and took the all-elevation table with the note '[all-elevation]' - which the TABLE-NOTES test (S-G13) refuses,
+since that table is the ruled fallback only where the band table is not installed (Gregg 2026-09-27). In every mode, when
+the module computes elevations (P3_TABLE_ELEV=1) and EXOPIPE3_TABLE_KEY_CLAMP='<min_deg>,<floor_deg>' is set (config
+catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG - the one value A4 uses), the hook runs production's own
+parent_curve_table.removals with the elevations that choose the band changed for these rows only:
+  - min_deg <= formula < the lowest edge (which must equal the floor): the lowest band (el25-35) - its table when
+    installed, its note '[el25-35]'; when it is not installed production's own fallback applies unchanged (the
+    all-elevation table, its note, and S-G13 refuses);
+  - formula < min_deg: REFUSES (an inconsistency with the exact floor: exact minus formula is at most about 1.4 deg -
+    a window mid-time at most 5 min from the formula's bin center, at most 1.00 deg of elevation, plus J2000 to date,
+    about 0.38 deg in 2026 growing 0.01 deg per year; the derivation is the config comment of
+    catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG);
+  - every other row (NaN included) keeps production's band.
+Only the band choice changes: removals' per-band calls receive each row's OWN formula elevation again (the pulsar
+must-be-the-parent test's systematic, parent_curve_table M16), checked row by row against production's split, refused on any
+other call structure. Lines 'CONFORM-KEY-CLAMP: ...' (the first 50 rows) and 'CONFORM-KEY-CLAMP done: <n> row(s) ...'.
+At the 10-minute cadence with P3_TABLE_ELEV=1 the env is required (refused when absent or malformed).
+
+THE EXCLUSION TEST (P7; clv15 fix_ledger FINDING-20261222-EXCLUSION-TEST-NEVER-MATCHES-10-MINUTE-WINDOW-DATES): the module
+removes a row whose (LST, band, date) data_decisions.csv excludes, and a pulsar's group takes no such neighbor. The list is
+by night and a 10-minute row's date is a window ('2025-09-13T02'), so production's co-add module, which the module imports,
+matched no 10-minute row. In every mode the test is asked for the window's night; any other form of date REFUSES. A row on
+a night excluded after its search is removed as 'excluded epoch ...', in the module's own row loop; the other nights' rows
+stay (config catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH). The table's noise (P1) is taken before that loop, over every row
+read, so such a night stays in the statistic (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT).
 Machine lines (stdout): 'CONFORM-NOISE start ...', 'CONFORM-NOISE done ...', 'CONFORM-NOISE REFUSING: ...' (exit 2).
 """
 import csv
@@ -63,11 +107,12 @@ import hashlib
 import io
 import math
 import os
+import re
 import sys
 import tokenize
 import types
 
-MODES =('passthrough', 'record', 'frozen')
+MODES = ('passthrough', 'record', 'frozen', 'frozen-lst')
 COLS = ['lst', 'band', 'stokes', 'n', 'median_jy', 'module_sha1']
 FILE = 'conform_table_noise.csv'            # the record's name in the catalog directory of an LST-wide run
 # the pulsar evidence: the catalog's own strings (cand_id ... snr), the frame beam (deg, repr(float); '' = the module's
@@ -78,6 +123,9 @@ EVIDENCE_COLS = ['cand_id', 'lst', 'band', 'stokes', 'date', 'ra', 'dec', 'snr',
 EVIDENCE_FILE = 'conform_pulsar_evidence.csv'
 MARK = '__conform_noise_evidence__'         # the key an evidence row carries among the module's rows: (beam deg, error arcsec)
 CADENCE = '10min'
+CLAMP_ENV = 'EXOPIPE3_TABLE_KEY_CLAMP'      # '<min_deg>,<floor_deg>' (P6)
+CLAMP_RULE = 'AMEND-20261222-ELEVATION-CONVENTIONS-A5-TENMIN-CONFORM-BRIGHT-SOURCE-TABLE-BAND-KEY-CLAMPED'
+SHOW = 50                                   # clamped rows printed one per line; the done line counts them all
 
 # (name, old text, new text): the old text must occur EXACTLY ONCE in the module
 PATCHES = [
@@ -104,6 +152,18 @@ PATCHES = [
      "for i, _vs in _PSR_VERDICTS.items():\n",
      "__CONFORM_NOISE__.release(raw, globals())   # EXOPIPE3 CONFORM-NOISE P5: evidence rows out; the LST-wide record\n"
      "for i, _vs in _PSR_VERDICTS.items():\n"),
+    # P6: the 10-minute table step's call (its target beam is the window's, _G.target_beam; the deep step's is
+    # _G.deep_target_beam): the elevation band key clamped (A5)
+    ('P6-table-elev-key',
+     "_c, _n = _PCT.removals(_s, _b, _G.parents(_l, _b), _RMS.get((_l, _b, _sp), 0.0), _G.target_beam(_l, _b, _gk[3], _sp), "
+     "_ra, _de, elev=_el,",
+     "_c, _n = __CONFORM_NOISE__.removals(_PCT, _s, _b, _G.parents(_l, _b), _RMS.get((_l, _b, _sp), 0.0), "
+     "_G.target_beam(_l, _b, _gk[3], _sp), _ra, _de, elev=_el,"),
+    # P7: the exclusion test of the 10-minute cadence, wrapped where it is made: its two uses (a row's removal, a pulsar's
+    # neighbors) and P3's ask it by night
+    ('P7-exclusion-by-night',
+     "    _is_excl = snapshot_exclusion_test()\n",
+     "    _is_excl = __CONFORM_NOISE__.by_night(snapshot_exclusion_test())   # EXOPIPE3 CONFORM-NOISE P7: a window's night\n"),
 ]
 # how often the name occurs in the module the patch was written for (exopipe_ops p3s2_conform.py, sha1 48f69a39...,
 # 2026-11-13): its initialization, the per-row append, the median (twice on that line), three look-ups by the table step;
@@ -111,13 +171,29 @@ PATCHES = [
 # the pulsar step (sha1 6b3fe52d..., 2026-11-13): `_psr_rows` - its initialization, the append, the reset at another cadence,
 # the loop, the summary line; `_PSR_VERDICTS` - its initialization, the append, the loop that applies them; `_sig_row(` - its
 # definition and its one call
-CENSUS = {'_RMS': {7}, '_RMS = ': {2}, '_RMS.get(': {3}, '_psr_rows': {5}, '_PSR_VERDICTS': {3}, '_sig_row(': {2}}
+# the table step (sha1 of 2026-12-22): `_PCT.removals(` - the 10-minute, deep and master-beam calls (a second 10-minute call
+# would bypass P6); `.removals` - those three only
+# the exclusion test: `_is_excl = ` - the 10-minute cadence's (P7) and the deep one's; `_is_excl(` - the pulsar step's neighbor
+# test and the row removal; `snapshot_exclusion_test` - its import and that one call
+CENSUS = {'_RMS': {7}, '_RMS = ': {2}, '_RMS.get(': {3}, '_psr_rows': {5}, '_PSR_VERDICTS': {3}, '_sig_row(': {2},
+          '_PCT.removals(': {3}, '.removals': {3}, '_is_excl = ': {2}, '_is_excl(': {2}, 'snapshot_exclusion_test': {2}}
 
+NIGHT_RE = re.compile('([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T[0-9]{2})?')   # P7: a night, or a 10-minute window of it
 LIVE_ROOT = '/lustre/gh/main'               # the live code root a frozen tree's rewrites point away from
 
 
 class Refused(RuntimeError):
     pass
+
+
+def night_of(date):
+    """The night 'YYYY-MM-DD' of a night or of a 10-minute window 'YYYY-MM-DDTkk'; any other form refuses. The same rule as
+    core.exclusions.night_of (a copy: this file runs in a child whose `exopipe` can be production's)."""
+    m = NIGHT_RE.fullmatch(date) if isinstance(date, str) else None
+    if m is None:
+        raise Refused(f'an exclusion was asked for the date {date!r}: the list is by night, and only YYYY-MM-DD or a 10-minute '
+                      f'window YYYY-MM-DDTkk names one - REFUSING')
+    return m.group(1)
 
 
 def normalized_sha1(module, src):
@@ -198,6 +274,50 @@ def read_record(path):
     return out, shas, hashlib.sha1(data).hexdigest()
 
 
+def record_bytes(record, md5, sha1):
+    """The bytes of the table-noise record - REFUSES unless their md5 is the stated one (``md5``) and their sha1 that of the
+    values read (``sha1``, read_record's): what is used is what was stated, read and hashed."""
+    with open(record, 'rb') as f:
+        data = f.read()
+    got = hashlib.md5(data).hexdigest()
+    if not md5 or got != md5 or hashlib.sha1(data).hexdigest() != sha1:
+        raise Refused(f'{record}: md5 {got}, the stated one is {md5 or "not set"} (EXOPIPE3_CONFORM_NOISE_MD5; '
+                      f'config catalog_conform.REBUILD_NOISE_MD5): these are not the recorded noise values this LST is '
+                      f'judged by - REFUSING')
+    return data
+
+
+def row_medians(lists, np):
+    """({key: median}, {key: number of finite values}) of the rows' |peak flux / global S/N|: production's own expression."""
+    own = {k: float(np.nanmedian(v)) for k, v in lists.items()}        # same order
+    return own, {k: int(sum(1 for x in v if isinstance(x, float) and math.isfinite(x))) for k, v in lists.items()}
+
+
+def unrecorded(frozen, keys):
+    """The ``keys`` the record ``frozen`` holds no median of (no row of it, or none with a finite value)."""
+    return sorted(k for k in keys if k not in frozen or frozen[k][0] == 0)
+
+
+def refuse_unrecorded(record, missing, own, counts):
+    k = missing[0]
+    raise Refused(f'{record}: no recorded noise for {len(missing)} (LST, band, Stokes) of this run\'s rows: '
+                  f'{", ".join(" ".join(x) for x in missing)} (this run\'s own {counts[k]} rows of the first give '
+                  f'{own[k]!r} Jy, not used) - a rebuild is judged by recorded values only; a ruling or the audit '
+                  f'pass records the missing ones - REFUSING')
+
+
+def refuse_unusable(record, frozen, keys):
+    """REFUSES when the recorded median of one of ``keys`` is no noise: the LST-wide run computed it and the record reads
+    back, but it is not a finite positive number."""
+    unusable = sorted(k for k in keys if not (math.isfinite(frozen[k][1]) and frozen[k][1] > 0))
+    if unusable:
+        k = unusable[0]
+        raise Refused(f'{record}: the recorded noise of {len(unusable)} (LST, band, Stokes) of this run\'s rows is '
+                      f'not a finite positive number, e.g. {k}: {frozen[k][1]!r} Jy over {frozen[k][0]} rows - '
+                      f'the bright-parent table cannot judge a night by it; look at the peak fluxes and global S/N of '
+                      f'the LST-wide catalog\'s rows of that key - REFUSING')
+
+
 def write_record(path, values, counts, module_sha1):
     """The record, atomically: one row per key in sorted order, the median as repr(float) (it reads back to the same
     float)."""
@@ -259,12 +379,52 @@ def write_evidence(path, rows, module_sha1):
     os.replace(tmp, path)
 
 
+def clamp_limits(raw):
+    """(min_deg, floor_deg) of the env value ``raw``; Refused unless two finite numbers with min_deg < floor_deg."""
+    try:
+        lo, fl = (float(x) for x in str(raw).split(','))
+    except ValueError:
+        raise Refused(f'{CLAMP_ENV} is {raw!r}, not "<min_deg>,<floor_deg>" (config catalog_sublst.'
+                      f'PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG) - REFUSING')
+    if not (math.isfinite(lo) and math.isfinite(fl) and lo < fl):
+        raise Refused(f'{CLAMP_ENV} is {raw!r}: the clamp limit must be finite and below the floor - REFUSING')
+    return lo, fl
+
+
+def lowest_edge(bands, floor):
+    """The tables' lowest edge (parent_curve_table.ELEV_BANDS[0][0]) - Refused unless the bands are (lo, hi) pairs, the
+    first lower edge is the smallest, and it equals ``floor``."""
+    try:
+        los = [float(lo) for lo, _hi in bands]
+    except (TypeError, ValueError):
+        raise Refused(f'parent_curve_table.ELEV_BANDS is {bands!r}, not (lo, hi) pairs - REFUSING')
+    if not los or los[0] != min(los) or los[0] != floor:
+        raise Refused(f'parent_curve_table.ELEV_BANDS lowest edge is {los[:1]}, not the first band\'s, or not the floor '
+                      f'{floor:g} deg - REFUSING')
+    return los[0]
+
+
+def _same(a, b):
+    """Two float arrays equal element by element (NaN equal to NaN)."""
+    import numpy as np
+    a, b = np.atleast_1d(np.asarray(a, float)), np.atleast_1d(np.asarray(b, float))
+    return a.shape == b.shape and bool(((a == b) | (np.isnan(a) & np.isnan(b))).all())
+
+
 class Hook:
     """__CONFORM_NOISE__ in the module's namespace."""
 
-    def __init__(self, mode, record=None, module_sha1='', norm_sha1='', accepted=(), evidence=None, night=None):
+    def __init__(self, mode, record=None, module_sha1='', norm_sha1='', accepted=(), evidence=None, night=None, clamp=None,
+                 md5=None, copy=None):
         if mode not in MODES:
             raise Refused(f'EXOPIPE3_CONFORM_NOISE_MODE={mode!r} is not one of {MODES} - REFUSING')
+        self.clamp, self.clamped, self.key_calls = None, [], 0
+        if clamp not in (None, ''):
+            self.clamp = clamp_limits(clamp)
+        elif os.environ.get('P3_CADENCE', 'deep') == CADENCE and os.environ.get('P3_TABLE_ELEV') == '1':
+            raise Refused(f'{CLAMP_ENV} is not set: the 10-minute table step with elevation bands needs the band key\'s '
+                          f'clamp (config catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG; {CLAMP_RULE}) - '
+                          f'REFUSING')
         self.mode, self.record, self.module_sha1, self.norm_sha1 = mode, record, module_sha1, norm_sha1
         self.called = 0
         self.frozen, self.record_sha1, self.summary, self.pending = None, '', '', None
@@ -273,17 +433,18 @@ class Hook:
         self.evidence_path, self.night = evidence, night
         self.steps, self.n0 = {'evidence': 0, 'release': 0}, None
         self.ev_rows, self.ev_sha1, self.ev_pending, self.ev_used, self.ev_lookups, self.ev_named = [], '', None, set(), 0, 0
+        self.md5, self.copy, self.data = md5, copy, None    # frozen-lst: the record's stated md5, where it is carried, its bytes
         if mode == 'record' and not record:
             raise Refused('EXOPIPE3_CONFORM_NOISE_RECORD is not set: the record mode needs the path it writes - REFUSING')
-        if mode in ('record', 'frozen'):
+        if mode in ('record', 'frozen', 'frozen-lst'):
             if not evidence:
                 raise Refused(f'EXOPIPE3_CONFORM_NOISE_EVIDENCE is not set: the {mode} mode needs the pulsar-evidence record '
-                              f'it {"writes" if mode == "record" else "reads"} - REFUSING')
+                              f'it {"reads" if mode == "frozen" else "writes"} - REFUSING')
             cad = os.environ.get('P3_CADENCE', 'deep')
             if cad != CADENCE:
                 raise Refused(f'P3_CADENCE={cad!r}: the table-noise and pulsar-evidence records are written and read at the '
                               f'{CADENCE} cadence only - REFUSING')
-        if mode == 'frozen':
+        if mode in ('frozen', 'frozen-lst'):
             accepted = [a for a in accepted if a]
             if not accepted:
                 raise Refused('EXOPIPE3_CONFORM_NOISE_SHA1 is empty: the module versions the frozen mode was checked for '
@@ -296,7 +457,12 @@ class Hook:
             self.frozen, shas, self.record_sha1 = read_record(record)
             if shas != {norm_sha1}:
                 raise Refused(f'{record}: written by module version(s) {sorted(shas)}, this run is {norm_sha1}: the noise '
-                              f'was computed by other code - run the LST-wide conformance again - REFUSING')
+                              + ('was computed by other code - run the LST-wide conformance again - REFUSING' if mode == 'frozen'
+                                 else 'was computed by other code; a rebuild does not replace recorded values - a ruling or '
+                                      'the audit pass does - REFUSING'))
+        if mode == 'frozen-lst':
+            self._whole_lst()
+        if mode == 'frozen':
             if not night or len(night) != 10 or night[4] != '-' or night[7] != '-':
                 raise Refused(f'EXOPIPE3_CONFORM_NOISE_NIGHT={night!r} is not a night YYYY-MM-DD: the frozen mode judges one '
                               f'night\'s rows - REFUSING')
@@ -310,14 +476,102 @@ class Hook:
                     e[MARK] = (_num(r['beam_deg']), _num(r['sig_arcsec']))
                     self.ev_rows.append(e)
 
+    def _whole_lst(self):
+        """The further tests of the mode frozen-lst: no night, a path to carry the record to that is not the record itself, and
+        the record's md5 the stated one. Its bytes are kept: what is carried is what was read, hashed and used."""
+        if self.night:
+            raise Refused(f'EXOPIPE3_CONFORM_NOISE_NIGHT={self.night!r}: the frozen-lst mode judges every night of an LST; one '
+                          f'night is the frozen mode\'s - REFUSING')
+        if not self.copy or os.path.realpath(self.copy) == os.path.realpath(self.record):
+            raise Refused(f'EXOPIPE3_CONFORM_NOISE_COPY={self.copy!r}: the frozen-lst mode needs the path the record is carried '
+                          f'to, not the record {self.record} itself - REFUSING')
+        self.data = record_bytes(self.record, self.md5, self.record_sha1)
+
+    def by_night(self, fn):
+        """P7: the module's exclusion test f(lst, band, date), asked for the NIGHT of the date (module docstring, THE
+        EXCLUSION TEST)."""
+        return lambda lst, band, date: fn(lst, band, night_of(date))
+
+    def removals(self, pct, stokes, band, parents, rms, beam, ra, dec, elev=None, **kw):
+        """P6: production's pct.removals for one (LST, band, Stokes, window) group of the 10-minute table step, with the
+        elevation band key clamped (module docstring, THE TABLE'S ELEVATION BAND KEY)."""
+        import numpy as np
+        self.key_calls += 1
+        if elev is None or self.clamp is None or os.environ.get('P3_TABLE_ELEV', '1') != '1':
+            return pct.removals(stokes, band, parents, rms, beam, ra, dec, elev=elev, **kw)
+        lo, fl = self.clamp
+        edge = lowest_edge(pct.ELEV_BANDS, fl)
+        el = np.atleast_1d(np.asarray(elev, float))
+        fin = np.isfinite(el)
+        low = fin & (el < lo)
+        if low.any():
+            raise Refused(f'{int(low.sum())} row(s) of ({stokes}, {band}) with a formula elevation below {lo:g} deg (lowest '
+                          f'{float(el[low].min()):.3f} deg) passed the exact {fl:g} deg floor: an inconsistency - exact '
+                          f'minus formula is at most about 1.4 deg (a window mid-time at most 5 min from the formula\'s bin '
+                          f'center is at most 1.00 deg of elevation, J2000 to date at most about 0.38 deg in 2026, growing '
+                          f'about 0.01 deg per year; config catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG; {CLAMP_RULE}) - '
+                          f'REFUSING')
+        m = fin & (el < edge)
+        if not m.any():
+            return pct.removals(stokes, band, parents, rms, beam, ra, dec, elev=elev, **kw)
+        key = np.where(m, edge, el)
+        ra_a = np.atleast_1d(np.asarray(ra, float))
+        dec_a = np.atleast_1d(np.asarray(dec, float))
+        # production's split of the rows by band (parent_curve_table.removals), recomputed on the clamped key, to give each
+        # per-band call back its rows' own elevations
+        lab = np.array(['all'] * len(key), dtype=object)
+        for a_, b_ in pct.ELEV_BANDS:
+            lab[(key >= a_) & (key < b_)] = 'el%g-%g' % (a_, b_)
+        order = [np.where(lab == L)[0] for L in sorted(set(lab))]
+        real, seen = pct.removals, []
+
+        def per_band(*a, **k):
+            i = len(seen)
+            if k.get('_tab') is None or i >= len(order) or len(a) < 7 or 'elev' not in k:
+                raise Refused(f'parent_curve_table.removals made a call the band-key clamp does not know (call {i + 1} of '
+                              f'{len(order)}, _tab {"set" if k.get("_tab") is not None else "absent"}): re-port P6 of '
+                              f'lib/catalog/wraps/conform_noise.py - REFUSING')
+            idx = order[i]
+            if not (_same(a[5], ra_a[idx]) and _same(a[6], dec_a[idx]) and _same(k['elev'], key[idx])):
+                raise Refused(f'parent_curve_table.removals call {i + 1}: its rows are not production\'s band split of '
+                              f'the clamped key: re-port P6 of lib/catalog/wraps/conform_noise.py - REFUSING')
+            seen.append(idx)
+            k['elev'] = el[idx]             # each row's own formula elevation (the pulsar test's systematic)
+            out = real(*a, **k)
+            if hasattr(per_band, 'n_nonfinite_parents'):
+                real.n_nonfinite_parents = per_band.n_nonfinite_parents
+            return out
+        pct.removals = per_band
+        try:
+            cut, note = real(stokes, band, parents, rms, beam, ra, dec, elev=key, **kw)
+        finally:
+            pct.removals = real
+        if len(seen) != len(order):
+            raise Refused(f'parent_curve_table.removals made {len(seen)} per-band call(s), the band split has '
+                          f'{len(order)}: re-port P6 of lib/catalog/wraps/conform_noise.py - REFUSING')
+        for j in np.where(m)[0]:
+            n = len(self.clamped)
+            self.clamped.append(float(el[j]))
+            if n < SHOW:
+                print(f'CONFORM-KEY-CLAMP: {stokes} {band} RA {ra_a[j]:.4f} Dec {dec_a[j]:.4f}: formula elevation '
+                      f'{el[j]:.3f} deg keyed as {edge:g} deg (band {lab[j]}); note {str(note[j])[:60]!r}', flush=True)
+        return cut, note
+
+    def clamp_summary(self):
+        if self.clamp is None:
+            return 'no band-key clamp (P3_TABLE_ELEV not 1 at the 10-minute cadence, or another cadence)'
+        lo, fl = self.clamp
+        c = self.clamped
+        return (f'{len(c)} row(s) of {self.key_calls} 10-minute table call(s) keyed at the lowest band ([{lo:g}, {fl:g}) deg '
+                f'formula elevation' + (f', {min(c):.3f}-{max(c):.3f} deg' if c else '') + f'; {CLAMP_RULE})')
+
     def medians(self, lists, np):
         """The module's `_RMS` after its own line: {key: float(np.nanmedian(values))} of ``lists`` (production's own
         expression), or the record's values (frozen)."""
         self.called += 1
         if self.called != 1:
             raise Refused('the table noise was computed twice in one run - REFUSING')
-        own = {k: float(np.nanmedian(v)) for k, v in lists.items()}        # production's own expression, same order
-        counts = {k: int(sum(1 for x in v if isinstance(x, float) and math.isfinite(x))) for k, v in lists.items()}
+        own, counts = row_medians(lists, np)
         if self.mode == 'passthrough':
             self.summary = f'{len(own)} (LST, band, Stokes) computed; nothing recorded'
             return own
@@ -327,21 +581,16 @@ class Hook:
         # A key the record lacks (no earlier night has a row of it, or none with a finite value) takes the night's OWN
         # median, which is what an LST-wide pass over this night would compute for it (Gregg 2026-11-14 "Fine.", ledger
         # R-GREGG-20261114-SPEEDUP-SIX-ANSWERS-OWN-MEDIAN-TENMIN-ROWS-PATCH-STOKESI-TESTSEND-PR59-PR60-PR68 item 1).
-        missing = sorted(k for k in own if k not in self.frozen or self.frozen[k][0] == 0)
+        missing = unrecorded(self.frozen, own)
+        if missing and self.mode == 'frozen-lst':           # an all-nights rebuild: no fall-back to its own rows
+            refuse_unrecorded(self.record, missing, own, counts)
         no_own = [k for k in missing if not (counts[k] > 0 and math.isfinite(own[k]) and own[k] > 0)]
         if no_own:
             raise Refused(f'{self.record}: no recorded noise for {len(no_own)} (LST, band, Stokes) of this run\'s rows, '
                           f'e.g. {no_own[:4]}, and the night\'s own rows give no finite positive median for it either '
                           f'(e.g. {own[no_own[0]]!r} Jy over {counts[no_own[0]]} finite rows) - the bright-parent table '
                           f'cannot judge the night by it - REFUSING')
-        unusable = sorted(k for k in own if k not in missing
-                          and not (math.isfinite(self.frozen[k][1]) and self.frozen[k][1] > 0))
-        if unusable:                            # the LST-wide run computed it (and the record reads back), but it is no noise
-            k = unusable[0]
-            raise Refused(f'{self.record}: the recorded noise of {len(unusable)} (LST, band, Stokes) of this run\'s rows is '
-                          f'not a finite positive number, e.g. {k}: {self.frozen[k][1]!r} Jy over {self.frozen[k][0]} rows - '
-                          f'the bright-parent table cannot judge a night by it; look at the peak fluxes and global S/N of '
-                          f'the LST-wide catalog\'s rows of that key - REFUSING')
+        refuse_unusable(self.record, self.frozen, [k for k in own if k not in missing])
         for k in sorted(own):
             if k in missing:
                 rn = self.frozen[k][0] if k in self.frozen else 0
@@ -351,6 +600,13 @@ class Hook:
             n, med = self.frozen[k]
             print(f'CONFORM-NOISE frozen {k[0]} {k[1]} {k[2]}: recorded median {med!r} Jy over {n} rows (used); this '
                   f'run\'s own {counts[k]} rows give {own[k]!r} Jy (not used)', flush=True)
+        if self.mode == 'frozen-lst':
+            idle = sorted(k for k in self.frozen if k not in own)
+            self.summary = (f'{len(own)} (LST, band, Stokes) of this run, every night, read frozen from {self.record} (md5 '
+                            f'{self.md5}; sha1 {self.record_sha1}; {len(self.frozen)} recorded'
+                            + (f', no row of this run: {", ".join(" ".join(k) for k in idle)}' if idle else '')
+                            + '), none computed from this run\'s rows')
+            return {k: v[1] for k, v in self.frozen.items()}
         self.summary = (f'{len(own) - len(missing)} (LST, band, Stokes) of this run read frozen from {self.record} (sha1 '
                         f'{self.record_sha1}; {len(self.frozen)} recorded), {len(missing)} from the night\'s own rows'
                         + (f' ({", ".join(" ".join(k) for k in missing)}: none recorded)' if missing else ''))
@@ -457,7 +713,7 @@ class Hook:
             return
         if len(raw) != self.n0:
             raise Refused(f'the module\'s rows changed inside the pulsar step ({self.n0} -> {len(raw)}) - REFUSING')
-        if self.mode != 'record':
+        if self.mode not in ('record', 'frozen-lst'):
             return
         psr, rawu, unit, np, f, gi, day, sig_row, psr_rows = self._names(
             g, '_PSR_POS', '_RAWU', '_unit', 'np', 'f', '_G', '_DAY', '_sig_row', '_psr_rows')
@@ -508,7 +764,15 @@ class Hook:
         self.ev_pending = rows
 
 
-def run(module, args, mode, record=None, accepted=(), evidence=None, night=None):
+def write_bytes(path, data):
+    """``data`` as the file ``path``, atomically."""
+    tmp = f'{path}.tmp.{os.getpid()}'
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def run(module, args, mode, record=None, accepted=(), evidence=None, night=None, clamp=None, md5=None, copy=None):
     """Run the patched module as __main__ (its file name, its directory first on sys.path, sys.argv = [module] + args)."""
     module = os.path.abspath(module)
     with open(module) as f:
@@ -516,7 +780,7 @@ def run(module, args, mode, record=None, accepted=(), evidence=None, night=None)
     sha1 = hashlib.sha1(src.encode()).hexdigest()
     norm = normalized_sha1(module, src)
     patched, names = patch(src)
-    hook = Hook(mode, record, sha1, norm, accepted, evidence, night)
+    hook = Hook(mode, record, sha1, norm, accepted, evidence, night, clamp=clamp, md5=md5, copy=copy)
     mod = types.ModuleType('__main__')
     mod.__file__ = module
     mod.__dict__['__CONFORM_NOISE__'] = hook
@@ -541,10 +805,19 @@ def run(module, args, mode, record=None, accepted=(), evidence=None, night=None)
         write_record(record, hook.pending[0], hook.pending[1], norm)
         hook.summary = (f'{len(hook.pending[0])} (LST, band, Stokes) recorded in {record}; {len(hook.ev_pending)} detection(s) '
                         f'near ATNF pulsars recorded in {evidence}')
+    if mode == 'frozen-lst':
+        if hook.ev_pending is None or hook.data is None:
+            raise Refused('the module ended without the rows of the pulsar-evidence record or without the recorded noise - '
+                          'REFUSING')
+        write_evidence(evidence, hook.ev_pending, norm)
+        write_bytes(copy, hook.data)
+        hook.summary += (f'; the record carried byte for byte to {copy}; pulsar evidence: {len(hook.ev_pending)} detection(s) '
+                         f'near ATNF pulsars recorded in {evidence}')
     if mode == 'frozen':
         hook.summary += (f'; pulsar evidence: {len(hook.ev_rows)} recorded detection(s) of other nights in {evidence} (sha1 '
                          f'{hook.ev_sha1}), {len(hook.ev_used)} joined a group of {night} in {hook.ev_lookups} pulsar '
                          f'look-up(s); {hook.ev_named} pulsar(s) named only by other nights\' table notes')
+    print(f'CONFORM-KEY-CLAMP done: {hook.clamp_summary()}', flush=True)
     print(f'CONFORM-NOISE done: module sha1 {sha1}; mode {mode}; {hook.summary}', flush=True)
 
 
@@ -556,7 +829,8 @@ def main(argv):
             os.environ.get('EXOPIPE3_CONFORM_NOISE_RECORD') or None,
             accepted=os.environ.get('EXOPIPE3_CONFORM_NOISE_SHA1', '').split(','),
             evidence=os.environ.get('EXOPIPE3_CONFORM_NOISE_EVIDENCE') or None,
-            night=os.environ.get('EXOPIPE3_CONFORM_NOISE_NIGHT') or None)
+            night=os.environ.get('EXOPIPE3_CONFORM_NOISE_NIGHT') or None, clamp=os.environ.get(CLAMP_ENV),
+            md5=os.environ.get('EXOPIPE3_CONFORM_NOISE_MD5') or None, copy=os.environ.get('EXOPIPE3_CONFORM_NOISE_COPY') or None)
     except Refused as e:
         print(f'CONFORM-NOISE REFUSING: {e}', flush=True)
         sys.exit(2)

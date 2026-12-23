@@ -701,6 +701,8 @@ def _adopt_unit(ctx, d):
     with u:
         if not m:
             raise Refusal(f'{d}: not an attempt directory name <cell>_<S>_<YYYYMMDDTHHMMSS>[stdrop]')
+        if _ATTS.pruned(d):
+            raise Refusal(f'{_ATTS.pruned_words(d)} - its frames cannot be tested: REFUSING')
         labels = [x for x in os.listdir(d) if x.startswith('Run_') and os.path.isdir(os.path.join(d, x))]
         if len(labels) != 1:
             raise Refusal(f'{d}: expected one Run_<label> directory, found {labels}')

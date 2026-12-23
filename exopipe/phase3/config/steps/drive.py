@@ -41,7 +41,9 @@ class driver(_Section):
     # beyond the window wait in hours/ (MaxJobCount is 10,000 jobs; a chain is about 23 jobs).
     WINDOW_HOURS = {'night': 24, 'backlog': 4}
     # Resubmissions of one stage of an hour that ended without done, no-input or refused (error, killed, timeout, node
-    # failure, out of memory), counted per stage; after them the hour ends 'failed' and its closing steps run.
+    # failure, out of memory), counted per stage; after them the hour ends 'failed' and its closing steps run. The closing
+    # job counts its own lost jobs, all together: after RETRY of them (at least one) the peel measurements are given up and
+    # the next closing job sends the email at once; the email then has RETRY resubmissions (driver.closing_job_limits).
     RETRY = 2
     # Space booking (design 5.3, requirement 9): before an hour's chain is submitted, SCRATCH_BOOK_BYTES are booked on the
     # chosen node's scratch disk (site SCRATCH_ROOT[host]), and refused unless the disk's real free space minus every other
@@ -62,7 +64,12 @@ class driver(_Section):
     # each step's measured peak memory and time and sets this to that run's record (its ledger ID). The driver prints it in
     # `drive status` and at the start of `drive loop`, and records it with each stage submission.
     STEP_RESOURCES_MEASURED = None
-    FINALLY_RESOURCES = {'cpus': 2, 'mem': '8G', 'time': '00:30:00'}   # the closing job (the hour's email)
+    # The closing job: the peel measurements, then the hour's email. The measurements are the larger part. Measured 2026-12-22 on
+    # lwacalim07 (2 cores, load average about 100) for the hour with the most peel data on disk, LST 11h 2026-12-22 (15 solution
+    # files, 14.5 GB read from Lustre): 482 s wall, 508 s of CPU, 2.5 GB peak memory. A job killed for memory in the
+    # measurements is not repeated for ever, and one stopped at this time limit is not repeated: the next closing job sends the
+    # email, which says so (driver.run_finally).
+    FINALLY_RESOURCES = {'cpus': 2, 'mem': '8G', 'time': '01:00:00'}
     # sbatch --licenses of every stage job: 'lustre_heavy:1' once slurm.conf declares Licenses=lustre_heavy:6 (design 5.1,
     # plan step 1). '' = none (no license is configured today; a request for an unknown license is refused by sbatch).
     LICENSES = ''
@@ -155,7 +162,7 @@ class front(_Section):
     plan/ORCHESTRATION_DESIGN_20261117.md section 5 keeps production CPU Phase 1 on ORCA/Celery: this is the v2 path for test
     hours and reruns, off by default; a production night's hour enters at the wideband step from ORCA's Phase 1 output
     (`drive add --phase1-root`)."""
-    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON', 'CAL_REFERENCE_TABLE', 'CAL_STATE_DIR', 'CAL_WATCH_DIR')
+    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON')
     # Which hours run it: an hour added (`drive add`, `drive tick --epochs`) while ENABLED is True, decided at its first start
     # and kept in its record; never an hour found by discovery (its Phase 2 has ended). False = the driver as before (Phase 3
     # only). An hour added with `drive add --phase1-root <root>` enters at the wideband step whatever ENABLED says (an
@@ -168,32 +175,12 @@ class front(_Section):
     # only when listed in batch_progress_rbf/allow_incomplete_cells.txt, "<lst> <date>" per line; Gregg 2026-07-10).
     SUBBANDS = None
     ALLOW_INCOMPLETE_CELLS_FILE = '/lustre/gh/main/exopipe_ops/batch_progress_rbf/allow_incomplete_cells.txt'
-    # Interpreter of Phase 1, the wideband step, Phase 2 and the calibration check; None = the driver's own (sys.executable).
+    # Interpreter of Phase 1, the wideband step and Phase 2; None = the driver's own (sys.executable).
     # Phase 1 runs in pipeline_config.REQUIRED_CONDA_ENV (py38_orca_nkosogor), which has casacore.
     PYTHON = None
-    # THE NIGHT'S BANDPASS TABLE (no fixed table): production's rule, gsi-v5.2's deploy/nightly/night_guarded.sh
-    # (/opt/devel/pipeline/gsi-v5.2/distributed-pipeline/gpu-subband-imaging/deploy/nightly/night_guarded.sh). The hour's
-    # observing date is its UTC date (an hour after 00 UTC belongs to that date's night: run_nightly_lst.night_windows keys a
-    # night by its UTC date). The date's main calibration (watch state <CAL_STATE_DIR>/<date>_main.json), else its backup
-    # (<date>_backup.json): status successful, 15 bands in frequency order, every band under 50% flagged,
-    # run_nightly_lst.check_table against the reference table and <CAL_GSI_HOME>/deploy/nightly/bp_ramp.py's within-band
-    # shape check (CAL_CHECK, night_guarded.sh's embedded Python, run with PYTHON, GSI_HOME = CAL_GSI_HOME, its src/ on
-    # PYTHONPATH as gsi_env.sh; its plots under <driver root>/front/calibration/). The reference: the front end's last
-    # accepted table of an earlier date, else CAL_REFERENCE_TABLE (night_guarded.sh's built-in REF). A state not written
-    # yet: the hour waits until CAL_WAIT_UNTIL_UTC of the date, as night_guarded.sh; then neither good: the hour is refused
-    # (no earlier-date table). A date's decision, with its accepted table, is kept (<driver root>/front/calibration/<date>.json;
-    # the last accepted table is read from there). The watcher writes its states on its own node's /fast (CAL_WATCH_DIR);
-    # the driver reads them from CAL_STATE_DIR, a few small files every driver node can read (None = <driver root>/front/
-    # calibration/watch_state, under driver.ROOT): a driver pass on a node that can read CAL_WATCH_DIR refreshes the copy of
-    # the date's states (core/front._cal_state: a complete JSON object only, atomic replace when the bytes differ, never
-    # deleted). CAL_WATCH_DIR None: the copy is filled by other means.
-    CAL_STATE_DIR = None
-    CAL_WATCH_DIR = '/fast/pipeline/calibration/watch_state_lst'
-    CAL_GSI_HOME = '/opt/devel/pipeline/gsi-v5.2/distributed-pipeline/gpu-subband-imaging'
-    CAL_REFERENCE_TABLE = ('/lustre/pipeline/calibration/results/2026-11-05/22h/successful/20261105_063757/tables/'
-                           'calibration_2026-11-05_22h.B.flagged')
-    CAL_WAIT_UNTIL_UTC = '16:00'
-    CAL_CHECK = ('exopipe/phase3/lib/calibrate/night_bandpass_check.py',)
+    # The bandpass table has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as ExoPipe V1's
+    # pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start (core/front.py;
+    # `drive add` itself refuses a table that does not exist).
     # The XY-phase table of every night (process_subband --xy_table), as production's
     XY_TABLE = '/lustre/gh/polcal/xyphase_delay_pos_3.8643ns.Xf'
     # Phase 1 flags: the last production ORCA run's flags (/opt/devel/nkosogor/nkosogor/distributed-pipeline

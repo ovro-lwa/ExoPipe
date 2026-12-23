@@ -17,7 +17,10 @@ Stages (--stages a,b / --from S / --until S; default all, in this order):
               after the last tree-B build); parent catalogues current (S-G2: gate_inputs.parents on every subband of
               coadd_<LST> - CHECK ONLY: a stale set refuses naming `exopipe3 masters --tier sublst --stages sources`); flux
               bake (S-G5); sub-LST tables installed (S-G12); binding check of every [lit] key; pinned window-tie tables (md5)
-  merge       collect layout by symlinks from search_<arm> (sublst_catalogs.sh:94-105) + p3s3_merge.py (S-G7)
+  merge       collect layout by symlinks from search_<arm> (sublst_catalogs.sh:94-105) + p3s3_merge.py (S-G7), under
+              catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH='drop-its-rows' without its staleness gate (wraps/merge_tenmin.py):
+              the rows on nights excluded since their search are counted (excluded_since.py) and removed by conform; the
+              attempts whose leave-one-out Masters hold such a night are listed as Masters to rebuild (LST-wide pass)
   tier-rules  tier rule 3 (deep-search refusals), tier rule 4 (failed flux scale), 10-minute elevation floor (S-G8..10)
   tie-pulsars sublst_pertie.py measure + frames on the rows near ATNF pulsars (S-G11)
   conform     p3s2_conform.py with the sub-LST tables, always (S-G6, S-G13, exopipe_ops 7042670) + TABLE-NOTES content test;
@@ -37,9 +40,10 @@ Stages (--stages a,b / --from S / --until S; default all, in this order):
               directory, no builder record; its record part holds the omission outcomes and the unit's meta
               'omission_unbuilt' names the key ("all N selected rows in OMIT cells")
   buildv      source catalogs with the leak veto + localizations (S-G17; the same omission)
-  tablefilter record only: complete-parent verdicts (tenmin_complete_parent.py on the recorded copy) + table_filter.csv
-              (make_table_filter_tenmin.py) + the TABLE-FILTER content test (S-G24; sublst_catalogs.sh:320-351, exopipe_ops
-              6c58469 + 5d98279); no-input when the no-veto build is not selected
+  tablefilter record only: complete-parent verdicts (tenmin_complete_parent.py on the recorded copy, by the noise values of
+              this catalog's conformance, filter_noise) + table_filter.csv (make_table_filter_tenmin.py) + the TABLE-FILTER
+              content test (S-G24; sublst_catalogs.sh:320-351, exopipe_ops 6c58469 + 5d98279); no-input when the no-veto
+              build is not selected
   record      record only: the per-detection record detection_record_10min.csv.gz (tenmin_detection_record.py, its own content
               tests; the builds write their parts with P3_DETREC_BUILDER_OUT) (S-G25; sublst_catalogs.sh:353-358)
   test        PERTIE-TEST (flow interpreter) + ASTROM-FRAME-TEST (S-G21); copy of the small products to
@@ -55,9 +59,9 @@ Inputs:  search outputs paths.SUBLST_ROOT/search_<arm>/<LST>_*_[IV]/, the arm's 
          (frames.csv, NO_WINDOWS.txt), SUBLST_ROOT/coadd_<LST>/ masters, SUBLST_ROOT/parent_catalogs_<LST>/ (built by
          masters --stages sources), SUBLST_ROOT/catalog_inputs/ (roots, footprint catalogues, v1 flux table), the window
          stacks SUBLST_ROOT/<LST>/, the cubes, the search state ops/sublst_search_state_<arm>/{done,claims,failed},
-         data_decisions.csv (merge staleness gate, in place), the sub-LST bright-parent tables of the code tree.
+         data_decisions.csv (rows on nights excluded since their search), the sub-LST bright-parent tables of the code tree.
 Outputs (product classes): master_catalog.csv (merged_record -> tier_rule_removals -> conformant_catalog -> fitted_catalog),
-         master_catalog_{deepsearch_refused,fluxscale_refused,elevation_floor,elevation_floor_fitted,ghost_removed}.csv
+         master_catalog_{deepsearch_refused,deepsearch_kept,fluxscale_refused,elevation_floor,elevation_floor_fitted,ghost_removed}.csv
          (tier_rule_removals), frame_times.csv
          (frame_table), selected_*.csv (selection), pertie/pertie_detections.csv (window_tie), pertie/conform_inputs/
          (csv_table: the tie tables conformance read + SHA256SUMS), table_filter.csv + table_inputs.csv + complete_parent/
@@ -88,7 +92,9 @@ Per-hour vs intermittent: per LST once its search is complete (DESIGN 12.1: the 
          (conform_pulsar_evidence.csv; both through the frozen mode of wraps/conform_noise.py), and refuses without
          either. The two records are read only when the LST-wide directory's own record of its conformance stage (same
          LST, same arm) is done and lists both files as they are now (frozen_records_refusal). Every other stage is the
-         LST chain's, on the night's rows. No earlier night's row is judged again. A night pass ends at the leak veto
+         LST chain's, on the night's rows. No earlier night's row is judged again. (An all-nights REBUILD of an LST whose
+         noise values are on record is judged by the same recorded values: `--sublst-noise-from <catalog directory>`,
+         required for the units of catalog_conform.REBUILD_NOISE_MD5; noise_source_refusal.) A night pass ends at the leak veto
          unless stages are named. Its builds (`--stages build,buildv`, after the grouping's incremental run with
          `--group-night-dir <LST>=<the night's directory>`) are DELTA builds (_build_delta; Gregg 2026-11-13, answer 3 of
          R-GREGG-20261113-SPEEDUP-CHECKIN-TEN-ANSWERS): the builder on the identities the appended nights touch, its
@@ -138,6 +144,17 @@ OPTIONAL = ('build', 'buildv', 'tablefilter', 'record', 'compare', 'reftie')   #
 NIGHT_DEFAULT = ('preflight', 'merge', 'tier-rules', 'tie-pulsars', 'conform', 'fitpos', 'select', 'tie', 'veto')
 NIGHT_STAGES = NIGHT_DEFAULT + ('build', 'buildv', 'view')
 IN_PLACE = ('master_catalog.csv',)                    # rewritten in place by merge, tier-rules, conform, fitpos
+# THE RECORD OF THE 10-MINUTE FLOOR (FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION): each stage
+# that applies the elevation floor (tier-rules: elevation_floor; fitpos: elevation_floor_fitted) writes stage.json beside
+# its stage copy of master_catalog.csv, <recdir>/stage_<name>/, in the deep chain's layout and vocabulary (deep_chain
+# write_stage_json; search/removal_rules ELEV_EPOCHS, ELEV_FUNCTIONS): the floor's elevation is the exact one
+# (window_exact_elevations: astropy AltAz) at the frame's own mid-time - a 10-minute frame is its window, (DATE-OBS +
+# DATE-END) / 2, the row of frame_times.csv whose date is <night>T<k>. The served runs carry their own floor record derived
+# from these (lib/catalog/floor_record.py: the page placement and the cumulative build), which the hour email reads
+# (lib/notify/sources.py floored_as)
+FLOOR_STAGES = ('tier-rules', 'fitpos')
+FLOOR_ELEV_EPOCH = 'frame-mid'
+FLOOR_ELEV_FUNCTION = 'exact-altaz'
 SPLIT_KEYS = ('V_sb', 'I_sb', 'V_wb', 'I_wb')         # sublst_catalogs.sh:235, :255 (order of the --rows and of the builds)
 # environment variables the in-place sub-LST modules read that core/legacy.run does not clear (it clears P3_* only): a value
 # inherited from the caller's shell would change a child's result silently, so the step refuses while one is set
@@ -493,11 +510,23 @@ def output_fingerprints(paths):
     return {os.path.abspath(p): rec.fingerprint(p) for p in paths if os.path.isfile(p)}
 
 
+def out_of_order(earlier, later):
+    """Why the record ``later`` cannot stand on the record ``earlier`` of a stage before it, else None: it started before
+    the earlier stage finished, so that stage ran again after it (a stage run again rewrites what the later one read; a
+    later stage refused for space before it was opened keeps its old done record, core/record.Run.unit). Times are the
+    records' UTC stamps to the second; equal is in order. A record without a stamp is not judged."""
+    end, start = (earlier or {}).get('finished') or '', (later or {}).get('started') or ''
+    if end and start and start < end:
+        return f'started {start}, before {earlier.get("unit") or "the earlier stage"} finished ({end})'
+    return None
+
+
 def check_from(out_root, unit_prefix, stages, first, recdir, in_place=(), ok_status=('done', 'no-input'), roots=None):
     """`--from stages[first]`: the record of the stage before must be done (or a recorded no-input of an optional stage) and
     its file outputs unchanged; each file rewritten IN PLACE is checked against the latest earlier stage that wrote it and,
     when it changed since, restored from that stage's copy (<recdir>/stage_<name>/) if the copy matches the record.
     Returns notes; refuses otherwise (DESIGN 11.5: a stage reads only what the previous stage's record lists).
+    The record of the stage before must also be newer than the records of the stages before it (out_of_order).
     roots: the directories the run's stages write their outputs in (default: out_root alone); a recorded output outside
     every one of them refuses. tier_snapshot on a production root passes its rechain_<NAME> and tie cache under
     catalog_snapshot.BATCH_DIR as well (review of PR 35, F1)."""
@@ -508,6 +537,11 @@ def check_from(out_root, unit_prefix, stages, first, recdir, in_place=(), ok_sta
         refuse(f'--from {stages[first]}: no record of the previous stage {prev} under {out_root}/_records/catalog/')
     if r.get('status') not in ok_status:
         refuse(f'--from {stages[first]}: the previous stage {prev} is {r.get("status")} ({r.get("reason")})')
+    for s in stages[:first - 1]:
+        why = out_of_order(stage_record(out_root, f'{unit_prefix}.{s}'), r)
+        if why:
+            refuse(f'--from {stages[first]}: the record of the previous stage {prev} {why}: that stage ran again since; run '
+                   f'--from {stages[first - 1]}')
     notes = []
     roots = tuple(os.path.abspath(d) + os.sep for d in (roots or (out_root,)))
 
@@ -579,12 +613,31 @@ class Stage:
         self.written.append(path)
 
     def keep_stage_copy(self):
+        """The stage copy of the in-place files (<recdir>/stage_<name>/); a stage that applies the elevation floor
+        (FLOOR_STAGES) also writes stage.json there, the record of the floor's elevation that copy went through, with the
+        sha256 of the copy it describes (master_catalog_sha256) - written only when this call made that copy, an earlier
+        run's record removed before the copy is replaced. A copy rewritten later by a tree without this writer (v2
+        603a6dcb and older: copies only) no longer has the record's sha256, so the record is not its record
+        (lib/catalog/floor_record.py catalog_floor)."""
         d = os.path.join(self.ctx.recdir, f'stage_{self.name}')
+        sj = os.path.join(d, 'stage.json')
+        floor = self.name in FLOOR_STAGES
+        if floor and os.path.lexists(sj):
+            os.remove(sj)
+        copied = []
         for name in self.in_place:
             p = os.path.join(self.ctx.U, name)
             if os.path.exists(p):
                 os.makedirs(d, exist_ok=True)
                 shutil.copy2(p, os.path.join(d, name))
+                copied.append(name)
+        if floor and 'master_catalog.csv' in copied:
+            from exopipe.phase3.lib.catalog import floor_record
+            _record().atomic_write_json(sj, dict(           # the stage's run record, not a product
+                stage=self.name, elev_epoch=FLOOR_ELEV_EPOCH, elev_function=FLOOR_ELEV_FUNCTION,
+                master_catalog_sha256=floor_record.sha256_file(os.path.join(d, 'master_catalog.csv')), run_dir=self.ctx.U,
+                label=self.ctx.unit, run_id=getattr(getattr(self.ctx, 'run', None), 'run_id', None), written=utc()),
+                place=False)
 
     def close(self):
         self.u.meta['output_fingerprints'] = output_fingerprints(self.written)
@@ -644,6 +697,134 @@ def chain_log_refusal(ctx):
         return None
     return (f'the production chain log {ctx.chain_log} is under paths.OPS_ROOT and neither paths.PRODUCTION_WRITES nor '
             f'this run\'s allowance key ({ctx.cfg.allow_key!r}) names it in paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES')
+
+
+def pcheck_refusal(ctx, sel):
+    """A production pass whose stages include preflight writes the parents check's output under paths.OPS_ROOT
+    (ctx.pcheck_txt, sublst_parentcheck_<LST>.txt, as sublst_catalog_chain.sh does): the reason it may not, unless
+    paths.PRODUCTION_WRITES is set or the run's allowance key names that exact file (paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES;
+    'catalog:sublst:allnights'); None for a run without preflight or a non-production pass (the file under <out>/_side)."""
+    if 'preflight' not in sel or not ctx.prod or ctx.cfg.run_writes_allowed(ctx.pcheck_txt):
+        return None
+    return (f'the parents check\'s output {ctx.pcheck_txt} is under paths.OPS_ROOT and neither paths.PRODUCTION_WRITES nor '
+            f'this run\'s allowance key ({ctx.cfg.allow_key!r}) names it in paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES')
+
+
+# the 10-minute switch's all-nights rebuild (cli.PERHOUR_BACKFILLS; docs/specs/tenmin_switch.md, route R1)
+ALLNIGHTS_KEY = 'catalog:sublst:allnights'
+
+
+def allnights_out_refusal(ctx):
+    """The switch's all-nights rebuild (allowance key ALLNIGHTS_KEY) writes the LST's production catalog directory in place
+    only from an ABSENT directory: the earlier generation is moved into the switch's quarantine Run first, so no file of it
+    is overwritten or mixed into the new one. Allowed: no directory; an empty one; or one whose every unit record
+    (_records/catalog/*.json) was written under this key (a keyed run resumed after a refusal; files with no record of
+    their own beside them are that run's). The reason otherwise; None for any other key or a non-production pass."""
+    if getattr(ctx.cfg, 'allow_key', None) != ALLNIGHTS_KEY or not ctx.prod or not os.path.exists(ctx.U):
+        return None
+    top = sorted(os.listdir(ctx.U))
+    recs = sorted(glob.glob(os.path.join(ctx.U, '_records', 'catalog', '*.json')))
+    if not top:
+        return None
+    other = []
+    for p in recs:
+        try:
+            with open(p) as f:
+                k = json.load(f).get('allow_key')
+        except (OSError, ValueError) as e:
+            k = f'unreadable ({e})'
+        if k != ALLNIGHTS_KEY:
+            other.append(f'{os.path.basename(p)} ({k!r})')
+    if recs and not other:
+        return None
+    what = (f'{len(other)} unit record(s) not written under this key: ' + ', '.join(other[:4])) if other else \
+        f'{len(top)} entr(ies) and no unit record: ' + ', '.join(top[:6])
+    return (f'the all-nights rebuild ({ALLNIGHTS_KEY!r}) writes {ctx.U} only from an absent directory, and it holds an '
+            f'earlier generation ({what}): move that generation into the switch\'s quarantine Run first '
+            f'(docs/specs/tenmin_switch.md), never build over it')
+
+
+def allnights_built_refusal(U):
+    """None when the catalog directory ``U`` holds the switch's all-nights rebuild, finished: unit records under
+    _records/catalog, every one written under ALLNIGHTS_KEY, a done veto unit among them (the last stage of the key's
+    form), the band-key clamps on record (clamp_record_refusal) and, for a unit of catalog_conform.REBUILD_NOISE_MD5, its
+    conformance judged by the recorded noise values (noise_record_refusal). Else the reason - what the switch's re-rate
+    (lib/catalog/deep_omission.splice_key_refusal) and regroup (lib/catalog/grouping_stage.regroup_key_refusal) refuse on."""
+    recs = sorted(glob.glob(os.path.join(U, '_records', 'catalog', '*.json')))
+    if not recs:
+        return f'{U} holds no unit record: no all-nights rebuild ({ALLNIGHTS_KEY!r}) was run into it'
+    other, veto, units = [], False, {}
+    for p in recs:
+        try:
+            with open(p) as f:
+                r = json.load(f)
+        except (OSError, ValueError) as e:
+            r = {'allow_key': f'unreadable ({e})'}
+        units[str(r.get('unit') or '')] = r
+        if r.get('allow_key') != ALLNIGHTS_KEY:
+            other.append(f'{os.path.basename(p)} ({r.get("allow_key")!r})')
+        veto = veto or (str(r.get('unit') or '').endswith('.veto') and r.get('status') == 'done')
+    if other:
+        return (f'{U} holds {len(other)} unit record(s) not written by the all-nights rebuild ({ALLNIGHTS_KEY!r}): '
+                + ', '.join(other[:4]))
+    if not veto:
+        return f'{U}: the all-nights rebuild ({ALLNIGHTS_KEY!r}) has not finished its veto stage'
+    return clamp_record_refusal(U, units) or noise_record_refusal(U, units)
+
+
+# the all-nights stages whose unit record proves the elevation band key was clamped: {stage: (the record's meta key, the done
+# line's start, lines wanted)} - the conformance's bright-parent table (A5) and the two window ties' fallback bins (A4:
+# measure and frames). The table filter runs under its own key, after the regroup, and refuses without its own done line.
+CLAMP_RECORDS = {'conform': ('table_key_clamp', 'CONFORM-KEY-CLAMP done', 1),
+                 'tie-pulsars': ('pertie_clamp', 'PERTIE-CLAMP done', 2),
+                 'tie': ('pertie_clamp', 'PERTIE-CLAMP done', 2)}
+
+
+def clamp_record_refusal(U, units):
+    """None when the unit records ``units`` ({unit: record}) of the catalog directory ``U`` hold the elevation band-key
+    clamps' done lines (CLAMP_RECORDS), else the reason. A catalog built without the clamp judged rows between the exact
+    floor and the tables' lowest formula edge by another table (AMEND-20261222-ELEVATION-CONVENTIONS-A4 / -A5): it enters no
+    tier-wide product."""
+    bad = []
+    for stage, (key, start, n) in CLAMP_RECORDS.items():
+        rs = [r for u, r in units.items() if u.endswith('.' + stage) and r.get('status') == 'done']
+        if not rs:
+            bad.append(f'no done {stage} unit')
+        for r in rs:
+            got = (r.get('meta') or {}).get(key)
+            got = [got] if isinstance(got, str) else list(got or ())
+            if len(got) != n or not all(str(x).startswith(start) and 'no band-key clamp' not in str(x) for x in got):
+                bad.append(f'{r.get("unit")}: meta.{key} is {str(got)[:160]} ({n} {start!r} line(s) expected)')
+    if bad:
+        return (f'{U}: the elevation band-key clamp is not on record - ' + '; '.join(bad) + ' - rebuild the catalog with the '
+                f'clamps (AMEND-20261222-ELEVATION-CONVENTIONS-A4, -A5)')
+    return None
+
+
+def noise_record_refusal(U, units):
+    """None when every done conformance among the unit records ``units`` of the catalog directory ``U`` whose noise values are
+    pinned (catalog_conform.REBUILD_NOISE_MD5) was judged by those values: its record names the pinned md5 (meta
+    table_noise_md5, written by a rebuild with --sublst-noise-from only), and the directory's own record has it. Else the
+    reason: a catalog judged by noise values recomputed from its own rows enters no tier-wide product."""
+    pins = shared('catalog_conform', 'REBUILD_NOISE_MD5')
+    bad = []
+    for u, r in sorted(units.items()):
+        if not u.endswith('.conform') or r.get('status') != 'done' or u[:-len('.conform')] not in pins:
+            continue
+        pin, own = pins[u[:-len('.conform')]], conform_noise_record(U)
+        got = (r.get('meta') or {}).get('table_noise_md5')
+        if got != pin:
+            bad.append(f'{u}: meta.table_noise_md5 is {got!r}, the recorded values have {pin}')
+        try:
+            m = md5_file(own)
+        except OSError as e:
+            m = f'unreadable ({e})'
+        if m != pin:
+            bad.append(f'{own} has md5 {m}, the recorded values have {pin}')
+    if bad:
+        return (f'{U}: the conformance was not judged by the recorded noise values of the bright-parent table - ' + '; '.join(bad)
+                + ' - rebuild the catalog with --sublst-noise-from (catalog_conform.REBUILD_NOISE_MD5)')
+    return None
 
 
 def mem_gate(ops, need_gb, wait_s, label, log):
@@ -816,6 +997,14 @@ class Ctx:
             self.src = os.path.join(self.U, '_side', 'night_view')
         elif self.frozen_from:
             raise SystemExit('error: --sublst-frozen-from is for a night pass (--sublst-night)')
+        self.noise_from = arg(args, 'sublst_noise_from')    # an all-nights rebuild: the catalog directory whose noise judges it
+        if self.noise_from:
+            if self.night:
+                raise SystemExit('error: --sublst-noise-from is for an all-nights rebuild; a night pass reads '
+                                 '--sublst-frozen-from')
+            self.noise_from = os.path.abspath(self.noise_from)
+            if os.path.realpath(self.noise_from) == os.path.realpath(self.U):
+                raise SystemExit('error: --sublst-noise-from is the rebuild\'s own --out')
         self.view_hours = None
         if arg(args, 'sublst_view_hours'):
             if not self.night:
@@ -861,17 +1050,16 @@ class Ctx:
 
     def size_rule(self):
         """The one size / axis rule the search jobs were searched under (each job's transients/Run_<label>/size_rule.json;
-        none = production), which must be the CONFIGURED one (search_sublst.SIZE_RULE and its product: size_rule.
-        configured_record('10min'), as the deep check's): under 'envelope' the builder's 7-8 sigma gate is replaced
-        (P3_SIZE_GATE_7_8 = inf), production's conformance must remove nothing by its fixed size step, and its fixed axis step
-        follows catalog_conform.CONFORM_AXIS_UNDER_RULE (second gate / replaced). Two rules among the jobs, or jobs of another
-        rule than configured, REFUSE (S-G7)."""
+        none = production), which must be the CONFIGURED one of this LST (search_sublst.SIZE_RULE_BY_LST[lst] and its
+        product: size_rule.configured_record('10min', lst), as the deep check's): under 'envelope' the builder's 7-8 sigma
+        gate is replaced (P3_SIZE_GATE_7_8 = inf), production's conformance must remove nothing by its fixed size step, and
+        its fixed axis step follows catalog_conform.CONFORM_AXIS_UNDER_RULE (second gate / replaced). Two rules among the
+        jobs, or jobs of another rule than configured, REFUSE (S-G7)."""
         if self._size is None:
             from exopipe.phase3.lib.search import size_rule as SZ
             try:
-                self._size = SZ.one_rule([f'{d}/transients/Run_{self.label}' for d in self.search_jobs()],
-                                         want=SZ.configured_record('10min'),
-                                         what=f'the {self.lst} 10-minute search jobs in {self.jobs_src}')
+                self._size = SZ.one_rule_of('10min', [(d[-1], f'{d}/transients/Run_{self.label}') for d in self.search_jobs()],
+                                            lst=self.lst, what=f'the {self.lst} 10-minute search jobs in {self.jobs_src}')
             except RuntimeError as e:
                 refuse(f'S-G7: {e}')
         return self._size
@@ -1064,18 +1252,25 @@ def _read_catalog(U):
     return rows, (list(rows[0].keys()) if rows else ['cand_id'])
 
 
-def _write_rule(U, hdr, keep, gone, extra_col, removed_name):
+def _write_rule(U, hdr, keep, gone, extra_col, removed_name, also=None):
     """The heredocs' writes: csv.DictWriter, the kept rows to a temporary file, the removed rows, then the kept table placed
-    over master_catalog.csv (core/placement.atomic: the replaced table's group and ACL)."""
+    over master_catalog.csv (core/placement.atomic: the replaced table's group and ACL). ``extra_col``: a column name or a
+    tuple of them; ``also``: (name, columns, rows) of one more record beside it (tier rule 3's rows kept by the KEEP)."""
+    extra = [extra_col] if isinstance(extra_col, str) else list(extra_col)
     with _placement().atomic(f'{U}/master_catalog.csv') as tmp:
         with open(tmp, 'w', newline='') as f:
             w = csv.DictWriter(f, fieldnames=hdr)
             w.writeheader()
             w.writerows(keep)
         with open(f'{U}/{removed_name}', 'w', newline='') as f:
-            w = csv.DictWriter(f, fieldnames=hdr + [extra_col])
+            w = csv.DictWriter(f, fieldnames=hdr + extra)
             w.writeheader()
             w.writerows(gone)
+        if also is not None:
+            with open(f'{U}/{also[0]}', 'w', newline='') as f:
+                w = csv.DictWriter(f, fieldnames=hdr + list(also[1]))
+                w.writeheader()
+                w.writerows(also[2])
 
 
 def _imp(root, name):
@@ -1085,17 +1280,56 @@ def _imp(root, name):
     return importlib.import_module(name)
 
 
-def tier_rule3(U, clv):
-    """sublst_catalogs.sh:112-128 (PYR): rows of an (LST, night, band, Stokes) the deep search refused are removed."""
+RULE3_KEPT = 'master_catalog_deepsearch_kept.csv'      # tier rule 3's rows of refused cells the deep omission keeps
+# the removal lists of the rules the tier-rules stage applies AFTER tier rule 3 (tier rule 4, the elevation floor): a row
+# tier rule 3 kept can be removed by either, so a kept row is accounted for in master_catalog.csv OR in one of these
+RULE3_AFTER = ('master_catalog_fluxscale_refused.csv', 'master_catalog_elevation_floor.csv')
+
+
+def keep_table():
+    """Tier rule 3's deep-omission decision table: catalog_sublst.TIER_RULE3_KEEP_TABLE read and checked against
+    TIER_RULE3_KEEP_SHA256 (omission_keep.KeepTable; its ``problem`` names a mismatch or an unreadable table)."""
+    from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
+    c = _cfg().catalog_sublst
+    return OK.KeepTable(c.TIER_RULE3_KEEP_TABLE, c.TIER_RULE3_KEEP_SHA256)
+
+
+def rule3(TR, kt, lst, night, band, stokes):
+    """Tier rule 3 of one detection: (gate, kept, note). gate '' = the deep search did not refuse the cell; else ``kept``
+    True when the deep omission's table ``kt`` keeps the refused cell (the pin's gate and attempt: omission_keep)."""
+    g = TR.deep_search_refused(lst, night, band, stokes)
+    if not g:
+        return '', False, ''
+    from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
+    kept, note = kt.keeps((lst, band, night, stokes), g, OK.pin_attempt(TR.deep_search_published(), lst, band, stokes))
+    return g, kept, note
+
+
+def tier_rule3(U, clv, kt=None):
+    """sublst_catalogs.sh:112-128 (PYR): rows of an (LST, night, band, Stokes) the deep search refused are removed - unless
+    the deep omission KEEPS the cell (R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-RELEASED "pass both =
+    keep"; rule3, keep_table): those stay, each recorded in RULE3_KEPT; each removed row carries its gate and why the
+    omission did not keep it. A table that is unreadable or not the pinned one refuses (never a silent removal)."""
     TR = _imp(clv, 'phase3_tier_rules')
+    kt = kt or keep_table()
+    if kt.problem is not None:
+        refuse(f'tier rule 3: {kt.problem}')
     rows, hdr = _read_catalog(U)
-    keep, gone = [], []
+    keep, gone, kept = [], [], []
     for r in rows:
-        g = TR.deep_search_refused(r["lst"], r["date"][:10], r["band"], r["stokes"])
-        (gone if g else keep).append(dict(r, deep_search_gate=g) if g else r)
-    _write_rule(U, hdr, keep, gone, 'deep_search_gate', 'master_catalog_deepsearch_refused.csv')
-    return ("tier rule 3: %d of %d detections removed (deep search refused their night/band/Stokes; records %s)"
-            % (len(gone), len(rows), TR.DEEP_REFUSALS))
+        g, k, note = rule3(TR, kt, r["lst"], r["date"][:10], r["band"], r["stokes"])
+        if not g:
+            keep.append(r)
+        elif k:
+            keep.append(r)
+            kept.append(dict(r, deep_search_gate=g, deep_omission=note))
+        else:
+            gone.append(dict(r, deep_search_gate=g, deep_omission=note))
+    _write_rule(U, hdr, keep, gone, ('deep_search_gate', 'deep_omission'), 'master_catalog_deepsearch_refused.csv',
+                also=(RULE3_KEPT, ('deep_search_gate', 'deep_omission'), kept))
+    return ("tier rule 3: %d of %d detections removed (deep search refused their night/band/Stokes; records %s); %d of "
+            "refused cells kept by the deep omission's KEEP (table %s, sha256 %s)"
+            % (len(gone), len(rows), TR.DEEP_REFUSALS, len(kept), kt.path, str(kt.sha256)[:16]))
 
 
 def tier_rule4(U, clv):
@@ -1111,31 +1345,102 @@ def tier_rule4(U, clv):
             % (len(gone), len(rows)))
 
 
-def elevation_floor(U, ops):
-    """sublst_catalogs.sh:155-174 (PYE): rows below gate_inputs.TENMIN_ELEV_FLOOR_DEG at their window mid-time are removed;
-    a row whose elevation is not finite REFUSES."""
+_WINDOW_TIMES = {}       # {(lst, night, band, Stokes, k): (DATE-OBS, DATE-END, path) or None} of the default reader (one process)
+_WINDOW_KEY = re.compile(r'(\d{4}-\d\d-\d\d)T(\d+)')
+
+
+def window_times(ops, lst, night, band, S, k):
+    """(DATE-OBS, DATE-END, path) of a 10-minute window, at the header's full precision (milliseconds kept), or None without a
+    window image or either card: the stack image exopipe_ops/sublst_frame_times.window_times opens (its SL / GROUPS layout: a
+    wideband group's window is its first member subband with that window image), read here because that reader cuts both
+    times to whole seconds (sublst_frame_times.py:27), which moves a mid-time by up to 0.87 s. The window's ONE time source
+    for both 10-minute floors: frame_times.csv carries the same times to 1 ms (240 of 240 windows of 24 catalogs, 2026-12-19)
+    but the conform stage writes it, after the tier-rules floor has run on a night's new windows."""
+    from astropy.io import fits
+    FT = _imp(ops, 'sublst_frame_times')
+    for sb in FT.GROUPS.get(band, [band]):
+        p = f'{FT.SL}/{lst}/{lst}_{night}/{sb}/{S}/sublst_{lst}_{night}_{sb}_{S}_w{k}.fits'
+        if os.path.exists(p):
+            h = fits.getheader(p, memmap=False)
+            if h.get('DATE-OBS') and h.get('DATE-END'):
+                return str(h['DATE-OBS']).strip(), str(h['DATE-END']).strip(), p
+    return None
+
+
+def window_exact_elevations(ops, rows, times=None):
+    """The 10-minute elevation floor's elevations (deg, numpy array, one per row) and the indices of the rows without a window
+    time. ``rows``: (lst, date = <night>T<k>, band, Stokes, ra, dec). Exact AltAz (core/astrometry.elevation_exact_deg,
+    geometric) at the row's OWN window mid-time, (DATE-OBS + DATE-END) / 2 of its window stack image at the header's full
+    precision (window_times) - Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED; before it
+    the floor judged gate_inputs.window_elevation (the nominal LST 15(h + (k + 0.5)/6) and the formula). A row with no window
+    time is NaN and listed: the floor REFUSES it, never falling back to the nominal LST (the coordinator 2026-12-19: "refuse
+    only when there is none"). ``times`` replaces window_times' header read (tests: times(lst, night, band, S, k)); the
+    default reader's headers are read once per process."""
+    import numpy as np
+    from exopipe.phase3.core import astrometry as A
+    wt, cache = ((times, {}) if times is not None else
+                 (lambda *key: window_times(ops, *key), _WINDOW_TIMES))
+    t, miss, mid = np.full(len(rows), np.nan), [], {}         # mid: each window's mid-time, computed once per call
+    for i, (lst, date, band, st, _ra, _dec) in enumerate(rows):
+        m = _WINDOW_KEY.fullmatch(str(date))
+        key = (lst, m.group(1), band, st, int(m.group(2))) if m else None
+        if key is not None and key not in cache:
+            cache[key] = wt(*key)
+        w = cache.get(key) if key is not None else None
+        if w and key not in mid:
+            try:
+                mid[key] = A.frame_mid_utc(w[0], w[1]).unix
+            except ValueError:
+                mid[key] = np.nan
+        t[i] = mid[key] if w else np.nan
+        if not np.isfinite(t[i]):
+            miss.append(i)
+    def _f(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return np.nan
+    el = A.elevation_exact_deg([_f(r[4]) for r in rows], [_f(r[5]) for r in rows], t) if rows else np.zeros(0)
+    return el, miss
+
+
+def _no_window_time(rows, miss, cid, where=''):
+    refuse(f"S-G10: REFUSING: no window time{where} for {len(miss)} of {len(rows)} row(s), e.g. "
+           f"{[cid(rows[i]) for i in miss[:5]]} (the floor is judged at the window's own mid-time, its stack image's "
+           f"DATE-OBS / DATE-END at full precision, tier_sublst.window_times; there is no fallback to the nominal LST)")
+
+
+def elevation_floor(U, ops, times=None):
+    """sublst_catalogs.sh:155-174 (PYE): rows below catalog_sublst.ELEV_FLOOR_DEG (= gate_inputs.TENMIN_ELEV_FLOOR_DEG, the
+    preflight lock) at their window mid-time are removed - the exact elevation at the window's own mid-time
+    (window_exact_elevations; Gregg 2026-12-19). A row without a window time, or whose elevation is not finite, REFUSES."""
     import numpy as np
     G = _imp(ops, 'gate_inputs')
     rows, hdr = _read_catalog(U)
+    el, miss = window_exact_elevations(ops, [(r["lst"], r["date"], r["band"], r["stokes"], r["ra"], r["dec"]) for r in rows],
+                                       times)
+    if miss:
+        _no_window_time(rows, miss, lambda r: r['cand_id'])
     keep, gone = [], []
-    for r in rows:
-        e = float(G.window_elevation(r["lst"], r["date"], float(r["ra"]), float(r["dec"])))
+    for r, e in zip(rows, el):
+        e = float(e)
         if not np.isfinite(e):
             refuse(f"S-G10: REFUSING: no elevation for {r['cand_id']}")
         (keep if e >= G.TENMIN_ELEV_FLOOR_DEG else gone).append(
             r if e >= G.TENMIN_ELEV_FLOOR_DEG else dict(r, window_elevation_deg=round(e, 2)))
     _write_rule(U, hdr, keep, gone, 'window_elevation_deg', 'master_catalog_elevation_floor.csv')
-    return ("elevation floor: %d of %d detections removed (below %g deg at their window mid-time; Gregg 2026-10-01)"
-            % (len(gone), len(rows), G.TENMIN_ELEV_FLOOR_DEG))
+    return ("elevation floor: %d of %d detections removed (below %g deg at their window mid-time, exact; Gregg 2026-10-01, "
+            "2026-12-19)" % (len(gone), len(rows), G.TENMIN_ELEV_FLOOR_DEG))
 
 
-def elevation_floor_fitted(U, ops):
+def elevation_floor_fitted(U, ops, times=None):
     """sublst_catalogs.sh:221-247 (PYE2; exopipe_ops 24d2b39, 2026-10-14): the 10-minute elevation floor again, at the
     FITTED position - the fit moves a detection by up to ~100 arcsec, so one just above the floor at its peak can fall below
     it (06h 2025-01-06 59 MHz I_0156: 24.902 deg) and the window tie has no bin there; the ruled floor (Gregg 2026-10-01)
-    applies at the detection's best position. List rows, not dicts: after the fit master_catalog.csv repeats column names
-    (axis_flag, axis_norm, fp_prediction, size_beams, size_flag) - a column is read at its LAST occurrence, as the heredoc's
-    index map. A row whose elevation is not finite REFUSES."""
+    applies at the detection's best position, judged as elevation_floor (the exact elevation at the window's own mid-time,
+    Gregg 2026-12-19). List rows, not dicts: after the fit master_catalog.csv repeats column names (axis_flag, axis_norm,
+    fp_prediction, size_beams, size_flag) - a column is read at its LAST occurrence, as the heredoc's index map. A row
+    without a window time, or whose elevation is not finite, REFUSES."""
     import numpy as np
     G = _imp(ops, 'gate_inputs')
     with open(f"{U}/master_catalog.csv", newline="") as f:
@@ -1143,9 +1448,13 @@ def elevation_floor_fitted(U, ops):
         hdr = next(rd)
         rows = list(rd)
     ix = {c: i for i, c in enumerate(hdr)}
+    el, miss = window_exact_elevations(ops, [(r[ix["lst"]], r[ix["date"]], r[ix["band"]], r[ix["stokes"]], r[ix["ra"]],
+                                              r[ix["dec"]]) for r in rows], times)
+    if miss:
+        _no_window_time(rows, miss, lambda r: r[ix['cand_id']], ' at the fitted positions')
     keep, gone = [], []
-    for r in rows:
-        e = float(G.window_elevation(r[ix["lst"]], r[ix["date"]], float(r[ix["ra"]]), float(r[ix["dec"]])))
+    for r, e in zip(rows, el):
+        e = float(e)
         if not np.isfinite(e):
             refuse(f"S-G10: REFUSING: no elevation for {r[ix['cand_id']]} at its fitted position")
         (keep if e >= G.TENMIN_ELEV_FLOOR_DEG else gone).append(r if e >= G.TENMIN_ELEV_FLOOR_DEG else r + ["%.2f" % e])
@@ -1158,7 +1467,7 @@ def elevation_floor_fitted(U, ops):
             w = csv.writer(f)
             w.writerow(hdr + ["window_elevation_deg"])
             w.writerows(gone)
-    return ("elevation floor (fitted positions): %d of %d detections removed (below %g deg at their window mid-time)"
+    return ("elevation floor (fitted positions): %d of %d detections removed (below %g deg at their window mid-time, exact)"
             % (len(gone), len(rows), G.TENMIN_ELEV_FLOOR_DEG))
 
 
@@ -1360,8 +1669,12 @@ def st_preflight(ctx, s, plan):
         s.code(ctx.opsc('gate_inputs.py'))
     from exopipe.phase3.lib.search import size_rule as SZ
     if ctx.dry:
+        try:
+            lr = repr(SZ.lst_rule(ctx.lst))
+        except SZ.RuleRefusal as e:
+            lr = f'(refuses: {e})'
         plan.append(f'S-G7 size / axis rule: the search jobs\' size_rule.json must be the configured '
-                    f'search_sublst.SIZE_RULE={ctx.cfg.search_sublst.SIZE_RULE!r}; the conformance\'s axis step on its attempts: '
+                    f'{SZ.lst_key(ctx.lst)}={lr}; the conformance\'s axis step on its attempts: '
                     f'catalog_conform.CONFORM_AXIS_UNDER_RULE={SZ.conform_axis_mode()!r}')
     else:
         szr = ctx.size_rule()                                      # S-G7: the jobs' one rule, the configured one (refuses)
@@ -1409,9 +1722,41 @@ def night_view(ctx, s):
                                 f'({rec["rows"]["v_deep_images.csv"][1]} image-ledger rows of the night): nothing to catalog')
 
 
+def merge_runner():
+    """Path of the 10-minute merge runner (self-contained: production's p3s3_merge.py in place without its staleness gate;
+    excluded_since.py)."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'merge_tenmin.py')
+
+
+def excluded_since_report(ctx, s, attempts):
+    """After the merge: the merged rows on nights excluded since their search, by LST, band and night, and (the LST-wide pass)
+    the attempts whose leave-one-out Masters hold such a night, or whose residuals were made with another Master than the
+    installed one, 'Masters to rebuild' - printed in the merge log and kept in the unit's record (meta 'excluded_since').
+    A report: it refuses nothing. A night pass lists no Masters: its night was subtracted by the per-hour chain, which
+    refuses such a Master (masters/sublst_nonmember.master_problems, N-8)."""
+    from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.catalog import excluded_since as ES
+    ex = exclusions.for_tier(TIER)
+    with open(f'{ctx.U}/master_catalog.csv', newline='') as f:
+        counts = ES.rows_by_night(csv.DictReader(f), ex)
+    meta = s.u.meta['excluded_since'] = dict(policy=ES.policy(TIER), rows=[[*k, n] for k, n in sorted(counts.items())])
+    lines = [f'excluded since the search ({meta["policy"]}): {ES.text(counts)}']
+    if not ctx.night:
+        rep, unread = ES.masters_to_rebuild(ctx.sl, ctx.tree, attempts, ex)
+        meta.update(masters_to_rebuild=rep, masters_not_read=unread, attempts=len(attempts))
+        lines += ES.rebuild_lines(rep, unread, len(attempts))
+    for ln in lines:
+        ctx.log.say(ln)
+    for ln in lines[:2]:                                    # the counts; every attempt is in the log and in the meta
+        s.u.note(ln)
+
+
 def st_merge(ctx, s, plan):
+    from exopipe.phase3.lib.catalog import excluded_since as ES
     U, A = ctx.U, os.path.join(ctx.coll, f'{ctx.low}_collect_sublst')
     script = ctx.opsc('p3s3_merge.py')
+    wrap = merge_runner() if ES.policy(TIER) == ES.DROP else None    # its staleness gate off: catalog_sublst.
+    cmd = [wrap] if wrap else []                                     # NIGHT_EXCLUDED_AFTER_SEARCH
     if ctx.night:
         plan.append(f'night view of {ctx.night}: the search jobs of {ctx.jobs_src} with their record files cut to the night\'s '
                     f'windows -> {ctx.src} (lib/catalog/night_view.py), then its content test; no catalog row = no-input')
@@ -1421,13 +1766,19 @@ def st_merge(ctx, s, plan):
     usable = [d for d in jobs if os.path.isfile(f'{d}/transients/Run_{ctx.label}/v_deep_ledger.csv')]
     plan.append(f'collect layout {A} by symlinks: {len(usable)} of {len(jobs)} search jobs in {ctx.src} carry '
                 f'transients/Run_{ctx.label}/v_deep_ledger.csv; state {ctx.state}')
-    plan.append(f'merge: {ctx.py["default"]} {script} {U}   (cwd {U}; P3S_LABEL={ctx.label} P3S3_STATE_DIR={ctx.state} '
+    plan.append(f'merge: {ctx.py["default"]} {" ".join(cmd + [script])} {U}   (cwd {U}; P3S_LABEL={ctx.label} P3S3_STATE_DIR={ctx.state} '
                 f'P3S3_COLLECT_ROOTS={ctx.coll}) >> catalogs.log')
+    plan.append(f'nights excluded since their search: {ES.policy(TIER)} (catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH); the merged '
+                f'rows on them counted by LST, band and night' + ('' if ctx.night else '; the attempts whose leave-one-out '
+                'Masters hold one listed as Masters to rebuild (a report)'))
     if ctx.dry:
         return
     os.makedirs(U, exist_ok=True)
     s.u.meta['size_rule'] = ctx.size_rule()                 # one size / axis rule among the jobs, before their ledgers are joined
-    s.code(script, ctx.opsc('p3s3_sources.py'), ctx.opsc('p3s3_stale_exclusions.py'))
+    from exopipe.phase3.lib.search import size_rule as SZ
+    merge, margs = SZ.merge_command(ctx.size_rule(), script, [U])
+    s.code(script, ctx.opsc('p3s3_sources.py'), ctx.opsc('p3s3_stale_exclusions.py'), *cmd, *([merge] if merge != script else []))
+    cmd += [merge] + margs                                  # the staleness gate's runner takes the size rule's as its module
     # `rm -rf "$COLL" "$STATE" "$PT"` (sublst_catalogs.sh:96): the previous copies are moved aside, never deleted
     stamp = utc('%Y%m%dT%H%M%SZ')
     for d in (ctx.coll, ctx.state, ctx.pt):
@@ -1440,12 +1791,14 @@ def st_merge(ctx, s, plan):
         os.makedirs(d, exist_ok=True)
     for st in ('V', 'I'):
         open(f'{ctx.state}/published_{st}.csv', 'w').close()
+    attempts = []
     for d in jobs:
         j = os.path.basename(d)
         if not os.path.isfile(f'{d}/transients/Run_{ctx.label}/v_deep_ledger.csv'):
             ctx.log.say(f'SKIP {j}: no ledger (not a completed search)')
             continue
         cell, st = j.rsplit('_', 1)
+        attempts.append((cell, st))
         os.symlink(d, f'{A}/attempts/{cell}_{st}_x')
         with open(f'{ctx.state}/published_{st}.csv', 'a') as f:
             f.write(f'{cell},sublst,x\n')
@@ -1463,10 +1816,15 @@ def st_merge(ctx, s, plan):
     nv, ni = count_lines(f'{ctx.state}/published_V.csv'), count_lines(f'{ctx.state}/published_I.csv')
     ctx.log.say(f'published V={nv} I={ni} cell-Stokes from {ctx.src}')
     ctx.log.say('merge gate')
-    res = call(ctx, s, script, [U], env=ctx.env(), log=ctx.log.path, cwd=U)
+    res = call(ctx, s, cmd[0], cmd[1:], env=ctx.env(), log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G7 merge gate (p3s3_merge.py)', r'REFUS|merge', say=lambda: ctx.log.say('MERGE GATE REFUSED - stopping'))
+    if wrap and not last_line((res.tail or '').rsplit('MERGE-10MIN start', 1)[-1], r'^MERGE-10MIN done'):    # this run's: the
+        # log is appended to, and its tail can hold an earlier run's line
+        ctx.log.say('REFUSING: no MERGE-10MIN done line')
+        refuse('S-G7: the merge runner ended with no MERGE-10MIN done line: whether whole attempts were refused is not known')
     s.u.note(last_line(res.tail, r'merge') or 'merge done')
     s.out(f'{U}/master_catalog.csv', 'merged_record')
+    excluded_since_report(ctx, s, attempts)
     for name in ('master_catalog_refused.csv', 'v_deep_images.csv'):
         if os.path.exists(f'{U}/{name}'):
             s.out(f'{U}/{name}', 'csv_table')
@@ -1484,16 +1842,18 @@ def st_merge(ctx, s, plan):
 def st_tier_rules(ctx, s, plan):
     U, c = ctx.U, ctx.c
     plan.append(f'tier rule 3 (in process, as the heredoc): phase3_tier_rules.deep_search_refused of {ctx.clv}; pin '
-                f'{c.TIER_RULE3_PIN} md5 {c.TIER_RULE3_PIN_MD5} -> master_catalog_deepsearch_refused.csv')
+                f'{c.TIER_RULE3_PIN} md5 {c.TIER_RULE3_PIN_MD5} -> master_catalog_deepsearch_refused.csv; a refused cell '
+                f'the deep omission keeps stays ({c.TIER_RULE3_KEEP_TABLE} sha256 {c.TIER_RULE3_KEEP_SHA256[:16]}) -> '
+                f'{RULE3_KEPT}')
     plan.append(f'tier rule 4 (in process): phase3_tier_rules.flux_scale_failed (frozen records {c.COADD_RECORDS_FROZEN}) '
                 f'-> master_catalog_fluxscale_refused.csv')
-    plan.append(f'elevation floor (in process): gate_inputs.window_elevation >= {c.ELEV_FLOOR_DEG} deg -> '
-                f'master_catalog_elevation_floor.csv')
+    plan.append(f'elevation floor (in process): exact elevation at the window mid-time (window_exact_elevations; the window '
+                f'stack header at full precision, window_times) >= {c.ELEV_FLOOR_DEG} deg -> master_catalog_elevation_floor.csv')
     if ctx.dry:
         return
     env_leaks(INPROC_ENV)
-    s.inp(f'{U}/master_catalog.csv', c.TIER_RULE3_PIN, c.MEMBERSHIP_VETO_PIN)
-    s.code(os.path.join(ctx.clv, 'phase3_tier_rules.py'), ctx.opsc('gate_inputs.py'))
+    s.inp(f'{U}/master_catalog.csv', c.TIER_RULE3_PIN, c.MEMBERSHIP_VETO_PIN, c.TIER_RULE3_KEEP_TABLE)
+    s.code(os.path.join(ctx.clv, 'phase3_tier_rules.py'), ctx.opsc('gate_inputs.py'), ctx.opsc('sublst_frame_times.py'))
     for fn, root, name in ((tier_rule3, ctx.clv, 'tier rule 3 (deep-search refusals)'),
                            (tier_rule4, ctx.clv, 'tier rule 4 (failed flux scales)'),
                            (elevation_floor, ctx.ops, 'elevation floor')):
@@ -1508,41 +1868,77 @@ def st_tier_rules(ctx, s, plan):
             refuse(f'{name} failed: {type(e).__name__}: {e}')
         ctx.log.say(line)
         s.u.note(line)
-    for name in ('master_catalog_deepsearch_refused.csv', 'master_catalog_fluxscale_refused.csv',
+    for name in ('master_catalog_deepsearch_refused.csv', RULE3_KEPT, 'master_catalog_fluxscale_refused.csv',
                  'master_catalog_elevation_floor.csv', 'master_catalog.csv'):
         s.out(f'{U}/{name}', 'tier_rule_removals')
     s.u.set_admitted(_admitted(U))
     s.keep_stage_copy()
 
 
+PERTIE_CLAMP_ENV = 'EXOPIPE3_PERTIE_FALLBACK_CLAMP'
+
+
+def pertie_clamp_runner():
+    """Path of the window tie's fallback-bin clamp runner (self-contained: production's sublst_pertie.py in place, its
+    fallback_key clamped; clv15 fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A4)."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'sublst_pertie_fallback_clamp.py')
+
+
+def pertie_clamp_env(c):
+    """{env: '<min_deg>,<floor_deg>'} the clamp runner reads (catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG)."""
+    return {PERTIE_CLAMP_ENV: f'{float(c.PERTIE_FALLBACK_CLAMP_MIN_DEG)!r},{float(c.ELEV_FLOOR_DEG)!r}'}
+
+
+def _pertie_clamp_done(ctx, res, what):
+    """The runner's 'PERTIE-CLAMP done' line of one window-tie call, or a refusal: without it the fallback-bin clamp is not
+    proven applied (AMEND-20261222-ELEVATION-CONVENTIONS-A4; the review of PR 302)."""
+    ln = last_line(res.tail, '^PERTIE-CLAMP done')
+    if not ln:
+        ctx.log.say(f'REFUSING: window tie {what}: no PERTIE-CLAMP done line')
+        refuse(f'S-G11 window tie {what}: the clamp runner ended with no PERTIE-CLAMP done line - the fallback-bin clamp is '
+               f'not proven applied (AMEND-20261222-ELEVATION-CONVENTIONS-A4)')
+    return ln
+
+
 def _pertie(ctx, s, plan, rows, near_pulsars, what):
     U, c = ctx.U, ctx.c
-    script = ctx.opsc('sublst_pertie.py')
+    script, wrap = ctx.opsc('sublst_pertie.py'), pertie_clamp_runner()
     common = ['--lst', ctx.lst, '--out', ctx.pt, '--stack-root', ctx.stack_root, '--parents', ctx.parents]
     rows_a = [x for r in rows for x in ('--rows', r)] + (['--near-pulsars'] if near_pulsars else [])
     scr = ['--scratch', os.path.join(ctx.scratch, 'sublst_pertie_scratch')] if ctx.scratch else []
     m_args = ['measure'] + common + ['--shards', str(c.PERTIE_SHARDS)] + rows_a + scr
     f_args = ['frames'] + common + ['--workers', str(c.PERTIE_WORKERS), '--shards', str(c.PERTIE_SHARDS)] + rows_a + scr
-    plan.append(f'window tie measure: {ctx.py["default"]} {script} ' + ' '.join(m_args) + f'   (cwd {U}) >> catalogs.log')
-    plan.append(f'window tie frames:  {ctx.py["flow"]} {script} ' + ' '.join(f_args))
+    # the fallback tables' bin key stays on the formula elevation they were derived with; a key-less formula elevation in
+    # [PERTIE_FALLBACK_CLAMP_MIN_DEG, ELEV_FLOOR_DEG) takes the lowest bin, below it the runner refuses (AMEND-20261222-
+    # ELEVATION-CONVENTIONS-A4: the exact floor admits rows whose formula elevation is under 25 deg)
+    cl = pertie_clamp_env(c)
+    plan.append(f'window tie measure: {ctx.py["default"]} {wrap} {script} ' + ' '.join(m_args)
+                + f'   (cwd {U}; {PERTIE_CLAMP_ENV}={cl[PERTIE_CLAMP_ENV]}) >> catalogs.log')
+    plan.append(f'window tie frames:  {ctx.py["flow"]} {wrap} {script} ' + ' '.join(f_args))
     if ctx.dry:
         return
-    s.code(script)
+    s.code(wrap, script)
     s.inp(*[os.path.join(U, r) for r in rows])
     ctx.log.say(f'window tie ({what})')
     # production runs `python -u` (unbuffered); legacy.run takes no interpreter options - output order in the log is the same
-    res = call(ctx, s, script, m_args, 'default', env=ctx.env(), log=ctx.log.path, cwd=U)
+    res = call(ctx, s, wrap, [script] + m_args, 'default', env=ctx.env(**cl), log=ctx.log.path, cwd=U)
     need_ok(res, f'S-G11 window tie measure ({what})', r'REFUS|MEASURED|Error',
             say=lambda: ctx.log.say(f'REFUSING: window tie ({what}) failed - see catalogs.log'))
     ml = last_line(res.tail, 'MEASURED')
     ctx.log.say(ml[21:] if len(ml) > 21 else ml)
-    res = call(ctx, s, script, f_args, 'flow', env=ctx.env(), log=ctx.log.path, cwd=U)
+    clamped = [_pertie_clamp_done(ctx, res, f'measure ({what})')]
+    res = call(ctx, s, wrap, [script] + f_args, 'flow', env=ctx.env(**cl), log=ctx.log.path, cwd=U)
     need_ok(res, f'S-G11 few-frame stage ({what})', r'REFUS|FRAMES-DONE|Error',
             say=lambda: ctx.log.say(f'REFUSING: few-frame stage ({what}) failed - see catalogs.log'))
     fl = last_line(res.tail, 'FRAMES-DONE')
     ctx.log.say(fl[21:] if len(fl) > 21 else fl)
+    clamped.append(_pertie_clamp_done(ctx, res, f'frames ({what})'))
     s.u.note(ml)
     s.u.note(fl)
+    for ln in clamped:
+        ctx.log.say(ln)
+        s.u.note(ln)
+    s.u.meta['pertie_clamp'] = clamped                     # the clamp's counts, measure and frames (AMEND-...-A4)
     s.out(os.path.join(ctx.pt, 'pertie_detections.csv'), 'window_tie', selected_dir=U, near_pulsars=near_pulsars)
 
 
@@ -1552,6 +1948,25 @@ def st_tie_pulsars(ctx, s, plan):
 
 def st_tie(ctx, s, plan):
     _pertie(ctx, s, plan, [f'selected_{k}.csv' for k in SPLIT_KEYS], False, '2 of 2: every selected detection')
+
+
+def table_key_clamp_env(c):
+    """{env: '<min_deg>,<floor_deg>'} the conformance runner's band-key clamp reads (P6 of wraps/conform_noise.py; clv15
+    fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A5): the same config value as the window tie's clamp (A4)."""
+    from exopipe.phase3.lib.catalog.wraps import conform_noise as CN
+    return {CN.CLAMP_ENV: pertie_clamp_env(c)[PERTIE_CLAMP_ENV]}
+
+
+def record_off_at_risk(master_csv, tables_file, prefix, bands, lat_deg):
+    """The rows the band-key clamp would key (AMEND-20261222-ELEVATION-CONVENTIONS-A5; the review of PR 302, decision 2),
+    counted where the module runs without it (the noise record off): lib/calibrate/cuts.band_key_at_risk on
+    ``master_csv`` and the tables file's keys. Returns (count, up to 5 examples)."""
+    from exopipe.phase3.lib.calibrate import cuts as CU
+    with open(master_csv, newline='') as f:
+        rows = list(csv.DictReader(f))
+    with open(tables_file) as f:
+        keys = set(json.load(f)['tables'])
+    return CU.band_key_at_risk(rows, keys, prefix, bands, lat_deg)
 
 
 def conform_noise_runner():
@@ -1603,6 +2018,37 @@ def frozen_records_refusal(catalog_dir, unit, paths):
     return None, r.get('finished')
 
 
+def noise_source_refusal(ctx, sel):
+    """Whether an all-nights pass whose stages ``sel`` include the conformance names the noise values it must be judged by.
+    An LST whose recorded values are pinned (catalog_conform.REBUILD_NOISE_MD5, by unit <LST>_<arm>) is judged by them, never
+    by values recomputed from the rebuild's own rows (the refactor chat 2026-12-22, under ruling (2) of
+    R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS): it needs --sublst-noise-from <a catalog directory holding them>, where the
+    record has the pinned md5 and passes the night pass's own test (frozen_records_refusal). The option for a unit without a
+    pin refuses too: nothing states which values it should be. Returns the reason, or None (also for a night pass, a pass
+    without the conformance, and the noise record off without the option: a stand-in module, a ruled key)."""
+    if ctx.night or 'conform' not in sel:
+        return None
+    pin = shared('catalog_conform', 'REBUILD_NOISE_MD5').get(ctx.unit)
+    if not shared('catalog_conform', 'TABLE_NOISE_RECORD', 'sublst'):
+        return (f'--sublst-noise-from {ctx.noise_from} with the noise record off (catalog_conform.TABLE_NOISE_RECORD[sublst]): '
+                f'the module run directly recomputes the noise') if ctx.noise_from else None
+    if not ctx.noise_from:
+        return (f'the bright-parent table\'s noise values of {ctx.unit} are on record (catalog_conform.REBUILD_NOISE_MD5 {pin}): '
+                f'a rebuild is judged by them, never by values recomputed from its own rows - name a catalog directory holding '
+                f'them with --sublst-noise-from') if pin else None
+    rec, evr = conform_noise_record(ctx.noise_from), conform_pulsar_evidence(ctx.noise_from)
+    if not pin:
+        return (f'--sublst-noise-from {ctx.noise_from}: catalog_conform.REBUILD_NOISE_MD5 names no record of {ctx.unit}: nothing '
+                f'states which noise values judge it')
+    if not os.path.isfile(rec):
+        return f'no table-noise record {rec} (--sublst-noise-from)'
+    m = md5_file(rec)
+    if m != pin:
+        return (f'{rec} has md5 {m}; the recorded noise values of {ctx.unit} have {pin} (catalog_conform.REBUILD_NOISE_MD5): '
+                f'not the values it is judged by')
+    return frozen_records_refusal(ctx.noise_from, ctx.unit, (rec, evr))[0]
+
+
 def st_conform(ctx, s, plan):
     from exopipe.phase3.lib.catalog import conform_inputs as CI
     U, c = ctx.U, ctx.c
@@ -1616,12 +2062,38 @@ def st_conform(ctx, s, plan):
         frozen, evid, rec_on = conform_noise_record(ctx.frozen_from), conform_pulsar_evidence(ctx.frozen_from), False
         plan.append(f'conform: the table\'s noise is FROZEN, read from {frozen}, and the pulsar step reads the other nights\' '
                     f'detections near pulsars from {evid} (the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, five patched lines, mode frozen; module versions accepted: '
+                    f'{os.path.basename(conform_noise_runner())}, seven patched lines, mode frozen; module versions accepted: '
                     f'catalog_conform.NOISE_MODULE_SHA1); a missing record = refusal')
-    if rec_on:
+    why = noise_source_refusal(ctx, ('conform',))          # an all-nights REBUILD: judged by the recorded noise values
+    if why:
+        plan.append(f'conform: REFUSED (S-G13): {why}')
+        if ctx.dry:
+            return
+        ctx.log.say(f'REFUSING: {why[:300]}')
+        refuse(f'S-G13: {why}')
+    rebuild = conform_noise_record(ctx.noise_from) if ctx.noise_from else None
+    if rebuild:
+        pin = shared('catalog_conform', 'REBUILD_NOISE_MD5')[ctx.unit]
+        plan.append(f'conform: the table\'s noise is FROZEN for every night, read from {rebuild} (md5 {pin}, '
+                    f'catalog_conform.REBUILD_NOISE_MD5) and carried byte for byte to {conform_noise_record(U)}; the '
+                    f'detections near pulsars are recorded in {conform_pulsar_evidence(U)} (the module in place through '
+                    f'{os.path.basename(conform_noise_runner())}, seven patched lines, mode frozen-lst); a (LST, band, Stokes) '
+                    f'it does not hold = refusal')
+    elif rec_on:
         plan.append(f'conform: the table\'s noise and the detections near pulsars are recorded where they are computed '
                     f'({conform_noise_record(U)}, {conform_pulsar_evidence(U)}; the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, five patched lines, mode record)')
+                    f'{os.path.basename(conform_noise_runner())}, seven patched lines, mode record)')
+    kc = table_key_clamp_env(c)                             # the runner's modes: the table's elevation band key clamped (A5)
+    if frozen or rec_on:
+        plan.append(f'conform: the bright-parent table\'s elevation band key stays on the formula; a formula elevation in '
+                    f'[{float(c.PERTIE_FALLBACK_CLAMP_MIN_DEG):g}, {float(c.ELEV_FLOOR_DEG):g}) deg takes the lowest band, '
+                    f'below it the runner refuses ({" ".join(f"{k}={v}" for k, v in kc.items())}; AMEND-20261222-ELEVATION-'
+                    f'CONVENTIONS-A5)')
+    else:
+        plan.append('conform: the noise record off (a ruled key: never on a production root; a stand-in module): the module '
+                    'directly, no band-key clamp (AMEND-20261222-ELEVATION-CONVENTIONS-A5 is the runner\'s); refused before '
+                    'it runs when a row of master_catalog.csv has a formula elevation below the tables\' lowest edge with '
+                    'that band\'s table installed (record_off_at_risk)')
     ci = os.path.join(ctx.pt, CI.DIR)
     plan.append(f'conform: record {ci} (pertie_detections.csv, pertie_frames.csv, {CI.SUMS}); P3_TENMIN_PERTIE={ci}/'
                 f'pertie_detections.csv {" ".join(f"{k}={v}" for k, v in env_x.items())} {ctx.py["default"]} {script} {U}   >> '
@@ -1656,6 +2128,8 @@ def st_conform(ctx, s, plan):
     s.code(script, ctx.opsc('gate_inputs.py'))
     s.inp(f'{U}/master_catalog.csv', ctx.tables, ctx.roots_csv, os.path.join(ci, 'pertie_detections.csv'))
     env_x['P3_TENMIN_PERTIE'] = os.path.join(ci, 'pertie_detections.csv')   # every mode reads the recorded copy
+    if frozen or rec_on:
+        env_x.update(kc)
     if frozen:                                              # PER-HOUR night pass: the statistic of the LST-wide pass
         if not os.path.isfile(frozen):
             refuse(f'S-G13: no table-noise record {frozen}: the LST-wide conformance of {ctx.frozen_from} writes it (`exopipe3 '
@@ -1676,6 +2150,16 @@ def st_conform(ctx, s, plan):
                                EXOPIPE3_CONFORM_NOISE_EVIDENCE=evid, EXOPIPE3_CONFORM_NOISE_NIGHT=ctx.night,
                                EXOPIPE3_CONFORM_NOISE_SHA1=','.join(shared('catalog_conform', 'NOISE_MODULE_SHA1'))),
                    log=ctx.log.path, cwd=U)
+    elif rebuild:                                           # an all-nights REBUILD: the recorded noise judges every night
+        rec, evr = conform_noise_record(U), conform_pulsar_evidence(U)
+        s.inp(rebuild)
+        s.code(conform_noise_runner())
+        res = call(ctx, s, conform_noise_runner(), [script, U],
+                   env=ctx.env(**env_x, EXOPIPE3_CONFORM_NOISE_MODE='frozen-lst', EXOPIPE3_CONFORM_NOISE_RECORD=rebuild,
+                               EXOPIPE3_CONFORM_NOISE_MD5=pin, EXOPIPE3_CONFORM_NOISE_COPY=rec,
+                               EXOPIPE3_CONFORM_NOISE_EVIDENCE=evr,
+                               EXOPIPE3_CONFORM_NOISE_SHA1=','.join(shared('catalog_conform', 'NOISE_MODULE_SHA1'))),
+                   log=ctx.log.path, cwd=U)
     elif rec_on:                                            # PER-HOUR: the one statistic of the population of rows and the
         rec = conform_noise_record(U)                       # rows the pulsar step reads across nights are recorded by the
         evr = conform_pulsar_evidence(U)                    # run that computes them (wraps/conform_noise.py)
@@ -1684,9 +2168,33 @@ def st_conform(ctx, s, plan):
                    env=ctx.env(**env_x, EXOPIPE3_CONFORM_NOISE_MODE='record', EXOPIPE3_CONFORM_NOISE_RECORD=rec,
                                EXOPIPE3_CONFORM_NOISE_EVIDENCE=evr),
                    log=ctx.log.path, cwd=U)
-    else:
+    else:                                                   # the noise record off: a stand-in module (the key is ruled)
+        risk = 'no elevation bands (catalog_conform.TABLE_ELEV off): no band key'
+        if shared('catalog_conform', 'TABLE_ELEV', 'sublst'):   # without the clamp: refused while a row needs it (A5)
+            n, ex = record_off_at_risk(f'{U}/master_catalog.csv', ctx.tables, shared('catalog_conform', 'TABLE_PREFIX', 'sublst'),
+                                       shared('catalog_conform', 'TABLE_ELEV_BANDS'), shared('catalog', 'SITE_LAT_DEG', 'conform'))
+            if n:
+                ctx.log.say(f'REFUSING: the noise record off, {n} row(s) need the band-key clamp')
+                refuse(f'S-G13: the noise record off runs the module without the band-key clamp, and {n} row(s) of '
+                       f'master_catalog.csv have a formula elevation below the tables\' lowest edge while that band\'s '
+                       f'table is installed (e.g. {"; ".join(ex)}): they would take the all-elevation table, removed with '
+                       f'an [all-elevation] note or kept with none (AMEND-20261222-ELEVATION-CONVENTIONS-A5; the noise '
+                       f'record on runs the clamp)')
+            risk = ('0 row(s) need it (formula elevation below the tables\' lowest edge with that band\'s table installed: '
+                    'record_off_at_risk)')
         res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G13 conformance (p3s2_conform.py)', r'REFUS', say=lambda: ctx.log.say('CONFORM REFUSED - stopping'))
+    if frozen or rec_on:                                    # the runner's modes: its band-key clamp line or a refusal
+        kd = last_line(res.tail, r'^CONFORM-KEY-CLAMP done')
+        if not kd or 'no band-key clamp' in kd:
+            refuse(f'S-G13: the conformance runner gave no band-key clamp line ({kd or "none"}): the table\'s elevation band '
+                   f'key was not clamped (AMEND-20261222-ELEVATION-CONVENTIONS-A5)')
+    else:
+        kd = (f'CONFORM-KEY-CLAMP off: the noise record off, the module run directly (no band-key clamp; {risk}; '
+              f'TABLE-NOTES refuses an [all-elevation] note)')
+    ctx.log.say(kd)
+    s.u.note(kd)
+    s.u.meta['table_key_clamp'] = kd
     ok, line = CI.check(ctx.pt, ctx.log.path)               # its logged read line names the copy, with the copy's sha256
     s.u.check('S-G13.conform-inputs', ok, detail=line, cls='csv_table', path=os.path.join(ci, CI.SUMS))
     if not ok:
@@ -1704,6 +2212,12 @@ def st_conform(ctx, s, plan):
         if not done or not os.path.isfile(rec) or not os.path.isfile(evr):
             refuse(f'S-G13: the table-noise runner gave no done line, no record {rec} or no pulsar-evidence record {evr} '
                    f'(the conformance ended rc 0)')
+        if rebuild:
+            if 'mode frozen-lst; ' not in done or f'(md5 {pin}; ' not in done or md5_file(rec) != pin:
+                refuse(f'S-G13: the conformance was not judged by the recorded noise values {rebuild} (md5 {pin}), or {rec} is '
+                       f'not its copy: {done[:300]}')
+            s.u.meta['table_noise_frozen_from'] = rebuild
+            s.u.meta['table_noise_md5'] = pin
         s.u.meta['table_noise'] = done
         s.out(rec, 'csv_table')
         s.out(evr, 'csv_table')
@@ -2041,8 +2555,9 @@ def st_fitpos(ctx, s, plan):
     else:
         plan.append(f'fitted positions: {ctx.py["default"]} {script} ' + ' '.join(a)
                     + '   >> catalogs.log (S-G14: F1-F4 in the module)')
-    plan.append(f'elevation floor at the fitted positions (in process): gate_inputs.window_elevation >= '
-                f'{ctx.c.ELEV_FLOOR_DEG} deg -> master_catalog_elevation_floor_fitted.csv (S-G10; exopipe_ops 24d2b39)')
+    plan.append(f'elevation floor at the fitted positions (in process): exact elevation at the window mid-time '
+                f'(window_exact_elevations) >= {ctx.c.ELEV_FLOOR_DEG} deg -> master_catalog_elevation_floor_fitted.csv '
+                f'(S-G10; exopipe_ops 24d2b39)')
     plan.append('2024-12-28 ghost-track gate at the fitted positions (in process): gate_inputs.ghost_gate_tenmin -> '
                 'master_catalog_ghost_removed.csv, written every run (S-G26; exopipe_ops d1616d6)')
     if ctx.dry:
@@ -2318,7 +2833,10 @@ def _build_delta(ctx, s, plan, tag):
     grouping is design B; the latest done grouping run of each Stokes was assembled from --sublst-frozen-from for this LST
     and names this night's directory, both Stokes from the same directories; the hour's all-nights build wrote its frozen
     record for the key; the grouping holds every input row as selected (S-G18). Each catalog directory then passes
-    delta_build.content_test or the stage refuses, and gets the record of what it read (delta_inputs.json). The
+    delta_build.key_content_test or the stage refuses (both tags; the night's detections in OMIT cells of the deep omission
+    the build followed, read over the build's input, count as accounted for when they are in no source and no removed table
+    and the delta record names exactly them as dropped under the table the stage read; an undecided cell fails, S-G28), and
+    gets the record of what it read (delta_inputs.json). The
     localizations are the stage `view`'s (they are computed on the hour's whole view)."""
     from exopipe.phase3.lib.catalog import delta_build as DB
     from exopipe.phase3.lib.catalog import grouping_stage as GS
@@ -2350,12 +2868,12 @@ def _build_delta(ctx, s, plan, tag):
         om = GS.grouping_omission(ctx.grouping_dir, tuple(sorted(tables)))
     except GS.StageRefusal as e:
         refuse(f'S-G28 delta build ({tag}): {e}')
-    s.inp(om.path, om.cells_path)
+    s.inp(*om.files())
     s.u.meta['grouping_omission'] = om.ref()
     why = om.night_refusal(ctx.lst, ctx.night)      # a night the table predates has no verdict: refused (fail closed)
     if why:
         refuse(f'S-G28 delta build ({tag}): {why}')
-    earlier = [x for x in DB.read_indexes(night_dirs) if os.path.realpath(x[0]) != os.path.realpath(U)]
+    earlier = [x for x in DB.read_indexes(night_dirs, inside=True) if os.path.realpath(x[0]) != os.path.realpath(U)]
     s.code(script)
     for st, (table, sha) in tables.items():
         s.inp(table)
@@ -2424,7 +2942,8 @@ def _build_delta(ctx, s, plan, tag):
             if own and os.path.exists(f'{U}/selected_{k}.csv'):   # night's own rows
                 with open(f'{U}/selected_{k}.csv', newline='') as f:
                     mine_c |= {r['cand_id'] for r in csv.DictReader(f)}
-            ok, detail, counts = DB.content_test(d, sorted(mine_c), vetoed=asm['vetoed'])
+            # the night's detections in OMIT cells of om are read by the content test itself over the build's input
+            ok, detail, counts = DB.key_content_test(d, f'{B}/selected_{k}.csv', sorted(mine_c), om, vetoed=asm['vetoed'])
             s.u.check(f'delta.content.{name}', ok, value=counts.get('sources'), detail=detail, path=d)
             meta['hours'][L]['keys'][k] = counts
             if own:
@@ -2473,7 +2992,7 @@ def st_view(ctx, s, plan):
         return
     tables, hours, night_dirs, scope, out_of_scope = _delta_inputs(ctx)
     groupings = _groupings(tables)
-    earlier = [x for x in DB.read_indexes(night_dirs) if os.path.realpath(x[0]) != os.path.realpath(U)]
+    earlier = [x for x in DB.read_indexes(night_dirs, inside=True) if os.path.realpath(x[0]) != os.path.realpath(U)]
     s.code(loc, ctx.opsc('source_localization.py'))
     for st, (table, _sha) in tables.items():
         s.inp(table)
@@ -2653,7 +3172,7 @@ def _build(ctx, s, plan, tag):
             om = GS.grouping_omission(ctx.grouping_dir, stokes)
         except GS.StageRefusal as e:
             refuse(f'S-G28 design B: {e}')
-        s.inp(om.path, om.cells_path)
+        s.inp(*om.files())
         s.u.meta['grouping_omission'] = om.ref()
     built = []
     for k in SPLIT_KEYS:
@@ -2675,7 +3194,7 @@ def _build(ctx, s, plan, tag):
                 if os.path.isdir(f'{U}/{d}'):
                     shutil.rmtree(f'{U}/{d}')
                 os.makedirs(os.path.dirname(part), exist_ok=True)
-                GS._bg().omission_only_part(part, gone, d)
+                GS._bg().omission_only_part(part, gone, d, om)
                 why = (f'{k} ({tag}): all {n} selected rows in OMIT cells of {om.path} (sha256 {om.sha256[:12]}) - not built, '
                        f'no catalog')
                 s.u.meta.setdefault('omission_unbuilt', {})[f'{tag}_{k}'] = why
@@ -2766,12 +3285,44 @@ def st_buildv(ctx, s, plan):
         raise _record().NoInput('build veto not selected (--sublst-builds)')
 
 
+def complete_parent_runner():
+    """Path of the complete-parent verdicts' band-key clamp runner (self-contained: loaded by path in the child)."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wraps', 'complete_parent_clamp.py')
+
+
+def filter_noise(ctx):
+    """The noise values the table filter judges by: those this catalog's conformance was judged by, from the record it holds
+    (conform_noise_record; one table, one noise value, the refactor chat 2026-12-22). In a rebuild that is the recorded one,
+    carried by the conformance (catalog_conform.REBUILD_NOISE_MD5), in a first run the run's own. Returns (record, md5, None);
+    (None, None, reason) when the values cannot be stated: no record, not the finished conformance's, another md5 than the
+    unit's pin or than the conformance recorded; (None, None, None) with the noise record off (a stand-in module, a ruled key)."""
+    if not shared('catalog_conform', 'TABLE_NOISE_RECORD', 'sublst'):
+        return None, None, None
+    rec = conform_noise_record(ctx.U)
+    if not os.path.isfile(rec):
+        return None, None, f'no table-noise record {rec}: the noise values this catalog\'s conformance was judged by are unknown'
+    why = frozen_records_refusal(ctx.U, ctx.unit, (rec,))[0]
+    if why:
+        return None, None, why
+    m = md5_file(rec)
+    pin = shared('catalog_conform', 'REBUILD_NOISE_MD5').get(ctx.unit)
+    own = (stage_record(ctx.U, f'{ctx.unit}.conform').get('meta') or {}).get('table_noise_md5')
+    for want, what in ((pin, f'the recorded noise values of {ctx.unit} have {pin} (catalog_conform.REBUILD_NOISE_MD5)'),
+                       (own, f'its conformance was judged by {own} (its record\'s table_noise_md5)')):
+        if want and m != want:
+            return None, None, f'{rec} has md5 {m}; {what}'
+    return rec, m, None
+
+
 def st_tablefilter(ctx, s, plan):
     """sublst_catalogs.sh:320-351 (record only): the complete-parent verdicts on the RECORDED tie copy, table_filter.csv, and
-    its TABLE-FILTER content test (S-G24)."""
+    its TABLE-FILTER content test (S-G24). The verdicts and margins run with the conformance's band-key clamp
+    (wraps/complete_parent_clamp.py; AMEND-20261222-ELEVATION-CONVENTIONS-A5) and with the noise values of its record
+    (filter_noise): both done lines are required and recorded, the noise's with the record and its md5."""
     from exopipe.phase3.lib.catalog import conform_inputs as CI
     U = ctx.U
     cp, mk = ctx.opsc('tenmin_complete_parent.py'), ctx.opsc('make_table_filter_tenmin.py')
+    wrap, kc = complete_parent_runner(), table_key_clamp_env(ctx.c)
     ci = os.path.join(ctx.pt, CI.DIR)
     cpd = os.path.join(U, 'complete_parent', ctx.lst)
     if 'noveto' not in ctx.builds:
@@ -2779,8 +3330,15 @@ def st_tablefilter(ctx, s, plan):
         if not ctx.dry:
             raise _record().NoInput('tablefilter needs the no-veto build (not selected, --sublst-builds)')
         return
-    plan.append(f'tablefilter: verify {ci}/{CI.SUMS}; P3_TENMIN_PERTIE={ci}/pertie_detections.csv {ctx.py["default"]} -u {cp} '
-                f'{ctx.lst} {U} {cpd}; {ctx.py["default"]} {mk} {U} {U}/complete_parent {U} \'source_catalogs_noveto_*\'; '
+    on = bool(shared('catalog_conform', 'TABLE_NOISE_RECORD', 'sublst'))
+    plan.append(f'tablefilter: the bright-parent table\'s noise values: '
+                + (f'{conform_noise_record(U)}, what this catalog\'s conformance was judged by (mode frozen-lst; its md5 the '
+                   f'one of catalog_conform.REBUILD_NOISE_MD5 where that names {ctx.unit}); no record, another md5 or a (LST, '
+                   f'band, Stokes) it does not hold = refusal' if on else
+                   'the noise record off (a ruled key; a stand-in module): the rows\' own medians, as the module run directly '
+                   'takes them (mode passthrough)'))
+    plan.append(f'tablefilter: verify {ci}/{CI.SUMS}; P3_TENMIN_PERTIE={ci}/pertie_detections.csv '
+                f'{" ".join(f"{k}={v}" for k, v in kc.items())} {ctx.py["default"]} -u {wrap} {cp} {ctx.lst} {U} {cpd}; {ctx.py["default"]} {mk} {U} {U}/complete_parent {U} \'source_catalogs_noveto_*\'; '
                 f'TABLE-FILTER test (S-G24)')
     if ctx.dry:
         return
@@ -2793,14 +3351,40 @@ def st_tablefilter(ctx, s, plan):
     if why:
         ctx.log.say(f'REFUSING tablefilter: no verified window-tie copy in {ci} (run conform first)')
         refuse(f'S-G24: {why} (the tie tables the conformance read; run the chain from conform)')
-    s.code(cp, mk, ctx.opsc('p3s2_conform.py'))
+    noise, md5, why = filter_noise(ctx)
+    if why:
+        ctx.log.say(f'REFUSING tablefilter: {why[:300]}')
+        refuse(f'S-G24: {why} (the table filter judges by the noise values of the conformance; run the chain from conform)')
+    s.code(wrap, conform_noise_runner(), cp, mk, ctx.opsc('p3s2_conform.py'))
     s.inp(os.path.join(ci, 'pertie_detections.csv'), f'{U}/master_catalog.csv', f'{U}/master_catalog_asrun.csv')
-    env = ctx.env(P3_TENMIN_PERTIE=os.path.join(ci, 'pertie_detections.csv'))   # its refusals (S-G5, S-G7) before any change
+    kn = dict(EXOPIPE3_CONFORM_NOISE_MODE='passthrough')
+    if noise:
+        s.inp(noise)
+        kn = dict(EXOPIPE3_CONFORM_NOISE_MODE='frozen-lst', EXOPIPE3_CONFORM_NOISE_RECORD=noise, EXOPIPE3_CONFORM_NOISE_MD5=md5)
+    env = ctx.env(P3_TENMIN_PERTIE=os.path.join(ci, 'pertie_detections.csv'), **kc, **kn)   # its refusals (S-G5, S-G7) before any change
     if os.path.lexists(os.path.join(U, 'complete_parent')):
         shutil.rmtree(os.path.join(U, 'complete_parent'))
-    res = call(ctx, s, cp, [ctx.lst, U, cpd], env=env, log=ctx.log.path, cwd=U)
+    res = call(ctx, s, wrap, [cp, ctx.lst, U, cpd], env=env, log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G24 tenmin_complete_parent.py', r'REFUS',
             say=lambda: ctx.log.say('REFUSING: complete-parent verdicts failed (see catalogs.log)'))
+    kd = last_line(res.tail, r'^COMPLETE-PARENT-CLAMP done')
+    if not kd:
+        ctx.log.say('REFUSING: complete-parent verdicts: no COMPLETE-PARENT-CLAMP done line')
+        refuse('S-G24: the complete-parent runner ended with no COMPLETE-PARENT-CLAMP done line - the band-key clamp is not '
+               'proven applied (AMEND-20261222-ELEVATION-CONVENTIONS-A5)')
+    nd = last_line(res.tail, r'^COMPLETE-PARENT-NOISE done')
+    if (f'read frozen from {noise} (md5 {md5}; ' if noise else 'mode passthrough; ') not in nd:
+        ctx.log.say('REFUSING: complete-parent verdicts: no COMPLETE-PARENT-NOISE done line of the stated noise values')
+        want = f'mode frozen-lst, the noise values of {noise} (md5 {md5})' if noise else 'mode passthrough, the rows\' own medians'
+        refuse(f'S-G24: the complete-parent runner does not state the noise values it was given ({want}): {nd[:300] or "no done line"}')
+    for x in (kd, nd):
+        ctx.log.say(x)
+        s.u.note(x)
+    s.u.meta['table_key_clamp'] = kd
+    s.u.meta['table_noise'] = nd
+    if noise:
+        s.u.meta['table_noise_frozen_from'] = noise
+        s.u.meta['table_noise_md5'] = md5
     res = call(ctx, s, mk, [U, os.path.join(U, 'complete_parent'), U, 'source_catalogs_noveto_*'], env=ctx.env(),
                log=ctx.log.path, cwd=U)
     need_ok(res, 'S-G24 make_table_filter_tenmin.py', r'REFUS',
@@ -2907,16 +3491,19 @@ def st_test(ctx, s, plan):
     t_args = ['test', U, '--pixels', str(c.PERTIE_TEST_PIXELS), '--lightcurves', str(c.PERTIE_TEST_LIGHTCURVES)]
     a_args = ['test', str(c.ASTROM_FRAME_TEST_SCREENS)]
     pd = os.path.join(ctx.pt, 'pertie_detections.csv')
-    plan.append(f'PERTIE-TEST: P3_TENMIN_PERTIE={pd} P3S2_ROOTS_CSV={ctx.roots_csv} {ctx.py["flow"]} {pert} ' + ' '.join(t_args))
+    wrap = pertie_clamp_runner()            # T2 re-derives the fallback key: the same clamp as measure (AMEND-...-A4)
+    plan.append(f'PERTIE-TEST: P3_TENMIN_PERTIE={pd} P3S2_ROOTS_CSV={ctx.roots_csv} {ctx.py["flow"]} {wrap} {pert} '
+                + ' '.join(t_args))
     plan.append(f'ASTROM-FRAME-TEST: {ctx.py["default"]} {af} ' + ' '.join(a_args))
     both = {'veto', 'noveto'} <= set(ctx.builds)       # one build: no per-detection record to copy (st_record)
     plan.append(f'copy the small products to {ctx.cmp_catalog}; pertie_detections.csv byte-identical there (S-G22)'
                 + ('' if both else '; no per-detection record (one build, --sublst-builds)'))
     if ctx.dry:
         return
-    s.code(pert, af)
+    s.code(wrap, pert, af)
     s.inp(pd)
-    res = call(ctx, s, pert, t_args, 'flow', env=ctx.chain_env(P3_TENMIN_PERTIE=pd, P3S2_ROOTS_CSV=ctx.roots_csv),
+    res = call(ctx, s, wrap, [pert] + t_args, 'flow',
+               env=ctx.chain_env(P3_TENMIN_PERTIE=pd, P3S2_ROOTS_CSV=ctx.roots_csv, **pertie_clamp_env(c)),
                log=ctx.chain_log, cwd=U)
     line = last_line(res.tail, r'^PERTIE-TEST')
     s.u.check('S-G21.PERTIE-TEST', res.ok, value=res.rc, detail=line, cls='window_tie', path=pd)
@@ -3040,6 +3627,11 @@ def add_arguments(p):
                         '(the other nights\' detections near ATNF pulsars) judge the night; the conformance refuses '
                         'without either, and unless that directory\'s own conformance record is done and lists both '
                         'files as they are now')
+    g.add_argument('--sublst-noise-from', default=None, metavar='DIR',
+                   help='an all-nights rebuild (no --sublst-night): a catalog directory of the same LST and arm whose recorded '
+                        'noise values (conform_table_noise.csv, of the md5 catalog_conform.REBUILD_NOISE_MD5 states) judge '
+                        'every row at the bright-parent table; required with the conformance for every unit that key names, '
+                        'and a (LST, band, Stokes) the record does not hold refuses: nothing is recomputed')
     g.add_argument('--sublst-view-hours', default=None, metavar='LIST',
                    help='with --sublst-night: the LST hours whose delta builds and views the pass makes, comma list holding '
                         'the night\'s own hour (default: every hour of the grouping; an hour left out is listed in the '
@@ -3085,7 +3677,10 @@ def run(args, run):
             print(f'  --from {sel[0]}: needs the record {prev} done (now: {"missing" if r is None else r.get("status")}) '
                   f'and its outputs unchanged')
         return 0
-    why = chain_log_refusal(ctx)          # before any write of the run (check_from may restore outputs)
+    # before any write of the run (check_from may restore outputs): the ops files a production pass writes, the
+    # switch's all-nights rebuild only from an absent directory, and the noise values a rebuild is judged by
+    why = (chain_log_refusal(ctx) or pcheck_refusal(ctx, sel) or allnights_out_refusal(ctx)
+           or noise_source_refusal(ctx, sel))
     if why:
         with run.unit(f'{ctx.unit}.{sel[0]}', tier=TIER, lst=ctx.lst, arm=ctx.arm, stage=sel[0],
                       **night_meta(ctx)) as u:
@@ -3144,6 +3739,11 @@ def run(args, run):
 
 
 if __name__ == '__main__':          # child entry points run through core/legacy.run (stdlib + in-place modules only)
+    try:                            # run by path, exopipe/__init__.py does not run: astropy's FITS reads never memory-map
+        from astropy.io import fits as _fits_nommap   # (window_times; R-GREGG-20261117-NO-MMAP-OF-LUSTRE-FILES-READ-OR-WRITE)
+        _fits_nommap.conf.use_memmap = False
+    except ImportError:             # an interpreter without astropy reads no FITS file here
+        pass
     if len(sys.argv) >= 4 and sys.argv[1] == 'pcheck':
         sys.exit(pcheck_main(sys.argv[2], sys.argv[3]))
     sys.exit('usage: tier_sublst.py pcheck LST OPS_ROOT')

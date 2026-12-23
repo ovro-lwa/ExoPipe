@@ -101,17 +101,18 @@ def cells_of(*paths):
     return n
 
 
-def omission_dir(d, omit=(), lsts=ALL_LSTS, cover=(), cells=None):
+def omission_dir(d, omit=(), lsts=ALL_LSTS, cover=(), cells=None, floor=None):
     """d/deep_omission.csv (the omit stage's --out layout): one KEEP decision per LST of ``lsts`` plus an OMIT decision per
     (lst, band, night, stokes) of ``omit``, and its coverage record d/deep_omission_cells.csv (the omit stage's
-    write_cells): the cells of the rows of the csv files ``cover`` (the detections rated) plus ``cells``; returns d"""
+    write_cells): the cells of the rows of the csv files ``cover`` (the detections rated) plus ``cells``; ``floor``: the bytes of
+    its below-floor list; returns d"""
     rows = [dict(lst=L, band='73MHz', night='2000-01-01', stokes='I', gates='beam', verdict='KEEP', reason='test') for L in lsts]
     rows += [dict(lst=k[0], band=k[1], night=k[2], stokes=k[3], gates='beam', verdict='OMIT', reason='test') for k in omit]
     os.makedirs(d, exist_ok=True)
     wcsv(f'{d}/deep_omission.csv', OMISSION_COLS, rows)
     n = cells_of(*cover)
     n.update(cells or {})
-    _bgm().write_cells(f'{d}/deep_omission.csv', n)
+    _bgm().write_cells(f'{d}/deep_omission.csv', n, floor=floor)
     return d
 
 
@@ -1436,6 +1437,338 @@ def test_omission():
           'S-G28' in got and 'changed since' in got, got)
 
 
+class _Patch:
+    def __init__(self, *items):
+        self.items, self.saved = items, []
+
+    def __enter__(self):
+        for obj, k, v in self.items:
+            self.saved.append((obj, k, getattr(obj, k)))
+            setattr(obj, k, v)
+        return self
+
+    def __exit__(self, *a):
+        for obj, k, v in reversed(self.saved):
+            setattr(obj, k, v)
+
+
+def test_switch_regroup():
+    """The 10-minute switch's regroup under its key (grouping_stage.REGROUP_KEY, regroup_key_refusal), in this process on the
+    frozen 10-minute subset's 04h and 05h (the tier's LSTs for the test): a present grouping of every LST's catalog directory
+    and two appended nights' directories under one table; then the splice table (its record names the present table as its
+    parent; 05h re-rated on its catalog directory, which holds the finished all-nights rebuild) and the regroup. Refusals,
+    each before any unit (no record written, the present record unchanged): --out not the grouping directory, an LST left
+    out, a --group-lst-dir not the LST's catalog directory, night directories other than the present record's (one left out;
+    their order), a table other than the splice table, a splice made from another table, a splice whose content test fails,
+    a splice rated on another directory, an all-nights rebuild without its veto, O1 (a night's rows in its LST's catalog
+    directory), a cell whose detections differ from the table's coverage record, the items' lock held; the below-floor list
+    (condition 7): none made, judged at another limit, not made for exactly the directories, a table it was made from changed
+    since. A regroup whose unit refuses leaves the present record as it was (the failed record moved aside). The regroup that
+    passes ends done on the splice table and keeps the record it replaced byte for byte: the OMIT cell's detections and the two
+    listed ones (one of the 04h catalog directory, which nobody rebuilt, one of a night directory) leave, no other; a later
+    grouping by a table without a list refuses. The nights the switch leaves out (search_sublst.SWITCH_NIGHTS_LEFT_OUT) are
+    refused as inputs, named in the record of this and every later run until one takes them in, and a per-hour item of one
+    refuses."""
+    import argparse
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import cells, record
+    from exopipe.phase3.lib.catalog import deep_omission as DO
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    d = f'{T}/switch_regroup'
+    tr, cat = f'{d}/transients', f'{d}/cat'
+    mcols, mrows = rcsv(f'{FROZEN}/tenmin/master_catalog.csv')
+    pcols, prows = rcsv(f'{FROZEN}/tenmin/pertie_detections.csv')
+    pt = {r['cand_id']: r for r in prows}
+    LS, NIGHT = ['04h', '05h'], {'04h': '2025-01-11', '05h': '2025-10-14'}
+    NOISE = 'lst,band,stokes,n,median_jy\n'           # the recorded noise values that judged the rebuilt 05h catalog
+    pin = hashlib.md5(NOISE.encode()).hexdigest()
+    base = [(CFG.paths, 'TRANSIENTS_ROOT', tr), (CFG.catalog_sublst, 'CAT_ROOT', cat), (cells, 'LSTS', tuple(LS)),
+            (CFG.catalog_conform, 'REBUILD_NOISE_MD5', {'05h_B': pin})]
+
+    # each row's peak position (the frozen subset has none: its fitted position) and its window's start and end, the 10 minutes
+    # of UTC in which the window's LST passes over OVRO; the subset's own rows below the floor (all of 05h) are left out
+    mcols += ['peak_ra', 'peak_dec']
+    mrows = [dict(r, peak_ra=r['ra'], peak_dec=r['dec']) for r in mrows if r['lst'] in LS]
+    limit = float(CFG.catalog_sublst.ELEV_FLOOR_DEG)
+    el = TS.window_exact_elevations(None, [(r['lst'], r['date'], r['band'], r['stokes'], r['ra'], r['dec']) for r in mrows],
+                                    lambda L, night, _b, _s, k: _window_utc(L, f'{night}T{k:02d}'))[0]
+    mrows = [r for r, e in zip(mrows, el) if e >= limit]
+    check('switch regroup fixture: rows of both LSTs left, some of the subset below the floor',
+          {r['lst'] for r in mrows} == set(LS) and 0 < sum(e < limit for e in el) < 100, len(el))
+    FT = ['stokes', 'lst', 'band', 'date', 'date_obs', 'date_end']
+
+    def put(D, rows):
+        wcsv(f'{D}/master_catalog.csv', mcols, rows)
+        wcsv(f'{D}/pertie/pertie_detections.csv', pcols, [pt[r['cand_id']] for r in rows if r['cand_id'] in pt])
+        wins = sorted({(r['stokes'], r['lst'], r['band'], r['date']) for r in rows})
+        wcsv(f'{D}/frame_times.csv', FT, [dict(zip(FT, w + _window_utc(w[1], w[3]))) for w in wins])
+    with _Patch(*base):
+        arm = CFG.catalog_sublst.ARM
+        ld = {L: TS.lst_catalog_dir(L, arm) for L in LS}
+        gdir = GS.sublst_dir()
+    nd = [(L, f'{tr}/sublst_nights/{L}_B/{NIGHT[L]}') for L in LS]
+    # two detections whose PEAK is below the floor (their fitted position is above it): one of the 04h catalog directory, one of
+    # the 04h night, both Stokes I (the OMIT cell below is of Stokes V)
+    I4 = [r for r in mrows if (r['lst'], r['stokes']) == ('04h', 'I')]
+    low = [max((r for r in I4 if (r['date'][:10] == NIGHT['04h']) == n), key=lambda r: r['cand_id']) for n in (False, True)]
+    for r in low:
+        r['peak_dec'] = '-40.0'
+    low = {r['cand_id'] for r in low}
+    for L in LS:
+        put(ld[L], [r for r in mrows if r['lst'] == L and r['date'][:10] != NIGHT[L]])
+    for L, D in nd:
+        put(D, [r for r in mrows if r['lst'] == L and r['date'][:10] == NIGHT[L]])
+    files = [f'{D}/{x}' for D in list(ld.values()) + [D for _, D in nd]
+             for x in ('master_catalog.csv', 'pertie/pertie_detections.csv')]
+    om0 = omission_dir(f'{d}/omit0', lsts=LS, cover=files)
+    lsd = [f'{L}={ld[L]}' for L in LS]
+    nds = [f'{L}={D}' for L, D in nd]
+
+    def args(mode, om, lst_dirs=lsd, night_dirs=nds, lsts=None, new=False):
+        return argparse.Namespace(tier='sublst', stages='group', lsts=lsts, run_label=None, group_input=None,
+                                  group_new_state=new, group_mode=mode, group_stokes='I,V', group_omission=om,
+                                  group_lst_dir=list(lst_dirs), group_night_dir=list(night_dirs))
+
+    def step(a, key=None, out=None, dry=False, extra=()):
+        """GS.run in this process: (unit statuses and reasons, the refusal raised before any unit or None)"""
+        out = out or gdir
+        os.makedirs(out, exist_ok=True)
+        run = record.Run('catalog', ['exopipe3', 'catalog'], out, CFG, dry_run=dry)
+        run.cores = None
+        try:
+            with _Patch(*(base + [(CFG, 'allow_key', key)] + list(extra))):
+                GS.run(a, run)
+            pre = None
+        except record.Refusal as e:
+            pre = str(e)
+        return [(u.status, u.reason) for u in run.units], pre
+    st, pre = step(args(None, om0, new=True))
+    rp = f'{gdir}/_records/catalog/Run_SLSTB.group.json'
+    check('switch regroup: the present grouping (every LST\'s catalog directory and two night directories) ends done',
+          pre is None and [x[0] for x in st] == ['done'], (st, pre))
+    old = open(rp, 'rb').read()
+    present = json.loads(old)
+    # the splice: its table covers the same detections; its record names the present table as its parent and 05h re-rated
+    sdir = f'{tr}/{DO.SPLICE_DIR}'
+    cv = cells_of(f'{nd[0][1]}/master_catalog.csv')
+    oc = max((k for k in cv if k[3] == 'V'), key=lambda k: (cv[k], k))     # the appended 04h night's fullest V cell
+    dirs = [('04h', ld['04h'], 'taken in'), ('05h', ld['05h'], 'rebuilt')] + [(L, D, 'night') for L, D in nd]
+    fdata, frec = DO.floor_list(dirs)
+    omission_dir(sdir, lsts=LS, cover=files, omit=[oc], floor=fdata)
+    S = _bgm().Omission(f'{sdir}/deep_omission.csv')
+    check('switch regroup: the below-floor list names the two detections whose peak is below the floor, from their directories',
+          set(S.floor) == low and [d_['below'] for d_ in frec['directories']] == [1, 0, 1, 0], (S.floor, frec))
+    frec.update(path=S.floor_path, sha256=S.floor_sha256)
+    srec = dict(status='spliced', lsts=['05h'], lst_dirs={'05h': ld['05h']}, table=S.ref(), floor=frec,
+                parent={k: present['meta']['omission'][k] for k in ('path', 'sha256', 'cells_path', 'cells_sha256')})
+
+    def wrec(r):
+        with open(f'{sdir}/{DO.SPLICE_RECORD}', 'w') as f:
+            json.dump(r, f)
+    wrec(srec)
+    os.makedirs(f'{ld["05h"]}/_records/catalog')
+
+    def allnights(status, clamp='CONFORM-KEY-CLAMP done: 0 row(s)', noise=pin):
+        pd = ['PERTIE-CLAMP done: measure', 'PERTIE-CLAMP done: frames']        # the band-key clamps' records (A4, A5)
+        with open(TS.conform_noise_record(ld['05h']), 'w') as f:
+            f.write(NOISE)
+        for u_, m in (('05h_B.preflight', {}), ('05h_B.veto', {}),
+                      ('05h_B.conform', {'table_key_clamp': clamp, 'table_noise_md5': noise}),
+                      ('05h_B.tie-pulsars', {'pertie_clamp': pd}), ('05h_B.tie', {'pertie_clamp': pd})):
+            with open(f'{ld["05h"]}/_records/catalog/{u_}.json', 'w') as f:
+                json.dump(dict(unit=u_, status=status if u_.endswith('veto') else 'done', allow_key=TS.ALLNIGHTS_KEY,
+                               meta=m), f)
+    allnights('done')
+    ok_check = [(DO, 'splice_check', lambda p: ([], 0, ''))]     # the splice's content test: tests/test_deep_omission.py
+    K = GS.REGROUP_KEY
+    st, pre = step(args('regroup', sdir), key=K, dry=True, extra=ok_check)
+    check('switch regroup: the dry run under the key runs the checks (read only) and passes', pre is None and st == [],
+          (st, pre))
+
+    def refused(name, a, text, extra=(), out=None, prep=None, undo=None):
+        if prep:
+            prep()
+        try:
+            st, pre = step(a, key=K, extra=ok_check + list(extra), out=out)
+        finally:
+            if undo:
+                undo()
+        check(f'switch regroup REFUSES before its unit ({name}): no unit, the present record unchanged',
+              st == [] and pre is not None and K in pre and text in pre and open(rp, 'rb').read() == old, (st, pre))
+    refused('--out not the grouping directory', args('regroup', sdir), 'not the 10-minute grouping directory',
+            out=f'{d}/elsewhere')
+    refused('an LST left out', args('regroup', sdir, lsts='04h'), 'every LST and both Stokes')
+    refused('a --group-lst-dir not the catalog directory', args('regroup', sdir, lst_dirs=[lsd[0], f'05h={d}/x']),
+            'not its catalog directory')
+    refused('a night directory left out', args('regroup', sdir, night_dirs=nds[:1]), 'night director(ies) exactly')
+    refused('the night directories in another order', args('regroup', sdir, night_dirs=nds[::-1]), 'in order')
+    refused('another table', args('regroup', om0), 'is not the switch\'s splice table')
+    refused('a splice made from another table', args('regroup', sdir), 'splice again from the present table',
+            prep=lambda: wrec(dict(srec, parent=dict(srec['parent'], sha256='0' * 64))), undo=lambda: wrec(srec))
+    refused('a splice record naming another table', args('regroup', sdir), 'names another table',
+            prep=lambda: wrec(dict(srec, table=dict(srec['table'], sha256='0' * 64))), undo=lambda: wrec(srec))
+    vrec = f'{gdir}/_records/catalog/Run_SLSTV.group.json'
+    refused('the I and V groupings from two records', args('regroup', sdir), 'are different records',
+            prep=lambda: open(vrec, 'w').write(json.dumps(dict(present, finished='2999-01-01T00:00:00Z',
+                                                                meta=dict(present['meta'], stokes=['V']))).encode().decode()),
+            undo=lambda: os.remove(vrec))
+    tI = f'{gdir}/grouping_I/detections.csv'
+    tIb = open(tI, 'rb').read()
+    refused('a grouping table changed since its record', args('regroup', sdir), 'changed since its grouping run',
+            prep=lambda: open(tI, 'ab').write(b'\n'), undo=lambda: open(tI, 'wb').write(tIb))
+    refused('a splice whose content test fails', args('regroup', sdir), 'content test fails',
+            extra=[(DO, 'splice_check', lambda p: (['05h: a carried row changed'], 0, ''))])
+    refused('a splice rated on another directory', args('regroup', sdir), 'the splice rated',
+            prep=lambda: wrec(dict(srec, lst_dirs={'05h': f'{d}/x'})), undo=lambda: wrec(srec))
+    refused('an all-nights rebuild without its veto', args('regroup', sdir), 'has not finished its veto stage',
+            prep=lambda: allnights('error'), undo=lambda: allnights('done'))
+    refused('an all-nights rebuild whose conformance has no band-key clamp on record', args('regroup', sdir),
+            'clamp is not on record', prep=lambda: allnights('done', clamp='CONFORM-KEY-CLAMP off: the noise record off'),
+            undo=lambda: allnights('done'))
+    refused('an all-nights rebuild judged by noise values of its own rows', args('regroup', sdir),
+            'not judged by the recorded noise values', prep=lambda: allnights('done', noise=None),
+            undo=lambda: allnights('done'))
+    keep05 = rcsv(f'{ld["05h"]}/master_catalog.csv')[1]
+    n05 = rcsv(f'{nd[1][1]}/master_catalog.csv')[1]
+    refused('O1: a night\'s rows in its LST\'s catalog directory', args('regroup', sdir), f'O1: night(s) of a '
+            f'--group-night-dir with rows in the LST\'s catalog directory', prep=lambda: wcsv(
+                f'{ld["05h"]}/master_catalog.csv', mcols, keep05 + n05[:1]),
+            undo=lambda: wcsv(f'{ld["05h"]}/master_catalog.csv', mcols, keep05))
+    refused('a cell whose detections differ from the coverage record', args('regroup', sdir),
+            'differ from the splice table\'s coverage record', prep=lambda: wcsv(
+                f'{ld["05h"]}/master_catalog.csv', mcols, keep05[1:]),
+            undo=lambda: wcsv(f'{ld["05h"]}/master_catalog.csv', mcols, keep05))
+    # condition 7: the below-floor list
+    refused('a splice without a below-floor list', args('regroup', sdir), 'the splice made no below-floor list',
+            prep=lambda: wrec({k: v for k, v in srec.items() if k != 'floor'}), undo=lambda: wrec(srec))
+    refused('a below-floor list judged at another limit', args('regroup', sdir), 'was judged at 25.0 deg, the floor is 26 deg',
+            extra=[(CFG.catalog_sublst, 'ELEV_FLOOR_DEG', 26.0)])
+    for n, name in ((0, 'the catalog directory of an LST nobody rebuilt'), (3, 'a night directory')):
+        some = frec['directories'][:n] + frec['directories'][n + 1:]
+        refused(f'a below-floor list not made for {name}', args('regroup', sdir),
+                f'{dirs[n][0]}={dirs[n][1]} (not judged)', prep=lambda: wrec(dict(srec, floor=dict(frec, directories=some))),
+                undo=lambda: wrec(srec))
+    refused('a below-floor list made for one directory more', args('regroup', sdir), f'04h={d}/x (not grouped)',
+            prep=lambda: wrec(dict(srec, floor=dict(frec, directories=frec['directories']
+                                                    + [dict(frec['directories'][0], directory=f'{d}/x')]))),
+            undo=lambda: wrec(srec))
+    for D, name in ((ld['04h'], 'of an LST nobody rebuilt'), (nd[1][1], 'of a night')):
+        for f_ in ('master_catalog.csv', 'frame_times.csv'):
+            b0 = open(f'{D}/{f_}', 'rb').read()
+            b1 = b0.replace(b',I,', b',I ,', 1) if f_ == 'frame_times.csv' else b0 + b'\r\n'      # same rows of the catalog
+            b1 = b1 if b1 != b0 else b0 + b'\r\n'
+            refused(f'{f_} {name} changed since the list was made', args('regroup', sdir),
+                    f'{D}/{f_} changed since the below-floor list was written',
+                    prep=lambda: open(f'{D}/{f_}', 'wb').write(b1), undo=lambda: open(f'{D}/{f_}', 'wb').write(b0))
+    with IS.night_lock(gdir, 0, 'the test holder'):
+        refused('the items\' lock held', args('regroup', sdir), 'held by another grouping run')
+    # a regroup whose unit refuses (here: the unit lock held) leaves the present record standing, its own moved aside
+    with GS._Lock(os.path.join(gdir, GS.UNIT_LOCK), 'the test holder'):
+        st, pre = step(args('regroup', sdir), key=K, extra=ok_check)
+    failed = glob.glob(f'{gdir}/_records/catalog/failed/Run_SLSTB.group.*.json')
+    check('switch regroup: a unit that refuses leaves the present record byte for byte and moves its own record aside',
+          pre is None and [x[0] for x in st] == ['refused'] and open(rp, 'rb').read() == old and len(failed) == 1
+          and json.load(open(failed[0]))['status'] == 'refused', (st, pre, failed))
+    ids0 = {S_: {r['cand_id']: r['identity_id'] for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} for S_ in 'IV'}
+    st, pre = step(args('regroup', sdir), key=K, extra=ok_check)
+    rec = json.load(open(rp))
+    sw = rec.get('meta', {}).get('switch_regroup') or {}
+    kept = sw.get('replaced_kept')
+    check('switch regroup: under its key the regroup ends done on the splice table (path and sha256 recorded) with the '
+          'same night directories, and keeps the record it replaced byte for byte',
+          pre is None and [x[0] for x in st] == ['done'] and rec['meta']['omission']['path'] == S.path
+          and rec['meta']['omission']['sha256'] == S.sha256 and rec['meta']['input_nights'] == [list(x) for x in nd]
+          and sw.get('replaced_sha256') == hashlib.sha256(old).hexdigest() and kept and open(kept, 'rb').read() == old
+          and os.path.dirname(kept) == f'{gdir}/_records/catalog/{GS.REGROUP_REPLACED}', (st, pre, sw))
+    check('switch regroup: the record names the below-floor list, an input of the unit',
+          rec['meta'].get('floor_list') == S.floor_sha256 and S.floor_path in json.dumps(rec['inputs'])
+          and 'floor_list' not in present['meta'], rec['meta'].get('floor_list'))
+    ids1 = {S_: {r['cand_id']: r['identity_id'] for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} for S_ in 'IV'}
+    dropped = {r['cand_id'] for r in mrows if _bgm().cell_of(r['cand_id'], r['stokes']) == oc}
+    check('switch regroup: the OMIT cell\'s detections and the two of the below-floor list leave the grouping; every other '
+          'detection keeps its identity ID (regroup mode carries the IDs; the partition is unchanged here)',
+          dropped and not (set(ids1['V']) & dropped) and set(ids0['V']) - set(ids1['V']) == dropped
+          and low <= set(ids0['I']) and set(ids0['I']) - set(ids1['I']) == low and all(ids1[S_][c] == ids0[S_][c] for S_ in 'IV' for c in ids1[S_]),
+          (len(dropped), len(set(ids0['V']) - set(ids1['V'])), len(set(ids1['V']) - set(ids0['V'])),
+           {S_: sum(1 for c in ids1[S_] if c in ids0[S_] and ids1[S_][c] != ids0[S_][c]) for S_ in 'IV'},
+           sorted({(ids0[S_][c], ids1[S_][c]) for S_ in 'IV' for c in ids1[S_] if c in ids0[S_] and ids1[S_][c] != ids0[S_][c]})[:6]))
+    # the list stays: a grouping by a table without one refuses, the first time and the next (its refused record keeps the sha256)
+    for n in (1, 2):
+        st, pre = step(args('regroup', om0))
+        check(f'after the switch: a grouping by a table without a below-floor list REFUSES (S-G28; run {n})',
+              pre is None and [x[0] for x in st] == ['refused'] and 'has no below-floor list' in st[0][1]
+              and S.floor_sha256[:12] in st[0][1], (st, pre))
+    st, pre = step(args('regroup', sdir))
+    check('after the switch: a grouping by the table with the list ends done, the two detections still out',
+          pre is None and [x[0] for x in st] == ['done']
+          and set(ids0['I']) - {r['cand_id'] for r in rcsv(f'{gdir}/grouping_I/detections.csv')[1]} == low, (st, pre))
+    # the nights the switch leaves out (search_sublst.SWITCH_NIGHTS_LEFT_OUT): here the appended 05h night
+    check('switch regroup: no night is left out where the config names none of the present ones',
+          GS.nights_left_out(gdir) == [] and 'nights_left_out' not in json.load(open(rp))['meta'], GS.nights_left_out(gdir))
+    ids2 = {S_: {r['cand_id']: r['identity_id'] for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} for S_ in 'IV'}
+    old, night05 = open(rp, 'rb').read(), {r['cand_id'] for r in n05}
+    lo = [(CFG.search_sublst, 'SWITCH_NIGHTS_LEFT_OUT', {'05h': (NIGHT['05h'],)})]
+    p2 = {k: json.loads(old)['meta']['omission'][k] for k in ('path', 'sha256', 'cells_path', 'cells_sha256')}
+    srec2 = dict(srec, parent=p2, floor=dict(frec, directories=frec['directories'][:3]))
+    wrec(srec2)
+    refused('a night the switch leaves out is given', args('regroup', sdir),
+            f'without the 1 the switch leaves out (05h {NIGHT["05h"]})', extra=lo)
+    refused('a below-floor list made for a night left out', args('regroup', sdir, night_dirs=nds[:1]),
+            f'05h={nd[1][1]} (not grouped)', extra=lo, prep=lambda: wrec(dict(srec2, floor=frec)), undo=lambda: wrec(srec2))
+    refused('a row of a night left out in its LST\'s catalog directory', args('regroup', sdir, night_dirs=nds[:1]),
+            f'leaves out with rows in the LST\'s catalog directory: 05h {NIGHT["05h"]}', extra=lo, prep=lambda: wcsv(
+                f'{ld["05h"]}/master_catalog.csv', mcols, keep05 + n05[:1]),
+            undo=lambda: wcsv(f'{ld["05h"]}/master_catalog.csv', mcols, keep05))
+    refused('a cell of a kept night that differs from the coverage record', args('regroup', sdir, night_dirs=nds[:1]),
+            'differ from the splice table\'s coverage record', extra=lo, prep=lambda: wcsv(
+                f'{ld["05h"]}/master_catalog.csv', mcols, keep05[1:]),
+            undo=lambda: wcsv(f'{ld["05h"]}/master_catalog.csv', mcols, keep05))
+    st, pre = step(args('regroup', sdir, night_dirs=nds[:1]), key=K, extra=ok_check + lo)
+    rec, off = json.load(open(rp)), [list(nd[1])]
+    ids3 = {S_: {r['cand_id']: r['identity_id'] for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} for S_ in 'IV'}
+    check('switch regroup: it ends done without the night left out, names it in its record, and only that night\'s detections leave',
+          pre is None and [x[0] for x in st] == ['done'] and rec['meta']['input_nights'] == [list(nd[0])]
+          and rec['meta'].get('nights_left_out') == off and GS.nights_left_out(gdir) == [nd[1]] and night05
+          and all(set(ids3[S_]) == set(ids2[S_]) - night05 for S_ in 'IV') and any(set(ids2[S_]) & night05 for S_ in 'IV'),
+          (st, pre, rec['meta'].get('nights_left_out'), {S_: (len(ids2[S_]), len(ids3[S_])) for S_ in 'IV'}, len(night05)))
+    # a per-hour item of it refuses at its gate: without this it would group the night again
+    with _Patch(*base):
+        try:
+            IS.frozen_state('05h', NIGHT['05h'], arm, nd[1][1], gdir, ('noveto',))
+            m = None
+        except record.Refusal as e:
+            m = str(e)
+        try:
+            IS.frozen_state('05h', '2025-10-15', arm, f'{d}/other', gdir, ('noveto',))
+            m2 = None
+        except record.Refusal as e:
+            m2 = str(e)
+    check('a per-hour item of a night left out REFUSES (I-G11); another night of the hour passes that gate',
+          (m or '').startswith(f'I-G11 the 10-minute switch left the night {NIGHT["05h"]} of 05h out') and 'I-G11' not in (m2 or ''),
+          (m, m2))
+    # a later run keeps naming it, a refused one too, until a run takes it in
+    st, pre = step(args('regroup', sdir, night_dirs=nds[:1]))
+    st2, _p = step(args('regroup', om0, night_dirs=nds[:1]))
+    check('after the switch: a later run, and a refused one, keep the night left out in their records',
+          [x[0] for x in st + st2] == ['done', 'refused'] and GS.nights_left_out(gdir) == [nd[1]], (st, st2))
+    st, pre = step(args('regroup', sdir))
+    check('after the switch: a run that takes the night in names it no longer',
+          [x[0] for x in st] == ['done'] and GS.nights_left_out(gdir) == [] and night05 <= {
+              r['cand_id'] for S_ in 'IV' for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} | dropped | low, (st, pre))
+
+
+def _window_utc(lst, date):
+    """(DATE-OBS, DATE-END) of the 10-minute window <night>T<k> of an LST hour: the ten minutes from the UTC of the night on
+    which the mean sidereal time at OVRO (longitude -118.2817 deg) is the LST hour + k/6"""
+    import datetime
+    night, k = date.split('T')
+    d0 = datetime.datetime.strptime(night, '%Y-%m-%d')
+    g = 6.697374558 + 0.06570982441908 * ((d0 - datetime.datetime(2000, 1, 1)).days - 0.5)      # GMST at 0 h UT, hours
+    a = d0 + datetime.timedelta(hours=((int(lst[:2]) + int(k) / 6 + 118.2817 / 15 - g) % 24) / 1.00273790935)
+    return tuple((a + datetime.timedelta(minutes=m)).isoformat(timespec='milliseconds') for m in (0, 10))
+
+
 def _names(out, S):
     return {r['cand_id']: (r['identity_id'], r['identity_name']) for r in rcsv(f'{out}/grouping_{S}/detections.csv')[1]}
 
@@ -1558,7 +1891,7 @@ def _pos_of(out, S, iid):
 # =====================================================================================================================
 ORDER = ['test_mode', 'test_frozen', 'test_defects', 'test_runner', 'test_sublst_build', 'test_one_rule_record', 'test_carry',
          'test_serve_carry', 'test_carry_between_window', 'test_refused_grouping', 'test_grouping_mix', 'test_identity_writeback',
-         'test_tenmin_input', 'test_cli', 'test_omission', 'test_order', 'test_naming']
+         'test_tenmin_input', 'test_cli', 'test_omission', 'test_order', 'test_naming', 'test_switch_regroup']
 
 
 def main(names):

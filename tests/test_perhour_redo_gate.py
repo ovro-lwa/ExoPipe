@@ -200,8 +200,10 @@ def test_stand_keeps_the_done_record_and_run_applies_it():
     finally:
         shutil.rmtree(out, ignore_errors=True)
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_step.py')).read()
-    body = src[src.index('\ndef run(args, run):'):]
-    loop = body[body.index('    for it in items:\n'):]
+    run_src = src[src.index('\ndef run(args, run):'):src.index('\ndef cell_groups(')]
+    assert 'run_cell(run, ctx, g, stages, roots_mode)' in run_src, 'run runs each cell\'s units through run_cell'
+    body = src[src.index('\ndef run_cell('):]                  # the units of one cell (serial, or in a cell worker)
+    loop = body[body.index('    for it in cell_items:\n'):]
     i_done = loop.index('_done = (perhour_done(it, out, ')
     gate = loop[i_done:loop.index('else None)', i_done)]
     for w in ("roots_mode == 'production'", 'not run.fresh', "getattr(c, 'allow_key', None) == PERHOUR_KEY"):
@@ -212,7 +214,7 @@ def test_stand_keeps_the_done_record_and_run_applies_it():
         'before the unit is opened'
     blk = loop[i_done:loop.index('            continue\n', i_done)]
     assert 'stand(run, it, _done, ctx)' in blk and '_cell_end(it)' in blk and 'run.unit(' not in blk, blk
-    assert loop.count('_cell_end(it)') == 3, 'hygiene at the end of a cell on the standing, resume and normal paths'
+    assert loop.count('_cell_end(it)') == 4, 'hygiene at the end of a cell on the standing, pruned (--resume), resume and normal paths'
 
 
 TESTS = [test_redo_refusal_admits_only_the_hours_own_search_refusals, test_perhour_redo_needs_the_key_and_a_selection,

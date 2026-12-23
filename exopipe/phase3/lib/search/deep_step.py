@@ -5,10 +5,13 @@ One unit per (deep cell, Stokes): <cell>_<S> in bulk, <cell>_<S>_<date>[+n] in p
 
   preflight   inputs present and current, gates P1-P9 / G2-G4 of the spec (masters and COADDOP, membership, gate records,
               search-tier table, pinned-input md5s, engine literals = config, flow-cache currency, disk); --dry-run = this only
-  quarantine  the cell's earlier archive search frames: archive's job (decision 6, group 10). Production mode moves them with
-              lib/archive/quarantine.quarantine_for_search (the port of exopipe_ops/p3s5_quarantine_frames.py's move loop) into
-              the round Run_SEARCH_QUARANTINE_<launch date>, its manifest of record under archive.RECORDS_ROOT (never
-              paths.OPS_ROOT); while paths.PRODUCTION_WRITES is False it only writes the plan <out>/quarantine_plan/<unit>.csv
+  quarantine  the archived search frames this unit is about to replace: archive's job (decision 6, group 10). A run that writes
+              the production archive (gate G3: the flag, or its own allowance key) moves them with lib/archive/quarantine.
+              quarantine_for_search (the port of exopipe_ops/p3s5_quarantine_frames.py's move loop) into the round
+              Run_SEARCH_QUARANTINE_<launch date> (_r2, _r3, ... where that one holds a frame of the name already), its
+              manifest of record under archive.RECORDS_ROOT (never paths.OPS_ROOT): every frame of the (cell, Stokes) before a
+              fresh attempt, the frames of its own nights - an earlier try that did not publish - before an append. detect
+              refuses while such a frame is in place. A scratch run writes the plan <out>/quarantine_plan/<unit>.csv
   detect      lib/search/deep_search.run_deep_cell IN PLACE in a fresh child (core.legacy.run, module mode: inherited P3_*
               cleared, the engine environment built from config, parity guard, child code fingerprint), cwd = the staged
               attempt, log = <attempt>/<cell>.log (incremental: <cell>.inc.log appended to the base log). The child maps the
@@ -28,7 +31,7 @@ One unit per (deep cell, Stokes): <cell>_<S> in bulk, <cell>_<S>_<date>[+n] in p
 Ported launcher logic (p3s5_search_fleet.sh, p3s4_incremental_fleet.sh, p3s5_launch.sh): readiness (the inputs are present and
 current - the install record check is the install step's chain), V before I per cell, disk gate (a node condition: error, never
 a refusal), flow-cache currency / drop / partial rules by host capability (site GPU_HOSTS), adoption replaced by --resume (record
-fingerprints and the admitted night set), quarantine before a FRESH attempt only, outcome from the child's exit code (no log
+fingerprints and the admitted night set), quarantine before every write of the archive, outcome from the child's exit code (no log
 grep), mandatory parent catalogue before publish, publish layout and register row, hygiene once both Stokes are published.
 Dropped by design: input shipping and flow-holder fetches (a chain stays on the node that holds the cell, DESIGN 11.3).
 """
@@ -45,6 +48,7 @@ import sys
 import time
 
 from exopipe.phase3.core import placement
+from exopipe.phase3.lib.search import attempt_files as AF
 from exopipe.phase3.lib.search import attempts as _ATTS
 
 TIER = 'deep'
@@ -121,6 +125,14 @@ def add_arguments(p):
                         'attempt name> (default: report only under --out). Refused unless this run carries the allowance key '
                         'search:deep:adopt and paths.PRODUCTION_WRITES_ALLOWED opens ADOPT_ROOT to it (entered by option B '
                         'step 3 after its check); an existing overlay refuses (written once)')
+    g.add_argument('--rebase-adopted', action='store_true',
+                   help='with --cells (or --lsts) and --stokes: re-append, in the chain\'s original order and grouping, every '
+                        'night the current published attempt of each cell and Stokes holds beyond its adopted archived base, '
+                        'onto that base (its overlay laid again), under this code; publish the result once, as the new '
+                        'current attempt (rebase_chain, run_rebase). The chain is read from the register of this host\'s '
+                        'collect root (search_run.COLLECT_ROOT), whatever --out is; the archive is never written (the frames '
+                        'of the re-appended nights must equal the archived ones pixel for pixel); a register whose current '
+                        'attempt changed after planning refuses the publish. Allowance key search:deep:rebase')
 
 
 def default_out(args):
@@ -135,17 +147,22 @@ def default_out(args):
 
 class Item:
     """One unit: a deep cell and a Stokes, in mode 'bulk' (whole cell), 'incremental' (gates on the whole cell, only `dates`
-    built and searched, appended to a copy of the base attempt) or 'replay' (fit/verify of an existing attempt, read only)."""
+    built and searched, appended to a copy of the base attempt), 'replay' (fit/verify of an existing attempt, read only) or
+    'rebase' (--rebase-adopted: the chain of appends of the current attempt re-run onto its adopted base, run_rebase). A step
+    of a rebase is an 'incremental' item whose ``rebase`` is the chain's plan (rebase_chain) and ``step`` its index."""
 
     def __init__(self, cell, stokes, mode, dates=None, base=None):
         self.cell, self.stokes, self.mode = cell, stokes, mode
         self.lst, self.scope = cell.split('_', 1)
         self.dates = list(dates) if dates else None
         self.base = base
+        self.rebase, self.step = None, None
         if mode == 'bulk':
             self.name = f'{cell}_{stokes}'
         elif mode == 'incremental':
             self.name = f'{cell}_{stokes}_{self.dates[0]}' + (f'+{len(self.dates) - 1}' if len(self.dates) > 1 else '')
+        elif mode == 'rebase':            # never a per-hour unit's name: its record (perhour_done, redo_refusal) is not touched
+            self.name = f'{cell}_{stokes}_rebase'
         else:
             att = _ATT_RE.match(os.path.basename(base.rstrip('/'))) if base and base != 'published' else None
             self.name = f'{cell}_{stokes}_replay_{att["att"] if att else "published"}'
@@ -183,6 +200,10 @@ def plan_items(args, stages):
     scopes = set(C.expand(args.scopes, universe=C.scopes(), kind='scope')) if getattr(args, 'scopes', None) else None
     excl = set(C.expand_cells(args.exclude_cells)) if getattr(args, 'exclude_cells', None) else set()
     replay = bool(args.replay_attempt) and 'detect' not in stages and not (epochs or nights)
+    rebase = bool(getattr(args, 'rebase_adopted', False))
+    if rebase and (epochs or nights or args.replay_attempt):
+        raise ValueError('--rebase-adopted re-runs each chain from its adopted base: not with --epochs, --nights or '
+                         '--replay-attempt')
 
     def keep(cell):
         return cell not in excl and (scopes is None or cell.split('_', 1)[1] in scopes)
@@ -219,7 +240,9 @@ def plan_items(args, stages):
         if not keep(cell):
             continue
         for s in stokes:
-            if nights:
+            if rebase:
+                items.append(Item(cell, s, 'rebase'))
+            elif nights:
                 items.append(Item(cell, s, 'incremental', dates=nights, base=args.replay_attempt or 'published'))
             elif replay:
                 items.append(Item(cell, s, 'replay', base='published'))
@@ -270,8 +293,8 @@ def perhour_done(item, out, label):
       - its last record under this --out is the per-hour deep search's own 'done' (a run holding the per-hour key);
       - the current published attempt of (cell, Stokes) (resolve_published) holds image rows of every night of the unit - the
         night is in the attempt by content, not by the record alone.
-    Without this a rerun appends every finished unit's night again, and preflight refuses each one ("already searched"),
-    writing a refused record over its done one. A unit the hour refused or failed, or never reached, has no done record and
+    Without this a rerun would run every finished unit again and preflight would refuse each one ("already searched"; the done
+    record stays, but the step ends refused). A unit the hour refused or failed, or never reached, has no done record and
     runs; a done record whose nights are not in the published attempt runs too (and is judged by preflight as any unit). A
     narrowed redo (perhour_redo) applies it as well: a finished unit of a redone cell stands instead of reaching the redo gate,
     whose refusal would write over its done record (#249 review). It does not judge exclusions again: a night excluded after
@@ -298,10 +321,30 @@ def perhour_done(item, out, label):
             f'again')
 
 
+def pruned_stands(item, out, label):
+    """--resume of an append whose attempt has lost its image files since (attempts.pruned: PRUNED.json, or the one-off removal of
+    2026-12-22 without it): the reason it stands as skipped-valid, else None. Its recorded outputs are gone by rule, so
+    resume_check would find it invalid and run it again; preflight would refuse the run ("already searched") and write a refused
+    record over the done one. It stands when its last record is 'done' and the current published attempt holds image rows of
+    every night of the unit (as perhour_done). None for any other unit: resume_check judges it."""
+    from exopipe.phase3.core import record as R
+    if item.mode != 'incremental' or not item.dates:
+        return None
+    rec = R.load_record(out, 'search', item.name)
+    own = ((rec or {}).get('meta') or {}).get('attempt')
+    if not own or rec.get('status') != 'done' or not os.path.isdir(own) or not _ATTS.pruned(own):
+        return None
+    cur = resolve_published(item.cell, item.stokes, out)
+    if not cur or _ATTS.pruned(cur) or not set(item.dates) <= {r.get('date') for r in _image_rows(cur, label, item.stokes)}:
+        return None
+    return (f'{_ATTS.pruned_words(own)}; done by {rec.get("run_id")}, and the published attempt {os.path.basename(cur)} holds '
+            f'image rows of {", ".join(item.dates)}')
+
+
 def stand(run, item, why, ctx):
     """Record ``item`` skipped-valid WITHOUT opening it: no record is written (its done record stays as it is) and the space
-    gate (Run.unit) is not consulted - nothing is written for it, and a space refusal there would write over the done record
-    (#249 review). ``ctx['published']`` gets its Stokes, so the end-of-cell hygiene sees the cell's published pair."""
+    gate (Run.unit) is not consulted - nothing is written for it, and a space refusal there would stop the step
+    for a unit that needs no room (#249 review). ``ctx['published']`` gets its Stokes, so the end-of-cell hygiene sees the cell's published pair."""
     from exopipe.phase3.core.record import UnitRecord
     u = UnitRecord(run, item.name, dict(tier=TIER, cell=item.cell, stokes=item.stokes, mode=item.mode))
     u.status, u.reason = 'skipped-valid', why
@@ -359,6 +402,339 @@ def superseded_by(att, cell, stokes, out):
     regs = (os.path.join(out, f'published_{stokes}.csv'),
             os.path.join(c.paths.OPS_ROOT, c.search_run.REGISTER.format(stokes=stokes)))
     return cur if any(t == m['att'] for p in regs for _h, t in _ATTS.register_rows(p, cell)) else None
+
+
+# =====================================================================================================================
+# --rebase-adopted: a chain of appends re-run onto its adopted base (route C)
+# =====================================================================================================================
+
+REBASE_KEY = 'search:deep:rebase'       # cli.PERHOUR_BACKFILLS: `search --tier deep --rebase-adopted`
+
+
+def _nights(attempt, label, stokes):
+    return {r['date'] for r in _image_rows(attempt, label, stokes)}
+
+
+def rebase_chain(cell, stokes, reg_out, label):
+    """The plan of a rebase of (cell, Stokes): the chain of appends its current attempt was built by, read from the register
+    under ``reg_out`` (<reg_out>/published_<S>.csv -> <reg_out>/attempts/<cell>_<S>_<tag>; the last row is current, production's
+    rule). The current attempt must be adopted (removal_rules.attempt_rules 'adopted'); its adoption.json names the archived
+    base, whose overlay must be valid (adopt_overlay) and byte-identical in its adoption.json to the one the chain carries; the
+    base's image-row nights must all be adopted nights of the Stokes and no appended night an adopted one. The chain's steps are the register's attempts
+    that carry the same adoption.json and whose night sets lie strictly between the base's and the current one's (both
+    included at the top): in register order each must strictly contain the one before (a step that published the same
+    nights again - a redo, e.g. a rebase published into this register - takes the earlier one's place); attempts of other
+    lines are skipped when their nights are not all in the current attempt; inside it, a step with fewer nights than the one
+    registered before it (rolled back and re-run) or two steps neither of which contains the other refuse (which attempt
+    each step extended cannot be told). Returns {register, register_out, current, current_tag, base, overlay, adoption_sha1, groups:
+    [[nights of each step, in order]], chain: [the step attempts]}. Refuses (record.Refusal) when it cannot be read as one
+    line; record.NoInput when the current attempt is the base's adoption with nothing appended, or the cell has no row in
+    the chain register. Also records the production register's (paths.OPS_ROOT / search_run.REGISTER) last row of the cell
+    (ops_register, ops_row), which rebase_head_moved re-checks. Read only."""
+    from exopipe.phase3.core.record import NoInput, Refusal
+    from exopipe.phase3.lib.search import removal_rules as RR
+    reg = os.path.join(reg_out, f'published_{stokes}.csv')
+    rows = _ATTS.register_rows(reg, cell)
+    if not rows:                                  # PR #289 review: a cell without a chain is not a refusal
+        raise NoInput(f'{cell} {stokes}: no row in the chain register {reg} - nothing to rebase')
+    atts = []
+    for _h, tag in rows:
+        d = os.path.join(reg_out, 'attempts', f'{cell}_{stokes}_{tag}')
+        if not os.path.isdir(d):
+            raise Refusal(f'{cell} {stokes}: the register {reg} lists {tag}, which is not at {d} - the chain cannot be read '
+                          f'(a missing step would merge two appends into one)')
+        atts.append(d)
+    cur = atts[-1]                                # the chain's attempts are read for their nights and records only, which stay in
+    try:                                          # an attempt whose image files were removed (attempt_files.prune)
+        rules = RR.attempt_rules(cur)
+        if rules['rules'] != 'adopted':
+            raise Refusal(f'{cur}: searched under {rules["rules"]!r}, not an append chain on an adopted base - nothing a '
+                          f'rebase re-runs (an attempt of the cell\'s own search is re-searched with --fresh)')
+        ad = RR.read_adoption(cur)
+    except RuntimeError as e:
+        raise Refusal(f'{cell} {stokes}: {e}')
+    base, sha = ad['archived_attempt'], RR.file_sha1(os.path.join(cur, RR.ADOPTION_RECORD))
+    ov, why = adopt_overlay(base)
+    if why or not ov:
+        raise Refusal(f'{cell} {stokes}: the adopted base {base} of {os.path.basename(cur)}: '
+                      + (why or f'no adoption overlay at {os.path.join(_cfg().search_run.ADOPT_ROOT, os.path.basename(base))}'))
+    if os.path.realpath(ov) != os.path.realpath(ad['overlay']) or RR.file_sha1(os.path.join(ov, RR.ADOPTION_RECORD)) != sha:
+        raise Refusal(f'{cell} {stokes}: {os.path.basename(cur)} carries an adoption.json that is not its overlay\'s ({ov}) '
+                      f'byte for byte - REFUSING (the chain was not laid from this overlay)')
+    if _ATTS.pruned(base):                        # the first step appends onto it
+        raise Refusal(f'{cell} {stokes}: the adopted base: {_ATTS.pruned_words(base)} - REFUSING')
+    have = _nights(base, label, stokes)
+    adopted = set((ad.get('adopted_nights') or {}).get(stokes) or ())
+    if not have <= adopted:                      # (an adopted night may have no image row: 08h 50MHz I 2024-12-27, 2026-12-19)
+        raise Refusal(f'{cell} {stokes}: the archived base {base} has image rows of night(s) its adoption does not record as '
+                      f'adopted ({sorted(have - adopted)[:4]}) - REFUSING')
+    top = _nights(cur, label, stokes)
+    if (top - have) & adopted:
+        raise Refusal(f'{cell} {stokes}: {os.path.basename(cur)} holds appended rows of adopted night(s) '
+                      f'{sorted((top - have) & adopted)[:4]} - REFUSING (an adopted night is never appended)')
+    if top == have:
+        raise NoInput(f'{cell} {stokes}: the current attempt {os.path.basename(cur)} holds the adopted nights only - nothing '
+                      f'appended, nothing to rebase')
+    if not have < top:
+        raise Refusal(f'{cell} {stokes}: the current attempt {os.path.basename(cur)} does not hold every adopted night of its '
+                      f'base ({sorted(have - top)[:4]} missing) - REFUSING')
+    line = []                                     # [(nights, attempt)], strictly increasing
+    for a in atts:
+        if not os.path.isfile(os.path.join(a, RR.ADOPTION_RECORD)) or \
+                RR.file_sha1(os.path.join(a, RR.ADOPTION_RECORD)) != sha:
+            continue                              # another base's attempt (an earlier search of the cell)
+        n = _nights(a, label, stokes)
+        if not (have < n <= top):
+            continue                              # the adopted base itself, or a step of a line the current one left
+        if line and n == line[-1][0]:
+            line[-1] = (n, a)
+            continue
+        if line and n < line[-1][0]:
+            raise Refusal(f'{cell} {stokes}: {os.path.basename(a)} holds fewer nights than {os.path.basename(line[-1][1])} '
+                          f'registered before it (without {sorted(line[-1][0] - n)[:3]}: a step rolled back and re-run) - '
+                          f'which attempt each later one extended cannot be told; REFUSING')
+        if line and not line[-1][0] < n:
+            raise Refusal(f'{cell} {stokes}: {os.path.basename(line[-1][1])} and {os.path.basename(a)} both hold nights of the '
+                          f'current attempt and neither contains the other ({sorted(line[-1][0] - n)[:3]} / '
+                          f'{sorted(n - line[-1][0])[:3]}) - the order of the appends cannot be told; REFUSING')
+        line.append((n, a))
+    groups, prev = [], have
+    for n, _a in line:
+        groups.append(sorted(n - prev))
+        prev = n
+    ops = os.path.join(_cfg().paths.OPS_ROOT, _cfg().search_run.REGISTER.format(stokes=stokes))
+    ops_row = _last_register_row(ops, cell)       # the production register's current row: re-checked before the publish
+    return dict(register=reg, register_out=reg_out, current=cur, current_tag=rows[-1][1], base=base, overlay=ov,
+                adoption_sha1=sha, groups=groups, chain=[a for _n, a in line], ops_register=ops,
+                ops_row=list(ops_row) if ops_row else None)
+
+
+def rebase_base_refusal(b, item, ctx):
+    """The first step of a rebase appends onto the archived base the register supersedes - the one exemption from preflight's
+    superseded check, granted only on an exact match: ``b`` is the plan's base by path and name; the register of the chain
+    (and this --out's, when it judges it) names the plan's current attempt as what supersedes it, and nothing else; the
+    overlay is valid now (adopt_overlay) and is the plan's, its adoption.json byte-identical to the one the chain carries.
+    None, else the refusal's words."""
+    from exopipe.phase3.lib.search import removal_rules as RR
+    rb = item.rebase
+    if os.path.realpath(b) != os.path.realpath(rb['base']) or os.path.basename(b.rstrip('/')) != \
+            os.path.basename(rb['base'].rstrip('/')):
+        return f'{b} is not the planned adopted base {rb["base"]}'
+    sup = superseded_by(b, item.cell, item.stokes, rb['register_out'])
+    if not sup or os.path.realpath(sup) != os.path.realpath(rb['current']):
+        return (f'the chain register {rb["register"]} has {sup or "nothing"} superseding {os.path.basename(b)}, not the planned '
+                f'current attempt {rb["current"]}')
+    other = superseded_by(b, item.cell, item.stokes, ctx['out'])
+    if other and os.path.realpath(other) != os.path.realpath(rb['current']):
+        return f'{other} (the register of --out {ctx["out"]}) supersedes {os.path.basename(b)}, not {rb["current"]}'
+    ov, why = adopt_overlay(b)
+    if why or not ov or os.path.realpath(ov) != os.path.realpath(rb['overlay']):
+        return f'its overlay is not the planned {rb["overlay"]} as adopted: {why or ov}'
+    if RR.file_sha1(os.path.join(ov, RR.ADOPTION_RECORD)) != rb['adoption_sha1']:
+        return f'{ov}/{RR.ADOPTION_RECORD} is not the adoption.json the chain carries (sha1 {rb["adoption_sha1"]})'
+    return None
+
+
+def base_superseded_refusal(b, item, ctx, f):
+    """preflight's superseded check of an append's base ``b``: the refusal's words when the register of --out names another
+    attempt as current (the last register row, production's rule), else None. The one exemption: the first step of a rebase
+    (item.rebase, item.step 0), whose base the chain register supersedes by construction, takes rebase_base_refusal in its
+    place - an exact match only, recorded as a gate in f['gates']."""
+    if item.rebase is not None and item.step == 0:
+        why = rebase_base_refusal(b, item, ctx)
+        f['gates'].append(('REBASE the adopted base the chain register supersedes', why is None,
+                           why or f'{os.path.basename(b)}, superseded by the planned {item.rebase["current"]}'))
+        return f'{item.cell} {item.stokes}: --rebase-adopted: {why} - REFUSING' if why else None
+    sup = superseded_by(b, item.cell, item.stokes, ctx['out']) if item.base != 'published' else None
+    if sup:                                   # the register's current attempt is another one: an append to this one
+        return (f'{b} is superseded: the current published attempt of {item.cell} {item.stokes} is {sup} (the last register '
+                f'row, production\'s rule - a drop patch <UTC>stdrop is registered after the attempt it patched) - extending it '
+                f'would bring back what the later attempt removed; extend the current one')
+    return None
+
+
+def rebase_nights_refusal(item, dates_i, ex, base):
+    """preflight's check of a rebase step (item.rebase): every night of the step (item.dates, the chain's) has its epoch
+    product (``dates_i``, the cell's subtracted I nights under ``base``) and is admitted by the exclusions ``ex``
+    (data_decisions.csv) now. A night excluded after its original append, or without its product, refuses by name - fail
+    closed (PR #289 review): it would otherwise end the rebase as no-input or publish the chain without it. None for any
+    other item, else the refusal's words."""
+    if item.rebase is None:
+        return None
+    gone = [d for d in item.dates if d in dates_i and ex.is_excluded(item.lst, item.scope, d)]
+    nop = sorted(set(item.dates) - set(dates_i))
+    if not gone and not nop:
+        return None
+    src = getattr(ex, 'path', None) or 'data_decisions.csv'
+    return (f'{item.cell} {item.stokes}: --rebase-adopted step {item.step + 1}: '
+            + '; '.join(([f'night(s) {gone} of the chain excluded by {src} for {item.lst} {item.scope} now, after their '
+                          f'original append'] if gone else [])
+                        + ([f'night(s) {nop} of the chain without an epoch product in {base}/subtracted'] if nop else []))
+            + ' - REFUSING (a rebase re-appends every night of the chain or publishes nothing)')
+
+
+def rebase_head_moved(item):
+    """A rebase publishes only onto the current attempt it planned from: None while the chain register's last row is still
+    that attempt and the production register's last row of the cell (rebase_chain's ops_row) is unchanged, else the refusal's
+    words (the per-hour search appended meanwhile, another run published, or the production register moved)."""
+    rb = item.rebase
+    row = _last_register_row(rb['register'], item.cell)
+    if not row or row[1] != rb['current_tag']:
+        return (f'{item.cell} {item.stokes}: the chain register {rb["register"]} names {row[1] if row else "nothing"} as '
+                f'current, not {rb["current_tag"]} the rebase planned from - REFUSING the publish (rebase again from the new '
+                f'current attempt)')
+    if 'ops_register' in rb:                      # PR #289 review: the production register's row of the cell, as planned
+        o = _last_register_row(rb['ops_register'], item.cell)
+        if (list(o) if o else None) != rb['ops_row']:
+            return (f'{item.cell} {item.stokes}: the production register {rb["ops_register"]} names '
+                    f'{",".join(o) if o else "nothing"} as the cell\'s current row, not '
+                    f'{",".join(rb["ops_row"] or []) or "nothing"} as when the rebase planned - REFUSING the publish (rebase again)')
+    return None
+
+
+def rebase_frames(attempt, cell, stokes, nights, label):
+    """The archive check of a rebase (whose engine never writes the archive, P3_ARCHIVE_WRITE=0): every residual frame of the
+    re-appended ``nights`` in the rebased ``attempt`` against the archive's copy (paths.PHASE3_ARCHIVE_ROOT/<LST>/<night>/
+    paths.ARCHIVE_RUN/<scope>/<S>/deep/<PRODNAME>, where the chain's own appends wrote it), pixel for pixel: same HDUs, shapes,
+    data types and values of every data array (a NaN equals a NaN). Read with ordinary reads (memmap=False). [(night, frame, archived frame,
+    equal, detail)]; a night without a frame, a frame without a PRODNAME or an archive copy, counts as unequal."""
+    import numpy as np
+    from astropy.io import fits
+    from exopipe.phase3.core.record import fits_primary_cards
+    c = _cfg()
+    lst, scope = cell.split('_', 1)
+    sub = 'iresid' if stokes == 'I' else 'vresid'
+    out = []
+    for d in nights:
+        frames = sorted(glob.glob(os.path.join(attempt, f'Run_{label}', sub, cell, f'{d}_{stokes}_redo_resid_*.fits')))
+        if not frames:
+            out.append((d, None, None, False, 'no frame of the night in the rebased attempt'))
+        for p in frames:
+            name = str(fits_primary_cards(p, continued=True).get('PRODNAME', '') or '')
+            if not name:
+                out.append((d, p, None, False, 'no PRODNAME'))
+                continue
+            dst = os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, lst, d, c.paths.ARCHIVE_RUN, scope, stokes, 'deep',
+                               name if name.endswith('.fits') else name + '.fits')
+            if not os.path.isfile(dst):
+                out.append((d, p, dst, False, 'no archived frame'))
+                continue
+            with fits.open(p, memmap=False) as ha, fits.open(dst, memmap=False) as hb:
+                if len(ha) != len(hb):
+                    out.append((d, p, dst, False, f'{len(ha)} HDUs, the archive {len(hb)}'))
+                    continue
+                why = ''
+                for i, (x, y) in enumerate(zip(ha, hb)):
+                    a, b = x.data, y.data
+                    if a is None or b is None:
+                        if (a is None) != (b is None):
+                            why = f'HDU {i}: data in one only'
+                            break
+                        continue
+                    if a.shape != b.shape or a.dtype != b.dtype:
+                        why = f'HDU {i}: {a.shape} {a.dtype}, the archive {b.shape} {b.dtype}'
+                        break
+                    if a.tobytes() != b.tobytes():         # a NaN equals a NaN whatever its payload bits (PR #289 review)
+                        ne = ~((a == b) | (np.isnan(a) & np.isnan(b))) if a.dtype.kind in 'fc' else a != b
+                        if not np.count_nonzero(ne):
+                            continue
+                        dif = np.abs(a.astype(float) - b.astype(float))[ne]
+                        why = (f'HDU {i}: {int(np.count_nonzero(ne))} of {a.size} pixel(s) differ (max |diff| '
+                               f'{float(np.nanmax(dif)) if dif.size else 0.0:.3g})')
+                        break
+                out.append((d, p, dst, not why, why or f'{len(ha)} HDU(s) equal'))
+    return out
+
+
+REBASE_STAGES = ('detect', 'fit', 'verify', 'publish')    # the stages a rebase requires (run_rebase; preflight always runs)
+
+
+def run_rebase(u, item, stages, ctx):
+    """--rebase-adopted, one (cell, Stokes): plan the chain (rebase_chain, from the register of ctx['rebase_out']), then re-run
+    its appends in order, each an 'incremental' step through preflight and stage_detect as the per-hour search runs it: the
+    first onto the archived base (its overlay laid again; preflight's rebase_base_refusal in place of the superseded check),
+    each later one onto the step before as published into a private root under the work tmp (stage_publish: the attempt as
+    the register would have carried it; never registered, never under --out), each verified (stage_verify). The last step:
+    the archive check (rebase_frames, every re-appended night: a frame not equal to its archived copy refuses - the archive
+    is never written), then after_detect (fit, verify, publish once into --out, the register row; rebase_head_moved refuses
+    the publish when the chain register's current attempt changed after planning). The caller holds the cell lock for the
+    whole unit (the per-hour search takes the same one). The private steps go when the unit ends, published or
+    refused (unless --deep-keep-work), a refused last step's staged attempt too. A stage list without every one of
+    REBASE_STAGES, or search_fit.ON False, refuses before any step (PR #289 review: a publish never lacks its fitted positions
+    or its content tests; cli.KEYED_GATE_KEYS refuses the same overrides under an allowance key). A step finding nothing to
+    search, or a night of the chain excluded in data_decisions.csv since its append, refuses by name (never no-input)."""
+    from exopipe.phase3.core.record import Refusal
+    plan = rebase_chain(item.cell, item.stokes, ctx['rebase_out'], ctx['label'])
+    n = len(plan['groups'])
+    u.meta['rebase'] = rec = dict(register=plan['register'], current=plan['current'], base=plan['base'], overlay=plan['overlay'],
+                                  groups=plan['groups'], chain=plan['chain'], steps=[])
+    print(f'== {item.name}: {os.path.basename(plan["current"])} = {os.path.basename(plan["base"])} (adopted) + {n} append(s) '
+          f'{" | ".join(",".join(g) for g in plan["groups"])} (register {plan["register"]})', flush=True)
+    plan_only = ctx['dry_run'] or stages == ['preflight']
+    lack = [s for s in REBASE_STAGES if s not in stages]
+    if not plan_only and lack:                   # PR #289 review: never a publish without the fit and the content tests
+        raise Refusal(f'--rebase-adopted runs every step through detect, fits and verifies the last one and publishes once: '
+                      f'--stages {",".join(stages)} lacks {",".join(lack)}')
+    if not plan_only and not _cfg().search_fit.ON:
+        raise Refusal('--rebase-adopted fits the published attempt: search_fit.ON is False')
+    inter = os.path.join(ctx['tmp'], 'rebase', f'{item.name}_{_utc_tag()}')    # the private steps (never registered)
+    try:
+        return _rebase_steps(u, item, stages, ctx, plan, rec, inter, plan_only)
+    finally:                                      # the private steps go on every path, a refusal's too (--deep-keep-work keeps)
+        if not plan_only and not ctx.get('keep_work'):
+            shutil.rmtree(inter, ignore_errors=True)
+            keep = rec['steps'][-1]['staged'] if rec.get('published') else None    # a published one's: hygiene's
+            for p in dict.fromkeys([x['staged'] for x in rec['steps']] + [u.meta.get('attempt_staged')]):
+                if p and p != keep:                   # every step's staged attempt, a failed last one's too (PR #289 review)
+                    shutil.rmtree(p, ignore_errors=True)
+
+
+def _rebase_steps(u, item, stages, ctx, plan, rec, inter, plan_only):
+    """run_rebase's steps, in order (see there). A step's NoInput (preflight or stage_detect finding nothing to search) is a
+    Refusal naming the step's nights: a rebase never ends as no-input midway, never publishes a chain without a night."""
+    from exopipe.phase3.core.record import NoInput, Refusal
+    n = len(plan['groups'])
+    prev, f = plan['base'], None
+    for k, nights in enumerate(plan['groups']):
+        it = Item(item.cell, item.stokes, 'incremental', dates=nights, base=prev)
+        it.rebase, it.step = plan, k
+        if plan_only:
+            if k == 0:
+                f = preflight(it, ctx, u=u, fix=False)
+                print_plan(it, f, stages, ctx)
+            else:
+                print(f'   step {k + 1}/{n}: nights {",".join(nights)} onto step {k}\'s attempt (preflight when it exists)',
+                      flush=True)
+            continue
+        try:                                      # a step that finds nothing to search refuses the rebase (PR #289 review):
+            f = preflight(it, ctx, u=u, fix=True)     # every night of the chain is appended again, or nothing is published
+            for x in f['notes']:
+                u.note(f'step {k + 1}: {x}')
+            add_inputs(u, it, f)
+            stage_detect(u, it, ctx, f)
+        except NoInput as e:
+            raise Refusal(f'{item.cell} {item.stokes}: --rebase-adopted step {k + 1} of {n} (night(s) {",".join(nights)}): '
+                          f'{e} - REFUSING (a rebase never drops a night of the chain)') from None
+        step = dict(nights=nights, base=prev, staged=f['attempt'], new_image_rows=f.get('new_image_rows'),
+                    gates=[list(g) for g in f['gates']], engine_result=u.meta.get('engine_result'))
+        rec['steps'].append(step)
+        if k < n - 1:
+            stage_verify(u, it, ctx, f, outputs_of(it, ctx, f), side_outputs(it, ctx, f))
+            prev = step['published_privately'] = stage_publish(u, it, dict(ctx, out=inter), f)
+            continue
+        frames = rebase_frames(f['attempt'], item.cell, item.stokes, [d for g in plan['groups'] for d in g], ctx['label'])
+        rec['archive_frames'] = [list(x) for x in frames]
+        bad = [x for x in frames if not x[3]]
+        u.check('search.rebase_frames_equal_archive', not bad, len(frames) - len(bad),
+                f'{len(frames) - len(bad)} of {len(frames)} frame(s) of the re-appended nights equal their archived copy'
+                + (f'; not: {[(x[0], os.path.basename(x[1] or ""), x[4]) for x in bad[:3]]}' if bad else ''))
+        if bad:
+            raise Refusal(f'{item.cell} {item.stokes}: {len(bad)} of {len(frames)} frame(s) of the re-appended nights are not '
+                          f'their archived copy pixel for pixel ({bad[0][0]} {os.path.basename(bad[0][1] or "")}: '
+                          f'{bad[0][4]}) - REFUSING (a rebase never writes the archive)')
+        after_detect(u, it, ctx, f, stages)
+        rec['published'] = u.meta.get('attempt')
+    return f
 
 
 # =====================================================================================================================
@@ -472,11 +848,14 @@ def comparison_deviations():
     return [(k, c.get(k)) for k, prod in _COMPARISON if _norm(c.get(k)) != _norm(prod)]
 
 
-def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir, pred_roots=None, archive_record=None):
+def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir, pred_roots=None, archive_record=None,
+               archive_write=None, stokes='IV'):
     """The engine child's environment (spec 7.3), built from config. core.legacy.run clears every inherited P3_* first; COMPARISON
     keys at their production values set nothing (their variables stay unset, as in the fleet). ``pred_roots``: where the
     engine finds the frame each archive copy supersedes (P3_ARCHIVE_PREDECESSOR_ROOTS; archive_predecessor_roots);
-    ``archive_record``: where it records each archive frame with the frame it superseded, as used (P3_ARCHIVE_RECORD)."""
+    ``archive_record``: where it records each archive frame with the frame it superseded, as used (P3_ARCHIVE_RECORD);
+    ``archive_write``: the run's archive_write(ctx) (None: search_inputs.ARCHIVE_WRITE) - False sets P3_ARCHIVE_WRITE=0;
+    ``stokes``: the child's, which names the size rule's product (size_rule.product)."""
     from exopipe.phase3.core import legacy
     from exopipe.phase3.core.record import Refusal
     c = _cfg()
@@ -514,15 +893,19 @@ def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir
         from exopipe.phase3.core.record import Refusal
         raise Refusal(str(e))
     env[_RR.AUDIT_ENV] = c.search_tables.SOLAR_AUDIT                               # B-02: the daytime gate's solar audit (G2 pin)
-    env.update(size_rule_env())                                                    # the size / axis rule, checked (R-GREGG-20261022-...)
+    env.update(size_rule_env(stokes))                                              # the size / axis rule, checked (R-GREGG-20261022-...)
     env[_RR.ELEV_EPOCH_ENV] = c.catalog_conform.DEEP_ELEV_EPOCH                    # B-02 step 3b: the floor's time, as the check's
     if env[_RR.ELEV_EPOCH_ENV] not in _RR.ELEV_EPOCHS:                             # refused here, not after the child's residuals
         raise Refusal(f'catalog_conform.DEEP_ELEV_EPOCH {env[_RR.ELEV_EPOCH_ENV]!r} is not one of {_RR.ELEV_EPOCHS} - REFUSING')
+    env[_RR.ELEV_FUNCTION_ENV] = c.catalog_conform.DEEP_ELEV_FUNCTION              # the floor's function: exact AltAz or the
+    if env[_RR.ELEV_FUNCTION_ENV] not in _RR.ELEV_FUNCTIONS:                       # formula (R-GREGG-20261219-ELEVATION-EXACT-...)
+        raise Refusal(f'catalog_conform.DEEP_ELEV_FUNCTION {env[_RR.ELEV_FUNCTION_ENV]!r} is not one of {_RR.ELEV_FUNCTIONS} - '
+                      f'REFUSING')
     if env[_RR.RULES_ENV] == 'once-in-search' and float(sd.ELEVATION_FLOOR_DEG) != float(c.catalog_conform.DEEP_ELEV_FLOOR_DEG):
         raise Refusal(f'search_detect.ELEVATION_FLOOR_DEG {sd.ELEVATION_FLOOR_DEG} (the detection masks) != catalog_conform.'   # B-02:
                       f'DEEP_ELEV_FLOOR_DEG {c.catalog_conform.DEEP_ELEV_FLOOR_DEG} (the search\'s floor per detection and the '   # one
                       f'check\'s): under the B-02 rules they are one floor - REFUSING')                                          # floor
-    if not si.ARCHIVE_WRITE:
+    if not (si.ARCHIVE_WRITE if archive_write is None else archive_write):
         env['P3_ARCHIVE_WRITE'] = '0'
     else:                                              # WAVE2 ARCHIVE-HEADER (decisions (3b), (7), 2026-11-27)
         if pred_roots:
@@ -567,15 +950,18 @@ def production_tree(path):
     return None
 
 
-def gate_g3(out):
+def gate_g3(out, archive=True):
     """Gate G3, the write roots of a run into ``out``: 'production' (the production work, attempt and archive roots:
     search_run.PRODUCTION_WORK_ROOT, PRODUCTION_ATTEMPT_ROOT, paths.PHASE3_ARCHIVE_ROOT) or 'scratch' (the run's own work
     root and <out>/archive_mirror). While paths.PRODUCTION_WRITES is False a --out under a production tree is refused - unless
     the run's own allowance key opens it (CFG.run_writes_allowed: a per-hour chain step's key in
     paths.PRODUCTION_WRITES_ALLOWED; R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED), and then
     every production root of the search must be open to it too (never a production --out with scratch attempts, never a
-    silent fallback). No key: the flag alone, as before."""
+    silent fallback). No key: the flag alone, as before. The archive comes with the records directory of its frame
+    quarantine: a run that may replace an archived frame must be able to quarantine it first. ``archive`` False (a run whose
+    engine never writes the archive: archive_write, --rebase-adopted): neither is one of the roots its key must open."""
     from exopipe.phase3.core.record import Refusal
+    from exopipe.phase3.lib.archive import quarantine as Q
     c = _cfg()
     if c.paths.PRODUCTION_WRITES:
         return 'production'
@@ -586,7 +972,13 @@ def gate_g3(out):
         raise Refusal(f'--out {out} is under the production tree {hit}, paths.PRODUCTION_WRITES is False and '
                       f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {c.allow_key!r} (gate G3); pass --out to your '
                       f'own root')
-    roots = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT)
+    real = os.path.realpath(out)
+    for r in (c.paths.PHASE3_ARCHIVE_ROOT, Q.records_root()):          # open to the key for the frames and their quarantine only
+        if (real + '/').startswith(os.path.realpath(r).rstrip('/') + '/'):
+            raise Refusal(f'gate G3: --out {out} is under {r}, which holds archived frames or the records of their quarantine, '
+                          f'never the output root of a run')
+    roots = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT) + (
+        (c.paths.PHASE3_ARCHIVE_ROOT, Q.records_root()) if archive else ())
     shut = [r for r in roots if not c.run_writes_allowed(r)]
     if shut:
         raise Refusal(f'gate G3: --out {out} is open to the allowance key {c.allow_key!r} but the production root(s) '
@@ -835,36 +1227,39 @@ def size_rule_frames():
     return {'MASTER_GEN': c.search_inputs.MASTER_GEN, 'REFINE_X2': bool(c.search_detect.REFINE_X2)}
 
 
-def size_rule_env():
+def size_rule_env(stokes='IV'):
     """The engine child's environment for the size / axis rule (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS):
-    search_detect.SIZE_RULE with, under 'envelope', its product checked (pinned md5, every Stokes and band class), the floors
+    search_detect.SIZE_RULE with, under 'envelope', the product of ``stokes`` checked (pinned md5, every band class), the floors
     (SIZE_FLOOR_BEAMS, AXIS_REMOVE: the rule's 1.5 / 1.5) and the imaging configuration the product was calibrated on
     (SIZE_ENVELOPE_FRAMES) - a Refusal otherwise (the preflight's gate and engine_env call it)."""
     from exopipe.phase3.core.record import Refusal
     from exopipe.phase3.lib.search import size_rule as SZ
     try:
-        return SZ.step_env_for('deep', size_rule_frames())
+        return SZ.step_env_for('deep', size_rule_frames(), stokes=stokes)
     except RuntimeError as e:
         raise Refusal(str(e))
 
 
-def base_size_refusal(base_attempt, label, cadence='deep'):
+def base_size_refusal(base_attempt, label, cadence='deep', lst=None, stokes='IV'):
     """The size / axis rule (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS): one attempt, one rule - None when an
-    append under the configured rule may extend ``base_attempt``, else the refusal's words (an attempt without the engine's
-    record, transients/Run_<label>/size_rule.json, was searched under 'production'; an unreadable record refuses)."""
+    append of ``stokes`` under the configured rule may extend ``base_attempt``, else the refusal's words (an attempt without the
+    engine's record, transients/Run_<label>/size_rule.json, was searched under 'production'; an unreadable record refuses).
+    10min: the configured rule is the LST's, search_sublst.SIZE_RULE_BY_LST[lst] (size_rule.lst_rule) - an append at an LST of the
+    envelope rule to an attempt searched under production's (or the reverse) refuses."""
     from exopipe.phase3.lib.search import size_rule as SZ
     try:
         have = SZ.read_run_record(os.path.join(base_attempt, 'transients', f'Run_{label}'))
-        want = SZ.configured_record(cadence)
+        want = SZ.configured_record(cadence, lst, stokes)
     except RuntimeError as e:
         return str(e)
     if SZ.same_rule(have, want):
         return None
-    sec = 'search_detect' if cadence == 'deep' else 'search_sublst'
+    if cadence == 'deep':
+        how = 'run it with --set search_detect.SIZE_RULE=production, or ' if have['rule'] == 'production' else ''
+    else:                 # the 10-minute rule is ruled per LST: the remedy is the cell searched under its LST's rule
+        how = f'{SZ.lst_key(lst)} is {want["rule"]!r}: '
     return (f'{os.path.basename(base_attempt.rstrip("/"))} was searched under the size rule {SZ._words(have)}; an append under '
-            f'{SZ._words(want)} would mix two rules in one attempt - '
-            + (f'run it with --set {sec}.SIZE_RULE=production, or ' if have['rule'] == 'production' else '')
-            + 're-search the cell (--fresh)')
+            f'{SZ._words(want)} would mix two rules in one attempt - ' + how + 're-search the cell (--fresh)')
 
 
 def pinned_inputs(stokes):
@@ -889,8 +1284,8 @@ def pinned_inputs(stokes):
         pin('v110 PA null profile', sf.PA_NULL, sf.PA_NULL_MD5, bool(sf.PA_NULL_REQUIRED))
     if c.search_detect.SIZE_RULE == 'envelope':                                   # the size / axis rule's calibration product
         from exopipe.phase3.lib.search import size_rule as SZ
-        pin('size envelope (the size / axis rule)', SZ.resolve(c.search_detect.SIZE_ENVELOPE), c.search_detect.SIZE_ENVELOPE_MD5,
-            True)
+        env_path, env_md5 = SZ.product('deep', stokes)
+        pin('size envelope (the size / axis rule)', SZ.resolve(env_path), env_md5, True)
     return out
 
 
@@ -973,7 +1368,7 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
     resume_probe=True (the --resume identity check): an incremental unit's base attempt is not re-resolved (after a publish
     the newest register row is the unit's own attempt) - its record's own base inputs are re-fingerprinted instead."""
     from exopipe.phase3.core import exclusions
-    from exopipe.phase3.core.record import NoInput, Refusal
+    from exopipe.phase3.core.record import NoInput, RefusedUntouched, Refusal
     c = _cfg()
     si = c.search_inputs
     f = {'notes': [], 'gates': []}
@@ -997,6 +1392,8 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         m = _ATT_RE.match(os.path.basename(att.rstrip('/')))
         if not m or (m['cell'], m['s']) != (item.cell, item.stokes):
             raise Refusal(f'{att} is not an attempt of {item.cell} Stokes {item.stokes}')
+        if _ATTS.pruned(att):                         # the fit reads the frame of every catalogue row
+            raise Refusal(f'{item.name}: {_ATTS.pruned_words(att)} - a replay fits and verifies on those files: REFUSING')
         runs = sorted(glob.glob(os.path.join(att, 'transients', 'Run_*')))
         if not runs:
             raise Refusal(f'{att}: no transients/Run_<label>/ (not a search attempt)')
@@ -1059,6 +1456,9 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         present = [d for d in item.dates if d in dates_i]
         live = [d for d in present if d in admitted]
         f['included'] = item.dates
+        why = rebase_nights_refusal(item, dates_i, ex, base)
+        if why:                                   # PR #289 review: a rebase never drops a night of the chain
+            raise Refusal(why)
         if not present:
             raise NoInput(f'{item.cell}: no epoch product for {", ".join(item.dates)} in {base}/subtracted (frames makes it)')
         if not live:
@@ -1077,11 +1477,12 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         if b:
             if not glob.glob(os.path.join(b, 'transients', f'Run_{ctx["label"]}')):
                 raise Refusal(f'{b}: no transients/Run_{ctx["label"]}/ to append to (label mismatch: --run {ctx["label"]})')
-            sup = superseded_by(b, item.cell, item.stokes, ctx['out']) if item.base != 'published' else None
-            if sup:                                   # the register's current attempt is another one: an append to this one
-                raise Refusal(f'{b} is superseded: the current published attempt of {item.cell} {item.stokes} is {sup} (the last '
-                              f'register row, production\'s rule - a drop patch <UTC>stdrop is registered after the attempt it '
-                              f'patched) - extending it would bring back what the later attempt removed; extend the current one')
+            if _ATTS.pruned(b):                       # an append publishes every image file of its base again
+                raise Refusal(f'{item.cell} {item.stokes}: {_ATTS.pruned_words(b)} - an append to it would publish an attempt '
+                              f'without them: REFUSING')
+            why = base_superseded_refusal(b, item, ctx, f)
+            if why:
+                raise Refusal(why)
             f['base_attempt'] = b
             # A night already searched in the base attempt would be appended twice; a night of the master's generation record
             # (weights.csv / HISTORY constituent: the nights the engine's input-provenance gate E15 admits) that the base did not
@@ -1091,7 +1492,9 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
             dup = sorted(set(live) & searched)
             readm = sorted((set(live) & generation_nights(base, m_i)) - searched)
             if dup or readm:
-                raise Refusal(f'{item.cell} {item.stokes}: ' + '; '.join(
+                # every night the unit names is searched and admitted: a done record of it is still true, and stays
+                kind = RefusedUntouched if set(dup) == set(item.dates) else Refusal
+                raise kind(f'{item.cell} {item.stokes}: ' + '; '.join(
                     ([f'{", ".join(dup)} already searched in {os.path.basename(b)} (an append would duplicate its rows)']
                      if dup else [])
                     + ([f'{", ".join(readm)} in the master\'s generation record: a re-admitted epoch is searched by a full '
@@ -1117,7 +1520,7 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
             if why:
                 raise Refusal(f'{item.cell} {item.stokes}: {why}')
             f['adopt_overlay'] = ov
-            why = base_size_refusal(b, ctx['label'])                             # the size / axis rule of the base attempt
+            why = base_size_refusal(b, ctx['label'], stokes=item.stokes)         # the size / axis rule of the base attempt
             f['gates'].append(('size rule of the base attempt', why is None, why or f'{c.search_detect.SIZE_RULE}, as the base'))
             if why:
                 raise Refusal(f'{item.cell} {item.stokes}: {why}')
@@ -1141,9 +1544,10 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         if not ok:
             f['notes'].append(f'{name} {path} {detail}: the engine proceeds as production does (recorded)')
     if c.search_detect.SIZE_RULE == 'envelope':                                   # the size / axis rule: its floors and the imaging
-        size_rule_env()                                                            # configuration of its product (a Refusal here,
+        from exopipe.phase3.lib.search import size_rule as SZ
+        size_rule_env(item.stokes)                                                 # configuration of its product (a Refusal here,
         f['gates'].append(('size rule: product, floors, imaging configuration', True,   # before the flows)
-                           f'{c.search_detect.SIZE_ENVELOPE} {size_rule_frames()}'))
+                           f'{SZ.product("deep", item.stokes)[0]} {size_rule_frames()}'))
     if not os.path.exists(c.search_detect.C50_TABLE):
         f['notes'].append(f'C50 table {c.search_detect.C50_TABLE} not on this node: c50_mjy written blank (B-44, as production)')
     # disk (a node condition, not a cell's fault: error, retried by the runner)
@@ -1219,7 +1623,7 @@ def input_paths(item, f):
         small.append(c.search_tables.SOLAR_AUDIT)
     if c.search_detect.SIZE_RULE == 'envelope':                                   # the size / axis rule's calibration product
         from exopipe.phase3.lib.search import size_rule as SZ
-        small.append(SZ.resolve(c.search_detect.SIZE_ENVELOPE))
+        small.append(SZ.resolve(SZ.product('deep', item.stokes)[0]))
     small += sorted(glob.glob(os.path.join(cf, f'PB_deep*_{item.scope}.fits')))
     small = [p for p in small if p and os.path.exists(p)]
     if f.get('base_attempt'):
@@ -1259,7 +1663,8 @@ def print_plan(item, f, stages, ctx):
                          + (f' (adopted: its overlay {f["adopt_overlay"]} laid into the copy)' if f.get('adopt_overlay') else ''))
         lines.append(f'   flow cache: {f["flow_state"]} ({f["n_flows"]} flows) in {f["cell_work"]}; GPU here: {f["gpu"]}')
         lines.append(f'   attempt staged under {ctx["attempts"]}/{item.cell}_{item.stokes}_<UTC>/, published to '
-                     f'{ctx["out"]}/attempts/; archive copies -> {ctx["archive_root"]}')
+                     f'{ctx["out"]}/attempts/; ' + (f'archive copies -> {ctx["archive_root"]}' if archive_write(ctx) else
+                                                       'the archive is not written (P3_ARCHIVE_WRITE=0)'))
     for g, ok, d in f['gates']:
         lines.append(f'   gate {g}: {"ok" if ok else "NOT OK"} ({d})')
     for n in f['notes']:
@@ -1318,15 +1723,16 @@ def run_launch(ctx):
 
 def archive_predecessor_roots(ctx):
     """WAVE2 ARCHIVE-HEADER (the refactor chat's decisions (3b) and (6a), 2026-11-27): where the engine finds the frame each
-    archive copy supersedes, in order - the run's archive root (the frame in place: one written earlier in this launch,
-    replaced in place), then this launch's own quarantine round (run_launch: the run's fixed launch, never a stage's state -
-    where the pre-search quarantine moved the frames, in this run or an earlier run of the launch) and, when the run's archive
+    archive copy supersedes, in order - the run's archive root (the frame in place: in a scratch run's mirror only, detect
+    refuses one in the production archive), then this launch's own quarantine rounds, the newest first (run_launch: the run's
+    fixed launch, never a stage's state - where the pre-search quarantine moved the frames, in this run or an earlier run of
+    the launch) and, when the run's archive
     root is the window's mirror, the production archive's frame in place (read only: the frame production's launch would move
     into its round, never moved in the window). Never an older round (Run_SEARCH_QUARANTINE_20261004 .. 20261113): a frame with
     no predecessor validates on its own."""
     from exopipe.phase3.lib.archive import quarantine as Q
     arch, prod = ctx['archive_root'], _cfg().paths.PHASE3_ARCHIVE_ROOT
-    roots = [arch, Q.quarantine_root(arch, run_launch(ctx)[1])]
+    roots = [arch] + [Q.quarantine_root(arch, r) for r in reversed(Q.launch_rounds(arch, run_launch(ctx)[1]))]
     if os.path.realpath(arch) != os.path.realpath(prod):
         roots.append(prod)
     return roots
@@ -1335,26 +1741,51 @@ def archive_predecessor_roots(ctx):
 ARCHIVE_RECORD = 'archive_record.csv'      # in the attempt: the engine's record of each archive frame and the frame it superseded
 
 
+def archive_write(ctx):
+    """Whether this run's engine writes the archive: search_inputs.ARCHIVE_WRITE, and never in a --rebase-adopted run
+    (ctx['rebase']: the frames of its re-appended nights are already archived by the chain's own appends; rebase_frames)."""
+    return bool(_cfg().search_inputs.ARCHIVE_WRITE) and not ctx.get('rebase')
+
+
+def writes_production_archive(ctx):
+    """Whether the frames of this run go to the production archive (gate G3 'production': the flag, or the run's own key)."""
+    return os.path.realpath(ctx['archive_root']) == os.path.realpath(_cfg().paths.PHASE3_ARCHIVE_ROOT)
+
+
+def supersedes(item, f):
+    """The archived search frames a unit is about to replace (quarantine.select_frames): every one of the (cell, Stokes) for
+    a fresh attempt, those of the nights it writes for an append (left by an earlier try that did not publish: preflight
+    refuses a night its base attempt holds). An append writes the listed nights that are admitted (f['admitted'], preflight): the
+    frames of a listed night that is excluded or has no epoch product are not replaced, and stay."""
+    return [d for d in item.dates if d in f['admitted']] if item.mode == 'incremental' else 'cell'
+
+
 def stage_quarantine(u, item, ctx, f):
-    """Archive's frame quarantine before a FRESH attempt (decision 6, group 10). Window: plan only."""
+    """Archive's frame quarantine before the engine writes the archive (decision 6, group 10): the frames the unit is about to
+    replace (supersedes). A scratch run plans only."""
     from exopipe.phase3.lib.archive import quarantine as Q
     c = _cfg()
+    if not archive_write(ctx):
+        u.note('quarantine skipped: this run does not write the archive (search_inputs.ARCHIVE_WRITE False), it replaces nothing')
+        return
     launch, rnd = run_launch(ctx)                   # the run's fixed launch: Run_SEARCH_QUARANTINE_<launch date>, a NEW round
     u.meta.update(launch_epoch=launch, quarantine_round=rnd)
-    if c.paths.PRODUCTION_WRITES:
+    if writes_production_archive(ctx):
         # the archive step's quarantine (lib/archive/quarantine.py): the port of production's move loop, recorded in this unit
-        # with its gates (G2, G7 precheck, the round gate) and the round's manifest of record under archive.RECORDS_ROOT
-        # (never paths.OPS_ROOT); the writer claim (G12) is the search's own cell lock
-        Q.quarantine_for_search(u, item.cell, item.stokes, launch, rnd, apply=True, check_writer=False,
+        # with its gates (G2: the flag or this run's key, G7 precheck, the round gate) and the round's manifest of record under
+        # archive.RECORDS_ROOT (never paths.OPS_ROOT); the writer claim (G12) is the search's own cell lock
+        Q.quarantine_for_search(u, item.cell, item.stokes, launch, rnd, apply=True, check_writer=False, supersedes=supersedes(item, f),
                                 log=os.path.join(ctx['out'], '_records', 'search', 'logs', f'{item.name}.quarantine.log'))
         return
-    # window: the frames production WOULD move (p3s5_quarantine_frames.py:50-51), nothing moved; the round gate read only
+    # a scratch run: the frames a production run would move, nothing moved; the round gate read only
     arch = c.paths.PHASE3_ARCHIVE_ROOT
+    old = Q.select_frames(arch, c.paths.ARCHIVE_RUN, item.cell, item.stokes, launch, supersedes(item, f))
+    if not old and item.mode == 'incremental':
+        u.note(f'quarantine (plan only): no archived search frame of {", ".join(supersedes(item, f))} in place')
+        return
+    rnd = Q.free_round(arch, rnd, old)
     Q.round_gate(arch, rnd, launch, Q.round_records_dir(arch, rnd), create=False)
     qroot = Q.quarantine_root(arch, rnd)
-    old = [p for p in sorted(glob.glob(os.path.join(arch, item.lst, '*', c.paths.ARCHIVE_RUN, item.scope, item.stokes, 'deep',
-                                                    '*.fits')))
-           if '_msub' in os.path.basename(p) and os.path.getmtime(p) < launch]
     plan = os.path.join(ctx['out'], 'quarantine_plan', f'{item.name}.csv')
     os.makedirs(os.path.dirname(plan), exist_ok=True)
     with open(plan + '.part', 'w', newline='') as fh:
@@ -1365,9 +1796,24 @@ def stage_quarantine(u, item, ctx, f):
                         time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(os.path.getmtime(p))), item.cell, item.stokes, launch])
     os.replace(plan + '.part', plan)
     u.add_output(plan, 'csv_table', required_columns=('path', 'dest', 'bytes'))
-    u.note(f'quarantine (window, plan only): {len(old)} archive frame(s) older than the launch epoch would be moved to '
+    u.note(f'quarantine (plan only): {len(old)} archive frame(s) this unit replaces would be moved to '
            f'{qroot} (a production run moves them with lib.archive.quarantine.quarantine_for_search; manifest of record '
            f'{os.path.join(Q.round_records_dir(arch, rnd), item.cell + "_" + item.stokes + ".csv")})')
+
+
+def refuse_frames_in_place(item, ctx, f):
+    """No frame of the production archive is replaced in place: a unit whose engine writes there refuses while a frame it would
+    replace (supersedes) is still there - the quarantine stage did not run (--stages), or could not act."""
+    from exopipe.phase3.core.record import Refusal
+    from exopipe.phase3.lib.archive import quarantine as Q
+    if not (archive_write(ctx) and writes_production_archive(ctx)):
+        return
+    inplace = Q.select_frames(ctx['archive_root'], _cfg().paths.ARCHIVE_RUN, item.cell, item.stokes, run_launch(ctx)[0],
+                              supersedes(item, f))
+    if inplace:
+        raise Refusal(f'{item.cell} {item.stokes}: {len(inplace)} archived search frame(s) this unit would replace are in place, '
+                      f'e.g. {inplace[0]} - the quarantine stage moves them first (--stages quarantine,...); REFUSED before the '
+                      f'first frame is written')
 
 
 def stage_detect(u, item, ctx, f):
@@ -1375,6 +1821,7 @@ def stage_detect(u, item, ctx, f):
     from exopipe.phase3.core import legacy
     from exopipe.phase3.core.record import NoInput, Refusal
     c = _cfg()
+    refuse_frames_in_place(item, ctx, f)          # before anything is copied or searched
     label = ctx['label']
     tag = _utc_tag()
     attempt = os.path.join(ctx['attempts'], f'{item.cell}_{item.stokes}_{tag}')
@@ -1388,8 +1835,19 @@ def stage_detect(u, item, ctx, f):
             if bad:
                 raise Refusal(f'{item.cell} {item.stokes}: the archived attempt {f["base_attempt"]} differs from its adoption '
                               f'({ov}) on {len(bad)} record file(s): ' + '; '.join(bad[:3]) + ' - REFUSING')
+        # the publish links the image files carried over from the base instead of copying them back (attempt_files): only from
+        # an attempt beside the one to be published, never from an archived one (the first append on an adoption), never in a
+        # rebase. Then two files per candidate need not be on the node at all, when this run publishes (f['publish'], run_unit)
+        beside = item.rebase is None and not ov and os.path.realpath(os.path.dirname(f['base_attempt'].rstrip('/'))) == \
+            os.path.realpath(os.path.join(ctx['out'], 'attempts'))
+        skip = shutil.ignore_patterns('fit_positions*', 'verify_report*', '*.lock', AF.LINKS_RECORD)
+        less, left = AF.not_staged(f['base_attempt'], label, item.stokes) if beside and f.get('publish') else (None, None)
+        t_copy = time.time()
         shutil.copytree(f['base_attempt'], attempt, symlinks=True,
-                        ignore=shutil.ignore_patterns('fit_positions*', 'verify_report*', '*.lock'))
+                        ignore=(lambda d, names: set(skip(d, names)) | less(d, names)) if less else skip)
+        if beside:
+            f['carried'] = AF.carried(f['base_attempt'].rstrip('/'), attempt, label, item.stokes, left=left)
+        u.meta['staged_s'] = round(time.time() - t_copy, 1)       # the copy of the base to the node
         links = append_links(attempt, label, item)
         if links:                                 # a write there would go through the link, into the base (the archive)
             raise Refusal(f'{item.cell} {item.stokes}: {len(links)} path(s) of the staged copy {attempt} that the search writes '
@@ -1417,12 +1875,17 @@ def stage_detect(u, item, ctx, f):
     tmpd = os.path.join(ctx['tmp'], item.name + '_' + tag)
     os.makedirs(tmpd, exist_ok=True)
     etmp = engine_tmpdir(c.search_run.ENGINE_TMP_ROOT, f'{item.cell}_{item.stokes}')     # short: AF_UNIX socket paths
-    f['archive_pred_roots'] = archive_predecessor_roots(ctx) if c.search_inputs.ARCHIVE_WRITE else None
-    if c.search_inputs.ARCHIVE_WRITE:
+    aw = archive_write(ctx)
+    f['archive_pred_roots'] = archive_predecessor_roots(ctx) if aw else None
+    if aw:
         u.meta.update(launch_epoch=run_launch(ctx)[0], quarantine_round=run_launch(ctx)[1])
-    f['archive_record'] = os.path.join(attempt, ARCHIVE_RECORD) if c.search_inputs.ARCHIVE_WRITE else None
+    f['archive_record'] = os.path.join(attempt, ARCHIVE_RECORD) if aw else None
     env = engine_env(os.path.dirname(f['base']), attempt, ctx['flow_root'], label, ctx['archive_root'], etmp,
-                     pred_roots=f['archive_pred_roots'], archive_record=f['archive_record'])
+                     pred_roots=f['archive_pred_roots'], archive_record=f['archive_record'],
+                     stokes=item.stokes, archive_write=aw)
+    if ctx.get('rebase') and env.get('P3_ARCHIVE_WRITE') != '0':      # --rebase-adopted never writes the archive
+        raise Refusal(f'{item.cell} {item.stokes}: a rebase step\'s engine environment has P3_ARCHIVE_WRITE '
+                      f'{env.get("P3_ARCHIVE_WRITE")!r}, not \'0\' - REFUSING (the archive is never written by a rebase)')
     spec = dict(lst=item.lst, scope=item.scope, cell=item.cell, label=label, stokes=item.stokes, cadence=c.search.CADENCE,
                 included_dates=item.dates if item.mode == 'incremental' else None, markers=list(c.search.REFUSAL_MARKERS),
                 result=os.path.join(tmpd, 'result.json'))
@@ -1484,6 +1947,11 @@ def stage_detect(u, item, ctx, f):
         u.meta['frame_noise'] = _RR.frame_noise_summary(fn, item.stokes)
         u.meta['b02_conventions'] = {k: env.get(_RR.ELEV_EPOCH_ENV) if k == 'DEEP_ELEV_EPOCH' else c.catalog_conform.DEEP_ELEV_FLOOR_DEG
                                      for k in ('DEEP_ELEV_EPOCH', 'DEEP_ELEV_FLOOR_DEG')}
+        u.meta['b02_conventions']['DEEP_ELEV_FUNCTION'] = env.get(_RR.ELEV_FUNCTION_ENV)   # provenance: the function the engine
+        # judged with (always set: engine_env refuses without it); a unit recorded before 2026-12-19 has none = 'formula'
+        u.meta['b02_conventions']['DEEP_TABLE_CLAMP_MIN_DEG'] = c.catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG   # provenance: a row
+        # the exact floor keeps below every band was judged by the 25-35 deg table (removal_rules.deep_table_key), down to this
+        # formula elevation; a unit without it judged such a row by the all-elevation table
 
 
 def _fit_frame(job):
@@ -1617,6 +2085,29 @@ def unaccounted_epochs(item, f):
     return sorted(cand - img - mine - extraction)
 
 
+IMAGE_NOT_FOUND = 'wideband {stokes} image not found'   # lib/search/wideband_admission.image_findings' reason, as written
+
+
+def append_images_missing(item, f):
+    """The nights of an append (an incremental step's own nights, item.dates) that the engine's wideband member admission refused
+    from this Stokes' search because the night's own wideband image of that Stokes was not found (refusals/
+    <cell>_wbmember_excluded.csv, reason IMAGE_NOT_FOUND). The engine still writes such a night's image row (no detections) and
+    its frame, so a published append holds the night as searched and no later run appends it again (perhour_done; preflight
+    refuses "already searched"): 23h Red I 2026-12-12, refused at its append 2026-12-15T22:44Z and published with 0 candidates,
+    never searched until a rebase. stage_verify refuses such an append instead; the hour then ends cells-refused, and the unit
+    runs again only on `run retry` (nothing retries it automatically; PR #289 review). A
+    member subband failing the admission is a verdict on the night and stays a refusal row; a missing image is not. [] for any
+    other mode."""
+    if item.mode != 'incremental' or not item.dates:
+        return []
+    p = os.path.join(f['attempt'], 'transients', f'Run_{f["label"]}', 'refusals', f'{item.cell}_wbmember_excluded.csv')
+    if not os.path.exists(p):
+        return []
+    want, nights = IMAGE_NOT_FOUND.format(stokes=item.stokes), set(item.dates)
+    with open(p, newline='') as fh:
+        return sorted({r[2] for r in csv.reader(fh) if len(r) >= 6 and r[2] in nights and r[5] == want})   # want names the Stokes
+
+
 def outputs_of(item, ctx, f, fit_csv=None):
     """[(path, product class, test context)] of a staged / replayed attempt."""
     att, label, cell, S = f['attempt'], f['label'], item.cell, item.stokes
@@ -1643,7 +2134,9 @@ def outputs_of(item, ctx, f, fit_csv=None):
     for p in sorted(glob.glob(os.path.join(rd, 'refusals', f'{cell}_*_excluded.csv'))):
         out.append((p, 'refusal_record', {}))
     if os.path.isdir(os.path.join(rd, 'candidates')):
-        out.append((os.path.join(rd, 'candidates'), 'candidate_stamps', {}))
+        left = (f.get('carried') or {}).get('not_staged')
+        out.append((os.path.join(rd, 'candidates'), 'candidate_stamps',
+                    {'not_staged': {os.path.basename(p) for p in left}} if left else {}))
     ss = os.path.join(rd, 'sigstack', f'{cell}_{S}_sigstack.fits')
     if os.path.exists(ss):
         out.append((ss, 'noise_map', {}))
@@ -1744,6 +2237,11 @@ def stage_verify(u, item, ctx, f, outs, sides, raise_on_fail=True):
         sv.append(('search.unaccounted_epochs', mode == 'record' or not un, len(un),
                    (f'{len(un)} admitted epoch(s) with no image row and no refusal row: {un[:6]}' if un else 'none')
                    + (' (recorded, search.UNACCOUNTED_EPOCHS=record)' if un and mode == 'record' else '')))
+        miss = append_images_missing(item, f)
+        sv.append(('search.append_night_image_found', not miss, len(miss),
+                   (f'{len(miss)} appended night(s) whose own wideband {item.stokes} image the member admission did not find: '
+                    f'{miss[:6]} - REFUSING (published, the night would hold an image row and no search, and no later run '
+                    f'would append it; refused, the hour ends cells-refused and `run retry` runs it again)') if miss else 'none'))
     for name, ok, val, det in sv:
         u.check(name, ok, val, det)
         if not ok and not u.run.waived(name):
@@ -1760,15 +2258,15 @@ def stage_verify(u, item, ctx, f, outs, sides, raise_on_fail=True):
     return results
 
 
-def _copy_into(src, dst):
+def _copy_into(src, dst, place_link=None):
     """A directory: core/placement.copy_tree into a new ``dst`` - every file copied and checked against its source (size,
     md5) before it is placed, every new directory by its parent's rule (never copytree's copy2 mode and ACL); a failure
     removes the partial tree and refuses. A file: core/placement.copy - copied to a temporary file beside ``dst``, checked,
     then placed with the replaced file's group, mode and ACL or the directory's rule for a new one (never src's). Both keep
     src's file times as copy2 gave them; a copy that differs (CopyNotVerified) or a placement refusal (PlacementRefusal)
-    leaves no temporary file."""
+    leaves no temporary file. ``place_link``: copy_tree's (a directory only)."""
     if os.path.isdir(src):
-        placement.copy_tree(src, dst, times=True)
+        placement.copy_tree(src, dst, times=True, place_link=place_link)
     else:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         placement.sweep([dst])              # a killed earlier copy's temporary file (not modified for an hour)
@@ -1796,6 +2294,7 @@ def stage_publish(u, item, ctx, f, sides=()):
         shutil.rmtree(dest + '.part')           # cell lock): this unit's own scratch
         u.note(f'publish: a killed earlier run\'s unpublished {dest}.part removed before the copy')
     os.makedirs(dest + '.part')
+    links = AF.Links(att, dest + '.part', f['carried']) if f.get('carried') else None
     from exopipe.phase3.lib.search import removal_rules as RR
     names = [f'Run_{label}', 'transients', f'{item.cell}.log', f'{item.cell}.base.log', f'{item.cell}.inc.log',
              'fit_positions.csv', 'fit_positions_summary.json', f'pbcorr_missing_{item.lst}_{item.scope}.csv',
@@ -1805,12 +2304,20 @@ def stage_publish(u, item, ctx, f, sides=()):
     try:
         for n in names:
             if os.path.exists(os.path.join(att, n)):
-                _copy_into(os.path.join(att, n), os.path.join(dest + '.part', n))
+                _copy_into(os.path.join(att, n), os.path.join(dest + '.part', n), place_link=links and links.place)
                 done.append(n)
-    except placement.PlacementRefusal as e:    # nothing published: the partial copy (this call's own directory) goes
+        if links is not None:                   # the files not staged, the record of the links, its content test before the publish
+            links.place_not_staged()
+            ok, _n, why = AF.links_test(links.write(os.path.basename(dest)), base=f['carried']['base'], publishing=True)
+    except (placement.PlacementRefusal, OSError) as e:    # nothing published: the partial copy (this call's own directory) goes
         shutil.rmtree(dest + '.part', ignore_errors=True)
         raise placement.PlacementRefusal(f'{e} - the attempt is not published: {dest}.part (with {done or "nothing"} copied '
                                          f'before it) removed') from e
+    if links is not None:
+        f['links'] = links.summary()
+        if not ok:
+            shutil.rmtree(dest + '.part', ignore_errors=True)
+            raise Refusal(f'{AF.LINKS_RECORD}: {why} - the attempt is not published: {dest}.part removed')
     placed = []
     try:                                        # the side products, before the attempt is published
         for p, final in sides:
@@ -1824,13 +2331,24 @@ def stage_publish(u, item, ctx, f, sides=()):
     return dest
 
 
-def register_row(out, item, att_tag):
+def register_row(out, item, att_tag, dest=None):
+    """Append the row of the published attempt ``att_tag`` to <out>/published_<S>.csv under its lock. A rebase step
+    (item.rebase) whose chain register is this one is checked again under the lock (rebase_head_moved): a register that moved
+    between the check before the publish and here refuses, the published ``dest`` named with how to recover."""
+    from exopipe.phase3.core.record import Refusal
     p = os.path.join(out, f'published_{item.stokes}.csv')
     with open(p + '.lock', 'w') as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        with open(p, 'a') as fh:
-            fh.write(f'{item.cell},{_host()},{att_tag}\n')
-        fcntl.flock(lk, fcntl.LOCK_UN)
+        try:
+            if item.rebase is not None and os.path.realpath(item.rebase['register']) == os.path.realpath(p):
+                why = rebase_head_moved(item)
+                if why:
+                    raise Refusal(f'{why}; {dest} was published before the register moved and has no row: move it out of '
+                                  f'{os.path.dirname(dest or p)} (e.g. to {dest}.unregistered)')
+            with open(p, 'a') as fh:
+                fh.write(f'{item.cell},{_host()},{att_tag}\n')
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
     return p
 
 
@@ -1868,10 +2386,15 @@ def _legacy_code_changed(rec):
 def run_unit(u, item, stages, ctx):
     from exopipe.phase3.core.record import Refusal
     c = _cfg()
+    if item.mode == 'rebase':
+        u.meta['mode'] = item.mode
+        return run_rebase(u, item, stages, ctx)
     f = preflight(item, ctx, u=u, fix=not ctx['dry_run'])
     u.meta.update(mode=item.mode, notes_preflight=f['notes'], gates=[list(g) for g in f['gates']])
     for n in f['notes']:
         u.note(n)
+    if f.get('base_attempt'):
+        u.meta['base_attempt'] = f['base_attempt']
     if ctx['dry_run'] or stages == ['preflight']:
         print_plan(item, f, stages, ctx)
         return f
@@ -1908,15 +2431,13 @@ def run_unit(u, item, stages, ctx):
         return f
     add_inputs(u, item, f)
     if 'quarantine' in stages:
-        if item.mode == 'incremental':
-            u.note('quarantine skipped: an incremental attempt appends to its base (p3s4_incremental_fleet.sh does not quarantine)')
-        else:
-            stage_quarantine(u, item, ctx, f)
+        stage_quarantine(u, item, ctx, f)
     if 'detect' not in stages and 'quarantine' in stages and set(stages) <= {'preflight', 'quarantine'}:
         return f                      # --stages quarantine alone: the launch's quarantine; a later run of it detects
     if 'detect' not in stages:
         raise Refusal('stages without detect operate on an existing attempt: give --replay-attempt DIR|published '
                       '(read-only replay of fit/verify)')
+    f['publish'] = 'publish' in stages
     stage_detect(u, item, ctx, f)
     after_detect(u, item, ctx, f, stages)
     return f
@@ -1949,11 +2470,22 @@ def after_detect(u, item, ctx, f, stages):
                                if os.path.isfile(q) and q != p]
                     tctx = dict(tctx, catalog=os.path.join(dest, 'transients', f'Run_{f["label"]}', 'master_catalog.csv'))
             side_pairs.append((p, final, cls, tctx))
+        if item.rebase is not None:             # --rebase-adopted: onto the current attempt it planned from only
+            why = rebase_head_moved(item)
+            if why:
+                from exopipe.phase3.core.record import Refusal
+                raise Refusal(why)
+        t_pub = time.time()
         dest = stage_publish(u, item, ctx, f, sides=copies)
+        u.meta['published_s'] = round(time.time() - t_pub, 1)
         pairs = [(p, os.path.join(dest, os.path.relpath(p, f['attempt'])), cls, dict(tctx, attempt=dest)
-                  if cls == 'detection_positions' else tctx) for p, cls, tctx in outs] + side_pairs
+                  if cls == 'detection_positions' else {} if cls == 'candidate_stamps' else tctx)     # published: every file is there
+                 for p, cls, tctx in outs] + side_pairs
         record_outputs(u, pairs, verified)
-        reg = register_row(ctx['out'], item, f['att_tag'])
+        if f.get('links'):                      # the published attempt's own record, tested where it is now
+            u.meta['links'] = f['links']
+            u.add_output(os.path.join(dest, AF.LINKS_RECORD), 'attempt_links', base=f['carried']['base'])
+        reg = register_row(ctx['out'], item, f['att_tag'], dest=dest)
         u.meta.update(attempt=dest, register=reg)
         ctx.setdefault('published', {}).setdefault(item.cell, set()).add(item.stokes)
     else:
@@ -1962,6 +2494,53 @@ def after_detect(u, item, ctx, f, stages):
         u.meta['attempt'] = f['attempt']
         u.note('not published (publish not among the stages): outputs recorded in node-local scratch')
     return f
+
+
+def prune_superseded(u, item, ctx):
+    """After an append: every attempt of the chain older than the rollback loses its image files (attempt_files.prune;
+    search_run.PRUNE_SUPERSEDED, PRUNE_HOLD_FILE). ``u``: the append's unit, ENDED - its record is on disk before the first file
+    goes, so a run stopped during the removal leaves a done append, which its rerun lets stand, and the next append finishes
+    the removal. Only after an append that is done with every content test passed, never in a rebase or a full search. Under
+    the cell lock, taken anew: while another search of the cell holds it nothing is removed. What it did, or why not, is printed
+    and added to the unit's record (meta.pruned); it never fails the append."""
+    c = _cfg()
+    dest, reg = u.meta.get('attempt'), u.meta.get('register')
+    if not reg or item.mode != 'incremental' or item.rebase is not None or not c.search_run.PRUNE_SUPERSEDED:
+        return
+    label = ctx['label']
+    try:
+        if u.status != 'done' or u.failed_tests():
+            done = [dict(attempt=None, pruned=False, why=f'this append ended {u.status}'
+                         + (', a content test failed' if u.failed_tests() else '') + ': nothing removed')]
+        else:
+            with cell_lock(ctx, item, wait=False) as held:
+                done = AF.prune(ctx['out'], reg, label, item.cell, item.stokes, os.path.basename(dest), item.lst,
+                                os.path.join(c.paths.OPS_ROOT, c.search_run.PRUNE_HOLD_FILE),
+                                lambda a: _nights(a, label, item.stokes), by=u.run.run_id) if held else \
+                    [dict(attempt=None, pruned=False, why='another search of the cell runs: left to the next append')]
+        u.meta['pruned'] = done
+        for r in done:
+            print(f'{item.name}: ' + (f'PRUNED {r["attempt"]}: {r["files"]} image files in {r["folders"]} directories '
+                                      f'removed in {r["seconds"]} s'
+                                      + (f', {r["kept_images"]} kept for the night directory of {", ".join(r["kept_for"])}'
+                                         if r.get('kept_for') else '') if r['pruned'] else
+                                      f'NOT PRUNED {r["attempt"] or ""}: {r["why"]}'), flush=True)
+        if done:
+            _add_to_record(u, pruned=done)
+    except Exception as e:          # noqa: BLE001 - the append is published, registered and recorded: it stands
+        print(f'{item.name}: the removal of superseded image files, or its entry in the record, failed '
+              f'({type(e).__name__}: {e}); the append stands', flush=True)
+
+
+def _add_to_record(u, **meta):
+    """Add ``meta`` to the record on disk of the ended unit ``u``, which this run wrote: every other field as it is. Raises, the
+    record as it was, when the record there is not this run's or cannot be written."""
+    from exopipe.phase3.core import record
+    p = record.record_path(u.run.out_root, u.run.step, u.name)
+    rec = record.load_record(u.run.out_root, u.run.step, u.name)
+    if (rec or {}).get('run_id') != u.run.run_id:
+        raise RuntimeError(f'{p} is not the record this run wrote')
+    record.atomic_write_json(p, dict(rec, meta=dict(rec['meta'], **meta)), durable=True, place=False)
 
 
 def hygiene(ctx, cell):
@@ -1998,8 +2577,14 @@ def run(args, run):
         raise Refusal(f'--adopt-write is a switch of --stages {AD.STAGE} only; this run lists {listed or "all stages"}')
     stages = [GP.BACKFILL_STAGE] if backfill else [AD.STAGE] if adopt else resolve_stages(args, c.search.STAGES)
     out = os.path.abspath(run.out_root)
+    rebase = bool(getattr(args, 'rebase_adopted', False))
+    if rebase and (backfill or adopt):
+        raise Refusal(f'--rebase-adopted runs the search\'s own stages, not --stages {",".join(listed)}')
+    if rebase and run.resume:
+        raise Refusal('--rebase-adopted with --resume: a rebase is one unit per cell and Stokes, planned anew from the chain '
+                      'register each time (a refused or failed one publishes nothing)')
     try:
-        roots_mode = gate_g3(out)              # gate G3: the flag, or the run's per-hour allowance key
+        roots_mode = gate_g3(out, archive=not rebase)   # gate G3: the flag, or the run's allowance key (a rebase: no archive)
     except Refusal:
         run.no_records = True                  # nothing at all under a production tree (not even the run summary)
         raise
@@ -2042,23 +2627,105 @@ def run(args, run):
                attempts=attempts, flow_root=flow_root, tmp=tmp, archive_root=archive_root, dry_run=run.dry_run,
                flow_from=getattr(args, 'deep_flow_from', None), keep_work=getattr(args, 'deep_keep_work', False),
                label=args.run_label or c.search.RUN_LABEL, roots=roots_table(), t0=t0,
-               redo_only=roots_mode == 'production' and perhour_redo(args))      # a scratch --out writes nothing of production's
-    if not run.dry_run and stages != ['preflight'] and ('quarantine' in stages or
-                                                      ('detect' in stages and c.search_inputs.ARCHIVE_WRITE)):
+               redo_only=roots_mode == 'production' and perhour_redo(args),      # a scratch --out writes nothing of production's
+               rebase=rebase, rebase_out=default_out(args) if rebase else None)  # a rebase reads this host's chain register
+    if not run.dry_run and stages != ['preflight'] and (('quarantine' in stages and not rebase) or
+                                                      ('detect' in stages and archive_write(ctx))):   # a rebase: neither
         launch, rnd = run_launch(ctx)              # ONCE, before any unit: every unit takes this launch and round
         print(f'search deep: launch epoch {launch} ({time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(launch))}), quarantine '
               f'round {rnd} - fixed for this run', flush=True)
     if not run.dry_run:
         for d in (attempts, flow_root, tmp):
             os.makedirs(d, exist_ok=True)
+    groups = cell_groups(items)
+    workers = unit_workers(args, run, stages, groups)
     print(f'search deep: {len(items)} unit(s); stages {",".join(stages)}; out {out}; work {work}; label {ctx["label"]}; '
           f'engine literals {len(engine_literals())} = config', flush=True)
     refused = 0
+    if workers > 1:                                # cells in parallel, each cell's units in turn (run_cells_parallel)
+        run_cells_parallel(run, ctx, groups, stages, roots_mode, workers)
+    else:
+        for g in groups:
+            refused += run_cell(run, ctx, g, stages, roots_mode)
+    if run.dry_run or stages == ['preflight']:      # plans: 'planned' counts as done; errors and refusals keep their exit
+        st = [u.status for u in run.units]
+        if 'error' in st:
+            return 1
+        if refused:
+            return 2
+        return 3 if st and all(s == 'no-input' for s in st) else 0
+    return None
+
+
+# =====================================================================================================================
+# the units of one cell, and cells in parallel (search_run.UNIT_WORKERS)
+# =====================================================================================================================
+
+def cell_groups(items):
+    """The run's units as [[the units of one cell, in run order]], cells in run order: each run of consecutive units of
+    one cell is a group (plan_items lists a cell's units together, Stokes in search.STOKES_ORDER: V before I)."""
+    import itertools
+    return [list(g) for _cell, g in itertools.groupby(items, key=lambda it: it.cell)]
+
+
+UNIT_WORKERS_MAX = 6        # a ceiling for --workers: at most 6 Lustre-heavy workers per node (site policy)
+
+
+def mem_available_gib(path='/proc/meminfo'):
+    """This node's MemAvailable (``path``: /proc/meminfo, in kB) in GiB, or None when it cannot be read."""
+    try:
+        with open(path) as fh:
+            for ln in fh:
+                if ln.startswith('MemAvailable:'):
+                    return int(ln.split()[1]) / 2 ** 20
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def unit_workers(args, run, stages, groups):
+    """How many cells run at once: --workers, else search_run.UNIT_WORKERS, never more than the cells. One (the serial loop)
+    for a plan (--dry-run, --stages preflight: their units' statuses are set after the unit) and when a cell would be in
+    two groups (never from plan_items: its two groups would race for the cell lock and its V-before-I order)."""
+    from exopipe.phase3.core.record import Refusal
+    n = getattr(args, 'workers', None)
+    n = _cfg().search_run.UNIT_WORKERS if n is None else n          # --workers 0 is refused, never the default
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        raise Refusal(f'search --tier deep: workers {n!r} is not a whole number - REFUSED') from None
+    if not 1 <= n <= UNIT_WORKERS_MAX:
+        raise Refusal(f'search --tier deep: {n} workers; 1 to {UNIT_WORKERS_MAX} (each runs one cell\'s units; at most '
+                      f'{UNIT_WORKERS_MAX} Lustre-heavy workers per node) - REFUSED')
+    if run.dry_run or stages == ['preflight'] or len(groups) < 2:
+        return 1
+    cells = [g[0].cell for g in groups]
+    if len(set(cells)) != len(cells):
+        print(f'search deep: a cell in two unit groups ({sorted(c for c in set(cells) if cells.count(c) > 1)[:3]}): '
+              f'the units run in turn', flush=True)
+        return 1
+    return min(n, len(groups))
+
+
+def _unit_meta(it):
+    """The meta of item ``it``'s unit record (run_cell; _killed_unit)."""
+    return dict(tier=TIER, cell=it.cell, stokes=it.stokes, mode=it.mode)
+
+
+def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
+    """The units of one cell in run order (V before I), each under the cell lock, then the cell's hygiene: the serial
+    loop's body. ``report`` (a cell worker's, _cell_worker): report() before each unit, report(u) as unit ``u`` opens, stands
+    or is skipped by --resume. Returns the number of units refused."""
+    c = _cfg()
+    out = ctx['out']
+    refused = 0
 
     def _cell_end(it):                             # the cell's last unit: its flow work goes (hygiene) on every path
-        if not run.dry_run and (it is items[-1] or items[items.index(it) + 1].cell != it.cell):
+        if not run.dry_run and it is cell_items[-1]:
             hygiene(ctx, it.cell)
-    for it in items:
+    report = report or (lambda u=None: None)
+    for it in cell_items:
+        report()
         if run.upstream_refused(it.name, tier=TIER, cell=it.cell, stokes=it.stokes):   # refused upstream (core/record.py)
             continue
         # the per-hour deep search into the production roots (the per-hour key: the chain's own step, rerun by `run retry`, or a
@@ -2067,10 +2734,16 @@ def run(args, run):
                  and getattr(c, 'allow_key', None) == PERHOUR_KEY else None)
         if _done:
             print(f'per-hour rerun {it.name}: stands ({_done})', flush=True)
-            stand(run, it, _done, ctx)
+            report(stand(run, it, _done, ctx))
             _cell_end(it)
             continue
-        if run.resume and not run.fresh and it.mode != 'replay':
+        _gone = pruned_stands(it, out, ctx['label']) if run.resume and not run.fresh else None
+        if _gone:
+            print(f'resume {it.name}: skipped ({_gone})', flush=True)
+            report(stand(run, it, _gone, ctx))
+            _cell_end(it)
+            continue
+        if run.resume and not run.fresh and it.mode not in ('replay', 'rebase'):
             try:
                 pf = preflight(it, ctx, fix=False, resume_probe=True)
                 small, big = input_paths(it, pf)
@@ -2090,9 +2763,11 @@ def run(args, run):
                 u = run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes)
                 u.status, u.reason = 'skipped-valid', why
                 ctx.setdefault('published', {}).setdefault(it.cell, set()).add(it.stokes)
+                report(u)
                 _cell_end(it)
                 continue
-        with run.unit(it.name, tier=TIER, cell=it.cell, stokes=it.stokes, mode=it.mode) as u:
+        with run.unit(it.name, **_unit_meta(it)) as u:
+            report(u)
             with cell_lock(ctx, it):
                 run_unit(u, it, stages, ctx)
         if (run.dry_run or stages == ['preflight']) and u.status == 'no-input' and u.reason.startswith('no output written'):
@@ -2103,14 +2778,480 @@ def run(args, run):
             print(f'REFUSED {it.name}: {u.reason}', flush=True)
         elif u.status in ('error', 'no-input'):
             print(f'{u.status.upper()} {it.name}: {u.reason[:300]}', flush=True)
+        if u.meta.get('register'):                 # published: the removal, after the unit's record is on disk
+            prune_superseded(u, it, ctx)
         _cell_end(it)
-    if run.dry_run or stages == ['preflight']:      # plans: 'planned' counts as done; errors and refusals keep their exit
-        st = [u.status for u in run.units]
-        if 'error' in st:
-            return 1
-        if refused:
-            return 2
-        return 3 if st and all(s == 'no-input' for s in st) else 0
+    return refused
+
+
+_UNIT_META = ('tier', 'cell', 'stokes', 'mode', 'subband')    # a unit's identity in the step's run (step outcome, summary)
+
+
+def _unit_summary(u):
+    """What the step's own process keeps of a unit a cell worker ran (the worker wrote its record): the fields the run
+    summary (record.Run.write_summary), the exit code and the runner's step outcome (runner.step_outcome) read."""
+    return dict(name=u.name, meta={k: u.meta[k] for k in _UNIT_META if k in u.meta}, status=u.status, reason=u.reason,
+                planned=dict(u.planned), refused_items=list(u.refused_items), upstream=getattr(u, 'upstream', None))
+
+
+def _unit_of(run, d):
+    from exopipe.phase3.core.record import UnitRecord
+    u = UnitRecord(run, d['name'], d['meta'])
+    u.status, u.reason = d['status'], d['reason']
+    u.planned, u.refused_items, u.upstream = d['planned'], d['refused_items'], d['upstream']
+    return u
+
+
+def _exc_payload(e):
+    """A worker's exception, as the step's process raises it again (_raise_worker)."""
+    import traceback
+    from exopipe.phase3.core import record as R
+    kind = ('refused' if isinstance(e, R.Refusal) else 'no-input' if isinstance(e, R.NoInput)
+            else 'interrupted' if isinstance(e, KeyboardInterrupt) else 'error')
+    return dict(kind=kind, cls=type(e).__name__, text=str(e),
+                tb=''.join(traceback.format_exception(type(e), e, e.__traceback__))[-4000:])
+
+
+def _raise_worker(cell, pid, exc):
+    """Raises, in the step's process, what a cell worker's run of its units raised (exc: _exc_payload): a refusal or no-input
+    as such (a space refusal stops the step: SpaceRefused), anything else as an error of the step naming the worker."""
+    from exopipe.phase3.core import record as R
+    if exc['kind'] == 'refused':
+        cls = {'SpaceRefused': R.SpaceRefused, 'UpstreamRefused': R.UpstreamRefused}.get(exc['cls'], R.Refusal)
+        raise cls(exc['text'])
+    if exc['kind'] == 'no-input':
+        raise R.NoInput(exc['text'])
+    raise RuntimeError(f'the cell worker of {cell} (pid {pid}) ended its units on {exc["kind"]} {exc["cls"]}: {exc["text"]} '
+                       f'(its traceback is in the log above; its unit records name the unit)')
+
+
+def _cell_worker(conn, notes, run, ctx, cell_items, stages, roots_mode):
+    """A forked process that runs one cell's units (run_cell) for the step, as the serial loop would: the step's run, ctx and
+    config as they were at the fork; each unit writes its own record. It owns its fallback events (core.fallback.own_events)
+    and runs under the CLI's SIGTERM handling (cli._sigterm_interrupts: a SIGTERM ends its descendants, then interrupts its
+    unit, which is recorded 'interrupted' and rolled back as in the step's own process; the step's handler leaves the worker
+    and its tree to it: cli.own_tree). It sends the step each finished unit ('unit': _unit_summary) and, at its end, its
+    fallback events outside its units and its exception ('end': _exc_payload). Outside that channel, in ``notes`` (a file of
+    the step's without a name; one JSON line each), it notes its map refusal file and each unit as it opens, stands or is
+    skipped by --resume: what the step reads (_read_notes) should the worker end without its end message."""
+    import traceback
+    from exopipe.phase3 import cli
+    from exopipe.phase3.core import fallback
+    cli.own_tree_end()              # the step's other cell workers are not this worker's to leave alone
+    sent = [len(run.units)]
+    exc, mark = None, None
+
+    def note(d):
+        notes.write((json.dumps(d) + '\n').encode())
+        notes.flush()
+
+    def report(u=None):
+        if u is not None:
+            note(dict(_unit_summary(u), t0=u.t0))
+            return
+        # run_cell calls this between units only: every unit in run.units has ended (its record written)
+        while sent[0] < len(run.units):
+            conn.send(('unit', _unit_summary(run.units[sent[0]])))
+            sent[0] += 1
+    try:
+        fallback.own_events()
+        note(dict(map=fallback.own_map_path()))
+        mark = fallback.mark()
+        with cli._sigterm_interrupts(run.step):
+            run_cell(run, ctx, cell_items, stages, roots_mode, report=report)
+    except BaseException as e:      # noqa: B902 - every outcome goes to the step's process, which raises it again
+        exc = _exc_payload(e)
+        if exc['kind'] in ('error', 'interrupted'):
+            traceback.print_exc()
+    try:
+        report()
+        refs, counts = fallback.outside(mark) if mark is not None else ([], {})
+        conn.send(('end', dict(exc=exc, refusals=refs, counts=counts)))
+    finally:
+        fallback.end_own_events()
+        conn.close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+
+
+_ADMIT_S = 30.0         # run_cells_parallel: seconds from one cell's start to the next look at the memory (one start per look)
+_POLL_S = 5.0           # run_cells_parallel: a worker's exit is looked for this often too (a descendant may hold its pipe open)
+_STOP_S = 25.0          # run_cells_parallel: the whole stop after the step's interruption ends within this many seconds of it,
+                        # counted from the SIGTERM's arrival (cli.Terminated.at) - what the step's handler takes to end the
+                        # step's other descendants (up to cli._CHILD_TERM_S + _CHILD_KILL_S), then SIGTERM to the workers,
+                        # their handlers' grace for their descendants and their rollbacks, a broken channel's grace, SIGKILL
+                        # to the workers left and the end of what they left: inside Slurm's KillWait (30 s,
+                        # core/driver._Term), so the step records its units before Slurm's SIGKILL
+_KILL_S = 2.0           # run_cells_parallel: the last seconds of _STOP_S: SIGKILL to the workers left, then to what they left
+_BROKE_GRACE_S = 15.0   # run_cells_parallel: a cell worker whose channel broke gets SIGTERM, then this long (its handler's
+                        # grace for its descendants, then its rollback) before SIGKILL; within _STOP_S once the step is stopping
+_SIGINT_WAIT_S = 30.0   # run_cells_parallel: after Ctrl-C, seconds the cell workers have to end on their own before SIGTERM
+
+
+def _term_caught(pid):
+    """True while process ``pid`` catches SIGTERM (/proc/<pid>/status SigCgt): a cell worker does from its
+    _sigterm_interrupts on until its handler has run, which restores the default action - a second SIGTERM would then end it
+    at once, its unit unrecorded."""
+    import signal
+    try:
+        with open(f'/proc/{pid}/status') as fh:
+            for ln in fh:
+                if ln.startswith('SigCgt:'):
+                    return bool(int(ln.split()[1], 16) >> (signal.SIGTERM - 1) & 1)
+    except (OSError, ValueError, IndexError):
+        pass
+    return False
+
+
+def _read_notes(fh):
+    """What a cell worker that has ended noted (_cell_worker): (its map refusal file or None, {unit name: the unit as noted,
+    status 'running' (it opened) or 'skipped-valid' (it stands, or --resume skipped it)})."""
+    fh.seek(0)
+    d = [json.loads(ln) for ln in fh.read().decode().split('\n')[:-1]]     # a last line cut short is not a note
+    return next((x['map'] for x in d if 'map' in x), None), {x['name']: x for x in d if 'name' in x}
+
+
+def _killed_unit(run, it, d, pid, code):
+    """Item ``it``'s unit, of a cell worker that ended without its end message (SIGKILL at the end of the stop, from outside
+    such as the OOM killer, or after its channel broke), when the step did not receive its outcome. ``d``: the worker's note
+    of it (_read_notes), or None. A unit that stands or was skipped: as noted, its record of an earlier run untouched. Else as
+    in the record this run's worker wrote of it, when there is one. Else, noted open: 'error' / 'interrupted', recorded here
+    as a unit interrupted in the step's own process is - but a record that cannot be read may be a valid one: it is left as it
+    is. Else (it never opened) None: nothing recorded, as after an error."""
+    from exopipe.phase3.core import record
+    if d is not None and d['status'] == 'skipped-valid':
+        return _unit_of(run, d)
+    p, unread = record.record_path(run.out_root, run.step, it.name), ''
+    try:
+        with open(p) as fh:
+            rec = json.load(fh)
+        if rec.get('run_id') != run.run_id or rec.get('status') in (None, 'running'):
+            rec = None              # an earlier run's, or not final
+    except FileNotFoundError:
+        rec = None
+    except Exception as e:          # noqa: BLE001 - never in the way of the accounting
+        rec, unread = None, f'its record cannot be read and is left as it is ({p}: {e!r})'
+        print(f'search deep: {it.name}: {unread}', flush=True)
+    if rec is None and d is None:
+        return None
+    u = record.UnitRecord(run, it.name, _unit_meta(it))
+    u.upstream = None
+    if rec is not None:
+        u.status, u.reason = rec['status'], rec.get('reason', '')
+        u.planned = {x['path']: x['class'] for x in rec.get('planned') or []}
+        u.refused_items = list(rec.get('refused_items') or [])
+        return u
+    u.t0 = d['t0']
+    u._fallback_taken = ([], {})    # its fallback events died with the worker
+    u.status, u.reason = 'error', 'interrupted'
+    if unread:
+        u.reason += f'; {unread}'
+        return u
+    u.notes.append(f'the cell worker (pid {pid}) ended with exit code {code} before it recorded this unit: recorded by the '
+                   f'step\'s process (deep_step.run_cells_parallel)')
+    try:
+        u._write_outcome()
+    except Exception as e:          # noqa: BLE001 - _write_outcome left the unit 'error' (RECORD-WRITE) and no record
+        print(f'search deep: {it.name}: {e!r}', flush=True)
+    return u
+
+
+def run_cells_parallel(run, ctx, groups, stages, roots_mode, workers):
+    """The groups (cell_groups) on ``workers`` cell workers at once: each a process forked from this one (_cell_worker) - the
+    fit stage forks a process pool, which a unit THREAD may not do while another thread holds a lock (the sub-LST search's
+    hang of 2026-12-14), so cells run in processes, each forking its own pool from its own single thread. A cell's units
+    run in turn in its worker (V before I, each under the cell lock); different cells share nothing but locked appends
+    (published_<S>.csv under its lock) and the node-global flow lock. The run keeps every unit in run order (group order,
+    then the worker's order), whatever order the cells finish in.
+
+    Memory: the first cell starts at once; a further one only while MemAvailable >= search_run.UNIT_WORKERS_MIN_AVAIL_GIB +
+    search_run.UNIT_PEAK_GIB x the cells running, at most one per look, a look _ADMIT_S after the last start.
+
+    A worker that ends on an exception (an error, a refusal) stops the dispatch: no further cell starts and the running ones
+    finish. Then, as Run.exit_code ranks them (DESIGN 11.5), the first error in run order is raised (a worker that ended
+    without its end message included), else the first refusal (SpaceRefused, UpstreamRefused, Refusal), else the first
+    no-input.
+
+    Interrupted (SIGTERM: cli.Terminated; Ctrl-C): the step's handler leaves the workers and their trees alone
+    (cli.own_tree). Each worker still running gets one SIGTERM, once it catches it (_term_caught: not a second one after its
+    handler has run); its handler ends its descendants (cli._CHILD_TERM_S, then SIGKILL) and its unit is rolled back and
+    recorded 'interrupted'. The whole stop ends within _STOP_S of the interruption (one deadline, counted from the SIGTERM's
+    arrival, before the step's handler ended its other descendants: cli.Terminated.at): the workers not ended _KILL_S before
+    it get SIGKILL, and what they leave is ended in those last seconds. After Ctrl-C (which reaches the workers too from a
+    terminal) they first have _SIGINT_WAIT_S to end on their own; a SIGTERM meanwhile starts the stop at once, and a further
+    Ctrl-C during the stop does not cut it short (a second SIGTERM ends the step at once, as before).
+
+    A worker whose channel broke (a message that cannot be read) is ended: SIGTERM (unless the step had sent it one), so its
+    handler ends its descendants and rolls back its unit, then SIGKILL after _BROKE_GRACE_S. Should the step be interrupted
+    meanwhile, the other workers get their SIGTERM then and this one keeps the rest of its grace, both within _STOP_S. A
+    worker that ended without its end message (killed: here, or by the OOM killer) leaves its descendants (an engine child,
+    a fit pool) to the step, a child subreaper while this runs: they are ended at once (cli._end_descendants, tagged
+    ORPHANS; within _STOP_S during a stop), leaving the running workers' trees and the step's pool workers alone, so none
+    writes on into the cell's flow directory or holds memory or a lock while the cell is retried. (A process orphaned inside
+    a running worker's tree goes to that worker, itself a subreaper under its SIGTERM handling, not to the step.) Each of
+    its units whose outcome the step did not receive is kept as the worker's notes (a file of the step's, outside the
+    channel: _read_notes) and its record say (_killed_unit): skipped, as this run's record has it, or, for the unit it had
+    open, recorded 'error' / 'interrupted' here. A unit that did not open keeps the record it has. Its map refusal file is
+    removed."""
+    import multiprocessing as mp
+    import tempfile
+    from multiprocessing.connection import wait
+    from exopipe.phase3 import cli
+    from exopipe.phase3.core import fallback
+    mpc = mp.get_context('fork')
+    queue = list(range(len(groups)))
+    live = {}                       # read end -> (group index, process)
+    procs = {}                      # group index -> its worker
+    units = {i: [] for i in range(len(groups))}
+    notes = {}                      # group index -> its worker's notes (a file without a name: nothing to remove)
+    ends = {}                       # group index -> the worker's end message, or None when it ended without one
+    sr = _cfg().search_run
+    floor, peak = sr.UNIT_WORKERS_MIN_AVAIL_GIB, sr.UNIT_PEAK_GIB
+    held = [False]
+    stop_at = [None]                # the monotonic time by which the whole stop has ended (_STOP_S after the interruption)
+    termed = set()                  # the workers sent SIGTERM by the step
+    print(f'search deep: {len(groups)} cell(s) on {workers} cell workers (search_run.UNIT_WORKERS / --workers); each cell\'s '
+          f'units in turn', flush=True)
+
+    def stopping(e):
+        """Sets the deadline of the whole stop, once: _STOP_S after interruption ``e`` (a SIGTERM's arrival; Ctrl-C: now)."""
+        if stop_at[0] is None:
+            stop_at[0] = (getattr(e, 'at', None) or time.monotonic()) + _STOP_S
+
+    def term_all():
+        """SIGTERM to each running worker once, while it catches it (_term_caught: not after its handler has run)."""
+        for _r, (i, p) in list(live.items()):
+            if p.pid not in termed and p.exitcode is None and _term_caught(p.pid):
+                p.terminate()       # SIGTERM to the worker (not reaped: its pid is still its own)
+                termed.add(p.pid)
+                print(f'search deep: SIGTERM to the cell worker of {groups[i][0].cell} (pid {p.pid})', flush=True)
+
+    def gone(r, broke=None):
+        """The worker of read end ``r`` has ended (its pipe at end of file, or its exit seen): it is joined. One whose
+        channel broke is ended first (docstring). One that ended without its end message: its descendants are ended."""
+        i, p = live.pop(r)
+        r.close()
+        cell = groups[i][0].cell
+        caught = None
+        try:
+            if broke is not None:   # its messages can no longer be read: it ends here, its unit rolled back by its handler
+                sent = p.pid in termed      # by the stop: not a second one, its unit is rolling back
+                term = not sent and p.exitcode is None and _term_caught(p.pid)
+                print(f'search deep: the cell worker of {cell} (pid {p.pid}): its channel broke ({broke!r}); '
+                      + (f'SIGTERM{" sent before" if sent else ""}, SIGKILL after {_BROKE_GRACE_S:.0f} s' if sent or term
+                         else 'SIGKILL'), flush=True)
+                if term:
+                    p.terminate()
+                    termed.add(p.pid)
+                if sent or term:
+                    end = time.monotonic() + _BROKE_GRACE_S
+                    while p.exitcode is None:
+                        if stop_at[0] is not None:
+                            end = min(end, stop_at[0] - _KILL_S)
+                        left = end - time.monotonic()
+                        if left <= 0:
+                            break
+                        try:
+                            p.join(left)
+                        except KeyboardInterrupt as e:  # interrupted meanwhile: the rest of its grace, within the stop's
+                            caught = caught or e        # deadline; on SIGTERM the other workers get theirs now
+                            if isinstance(e, cli.Terminated):
+                                stopping(e)
+                                term_all()
+        finally:
+            if broke is not None and p.exitcode is None:
+                p.kill()
+            p.join(None if stop_at[0] is None else max(0.5, stop_at[0] - time.monotonic()))
+        cli.own_tree_end(p.pid)
+        ends.setdefault(i, None)
+        if ends[i] is None:
+            print(f'search deep: the cell worker of {cell} (pid {p.pid}) ended with exit code {p.exitcode} before its end '
+                  f'message: the processes it left are ended', flush=True)
+            kw = {}
+            if stop_at[0] is not None:   # within the stop's deadline: SIGTERM while its last _KILL_S are not reached, SIGKILL
+                left = stop_at[0] - time.monotonic()
+                kw = dict(term_s=max(0.0, min(cli._CHILD_TERM_S, left - _KILL_S)))
+                kw['kill_s'] = max(0.5, min(cli._CHILD_KILL_S, left - kw['term_s']))
+            try:
+                cli._end_descendants(run.step, f'left by the cell worker of {cell} (pid {p.pid}), ended without its end '
+                                               f'message', tag='ORPHANS', **kw)
+            except Exception as e:  # noqa: BLE001 - never in the way of the run's records
+                print(f'search deep: ending the processes the cell worker of {cell} left failed: {e!r}', flush=True)
+        if caught is not None:
+            raise caught            # the step's own interruption (main loop: stop; during the stop, stop() goes on)
+
+    def receive(r):
+        i, _p = live[r]
+        try:
+            msg = r.recv()
+        except Exception as e:      # noqa: BLE001 - end of file: the worker ended; anything else: the channel broke
+            gone(r, None if isinstance(e, (EOFError, OSError)) else e)
+            return
+        if msg[0] == 'unit':
+            units[i].append(msg[1])
+        else:
+            ends[i] = msg[1]
+
+    def exited():
+        """Workers that exited while their pipe is still open (a descendant holds its write end): what they sent is read."""
+        for r, (_i, p) in list(live.items()):
+            if p.exitcode is None:
+                continue
+            while r in live and r.poll(0):
+                receive(r)
+            if r in live:
+                gone(r)
+
+    def listen(timeout):
+        for r in wait(list(live), timeout=min(timeout, _POLL_S)):
+            receive(r)
+        exited()
+
+    def room():
+        """Whether a further cell may start (the docstring's memory rule; an unreadable MemAvailable: no)."""
+        if not live:
+            return True
+        a = mem_available_gib()
+        need = floor + peak * len(live)
+        ok = a is not None and a >= need
+        if not ok and not held[0]:
+            print(f'search deep: MemAvailable {"unreadable" if a is None else f"{a:.0f} GiB"} < {need} GiB '
+                  f'(search_run.UNIT_WORKERS_MIN_AVAIL_GIB {floor} + UNIT_PEAK_GIB {peak} x {len(live)} cell(s) running): '
+                  f'no further cell starts until it is back', flush=True)
+        held[0] = not ok
+        return ok
+
+    def start():
+        i = queue.pop(0)
+        r, w = mpc.Pipe(duplex=False)
+        notes[i] = tempfile.TemporaryFile()
+        p = mpc.Process(target=_cell_worker, args=(w, notes[i], run, ctx, groups[i], stages, roots_mode),
+                        name=f'deep-search-cell-{groups[i][0].cell}')
+        p.start()
+        cli.own_tree(p.pid)         # the step's SIGTERM handler leaves it and its tree to the worker's own (stop)
+        w.close()
+        live[r] = (i, p)
+        procs[i] = p
+        print(f'search deep: cell {groups[i][0].cell} ({len(groups[i])} unit(s)) on cell worker pid {p.pid}', flush=True)
+
+    def failed():
+        return any(e is None or e['exc'] is not None for e in ends.values())
+
+    def drain(deadline):
+        while live:
+            left = _POLL_S if deadline is None else deadline - time.monotonic()
+            if left <= 0:
+                return
+            listen(left)
+
+    def stop():
+        end = stop_at[0]
+        while live:
+            term_all()
+            left = end - _KILL_S - time.monotonic()
+            try:                        # one look at least: what the workers sent meanwhile is read
+                listen(max(0.0, min(0.2, left)))
+            except KeyboardInterrupt:   # Ctrl-C again: the stop goes on (a second SIGTERM ends the step at once)
+                pass
+            if left <= 0:
+                break
+        for _r, (i, p) in list(live.items()):
+            if p.exitcode is not None:
+                continue
+            print(f'search deep: the cell worker of {groups[i][0].cell} (pid {p.pid}) not ended '
+                  f'{_STOP_S - _KILL_S:.0f} s after the interruption: SIGKILL', flush=True)
+            p.kill()
+        end = max(end, time.monotonic() + 1.0)      # the workers just SIGKILLed are joined (gone)
+        while live and time.monotonic() < end:
+            try:
+                drain(end)
+            except KeyboardInterrupt:
+                pass
+    next_look = 0.0
+    try:                            # a killed worker's descendants come to this process, which ends them (gone)
+        reaper = cli._child_subreaper(True)
+    except OSError as e:
+        reaper = None
+        print(f'search deep: {e}: the descendants of a killed cell worker go to init and are not ended', flush=True)
+    try:
+        while queue or live:
+            can = bool(queue) and len(live) < workers and not failed()
+            if can and (not live or time.monotonic() >= next_look):
+                if room():
+                    start()
+                next_look = time.monotonic() + _ADMIT_S
+                continue
+            if not live:
+                break
+            listen(max(0.0, next_look - time.monotonic()) if can else _POLL_S)
+    except KeyboardInterrupt as e:
+        if not isinstance(e, cli.Terminated) and stop_at[0] is None:   # Ctrl-C: from a terminal it reached the workers too
+            try:
+                drain(time.monotonic() + _SIGINT_WAIT_S)
+            except KeyboardInterrupt as e2:     # SIGTERM (or Ctrl-C again) meanwhile: the stop starts at once
+                stopping(e2)
+        stopping(e)
+        stop()
+        raise
+    except BaseException:
+        drain(None)                 # this loop failed, not a unit: the running cells finish and are kept
+        raise
+    finally:
+        try:
+            running = {i for i, _p in live.values()}
+            for i in range(len(groups)):
+                for d in units[i]:
+                    run.units.append(_unit_of(run, d))
+                e = ends.get(i)
+                if e:
+                    fallback.absorb(e['counts'], e['refusals'])
+                elif i in procs and i not in running:  # ended without its end message (killed, or its channel broke)
+                    m, noted = _read_notes(notes[i])
+                    if m and os.path.exists(m):
+                        try:
+                            with open(m, errors='replace') as fh:
+                                n = sum(1 for ln in fh if ln.strip())
+                            os.remove(m)
+                            print(f'search deep: the cell worker of {groups[i][0].cell}: its map refusal file removed '
+                                  f'({n} line(s))', flush=True)
+                        except OSError as x:
+                            print(f'search deep: the cell worker of {groups[i][0].cell}: its map refusal file {m}: {x!r}',
+                                  flush=True)
+                    got = {x['name'] for x in units[i]}
+                    for it in groups[i]:
+                        u = (None if it.name in got else
+                             _killed_unit(run, it, noted.get(it.name), procs[i].pid, procs[i].exitcode))
+                        if u is not None:
+                            run.units.append(u)
+            for _r, (i, p) in list(live.items()):
+                print(f'search deep: the cell worker of {groups[i][0].cell} (pid {p.pid}) still running at the step\'s end',
+                      flush=True)
+        finally:
+            for fh in notes.values():
+                fh.close()
+            for p in procs.values():
+                cli.own_tree_end(p.pid)
+            if reaper == 0:
+                try:
+                    cli._child_subreaper(False)
+                except OSError:
+                    pass
+    first = {}                      # 'error' / 'refused' / 'no-input' -> (group index, its exception)
+    for i in sorted(ends):
+        x = ends[i]
+        if x is None:
+            first.setdefault('error', (i, None))
+        elif x['exc'] is not None:
+            first.setdefault('error' if x['exc']['kind'] in ('error', 'interrupted') else x['exc']['kind'], (i, x['exc']))
+    for k in ('error', 'refused', 'no-input'):
+        if k in first:
+            i, x = first[k]
+            cell, pid = groups[i][0].cell, procs[i].pid
+            if x is None:
+                raise RuntimeError(f'the cell worker of {cell} (pid {pid}) ended with exit code {procs[i].exitcode} without '
+                                   f'its end message (killed?); the unit it had open is kept as its record says, else recorded '
+                                   f'interrupted')
+            _raise_worker(cell, pid, x)
     return None
 
 
@@ -2150,7 +3291,7 @@ def gate_backfill(args, run, out):
             if not att:
                 raise NoInput(f'{it.cell} {it.stokes}: no published attempt')
             cd = os.path.join(roots.get(it.cell, c.paths.COADD_SB_ROOT), it.cell)
-            adm = set(ADS.nights(cd, it.scope, 'deep')[0])
+            adm = ADS.nights(cd, it.scope, 'deep')[0]        # {night: its admissions.csv row}
             r, rep = GP.backfill_attempt(att, it.cell, it.stokes, cd, factor, mn,
                                          lambda d, _cd=cd, _it=it: WBA.beam_area(_cd, _it.scope, _it.lst, d), adm,
                                          lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d))
@@ -2268,12 +3409,13 @@ def adopt_stage(args, run, out):
             if not write and os.path.lexists(os.path.join(root, name)):
                 u.note(f'an adoption overlay exists at {os.path.join(root, name)} (report only: not compared)')
             cd = os.path.join(roots.get(it.cell, c.paths.COADD_SB_ROOT), it.cell)
-            adm = set(ADS.nights(cd, it.scope, 'deep')[0])
+            adm = ADS.nights(cd, it.scope, 'deep')[0]        # {night: its admissions.csv row}
             try:
                 files, rep = AD.reconstruct(att, it.cell, it.stokes, cd, adm,
                                             lambda d, _it=it: excl.is_excluded(_it.lst, _it.scope, d),
                                             lambda d, _cd=cd, _it=it: WBA.beam_area(_cd, _it.scope, _it.lst, d), root,
-                                            run.commit, factor, mn, sx, smin, epoch, G=G, PCT=PCT)
+                                            run.commit, factor, mn, sx, smin, epoch, G=G, PCT=PCT,
+                                            elev_function=c.catalog_conform.DEEP_ELEV_FUNCTION)
             except AD.Refused as e:
                 u.meta['adopt'] = dict(kind=e.kind, refused=str(e), report=json.loads(json.dumps(e.report, default=str)))
                 count(f'refused: {e.kind}')
@@ -2327,23 +3469,27 @@ def adopt_stage(args, run, out):
 
 
 @contextlib.contextmanager
-def cell_lock(ctx, item):
+def cell_lock(ctx, item, wait=True):
     """One search of a cell at a time on this work root: the flow cache of a cell is never dropped, counted or written while
     another search of the cell runs (p3s5_search_fleet.sh:94,169 wait for any run_deep_cell of the cell; p3s4_incremental_
     fleet.sh:58; dc7910b). An exclusive flock on <flow root>/.<cell>.search.lock, held for the whole unit; a second unit waits.
-    Plans (--dry-run) and read-only replays take no lock."""
+    Plans (--dry-run) and read-only replays take no lock. Yields True; with ``wait`` False, False (no lock held) when another
+    search holds it."""
     if ctx['dry_run'] or item.mode == 'replay':
-        yield
+        yield True
         return
     p = os.path.join(ctx['flow_root'], f'.{item.cell}.search.lock')
     with open(p, 'a') as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if not wait:
+                yield False
+                return
             print(f'{item.name}: another search of {item.cell} holds {p} - waiting for it to finish', flush=True)
             fcntl.flock(fh, fcntl.LOCK_EX)
         try:
-            yield
+            yield True
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
 

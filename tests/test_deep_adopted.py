@@ -23,7 +23,9 @@ Checks:
   5. a second append onto the published adopted attempt (no overlay any more): the record stays 'adopted', applied per night;
   6. the search_table_record content test fails applied 1 on an adopted night, 0 on an appended night, and an 'adopted'
      attempt without its adoption.json; it compares nights on the date part (adopted nights and record dates in the
-     night-and-hour form YYYY-MM-DDTHH pass; another form refuses);
+     night-and-hour form YYYY-MM-DDTHH pass; another form refuses); it and the table_pulsar_decisions test refuse an
+     adoption with no night of the rows' Stokes (removal_rules.adopted_of; read_adoption asks for a night of any
+     Stokes);
   7. a symbolic link where the append writes (a record file the engine appends to; a residual-frame directory, also on a
      base that is not adopted) refuses before the engine starts, the link's target unchanged;
   8. an archived attempt changed after the adoption refuses at the copy (and adopt_overlay names the whole-cell re-search);
@@ -482,6 +484,39 @@ def test_the_content_test_applies_per_night():
         assert 'adopted_nights' in str(e), e
 
 
+def test_an_adoption_without_a_night_of_the_stokes_refuses_in_the_content_tests():
+    """Both content tests that tell adopted nights apart (search_table_record, table_pulsar_decisions) refuse an
+    adoption with no night of the rows' Stokes (removal_rules.adopted_of): read_adoption asks only for a night of some
+    Stokes, and an empty set would read every night as appended."""
+    r = first_append()
+    d = os.path.join(S['W'], 'neg', 'other_stokes', 'attempts', os.path.basename(r['pub']))
+    shutil.copytree(r['pub'], d)
+    pa = os.path.join(d, RR.ADOPTION_RECORD)
+    ad = json.load(open(pa))
+    ad['adopted_nights'] = {'V': [D1, D2]}                      # a night of V only: the attempt and its rows are I
+    with open(pa, 'w') as fh:
+        json.dump(ad, fh)
+    RR.read_adoption(d)                                         # the record itself is accepted
+    rd = os.path.join(d, 'transients', f'Run_{LABEL}')
+    ok, det = content('search_table_record', os.path.join(rd, 'search_table_record.csv'))
+    assert not ok and 'adopts no night of Stokes I' in det, det
+    led = next(x for x in csv.DictReader(open(os.path.join(rd, 'v_deep_ledger.csv'))) if x['date'] == D1)
+    tpd = os.path.join(rd, RR.TABLE_PULSAR)
+    with open(tpd, 'w', newline='') as fh:
+        w = csv.writer(fh)
+        w.writerow(T.TPD_COLS)
+        w.writerow([LST, SCOPE, 'I', D1, '', '', led['pix_x'], led['pix_y'], 0, 'ATNF pulsar PSR JTEST is the parent'])
+    ok, det = content('table_pulsar_decisions', tpd)
+    assert not ok and 'adopts no night of Stokes I' in det, det
+    ad['adopted_nights'] = {'V': [D1], 'I': [D1, D2]}           # with the I nights: that problem is gone
+    with open(pa, 'w') as fh:
+        json.dump(ad, fh)
+    for cls, p in (('search_table_record', os.path.join(rd, 'search_table_record.csv')),
+                   ('table_pulsar_decisions', tpd)):
+        ok, det = content(cls, p)
+        assert 'adopts no night' not in det, (cls, det)
+
+
 def test_a_symbolic_link_where_the_append_writes_refuses_before_the_engine():
     # a record the engine appends to, a link in the archived attempt (an adopted base: the adoption hashes through it)
     a = archived(f'{CELL}_I_20261108T000000')
@@ -914,6 +949,7 @@ TESTS = [test_a_real_published_base_upgraded_passes_the_ledger_test, test_attemp
          test_adopt_overlay_refuses_another_attempt_or_a_changed_one,
          test_first_append_lays_the_overlay_writes_adopted_and_keeps_the_archive,
          test_second_append_onto_the_published_adopted_attempt_stays_adopted, test_the_content_test_applies_per_night,
+         test_an_adoption_without_a_night_of_the_stokes_refuses_in_the_content_tests,
          test_a_symbolic_link_where_the_append_writes_refuses_before_the_engine,
          test_an_archive_changed_after_the_adoption_refuses, test_an_append_after_the_rules_moved_on_refuses,
          test_overlay_refusal_rows_carry_the_archived_newest_search_tag,
@@ -939,7 +975,8 @@ def main():
     real = (legacy.run, DS.engine_env, DS.engine_tmpdir)
     legacy.run = fake_engine
     DS.engine_env = lambda parent, attempt, *a, **k: {RR.RULES_ENV: CFG.search_detect.REMOVAL_RULES,
-                                                      RR.ELEV_EPOCH_ENV: 'frame', 'P3_STAGING_ROOT': attempt}
+                                                      RR.ELEV_EPOCH_ENV: 'frame', 'P3_STAGING_ROOT': attempt,
+                                                      RR.ELEV_FUNCTION_ENV: CFG.catalog_conform.DEEP_ELEV_FUNCTION}
     DS.engine_tmpdir = lambda root, tag: tempfile.mkdtemp(prefix='e3_', dir=W)
     failed = 0
     try:

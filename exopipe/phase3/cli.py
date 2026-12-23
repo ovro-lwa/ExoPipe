@@ -10,7 +10,7 @@ Every step is independently runnable by a person or by Claude, documents its inp
 Every writer step that is not a dry run passes the space gate first (core/space.py, config section space): on Lustre the run
 user's quota headroom (bytes and files) and the file system's free space, elsewhere statvfs, for --out and --work; it reads
 again before a unit every space.RECHECK_S seconds and, once low or unreadable, refuses that unit (its refused record is
-written, cell meta included) and stops the step. Exempt (SPACE_GATE = False): retention (its writes free room), notify,
+written, cell meta included, unless an earlier run left it done: that record stays) and stops the step. Exempt (SPACE_GATE = False): retention (its writes free room), notify,
 status and serve (small writes, needed most when room is low); a step's space_gate(args, out) picks roots and floors per
 invocation (archive: push and sync only, on the archive root too; photometry: a campaign with its own floors). See
 space_gate_of.
@@ -43,6 +43,7 @@ STEPS = [
     ('pages', 'review pages (served queues, inspection twins, multiples), incremental or full', 'per hour'),
     ('serve', 'review servers and the hub; served-queue and exclusion content tests; exact-pid restart', 'per hour'),
     ('archive', 'manifest, checksum transfer, content audit, quarantine; retire excluded nights; rollback', 'per hour'),
+    ('peelqa', "the hour's diffractive scale and per-antenna response, from its sky peel solutions", 'per hour'),
     ('notify', "the hour's one email: the Phase 2 report plus the Phase 3 highlights (target detections, top transients)", 'per hour'),
     # survey (intermittent): many hours on disk (DESIGN 12.2)
     ('masters', 'co-add masters + LOO + QA gates; V clean; flux scale; PB maps; source catalogue (all tiers)', 'survey'),
@@ -218,6 +219,9 @@ def _allow_key(name, args):
 # paths.OPS_ROOT, paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) in its own pull request, citing its passed check.
 PERHOUR_CHAIN = 'epoch'
 PERHOUR_TIERS = ('deep', 'sublst')
+# The closing steps of the chain (runner.CHAIN_FINALLY) that write under a production root: the same rule, compared with the
+# chain's closing lines, and the key '<step>:epoch', for they have no tier. The email has none (its --out is its own).
+PERHOUR_CLOSING = ('peelqa',)
 # no key: the runner and the driver (they launch the steps; each step process computes its own), and the archive push (it
 # writes the archive under its push class's own key, archive:<class>, which the ruling does not name)
 PERHOUR_NO_KEY = ('run', 'drive', 'archive')
@@ -234,27 +238,52 @@ PERHOUR_NARROWING_ARGS = {'search:deep': ('cells', 'scopes', 'exclude_cells', 's
 # One-time backfills a per-hour step needs on every production cell before its first production hour (cutover rows), each
 # an exact command form with its own key: {key: (step, its arguments)}. A run has the key when its arguments equal that
 # form apart from the free arguments and the unit selection: cells, LSTs, scopes, Stokes (BACKFILL_FREE_ARGS) - never
-# with --epochs, --fresh, another
-# stage list or tree, --parity or an injection. Like a per-hour key it opens nothing until it enters
+# with --epochs, --parity or an injection, nor with --fresh, a stage list or a tree the form does not name. Like a per-hour
+# key it opens nothing until it enters
 # paths.PRODUCTION_WRITES_ALLOWED in a pull request citing its check. 'masters:deep:build-stats': the build statistics of
 # each deep cell (<cell>/coadd_final/build_stats.json) that the per-hour admission reads (cutover row 5); without --fresh the
-# stage refuses a cell that has a record, so the backfill only adds files. 'search:sublst:gate-backfill': the frozen gate
+# stage refuses a cell that has a record, so the backfill only adds files. 'masters:deep:provisional-identity': the identity
+# record of each deep cell's provisional masters (<cell>/coadd_provisional/PROVENANCE.json), without which the admission
+# refuses the cell; the same rule (no --fresh: it only adds files). 'search:sublst:gate-backfill': the frozen gate
 # populations of each published 10-minute attempt (<attempt>/transients/Run_<label>/gate_population.csv) that a per-hour
 # append is judged by (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2): published attempts get a backfill row); the stage
 # appends only rows its reconstruction accepted, leaves an attempt holding them as it is and refuses one holding others.
 PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', '--stages', 'build-stats')),
+                     'masters:deep:provisional-identity': ('masters', ('--tier', 'deep', '--stages', 'provisional-identity')),
                      'search:sublst:gate-backfill': ('search', ('--tier', 'sublst', '--stages', 'gate-backfill',
                                                                 '--gate-backfill-write')),
                      # option B's adopt write (lib/search/adopt.ALLOW_KEY; R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED): the
                      # stage alone, a write requested; it opens nothing until option B step 3 enters it in
                      # paths.PRODUCTION_WRITES_ALLOWED after its check (lib/search/deep_step.adopt_stage refuses until then)
                      'search:deep:adopt': ('search', ('--tier', 'deep', '--stages', 'adopt', '--adopt-write')),
+                     # the rebase of each per-hour deep chain onto its adopted base, every stage (lib/search/deep_step.
+                     # run_rebase; route C of the exact-elevation design): over any --cells / --lsts / --stokes, never with
+                     # --epochs, --nights or --replay-attempt (plan_items refuses them); the archive is never written
+                     'search:deep:rebase': ('search', ('--tier', 'deep', '--rebase-adopted')),
                      # the one-time rebuild of the frozen 10-minute state's builds at the current builder record version
                      # (FINDING-20261214-PERHOUR-TENMIN-NEW-NIGHT-BLOCKED-BY-CUTOVER-BACKFILLS-ESTIMATE-CORRECTED
                      # item 3:
                      # the per-hour item's delta builds read builder_frozen.json version 5 only): FIRST_RUN step (4) of
                      # lib/catalog/incremental_sublst, `catalog --tier sublst --lsts L --out F_L --stages build,buildv`
                      'catalog:sublst:rebuild': ('catalog', ('--tier', 'sublst', '--stages', 'build,buildv')),
+                     # the 10-minute switch's all-nights rebuild of a re-searched LST in place (docs/specs/tenmin_switch.md,
+                     # route R1): FIRST_RUN step (1) of lib/catalog/incremental_sublst, the stages preflight..veto named
+                     # exactly, into the LST's own catalog directory after its earlier generation was moved into the
+                     # switch's quarantine Run (lib/catalog/tier_sublst.allnights_out_refusal refuses otherwise)
+                     'catalog:sublst:allnights': ('catalog', ('--tier', 'sublst', '--stages',
+                                                              'preflight,merge,tier-rules,tie-pulsars,conform,fitpos,'
+                                                              'select,tie,veto')),
+                     # the 10-minute switch's re-rate (docs/specs/tenmin_switch.md): the deep omission of ONLY the
+                     # re-searched LSTs, each on its rebuilt all-nights catalog (--omit-lst-dir, free for this key and
+                     # checked by lib/catalog/deep_omission.splice_key_refusal), every other row of the present grouping's
+                     # table carried byte for byte (splice_tenmin), into <TRANSIENTS_ROOT>/deep_omission_sublst_B_switch
+                     'catalog:sublst:omit-splice': ('catalog', ('--tier', 'sublst', '--stages', 'omit', '--omit-splice')),
+                     # the 10-minute switch's regroup (docs/specs/tenmin_switch.md): the tier-wide grouping recomputed once
+                     # in regroup mode over every LST's catalog directory and the present grouping's night directories,
+                     # filtered by the splice table (--group-omission, --group-lst-dir and --group-night-dir free for this
+                     # key and checked by lib/catalog/grouping_stage.regroup_key_refusal), into the grouping directory
+                     'catalog:sublst:regroup': ('catalog', ('--tier', 'sublst', '--stages', 'group', '--group-mode',
+                                                            'regroup')),
                      # its table filter, the existing production stage (S-G24), once the rebuild has passed: the frozen
                      # catalog's table_filter.csv + table_inputs.csv for the v2 page re-place (P18)
                      'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter')),
@@ -262,7 +291,38 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # that rebuild writes (lib/pages/tier_sublst.frozen_catalogs), every stage, placed on the
                      # review host as versions of Run_SLST<hh>B: `pages --tier sublst --lsts L --sublst-catalog-frozen`
                      'pages:sublst:replace': ('pages', ('--tier', 'sublst', '--sublst-catalog-frozen')),
-                     # the one cumulative build after that re-place (Run_SLSTB from the 24 placed page runs; notify
+                     # the 10-minute switch's promotion (docs/specs/tenmin_switch.md step P; lib/search/sublst_switch): the
+                     # 324 re-searched cells renamed into production after its cells were moved whole into the switch's
+                     # quarantine Run, the links into them re-pointed, the records copied; the stage alone, every unit of the
+                     # switch (no --cells / --lsts / --stokes); --promote-plan (free for this key) names the read-only plan
+                     # run it checks by sha256 (sublst_switch.load_plan); --out must be paths.SUBLST_ROOT itself
+                     'search:sublst:promote': ('search', ('--tier', 'sublst', '--stages', 'promote')),
+                     # THE DEEP SWITCH: the served deep run Run_P3S5 made a versioned run, judged again whole and
+                     # switched (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED; answer 8 of R-GREGG-20261222-ELEVEN-
+                     # ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS), in run
+                     # order. Each form is the whole command (DEEP_SWITCH_FIXED: no unit selection, no --set / --config,
+                     # no --out), so what the switch serves is the committed configuration's judgment of the whole run.
+                     # (1) the run's directory becomes its first sealed version behind a pointer
+                     'serve:deep:convert': ('serve', ('--tier', 'deep', '--run', 'P3S5', '--stages', 'convert')),
+                     # (2) the pass over the whole run, its grouping state built new
+                     'catalog:deep:rejudge': ('catalog', ('--tier', 'deep', '--run', 'P3S5', '--group-new-state')),
+                     # (3) the catalogs' flux columns (forced.DEFAULT_STAGES['deep'])
+                     'forced:deep:rejudge': ('forced', ('--tier', 'deep', '--run', 'P3S5')),
+                     # (4) the catalog stages that read them
+                     'catalog:deep:union': ('catalog', ('--tier', 'deep', '--run', 'P3S5', '--from', 'union')),
+                     # (5) the run's pages
+                     'pages:deep:rebuild': ('pages', ('--tier', 'deep', '--run', 'P3S5')),
+                     # (6) the new version sealed and served
+                     'serve:deep:switch': ('serve', ('--tier', 'deep', '--run', 'P3S5')),
+                     # the switch back to an earlier sealed version, whichever is named (BACKFILL_PRESENCE_ARGS)
+                     'serve:deep:switch-to': ('serve', ('--tier', 'deep', '--run', 'P3S5', '--switch-to', 'VERSION')),
+                     # then the former registry entries of the pages that publish retired (lib/serve/deep.restore_stage)
+                     'serve:deep:restore-pages': ('serve', ('--tier', 'deep', '--run', 'P3S5', '--stages', 'restore-pages')),
+                     # the new search of the two cells whose adopted search holds a pulsar record of an older catalog
+                     # (09h and 23h, 32 MHz, Stokes I): these cells and this Stokes only
+                     'search:deep:pulsar-cells': ('search', ('--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz',
+                                                             '--stokes', 'I', '--fresh')),
+                     # the one cumulative build after the re-place of the page runs (Run_SLSTB from the 24 placed page runs; notify
                      # reads its master_catalog.csv): `serve --tier sublst`, every default stage, the hub included
                      'serve:sublst:replace': ('serve', ('--tier', 'sublst'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
@@ -272,25 +332,51 @@ BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_ce
 # select sub-LST pages at all. The sub-LST cumulative is ONE product of every LST run, so
 # `serve --tier sublst --lsts 10h` would replace it with a part of itself; --config (overrides beyond its allowlist,
 # KEYED_OVERRIDE_ALLOWLIST, read from a file) and --resume (units skipped on earlier records) are not its form either.
+# The deep switch (DEEP_SWITCH_FIXED): no unit selection (a pass over some LSTs or one Stokes would be switched in as the
+# whole run), no override of a setting and no other --out; a changed setting is a commit.
+DEEP_SWITCH_FIXED = ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'set', 'config', 'ruling_for', 'out')
 BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
-                       'serve:sublst:replace': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'config',
-                                                'resume')}
+                       'serve:sublst:replace': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'config', 'resume'),
+                       # the re-rate takes its LSTs from --lsts alone (deep_omission.splice_tenmin checks them)
+                       'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes'),
+                       # the regroup groups every LST (no --lsts) and both Stokes (regroup_key_refusal checks them)
+                       'catalog:sublst:regroup': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes'),
+                       # the promotion moves the 324 cells of the switch together (sublst_switch.cells), never a selection
+                       'search:sublst:promote': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes'),
+                       **{k: DEEP_SWITCH_FIXED for k in (
+                           'serve:deep:convert', 'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union',
+                           'pages:deep:rebuild', 'serve:deep:switch', 'serve:deep:switch-to', 'serve:deep:restore-pages',
+                           'search:deep:pulsar-cells')}}
+# Arguments a form names by their presence, whatever their value: the version --switch-to goes back to is known only when
+# it is needed; lib/serve/deep refuses a name that is no complete sealed version of the run.
+BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',)}
+# Arguments free for one backfill key only, each checked by its stage under that key (never a path the key opens: the
+# stage refuses any value but the exact production directories): the re-rate's --omit-lst-dir LST=DIR (each DIR must be
+# the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal); the regroup's
+# --group-omission, --group-lst-dir and --group-night-dir (the splice table, every LST's catalog directory, the present
+# grouping's night directories exactly: grouping_stage.regroup_key_refusal); the all-nights rebuild's --sublst-noise-from
+# (a read: the record of noise values, whose md5 config states: tier_sublst.noise_source_refusal).
+BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:allnights': ('sublst_noise_from',),
+                          'catalog:sublst:omit-splice': ('omit_lst_dir',),
+                          'catalog:sublst:regroup': ('group_omission', 'group_lst_dir', 'group_night_dir'),
+                          'search:sublst:promote': ('promote_plan',)}
 
 
 def _perhour_key(name, sp, args):
     """'<step>:<tier>:epoch' when this command is a step of the per-hour chain for its --epochs item (see PERHOUR_CHAIN),
-    else None. ``sp``: the step's parser, as main built it; ``args``: what it parsed."""
+    '<step>:epoch' when it is a closing step of it (PERHOUR_CLOSING), else None. ``sp``: the step's parser, as main built it;
+    ``args``: what it parsed."""
     if name in PERHOUR_NO_KEY or not getattr(args, 'epochs', None) or getattr(args, 'parity', False) \
             or getattr(args, 'injected', False) or getattr(args, 'inject', None):
         return None
-    tier = getattr(args, 'tier', None)
-    if tier not in PERHOUR_TIERS:
+    tier, closing = getattr(args, 'tier', None), name in PERHOUR_CLOSING
+    if tier not in PERHOUR_TIERS and not closing:
         return None
     import io
     from exopipe.phase3.core import runner
     free = PERHOUR_FREE_ARGS + PERHOUR_NARROWING_ARGS.get(f'{name}:{tier}', ())
     want = {k: v for k, v in vars(args).items() if k not in free}
-    for argv in runner.chain_steps(PERHOUR_CHAIN):
+    for argv in (runner.chain_finally if closing else runner.chain_steps)(PERHOUR_CHAIN):
         if not argv or argv[0] != name:
             continue
         a = [x.replace('{item}', args.epochs) for x in runner._subst_vars(list(argv))]
@@ -302,7 +388,7 @@ def _perhour_key(name, sp, args):
         except SystemExit:
             continue
         if {k: v for k, v in vars(t).items() if k not in free} == want:
-            return f'{name}:{tier}:epoch'
+            return f'{name}:epoch' if closing else f'{name}:{tier}:epoch'
     return None
 
 
@@ -377,16 +463,31 @@ def _backfill_key(name, sp, args):
     for key, (step, form) in PERHOUR_BACKFILLS.items():
         if step != name:
             continue
-        free = tuple(a for a in BACKFILL_FREE_ARGS if a not in BACKFILL_FIXED_ARGS.get(key, ()))
-        want = {k: v for k, v in vars(args).items() if k not in free}
+        free = tuple(a for a in BACKFILL_FREE_ARGS if a not in BACKFILL_FIXED_ARGS.get(key, ())) \
+            + BACKFILL_KEY_FREE_ARGS.get(key, ())
+        shown = BACKFILL_PRESENCE_ARGS.get(key, ())
+
+        def compared(ns):
+            return {k: v is not None if k in shown else v for k, v in vars(ns).items() if k not in free}
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 t = sp.parse_args(list(form))
         except SystemExit:
             continue
-        if {k: v for k, v in vars(t).items() if k not in free} == want:
+        if compared(t) == compared(args):
             return key
     return None
+
+
+def _audit_key(name, args):
+    """'catalog:sublst:audit' for the audit pass of the 10-minute catalog on the served grouping (`catalog --tier sublst
+    --audit <id>`, lib/catalog/audit_sublst.py) in its own form - no argument of another catalog pass, no other grouping, no
+    parity run or injection - else None. Like every key it opens nothing until it enters paths.PRODUCTION_WRITES_ALLOWED."""
+    if name != 'catalog' or not getattr(args, 'audit', None) or getattr(args, 'parity', False) or getattr(args, 'injected', False) \
+            or getattr(args, 'inject', None) or getattr(args, 'sublst_grouping', None):
+        return None
+    from exopipe.phase3.lib.catalog import audit_sublst
+    return None if audit_sublst.other_arguments(args) else audit_sublst.ALLOW_KEY
 
 
 def _names_a_path(v):
@@ -411,16 +512,17 @@ def _names_a_path(v):
 # earlier page runs it carries blocks and leave-one-out Masters from into the placed version (NIGHT_BASE_RUNS, committed
 # '{transients_root}': a value without '/', so _names_a_path misses it), the name of the view's reference-tie table
 # prep copies (NIGHT_TIE) and the root its page runs and staged catalog views are written under (NIGHT_OUT, on the
-# placed runs' file system so carried files are hard links). The sub-LST cumulative serve: its build directory's
-# suffix (Run_SLSTB.build, removed before each build), its coalescing slot's directory and the LST runs' name and glob
-# (the runs it merges; their versions roots hold its reader holds). An entry of a dict key ('serve.RUN_NAME[sublst]')
-# counts as its key.
+# placed runs' file system so carried files are hard links). The per-hour photometry: the name of a searched run's directory
+# (photometry_frames.SRC_RUN_DIR), which also says where in a published attempt its frames and refusal ledgers are. The
+# sub-LST cumulative serve: its build directory's suffix (Run_SLSTB.build, removed before each build), its coalescing slot's
+# directory and the LST runs' name and glob (the runs it merges; their versions roots hold its reader holds). An entry of a
+# dict key ('serve.RUN_NAME[sublst]') counts as its key.
 KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                        'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                        'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
                        'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE', 'pages_sublst.NIGHT_OUT',
                        'serve.SUBLST_BUILD_SUFFIX', 'serve.COALESCE_SLOT_DIR', 'serve.SUBLST_LST_RUN',
-                       'serve.SUBLST_LST_RUN_GLOB')
+                       'serve.SUBLST_LST_RUN_GLOB', 'photometry_frames.SRC_RUN_DIR')
 # Config keys whose override weakens a gate a keyed run was checked under, or narrows what it places, without naming a
 # path: refused under any allowance key (keyed_gate_overrides; PR-3 review). The sub-LST pages: the files whose absence
 # refuses a frozen catalog (P18, NIGHT_ALL_NIGHTS_FILES; REQUIRED_FILES is protected), the frozen-code gate (P16,
@@ -428,12 +530,42 @@ KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'sea
 # (FRESH_RUN_DIR, WIPE_CANDIDATES: else stale pages would be placed), the sets a page run builds (pages.PAGE_SETS:
 # the place stage refuses a run of fewer than every set), the stages and index sets it runs and the stage-record chain
 # (pages.STAGES, pages.SUBLST_INDEX_ORDER, pages.REQUIRE_STAGE_RECORDS: a version with no pages or no index would be
-# placed; PR #264 review) and the staging space gate (pages_sublst.STAGING_MIN_FREE_BYTES, STAGING_EST_BYTES). An entry
-# of a dict key counts as its key.
+# placed; PR #264 review) and the staging and render space gates (pages_sublst.STAGING_MIN_FREE_BYTES,
+# STAGING_EST_BYTES, STAGING_BLOCK_EST_BYTES, STAGING_MASTER_EST_BYTES). The searches: the stages a keyed search runs
+# (search.STAGES, search_sublst.STAGES) and the fit stage's switch (search_fit.ON) - without fit or verify a keyed append or
+# rebase would publish an attempt into the production register with neither its fitted positions nor its content tests
+# (PR #289 review). The stages of the per-hour photometry (photometry.EPOCH_STAGES): a keyed run told to run fewer would end
+# with exit 0 without measuring, or measure an earlier attempt's frame list (PR #267).
+# Every setting the photometry content tests read (lib/photometry/tests.py, core/exclusions.py) that could empty or loosen one
+# and is not protected (PR #267): the sample sizes (photometry_measure.T4_*, N4_*, photometry_frames.FL2_*, FL4_*, FL5_*), the
+# S/N from which a row needs a radio position (fitting.RADIO_SNR_FLOOR), the member bands an excluded wideband stands for
+# (instrument.SUBBAND_BANDS), the lists found by name (photometry_frames.FRAMES_FILE, STAGED_FRAMES_FILE, STAGE_LIST_FILE),
+# the hosts a frame counts as unreadable from (site.NODE_LOCAL_ROOTS, SCRATCH_ROOT), the snapshot tests' bands and generation
+# names (photometry.SNAPSHOT_BANDS, photometry_campaign.STAGE1_DIR_FMT, photometry_evaluate.EVAL_DIR), and two the step hands
+# to the tests: the shards (photometry_measure.SHARDS: 0 measures nothing) and the engine's refusal lines
+# (photometry_frames.REFUSED_RE: FL6 checks the cells they name).
+# tests/test_perhour_allowance.py reads the list from the code.
+# The 10-minute size rule of each LST (search_sublst.SIZE_RULE_BY_LST, ruled per LST: R-GREGG-20261217-
+# TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE, R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED):
+# no per-hour chain line overrides it, and the one-rule gates (the append's epoch.size_rule_of_the_base, the catalog's S-G7,
+# the serve's G12) compare the records on disk with the configured rule only - an override that agrees with the records
+# but not with the ruling (e.g. production at an envelope LST whose units have not been re-searched yet) would pass them and
+# write production rows under a rule Gregg did not set. The served removals an audit of the 10-minute catalog may make
+# (catalog_sublst.AUDIT_RULINGS, AUDIT_APPROVED_REMOVALS): the gate of its commit. An entry of a dict key counts as its key.
 KEYED_GATE_KEYS = ('pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED', 'pages_sublst.SHARD_FAILURE',
                    'pages_sublst.FRESH_RUN_DIR', 'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
                    'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS', 'pages_sublst.STAGING_MIN_FREE_BYTES',
-                   'pages_sublst.STAGING_EST_BYTES')
+                   'pages_sublst.STAGING_EST_BYTES', 'pages_sublst.STAGING_BLOCK_EST_BYTES',
+                   'pages_sublst.STAGING_MASTER_EST_BYTES', 'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
+                   'photometry.EPOCH_STAGES', 'search_sublst.SIZE_RULE_BY_LST',
+                   'catalog_sublst.AUDIT_RULINGS', 'catalog_sublst.AUDIT_APPROVED_REMOVALS',
+                   'photometry_measure.T4_FRAMES', 'photometry_measure.T4_ROWS_PER_FRAME', 'photometry_measure.N4_TARGETS',
+                   'photometry_measure.N4_FRAMES', 'photometry_measure.SHARDS', 'photometry_frames.FL2_EXISTENCE_ROWS',
+                   'photometry_frames.FL4_DIGEST_CELLS', 'photometry_frames.FL5_THERMNOI_ROWS',
+                   'photometry_frames.FRAMES_FILE', 'photometry_frames.STAGED_FRAMES_FILE',
+                   'photometry_frames.STAGE_LIST_FILE', 'photometry_frames.REFUSED_RE', 'photometry.SNAPSHOT_BANDS',
+                   'photometry_campaign.STAGE1_DIR_FMT', 'photometry_evaluate.EVAL_DIR', 'fitting.RADIO_SNR_FLOOR',
+                   'instrument.SUBBAND_BANDS', 'site.NODE_LOCAL_ROOTS', 'site.SCRATCH_ROOT')
 
 
 def keyed_path_overrides(CFG, sources_from=0):
@@ -589,7 +721,10 @@ class Terminated(KeyboardInterrupt):
     """The step process received SIGTERM (an operator's kill, a node shutdown, a scheduler's stop). Raised in its main
     thread while the step runs (_sigterm_interrupts), so everything written for Ctrl-C runs for it too: a placement in
     progress is undone (lib/photometry/steps_cutouts.placement), the unit is recorded 'interrupted' (core/record), the run
-    summary is written - and the process then ends as after Ctrl-C (fix verification N2, 2026-11-03)."""
+    summary is written - and the process then ends as after Ctrl-C (fix verification N2, 2026-11-03). ``at``: the
+    time.monotonic() of the SIGTERM's arrival, before the handler ended the step's descendants (up to _CHILD_TERM_S +
+    _CHILD_KILL_S): a stop with a deadline counts from it (lib/search/deep_step.run_cells_parallel)."""
+    at = None
 
 
 _FORK_RESET = set()           # handlers of _sigterm_interrupts installed: the at-fork hooks and wrappers act only while one is
@@ -602,6 +737,8 @@ _CHILD_KILL_S = 5.0           # s: then SIGKILL, and this long to end, before th
 _CHILD_POLL_S = 0.1           # s: between two looks at them (only the step's descendants are read)
 _PR_SET_CHILD_SUBREAPER = 36  # prctl(2) options (linux/prctl.h)
 _PR_GET_CHILD_SUBREAPER = 37
+_OWN_TREES = {}               # pid -> start time: processes this step forked that end their own descendants on SIGTERM (own_tree:
+#                               lib/search/deep_step's cell workers); _end_descendants leaves each with its whole tree
 
 
 def _block_sigterm_for_fork():
@@ -816,6 +953,25 @@ def _pool_workers():
     return {p.pid for p in list(getattr(proc, '_children', ())) if 'PoolWorker-' in (p.name or '') and p.pid}
 
 
+def own_tree(pid):
+    """Registers ``pid``, a process this step forked that runs under its own _sigterm_interrupts (lib/search/deep_step's
+    cell workers): the step's handler leaves it and its whole tree to that handler (_end_descendants), as it leaves a Pool
+    worker to its pool, and the code that forked it ends it (deep_step.run_cells_parallel). Keyed by its start time: a pid
+    taken again by another process is not covered."""
+    st = _proc_stat(pid)
+    if st is not None:
+        _OWN_TREES[pid] = st[3]
+
+
+def own_tree_end(pid=None):
+    """Drops ``pid`` (own_tree) once it has been joined; None drops every one (a forked worker's first act: its parent's
+    other workers are not its own)."""
+    if pid is None:
+        _OWN_TREES.clear()
+    else:
+        _OWN_TREES.pop(pid, None)
+
+
 def _how_ended(pid):
     """How the step's own child ``pid`` (ended, not yet reaped) ended, read without reaping it (WNOWAIT)."""
     try:
@@ -827,20 +983,21 @@ def _how_ended(pid):
     return ('exit %d' if i.si_code == os.CLD_EXITED else 'signal %d') % i.si_status
 
 
-def _signal_checked(name, pid, sig, rec, sid, termed, killed):
+def _signal_checked(name, pid, sig, rec, sid, termed, killed, tag='SIGTERM'):
     """Sends ``sig`` to ``pid`` only if it is still the process the look recorded (``rec``: [start time, name, executable]):
     its start time (stat field 22) is read again and must be the recorded one (a pid freed and taken again has another), and
     it must still be in the step's session ``sid``. A changed name or executable with the same start time is an exec of that
     process since the look: accepted, recorded in ``rec`` and said. SIGTERM goes once per program (``termed``: pid -> the
     (name, executable) it went to; again after an exec, which a SIGTERM caught before it may not survive), SIGKILL once
-    (``killed``). Each signal sent and each one withheld is a line on stderr: pid, name, and the check."""
+    (``killed``). Each signal sent and each one withheld is a line on stderr (``tag``: what the ending is for): pid, name, and
+    the check."""
     import signal
     st = _proc_stat(pid)
     if st is None or st[0] in 'ZX':
         return                                          # ended since the look: nothing to send
     sname = signal.Signals(sig).name
     if st[3] != rec[0] or st[2] != sid:
-        print(f'SIGTERM: exopipe3 {name}: {sname} not sent to {pid} ({st[4]}): start time {st[3]} ticks after boot in session '
+        print(f'{tag}: exopipe3 {name}: {sname} not sent to {pid} ({st[4]}): start time {st[3]} ticks after boot in session '
               f'{st[2]}, at the look {rec[0]} in session {sid}: not the process found', file=sys.stderr, flush=True)
         return
     exe = _exe(pid)
@@ -857,32 +1014,46 @@ def _signal_checked(name, pid, sig, rec, sid, termed, killed):
         termed[pid] = prog
     else:
         killed.add(pid)
-    print(f'SIGTERM: exopipe3 {name}: {sname} to {pid} ({st[4]}, {exe}): start time {st[3]} ticks after boot, as at the '
+    print(f'{tag}: exopipe3 {name}: {sname} to {pid} ({st[4]}, {exe}): start time {st[3]} ticks after boot, as at the '
           f'look{note}', file=sys.stderr, flush=True)
 
 
-def _end_descendants(name, when):
+def _end_descendants(name, when, tag='SIGTERM', term_s=None, kill_s=None):
     """Ends the descendants of the interrupted step's process (_sigterm_interrupts, "Descendants of an interrupted step"):
     they are found by descent (_descendants; every _CHILD_POLL_S), each gets SIGTERM (again after an exec) for _CHILD_TERM_S,
     then SIGKILL, and has _CHILD_KILL_S more to end; every signal is checked first (_signal_checked). The step's own Pool
-    workers are left to their pool; their descendants are not. The step's own children are not reaped here (how they ended is
-    read with WNOWAIT): their pids cannot be taken by another process before their last signal, and they stay for the code
+    workers are left to their pool; their descendants are not. A process registered with own_tree is left with its whole
+    tree: its own handler ends its descendants and records its unit. The step's own children are not reaped here (how they
+    ended is read with WNOWAIT): their pids cannot be taken by another process before their last signal, and they stay for the code
     that started them (a Popen) to reap. One stderr line names every descendant found alive and how it ended (``when``:
     before or after the rollbacks; one already ended when first found, such as an orphan's zombie the step has not reaped,
-    is not named), the pool workers left, and any process still there after SIGKILL. Returns the pids of those."""
+    is not named), the pool workers left, and any process still there after SIGKILL. Returns the pids of those. ``tag``
+    begins every line (the cause: SIGTERM to the step, or ORPHANS for what a killed cell worker left,
+    lib/search/deep_step.run_cells_parallel); ``term_s`` and ``kill_s``, when given, replace _CHILD_TERM_S and _CHILD_KILL_S
+    (a caller's own deadline; term_s 0: SIGKILL at once)."""
     import signal
     import time
     me, sid = os.getpid(), os.getsid(0)
-    seen, how, termed, killed, pool_left, alive = {}, {}, {}, set(), set(), set()
-    t_kill = time.monotonic() + _CHILD_TERM_S
-    t_end = t_kill + _CHILD_KILL_S
+    seen, how, termed, killed, pool_left, tree_left, alive = {}, {}, {}, set(), set(), set(), set()
+    term_s = _CHILD_TERM_S if term_s is None else term_s
+    kill_s = _CHILD_KILL_S if kill_s is None else kill_s
+    t_kill = time.monotonic() + term_s
+    t_end = t_kill + kill_s
     while True:
         pool = _pool_workers()
         cur = _descendants(me, sid)
+        trees = set()
+        for t, t0 in list(_OWN_TREES.items()):
+            if t in cur and cur[t][3] == t0:
+                tree_left.add(t)
+                trees.add(t)
+                trees.update(_descendants(t, sid))
         live = []
         for pid, st in cur.items():
             if pid in pool:
                 pool_left.add(pid)
+                continue
+            if pid in trees:
                 continue
             if pid not in seen or seen[pid][0] != st[3]:        # first found, or its pid now another descendant's
                 seen[pid] = [st[3], st[4], _exe(pid)]
@@ -903,13 +1074,15 @@ def _end_descendants(name, when):
         if not live or now >= t_end:
             break
         for pid in live:
-            _signal_checked(name, pid, signal.SIGTERM if now < t_kill else signal.SIGKILL, seen[pid], sid, termed, killed)
+            _signal_checked(name, pid, signal.SIGTERM if now < t_kill else signal.SIGKILL, seen[pid], sid, termed, killed, tag)
         time.sleep(_CHILD_POLL_S)
-    if alive or pool_left:
-        print(f"SIGTERM: exopipe3 {name}: the step's descendants, {when}: "
+    if alive or pool_left or tree_left:
+        print(f"{tag}: exopipe3 {name}: the step's descendants, {when}: "
               + (', '.join(f'{pid} ({seen[pid][1]}: {how.get(pid, "still there")})' for pid in sorted(alive)) or 'none')
               + (f'; Pool workers left to their pool: {", ".join(map(str, sorted(pool_left)))}' if pool_left else '')
-              + (f'; still there {_CHILD_KILL_S:g} s after SIGKILL: {", ".join(map(str, sorted(live)))}' if live else ''),
+              + (f'; workers left with their trees to their own handlers: {", ".join(map(str, sorted(tree_left)))}'
+                 if tree_left else '')
+              + (f'; still there {kill_s:g} s after SIGKILL: {", ".join(map(str, sorted(live)))}' if live else ''),
               file=sys.stderr, flush=True)
     return live
 
@@ -983,6 +1156,7 @@ def _sigterm_interrupts(name):
     A child the handler itself runs in (one forked by C code that then runs Python without the at-fork hooks) ends by the
     default action."""
     import signal
+    import time
     if name == 'run' or threading.current_thread() is not threading.main_thread() \
             or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
         yield
@@ -1000,6 +1174,8 @@ def _sigterm_interrupts(name):
         if getattr(_FORK_TLS, 'in_fork', False):    # inside a wrapped fork call: raised once it has returned (_forked)
             _FORK_TLS.deferred = True
             return
+        e_ = Terminated('SIGTERM')
+        e_.at = time.monotonic()
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         if not fired:
             print(f'SIGTERM: exopipe3 {name} interrupted as for Ctrl-C (a placement in progress is undone); a second SIGTERM '
@@ -1010,7 +1186,7 @@ def _sigterm_interrupts(name):
             _end_descendants(name, 'ended before the rollbacks')
         except Exception as e:                      # never in the way of the interruption itself
             print(f"SIGTERM: exopipe3 {name}: ending the step's descendants failed: {e!r}", file=sys.stderr, flush=True)
-        raise Terminated('SIGTERM')
+        raise e_
 
     if not _FORK_HOOKS:
         _register_fork_hooks()
@@ -1074,6 +1250,11 @@ def main(argv=None):
     # a chain step of `exopipe3 run` hands its outcome back on this descriptor (core/runner.py step_outcome); taken out of
     # the environment first, so no process this step starts inherits it
     outcome_fd = os.environ.pop('EXOPIPE3_STEP_OUTCOME_FD', None)
+    # B-30: the code tags a parent step exported (core/record.GITTAG_TREES_ENV) are not this step's: its descendants see
+    # only the tags its own check_code_identity resolves below; a step that skips the check (WRITES or PRODUCTS False)
+    # passes none
+    from exopipe.phase3.core.record import GITTAG_TREES_ENV
+    os.environ.pop(GITTAG_TREES_ENV, None)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'):
         build_parser().print_help()
@@ -1104,9 +1285,9 @@ def main(argv=None):
 
     from exopipe.phase3.config import CFG, ConfigRefusal, step_sections
     from exopipe.phase3.core import record
-    # the per-hour allowance key (PERHOUR_CHAIN; or a PERHOUR_BACKFILLS key), from the committed chain: before any override is
-    # applied; cleared below for an injected run (also one inherited from its parent)
-    _set_allow_key(CFG, _perhour_key(name, sp, args) or _backfill_key(name, sp, args))
+    # the per-hour allowance key (PERHOUR_CHAIN; or a PERHOUR_BACKFILLS key, or the 10-minute audit's), from the committed
+    # chain: before any override is applied; cleared below for an injected run (also one inherited from its parent)
+    _set_allow_key(CFG, _perhour_key(name, sp, args) or _backfill_key(name, sp, args) or _audit_key(name, args))
     try:
         sections = step_sections(mod)          # CONFIG + shared sections: the step's resume hash (DESIGN 11.4)
         # Ruled keys may be overridden with --ruling-for or into a non-production --out; `run submit` and `drive` forward

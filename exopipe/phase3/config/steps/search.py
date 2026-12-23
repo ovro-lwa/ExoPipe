@@ -87,6 +87,14 @@ class search_detect(_Section):
                                                             # sources injected on the sky into 240 Run_P3S5 residual frames, 2026-10-22
                                                             # (refactor_analysis/bright_source_contamination_20261020/deep/size_cal_v2.json)
     SIZE_ENVELOPE_MD5 = 'e184ac13f6eb2606ac966311cf3394a2'  # md5 of SIZE_ENVELOPE; gate G2 refuses another file
+    SIZE_ENVELOPE_V = 'exopipe/common/size_envelope_deep.json'   # the product that judges Stokes V (size_rule.product); the same file as
+                                                            # SIZE_ENVELOPE = one product for both Stokes, as before. The limits from pulsars
+                                                            # measured in Stokes I (R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
+                                                            # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS (5)) are in
+                                                            # 'exopipe/common/size_limits_v_deep.json', md5 e8d85cd0708f42cb3f3b4cb814a1fa1f:
+                                                            # set both keys to switch them on. Stokes V attempts searched before then refuse
+                                                            # appends and the catalogue until they are searched again
+    SIZE_ENVELOPE_V_MD5 = 'e184ac13f6eb2606ac966311cf3394a2'   # md5 of SIZE_ENVELOPE_V; gate G2 refuses another file
     SIZE_ENVELOPE_FRAMES = {'MASTER_GEN': 'ivw-mean-v3', 'REFINE_X2': True}   # the imaging configuration of the frames SIZE_ENVELOPE was
                                                             # calibrated on (Run_P3S5: masters COADDOP ivw-mean-v3, per-epoch x2 flow
                                                             # refinement on); a search of another (search_inputs.MASTER_GEN,
@@ -230,7 +238,8 @@ class search_detect(_Section):
                       'VETO_ATEAM_RADIUS_DEG', 'VETO_BILOBE', 'SIZE_FLAG_BEAMS', 'AXIS_FLAG', 'SIZE_SNR_GATE', 'JUPITER_VETO_DEG',
                       'MOON_VETO_DEG', 'ATEAM_VETO_DEG', 'ROWLINE_MIN', 'MAX_V_PER_EPOCH', 'REPEAT_MATCH_ARCMIN', 'C50_TABLE',
                       'MSTRUCT_WINDOW_BEAMS', 'GARBAGE_PIXEL_JY', 'EMPIRICAL_BEAM_FALLBACK_PX', 'DURATION_FALLBACK_S',
-                      'CENTRAL_RMS_HALF_PX', 'PB_FLOOR', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_FRAMES')
+                      'CENTRAL_RMS_HALF_PX', 'PB_FLOOR', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_V',
+                      'SIZE_ENVELOPE_V_MD5', 'SIZE_ENVELOPE_FRAMES')
 
 
 class search_tables(_Section):
@@ -329,7 +338,8 @@ class search_run(_Section):
                                                             # of the launch epoch, YYYYMMDD> (production named its rounds so: P3S5_QROUND,
                                                             # p3s5_launch.sh:22, 20261004 ... 20261113); a literal names the round. A round
                                                             # production used refuses (lib/archive/quarantine.round_gate; the refactor
-                                                            # chat's decision of 2026-11-27: a NEW round, never 20261004)
+                                                            # chat's decision of 2026-11-27: a NEW round, never 20261004). A second try in
+                                                            # one launch, whose files are there already: '<round>_r2', ... (free_round)
     QUARANTINE_EPOCH = 'launch-file'                        # 'launch-file' = archive_quarantine.LAUNCH_EPOCH_FILE (the v2 fleet's launch,
                                                             # `archive quarantine --begin-launch`); 'job-created' = this run's start, a
                                                             # window or scratch run only - refused when the run writes production (two
@@ -341,6 +351,31 @@ class search_run(_Section):
                                                             # partial (p3s5_search_fleet.sh:128,146-158)
     HYGIENE = 'both-stokes-done'                            # drop the cell's flow work dir and staged attempts once both Stokes of the cell
                                                             # are published in this run (p3s5_search_fleet.sh:297-299); 'never' keeps them
+    UNIT_WORKERS = 1                                        # cells searched at once by one deep search (--workers overrides; 1 to 6): one
+                                                            # forked cell worker per cell, the cell's units in turn in it (V before I, each
+                                                            # under the cell lock; deep_step.run_cells_parallel). Speed only: every product,
+                                                            # record and register row is the serial run's (3 cells: 1.83x faster with 3).
+                                                            # 1 (serial) while the deep node lacks the memory: with serial searches its
+                                                            # MemAvailable had median 50, 10th percentile 34 and minimum 17 GiB (5 s
+                                                            # samples, 2026-12-22 00:45-01:05 UTC; sub-LST stacks of up to 45 GiB and the
+                                                            # recorders share the node), and a unit's process tree peaks at 2-4.5 GiB PSS at
+                                                            # 18-36 MHz and Red, 6-18 GiB at 41-82 MHz, Green and Full, so a second cell per
+                                                            # item could take the node's last memory in those dips. 2 once the node has the
+                                                            # headroom (4 items -> 8 units, about 2.5 Lustre-heavy at once; site limit 6)
+    UNIT_WORKERS_MIN_AVAIL_GIB = 58                         # GiB: a 40 GiB margin plus the cell about to start (its largest unit measured:
+                                                            # 17.9 GiB PSS, a Full I unit, 2026-12-22, rounded up). The first cell always
+                                                            # starts; a further one only while the node's MemAvailable is at least this
+                                                            # + UNIT_PEAK_GIB x the cells running, one start per look (every 30 s)
+    UNIT_PEAK_GIB = 18                                      # GiB a running cell may still take (a cell started a moment ago has taken
+                                                            # nothing yet): the largest unit measured, rounded up
+    PRUNE_SUPERSEDED = True                                 # after a per-hour append is published, registered and recorded as done, every
+                                                            # attempt of the cell and Stokes older than the rollback loses its image files:
+                                                            # transients/Run_<label>/candidates and sigstack, Run_<label>/{iresid|vresid};
+                                                            # its records, tables and logs stay, with PRUNED.json, and the images of
+                                                            # each night whose directory in the served run links to that attempt
+                                                            # (lib/search/attempt_files.prune). False: every attempt stays whole
+    PRUNE_HOLD_FILE = 'p3s5_state/prune_hold_attempts.txt'  # under paths.OPS_ROOT: attempts kept whole, one name per line (# = comment).
+                                                            # Without a readable file nothing is removed (recorded and printed)
     # Production trees NOT in paths.PRODUCTION_ROOTS (blocker K3 / crosscheck P8): while paths.PRODUCTION_WRITES is False the deep path
     # refuses an --out or --work under any of them (gate G3); cli._guard_out covers only paths.PRODUCTION_ROOTS.
     PRODUCTION_TREES = ('/lustre/gh/main/phase3_collect', '/lustre/gh/main/exopipe_ops/p3s5_state',
@@ -383,6 +418,22 @@ class search_run(_Section):
 
 _SUBBANDS = ('18MHz', '23MHz', '27MHz', '32MHz', '36MHz', '41MHz', '46MHz', '50MHz', '55MHz', '59MHz', '64MHz', '69MHz',
              '73MHz', '78MHz', '82MHz')
+TENMIN_LSTS = tuple('%02dh' % h for h in range(24))   # the 10-minute tier's LSTs: search_sublst.SIZE_RULE_BY_LST names each
+SIZE_RULES = ('envelope', 'production')               # = lib/search/size_rule.RULES (tests/test_size_rule_by_lst.py checks it)
+
+
+def check_size_rule_by_lst(m):
+    """search_sublst.SIZE_RULE_BY_LST (VALIDATE): a dict naming every LST of TENMIN_LSTS exactly once, each with one of
+    SIZE_RULES - a missing LST, another key or another value raises ValueError (a typo never selects either rule)."""
+    if not isinstance(m, dict):
+        raise ValueError(f'a dict {{LST: rule}} is required, not {type(m).__name__}')
+    miss = [x for x in TENMIN_LSTS if x not in m]
+    extra = sorted(repr(k) for k in m if k not in TENMIN_LSTS)
+    bad = sorted(f'{k}={v!r}' for k, v in m.items() if k in TENMIN_LSTS and v not in SIZE_RULES)
+    if miss or extra or bad:
+        raise ValueError('every LST of the 10-minute tier needs one rule of %s: %s' % (SIZE_RULES, '; '.join(
+            x for x in ((f'missing {", ".join(miss)}' if miss else ''), (f'not an LST: {", ".join(extra)}' if extra else ''),
+                        (f'unknown rule: {", ".join(bad)}' if bad else '')) if x)))
 
 
 class search_sublst(_Section):
@@ -405,6 +456,20 @@ class search_sublst(_Section):
     WORK_SUBDIR = 'sublst_search/{arm}'     # attempt dirs <scratch>/<this>/<cell>_<S>[_<night>]_<UTC>/ (+ /flow); SP:25, :42-43
     ENGINE_TMP_ROOT = '/tmp'                # the engine child's TMPDIR root, as search_run.ENGINE_TMP_ROOT (SP sets no TMPDIR)
     KEEP_ATTEMPT_ON_SUCCESS = False         # SP:57 'rm -rf $att' after a published success; a failed attempt is always kept (SP:52)
+    VERIFY_SCOPE = 'append'                 # per-hour mode, the verify after the publish (tier_sublst.verify_append): 'append'
+                                            # = every cumulative record and the files the append wrote are tested; an older
+                                            # search frame or stamp is not read again when the cell before the publish is,
+                                            # entry for entry, the state a done record verified with the same tests and
+                                            # settings; 'full' = every product tested after every append. Either way the
+                                            # publish may change only its own files (else refused, rolled back)
+    VERIFY_STAT_THREADS = 6                 # threads listing and stating the published cell (tier_sublst.cell_manifest): a
+                                            # cold Lustre stat is a server round trip, ~50 ms on lwacalim07 (2026-12-21);
+                                            # at most 6 Lustre-heavy workers (operations rule)
+    VERIFY_REREAD_EVERY = 8                 # per-hour verify: each append also re-reads the older search frames and stamps
+                                            # of one share of this many (fixed per file, the share advancing by one per
+                                            # append), so every older file is read again within this many appends - a
+                                            # check below the file system (a lost or silently corrupted object keeps its
+                                            # inode and times); a whole number >= 1 (1 = every older file every append)
     BANDS = _SUBBANDS + ('Red', 'Green', 'Blue')   # 15 subbands + the three wideband groups; no Full in this tier (B-82; NOCAT:271)
     SEARCH_ORDER = ('Blue', 'Green', 'Red', '82MHz', '78MHz', '73MHz', '69MHz', '64MHz', '59MHz', '55MHz', '50MHz', '46MHz',
                     '41MHz', '36MHz', '32MHz', '27MHz', '23MHz', '18MHz')   # unit order of a pass; NOCAT:271
@@ -425,15 +490,33 @@ class search_sublst(_Section):
     MIN_EPOCHS = 3                          # windows; P3_MIN_EPOCHS; DS:296 (B-75); fewer = P3-POLICY-SKIP = unit no-input
     SIZE_FLOOR_BEAMS = 1.5                  # (Maj - 1 sigma)/BMAJ above 8 sigma; P3_SIZE_FLOOR_BEAMS; DS:75
     AXIS_REMOVE = 1.5                       # normalised axis ratio; P3_AXIS_REMOVE; DS:79
-    SIZE_RULE = 'envelope'                  # the size / axis-ratio gate, as search_detect.SIZE_RULE (R-GREGG-20261022-ALL-APPROVED-SIZE-
-                                            # GATE-READMISSION-SUBAGENTS): 'envelope' = one rule at every S/N with THIS tier's
-                                            # calibration; 'production' = the fixed thresholds above 8 sigma (EXOPIPE3_SIZE_RULE;
-                                            # tier_sublst.engine_env)
+    # the size / axis-ratio gate of each LST, as search_detect.SIZE_RULE (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-
+    # SUBAGENTS): 'envelope' = one rule at every S/N with THIS tier's calibration (SIZE_ENVELOPE); 'production' = the fixed
+    # thresholds above 8 sigma. ONE rule per LST (a cell is judged by one rule): the 9 LSTs searched again whole under the
+    # envelope rule (Gregg 2026-12-17 "The newer \"envelope\" rule", R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-
+    # SIZE-RULE) and the other 15 under production's rule (Gregg 2026-12-14 "Both approved", R-GREGG-20261214-PERHOUR-SIZE-
+    # RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (1), until their 10-minute re-search). The ONE mapping every 10-minute
+    # reader takes its rule from (lib/search/size_rule.lst_rule): the search and its per-hour append (EXOPIPE3_SIZE_RULE,
+    # tier_sublst.engine_env; the append's gate epoch.size_rule_of_the_base), the catalog (S-G7, the builder's 7-8 sigma
+    # gate), the deep omission's re-judging and the cumulative serve (G12). Every LST is named (VALIDATE: exactly
+    # size_rule.TENMIN_LSTS, each value one of size_rule.RULES); one entry changes with --set
+    # search_sublst.SIZE_RULE_BY_LST[13h]=production (ruled; never under a per-hour allowance key: cli.KEYED_GATE_KEYS)
+    SIZE_RULE_BY_LST = {'00h': 'production', '01h': 'production', '02h': 'production', '03h': 'production',
+                        '04h': 'production', '05h': 'production', '06h': 'production', '07h': 'production',
+                        '08h': 'production', '09h': 'production', '10h': 'production', '11h': 'production',
+                        '12h': 'production', '13h': 'envelope', '14h': 'envelope', '15h': 'envelope',
+                        '16h': 'envelope', '17h': 'production', '18h': 'envelope', '19h': 'envelope',
+                        '20h': 'envelope', '21h': 'envelope', '22h': 'production', '23h': 'envelope'}
     SIZE_ENVELOPE = 'exopipe/common/size_envelope_sublst.json'   # the 10-minute calibration product: 25,920 point sources injected on the
                                             # sky into 240 window frames of Run_SLSTB (set B, frames.csv sub_path - the search's
                                             # own residual pixel for pixel: no bin master in set B), 2026-10-22
                                             # (refactor_analysis/bright_source_contamination_20261020/tenmin/size_cal_v2.json)
     SIZE_ENVELOPE_MD5 = '7e7da6dfcda065d8379e104d74d064fb'   # gate G2 refuses another file
+    SIZE_ENVELOPE_V = 'exopipe/common/size_envelope_sublst.json'   # the product that judges Stokes V, as search_detect.SIZE_ENVELOPE_V:
+                                            # the same file as SIZE_ENVELOPE = one product for both. The limits from pulsars measured
+                                            # in Stokes I: 'exopipe/common/size_limits_v_sublst.json', md5
+                                            # cc050e30e44a4d568a41195813f030ab (acts at the LSTs whose SIZE_RULE_BY_LST is 'envelope')
+    SIZE_ENVELOPE_V_MD5 = '7e7da6dfcda065d8379e104d74d064fb'   # gate G2 refuses another file
     SIZE_ENVELOPE_FRAMES = {'ARM': ('B', 'BI'), 'REFINE_X2': False, 'MASTER_GEN': 'ivw-mean-v3'}   # the imaging configuration of
                                             # the product's frames (set B: no bin master, no per-window x2 refinement - the
                                             # residual is frames.csv sub_path; BI = set B with injected sources, the same frames);
@@ -510,22 +593,56 @@ class search_sublst(_Section):
     V110_PA_NULL = '/fast/gh/fp_artifact_investigation/null_pa_profile_v4/null_pa_profile.csv'   # missing = PA term silently
     V110_PA_NULL_MD5 = '157f7c2eb0c60bfd08497599abc2cfb7'                                       # disabled (fp_gate_v110.py:199,243-244)
     PA_NULL_REQUIRED = False                # B-68 / Q6 (Gregg): True would refuse a V unit without PA_NULL; today the term is dropped
+    # ---- the 10-minute switch's promotion (lib/search/sublst_switch.py; docs/specs/tenmin_switch.md step P; route R1 (d)) -------
+    SWITCH_RESEARCH_ROOT = '/lustre/gh/main/tenmin_research_20261217'   # the re-search's product root (its search_<arm> + _records)
+    SWITCH_LSTS = ('13h', '14h', '15h', '16h', '18h', '19h', '20h', '21h', '23h')   # R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-...
+    SWITCH_RUN = 'Run_TENMIN_SWITCH_20261222'   # the quarantine Run: <SUBLST_ROOT>/_quarantine/<it> and <SWITCH_CAT_QUARANTINE>/<it>
+    SWITCH_CAT_QUARANTINE = '/fast/gh/main/phase3/_quarantine'   # the catalogue generation's quarantine (a rename on /fast)
+    SWITCH_STOP_FILE = '/lustre/gh/main/exopipe_ops/refactor_20261012/perhour_backlog_20261215/STOP'   # the feeder's (O2)
+    SWITCH_ADDED_NIGHTS = {'23h': ('2026-12-08',)}   # (LST, nights) whose windows may have entered the tree after the search
+                                            # (the 12-08 night pass of 2026-12-20, retry 20261220T093337Z_epoch_23h_2026-12-08);
+                                            # measured: the only added night in the 324 cells (p7/scan_research.json, 2026-12-22)
+    SWITCH_NIGHT_PASS_INPUTS = ('frames.csv', 'bin_masters/PB_bin*_{band}.fits')   # tree tables (relative to the record's tree)
+                                            # a night pass rewrites; may differ only at the LSTs of SWITCH_ADDED_NIGHTS
+    SWITCH_SELF_CONTAIN = {'23h': ('2026-12-08', '2026-12-09', '2026-12-10')}   # night directories made self-contained (6(ii))
+    SWITCH_NIGHTS_ASIDE = {'23h': ('2026-12-09',)}   # night directories renamed under sublst_nights/_superseded (6(iii))
+    SWITCH_NIGHTS_LEFT_OUT = {'23h': ('2026-12-08', '2026-12-10')}   # grouped nights the switch's regroup leaves out of the
+                                            # grouping (the refactor chat, 2026-12-23): grouped from 4 of 36 cells each, by the
+                                            # older rules; the first audit after the switch judges them again
+    SWITCH_CENSUS_ROOTS = ('{transients_root}', '{cat_parent}', '{sublst_root}/compare_*', '{sublst_root}/forced_*')
+                                            # the census's roots (globs; {transients_root}, {sublst_root}, {cat_root}, {cat_parent});
+                                            # one that matches nothing refuses. The moved trees and research cells are always read
+    SWITCH_LINK_FATES = ('{transients_root}/Run_SLST*', '{transients_root}/sublst_nights', '{transients_root}/_sublst_pages_night',
+                         '{cat_parent}/sublst_pages', '{sublst_root}/compare_*', '{sublst_root}/forced_*')
+                                            # trees whose links into a moved tree are re-pointed to its new place; a census link
+                                            # outside them (and outside every moved tree) refuses the stage as unclassified
+    SWITCH_LEGACY_WRITERS = ('sublst_run_lst.sh', 'sublst_run_lst_nocat.sh', 'sublst_search_pass.sh', 'sublst_catalogs.sh',
+                             'sublst_publish_lst.sh', 'sublst_resume_from_*.sh', 'sublst_rebuild_*.sh')   # basenames (fnmatch)
+    SWITCH_MIN_FREE_TB = 1.0                # TB that must stay free after the night copies (the refactor chat 2026-12-22 (a))
+    SWITCH_READERS = 6                      # md5 reader threads (at most 6 Lustre-heavy workers)
     RULED = {'MIN_ELEVATION_DEG': 'R-BATTERY-CARD-SECTION-9-APPROVED-10MIN-ELEVATION-25-VHF-LABEL-ONLY-RATIO-2',
              'MIN_EPOCHS': 'R-SEARCH-MIN-EPOCHS-3-FOR-THIS-RUN',
              'TABLE_PREFIX': 'CORRECTION-SUBLST-SEARCH-APPLIED-OLD-10MIN-TABLE-IN-SEARCH',
              'TABLE_RECORD_ONLY': 'CORRECTION-SUBLST-SEARCH-APPLIED-OLD-10MIN-TABLE-IN-SEARCH',
              'SIZE_FLOOR_BEAMS': 'R-SIZE-AXIS-GATE-1.5-RATIFIED', 'AXIS_REMOVE': 'R-SIZE-AXIS-GATE-1.5-RATIFIED',
-             'SIZE_RULE': 'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS',
+             'SIZE_RULE_BY_LST': ('R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE',
+                                  'R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
+                                  'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS'),
              'SANITY_I_X': 'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT',
              'SEARCH_TIER_RATIO': 'R-GREGG-20261030-SEARCH-TIER-GATE-2X-CELL-MEDIAN-FASTER-OPTION',
              'BEAM_GATE_RATIO': 'R-BEAM-REFUSALS-STAND-1P5',
              'REFINE_X2': 'R-SUBLST-19H-CARD-SECTION-9-ALL-YES',
              'EPHEMERIS_TIME': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'SANITY_MIN_NIGHTS': 'R-GREGG-20261014-REFACTOR-DECISIONS-LIST-RECOMMENDATIONS', 'SEARCH_TIER_MIN': 'R-GREGG-20261014-REFACTOR-DECISIONS-LIST-RECOMMENDATIONS', 'BEAM_GATE_MIN_NIGHTS': ('R-GREGG-20261014-REFACTOR-DECISIONS-LIST-RECOMMENDATIONS', 'R-BEAM-GATE-FIVE-NIGHT-FLOOR-WAIVED-THIN-CELLS-SEARCHED')}
+    VALIDATE = {'SIZE_RULE_BY_LST': check_size_rule_by_lst}   # every LST named, each with a known rule
     # engine-hard-coded (CADENCE: the tier IS the 10-minute cadence; I_MASK_FLOOR_DEG: search_i's module constant) and pinned
     # (MASTER_GEN: R-TILT-REMOVED-NEXTGEN; the trees; the v110 null tables and their md5s)
     PROTECTED_KEYS = ('CADENCE', 'I_MASK_FLOOR_DEG', 'MASTER_GEN', 'TREE_SUBDIRS', 'V110_NULL_TRIALS', 'V110_NULL_TRIALS_MD5',
-                      'V110_PA_NULL', 'V110_PA_NULL_MD5', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_FRAMES')
+                      'V110_PA_NULL', 'V110_PA_NULL_MD5', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_V',
+                      'SIZE_ENVELOPE_V_MD5', 'SIZE_ENVELOPE_FRAMES',
+                      'SWITCH_RESEARCH_ROOT', 'SWITCH_LSTS', 'SWITCH_RUN', 'SWITCH_CAT_QUARANTINE', 'SWITCH_STOP_FILE',
+                      'SWITCH_ADDED_NIGHTS', 'SWITCH_NIGHT_PASS_INPUTS', 'SWITCH_SELF_CONTAIN', 'SWITCH_NIGHTS_ASIDE',
+                      'SWITCH_NIGHTS_LEFT_OUT', 'SWITCH_CENSUS_ROOTS', 'SWITCH_LINK_FATES', 'SWITCH_LEGACY_WRITERS', 'SWITCH_MIN_FREE_TB')
 
 
 class search_snapshot(_Section):

@@ -125,7 +125,7 @@ def master_digests(master_path):
     """(raw, NaN-zeroed) md5 of the float32 data of a master - the two digests ops/gate_inputs.parents accepts."""
     import numpy as np
     from astropy.io import fits
-    d = np.squeeze(fits.getdata(master_path)).astype(np.float32)
+    d = np.squeeze(fits.getdata(master_path, memmap=False)).astype(np.float32)
     return (hashlib.md5(np.ascontiguousarray(d).tobytes()).hexdigest(),
             hashlib.md5(np.ascontiguousarray(np.nan_to_num(d)).tobytes()).hexdigest())
 
@@ -228,7 +228,8 @@ def _merge_key(r):
 @content_test('merged_record')
 def merge_gate_record(path, backing_keys=None, **ctx):
     """The merge gate's record (ops/p3s3_merge.py:98-160): > 0 accepted rows; no duplicate (cell, Stokes, date, position)
-    key; every refused row has a reason; no accepted row on an epoch data_decisions excludes now; accepted + refused =
+    key; every refused row has a reason; no accepted row on an epoch data_decisions excludes now (10-minute tier: such rows
+    are counted by LST, band and night, and pass - the conformance removes them; excluded_since.policy); accepted + refused =
     the rows of the attempts read (when the harvest manifest is known); for a seeded sample of (cell, Stokes, date) keys
     every accepted row has a final ledger row within the backing cap and the accepted rows do not outnumber the finals
     (one-to-one), re-run from the ledger; v_deep_images.csv has no exact-duplicate row."""
@@ -252,10 +253,14 @@ def merge_gate_record(path, backing_keys=None, **ctx):
             msgs.append(f'{len(nr)} refused rows without a refusal_reason')
     else:
         msgs.append('master_catalog_refused.csv not found')
-    ex = _excl(ctx.get('tier'))
-    bad = [r['cand_id'] for r in acc if ex.is_excluded(r['lst'], r['band'], r['date'])]
+    ex, since = _excl(ctx.get('tier')), ''
+    bad = [r for r in acc if ex.is_excluded(r['lst'], r['band'], r['date'])]
     if bad:
-        msgs.append(f'{len(bad)} accepted rows on epochs data_decisions excludes now, e.g. {bad[:3]}')
+        from exopipe.phase3.lib.catalog import excluded_since as ES
+        if ES.policy(ctx.get('tier')) == ES.DROP:
+            since = '; ' + ES.text(ES.rows_by_night(bad, ex)) + ' (the conformance removes them)'
+        else:
+            msgs.append(f"{len(bad)} accepted rows on epochs data_decisions excludes now, e.g. {[r['cand_id'] for r in bad[:3]]}")
     info = _stage_info(path)
     man = ctx.get('manifest') or info.get('harvest_manifest')
     n_in = None
@@ -312,7 +317,7 @@ def merge_gate_record(path, backing_keys=None, **ctx):
             checked += 1
     return _fail(msgs, len(acc), f'{len(acc)} accepted, {len(refused)} refused'
                                  + (f', {n_in} rows in' if n_in is not None else '')
-                                 + f'; backing re-run on {checked} keys')
+                                 + f'; backing re-run on {checked} keys' + since)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -329,7 +334,9 @@ def _mid_el(lst, ra, dec, lat):
 def conformance_record(path, tier='deep', **ctx):
     """ops/p3s2_conform.py:471-559 on content: the as-run copy is the merge output; conformant + removed rows = as-run
     rows + re-admitted VM_ rows (cand_ids) + (B-02 'check') the rows the pulsar stage restored - each named as restored in
-    its pulsar_stage.csv; every removed row has a removal_reason; no conformant row on an excluded epoch or (deep) below the
+    its pulsar_stage.csv, conformant or removed after (the second gate; option B's judge-again on an adopted night,
+    whose frame-level removal takes the frame's restored rows too); every removed row has a removal_reason; no
+    conformant row on an excluded epoch or (deep) below the
     floor at the stage's recorded convention (stage.json elev_epoch; a record without one is production's conformance's:
     mid-hour) - mid-hour (LST + 0.5 h), or the frame's own mid-time from the run's frame_times.csv - judged at the position
     conformance saw (peak_ra/peak_dec once fitted); every conformant V row carries an fp_prediction."""
@@ -356,7 +363,7 @@ def conformance_record(path, tier='deep', **ctx):
     restored = {x['cand_id'] for x in (_rows(psp)[1] if psp else []) if x.get('action') == 'restored'}
     aset = set(a_ids)
     vm = [c for c in c_ids if c.startswith('VM_') and c not in aset]
-    pr = [c for c in c_ids if CC.is_restored(c) and c not in aset]
+    pr = [c for c in c_ids + r_ids if CC.is_restored(c) and c not in aset]   # restored: conformant, or removed after
     if set(pr) - restored:
         msgs.append(f'{len(set(pr) - restored)} restored rows not named in {CC.PULSAR_RECORD}, e.g. {sorted(set(pr) - restored)[:3]}')
     if sorted(c_ids + r_ids) != sorted(a_ids + vm + pr):
@@ -371,6 +378,7 @@ def conformance_record(path, tier='deep', **ctx):
     epoch = _stage_info(path).get('elev_epoch') or 'mid-hour'   # what the stage applied: no record of it = production's
                                                                 # conformance (every record before B-02 step 2; the
                                                                 # incremental replay's), which judges at mid-hour
+    efn = _stage_info(path).get('elev_function') or 'formula'   # the floor's function the stage applied: no record = the formula
     FT = {}
     if tier == 'deep' and epoch == 'frame-mid':               # B-02 step 3b: judged at the frame's own mid-time
         ftp = _sibling(path, 'frame_times.csv', ctx)
@@ -390,7 +398,7 @@ def conformance_record(path, tier='deep', **ctx):
                     n_nt += 1
                 else:
                     from exopipe.phase3.lib.search import removal_rules as RR
-                    if RR.deep_elevation(r['lst'], ra, dec, epoch='frame-mid', frame_time=ft)[0] < floor - 1e-9:
+                    if RR.deep_elevation(r['lst'], ra, dec, epoch='frame-mid', frame_time=ft, function=efn)[0] < floor - 1e-9:
                         n_el += 1
             elif _mid_el(r['lst'], ra, dec, lat) < floor - 1e-9:
                 n_el += 1
@@ -1023,7 +1031,9 @@ def transient_list_rows(path, **ctx):
     """ops/p3s2_transient_list.py:26-101 (M15, ops 0c1580c) on content: the header's per-tier counts equal the rows; one row
     per (tier, Stokes, source_id) over the eight tier catalogues only; V rows before I rows, each by |best_snr|
     descending; every page link uses its tier's port and identity_id else source_id; the _latest symlink beside it
-    resolves to the newest list."""
+    resolves to the newest list. Under the one multiples rule a row of a multiples fork tier is refused: no fork runs, and its
+    link names a page the deep publish retires (lib/serve/retired.py)."""
+    from exopipe.phase3.lib.serve import retired
     cfg = _cfg()
     with open(path, newline='') as f:
         text = f.read().splitlines()
@@ -1060,6 +1070,10 @@ def transient_list_rows(path, **ctx):
                f"{(r.get('identity_id') or '').strip() or r['source_id']}"
         if r.get('page') != want:
             msgs.append(f"{r['source_id']}: page {r.get('page')} != {want}")
+    fork = [r['source_id'] for r in rows if '_f' in r['tier']] if retired.applies() else []
+    if fork:
+        msgs.append(f'{len(fork)} rows of the multiples fork, which the one multiples rule does not run: their links name the '
+                    f'retired pages p8772 / p8773, e.g. {fork[0]}')
     if not cnt:
         msgs.append('no per-tier count line in the header')
     elif cnt != got:

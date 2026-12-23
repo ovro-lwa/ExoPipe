@@ -138,6 +138,10 @@ def rows_quarantined(path, since=None, paths=None, checksum=True, algo=None, **c
     a, norm = _norm_quarantine_rows(cols, rows)
     if norm is None:
         return False, None, f'header {cols} is not a quarantine manifest'
+    odd = [i for i, r in enumerate(rows, 2) if None in r or None in r.values()]
+    if odd:
+        return False, len(odd), (f'{len(odd)} row(s) without the {len(cols)} fields of the header (a row cut short, or joined to '
+                                 f'the next one), e.g. line {odd[0]}')
     algo = algo or a
     if since:
         norm = [x for x in norm if not x[5] or (x[4] or '') >= since]
@@ -153,6 +157,10 @@ def rows_quarantined(path, since=None, paths=None, checksum=True, algo=None, **c
     for src, dst, size, s, moved_at, moved in norm:
         if os.path.basename(src) != os.path.basename(dst):
             problems.append(f'{dst}: name differs from the source {os.path.basename(src)}')
+            continue
+        qrun = next((x for x in dst.split(os.sep) if x.startswith(K.sec('archive_quarantine').RUN_PREFIX)), None)
+        if qrun and dst.replace(os.path.join(os.sep, qrun, ''), os.sep, 1) != src:       # <archive>/<quarantine Run>/<same path>
+            problems.append(f'{dst}: not the place of {src} in the quarantine Run')
             continue
         if not moved:
             if not os.path.exists(src):
@@ -199,6 +207,14 @@ class _Roots:
         self.archive_root, self.gen_run = root, run
 
 
+def _images_gone(att):
+    """'' while the attempt of a stored record holds its frames, else why the record cannot be derived again: they were
+    removed after later attempts superseded it (lib/search/attempts.pruned)."""
+    from exopipe.phase3.lib.search import attempts as AT
+    why = AT.pruned_words(att)
+    return why and f'the record cannot be derived again: {why}'
+
+
 @content_test('archive_sync_record')
 def archive_equals_attempt(path, **ctx):
     from exopipe.phase3.lib.archive import sync as SY
@@ -209,6 +225,9 @@ def archive_equals_attempt(path, **ctx):
             return False, None, f'record lacks {k!r}'
     if not os.path.isdir(rec['attempt']):
         return False, None, f"attempt directory {rec['attempt']} is gone"
+    why = _images_gone(rec['attempt'])
+    if why:
+        return False, None, why
     S = SY.legacy_module()
     acts = [list(x) for x in SY.plan(S, _Roots(rec['archive_root'], rec['run']), rec['attempt'], rec['cell'], rec['stokes'])]
     if rec['kind'] == 'closing':
@@ -313,6 +332,9 @@ def no_refused_night_frame_left(path, **ctx):
         return True, None, f"n/a (kind {rec.get('kind')})"
     if not os.path.isdir(rec['attempt']):
         return False, None, f"attempt directory {rec['attempt']} is gone"
+    why = _images_gone(rec['attempt'])
+    if why:
+        return False, None, why
     S = SY.legacy_module()
     rows, excl = SY.refused_rows(S, _Roots(rec['archive_root'], rec['run']), rec['attempt'], rec['cell'], rec['stokes'],
                                  checksum=False)

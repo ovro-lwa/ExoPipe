@@ -28,6 +28,7 @@ import socket
 import subprocess
 import sys
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -215,38 +216,157 @@ def test_ported_sublst():
     ok('compare_copy content test fails on a changed file', not TS.compare_copy_equal(f'{T}/cmp/catalog', source=U)[0])
 
 
-def test_ported_sublst_floor_fitted():
-    """exopipe_ops 24d2b39: the port of the PYE2 heredoc writes the bytes production's own heredoc (read from the live
-    sublst_catalogs.sh) writes, on a catalogue that repeats column names as master_catalog.csv does after the fit."""
+def test_sublst_floor_exact():
+    """The 10-minute elevation floor (Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED):
+    tier_sublst.elevation_floor and elevation_floor_fitted judge the EXACT elevation at the window's own mid-time,
+    (DATE-OBS + DATE-END) / 2 of the window stack image at the header's full precision (tier_sublst.window_times; the live
+    window 14h 2025-04-06 41 MHz I w0, whose times sublst_frame_times.window_times cuts to whole seconds), not
+    gate_inputs.window_elevation (the nominal LST and the formula; production's heredocs
+    PYE / PYE2 still use it, so their bytes are no longer the port's). Positions are chosen on the live window's times:
+    A kept by the exact elevation and removed by the formula, B the reverse, C rising through 25 deg before the mid-time,
+    D setting through it after; K far above. A row without a window time REFUSES (no fallback to the nominal LST); the
+    tier-rule check passes on the outputs and fails on a wrong value."""
+    import numpy as np
     from exopipe.phase3.lib.catalog import tier_sublst as S, tests_sublst as TS
-    src = open(f'{OPS_REAL}/sublst_catalogs.sh').read()
-    a, b = src.find("<<'PYE2'"), src.find('\nPYE2\n')
-    ok('production sublst_catalogs.sh holds the PYE2 heredoc (24d2b39) - if not, the port is stale', 0 < a < b)
-    heredoc = src[src.index('\n', a) + 1:b + 1]
+    from exopipe.phase3.core import astrometry as A
+    sys.path.insert(0, OPS_REAL)
+    import sublst_frame_times as FT, gate_inputs as G
+    w = S.window_times(OPS_REAL, '14h', '2025-04-06', '41MHz', 'I', 0)
+    ok('the live window 14h 2025-04-06 41 MHz I w0 has DATE-OBS / DATE-END', bool(w), w)
+    wc = FT.window_times('14h', '2025-04-06', '41MHz', 'I', 0)
+    ok('the floor\'s window time keeps the header\'s fractional seconds (2025-04-06T08:53:31.7 / 09:03:33.531; '
+       'sublst_frame_times.window_times cuts them to whole seconds)',
+       w[:2] == ('2025-04-06T08:53:31.7', '2025-04-06T09:03:33.531') and wc[:2] == ('2025-04-06T08:53:31',
+                                                                                   '2025-04-06T09:03:33'), (w, wc))
+    t0, t1 = A.frame_mid_utc(w[0], w[0]).unix, A.frame_mid_utc(w[1], w[1]).unix
+    tm = A.frame_mid_utc(w[0], w[1]).unix
+    ra, dec = np.meshgrid(np.arange(0.0, 360.0, 0.05), np.arange(-30.0, 80.0, 1.0))
+    ra, dec = ra.ravel(), dec.ravel()
+    ex, e0, e1 = (A.elevation_exact_deg(ra, dec, t) for t in (tm, t0, t1))
+    fo = G.window_elevation('14h', '2025-04-06T00', ra, dec)
+    def pick(m, what):
+        i = np.flatnonzero(m)
+        ok(f'a grid position exists: {what}', len(i) > 0)
+        return '%.4f' % ra[i[0]], '%.1f' % dec[i[0]]
+    pos = dict(K=pick(ex > 60, 'K, exact > 60 deg'),
+               A=pick((ex >= 25.05) & (ex < 25.4) & (fo < 24.95), 'A, exact >= 25.05, formula < 24.95'),
+               B=pick((ex < 24.95) & (ex > 24.6) & (fo >= 25.05), 'B, exact < 24.95, formula >= 25.05'),
+               C=pick((ex >= 25.02) & (ex < 25.3) & (e0 < 24.98), 'C, >= 25 at the mid-time, < 25 at DATE-OBS'),
+               D=pick((ex < 24.98) & (ex > 24.7) & (e1 >= 25.02), 'D, < 25 at the mid-time, >= 25 at DATE-END'))
+    want_gone = ['B', 'D']
+    # the floor before the fit (dicts)
+    hdr = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec']
+    rows = [[k, '14h', '2025-04-06T00', '41MHz', 'I', *pos[k]] for k in 'KABCD']
+    wcsv(f'{T}/fe/master_catalog.csv', hdr, rows)
+    line = S.elevation_floor(f'{T}/fe', OPS_REAL)
+    kept = [r[0] for r in rcsv_rows(f'{T}/fe/master_catalog.csv')]
+    gone = rcsv_rows(f'{T}/fe/master_catalog_elevation_floor.csv')
+    exact = {k: float(A.elevation_exact_deg(float(pos[k][0]), float(pos[k][1]), tm)[0]) for k in pos}
+    ok('floor: the exact elevation at the window mid-time removes B and D, keeps K, A and C; the value written is the exact one',
+       kept == ['K', 'A', 'C'] and [r[0] for r in gone] == want_gone
+       and all(abs(float(r[-1]) - round(exact[r[0]], 2)) < 1e-9 for r in gone) and '2 of 5' in line, (kept, gone, line, exact))
+    r = TS.tier_rules_recomputed(f'{T}/fe/master_catalog_elevation_floor.csv')
+    ok('tier_rule_removals passes on the floor\'s removals', r[0] and r[1] == 2, r)
+    # the fitted floor (list rows, repeated column names: the last occurrence is read, as the heredoc's index map)
     hdr = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'axis_flag', 'size_flag', 'peak_ra', 'peak_dec',
            'axis_flag', 'size_flag', 'pos_kind']
-    rows = [['I1', '14h', '2025-04-06T00', '41MHz', 'I', '210.0', '37.0', 'a1', 's1', '210.0', '37.0', 'a2', 's2', 'gaussian'],
-            ['I2', '14h', '2025-04-06T02', 'Full', 'I', '30.0', '-60.0', 'a1', 's1', '30.1', '-59.9', 'a2', 's2', 'template'],
-            ['V1', '14h', '2025-04-06T01', '18MHz', 'V', '211.0', '38.0', '', 's1', '211.0', '38.0', 'x', '', 'peak']]
-    for d in ('fa', 'fb'):
-        wcsv(f'{T}/{d}/master_catalog.csv', hdr, rows)
-    p = subprocess.run([PY, '-', f'{T}/fa'], input=heredoc, universal_newlines=True, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT)
-    line = S.elevation_floor_fitted(f'{T}/fb', OPS_REAL)
-    names = ('master_catalog.csv', 'master_catalog_elevation_floor_fitted.csv')
-    same = p.returncode == 0 and all(open(f'{T}/fa/{n}', 'rb').read() == open(f'{T}/fb/{n}', 'rb').read() for n in names)
-    with open(f'{T}/fb/master_catalog_elevation_floor_fitted.csv', newline='') as f:
+    rows = [[k, '14h', '2025-04-06T00', '41MHz', 'I', *pos[k], 'a1', 's1', *pos[k], 'a2', 's2', 'gaussian'] for k in 'KABCD']
+    wcsv(f'{T}/ff/master_catalog.csv', hdr, rows)
+    line = S.elevation_floor_fitted(f'{T}/ff', OPS_REAL)
+    with open(f'{T}/ff/master_catalog_elevation_floor_fitted.csv', newline='') as f:
         gone = list(csv.reader(f))
-    with open(f'{T}/fb/master_catalog.csv', newline='') as f:
-        kept_hdr = next(csv.reader(f))
-    ok('fitted-position floor: the port writes the bytes of production\'s heredoc; repeated columns kept; I2 removed',
-       same and line in p.stdout and kept_hdr == hdr and [r[0] for r in gone[1:]] == ['I2'], (p.returncode, p.stdout[-300:]))
-    r = TS.tier_rules_recomputed(f'{T}/fb/master_catalog_elevation_floor_fitted.csv')
-    ok('tier_rule_removals passes on the fitted-floor removals (below the floor, elevation written)', r[0] and r[1] == 1, r)
+    with open(f'{T}/ff/master_catalog.csv', newline='') as f:
+        kept_rows = list(csv.reader(f))
+    ok('fitted floor: removes B and D at the exact elevation, the value written as %.2f; repeated columns kept',
+       kept_rows[0] == hdr and [x[0] for x in kept_rows[1:]] == ['K', 'A', 'C'] and [x[0] for x in gone[1:]] == want_gone
+       and all(x[-1] == '%.2f' % exact[x[0]] for x in gone[1:]), (kept_rows, gone, line))
+    r = TS.tier_rules_recomputed(f'{T}/ff/master_catalog_elevation_floor_fitted.csv')
+    ok('tier_rule_removals passes on the fitted-floor removals (below the floor, elevation written)', r[0] and r[1] == 2, r)
     gone[1][-1] = '31.00'
     wcsv(f'{T}/fc/master_catalog_elevation_floor_fitted.csv', gone[0], gone[1:])
     ok('tier_rule_removals fails on a wrong elevation value', not TS.tier_rules_recomputed(
         f'{T}/fc/master_catalog_elevation_floor_fitted.csv')[0])
+    # no window time: refuses, for either floor (a window index with no image, and a date without a window)
+    for d, date in (('fn', '2025-04-06T9'), ('fm', '2025-04-06')):
+        wcsv(f'{T}/{d}/master_catalog.csv', ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec'],
+             [['K', '14h', '2025-04-06T00', '41MHz', 'I', *pos['K']], ['N', '14h', date, '41MHz', 'I', *pos['K']]])
+        try:
+            S.elevation_floor(f'{T}/{d}', OPS_REAL)
+            why = None
+        except Exception as e:
+            why = str(e)
+        ok(f'floor: a row dated {date!r} (no window time) REFUSES, naming it', why and 'no window time' in why
+           and "'N'" in why, why)
+        wcsv(f'{T}/{d}f/master_catalog.csv', hdr,
+             [[k, '14h', dt, '41MHz', 'I', *pos['K'], 'a1', 's1', *pos['K'], 'a2', 's2', 'gaussian']
+              for k, dt in (('K', '2025-04-06T00'), ('N', date))])
+        try:
+            S.elevation_floor_fitted(f'{T}/{d}f', OPS_REAL)
+            why = None
+        except Exception as e:
+            why = str(e)
+        ok(f'fitted floor: a row dated {date!r} (no window time) REFUSES, naming it', why and 'no window time at the fitted '
+           'positions' in why and "'N'" in why, why)
+    # times injected (the reader's contract): DATE-OBS / DATE-END of the window, mid-time between them
+    seen = []
+    el, miss = S.window_exact_elevations(OPS_REAL, [('14h', '2025-04-06T00', '41MHz', 'I', *pos['C'])],
+                                         times=lambda *k: seen.append(k) or (w[0], w[1], 'x'))
+    ok('window_exact_elevations reads the window by (lst, night, band, Stokes, k) and judges at its mid-time',
+       seen == [('14h', '2025-04-06', '41MHz', 'I', 0)] and miss == [] and abs(el[0] - exact['C']) < 1e-9, (seen, el))
+
+
+
+def test_sublst_floor_record():
+    """The record of the 10-minute floor (FINDING-20261222-TENMIN-CHAIN-DOES-NOT-RECORD-FLOOR-ELEVATION-FUNCTION): the
+    stages that apply the elevation floor (tier_sublst.FLOOR_STAGES: tier-rules, fitpos) write stage.json beside their
+    stage copy of master_catalog.csv, in the deep chain's vocabulary (removal_rules.ELEV_EPOCHS / ELEV_FUNCTIONS): the
+    exact elevation at the frame's (window's) mid-time; the other stages write none; an earlier run's record is removed
+    before the copy is replaced, so a failed write leaves no record beside the new copy."""
+    import types
+    from exopipe.phase3.lib.catalog import tier_sublst as S
+    from exopipe.phase3.lib.search import removal_rules as RR
+    U = f'{T}/fr'
+    rd = f'{U}/_records/catalog/14h_B'
+    ctx = types.SimpleNamespace(U=U, unit='14h_B', recdir=rd, run=types.SimpleNamespace(run_id='run-1'))
+    wcsv(f'{U}/master_catalog.csv', ['cand_id', 'lst'], [['A', '14h']])
+    for name in ('merge', 'tier-rules', 'conform', 'fitpos'):
+        S.Stage(ctx, name, S.DryUnit()).keep_stage_copy()
+    got = {}
+    for name in ('merge', 'tier-rules', 'conform', 'fitpos'):
+        sj = f'{rd}/stage_{name}/stage.json'
+        got[name] = json.load(open(sj)) if os.path.exists(sj) else None
+    ok('the floor stages record the exact elevation at the frame\'s mid-time; merge and conform record none',
+       got['merge'] is None and got['conform'] is None and all(
+           (got[n]['stage'], got[n]['elev_epoch'], got[n]['elev_function'], got[n]['label'], got[n]['run_id'],
+            got[n]['run_dir']) == (n, 'frame-mid', 'exact-altaz', '14h_B', 'run-1', U) for n in ('tier-rules', 'fitpos'))
+       and S.FLOOR_ELEV_EPOCH in RR.ELEV_EPOCHS and S.FLOOR_ELEV_FUNCTION in RR.ELEV_FUNCTIONS, got)
+    ok('each record stands beside a stage copy equal to master_catalog.csv',
+       all(open(f'{rd}/stage_{n}/master_catalog.csv', 'rb').read() == open(f'{U}/master_catalog.csv', 'rb').read()
+           for n in ('tier-rules', 'fitpos')))
+    wcsv(f'{U}/master_catalog.csv', ['cand_id', 'lst'], [['B', '14h']])
+    keep = S._record
+
+    def failing():
+        def atomic_write_json(*a, **k):
+            raise OSError('disk full')
+        return types.SimpleNamespace(atomic_write_json=atomic_write_json)
+    S._record = failing
+    try:
+        try:
+            S.Stage(ctx, 'fitpos', S.DryUnit()).keep_stage_copy()
+            why = None
+        except OSError as e:
+            why = str(e)
+    finally:
+        S._record = keep
+    ok('a record that cannot be written fails the stage and leaves no earlier record beside the new copy',
+       why == 'disk full' and not os.path.exists(f'{rd}/stage_fitpos/stage.json')
+       and rcsv(f'{rd}/stage_fitpos/master_catalog.csv') == [{'cand_id': 'B', 'lst': '14h'}], why)
+
+
+def rcsv_rows(path):
+    with open(path, newline='') as f:
+        return list(csv.reader(f))[1:]
 
 
 def test_ported_sublst_ghost_gate():
@@ -409,9 +529,16 @@ def test_content_tests():
     lst, sb, date = sorted(k for k in ex.rows if k[1].isdigit())[0]          # a real excluded (LST, subband, night)
     wcsv(f'{U}/mc_ok/master_catalog.csv', hdr, [['V1', lst, '2030-01-01T00', sb + 'MHz', 'V', '10min', '1', '1', '6']])
     wcsv(f'{U}/mc_bad/master_catalog.csv', hdr, [['V1', lst, date + 'T00', sb + 'MHz', 'V', '10min', '1', '1', '6']])
-    ok('merged_record sublst: passes without excluded epochs, fails on a row of an excluded (LST, band, night)',
-       TS.sublst_no_excluded_epoch(f'{U}/mc_ok/master_catalog.csv')[0]
-       and not TS.sublst_no_excluded_epoch(f'{U}/mc_bad/master_catalog.csv')[0], (lst, sb, date))
+    r_ok, r_bad = (TS.sublst_no_excluded_epoch(f'{U}/{d}/master_catalog.csv') for d in ('mc_ok', 'mc_bad'))
+    from exopipe.phase3.config import CFG
+    CFG.set('catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH', 'refuse-the-attempt', 'test')
+    try:
+        r_ref = [TS.sublst_no_excluded_epoch(f'{U}/{d}/master_catalog.csv')[0] for d in ('mc_ok', 'mc_bad')]
+    finally:
+        CFG.reset()
+    ok("merged_record sublst: a row of an excluded (LST, band, night) is counted and passes (the conformance removes it); under "
+       "'refuse-the-attempt' it fails", r_ok[0] and '0 rows on a night excluded now' in r_ok[2] and r_bad[0]
+       and f'{lst} {sb}MHz {date}: 1' in r_bad[2] and r_ref == [True, False], (r_ok, r_bad, r_ref))
     rep = f'{U}/preflight.json'
     json.dump({'plan': ['a'], 'binding': [{'key': 'k', 'status': 'ok'}]}, open(rep, 'w'))
     ok('catalog_preflight passes', TS.preflight_report(rep)[0])
@@ -603,6 +730,26 @@ def test_from_copied_run():
     notes = S.check_from(A, '14h_B', stages, 2, rd, ('master_catalog.csv',))
     ok('--from in the source directory still restores the in-place file from the stage copy',
        any('restored' in n for n in notes) and open(f'{A}/master_catalog.csv').read() == 'cand_id\nV1\nV2\nV3\n', notes)
+    # a stage run again leaves the done record of a later stage standing when that one was refused before it was opened (a
+    # space refusal, core/record.Run.unit): --from the stage after it must not take that old record for the new files
+    rp = record.record_path(A, 'catalog', '14h_B.merge')
+    m = json.load(open(rp))
+    t = json.load(open(record.record_path(A, 'catalog', '14h_B.tier-rules')))
+    for started, fin, want in (('2026-12-22T01:00:00Z', '2026-12-22T01:05:00Z', False),
+                               ('2026-12-22T01:10:00Z', '2026-12-22T01:10:00Z', False),
+                               ('2026-12-22T03:00:00Z', '2026-12-22T03:05:00Z', True)):
+        record.atomic_write_json(rp, dict(m, started=started, finished=fin))
+        record.atomic_write_json(record.record_path(A, 'catalog', '14h_B.tier-rules'),
+                                 dict(t, started='2026-12-22T01:10:00Z', finished='2026-12-22T01:12:00Z'))
+        open(f'{A}/master_catalog.csv', 'w').write('cand_id\nV1\n')
+        try:
+            S.check_from(A, '14h_B', stages, 2, rd, ('master_catalog.csv',))
+            refused = ''
+        except record.Refusal as e:
+            refused = str(e)
+        ok(f'--from conform, merge ended {fin}, tier-rules started 01:10:00Z: ' + ('refused, nothing restored' if want else 'taken'),
+           (('ran again since; run --from tier-rules' in refused and open(f'{A}/master_catalog.csv').read() == 'cand_id\nV1\n')
+            if want else refused == ''), refused[:300])
 
 
 def test_from_snapshot_production_roots():
@@ -683,10 +830,14 @@ STUB_TIER_RULES = '''
 DEEP_REFUSALS = "stub pin (md5 x)"
 def deep_search_refused(lst, date, band, stokes):
     return "beam" if (band == "23MHz" and stokes == "V") else ""
+def deep_search_published():
+    return {("14h_23MHz", "V"): "lwacalim07,20261201T000000"}
 def flux_scale_failed(lst, date, band):
     return "degenerate-flatDC qa3_scale 5" if date == "2025-04-07" else ""
 '''
 STUB_GATE_INPUTS = 'exec(compile(open("/lustre/gh/main/exopipe_ops/gate_inputs.py").read(), "gate_inputs_real", "exec"))\n'
+STUB_FRAME_TIMES = ('exec(compile(open("/lustre/gh/main/exopipe_ops/sublst_frame_times.py").read(), "sublst_frame_times_real", '
+                    '"exec"))\n')      # the 10-minute floor's window times (tier_sublst.window_exact_elevations): the live reader
 STUB_MEMGATE = '#!/bin/bash\necho "$(date -u) MEM-GATE $3: pass on $(hostname -s) (stub, need $1)"\nexit 0\n'
 SNAP_STUBS = {
     'clv15/phase3_snapshot_tiecache.py': 'def _errmodel():\n    return "stat0.42floor5_newmodel"\n',
@@ -862,6 +1013,7 @@ def build_stubs():
         os.makedirs(f'{st}/{d}', exist_ok=True)
     open(f'{st}/clv15/phase3_tier_rules.py', 'w').write(STUB_TIER_RULES)
     open(f'{st}/exopipe_ops/gate_inputs.py', 'w').write(STUB_GATE_INPUTS)
+    open(f'{st}/exopipe_ops/sublst_frame_times.py', 'w').write(STUB_FRAME_TIMES)
     open(f'{st}/exopipe_ops/node_mem_gate.sh', 'w').write(STUB_MEMGATE)
     from exopipe.phase3.lib.catalog import tier_sublst as S
     open(f'{st}/exopipe_ops/sublst_catalogs.sh', 'w').write('#!/bin/bash\n  FITPOS_K="%s"\n' % ' '.join(S.k_arg()))
@@ -946,9 +1098,10 @@ def test_e2e_sublst(site):
     ok('the pcheck child ran through core/legacy.run (recorded with its code fingerprint)',
        any('pcheck' in ' '.join(c['argv']) for c in rec['meta'].get('legacy_calls', [])))
     # S-G7, the size / axis rule of the search jobs (lib/search/size_rule; the 2026-11-03 review, finding 5): the jobs must share
-    # ONE rule and it must be the CONFIGURED one (search_sublst.SIZE_RULE) - checked at the preflight on real job directories
+    # ONE rule and it must be the CONFIGURED one of the LST (search_sublst.SIZE_RULE_BY_LST[14h], 'envelope' as committed) -
+    # checked at the preflight on real job directories
     from exopipe.phase3.lib.search import size_rule as SZ, deep_search as DS
-    srec = SZ.configured_record('10min')
+    srec = SZ.configured_record('10min', '14h')
     jobs = {}
     for job in ('14h_18MHz_I', '14h_18MHz_V'):
         jobs[job] = rd = f'{sl}/search_B/{job}/transients/Run_SLST14B'
@@ -970,10 +1123,13 @@ def test_e2e_sublst(site):
     rc, out = cli(common + ['--stages', 'preflight'], site)
     ok("S-G7: production's search jobs under the configured rule refuse the preflight (as the deep check refuses), naming the "
        "configured rule", rc == 2 and 'S-G7' in out and 'the configuration applies envelope' in out, out[-400:])
-    rc, out = cli(common + ['--stages', 'preflight', '--set', 'search_sublst.SIZE_RULE=production'], site)
+    rc, out = cli(common + ['--stages', 'preflight', '--set', 'search_sublst.SIZE_RULE_BY_LST[13h]=production'], site)
+    ok("S-G7: another LST's entry set to production: 14h's own rule still decides and refuses", rc == 2 and 'S-G7' in out,
+       out[-400:])
+    rc, out = cli(common + ['--stages', 'preflight', '--set', 'search_sublst.SIZE_RULE_BY_LST[14h]=production'], site)
     rec = json.load(open(f'{U}/_records/catalog/14h_B.preflight.json'))
     g7 = [t for t in rec['tests'] if t['name'].endswith('S-G7.size-rule')]
-    ok("S-G7: the same jobs with the configuration set to production (the parity file's value): the preflight passes",
+    ok("S-G7: the same jobs with 14h's entry set to production (the parity file's value): the preflight passes",
        rc == 0 and g7 and g7[0]['passed'] and g7[0].get('value') == 'production', (rc, g7, out[-400:]))
     for rd in jobs.values():                                         # back to the configured rule for the stages below
         open(f'{rd}/v_deep_ledger.csv', 'w').write(','.join(DS.GLED_COLS + DS.GLED_COLS_SIZE) + '\n')
@@ -1001,11 +1157,23 @@ def test_e2e_sublst(site):
                                                                      'master_catalog_fluxscale_refused.csv',
                                                                      'master_catalog_elevation_floor.csv')}
     rec = json.load(open(f'{U}/_records/catalog/14h_B.tier-rules.json'))
+    k3 = rcsv(f'{U}/master_catalog_deepsearch_kept.csv')
+    r3 = rcsv(f'{U}/master_catalog_deepsearch_refused.csv')
+    ok("tier-rules: rule 3 removes the refused row whose cell the pinned deep-omission table does not keep (no row), "
+       "naming why; the kept-by-KEEP record is written, empty", rc == 0 and k3 == [] and len(r3) == 1
+       and r3[0]['deep_search_gate'] == 'beam' and r3[0]['deep_omission'] == 'deep omission: no row', (k3, r3))
     ok('tier-rules: rule 3, rule 4 and the elevation floor remove exactly their rows; content tests pass',
        rc == 0 and kept == ['V1'] and gone == {'master_catalog_deepsearch_refused.csv': ['V2'],
                                                'master_catalog_fluxscale_refused.csv': ['I1'],
                                                'master_catalog_elevation_floor.csv': ['I2']}
        and rec['status'] == 'done' and all(t['passed'] for t in rec['tests']), (rc, kept, gone, out[-500:]))
+    st = json.load(open(f'{U}/_records/catalog/14h_B/stage_tier-rules/stage.json'))
+    ok('tier-rules records its floor beside its stage copy: the exact elevation at the frame\'s (window\'s) mid-time',
+       (st['elev_epoch'], st['elev_function'], st['stage'], st['label']) == ('frame-mid', 'exact-altaz', 'tier-rules',
+                                                                             '14h_B')
+       and open(f'{U}/_records/catalog/14h_B/stage_tier-rules/master_catalog.csv', 'rb').read()
+       == open(f'{U}/master_catalog.csv', 'rb').read()
+       and not os.path.exists(f'{U}/_records/catalog/14h_B/stage_merge/stage.json'), st)
     first = open(f'{U}/master_catalog_elevation_floor.csv', 'rb').read()
     open(f'{U}/master_catalog.csv', 'a').write('Z9,14h,x,y,z,10min,1,1,1\n')        # the in-place file changed since
     rc, out = cli(common + ['--from', 'tier-rules', '--until', 'tier-rules'], site)
@@ -1028,10 +1196,16 @@ def test_e2e_sublst(site):
 
 
 # the merge stage with production's p3s3_merge.py stood in for by a script that writes the catalog and the per-image table the
-# test puts beside it (the merge itself is production's, run in place; what is tested here is what the stage does after it)
+# test puts beside it (the merge itself is production's, run in place; what is tested here is what the stage does after it);
+# its staleness gate, in production's words, calls every attempt stale and refuses (p3s3_stale_exclusions stood in for, too)
 STUB_MERGE = r'''
 import os, shutil, sys
 here = os.path.dirname(os.path.abspath(__file__))
+atts = [1]
+from p3s3_stale_exclusions import stale_attempts, refuse_and_unmark
+_stale = stale_attempts(atts)
+if _stale:
+    sys.exit('merge gate: REFUSED 1 stale attempt(s) (stand-in)')
 shutil.copy(os.path.join(here, 'p3s3_merge_master.csv'), os.path.join(sys.argv[1], 'master_catalog.csv'))
 shutil.copy(os.path.join(here, 'p3s3_merge_images.csv'), os.path.join(sys.argv[1], 'v_deep_images.csv'))
 with open(os.path.join(sys.argv[1], 'master_catalog_refused.csv'), 'w') as f:
@@ -1040,9 +1214,91 @@ print('merge: stand-in wrote master_catalog.csv, master_catalog_refused.csv (no 
 '''
 
 
+def merge_excluded_since(site, common, U, ops, sl):
+    """A night excluded after its 10-minute search (catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH): the merge stage runs without
+    the merge's staleness gate, counts the merged rows on such nights by LST, band and night, passes, and lists the attempts
+    whose leave-one-out Masters hold one; 'refuse-the-attempt' runs the merge with its gate. The exclusion list is the real
+    one: an excluded (14h, subband, night) of it."""
+    from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.catalog import excluded_since as ES, tier_sublst as TS
+    ex = exclusions.for_tier('sublst')
+    night = next(d for (l, s, d) in sorted(ex.snapshot.rows) if (l, s) == ('14h', '18') and ex.is_excluded(l, s, d))
+    sbs = [b for b in ('Red', 'Green', 'Blue') if ex.is_excluded('14h', b, night)]
+    hdr = ['cand_id', 'lst', 'date', 'band', 'stokes', 'cadence', 'ra', 'dec', 'snr']
+    rows = [['V1', '14h', '2099-01-06T00', '18MHz', 'V', '10min', '210.0', '37.0', '6'],
+            ['X1', '14h', night + 'T00', '18MHz', 'V', '10min', '211.0', '37.0', '6'],
+            ['X2', '14h', night + 'T04', '18MHz', 'V', '10min', '212.0', '37.0', '6']]
+    rows += [[f'W{i}', '14h', night + 'T01', b, 'V', '10min', '213.0', '37.0', '6'] for i, b in enumerate(sbs)]
+    wcsv(f'{ops}/p3s3_merge_master.csv', hdr, rows)
+    for S, k, nights in (('V', 0, [(night, '0.5'), ('2099-01-06', '0.5')]), ('V', 1, [(night, '0.0'), ('2099-01-06', '1.0')]),
+                         ('I', 0, [('2099-01-06', '1.0')])):
+        d = f'{sl}/14h_masters/18MHz/{S}'
+        os.makedirs(d, exist_ok=True)
+        open(f'{d}/sublst_master_14h_18MHz_{S}_w{k}.fits', 'w').close()
+        wcsv(f'{d}/sublst_master_14h_18MHz_{S}_w{k}_weights.csv', ['night', 'weight'], [list(x) for x in nights])
+    try:
+        rc, out = cli(common + ['--stages', 'merge'], site)
+        rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
+        m = rec['meta'].get('excluded_since') or {}
+        want = sorted([['14h', '18MHz', night, 2]] + [['14h', b, night, 1] for b in sbs])
+        ok('merge: rows on a night excluded since the search are counted by LST, band and night; the stage passes, no attempt '
+           'refused whole though the merge\'s own staleness gate would refuse it',
+           rc == 0 and rec['status'] == 'done' and m.get('policy') == 'drop-its-rows' and m.get('rows') == want
+           and len(rcsv(f'{U}/master_catalog.csv')) == len(rows)
+           and f'14h 18MHz {night}: 2' in out and all(f'14h {b} {night}: 1' in out for b in sbs)
+           and 'MERGE-10MIN done' in open(f'{U}/catalogs.log').read(),
+           (rc, rec.get('reason'), m, out[-900:]))
+        ok('merge: the attempts whose leave-one-out Masters hold the night with weight are listed as Masters to rebuild (window '
+           '0; the window of weight 0 and the other Stokes are not)',
+           m.get('masters_to_rebuild') == [{'cell': '14h_18MHz', 'stokes': 'V', 'masters': [
+               {'subband': '18MHz', 'windows': [0], 'nights': [night]}], 'residuals': []}] and m.get('masters_not_read') == []
+           and m.get('attempts') == 2 and any(n.startswith('Masters to rebuild: 1 of 2 attempt(s)') for n in rec['notes'])
+           and f'Masters to rebuild: 14h_18MHz V: 18MHz window(s) 0 hold {night}' in out, (m, rec['notes']))
+        ok('merge: the runner is among the stage\'s recorded code', any(TS.merge_runner() in str(x) for x in
+           [json.dumps(rec)]), TS.merge_runner())
+        said, notes, asked = [], [], []
+        unit = types.SimpleNamespace(meta={}, note=notes.append)
+        real, ES.masters_to_rebuild = ES.masters_to_rebuild, lambda *a: asked.append(a) or ([], [])
+        try:
+            for nt in (night, None):
+                TS.excluded_since_report(types.SimpleNamespace(U=U, night=nt, sl=sl, tree='/t', log=types.SimpleNamespace(say=said.append)),
+                                         types.SimpleNamespace(u=unit), [])
+                if nt:
+                    m1, n1 = dict(unit.meta['excluded_since']), len(asked)
+        finally:
+            ES.masters_to_rebuild = real
+        ok('merge: the report of a night pass counts the rows and reads no Master; the LST-wide pass reads them', n1 == 0
+           and m1 == {'policy': 'drop-its-rows', 'rows': want} and [a[:2] for a in asked] == [(sl, '/t')]
+           and unit.meta['excluded_since'].get('masters_to_rebuild') == [], (n1, m1, len(asked), said))
+        rc, out = cli(common + ['--stages', 'merge', '--dry-run'], site)
+        ok('merge: the plan names the runner and the choice', rc == 0 and 'merge_tenmin.py' in out
+           and 'nights excluded since their search: drop-its-rows' in out, out[-600:])
+        rc, out = cli(common + ['--stages', 'merge', '--set', 'catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH=refuse-the-attempt'], site)
+        rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
+        ok("merge: 'refuse-the-attempt' runs the merge with its own staleness gate (the stand-in's refuses: exit 2)", rc == 2
+           and 'S-G7 merge gate' in (rec.get('reason') or ''), (rc, rec.get('reason'), out[-300:]))
+        rc, out = cli(common + ['--stages', 'merge', '--set', 'catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH=keep'], site)
+        ok('merge: any other value refuses', rc == 2 and 'NIGHT_EXCLUDED_AFTER_SEARCH' in out, (rc, out[-300:]))
+        open(f'{ops}/p3s3_merge.py', 'a').write('sys.exit(0)\n')        # it ends before the runner's done line
+        rc, out = cli(common + ['--stages', 'merge'], site)
+        rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
+        ok('merge: no MERGE-10MIN done line refuses the stage though the merge exits 0', rc == 2
+           and 'MERGE-10MIN done' in (rec.get('reason') or ''), (rc, rec.get('reason')))
+        open(f'{ops}/p3s3_merge.py', 'w').write(STUB_MERGE.replace('_stale = stale_attempts(atts)', '_stale = stale_attempts( atts )'))
+        rc, out = cli(common + ['--stages', 'merge'], site)
+        rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
+        ok('merge: a merge script whose staleness line reads otherwise refuses the stage', rc == 2
+           and 'S-G7 merge gate' in (rec.get('reason') or ''), (rc, rec.get('reason'), out[-300:]))
+    finally:
+        shutil.rmtree(f'{sl}/14h_masters')
+        open(f'{ops}/p3s3_merge.py', 'w').write(STUB_MERGE)
+
+
 def merge_qa_percentiles(site, common, U):
     ops = f'{T}/stub/exopipe_ops'
     open(f'{ops}/p3s3_merge.py', 'w').write(STUB_MERGE)
+    open(f'{ops}/p3s3_stale_exclusions.py', 'w').write('def stale_attempts(atts): return [(a, ["night"]) for a in atts]\n'
+                                                       'def refuse_and_unmark(stale, uni): pass\n')
     wcsv(f'{ops}/p3s3_merge_master.csv', ['cand_id', 'lst', 'date', 'band', 'stokes', 'cadence', 'ra', 'dec', 'snr'],
          [['V1', '14h', '2025-04-06T00', '18MHz', 'V', '10min', '210.0', '37.0', '6']])
     hdr = ['lst', 'scope', 'stokes', 'date', 'n_after_morph', 'n_after_mstruct', 'n_raw_floor']
@@ -1050,6 +1306,9 @@ def merge_qa_percentiles(site, common, U):
                                                ['14h', '18MHz', 'V', '2025-04-07T00', '9', '5', ''],
                                                ['14h', '41MHz', 'I', '2025-04-06T00', '12', '', '30'],
                                                ['14h', '41MHz', 'I', '2025-04-07T00', '', '', '31']])
+    merge_excluded_since(site, common, U, ops, f'{T}/sl')
+    wcsv(f'{ops}/p3s3_merge_master.csv', ['cand_id', 'lst', 'date', 'band', 'stokes', 'cadence', 'ra', 'dec', 'snr'],
+         [['V1', '14h', '2025-04-06T00', '18MHz', 'V', '10min', '210.0', '37.0', '6']])
     rc, out = cli(common + ['--stages', 'merge'], site)
     rec = json.load(open(f'{U}/_records/catalog/14h_B.merge.json'))
     qa = rcsv(f'{U}/qa_percentiles.csv') if os.path.exists(f'{U}/qa_percentiles.csv') else []
@@ -1077,7 +1336,7 @@ def merge_qa_percentiles(site, common, U):
     ok('merge: a per-image table with no recorded count refuses the stage and leaves no QA percentile table',
        rc == 2 and 'no searched image with a recorded count' in (rec.get('reason') or '')
        and not os.path.exists(f'{U}/qa_percentiles.csv'), (rc, rec.get('reason'), out[-400:]))
-    for n in ('p3s3_merge.py', 'p3s3_merge_master.csv', 'p3s3_merge_images.csv'):
+    for n in ('p3s3_merge.py', 'p3s3_stale_exclusions.py', 'p3s3_merge_master.csv', 'p3s3_merge_images.csv'):
         os.remove(f'{ops}/{n}')
     for n in ('v_deep_images.csv', 'master_catalog_refused.csv'):     # the stages below run on the fabricated merge as before
         os.remove(f'{U}/{n}')
@@ -1135,7 +1394,7 @@ def sg13_size_rule(site, common):
         line = {'today': 'AXIS_STEP = True', 'patched': sw}[kind] + '   # AXIS-SWITCH'
         open(conform, 'w').write(STUB_CONFORM_SUBLST.replace('AXIS_STEP = True   # AXIS-SWITCH', line))
 
-    def setup(pre=(), conf=()):
+    def setup(pre=(), conf=(), extra=()):
         """A fresh run directory: the preflight (``pre``: its --set), the conformance's input (a fabricated tie-pulsars record),
         then the conformance stage alone (``conf``)."""
         shutil.rmtree(U, ignore_errors=True)
@@ -1148,7 +1407,7 @@ def sg13_size_rule(site, common):
                                               ['I3', '14h', '2025-04-06T01', '18MHz', 'I', '10min', '211.0', '38.0', '9', '2.0', '2.4',
                                                '1.6'],
                                               ['I4', '14h', '2025-04-06T02', '18MHz', 'I', '10min', '212.0', '39.0', '9.5', '2.1',
-                                               '1.8', '1.2']])
+                                               '1.8', '1.2']] + [list(x) for x in extra])
         os.makedirs(f'{U}/pertie', exist_ok=True)                       # the window tie 1 of 2 (its tables)
         wcsv(f'{U}/pertie/pertie_detections.csv', ['cand_id', 'tie_status', 'sys_arcmin', 'sys_source'], [['V1', 'tied', '0.5', 'T1']])
         wcsv(f'{U}/pertie/pertie_frames.csv', ['frame', 'scale'], [['w1', '1.0']])
@@ -1181,8 +1440,9 @@ def sg13_size_rule(site, common):
     ok("S-G13, 'second_gate' (production's behavior, the parity file's value) with production's script as it is: the stage "
        "completes, the 9-sigma axis-2.4 row removed in production's words and recorded (S-G13.size-rule-axis-step 1), the "
        "conformant catalog's content tests passing", rc == 0 and rec.get('status') == 'done' and rem == ['I3'] and g
-       and g[0]['value'] == 1 and g[0]['passed'] and 'second gate' in g[0]['detail'] and all(t['passed'] for t in rec['tests']),
-       (rc, rec.get('status'), rec.get('reason'), rem, g, out[-500:]))
+       and g[0]['value'] == 1 and g[0]['passed'] and 'second gate' in g[0]['detail'] and all(t['passed'] for t in rec['tests'])
+       and str((rec.get('meta') or {}).get('table_key_clamp', '')).startswith('CONFORM-KEY-CLAMP off: the noise record off'),
+       (rc, rec.get('status'), rec.get('reason'), rem, g, (rec.get('meta') or {}).get('table_key_clamp'), out[-500:]))
     ci = [t for t in rec.get('tests', []) if t['name'] == 'S-G13.conform-inputs']
     from exopipe.phase3.lib.catalog import conform_inputs as CI, tier_sublst as S
     ok("S-G13 conform inputs (refactor-chat ruling 2026-10-18, sublst_catalogs.sh:183-196): the stage recorded "
@@ -1215,6 +1475,44 @@ def sg13_size_rule(site, common):
     rem = [r['cand_id'] for r in rcsv(f'{U}/master_catalog_removed.csv')] if rc == 0 else None
     ok("S-G13, 'second_gate' with the patched script (P3_CONFORM_AXIS unset: its default on): the row removed as today",
        rc == 0 and rem == ['I3'], (rc, rem, out[-300:]))
+    # the noise record off (this stand-in path) runs the module directly, without the runner's band-key clamp
+    # (AMEND-20261222-ELEVATION-CONVENTIONS-A5; the review of PR 302, decision 2): a row whose formula elevation is below the
+    # tables' lowest edge while its band's table is installed (sublst_V_18MHz_el25-35 here) would take the all-elevation
+    # table - removed with an '[all-elevation]' note, or KEPT with none, which S-G13 TABLE-NOTES cannot see. The stage
+    # refuses before the module runs, either way. V9: RA 211.25 deg = the window's formula LST (14h, window 00), Dec -28.3
+    # deg: formula elevation 24.46 deg.
+    at_risk = [('V9', '14h', '2025-04-06T00', '18MHz', 'V', '10min', '211.25', '-28.3', '6', '0.5', '1.1', '1.0')]
+    tail = 'oc = cols + [c for c in ("fp_prediction", "axis_flag") if c not in cols]\n'
+    assert STUB_CONFORM_SUBLST.count(tail) == 1
+    for how, stub_src in (('removed with an [all-elevation] note', STUB_CONFORM_SUBLST.replace(tail, (
+            'rem += [dict(r, removal_reason="per-band per-Stokes table: [all-elevation] table: parent S=27 at 0.45 bw '
+            '(image-pixel) < 1.00 (bin 20-35) (Gregg 2026-09-05/06)") for r in out if r["cand_id"] == "V9"]\n'
+            'out = [r for r in out if r["cand_id"] != "V9"]\n') + tail)),
+                          ('kept with no note', STUB_CONFORM_SUBLST)):
+        open(conform, 'w').write(stub_src)
+        rc, out = setup(pre=SG, conf=SG, extra=at_risk)
+        rec = conform_rec()
+        why = rec.get('reason') or ''
+        ok(f"S-G13 with the noise record off: a row needing the band-key clamp ({how} by the all-elevation table) REFUSES "
+           f"before the module runs (exit 2, no master_catalog_asrun.csv), naming the count and the row",
+           rc == 2 and rec.get('status') == 'refused' and 'without the band-key clamp, and 1 row(s)' in why and 'V9 (V 18MHz' in why
+           and 'formula 24.4' in why and not os.path.exists(f'{U}/master_catalog_asrun.csv'),
+           (rc, rec.get('status'), why[:400], out[-300:]))
+    # the same stand-in path with no such row (I4 at formula elevation above 25 deg): an '[all-elevation]' table note still
+    # refuses at S-G13 TABLE-NOTES - the path without the clamp cannot pass a note silently either
+    tail = 'oc = cols + [c for c in ("fp_prediction", "axis_flag") if c not in cols]\n'
+    assert STUB_CONFORM_SUBLST.count(tail) == 1
+    open(conform, 'w').write(STUB_CONFORM_SUBLST.replace(tail, (
+        'rem += [dict(r, removal_reason="per-band per-Stokes table: [all-elevation] table: parent S=27 at 0.45 bw (image-pixel) '
+        '< 1.00 (bin 20-35) (Gregg 2026-09-05/06)") for r in out if r["cand_id"] == "I4"]\n'
+        'out = [r for r in out if r["cand_id"] != "I4"]\n') + tail))
+    rc, out = setup(pre=SG, conf=SG)
+    rec = conform_rec()
+    lg = open(f'{U}/catalogs.log').read() if os.path.exists(f'{U}/catalogs.log') else ''
+    ok("S-G13 with the noise record off (no band-key clamp, logged): an '[all-elevation]' table note REFUSES at TABLE-NOTES "
+       "(exit 2)", rc == 2 and rec.get('status') == 'refused' and 'TABLE-NOTES' in (rec.get('reason') or '')
+       and '1 without an elevation band' in (rec.get('reason') or '') and 'CONFORM-KEY-CLAMP off: the noise record off' in lg,
+       (rc, rec.get('status'), (rec.get('reason') or '')[:300], lg[-400:]))
     os.remove(conform)
 
 
@@ -1345,7 +1643,8 @@ def main():
         test_config()
         test_binding()
         test_ported_sublst()
-        test_ported_sublst_floor_fitted()
+        test_sublst_floor_exact()
+        test_sublst_floor_record()
         test_ported_sublst_ghost_gate()
         test_ported_snapshot()
         test_restore_marker()

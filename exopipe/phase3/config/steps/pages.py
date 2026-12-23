@@ -238,6 +238,13 @@ class pages_sublst(_Section):
     STAGING_MIN_FREE_BYTES = 100 * 2 ** 30   # bytes (100 GiB): the margin left free beside the hour's staging run
     STAGING_EST_BYTES = 50 * 10 ** 9         # bytes (50 GB): an hour's staging run when no served version records it
                                              # (the versions re-placed 2026-12-17: 01h 8.5 GB, 00h 14.5 GB, 10h 42.8 GB)
+    # THE SIZES OF WHAT AN HOUR WRITES ANEW (the follow-up of #284: 07h's 0.90 GB unlinked write was ~40 new window
+    # Masters, not its ~200 rendered blocks): prep's gate adds the leave-one-out window Masters it makes that the served
+    # version does not hold, the build's (tier_sublst.gate_render_space) the blocks it renders, each at the mean size
+    # in the served version's manifest, these when it records none. Measured 2026-12-18 over the 24 served versions:
+    # 49,687 block images (rank*.png; the bytes under candidates/ over them), 29,904 Masters. NEW
+    STAGING_BLOCK_EST_BYTES = 258143         # bytes: a rendered block, its images and pages, per block image
+    STAGING_MASTER_EST_BYTES = 18892011      # bytes: a leave-one-out window Master (loo_master_w<k>.fits)
     SHARD_FAILURE = 'refuse'     # B-30 (a): a crashed page shard (a failed sub-product) refuses the build; 'record' = production
                                  # (sublst_pages_build.sh:16-19 waits without checking; the LST is placed when every index passes)
     PLACE_TARGET = '{review_host}:/data07/gh/phase3/transients/{run}/'   # rsync -a --delete; sublst_publish_lst.sh:38 ({review_host} = the site file's REVIEW_HOST; no host name in config, README rule 2)
@@ -277,9 +284,23 @@ class pages_sublst(_Section):
     # RESULT-20261218-PERHOUR-PAGES-CONCURRENCY-AND-COPY-COST-ANALYSIS: the copies across file systems were 309-846 s of
     # each hour's prep)
     NIGHT_OUT = '{transients_root}/_sublst_pages_night'
+    # s one hour of the pages of a night may take from its lease to its switch, at worst (measured 2026-12-18 on the
+    # 07h 2026-12-10 index: 3-20 min per hour; an hour's margin). NEW (N3 of the #284 delta review)
+    NIGHT_HOUR_WORST_S = 3600
     # s an hour of the pages of a night waits for its lease (P9) before it refuses: every item makes every hour of its
-    # index (F1), so two items' steps meet on one page run; one hour takes ~3-20 min. NEW (S1 of the #284 review)
-    NIGHT_LEASE_WAIT_S = 7200
+    # index (F1), so two items' steps meet on one page run. The holder may itself wait catalog_sublst.NIGHT_LOCK_WAIT_S
+    # for the items' lock at its switch, after its build: this must be at least NIGHT_LOCK_WAIT_S + NIGHT_HOUR_WORST_S
+    # (tier_sublst.lease_wait REFUSES otherwise). NEW (S1 of the #284 review; N3 of its delta review: 7200 + 3600)
+    NIGHT_LEASE_WAIT_S = 7200 + 3600
+    # threads that stat the files of the frames (lib/pages/night.stat_all: the build's frame_ids, prep's link_masters),
+    # each distinct file once: a stat of an existing Lustre file waits 15-100 ms for a metadata RPC and an OST size
+    # glimpse (measured 2026-12-18; the build's walk was 6122 of its 6770 s over the 24 hours of the 07h 2026-12-10
+    # index). At most this many RPCs in flight from the step, and fewer RPCs in all: each distinct file once (the walk
+    # before made 18,054 stats of 12,264 distinct files over the 965 frames of the served 07h run), plus at most 2
+    # stats of a frame whose masters_in is None (the other Stokes' inputs, which the walk before did not read); 1 stats
+    # in turn. 1 to night.STAT_THREADS_MAX (8): another value REFUSES at the start of the run
+    # (tier_sublst.frame_stat_gate). NEW
+    FRAME_STAT_THREADS = 8
     # the night pass's directory of a per-hour item, as `catalog --tier sublst --incremental` writes it: a COPY of
     # catalog_sublst.NIGHT_DIR with {arm} = ARM (the pages step does not declare the catalog's config sections, so a change
     # of the catalog's does not re-render every deep page under --resume); a per-hour pages run REFUSES when the two

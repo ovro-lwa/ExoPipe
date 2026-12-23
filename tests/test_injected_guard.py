@@ -106,9 +106,10 @@ def files_under(d):
     return sorted(os.path.join(dp, f) for dp, _dn, fn in os.walk(d) for f in fn) if os.path.isdir(d) else []
 
 
-def child_script(name, body):
-    """A small 'legacy engine' in T: runs ``body`` and prints a JSON line of its results (exception class names)."""
-    p = os.path.join(T, name)
+def child_script(name, body, where=None):
+    """A small 'legacy engine' in ``where`` (default T): runs ``body`` and prints a JSON line of its results (exception
+    class names)."""
+    p = os.path.join(where or T, name)
     with open(p, 'w') as f:
         f.write('import json, os, sys\nres = {}\n'
                 'def attempt(key, fn):\n'
@@ -400,9 +401,11 @@ def test_writer_data_decisions():
               isinstance(e, guard.InjectedWriteRefused) and isinstance(e2, guard.InjectedWriteRefused), (repr(e), repr(e2)))
         guard.uninstall()
         injected.begin('test: data_decisions', out)              # the run's guard again (exported to children)
+        # the child script and its log in the run's own out root: written under the guard, whose allowed roots hold T
+        # only when it lies under /tmp (the committed path; not a scratch copy of this file elsewhere)
         sc = child_script('dd_child.py', f'attempt("append", lambda: open({OUTSIDE + "/clv15/data_decisions.csv"!r}, "a")'
-                                         f'.write("04h,Full,2025-01-01,exclude,synthetic\\n"))\n')
-        log = os.path.join(T, 'dd_child.log')
+                                         f'.write("04h,Full,2025-01-01,exclude,synthetic\\n"))\n', where=out)
+        log = os.path.join(out, 'dd_child.log')
         r = legacy.run(sc, log=log)
         res = child_result(log)
         check('DATA_DECISIONS: a child\'s append to an exclusion list outside scratch is refused (InjectedWriteRefused)',

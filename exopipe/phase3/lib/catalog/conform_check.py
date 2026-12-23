@@ -9,13 +9,19 @@ writes that list, MERGED_ATTEMPTS, and refuses 'check' when the merge skipped an
 
 pulsars(U, manifest, label): the pulsar stage. The merged catalog and, per merged attempt, the search's table decisions that
 name a pulsar (table_pulsar_decisions.csv: kept as the pulsar's parent, or cut although it lies within a beam) and the
-gate-ledger rows of the cut ones; the groups are production's (removal_rules.pulsar_consistency): a group consistent with
+gate-ledger rows of the cut ones (a cut on a row line left out: production's line removed it before its table, Gregg
+2026-12-18, option (d)); the groups are production's (removal_rules.pulsar_consistency): a group consistent with
 its pulsar gets its cut detections back - rows built from their ledger rows, as the v110 re-admission builds one, the ID
 <S>R_<lst>_<date>_<band>_<pixel> in the catalog's shape (the VM_ rows' fields: downstream reads the LST from field 2) - and an
 inconsistent one loses its pulsar-exempted detections. Writes <U>/master_catalog.csv (the merged rows, changed only so, in the
 merged columns - deep_chain.ensure_master gives every stage its predecessor's recorded catalog), PULSAR_RECORD (every row it
 changed, with its words - the check puts them in the restored rows' conform_note), PULSAR_REMOVED (the rows it removed, with
 their reason) and PULSAR_GROUPS (every group: pulsar, members, separation, 99 % radius, consistent).
+Option B: on an adopted night of an attempt (its adoption.json; the judge-again below) production's search kept, as
+a final, a detection today's table cuts - its decision has no 'table' ledger row; its catalog row joins the groups IN
+PLACE as a table-cut detection: a consistent group keeps it (PULSAR_RECORD action 'kept': the check then makes no
+table finding of it, its words the row's conform_note), else it stays for the check, whose judge-again removes it by
+the table.
 
 check(U, manifest, label, merged): the check. It refuses, before reading a row, a run with an attempt neither searched
 under 'once-in-search' at the current RULES_VERSION nor adopted at it (option B,
@@ -28,7 +34,9 @@ data_decisions (its record, refusals/<cell>_datadecisions_excluded.csv) is exclu
 (an append took it up) - else a lifted exclusion is a night never searched. A ledger row is evaluated where the search
 evaluated it: its pixel's sky position on its frame's grid (5 decimals - the catalog's position), the frame's own time
 block and BMAJ, the noise the search recorded for the frame (frame_noise.csv), the rules in the search's order (elevation
-floor, Jupiter track, bright-source table, row line). The search's own gates are not re-run (size above 8 sigma among
+floor, Jupiter track, bright-source table, row line - the row line counted in production's order, before those three rules,
+their removals included (line_members: Gregg 2026-12-18, option (d)); the pulsar stage restores no table cut on a line). The
+search's own gates are not re-run (size above 8 sigma among
 them: the ledger holds its inputs rounded, and production's deep conformance runs no size step); the axis ratio is checked
 at the search's limit on the finals and production's own computation on the catalog rows. Under the size / axis rule at
 every S/N (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS; lib/search/size_rule) the attempts must share the
@@ -41,11 +49,28 @@ code) follows catalog_conform.CONFORM_AXIS_UNDER_RULE: 'replace' (ruled, the sam
 and flagged; 'second_gate' - production's behavior (the parity file): the step stands as a second gate, as in every production
 conformance of the tier (the multiples fork, 10-minute S-G13): this check REMOVES the catalog rows it removes, in its words,
 into master_catalog_removed.csv (counted in the printed line).
+The judge-again (option B; OPTB_CATALOG_PLAN 2b, J1 - a behavior of MODE 'check', keyed by adoption.json): an
+adopted attempt's adopted nights were searched under production's rules, so a rule's direction-(a) finding dated on
+one of the attempt's adopted nights of its Stokes is not a finding but a REMOVAL - at the frame level (daytime,
+excluded, noise) every catalog row of the frame (the pulsar stage's restored rows included), at the final level
+(elevation floor, Jupiter track, table, row line) the catalog row the final backs (match), at the catalog level
+(duplicate, excluded) that row - into master_catalog_removed.csv with production's words for the first rule in
+production's order (JUDGE_AGAIN_ORDER; removal_reason: the declared templates of tests_per_instant), each decision
+listed in JUDGE_AGAIN_REPORT (level, rule, cell, night, Stokes, cand_id, position, the check's words, the attempt,
+and the row's SERVED STATE: in the served run's catalog or removed rows, its selections, its sources and their
+survivors - SERVED_COLS; the served run is the version the deep run's pointer names when the chain writes its work
+directory, served_run; none, and the words why, for a run written in place or a scratch pass).
+A row removed so leaves its 'unbacked' finding too (production's backing test comes after its rules). Every other
+finding stays one and refuses: direction (b) (a lifted exclusion among them), 'record', the size / axis rule's and
+production's fixed steps (the adopted nights' search applied the rule itself), 'frame', 'unbacked', 'unpublished',
+and any finding on an appended night or of an attempt searched under 'once-in-search'.
 Any finding: CHECK_REPORT written, REFUSED
-(nothing published). Else production's outputs with nothing removed but the second gate's rows - master_catalog_asrun.csv (a
-copy of ``merged``, the merge's output), master_catalog.csv with the conform columns, master_catalog_removed.csv (the pulsar
-stage's removals, then the second gate's) - and the frame caches, as p3s2_conform.py writes them; so conformant + removed =
-as-run + the restored rows, as production's conformant + removed = as-run + the re-admitted VM_ rows.
+(nothing published; an earlier pass's JUDGE_AGAIN_REPORT removed). Else production's outputs with nothing removed
+but the judge-again's and the second gate's rows - master_catalog_asrun.csv (a copy of ``merged``, the merge's
+output), master_catalog.csv with the conform columns, master_catalog_removed.csv (the pulsar stage's removals, then the
+judge-again's, then the second gate's), JUDGE_AGAIN_REPORT (a header alone when it removed nothing) - and the frame
+caches, as p3s2_conform.py writes them; so conformant + removed = as-run + the restored rows, as production's
+conformant + removed = as-run + the re-admitted VM_ rows.
 Not seen: a lifted exclusion of a night the search never had - one the masters build left out as excluded, so the cell
 has no residual of it (at most 2,272 of today's excluded cell-nights, in 435 cells: the 2,355 without a residual less 83
 with no Phase 2 image of the cell at all; the record covers the 145 with a residual). The master then lacks a night
@@ -82,6 +107,26 @@ from exopipe.phase3.lib.search import size_rule as SZ
 MODES = ('check', 'remove')                       # catalog_conform.MODE
 CHECK_REPORT = 'conform_check.csv'                # every finding of a refused check
 CHECK_COLS = ['direction', 'rule', 'lst', 'scope', 'stokes', 'date', 'pix_x', 'pix_y', 'ra', 'dec', 'cand_id', 'words']
+JUDGE_AGAIN_REPORT = 'conform_judged_again.csv'   # option B: every removal a passing check made on an adopted night
+# the SERVED STATE of each removal (OPTB_CATALOG_PLAN 2b and item 4, T3): the run the pass replaces, as served - its
+# version's directory (served_run), or 'none (<why>)'; the row's place in it: a row of master_catalog.csv ('catalog'),
+# of master_catalog_removed.csv ('removed', with its served_removal_reason), or neither ('absent'); the selections
+# holding it (selected_<key>.csv, SERVED_SELECTED); the sources it is a member of (<catalog>/<band>:<source_id>, from
+# each SERVED_SOURCE_DIRS directory's <band>_source_members.csv) and those of them that survive (<band>_sources_
+# survivors.csv; <catalog>/<band>:<source_id>=<identity_id>). Read by served_state; a judgment with no row:
+# served_run only.
+SERVED_COLS = ['served_run', 'served_row', 'served_removal_reason', 'served_selected', 'served_sources',
+               'served_survivors']
+SERVED_SELECTED = ('all', 'V_sb', 'V_wb', 'I_sb', 'I_wb')                  # selected_<key>.csv; 'all' required
+# (catalog, directory, required): the main catalogs (the sb and wb pages' sources), the multiples views, and the forced
+# sets the served deep pages show (pages.PAGE_SETS['deep'])
+SERVED_SOURCE_DIRS = (('V', 'source_catalogs_V', True), ('I', 'source_catalogs_I', True),
+                      ('V_multi', 'views/source_catalogs_V_multi', False),
+                      ('I_multi', 'views/source_catalogs_I_multi', False),
+                      ('V_fsb', 'source_catalogs_V_fsb', False), ('V_fwb', 'source_catalogs_V_fwb', False),
+                      ('I_fsb', 'source_catalogs_I_fsb', False), ('I_fwb', 'source_catalogs_I_fwb', False))
+JUDGE_AGAIN_COLS = ['level', 'rule', 'lst', 'scope', 'stokes', 'date', 'cand_id', 'ra', 'dec', 'removal_reason',
+                    'words', 'attempt'] + SERVED_COLS
 PULSAR_RECORD = 'pulsar_stage.csv'                # every catalog row the pulsar stage restored or removed
 PULSAR_RECORD_COLS = ['action', 'lst', 'scope', 'stokes', 'date', 'pix_x', 'pix_y', 'ra', 'dec', 'cand_id', 'words']
 PULSAR_GROUPS = 'pulsar_groups.csv'               # every group the stage judged
@@ -192,6 +237,126 @@ def _headerless(p):
         return [r for r in csv.reader(fh) if r]
 
 
+def _column(path, names):
+    """{name: [values]} of the columns ``names`` of a CSV file, read row by row (the served catalogs hold some 150,000
+    rows of 60 columns: only the columns asked for are kept). REFUSES a file without one of them."""
+    with open(path, newline='') as fh:
+        rd = csv.reader(fh)
+        hdr = next(rd, [])
+        miss = [n for n in names if n not in hdr]
+        if miss:
+            raise Refused(f'served state: {path} has no column {miss} (columns {hdr[:6]}...)')
+        ix = [hdr.index(n) for n in names]
+        out = {n: [] for n in names}
+        for r in rd:
+            for n, i in zip(names, ix):
+                out[n].append(r[i] if i < len(r) else '')
+    return out
+
+
+def served_state(served, cand_ids):
+    """{cand_id: the SERVED_COLS values but served_run} of ``cand_ids`` in the served run directory ``served``
+    (SERVED_COLS' comment). REFUSES a served run without master_catalog.csv, master_catalog_removed.csv or
+    selected_all.csv, without a <band>_source_members.csv in a required SERVED_SOURCE_DIRS directory, or with a members
+    file whose survivors file is missing; an optional directory absent is no source of it."""
+    import glob
+    want = set(cand_ids)
+    for name in ('master_catalog.csv', 'master_catalog_removed.csv', 'selected_all.csv'):
+        if not os.path.isfile(os.path.join(served, name)):
+            raise Refused(f'served state: the served run {served} holds no {name}')
+    kept = want & set(_column(os.path.join(served, 'master_catalog.csv'), ['cand_id'])['cand_id'])
+    r = _column(os.path.join(served, 'master_catalog_removed.csv'), ['cand_id', 'removal_reason'])
+    gone = {}
+    for c, why in zip(r['cand_id'], r['removal_reason']):
+        if c in want:
+            gone.setdefault(c, []).append(why)
+    sel = collections.defaultdict(list)
+    for k in SERVED_SELECTED:
+        p = os.path.join(served, f'selected_{k}.csv')
+        if os.path.isfile(p):
+            for c in want & set(_column(p, ['cand_id'])['cand_id']):
+                sel[c].append(k)
+    src, surv = collections.defaultdict(list), collections.defaultdict(list)
+    for cat, sub, required in SERVED_SOURCE_DIRS:
+        members = sorted(glob.glob(os.path.join(served, sub, '*_source_members.csv')))
+        if not members and required:
+            raise Refused(f'served state: the served run {served} holds no {sub}/<band>_source_members.csv')
+        for m in members:
+            band = os.path.basename(m)[:-len('_source_members.csv')]
+            sp = os.path.join(served, sub, f'{band}_sources_survivors.csv')
+            if not os.path.isfile(sp):
+                raise Refused(f'served state: {m} has no survivors file {sp}')
+            x = _column(m, ['source_id', 'cand_id'])
+            y = _column(sp, ['source_id', 'identity_id'])
+            ident = dict(zip(y['source_id'], y['identity_id']))
+            for sid, c in zip(x['source_id'], x['cand_id']):
+                if c in want:
+                    src[c].append(f'{cat}/{band}:{sid}')
+                    if sid in ident:
+                        surv[c].append(f'{cat}/{band}:{sid}={ident[sid]}')
+    def place(c):
+        return '+'.join((['catalog'] if c in kept else []) + (['removed'] if c in gone else [])) or 'absent'
+    return {c: dict(served_row=place(c), served_removal_reason=' | '.join(gone.get(c, [])),
+                    served_selected=';'.join(sel.get(c, [])), served_sources=';'.join(sorted(set(src.get(c, [])))),
+                    served_survivors=';'.join(sorted(set(surv.get(c, []))))) for c in sorted(want)}
+
+
+def with_served(rows, served=None, why='no served run given'):
+    """The JUDGE_AGAIN_REPORT ``rows`` with their SERVED_COLS: from the served run directory ``served`` (served_state),
+    or, with none, served_run 'none (<why>)' and the other columns empty. No rows: none (the served run not read)."""
+    if not rows:
+        return []
+    if served is None:
+        return [dict(r, served_run=f'none ({why})', **dict.fromkeys(SERVED_COLS[1:], '')) for r in rows]
+    st = served_state(served, {r['cand_id'] for r in rows if r['cand_id']})
+    return [dict(r, served_run=served, **(st[r['cand_id']] if r['cand_id'] else dict.fromkeys(SERVED_COLS[1:], '')))
+            for r in rows]
+
+
+def served_mismatch(report, served):
+    """The words why the JUDGE_AGAIN_REPORT ``report`` is not of the served run ``served`` (the chain's: the directory
+    it held, or 'none (<why>)'): a line with another served_run, or a report without the column; None when every line
+    is."""
+    rows = _rows(report)
+    other = sorted({str(x.get('served_run')) for x in rows} - {served})
+    if other:
+        return f'{report}: the served state of {other[:3]}, not of the served run {served}'
+    return None
+
+
+def served_run(U, label, cfg=None):
+    """(the served run directory, None) or (None, why) of the deep run a chain at ``U`` writes: the version the deep
+    run's pointer paths.TRANSIENTS_ROOT/Run_<label> names (versions.served) when U is that pointer's work directory (the
+    pass writes the work directory, its served version stays sealed; the chain reads it under versions.hold); None
+    otherwise - a run written in place (its served state is the run the pass rewrites) or any other directory (a
+    scratch pass)."""
+    from exopipe.phase3.lib.serve import versions as V
+    cfg = cfg or CFG
+    P = os.path.join(cfg.paths.TRANSIENTS_ROOT, f'Run_{label}')
+    if V.is_pointer(P):
+        if os.path.realpath(V.work_path(P)) == os.path.realpath(U):
+            return V.served(P).run, None
+        return None, f'{U} is not the work directory {V.work_path(P)} of the served run {P}'
+    if os.path.lexists(P) and os.path.realpath(P) == os.path.realpath(U):
+        return None, f'{P} is not a versioned run: written in place, its served state is the run this pass rewrites'
+    return None, f'{U} is not the served deep run {P} or its work directory'
+
+
+def unserved_refusal(label, why, cfg=None):
+    """The words of the refusal of a check pass with no served version (``why``: served_run's or the command line's)
+    once the deep run paths.TRANSIENTS_ROOT/Run_<label> is a versioned run (a pointer: after the convert); None while it
+    is not. 'none (<why>)' is accepted only before the convert: a run written in place, a scratch pass. After it, a pass
+    writes the pointer's work directory and reads the version it serves (served_run). The chain refuses before the
+    check; the check refuses it too (its command line given 'none: <why>')."""
+    from exopipe.phase3.lib.serve import versions as V
+    cfg = cfg or CFG
+    P = os.path.join(cfg.paths.TRANSIENTS_ROOT, f'Run_{label}')
+    if V.is_pointer(P):
+        return (f'{P} is a versioned run: a check pass with no served version is refused ({why}); a pass writes its '
+                f'work directory {V.work_path(P)} and reads the version the pointer serves')
+    return None
+
+
 def _write(path, cols, rows):
     """A CSV written whole and moved into place (a reader never sees half of it)."""
     # the directory's group and ACL, or the replaced file's (core/placement.py)
@@ -238,19 +403,23 @@ def attempts(manifest, label):
         ovnames = tuple(sorted(os.path.relpath(p, rd) for p in DS.overlay_allowed(label, r['cell'])
                                if p.startswith(rd + os.sep))) if ovtop else ()
         out.append(dict(cell=r['cell'], lst=lst, scope=scope, stokes=r['stokes'], dir=r['dir'],
-                        rd=os.path.join(r['dir'], rd), ov=os.path.join(ovtop, rd) if ovtop else None, ovnames=ovnames,
+                        rd=os.path.join(r['dir'], rd), ov=os.path.join(ovtop, rd) if ovtop else None, ovtop=ovtop or None,
+                        ovnames=ovnames,
                         adopted=None if adopted is None else set(adopted.get(r['stokes'], ())), why=why))
     return out
 
 
 def _stokes_why(adopted, stokes):
     """Option B: the words refusing an adopted attempt whose adoption.json adopts no night of its Stokes (adopted:
-    adoption()'s {Stokes: {date}}, None for an attempt that is not adopted) - never passed as adopted with nothing
-    adopted; else None."""
-    if adopted is None or adopted.get(stokes):
+    adoption()'s {Stokes: {date}}, None for an attempt that is not adopted; removal_rules.adopted_of) - never passed as
+    adopted with nothing adopted; else None."""
+    if adopted is None:
         return None
-    return (f"its adoption.json adopts no night of Stokes {stokes} (adopted_nights holds "
-            f"{sorted(s for s, d in adopted.items() if d)}) - an adopted attempt without an adopted night is refused")
+    try:
+        RR.adopted_of(adopted, stokes)
+    except RuntimeError as e:
+        return str(e)
+    return None
 
 
 ADOPTION_THREADS = 6    # adoption() of the attempts at a time (the Lustre-heavy worker limit; the read is mostly file
@@ -387,6 +556,96 @@ def _rec(a, name):
     return own
 
 
+def pulsar_records(a):
+    """(recorded, prefiltered) of the attempt ``a``: {(Stokes, night, pix_x, pix_y)} of its recorded table decisions naming a
+    pulsar (TABLE_PULSAR; an adopted attempt's from its overlay, _rec) and {(Stokes, night, pix_x, pix_y): reason} of the finals
+    its overlay's prefilter left without a table decision (reproduction.json pulsar_decisions.prefiltered; {} without an
+    overlay). The pulsar stage groups recorded decisions only."""
+    rec = {(t['stokes'], t['date'], int(float(t['pix_x'])), int(float(t['pix_y']))) for t in _rows(_rec(a, RR.TABLE_PULSAR))}
+    pre = {}
+    rp = os.path.join(a['ovtop'], RR.REPRODUCTION_RECORD) if a.get('ovtop') else ''   # the overlay's top (adopt.py)
+    if rp and os.path.exists(rp):
+        with open(rp) as fh:
+            for night, px, py, why in (json.load(fh).get('pulsar_decisions') or {}).get('prefiltered') or ():
+                pre[(a['stokes'], night, int(px), int(py))] = why
+    return rec, pre
+
+
+PULSAR_UNDECIDED = ('an adopted night\'s final whose table note names a pulsar today ({note}) has no recorded table decision: '
+                    'the overlay\'s prefilter left it without one ({why}) and today\'s rules before the table keep it '
+                    '(the elevation floor {el:.2f} deg {words}, catalog_conform.DEEP_ELEV_FUNCTION {fn}) - the pulsar stage '
+                    'never judged it; the way on is a re-search of the whole cell (--fresh)')
+
+
+def _judged(a, date, level, target, reason):
+    """The judge-again's judgment of a rule's direction-'a' finding (option B, R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-
+    APPROVED; OPTB_CATALOG_PLAN 2b, J1 - a behavior of MODE 'check', keyed by adoption.json): (attempt, level, target,
+    removal reason) when ``date`` is among the attempt ``a``'s adopted nights of its Stokes (attempts()), else None -
+    the finding stays a finding (an appended night, an attempt searched under 'once-in-search', a row of no single
+    attempt). level 'frame' (target: the frame's (lst, band, Stokes, night) - every catalog row of it), 'final' (the
+    final's ledger row - the catalog row it backs) or 'catalog' (the catalog row's index). ``reason``: production's
+    words for the rule (the per-instant content test's declared templates, tests_per_instant.reason_templates)."""
+    if a is None or not a.get('adopted') or str(date)[:10] not in a['adopted']:
+        return None
+    return a, level, target, reason
+
+
+def _final_reason(rule, words, pos, band, track):
+    """Production's removal_reason for a final's rule: the elevation floor's and the table's are the check's words
+    already (removal_rules.elevation_reason, table_reason); the Jupiter track's and the row line's are removal_rules'
+    own (jupiter_track_reason - the check's words name the night, not production's radius - and rowline_reason, whose
+    members only gate its words: the final is one of them)."""
+    if rule == 'jupiter-track':
+        return RR.jupiter_track_reason(pos[0], pos[1], band, track)
+    if rule == 'row-line':
+        return RR.rowline_reason(pos[0], pos[1], [pos])
+    return words
+
+
+# production's conformance's order of its removal rules (ops/p3s2_conform.py:570-616): a row two rules remove carries
+# the first one's words; its backing test comes after them all (a row a rule removes never reaches it)
+JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', 'jupiter-track', 'table', 'noise', 'row-line')
+
+
+def _judge_again(find, raw, backs):
+    """The judge-again: every finding carrying a judgment (_judged) leaves ``find`` and removes its catalog rows - a
+    frame's every row of ``raw`` (the pulsar stage's restored rows of it included), the row a final backs (``backs``:
+    id(ledger row) -> row index; a final backing none stays a finding, beside its 'unpublished' one), a catalog row.
+    A row removed so leaves its 'unbacked' finding too (production's backing test comes after its removal rules).
+    Returns ({row index: removal reason, the first rule's in production's order JUDGE_AGAIN_ORDER}, the
+    JUDGE_AGAIN_REPORT rows: one per judgment and row removed, one with no cand_id for a frame judgment that removes no
+    row)."""
+    rows_of = collections.defaultdict(list)
+    for i, r in enumerate(raw):
+        rows_of[(r['lst'], r['band'], r['stokes'], r['date'])].append(i)
+    removal, rank, rep, left = {}, {}, [], []
+    for x in find:
+        j = x.pop('judge', None)
+        idx = None
+        if j is not None:
+            a, level, target, reason = j
+            if level == 'frame':
+                idx = rows_of.get(target, [])
+            elif level == 'catalog':
+                idx = [target]
+            elif id(target) in backs:           # a final: the row it backs; one backing no row stays a finding (with
+                idx = [backs[id(target)]]       # its 'unpublished' one): the check refuses, its report written
+        if idx is None:
+            left.append(x)
+            continue
+        base = dict(level=level, rule=x['rule'], lst=x['lst'], scope=x['scope'], stokes=x['stokes'], date=x['date'],
+                    removal_reason=reason, words=x['words'], attempt=a['dir'])
+        k = JUDGE_AGAIN_ORDER.index(x['rule'])
+        for i in idx:
+            if k < rank.get(i, len(JUDGE_AGAIN_ORDER)):
+                removal[i], rank[i] = reason, k
+            rep.append(dict(base, cand_id=raw[i]['cand_id'], ra=raw[i]['ra'], dec=raw[i]['dec']))
+        if not idx:
+            rep.append(dict(base, cand_id='', ra='', dec=''))
+    find[:] = [x for x in left if not (x['rule'] == 'unbacked' and x.get('row') in removal)]
+    return removal, rep
+
+
 _WCS_CARDS = ('CTYPE1', 'CTYPE2', 'CRVAL1', 'CRVAL2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2', 'CUNIT1', 'CUNIT2', 'PC1_1', 'PC1_2',
               'PC2_1', 'PC2_2', 'CD1_1', 'CD1_2', 'CD2_1', 'CD2_2', 'LONPOLE', 'LATPOLE', 'RADESYS', 'EQUINOX')
 
@@ -409,7 +668,7 @@ class Frames:
         from astropy.io import fits
         p = self.path(*k)
         try:
-            h = fits.getheader(p)
+            h = fits.getheader(p, memmap=False)
             cards = tuple((c, h.get(c)) for c in _WCS_CARDS)
             return k, dict(path=p, times=(str(h['DATE-OBS']), str(h['DATE-END'])), bmaj=float(h['BMAJ']), cards=cards,
                            _h=h)
@@ -463,6 +722,12 @@ class LazyDay:
 def match(crows, frows, cap=None):
     """(matched catalogue indices, matched final indices) of one key: catalogue rows [(i, RA, Dec)] and finals [(j, RA, Dec)]
     paired one-to-one by nearest position within ``cap`` deg (RA-wrapped) - the merge gate's rule (removal_rules.backed_rows)."""
+    pairs = paired(crows, frows, cap)
+    return set(pairs.values()), set(pairs)
+
+
+def paired(crows, frows, cap=None):
+    """{final index j: catalogue index i} of match()'s one-to-one pairs (the catalogue row each final backs)."""
     cap = CFG.catalog_merge.BACKING_CAP_DEG if cap is None else cap
     pairs = []
     for i, ra, dec in crows:
@@ -472,18 +737,19 @@ def match(crows, frows, cap=None):
             if d < cap:
                 pairs.append((d, i, j))
     pairs.sort()
-    uc, uf = set(), set()
+    uc, out = set(), {}
     for d, i, j in pairs:
-        if i in uc or j in uf:
+        if i in uc or j in out:
             continue
         uc.add(i)
-        uf.add(j)
-    return uc, uf
+        out[j] = i
+    return out
 
 
 def rowline(ys, min_n):
-    """The indices the search's row-line veto removes from one epoch's detections (pixel rows ``ys``): every detection within
-    +/-1 row of a row holding ``min_n`` or more (deep_search.py's loop, both Stokes)."""
+    """The indices the search's row-line veto counts as on a line among one epoch's detections (pixel rows ``ys``): every
+    detection within +/-1 row of a row holding ``min_n`` or more (deep_search.rowline_drop, both Stokes; the caller passes
+    every detection the search counts - line_members - and removes only those today's rules keep)."""
     ys = np.asarray(ys, int)
     drop = set()
     if len(ys) >= min_n:
@@ -494,15 +760,64 @@ def rowline(ys, min_n):
     return drop
 
 
+def line_members(rows):
+    """{(stokes, date): [rows]}: the rows of one attempt's gate ledger (one cell and Stokes) its search's row line counts, in
+    PRODUCTION'S ORDER (Gregg 2026-12-18, option (d), "All approved.": "as production did", archived and new nights sharing one
+    count; deep_search.rowline_drop). Production's search ran its line after its own gates and before the rules the v2 search
+    runs inside it that production ran later, so the count is every final and every row the row line, the bright-source
+    table, the elevation floor or the Jupiter track removed - a Stokes V row of the last two only when v110 keeps it (the
+    search records its verdict on the row) or has no verdict on it (a search before that record: counted, so the check
+    refuses rather than misses a line). A row a gate before production's line removed (morphology, mstruct, size, the
+    Jupiter / Moon / A-team vetoes, v110) is not counted. One rule for every night: on an adopted night (production's search)
+    the ledger holds finals and 'row-line' rows only, which is the set its line counted."""
+    removes = set(CFG.search_fpgate.REMOVES)
+    out = collections.defaultdict(list)
+    for r in rows:
+        v = _veto(r)
+        if r['final'] == '1' or v in ('row-line', 'table') or (
+                v in ('elevation', 'jupiter-track') and (r['stokes'] == 'I' or (r.get('fp_prediction') or '') not in removes)):
+            out[(r['stokes'], r['date'])].append(r)
+    return out
+
+
+def on_line(rows, min_n=None):
+    """{id(row)}: the rows of one attempt's gate ledger on a row line of their epoch, counted among line_members (``min_n``
+    the search's ROWLINE_MIN by default)."""
+    min_n = CFG.search_detect.ROWLINE_MIN if min_n is None else min_n
+    ids = set()
+    for rs in line_members(rows).values():
+        ids.update(id(rs[i]) for i in rowline([int(float(r['pix_y'])) for r in rs], min_n))
+    return ids
+
+
 def sky(fr, r):
     """A ledger row's sky position as the search evaluated it: its pixel's, on its frame's grid, to 5 decimals."""
     s = fr['wcs'].pixel_to_world(int(float(r['pix_x'])), int(float(r['pix_y'])))
     return round(float(s.ra.deg), 5), round(float(s.dec.deg), 5)
 
 
-def elevation(lst, ra, dec, fr, epoch):
-    """removal_rules.frame_elevation of a row on its frame (the same function, from the frame's own DATE-OBS / DATE-END)."""
-    return RR.deep_elevation(lst, ra, dec, epoch=epoch, frame_time=fr['times'])
+def elevation(lst, ra, dec, fr, epoch, function=None):
+    """removal_rules.frame_elevation of a row on its frame (the same function, from the frame's own DATE-OBS / DATE-END): the
+    FLOOR's (deg, the words naming the time), under catalog_conform.DEEP_ELEV_FUNCTION unless ``function`` is given."""
+    return RR.deep_elevation(lst, ra, dec, epoch=epoch, frame_time=fr['times'], function=function)
+
+
+def band_elevation(lst, ra, dec, fr, epoch):
+    """removal_rules.frame_band_elevation of a row on its frame: the table band's key (the formula, at the floor's time)."""
+    return RR.deep_band_elevation(lst, ra, dec, epoch=epoch, frame_time=fr['times'])
+
+
+def floor_elevations(rows, pos, frs, lst, epoch, function=None):
+    """{id(row): (deg, the words naming the time)} of the FLOOR for ``rows`` at their positions ``pos`` {id: (ra, dec)} on their
+    frames ``frs`` {id: frame}: elevation's values, in one batch (removal_rules.deep_elevations: one exact AltAz evaluation per
+    frame, not per row)."""
+    rows = [r for r in rows if id(r) in pos]
+    if not rows:
+        return {}
+    el = RR.deep_elevations(lst, [pos[id(r)][0] for r in rows], [pos[id(r)][1] for r in rows],
+                            [frs[id(r)]['times'] for r in rows], epoch=epoch, function=function)
+    words = 'at mid-hour' if (epoch or CFG.catalog_conform.DEEP_ELEV_EPOCH) == 'mid-hour' else 'at the frame mid-time'
+    return {id(r): (float(e), words) for r, e in zip(rows, el)}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -540,11 +855,12 @@ def i_noise_refused(base, scope, x=None, min_n=None):
     return {d: (v, med) for d, v in wr.items() if v > x * med}
 
 
-def table_decisions(rows, frames, noise, pos, el, G, PCT):
+def table_decisions(rows, frames, noise, pos, el, G, PCT, key=None):
     """{id(row): (cut, note)} of the bright-source table for ledger rows, one call per frame: the search's inputs - TBLNOISE
     from the attempt's frame_noise.csv (``noise`` {(Stokes, lst, scope, date): Jy}), the frame's BMAJ, the pixel's sky
-    position (``pos``), its frame-mid elevation (``el``) - against today's tables and parents. Rows whose frame or noise is
-    missing are left out (the caller reports them)."""
+    position (``pos``), its frame-mid elevation (``el``) and the elevation that chooses its band (``key``, {id(row): deg} of
+    removal_rules.deep_table_key; None: ``el``) - against today's tables and parents. Rows whose frame or noise is missing are
+    left out (the caller reports them)."""
     groups = collections.defaultdict(list)
     for r in rows:
         groups[(r['stokes'], r['lst'], r['scope'], r['date'])].append(r)
@@ -555,7 +871,8 @@ def table_decisions(rows, frames, noise, pos, el, G, PCT):
         if 'error' in fr or nz is None:
             continue
         cuts, notes = PCT.removals(st, b, G.parents(l, b), nz, fr['bmaj'], [pos[id(r)][0] for r in rs],
-                                   [pos[id(r)][1] for r in rs], elev=[el[id(r)] for r in rs], phase_centre=G.phase_centre(l, b))
+                                   [pos[id(r)][1] for r in rs], elev=[el[id(r)] for r in rs], phase_centre=G.phase_centre(l, b),
+                                   band_elev=None if key is None else [key[id(r)] for r in rs])
         for r, x, n in zip(rs, cuts, notes):
             out[id(r)] = (bool(x), n)
     return out
@@ -706,7 +1023,7 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
     index = {(r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5)): i
              for i, r in enumerate(raw)}
     rows = list(raw)
-    cut, cand, missing = {}, {}, []
+    cut, cand, inplace, missing, n_line = {}, {}, {}, [], 0
     for a in atts:
         led = None
         seen = set()
@@ -717,7 +1034,9 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
             seen.add(k)
             if led is None:
                 led = collections.defaultdict(list)
-                for r in _ledger(a):
+                lrows = _ledger(a)
+                online = on_line(lrows)     # the rows on a row line, counted in production's order (line_members)
+                for r in lrows:
                     led[(r['stokes'], r['date'], int(float(r['pix_x'])), int(float(r['pix_y'])))].append(r)
             px = (t['stokes'], t['date'], int(float(t['pix_x'])), int(float(t['pix_y'])))
             pos = (round(RR.f(t['ra']), 5), round(RR.f(t['dec']), 5))
@@ -731,9 +1050,18 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
                 cut[i] = (False, t['note'])
             else:
                 lr = next((x for x in led.get(px, ()) if x.get('veto_reason') == 'table'), None)
+                i = index.get((t['lst'], t['scope'], t['stokes'], t['date']) + pos)
+                if lr is None and i is not None and a.get('adopted') and t['date'][:10] in a['adopted'] \
+                        and any(x.get('final') == '1' for x in led.get(px, ())):
+                    cut[i] = (True, t['note'])  # option B: an adopted night's detection production's search kept (its
+                    inplace[i] = t              # final, its catalog row) and today's table cuts - judged in place
+                    continue
                 if lr is None:
                     missing.append(f"cut {t['stokes']} {t['lst']}_{t['scope']} {t['date']} pixel ({t['pix_x']}, {t['pix_y']}): "
                                    f"no 'table' ledger row")
+                    continue
+                if id(lr) in online:        # production's order (Gregg 2026-12-18, option (d)): its row line removed the
+                    n_line += 1             # detection before the table and the pulsar stage - no pulsar decision, not grouped
                     continue
                 rows.append(restored_row(cols, lr, t))
                 i = len(rows) - 1
@@ -761,6 +1089,11 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
             rec.append(dict(action='restored', lst=r['lst'], scope=r['band'], stokes=r['stokes'], date=r['date'],
                             pix_x=cand[i][1]['pix_x'], pix_y=cand[i][1]['pix_y'], ra=r['ra'], dec=r['dec'], cand_id=r['cand_id'],
                             words=words))
+        elif i in inplace and not x:       # option B: kept in place by a consistent group (the check reads it)
+            r = rows[i]
+            rec.append(dict(action='kept', lst=r['lst'], scope=r['band'], stokes=r['stokes'], date=r['date'],
+                            pix_x=inplace[i]['pix_x'], pix_y=inplace[i]['pix_y'], ra=r['ra'], dec=r['dec'],
+                            cand_id=r['cand_id'], words=words))
         elif i not in cand and x and not before[i][0]:   # a pulsar-exempted detection of an inconsistent group: removed
             r = rows[i]
             removed.add(i)
@@ -779,12 +1112,16 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
             for (pn, n, sep, r99, kind), (_pn, mem, ok, _k) in zip(plog, members)])
     _write(os.path.join(CD, PULSAR_EVIDENCE), EVIDENCE_COLS, evid)
     used = sorted({ev[i - nr]['cand_id'] for _pn, mem, _ok, _k in members for i in mem if i >= nr})
+    n_inp = sum(1 for x in rec if x['action'] == 'kept')
     out(f'pulsar stage: {n_psr} pulsars in table decisions, {len(plog)} groups; restored {len(restored)} table-cut detections '
         f'of pulsar-consistent sources, removed {len(removed)} pulsar-exempted detections of inconsistent sources; '
+        f'{n_line} table cut(s) on a row line left out (production\'s order: the line removed them first); '
+        + (f'kept in place {n_inp} of the {len(inplace)} table-cut detections of adopted nights (option B); '
+           if inplace else '') +
         f'{len(raw)} merged rows -> {len(kept)}; evidence recorded: {len(evid)} rows'
         + (f'; night {night}: {len(used)} of {len(ev)} frozen evidence rows joined a group' if night else ''), flush=True)
     return dict(raw=len(raw), kept=len(kept), restored=len(restored), removed=len(removed), groups=len(plog), evidence=len(evid),
-                evidence_used=len(used))
+                evidence_used=len(used), kept_in_place=n_inp, judged_in_place=len(inplace), on_line=n_line)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -792,12 +1129,13 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
 # ---------------------------------------------------------------------------------------------------------------------
 
 def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_record=None, pulsar_removed=None,
-          left_out=None):
+          left_out=None, served=None, served_why='no served run given'):
     """The check (module docstring). Returns its counts; REFUSES (exit 2) on any finding. ``pulsar_record`` /
     ``pulsar_removed``: the pulsar stage's recorded copies (the chain passes them; default <catalog dir>/PULSAR_*).
     ``left_out``: a night pass's LEFT_OUT_ATTEMPTS (read_left_out) - every published attempt of the hour is judged,
     viewed or left out: a left-out attempt's refusal rows of the night as a viewed attempt's (judge_refusals; its rules
-    record as every attempt's)."""
+    record as every attempt's). ``served``: the served run directory whose state JUDGE_AGAIN_REPORT gives each removal
+    (with_served; the chain's served_run), or None with ``served_why``."""
     D = _deps()
     G, PCT, excluded = D['G'], D['PCT'], D['excluded']
     c, sd = CFG.catalog_conform, CFG.search_detect
@@ -813,7 +1151,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                       f'adopted (adopt an archived attempt: {_adopt_stage()}; or publish with '
                       f'catalog_conform.MODE=remove under the ruling ID): {bad[:3]}')
     try:                                    # the size / axis rule (R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS):
-        szr = SZ.one_rule([a['rd'] for a in atts], want=SZ.configured_record('deep'))   # one rule, the configured one
+        szr = SZ.one_rule_of('deep', [(a['stokes'], a['rd']) for a in atts])            # one rule, the configured one
     except RuntimeError as e:
         raise Refused(f'conform check: {e}')
     src = os.path.join(CD, 'master_catalog.csv')
@@ -830,20 +1168,26 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                   for p in prec if p['action'] == 'restored'}
     p_removed = {(p['lst'], p['scope'], p['stokes'], p['date'], round(RR.f(p['ra']), 5), round(RR.f(p['dec']), 5)) for p in prec
                  if p['action'] == 'removed'}
+    # option B: an adopted night's table cut that a consistent group kept in place (pulsars(), action 'kept')
+    p_kept = {(p['lst'], p['scope'], p['stokes'], p['date'], round(RR.f(p['ra']), 5), round(RR.f(p['dec']), 5)):
+              p['words'] for p in prec if p['action'] == 'kept'}
     quar = RR.solar_quarantine(CFG.catalog.SOLAR_AUDIT)
     find = []
 
-    def finding(direction, rule, r, words, pos=None):
+    def finding(direction, rule, r, words, pos=None, judge=None):
+        """A finding; ``judge`` (_judged: a rule's direction-'a' finding on an adopted night) makes it the judge-again's
+        removal instead, resolved to its catalog rows after the backing (option B)."""
         ra, dec = pos if pos else (r.get('ra', ''), r.get('dec', ''))
         find.append(dict(direction=direction, rule=rule, lst=r.get('lst', ''), scope=r.get('scope', r.get('band', '')),
                          stokes=r.get('stokes', ''), date=r.get('date', ''), pix_x=r.get('pix_x', ''), pix_y=r.get('pix_y', ''),
-                         ra=ra, dec=dec, cand_id=r.get('cand_id', ''), words=words))
+                         ra=ra, dec=dec, cand_id=r.get('cand_id', ''), words=words, judge=judge))
 
     def record(rule, l, b, st, words, date=''):
         find.append(dict(dict.fromkeys(CHECK_COLS, ''), direction='record', rule=rule, lst=l, scope=b, stokes=st, date=date,
                          words=words))
 
     finals, notes, n_ledger, bases, inoise, tracks = collections.defaultdict(list), {}, 0, {}, {}, {}
+    n_clamped = 0                           # the rows whose table band is the lowest by the clamp (deep_table_key)
 
     def cell_of(a):                         # the attempt's coadd root and its I noise verdicts, once per cell
         l, b, st = a['lst'], a['scope'], a['stokes']
@@ -938,32 +1282,44 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         for r in searched:
             k = (st, l, b, r['date'])
             row = dict(lst=l, scope=b, stokes=st, date=r['date'])
+            fk = (l, b, st, r['date'])          # the frame's catalog rows: a judge-again removal takes all of them
             if day.get(k):
-                finding('a', 'daytime', row, f'searched frame: {day[k]}')
+                finding('a', 'daytime', row, f'searched frame: {day[k]}',
+                        judge=_judged(a, r['date'], 'frame', fk, day[k]))
             if excluded(l, b, r['date']):
-                finding('a', 'excluded', row, RR.EXCLUDED)
+                finding('a', 'excluded', row, RR.EXCLUDED, judge=_judged(a, r['date'], 'frame', fk, RR.EXCLUDED))
             if st == 'V' and r['vsanmed_jy'] and float(r['noise_jy'] or 0) > float(r['vsanity_x']) * float(r['vsanmed_jy']):
                 finding('a', 'noise', row, f'searched V frame noise {r["noise_jy"]} > {r["vsanity_x"]} x the V median '
-                                           f'{r["vsanmed_jy"]} it was judged with')
+                                           f'{r["vsanmed_jy"]} it was judged with',
+                        judge=_judged(a, r['date'], 'frame', fk, RR.noise_reason('V')))
             if st == 'I' and inoise.get(base) and r['date'] in inoise[base]:
                 v, m = inoise[base][r['date']]
-                finding('a', 'noise', row, f'searched I frame: qa3 rms {v:.1f} mJy > {sd.SANITY_X:g} x the cell median {m:.1f}')
+                finding('a', 'noise', row, f'searched I frame: qa3 rms {v:.1f} mJy > {sd.SANITY_X:g} x the cell '
+                                           f'median {m:.1f}',
+                        judge=_judged(a, r['date'], 'frame', fk, RR.noise_reason('I')))
         judge_refusals(a, fn, day_ref, ft, day, base)
         # ---- candidate level: each ledger row through the search's rules in its order
         today, P, E = {}, {}, {}
+        frs = {}                                # the floor's elevation of every row, one batch (floor_elevations)
+        for r in ledger:
+            if r.get('veto_reason') != 'v110:marginal':
+                fr = frs[id(r)] = frames.get(st, l, b, r['date'])
+                if 'error' not in fr:
+                    P[id(r)] = sky(fr, r)
+        FL = floor_elevations(ledger, P, frs, l, epoch)
         for r in ledger:
             if r.get('veto_reason') == 'v110:marginal':
                 finding('b', 'v110', r, 'a v110 marginal detection removed (marginal is kept and labelled, Gregg 2026-09-04)')
                 continue
-            fr = frames.get(st, l, b, r['date'])
+            fr = frs[id(r)]
             if 'error' in fr:
                 finding('a' if r['final'] == '1' else 'b', 'frame', r, f'search frame unreadable: {fr["error"]}')
                 if r['final'] == '1':           # its catalogue row is still backed by it (the ledger's position): one
                     finals[(l, b, st, r['date'])].append((r, (RR.f(r['ra']), RR.f(r['dec']))))   # finding per defect
                 continue
-            pos = P[id(r)] = sky(fr, r)
-            el, words = elevation(l, *pos, fr, epoch)
-            E[id(r)] = el
+            pos = P[id(r)]
+            el, words = FL[id(r)]               # the floor: exact AltAz at the frame mid-time (DEEP_ELEV_FUNCTION)
+            E[id(r)] = band_elevation(l, *pos, fr, epoch)   # what keys the table's band: the formula (the tables' derivation)
             why = RR.elevation_reason(el, words)
             if why:
                 today[id(r)] = ('elevation', why)
@@ -974,20 +1330,42 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 continue
             today[id(r)] = ('', '')
         tab_rows = [r for r in ledger if today.get(id(r)) == ('', '') and _veto(r) not in ('elevation', 'jupiter-track')]
-        tab = table_decisions(tab_rows, frames, noise, P, E, G, PCT)
+        try:                                    # the band's key, one batch: a row the exact floor keeps below every band
+            keys = RR.deep_table_key([E[id(r)] for r in tab_rows], [FL[id(r)][0] for r in tab_rows], epoch)
+        except RR.TableKeyRefused as e:         # takes the lowest band, as in the search
+            raise Refused(f'conform check: {a["cell"]} {st} {os.path.basename(a["dir"])}: {e}')
+        clamped = {id(r): (f' - its table band today is the clamp\'s: formula elevation {E[id(r)]:.2f} deg, below the lowest band, '
+                           f'judged by the band at {k:g} deg (removal_rules.deep_table_key; a night searched without the clamp: '
+                           f'its chain is rebased, search --tier deep --rebase-adopted)')
+                   for r, k in zip(tab_rows, keys) if k != E[id(r)]}
+        n_clamped += len(clamped)
+        tab = table_decisions(tab_rows, frames, noise, P, E, G, PCT, key={id(r): k for r, k in zip(tab_rows, keys)})
+        # an adopted night's final the table judges with a note naming a pulsar must have its recorded decision, which the
+        # pulsar stage groups: an overlay whose prefilter judged another elevation floor (the formula: pulsar_decisions without
+        # 'elevation') left none for a final it put below the floor that today's floor keeps - REFUSED, never judged by the
+        # table alone (design 2026-12-19, section 3)
+        psr_rec, psr_pre = pulsar_records(a) if a.get('adopted') else (set(), {})
+        for r in tab_rows:
+            k_ = (st, r['date'], int(float(r['pix_x'])), int(float(r['pix_y'])))
+            if r['final'] == '1' and id(r) in tab and RR.names_pulsar(tab[id(r)][1]) and k_ not in psr_rec \
+                    and _judged(a, r['date'], 'final', r, ''):
+                finding('record', 'pulsar', r, PULSAR_UNDECIDED.format(
+                    note=tab[id(r)][1], why=f'prefiltered as {psr_pre[k_]!r}' if k_ in psr_pre else 'not prefiltered',
+                    el=FL[id(r)][0], words=FL[id(r)][1], fn=CFG.catalog_conform.DEEP_ELEV_FUNCTION), P[id(r)])
         for r in tab_rows:
             if id(r) not in tab:
                 finding('a' if r['final'] == '1' else 'b', 'table', r, 'no frame noise recorded for the frame (frame_noise.csv)')
                 today[id(r)] = ('?', '')
             elif tab[id(r)][0]:
                 today[id(r)] = ('table', RR.table_reason(tab[id(r)][1]))
-        epochs = collections.defaultdict(list)      # the row line, among what passes the table today (the search's set)
-        for r in tab_rows:
-            if today[id(r)] == ('', ''):
-                epochs[r['date']].append(r)
-        for rs in epochs.values():
-            for i in rowline([int(float(r['pix_y'])) for r in rs], sd.ROWLINE_MIN):
-                today[id(rs[i])] = ('row-line', f'row-line: >= {sd.ROWLINE_MIN} detections of this epoch on one pixel row +/-1')
+        # the row line, in PRODUCTION'S ORDER (Gregg 2026-12-18, option (d); deep_search.rowline_drop): counted among the
+        # rows the night's search counted (line_members: the table's, the elevation floor's and the Jupiter track's removals
+        # included), every night alike; only a row today's rules keep is removed by the line - an earlier rule's removal
+        # keeps its rule
+        online = on_line(ledger, sd.ROWLINE_MIN)
+        for r in ledger:
+            if id(r) in online and today.get(id(r)) == ('', ''):
+                today[id(r)] = ('row-line', f'row-line: >= {sd.ROWLINE_MIN} detections of this epoch on one pixel row +/-1')
         for r in ledger:
             if id(r) not in today:
                 continue
@@ -1000,10 +1378,12 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 finals[key6].append((r, pos))   # its catalogue row is backed by it whatever a rule says today
                 if rule == '?':
                     continue                # its table could not be judged: reported above
-                if rule:
-                    finding('a', rule, r, words, pos)
+                kept_psr = rule == 'table' and (key6 + pos) in p_kept and _judged(a, r['date'], 'final', r, '')
+                if rule and not kept_psr:   # on an adopted night: the judge-again removes the row this final backs (no remedy)
+                    jd = _judged(a, r['date'], 'final', r, _final_reason(rule, words, pos, b, tracks[(l, b)]))
+                    finding('a', rule, r, words + (clamped.get(id(r), '') if rule == 'table' and not jd else ''), pos, judge=jd)
                     continue
-                notes[key6 + pos] = tab.get(id(r), (False, ''))[1]
+                notes[key6 + pos] = p_kept[key6 + pos] if kept_psr else tab.get(id(r), (False, ''))[1]
                 if szr['rule'] == 'envelope':   # the size / axis rule: the final passes by its own recorded verdict
                     for _r, rule_, words in SZ.final_findings([r], full_band=szr['full_band_size']):
                         finding('a', rule_, r, words, pos)
@@ -1015,10 +1395,17 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 if (key6 + pos) in p_restored:
                     if rule != 'table':
                         finding('b', 'pulsar', r, f'restored by the pulsar stage as a table cut; today: {rule or "kept"}', pos)
+                    elif id(r) in online:   # production's order: the line removed it before the table and the pulsar stage
+                        finding('a', 'row-line', r, 'restored by the pulsar stage as a table cut, on a row line: production\'s '
+                                                    'order removes it by the line before the table', pos)
                     continue
                 if not rule:
                     finding('b', _veto(r), r, f'removed by {r["veto_reason"]!r}; today that rule and the ones before it keep '
-                                              f'it (it would reach the search\'s later gates)', pos)
+                                              f'it (it would reach the search\'s later gates)'
+                            + (f' - the floor today: {FL[id(r)][0]:.2f} deg {FL[id(r)][1]} under catalog_conform.'
+                               f'DEEP_ELEV_FUNCTION {CFG.catalog_conform.DEEP_ELEV_FUNCTION} (a night searched under '
+                               f'another function: its chain is rebased, search --tier deep --rebase-adopted)'
+                               if _veto(r) == 'elevation' else clamped.get(id(r), '') if _veto(r) == 'table' else ''), pos)
 
     for a in left:                          # a night pass's left-out attempts: their refusal rows of the night, judged
         base = cell_of(a)                   # as a viewed attempt's (the frames of those rows from their own directory)
@@ -1030,34 +1417,49 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
 
     # ---- catalog level: duplicates, exclusions, backing (one catalog row per final, the pulsar stage's record apart)
     seen, groups = set(), collections.defaultdict(list)
+    owner = collections.defaultdict(list)       # (lst, band, Stokes) -> the attempts of it (one, in a merged set)
+    for a in atts:
+        owner[(a['lst'], a['scope'], a['stokes'])].append(a)
     for i, r in enumerate(raw):
         k6 = (r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5))
         dk = k6[:4] + (round(RR.f(r['ra']), 4), round(RR.f(r['dec']), 4))
+        own = owner.get(k6[:3], [])
+        own = own[0] if len(own) == 1 else None     # a row of no attempt, or of two: never judged again
         if dk in seen:
-            finding('a', 'duplicate', r, RR.DUPLICATE)
+            finding('a', 'duplicate', r, RR.DUPLICATE, judge=_judged(own, r['date'], 'catalog', i, RR.DUPLICATE))
         seen.add(dk)
         if excluded(r['lst'], r['band'], r['date']):
-            finding('a', 'excluded', r, RR.EXCLUDED)
+            finding('a', 'excluded', r, RR.EXCLUDED, judge=_judged(own, r['date'], 'catalog', i, RR.EXCLUDED))
         if k6 in p_restored:
             continue
         groups[k6[:4]].append((i, RR.f(r['ra']), RR.f(r['dec'])))
+    backs = {}                                  # id(final ledger row) -> the catalog row it backs
     for k in set(groups) | set(finals):
         cr = groups.get(k, [])
         fl = finals.get(k, [])
-        uc, uf = match(cr, [(j, p[0], p[1]) for j, (_r, p) in enumerate(fl)])
+        pairs = paired(cr, [(j, p[0], p[1]) for j, (_r, p) in enumerate(fl)])
+        uc = set(pairs.values())
+        backs.update((id(fl[j][0]), i) for j, i in pairs.items())
         for i, _ra, _de in cr:
             if i not in uc:
                 finding('a', 'unbacked', raw[i], RR.UNBACKED)
+                find[-1]['row'] = i         # the judge-again's removal of the row takes this finding with it
         for j, (r, pos) in enumerate(fl):
-            if j not in uf:
+            if j not in pairs:
                 finding('b', 'unpublished', r, 'a final detection without its catalog row', pos)
+
+    # ---- the judge-again (option B; J1 of OPTB_CATALOG_PLAN 2b): a rule's direction-'a' finding on an adopted night
+    removal, judged_rep = _judge_again(find, raw, backs)
 
     vlab = RR.v110_labels(U)
     fkeys = {(r['stokes'], r['lst'], r['band'], r['date']) for r in raw}
     RR.frame_times(U, fkeys)
     BR, BM = RR.frame_beam_ratios(U), RR.frame_bmaj(U)
-    kept, second = [], []
-    for r in raw:
+    kept, second, judged = [], [], []
+    for i, r in enumerate(raw):
+        if i in removal:                        # the judge-again's: production's words for its first rule in its order
+            judged.append({**r, 'removal_reason': removal[i]})
+            continue
         r = dict(r)
         k6 = (r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5))
         fk = (r['stokes'], r['lst'], r['band'], r['date'])
@@ -1074,34 +1476,69 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
             finding('a', 'size' if why.startswith('gaussfit') else 'axis', r, why)
         kept.append(r)
 
+    jp = os.path.join(CD, JUDGE_AGAIN_REPORT)
     if find:
         _write(os.path.join(CD, CHECK_REPORT), CHECK_COLS, find)
+        if os.path.exists(jp):
+            os.remove(jp)                       # a refused check removes nothing: no earlier pass's removals reported
         n = collections.Counter((x['direction'], x['rule']) for x in find)
         raise Refused(f'conform check: {len(find)} finding(s) - ' + ', '.join(f'{d}:{r} {v}' for (d, r), v in sorted(n.items()))
                       + f' (direction a: a published row or searched frame a rule removes; b: a removal no rule makes today) '
-                      f'- {CHECK_REPORT} written, nothing published; an archived attempt is adopted by '
+                      f'- {CHECK_REPORT} written, nothing published (the judge-again would have removed {len(judged)} '
+                      f'row(s) on adopted nights); an archived attempt is adopted by '
                       f'{_adopt_stage()}, a cell re-searched (--fresh) when its adoption refuses')
 
     # ---- passed: production's outputs, nothing removed
     removed = _rows(pulsar_removed)
     if len(removed) != len(p_removed):
         raise Refused(f'conform check: {pulsar_removed} holds {len(removed)} rows, the pulsar stage\'s record {len(p_removed)}')
+    try:                                # before any output: a served run it cannot read refuses, nothing published;
+        if served is None:              # so does none once the deep run is a versioned run (unserved_refusal)
+            bad = unserved_refusal(label, served_why)
+            if bad:
+                raise Refused(f'conform check: {bad}')
+        judged_rep = with_served(judged_rep, served, served_why)
+    except Refused:
+        if os.path.exists(jp):
+            os.remove(jp)               # no earlier pass's removals reported
+        raise
     shutil.copy(merged or src, os.path.join(CD, 'master_catalog_asrun.csv'))
     ocols = cols + ['fp_prediction', 'size_beams', 'size_flag', 'axis_norm', 'axis_flag', 'conform_note']
     _write(src, ocols, kept)
-    _write(os.path.join(CD, 'master_catalog_removed.csv'), ocols + ['removal_reason'], removed + second)
+    _write(os.path.join(CD, 'master_catalog_removed.csv'), ocols + ['removal_reason'], removed + judged + second)
+    _write(jp, JUDGE_AGAIN_COLS, judged_rep)  # every pass (a header alone: nothing judged again removed)
     if os.path.exists(os.path.join(CD, CHECK_REPORT)):
         os.remove(os.path.join(CD, CHECK_REPORT))       # a passing check leaves no report of an earlier refusal
     sg = (f'; the size / axis rule\'s attempts: production\'s axis step (2.0 x beam above 8 sigma; production\'s behavior, '
           f'CONFORM_AXIS_UNDER_RULE=second_gate) as the second gate removed {len(second)}'
           if szr['rule'] == 'envelope' and SZ.conform_axis_step(szr) else '')
+    ja = (f'; the judge-again removed {len(judged)} on adopted nights ({len(judged_rep)} decisions in '
+          f'{JUDGE_AGAIN_REPORT}, their served state from {judged_rep[0]["served_run"]})' if judged_rep else '')
+    by = [w for w, n in (('the judge-again', judged_rep), ('the second gate', second)) if n]
     out(f'conform check: {len(raw)} rows, every removal rule re-evaluated in both directions ({n_ledger} ledger rows, '
         f'{len(atts)} attempts' + (f'; the refusal rows of the night of {len(left)} left-out attempts' if left else '')
-        + '): ' + ('nothing removed, nothing missed' if not second else 'nothing missed, nothing removed but '
-                                      'by the second gate') + f' -> {len(kept)} conformant (the pulsar stage restored '
-        f'{len(p_restored)}, removed {len(p_removed)}{sg})', flush=True)
+        + '): ' + ('nothing missed, nothing removed but by ' + ' and '.join(by) if by else
+                   'nothing removed, nothing missed')
+        + f' -> {len(kept)} conformant (the pulsar stage restored {len(p_restored)}, removed {len(p_removed)}{sg}{ja})',
+        flush=True)
+    if n_clamped:
+        out(f'conform check: {n_clamped} ledger row(s) the exact elevation floor keeps have a formula elevation below the lowest '
+            f'band of the bright-source table: judged by that band (catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG '
+            f'{c.DEEP_TABLE_CLAMP_MIN_DEG:g} deg)', flush=True)
     return dict(raw=len(raw), kept=len(kept), ledger=n_ledger, attempts=len(atts), second_gate=len(second),
-                left_out=len(left))
+                judged_again=len(judged), left_out=len(left),
+                served_run=served if served is not None else f'none ({served_why})')
+
+
+def served_arg(sv):
+    """(served run directory, None) or (None, why) of the check's command-line served argument: an existing absolute
+    directory, or 'none: <why>' (the chain's, CC.served_run). REFUSES (exit) anything else."""
+    if sv.startswith('none:'):
+        return None, sv[len('none:'):].strip()
+    if not (os.path.isabs(sv) and os.path.isdir(sv)):
+        raise SystemExit(f'conform_check check: the served run {sv!r} is not an existing absolute directory or '
+                         f'"none: <why>"')
+    return sv, None
 
 
 def main(argv=None):
@@ -1109,10 +1546,11 @@ def main(argv=None):
     opt = [a for a in argv if a.startswith('--left-out=')]
     argv = [a for a in argv if not a.startswith('--left-out=')]
     if not ((len(argv) in (4, 6) and argv[0] == 'pulsars' and not opt)
-            or (len(argv) in (5, 7) and argv[0] == 'check' and len(opt) <= 1)):
+            or (len(argv) in (5, 7, 8) and argv[0] == 'check' and len(opt) <= 1)):
         raise SystemExit('usage: conform_check pulsars <run dir> <merged attempts> <label> [<frozen evidence> <night>] | '
                          'check <run dir> <merged attempts> <label> <merged catalogue> [<pulsar record> '
-                         '<pulsar removed>] [--left-out=<a night pass\'s LEFT_OUT_ATTEMPTS>]')
+                         '<pulsar removed> [<served run directory> | "none: <why>"]] '
+                         '[--left-out=<a night pass\'s LEFT_OUT_ATTEMPTS>]')
     from exopipe.phase3.core import env
     env.legacy()
     n = apply_forwarded(os.environ.get(OVERRIDES_ENV, ''))
@@ -1121,9 +1559,10 @@ def main(argv=None):
     if argv[0] == 'pulsars':
         pulsars(argv[1], argv[2], argv[3], evidence=argv[4] if len(argv) == 6 else None, night=argv[5] if len(argv) == 6 else None)
     else:
-        check(argv[1], argv[2], argv[3], merged=argv[4], pulsar_record=argv[5] if len(argv) == 7 else None,
-              pulsar_removed=argv[6] if len(argv) == 7 else None,
-              left_out=opt[0][len('--left-out='):] if opt else None)
+        served, why = served_arg(argv[7] if len(argv) == 8 else 'none: not given')
+        check(argv[1], argv[2], argv[3], merged=argv[4], pulsar_record=argv[5] if len(argv) >= 7 else None,
+              pulsar_removed=argv[6] if len(argv) >= 7 else None,
+              left_out=opt[0][len('--left-out='):] if opt else None, served=served, served_why=why)
 
 
 if __name__ == '__main__':

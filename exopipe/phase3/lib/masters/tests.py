@@ -12,6 +12,7 @@ Classes (path = the file the step wrote; ctx from UnitRecord.add_output may add 
   weights_table      coadd_final/weights.csv (the final record) or <cell>/residuals_provisional.csv (the provisional record)
   membership_record  coadd_final/stage2_verdict.csv, or a legacy cell's residuals_provisional.csv (membership.verify of the
                      cell, night-gate rows, stage-2 metric)
+  provisional_identity  coadd_provisional/PROVENANCE.json: the provisional masters and stage-2 records on disk are the ones it names
   pb_map             coadd_final/PB_deep_<scope>.fits, PB_deep_R075_<scope>.fits
   pbcorr_sibling     coadd_final/<variant>_pbcorr[_shflux]_<scope>.fits
   vclean_master      coadd_final/V_deep_Taper_R0_clean[_shflux]_<scope>.fits
@@ -652,6 +653,16 @@ def build_stats_rederived(path, **ctx):
     from exopipe.phase3.lib.masters import build_stats as BS, coadd as co
     probs = BS.recheck(path, co)
     return not probs, len(probs), '; '.join(probs[:4]) or 'every number re-derived from the cell\'s records'
+
+
+@content_test('provisional_identity')
+def provisional_identity_holds(path, **ctx):
+    """<cell>/coadd_provisional/PROVENANCE.json: every provisional master in the folder has the sha256, the NCOADD and as many
+    nights as recorded; its nights and the nights left out are those the build's stage-2 record has a value for; the sha1 of
+    each stage-2 record is the recorded one (provisional.recheck; the admission's gate is the same check)."""
+    from exopipe.phase3.lib.masters import provisional as PV
+    probs = PV.recheck(path)
+    return not probs, len(probs), '; '.join(probs[:4]) or 'the files and the stage-2 records are the recorded ones'
 
 
 # =====================================================================================================================

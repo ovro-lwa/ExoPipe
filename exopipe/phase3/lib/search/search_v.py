@@ -154,6 +154,14 @@ def frame_mid_time(header):
         return Time(header['DATE-OBS'], format='isot', scale='utc') + TimeDelta(float(header['DURATION']) * 0.5, format='sec')
     raise RuntimeError('frame_mid_time: the header carries no MJD-MID, DATE-OBS/DATE-END or DATE-OBS/DURATION - REFUSING')
 
+def zenith_elevation_deg(coords, zenith_time):
+    """Elevation (deg) of ``coords`` (SkyCoord) as the 10-minute path's horizon mask computes it (make_masks with
+    zenith_time, M23): 90 deg minus the separation from OVRO's zenith at ``zenith_time`` (the window frame's own mid-time).
+    Also the served-removals gate's elevation of a served row the new search's mask hid (lib/serve/tenmin_removals)."""
+    zenith = SkyCoord(alt=90.0 * u.deg, az=0.0 * u.deg, frame=AltAz(obstime=zenith_time, location=OVRO_LOC)).icrs
+    return 90.0 - coords.separation(zenith).deg
+
+
 def make_masks(header, shape, fits_path=None, zenith_time=None):
     wcs = WCS(header).celestial
     h, w = shape
@@ -172,11 +180,10 @@ def make_masks(header, shape, fits_path=None, zenith_time=None):
     # zenith; a 10-minute window's zenith lies up to 25 minutes of hour angle (~5 deg) from the hour-centre phase centre.
     # zenith_time=None (every deep caller) leaves the deep path unchanged.
     if zenith_time is not None:
-        zenith = SkyCoord(alt=90.0 * u.deg, az=0.0 * u.deg,
-                          frame=AltAz(obstime=zenith_time, location=OVRO_LOC)).icrs
+        el_deg = zenith_elevation_deg(coords, zenith_time)
     else:
         zenith = SkyCoord(header['CRVAL1'], header['CRVAL2'], unit='deg')
-    el_deg = 90.0 - coords.separation(zenith).deg
+        el_deg = 90.0 - coords.separation(zenith).deg
     horizon_mask = el_deg < CONFIG['MIN_ELEVATION']
     invalid_wcs_mask = np.isnan(ra) | np.isnan(dec) | np.isnan(el_deg)
     obs_time = get_obs_time(header, fits_path)   # retained for the beam model

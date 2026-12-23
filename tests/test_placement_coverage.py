@@ -18,7 +18,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 P3 = 'exopipe/phase3/'
 MODULES = ['core/manifest.py', 'lib/calibrate/common.py', 'lib/calibrate/fluxscale.py', 'lib/catalog/conform_check.py',
            'lib/catalog/deep_chain.py', 'lib/catalog/deep_omission.py', 'lib/catalog/deep_ported.py', 'lib/catalog/delta_build.py',
-           'lib/catalog/grouping_stage.py', 'lib/catalog/incremental.py', 'lib/catalog/incremental_deep.py',
+           'lib/catalog/floor_record.py', 'lib/catalog/grouping_stage.py', 'lib/catalog/incremental.py',
+           'lib/catalog/incremental_deep.py',
            'lib/catalog/restore_wave.py',
            'lib/catalog/tier_sublst.py',
            # P2
@@ -30,6 +31,8 @@ MODULES = ['core/manifest.py', 'lib/calibrate/common.py', 'lib/calibrate/fluxsca
            'lib/mosaic/steps_worker.py', 'lib/notify/qa.py', 'lib/photometry/steps_common.py', 'lib/photometry/steps_deep.py',
            'lib/photometry/tests_cutouts.py', 'lib/retention/plan.py', 'lib/search/c50.py', 'lib/search/deep_step.py',
            'lib/search/adopt.py',          # option B step 2
+           'lib/search/sublst_switch.py',  # the 10-minute switch's promotion (docs/specs/tenmin_switch.md step P)
+           'lib/search/attempt_files.py',  # an append's hard links; the removal from superseded attempts
            'phase3_i_deep_final.py', 'phase3_i_deep_package_deep.py', 'steps/followup.py', 'steps/hybrid.py',
            # P3
            'lib/jupiter/v2.py', 'lib/mosaic/gen_common.py', 'lib/pages/night.py', 'lib/pages/pages_input.py',
@@ -45,7 +48,9 @@ MODULES = ['core/manifest.py', 'lib/calibrate/common.py', 'lib/calibrate/fluxsca
            'lib/masters/vclean_masters.py', 'lib/pages/tess_orbits.py', 'lib/photometry/tests.py', 'lib/qa/percentiles.py',
            'lib/search/deep_search.py', 'lib/search/tier_sublst.py', 'lib/serve/queues.py',
            # P6
-           'lib/flow/steps_snapshot.py', 'lib/photometry/steps_snapshot.py', 'lib/search/tier_snapshot.py']
+           'lib/flow/steps_snapshot.py', 'lib/photometry/steps_snapshot.py', 'lib/search/tier_snapshot.py',
+           # the peel measurements (a closing step of the per-hour chain) and their section of the email
+           'lib/peelqa/stages.py', 'lib/peelqa/tests.py', 'lib/notify/peelqa.py']
 # every entry's reason: 'stays bare[ until ...]: <why>' or the planned PR 'P<n>: <what>' - nothing else (an entry without
 # a reason or a planned PR fails the guard)
 REASON = re.compile(r'^(stays bare( until [^:]+)?|P[1-9][0-9]*): \S.{9,}$', re.S)
@@ -59,6 +64,8 @@ EXCEPTIONS = {
     ('lib/catalog/deep_chain.py', 'DeepRun.st_list', 'os.replace'): (1, 'stays bare: a symlink (placement follows symlinks)'),
     ('lib/catalog/deep_omission.py', 'TenminRecords.write_cache', 'os.replace'): (
         1, 'stays bare: the window-rms cache, re-derivable, not a product'),
+    ('lib/catalog/deep_omission.py', 'splice_tenmin', 'os.replace'): (
+        1, MOVED_ASIDE + ' - the switch\'s splice record that failed its content test, set aside as .failed'),
     ('lib/catalog/deep_omission.py', 'run_snapshot', 'os.rename'): (
         1, 'stays bare: the re-judging work directory renamed to <out>/_rejudge (the children\'s scratch)'),
     ('lib/catalog/grouping_stage.py', 'run_group', 'os.rename'): (
@@ -107,6 +114,22 @@ EXCEPTIONS = {
     ('lib/search/deep_step.py', 'adopt_stage', 'os.rename'): (
         1, MOVED_DIR + ' (an adoption overlay\'s content-tested temporary sibling, written by placement, into place once)'),
     ('phase3_i_deep_package_deep.py', '_sweep_stale', 'shutil.move'): (1, MOVED_ASIDE + ' - stale review directories'),
+    ('lib/search/sublst_switch.py', '_repoint', 'os.replace'): (
+        1, 'stays bare: a symbolic link re-pointed (a new link at a temporary name renamed over it; placement follows links)'),
+    ('lib/search/sublst_switch.py', 'clear_interrupted', 'os.rename'): (
+        1, 'stays bare: a night directory\'s link renamed back from .<name>.switch_link after a stopped run'),
+    ('lib/search/sublst_switch.py', '_self_contain', 'os.rename'): (
+        2, MOVED_ASIDE + ' - a night directory\'s link to a production cell renamed aside, its verified copy (each file '
+           'placed by placement.copy_verified) renamed into its place'),
+    ('lib/search/sublst_switch.py', '_self_contain', 'os.replace'): (
+        1, 'stays bare: a night directory\'s link to a production file replaced by its copy, written and verified by '
+           'placement.copy_verified'),
+    ('lib/search/sublst_switch.py', '_move_tree', 'os.rename'): (
+        1, MOVED_DIR + ' (a production cell or catalogue directory into the quarantine Run, a research cell into production)'),
+    ('lib/search/sublst_switch.py', '_aside', 'os.rename'): (
+        1, MOVED_DIR + ' (a night directory set aside under sublst_nights/_superseded)'),
+    ('lib/search/sublst_switch.py', '_records', 'os.rename'): (
+        1, MOVED_ASIDE + ' - a per-hour record of a switched cell, into the quarantine Run (sha256 checked)'),
     # P3
     ('lib/jupiter/v2.py', 'st_prepare', 'os.replace'): (
         1, MOVED_ASIDE + ' - earlier derived roots (directories) moved to _superseded/<tag>'),
@@ -198,6 +221,11 @@ EXCEPTIONS = {
         1, MOVED_ASIDE + ' - superseded stage-1 files moved to the quarantine directory'),
     ('lib/search/tier_snapshot.py', 'ship', 'shutil.move'): (
         1, MOVED_ASIDE + ' - earlier outcome files the new search contradicts (--fresh)'),
+    # the peel measurements
+    ('lib/peelqa/stages.py', '_move_aside', 'os.replace'): (
+        1, MOVED_ASIDE + ' - replaced reductions and hour products, to the hour\'s superseded/<run id>/'),
+    ('lib/notify/peelqa.py', 'population', 'os.replace'): (
+        1, 'stays bare: cache - the scales of the measured hours for the email\'s percentiles, re-derivable, not a product'),
 }
 CALLS = {'os': ('replace', 'rename', 'renames'), 'shutil': ('move',)}
 

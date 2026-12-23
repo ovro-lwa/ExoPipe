@@ -456,6 +456,60 @@ def test_record_is_no_ledger(att, rd):
           'with the beam ledger beside it, passes', got == {'record only': False, 'record and the beam ledger': True}, got)
 
 
+def test_append_night_image_missing_refuses(att, rd):
+    """An append whose own night's wideband image of its Stokes the member admission did not find refuses at verify, before any
+    publish (search.append_night_image_found; 23h Red I 2026-12-12 was published 2026-12-15 with an image row and no search, and
+    no later run appended it). The reason deep_step matches is the engine's own (wideband_admission.image_findings without a
+    science dir). A member subband failing the admission, the other Stokes' image missing, a night the append did not list, and
+    a search that is not an append do not refuse."""
+    import types as _types
+    from exopipe.phase3.core.record import Refusal
+    from exopipe.phase3.lib.search import wideband_admission as WBA
+    got = WBA.image_findings(LST, SCOPE, '', D2)
+    check('append image: the engine\'s reason for a missing wideband image is deep_step.IMAGE_NOT_FOUND (both Stokes)',
+          got == {s: (None, [DS.IMAGE_NOT_FOUND.format(stokes=s)]) for s in ('I', 'V')}, got)
+    wb = os.path.join(rd, 'refusals', f'{CELL}_wbmember_excluded.csv')
+    keep = open(wb).read() if os.path.exists(wb) else None
+    cw = os.path.join(TMP, 'append_image_cell_work')
+    os.makedirs(os.path.join(cw, 'catdir'), exist_ok=True)
+    open(os.path.join(cw, 'catdir', f'master_R075_{CELL}.gaul.csv'), 'w').close()
+    f = dict(attempt=att, label='P3S5', log=None, cell_work=cw, admitted=[D1, D2], dates_i=[D1, D2], dates_v=[D1, D2])
+    nf = lambda night, s: f'{LST},{SCOPE},{night},{s},{SCOPE},wideband {s} image not found,{ATT_TAG}\n'
+    cases = (('own night, own Stokes, image not found', 'incremental', [nf(D2, 'I')], False),
+             ('own night, own Stokes, beside a member failing', 'incremental',
+              [f'{LST},{SCOPE},{D2},I,27MHz,epoch gate,{ATT_TAG}\n', nf(D2, 'I')], False),
+             ('own night, a member subband failing', 'incremental', [f'{LST},{SCOPE},{D2},I,27MHz,epoch gate,{ATT_TAG}\n'], True),
+             ('own night, the V image not found', 'incremental', [nf(D2, 'V')], True),
+             ('a night the append did not list, image not found', 'incremental', [nf(D1, 'I')], True),
+             ('a bulk search, image not found', 'bulk', [nf(D2, 'I')], True))
+    got, raised = {}, {}
+    try:
+        for name, mode, rows, _want in cases:
+            open(wb, 'w').write(''.join(rows))
+            item = _types.SimpleNamespace(mode=mode, cell=CELL, stokes='I', dates=[D2],   # a bulk item listing the night
+                                          name=f'{CELL}_I')
+            run = record.Run('search', ['test'], os.path.join(TMP, f'out_append_image_{len(got)}'), CFG, dry_run=True)
+            u = run.unit(f'append_image_{len(got)}')
+            try:
+                DS.stage_verify(u, item, {}, f, [], [])
+                raised[name] = None
+            except Refusal as e:
+                raised[name] = str(e)
+            got[name] = next((t['passed'] for t in u.tests if t['name'] == 'search.append_night_image_found'), None)
+    finally:
+        if keep is None:
+            os.remove(wb)
+        else:
+            open(wb, 'w').write(keep)
+    want = {name: w for name, _m, _r, w in cases}
+    check('append image: search.append_night_image_found fails only for the append\'s own night whose own-Stokes image was '
+          'not found', got == want, got)
+    check('append image: that append refuses at verify (nothing published), naming the night; the others do not refuse',
+          all((raised[n] is None) == w for n, w in want.items())
+          and all('search.append_night_image_found' in raised[n] and D2 in raised[n] for n, w in want.items() if not w),
+          raised)
+
+
 def test_fit_stage(att, rd):
     from exopipe.phase3.core.record import Refusal
     out = os.path.join(att, 'fit_positions.csv')
@@ -717,11 +771,12 @@ def test_b02_detect_frame_noise():
     rec = out.get('bulk, recorded', ())
     check("B-02 step 3b, detect: under 'once-in-search' an engine that recorded no frame refuses - a bulk attempt without "
           "frame_noise.csv, an append whose file holds only its base's rows; recorded, the unit record has the medians and "
-          "the conventions; under 'production' nothing is asked",
+          "the conventions (the floor's elevation function among them, 2026-12-19; the band key's clamp, 2026-12-22); under 'production' nothing is asked",
           out.get('bulk, no record', ('',))[0] == 'refused' and 'recorded no frame' in out['bulk, no record'][1]
           and out.get('append, base rows only', ('',))[0] == 'refused' and 'recorded no frame' in out['append, base rows only'][1]
           and rec[:1] == ('ok',) and rec[1] == dict(rows=2, admitted=2, population=2, tblnoise_median_jy=0.012, vsanmed_jy=[])
-          and rec[2] == {'DEEP_ELEV_EPOCH': 'frame-mid', 'DEEP_ELEV_FLOOR_DEG': 25.0}
+          and rec[2] == {'DEEP_ELEV_EPOCH': 'frame-mid', 'DEEP_ELEV_FLOOR_DEG': 25.0, 'DEEP_ELEV_FUNCTION': 'exact-altaz',
+                         'DEEP_TABLE_CLAMP_MIN_DEG': 24.4}
           and out.get('production, no record') == ('ok',), out)
     check("B-02 step 3b, engine env: the elevation convention travels to the engine child (EXOPIPE3_DEEP_ELEV_EPOCH); under "
           "'once-in-search' a masks' floor other than the check's refuses (one floor)",
@@ -850,6 +905,7 @@ def main():
         test_env_and_items()
         att, rd = test_content_tests_synthetic()
         test_record_is_no_ledger(att, rd)
+        test_append_night_image_missing_refuses(att, rd)
         test_fit_stage(att, rd)
         test_publish_path(att, rd)
         test_engine_child()

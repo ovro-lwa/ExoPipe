@@ -1,7 +1,7 @@
 """Content tests of the product classes `exopipe3 serve` writes (spec serve.md 6). Each test reads the product's CONTENT and
 is read-only (verify may run it on production files). Registered with @content_test; core/validate discovers this module.
 
-  served_queue       nonempty, protocol, sections, fork_equal
+  served_queue       nonempty, protocol, sections, fork_equal, chain_equal
   served_view        stokes_equals_catalogue, unique_keys, complete, review_dir_page, tier_rules
   judgement_journal  parses_append_only, carry_consistent, hold_rule
   hub_page           registry_matches (review hub registry.json / index.html), greenlit_only (inspection hub index.html)
@@ -99,10 +99,19 @@ def _parse(path):
     return out
 
 
+def _is_chain(lines):
+    """True for the multiples chain the one rule writes for a main deep page (lib/serve/retired.chain_queue)."""
+    return ('hdr', _S().QUEUE_HEADERS['deep_chain']) in lines
+
+
 @content_test('served_queue')
 def nonempty(path, **ctx):
-    """At least one id line starting 'J' (G1; p3s3_serve_stokes.sh:57)."""
-    n = sum(1 for k, l in _parse(path) if k == 'id' and l.startswith('J'))
+    """At least one id line starting 'J' (G1; p3s3_serve_stokes.sh:57). The multiples chain of a main page (_is_chain) may
+    be empty: the page is served without a multiple."""
+    lines = _parse(path)
+    n = sum(1 for k, l in lines if k == 'id' and l.startswith('J'))
+    if _is_chain(lines):
+        return True, n, f'{n} ids in the multiples chain of a main page'
     return n > 0, n, f'{n} id lines' if n else 'no line starting J (empty queue: never served)'
 
 
@@ -132,6 +141,7 @@ def _known_selection_lines():
     for ft in S.DEEP_FORK_TIERS:
         T = ft[1:].upper()
         known |= {H['deep_multi'][1].format(T=T), H['deep_multi'][2].format(T=T)}
+    known.add(H['deep_chain'])
     sec = _stokes_queue_sections()
     if sec:
         known |= sec
@@ -275,6 +285,59 @@ def fork_equal(path, **ctx):
     return ok, len(qs), (f'queue {len(qs)} sources = fork catalogues {len(cs)}' if ok else
                          f'queue {len(qs)}, fork catalogues {len(cs)}; only in queue {len(qs - cs)}, only in catalogues '
                          f'{len(cs - qs)}, e.g. {sorted(qs ^ cs)[:3]}')
+
+
+@content_test('served_queue')
+def chain_equal(path, **ctx):
+    """A main deep page's multiples chain names exactly the ids of the page's queue, in its order, whose (J-name, band) is a
+    multiple in the grouping's own table grouping_<S>/detections.csv (lib/catalog/grouping_stage), and every multiple of the
+    table is among them. The table, not the catalog the chain was written from (retired.chain_queue): a flag lost between the
+    two fails here. Under the one multiples rule a deep queue_p3s3_<S>_multi.txt of a run without the fork is such a chain,
+    and fails without its header line; a table that is missing or empty, or a flag that cannot be read, fails too."""
+    from exopipe.phase3.core.record import Refusal
+    from exopipe.phase3.lib.catalog import grouping_stage
+    from exopipe.phase3.lib.serve import common, retired
+    U, kind, S_, K = _queue_kind(path)
+    lines = _parse(path)
+    if not _is_chain(lines):
+        if kind == 'multi' and retired.applies() and (ctx.get('tier') or _run_tier(U)) == 'deep' and not _is_deep_fork_run(U, S_):
+            return False, None, (f'the multiples chain of the deep Stokes {S_} page without its header line '
+                                 f'{_S().QUEUE_HEADERS["deep_chain"]!r}: not written by the one multiples rule')
+        return True, None, 'n/a: not the multiples chain of a main deep page'
+    table, flag, mixed = f'{U}/grouping_{S_}/{grouping_stage.DETECTIONS}', {}, set()
+    rel = os.path.relpath(table, U)
+    if not os.path.isfile(table):
+        return False, None, f'no grouping table {rel}: the chain cannot be checked'
+    try:
+        for r in _rows(table):
+            if not (r.get('identity_name') and r.get('band')):
+                return False, None, f'{rel} has a row without an identity_name or a band: the chain cannot be checked'
+            k, m = (r['identity_name'], r['band']), retired.is_multiple(r, rel)
+            if flag.setdefault(k, m) != m:
+                mixed.add(k)
+    except Refusal as e:
+        return False, None, str(e)
+    if not flag:
+        return False, None, f'{rel} is empty: the chain cannot be checked'
+    if mixed:
+        return False, None, f'{rel} calls {len(mixed)} sources both multiple and not, e.g. {sorted(mixed)[:3]}'
+
+    def key(i):
+        p = i.split()[0].rsplit('_', 3)
+        return (p[0], p[-1])
+    page = common.queue_ids(f'{U}/judgements/queue_p3s3_{S_}.txt')
+    out = [i for i in page if key(i) not in flag]
+    if out:
+        return False, len(page), f'{len(out)} ids of the page\'s queue are not in {rel}, e.g. {out[:3]}'
+    got, want = [l for k, l in lines if k == 'id'], [i for i in page if flag[key(i)]]
+    short = {k for k, m in flag.items() if m} - {key(i) for i in want}
+    if got == want and not short:
+        return True, len(got), f'{len(got)} ids = the multiples of {rel}, in queue order'
+    g, w = set(got), set(want)
+    return False, len(got), (f'chain {len(got)} ids, multiples on the page by {rel} {len(want)}: only in the chain {len(g - w)}, '
+                             f'missing {len(w - g)}' + (', the same ids in another order or twice' if g == w and got != want else '')
+                             + f'; multiples of the table that the page\'s queue does not name {len(short)}, e.g. '
+                             f'{sorted(g ^ w)[:3] or sorted(short)[:3]}')
 
 
 # =====================================================================================================================
@@ -433,7 +496,16 @@ def review_dir_page(path, **ctx):
 @content_test('served_view')
 def tier_rules(path, **ctx):
     """Sub-LST views: every row's best detection and every member pass tier rules 3 and 4 (phase3_tier_rules, in place;
-    sublst_reserve_test_served.py:43-62); LSTs in SUBLST_SERVED_TEST_OLD_LSTS reported apart, not failed."""
+    sublst_reserve_test_served.py:43-62); LSTs in SUBLST_SERVED_TEST_OLD_LSTS reported apart, not failed.
+    Tier rule 3 as the deep-omission rule applies it to the short tiers (R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-
+    10MIN-HOLD-RELEASED: for every propagating gate, the tier's own rms and rate tests - "pass both = keep"; R-GREGG-20261104-
+    DEEP-OMISSION-SHORT-TIERS-ANSWERS: "no need to veto shorter timescales if longer timescales fail QA"): a detection of a
+    (LST, band, night, Stokes) cell the deep search refused passes rule 3 only when the build's own deep-omission record
+    (tenmin_removals.BuildOmission of the view's run: the decision table its deep_omission_summary.txt names, the copy
+    deep_omission.csv with that sha256 and the pin ctx 'omission_sha256' when given) holds KEEP for the cell, every decision
+    row of it, judging the refusal the pin names (its gate among the row's gates, the row's tag at or after the pin's attempt
+    and within a day: lib/catalog/wraps/omission_keep.py); OMIT, ABSENT, no row, another gate or tag, or a record that is
+    missing or does not match fail. Rule 4 is unchanged."""
     vk = _view_kind(path, ctx)
     if vk is None:
         return False, None, f'not a view directory: {path}'
@@ -442,13 +514,15 @@ def tier_rules(path, **ctx):
         return True, None, 'n/a: tier rules 3 and 4 are tested on the sub-LST views (deep: catalog)'
     from exopipe.phase3.core import env
     env.legacy()
-    from phase3_tier_rules import deep_search_refused, flux_scale_failed     # clv15, in place
+    from phase3_tier_rules import deep_search_refused, deep_search_published, flux_scale_failed     # clv15, in place
+    from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
+    from exopipe.phase3.lib.serve import tenmin_removals as TR
     old = set(_S().SUBLST_SERVED_TEST_OLD_LSTS)
     mem = defaultdict(list)
     for p in glob.glob(os.path.join(path, '*_source_members.csv')):
         for m in _rows(p):
             mem[(m['source_id'], m['band'])].append(m)
-    bad, nold, nd = [], 0, 0
+    bad, nold, nd, nkeep, om = [], 0, 0, 0, None
     for p, rr in _view_rows(path):
         for r in rr:
             dets = sorted({(m['cand_id'], m['det_date']) for m in mem.get((r['source_id'], r['band']), [])}
@@ -459,14 +533,24 @@ def tier_rules(path, **ctx):
                     continue
                 lst, night = c[1], date[:10]
                 nd += 1
-                why = deep_search_refused(lst, night, r['band'], S_) or flux_scale_failed(lst, night, r['band'])
+                why = deep_search_refused(lst, night, r['band'], S_)
+                if why:                                    # rule 3: kept only by the deep omission's KEEP of the cell
+                    om = om or TR.BuildOmission(U, ctx.get('omission_sha256'))
+                    keep, note = om.keeps((lst, r['band'], night, S_), why,
+                                          OK.pin_attempt(deep_search_published(), lst, r['band'], S_))
+                    if keep:
+                        why, nkeep = '', nkeep + 1
+                    else:
+                        why = f'{why}; {note}'
+                why = why or flux_scale_failed(lst, night, r['band'])
                 if why:
                     if lst in old:
                         nold += 1
                     else:
                         bad.append((r['source_id'], r['band'], cid, why))
-    return not bad, len(bad), (f'{nd} detections pass tier rules 3 and 4 ({nold} in not-yet-re-run LSTs {sorted(old)})'
-                               if not bad else f'{len(bad)} detections fail tier rule 3 or 4, e.g. {bad[:2]}')
+    kept = f'; {nkeep} in deep-refused cells the deep omission keeps, record {om.ref()}' if nkeep else ''
+    return not bad, len(bad), (f'{nd} detections pass tier rules 3 and 4 ({nold} in not-yet-re-run LSTs {sorted(old)}{kept})'
+                               if not bad else f'{len(bad)} detections fail tier rule 3 or 4, e.g. {bad[:2]}{kept}')
 
 
 # =====================================================================================================================
@@ -714,7 +798,9 @@ def same_process(path, **ctx):
 @content_test('served_page')
 def sources_listed(path, **ctx):
     """Distinct URL-decoded /source/<id> links on the index = expected_sources (snapshot: queue length,
-    snapshot_rechain_batch.sh:419-426; deep / sub-LST: the first-presentation identities of the server's own App)."""
+    snapshot_rechain_batch.sh:419-426; deep / sub-LST: the first-presentation identities of the server's own App). An index that is
+    sent in parts (procs.index_pages) is read to its last part. The count takes only sources the index lists: one the server
+    hides on the index (no page does today) would fail here."""
     from exopipe.phase3.lib.serve import procs
     rec = _rec(path)
     if rec.get('program', 'classify') != 'classify':
@@ -727,9 +813,16 @@ def sources_listed(path, **ctx):
     st, body = procs.http_get(port, p, timeout=_S().INDEX_READ_TIMEOUT_S)
     if st != 200:
         return False, st, f'index answers {st}'
-    n = len(procs.index_source_ids(body))
+    ids, parts = procs.index_source_ids(body), procs.index_pages(body)
+    for k in range(2, parts + 1):
+        st, body = procs.http_get(port, f'{p}?page={k}', timeout=_S().INDEX_READ_TIMEOUT_S)
+        if st != 200:
+            return False, st, f'part {k} of {parts} of the index answers {st}'
+        ids |= procs.index_source_ids(body)
+    n = len(ids)
     ok = n == rec['expected_sources']
-    return ok, n, f'{n} sources listed, expected {rec["expected_sources"]} ({rec.get("expected_kind")})'
+    return ok, n, (f'{n} sources listed' + (f' in {parts} parts of the index' if parts > 1 else '')
+                   + f', expected {rec["expected_sources"]} ({rec.get("expected_kind")})')
 
 
 # =====================================================================================================================
@@ -1276,14 +1369,70 @@ def _shard_lines(path, man):
                 yield parent, rd, stats, rec
 
 
-def _catalog_dirs(man):
-    """review_dir of every survivors catalog the manifest records (the folders the page reads)."""
-    out = set()
+SERVER_CATALOG_DIR = 'source_catalogs'      # classify_transients.py without --catalog-dir (the union table of the run)
+
+
+def page_tables():
+    """The survivors catalogs' directories a review page reads, relative to its run: THE PAGES' OWN DEFINITION - 'catalog' and
+    'mchain_catalog' of every page of every tier in serve.PAGES, which the registration writes as --catalog-dir and
+    --mchain-catalog-dir (plan.Page) - and the server's own directory without --catalog-dir."""
+    return {SERVER_CATALOG_DIR} | {os.path.normpath(c[k]) for c in _S().PAGES.values() for k in ('catalog', 'mchain_catalog')
+                                   if c.get(k)}
+
+
+def builder_tables():
+    """The per-tier tables the catalog step writes and the view stages read, source_catalogs_<Stokes>_<tier> of the deep and the
+    10-minute run (serve.DEEP_SINGLES_TIERS, DEEP_FORK_TIERS, SUBLST_TIERS), without any a page reads (page_tables). Their
+    review_dir is the catalog builder's own number (candidates/<band>/rankNNNN_...: lib/catalog/builder_grouping.py); the pages
+    step numbers the folders again and enters the folder it wrote only in the tables the pages read, so these folders never
+    existed (2026-12-22, read-only: 0 of the 10,931 rows of Run_P3S5's eight per-tier tables and 0 of the 30,312 of Run_SLSTB's
+    four have one, all 15,944 and 68,729 rows of the tables a page reads do)."""
+    S = _S()
+    return {f'source_catalogs_{ST}_{t}' for ST in 'VI'
+            for t in (*S.DEEP_SINGLES_TIERS, *S.DEEP_FORK_TIERS, *S.SUBLST_TIERS)} - page_tables()
+
+
+def registered_tables(run, d=None):
+    """{table, relative to its run: [page ids]} the REGISTERED pages of ``run`` read (the entries of registry.json and
+    registered_pages.json of the two-port registry ``d``, default serve.TWO_PORT_DIR, whose --run has this run's name: a page is
+    registered on the run's pointer, not on a version of it). No registry file: no page is registered."""
+    from exopipe.phase3.lib.serve import register
+    from exopipe.phase3.lib.serve.procs import argv_value
+    out = defaultdict(set)
+    for f in register.files(d or _S().TWO_PORT_DIR)[:2]:
+        for e in register._load(f)['pages']:
+            argv = e.get('argv') or []
+            r = argv_value(argv, '--run')
+            if not r or os.path.basename(os.path.normpath(r)) != os.path.basename(os.path.normpath(run)):
+                continue
+            for c in (argv_value(argv, '--catalog-dir') or os.path.join(r, SERVER_CATALOG_DIR),
+                      argv_value(argv, '--mchain-catalog-dir')):
+                if c:
+                    out[os.path.relpath(c, r)].add(e.get('id') or '?')
+    return {t: sorted(p) for t, p in out.items()}
+
+
+def _page_catalogs(run):
+    """The survivors catalogs of the tables a page reads (page_tables), as they stand in ``run``."""
+    return [c for t in page_tables() for c in glob.glob(os.path.join(run, t, '*_sources_survivors.csv'))]
+
+
+def _catalog_dirs(man, run):
+    """(read, own) review_dirs of the survivors catalogs the manifest records: ``read`` those whose folder a page may open -
+    every catalog but builder_tables(), so a table nobody declared counts as read, and any of those a page's table is a
+    symbolic link to; ``own`` {review_dir: table} the per-tier tables' other ones."""
+    tables, read, own = builder_tables(), set(), {}
+    linked = {os.path.realpath(c) for c in _page_catalogs(run)}
     for c in sorted(man.get('catalogs') or {}):
+        t = os.path.relpath(os.path.dirname(c), os.path.realpath(run))
+        if os.path.realpath(c) in linked:
+            t = None                                   # a page reads this file, whatever its directory is called
         for r in _rows(c):
-            if r.get('review_dir'):
-                out.add(r['review_dir'])
-    return out
+            if r.get('review_dir') and t in tables:
+                own[r['review_dir']] = t
+            elif r.get('review_dir'):
+                read.add(r['review_dir'])
+    return read, {rd: t for rd, t in own.items() if rd not in read}
 
 
 @content_test('detections_index')
@@ -1340,40 +1489,66 @@ def manifest_current(path, run=None, **ctx):
 
 
 @content_test('detections_index')
-def folders_cover_catalogs(path, **ctx):
-    """Every review_dir of the survivors catalogs the manifest records is a folder of the index, recorded as a directory
-    (record d true), once: the page finds every source's folder in the index."""
+def folders_cover_catalogs(path, run=None, registry=None, **ctx):
+    """The page finds every source's folder in the index: every review_dir of the survivors catalogs the manifest records is a
+    folder of the index, recorded as a directory (record d true), once. The catalog step's per-tier tables (builder_tables) name
+    folders that no page opens and that need not exist: theirs are indexed too, and recorded as the disk has them (d true if and
+    only if the folder is there). The tables a page reads are the pages' own definition (page_tables): one of this run that the
+    manifest does not record fails, and so does a table that a registered page of this run reads (registered_tables) and the
+    definition does not name."""
     try:
         man = _pidx(path)
     except (OSError, ValueError) as e:
         return False, None, f'manifest: {type(e).__name__}: {e}'
-    want = _catalog_dirs(man)
-    seen, dup, notdir = set(), 0, []
+    run = run or os.path.dirname(os.path.dirname(path))
+    try:
+        known = page_tables()
+        undeclared = [f'{t} (page {", ".join(p)})' for t, p in sorted(registered_tables(run, registry).items()) if t not in known]
+    except Exception as e:                                     # noqa: BLE001  the registry cannot be read: which pages read what is unknown
+        return False, None, f'the registered pages of the run: {type(e).__name__}: {e}'
+    cats = {os.path.realpath(c) for c in man.get('catalogs') or {}}
+    unrecorded = sorted(os.path.relpath(c, run) for c in _page_catalogs(run) if os.path.realpath(c) not in cats)
+    want, own = _catalog_dirs(man, run)
+    seen, dup, notdir, absent, wrong = set(), 0, [], Counter(), []
     for _, rd, _, rec in _shard_lines(path, man):
         dup += rd in seen
         seen.add(rd)
-        if rd in want and not rec.startswith('{"d":true') and json.loads(rec).get('d') is not True:
-            notdir.append(rd)
-    miss = sorted(want - seen)
-    bad = ([f'{len(miss)} catalog folders not indexed, e.g. {miss[:2]}'] if miss else []) + \
+        if rd not in want and rd not in own:
+            continue
+        isdir = rec.startswith('{"d":true') or json.loads(rec).get('d') is True
+        if rd in want:
+            if not isdir:
+                notdir.append(rd)
+        elif isdir != os.path.isdir(os.path.join(run, rd)):
+            wrong.append(rd)
+        elif not isdir:
+            absent[own[rd]] += 1
+    miss = sorted((want | set(own)) - seen)
+    bad = ([f'a registered page reads a table that no page of serve.PAGES names: {undeclared[:3]}'] if undeclared else []) + \
+          ([f'{len(unrecorded)} catalogs a page reads are not in the index, e.g. {unrecorded[:2]}'] if unrecorded else []) + \
+          ([f'{len(miss)} catalog folders not indexed, e.g. {miss[:2]}'] if miss else []) + \
           ([f'{len(notdir)} recorded as not a folder, e.g. {notdir[:2]}'] if notdir else []) + \
+          ([f'{len(wrong)} folders of the per-tier tables recorded other than the disk has them, e.g. {wrong[:2]}'] if wrong else []) + \
           ([f'{dup} folders indexed twice'] if dup else [])
     return not bad, len(bad), ('; '.join(bad) if bad else
-                               f'{len(want)} catalog folders, all indexed as folders ({len(seen)} folders indexed)')
+                               f'{len(want)} catalog folders, all indexed as folders ({len(seen)} folders indexed)' +
+                               (f'; {sum(absent.values())} folders named only by the per-tier tables, which no page reads, do not '
+                                f'exist ({", ".join(f"{t} {n}" for t, n in sorted(absent.items()))})' if absent else ''))
 
 
 @content_test('detections_index')
 def records_current(path, sample=None, seed=0, **ctx):
-    """A seeded sample of the catalogs' folders (serve.PAGE_INDEX_RECHECK) read again here: each folder's stats now (detections.csv
-    [size, mtime_ns], each .png's, the .png names in sorted order - classify_transients._pidx_stats) equal the recorded stats, and
-    the recorded detections.csv text equals the file's: the page uses those records as they are."""
+    """A seeded sample of the folders the pages read (serve.PAGE_INDEX_RECHECK; not those that only the per-tier tables name:
+    _catalog_dirs) read again here: each folder's stats now (detections.csv [size, mtime_ns], each .png's, the .png names in
+    sorted order - classify_transients._pidx_stats) equal the recorded stats, and the recorded detections.csv text equals the
+    file's: the page uses those records as they are. A folder that is not there fails."""
     import random
     try:
         man = _pidx(path)
     except (OSError, ValueError) as e:
         return False, None, f'manifest: {type(e).__name__}: {e}'
     run = os.path.dirname(os.path.dirname(path))
-    want = sorted(_catalog_dirs(man))
+    want = sorted(_catalog_dirs(man, run)[0])
     if not want:
         return False, 0, 'no catalog folder'
     pick = set(want if len(want) <= (sample or _S().PAGE_INDEX_RECHECK) else
@@ -1385,10 +1560,14 @@ def records_current(path, sample=None, seed=0, **ctx):
             bad.append(f'{rd}: not indexed')
             continue
         d = os.path.join(run, rd)
-        names = [fn for fn in sorted(os.listdir(d)) if '.png' in fn]
         dc = os.path.join(d, 'detections.csv')
-        cs = [os.stat(dc).st_size, os.stat(dc).st_mtime_ns] if os.path.exists(dc) else None
-        now = [cs, [[os.stat(os.path.join(d, fn)).st_size, os.stat(os.path.join(d, fn)).st_mtime_ns] for fn in names], names]
+        try:
+            names = [fn for fn in sorted(os.listdir(d)) if '.png' in fn]
+            cs = [os.stat(dc).st_size, os.stat(dc).st_mtime_ns] if os.path.exists(dc) else None
+            now = [cs, [[os.stat(os.path.join(d, fn)).st_size, os.stat(os.path.join(d, fn)).st_mtime_ns] for fn in names], names]
+        except OSError as e:
+            bad.append(f'{rd}: cannot be read now ({type(e).__name__})')
+            continue
         stats, rec = json.loads(got[rd][0]), json.loads(got[rd][1])
         if stats != now:
             bad.append(f'{rd}: stats changed since the index')
@@ -1553,9 +1732,26 @@ def candidates_listing(run):
     return out
 
 
+SERVED_KEEP_RUNNER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'catalog', 'wraps',
+                                  'sublst_reserve_test_served_keep.py')
+
+
+def served_keep_env(path, pin=None):
+    """The KEEP wrap's env for the run ``path``: its own deep-omission record (tenmin_removals.BuildOmission: the copy
+    deep_omission.csv and its sha256, ``pin`` when given), or the problem that makes it unusable (every refusal stands)."""
+    from exopipe.phase3.lib.serve import tenmin_removals as TR
+    om = TR.BuildOmission(path, pin)
+    if om.problem is not None:
+        return {'EXOPIPE3_SERVED_KEEP_PROBLEM': om.problem}
+    return {'EXOPIPE3_SERVED_KEEP_TABLE': os.path.join(path, TR.OMISSION_TABLE), 'EXOPIPE3_SERVED_KEEP_SHA256': om.sha256}
+
+
 @content_test('sublst_cumulative')
 def served_tests_c_d(path, with_served_tests=True, **ctx):
-    """sublst_reserve_test_served.py (in place) on the run with a listing made in process: SERVED-TEST PASS."""
+    """sublst_reserve_test_served.py (in place) on the run with a listing made in process: SERVED-TEST PASS. It runs
+    through lib/catalog/wraps/sublst_reserve_test_served_keep.py: check C's tier rule 3 honors the deep omission's KEEP of
+    the run's own record, as tier_rules and the catalog's tier rule 3 do (review of PR 295, blocker 1); the rest is
+    production's."""
     if not with_served_tests:
         return True, None, 'n/a: tests (c)+(d) run on the swapped-in run (verify), as production (sublst_catalog_publish.sh:101-108)'
     from exopipe.phase3.lib.serve import scripts
@@ -1564,12 +1760,14 @@ def served_tests_c_d(path, with_served_tests=True, **ctx):
     try:
         with os.fdopen(fd, 'w') as f:
             f.write('\n'.join(candidates_listing(path)) + '\n')
-        res = scripts.run('sublst_served_test', [path, lst, '--old-lsts', ' '.join(S.SUBLST_SERVED_TEST_OLD_LSTS)],
-                          refusal_codes=(1, 2))
+        res = scripts.run_through(SERVED_KEEP_RUNNER, 'sublst_served_test',
+                                  [path, lst, '--old-lsts', ' '.join(S.SUBLST_SERVED_TEST_OLD_LSTS)],
+                                  env=served_keep_env(path, ctx.get('omission_sha256')), refusal_codes=(1, 2))
     finally:
         os.unlink(lst)
     line = next((l for l in res.tail.splitlines() if l.startswith('SERVED-TEST')), scripts.last_line(res.tail))
-    return res.rc == 0 and 'PASS' in line, res.rc, line
+    keep = next((l for l in res.tail.splitlines() if l.startswith('KEEP-WRAP: ') and 'lookups' in l), '')
+    return res.rc == 0 and 'PASS' in line, res.rc, line + (f' ({keep[len("KEEP-WRAP: "):]})' if keep else '')
 
 
 # =====================================================================================================================

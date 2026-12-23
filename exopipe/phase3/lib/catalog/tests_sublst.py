@@ -1,7 +1,7 @@
 """Content tests of the sub-LST catalogue chain (catalog --tier sublst), registered with core/validate.
 
 Tier-unique classes: catalog_preflight (also the snapshot tier's), tier_rule_removals, window_tie, conform_inputs,
-leak_veto_table, rejected_record, compare_copy, table_filter, detection_record. Sub-LST checks of SHARED classes (whose generic tests are the catalog-deep unit's,
+leak_veto_table, rejected_record, compare_copy, staged_rebuild, table_filter, detection_record. Sub-LST checks of SHARED classes (whose generic tests are the catalog-deep unit's,
 lib/catalog/tests.py) are registered under the shared class name with a 'sublst_' test name and apply only to a sub-LST
 product (ctx tier='sublst', or the catalogue's cadence column '10min'); on any other product they pass with value 'n/a':
 conformant_catalog (TABLE-NOTES), fitted_catalog (F3 and the blanked deep systematic), selection (split partition, SNR,
@@ -102,8 +102,12 @@ def preflight_report(path, **ctx):
 @content_test('tier_rule_removals')
 def tier_rules_recomputed(path, **ctx):
     """Tier rules 3/4 and the 10-minute elevation floor recomputed with the in-place functions: every removed row satisfies
-    its rule (and carries it), no kept row of master_catalog.csv satisfies any (kept rows at their PEAK position when
-    fitted positions were added later). The floor at the FITTED positions (exopipe_ops 24d2b39): every row of
+    its rule (and carries it), no kept row of master_catalog.csv satisfies any - tier rule 3 as tier_sublst.rule3 applies
+    it: a refused cell the deep omission's pinned table keeps is not removed, and every row of master_catalog_deepsearch_
+    kept.csv is such a row, accounted for EXACTLY ONCE in master_catalog.csv or in one removal list of a rule the stage
+    applies after tier rule 3 (tier_sublst.RULE3_AFTER: tier rule 4, the elevation floor; a list not written counts as
+    empty), and never in master_catalog_deepsearch_refused.csv - the stage's own outputs, as written (kept rows at their
+    PEAK position when fitted positions were added later). The floor at the FITTED positions (exopipe_ops 24d2b39): every row of
     master_catalog_elevation_floor_fitted.csv lies below the floor at its fitted position, with that elevation written. The
     2024-12-28 ghost-track gate (exopipe_ops d1616d6): every row of master_catalog_ghost_removed.csv is of a GHOST_DATES night,
     within its gate radius and absent from master_catalog.csv beside it, and the gate run again on that master_catalog.csv
@@ -115,20 +119,59 @@ def tier_rules_recomputed(path, **ctx):
     base = os.path.basename(path)
     hdr, rows = _rows(path)
     floor = G.TENMIN_ELEV_FLOOR_DEG
+    from exopipe.phase3.lib.catalog.tier_sublst import RULE3_AFTER, RULE3_KEPT, keep_table, rule3   # tier rule 3 with
+    kt = None                                                                                       # the deep omission's
+                                                                                                    # KEEP (one rule)
+
+    def r3(r):
+        nonlocal kt
+        kt = kt or keep_table()
+        return rule3(TR, kt, r['lst'], r['date'][:10], r['band'], r['stokes'])
     if base == 'master_catalog_deepsearch_refused.csv':
-        bad = [r['cand_id'] for r in rows if not r.get('deep_search_gate')
-               or not TR.deep_search_refused(r['lst'], r['date'][:10], r['band'], r['stokes'])]
-        return not bad, len(rows), f'{len(rows)} removed by tier rule 3, {len(bad)} not satisfying it' + (
-            f' e.g. {bad[:3]}' if bad else '')
+        bad = [r['cand_id'] for r in rows if not r.get('deep_search_gate') or (lambda v: not v[0] or v[1])(r3(r))]
+        return not bad, len(rows), f'{len(rows)} removed by tier rule 3, {len(bad)} not satisfying it (refused, not ' \
+                                   f'kept by the deep omission)' + (f' e.g. {bad[:3]}' if bad else '') + (
+            f'; table {kt.ref()}' if kt else '')
+    if base == RULE3_KEPT:
+        import collections
+        d = os.path.dirname(os.path.abspath(path))
+        where = ('master_catalog.csv',) + tuple(RULE3_AFTER)          # a kept row is in exactly one of these
+        seen, absent = {}, []
+        for name in where + ('master_catalog_deepsearch_refused.csv',):
+            p = os.path.join(d, name)
+            if name != 'master_catalog.csv' and not os.path.exists(p):
+                absent.append(name)                                    # a rule's list not written: no row of it
+                seen[name] = collections.Counter()
+                continue
+            seen[name] = collections.Counter(r['cand_id'] for r in _rows(p)[1])
+        ids = [r['cand_id'] for r in rows]
+        per = {name: sum(seen[name][i] for i in ids) for name in where}
+        n_at = {i: sum(seen[name][i] for name in where) for i in ids}
+        none = [i for i in ids if n_at[i] == 0]
+        many = [i for i in ids if n_at[i] > 1]
+        refd = [i for i in ids if seen['master_catalog_deepsearch_refused.csv'][i]]
+        dup = [i for i, n in collections.Counter(ids).items() if n > 1]
+        notk = [r['cand_id'] for r in rows if (lambda v: not (v[0] and v[1]))(r3(r))]
+        bad = none + many + refd + dup + notk
+        return not bad, len(rows), (
+            f'{len(rows)} of refused cells kept by the deep omission: ' + ', '.join(f'{per[n]} in {n}' for n in where) +
+            f'; {len(none)} in none of them' + (f' e.g. {none[:3]}' if none else '') +
+            f', {len(many)} in two or more' + (f' e.g. {many[:3]}' if many else '') +
+            f', {len(refd)} also in master_catalog_deepsearch_refused.csv' + (f' e.g. {refd[:3]}' if refd else '') +
+            f', {len(dup)} listed twice in the kept record' + (f' e.g. {dup[:3]}' if dup else '') +
+            f', {len(notk)} not refused or not kept' + (f' e.g. {notk[:3]}' if notk else '') +
+            (f' (not written: {", ".join(absent)})' if absent else '') + (f'; table {kt.ref()}' if kt else ''))
     if base == 'master_catalog_fluxscale_refused.csv':
         bad = [r['cand_id'] for r in rows if not r.get('flux_scale_rule')
                or not TR.flux_scale_failed(r['lst'], r['date'][:10], r['band'])]
         return not bad, len(rows), f'{len(rows)} removed by tier rule 4, {len(bad)} not satisfying it' + (
             f' e.g. {bad[:3]}' if bad else '')
-    if base == 'master_catalog_elevation_floor.csv':
+    from exopipe.phase3.lib.catalog.tier_sublst import window_exact_elevations as WE   # the floor's own elevation (exact,
+    if base == 'master_catalog_elevation_floor.csv':                                       # the window's own mid-time)
         bad = []
-        for r in rows:
-            e = float(G.window_elevation(r['lst'], r['date'], float(r['ra']), float(r['dec'])))
+        els = WE(ops, [(r['lst'], r['date'], r['band'], r['stokes'], r['ra'], r['dec']) for r in rows])[0]
+        for r, e in zip(rows, els):
+            e = float(e)
             if not (np.isfinite(e) and e < floor) or abs(round(e, 2) - float(r['window_elevation_deg'])) > 0.011:
                 bad.append(r['cand_id'])
         return not bad, len(rows), f'{len(rows)} removed below {floor} deg, {len(bad)} not below it / wrong value' + (
@@ -137,8 +180,10 @@ def tier_rules_recomputed(path, **ctx):
         lhdr, lrows = _list_rows(path)          # the catalogue repeats column names after the fit: last occurrence, as the stage
         ix = {c: i for i, c in enumerate(lhdr)}
         bad = []
-        for r in lrows:
-            e = float(G.window_elevation(r[ix['lst']], r[ix['date']], float(r[ix['ra']]), float(r[ix['dec']])))
+        els = WE(ops, [(r[ix['lst']], r[ix['date']], r[ix['band']], r[ix['stokes']], r[ix['ra']], r[ix['dec']])
+                       for r in lrows])[0]
+        for r, e in zip(lrows, els):
+            e = float(e)
             if not (np.isfinite(e) and e < floor) or r[ix['window_elevation_deg']] != '%.2f' % e:
                 bad.append(r[ix['cand_id']])
         return not bad, len(lrows), f'{len(lrows)} removed below {floor} deg at their fitted positions, {len(bad)} not ' \
@@ -162,19 +207,22 @@ def tier_rules_recomputed(path, **ctx):
         b3 = b4 = be = 0
         ex = []
         rac, decc = ('peak_ra', 'peak_dec') if 'peak_ra' in hdr else ('ra', 'dec')
-        for r in rows:
-            if TR.deep_search_refused(r['lst'], r['date'][:10], r['band'], r['stokes']):
+        els = WE(ops, [(r['lst'], r['date'], r['band'], r['stokes'], r[rac], r[decc]) for r in rows])[0]
+        for r, e in zip(rows, els):
+            g, k, _note = r3(r)
+            if g and not k:
                 b3 += 1
                 ex.append(r['cand_id'])
             if TR.flux_scale_failed(r['lst'], r['date'][:10], r['band']):
                 b4 += 1
                 ex.append(r['cand_id'])
-            e = float(G.window_elevation(r['lst'], r['date'], float(r[rac]), float(r[decc])))
+            e = float(e)
             if not (np.isfinite(e) and e >= floor):
                 be += 1
                 ex.append(r['cand_id'])
         ok = not (b3 or b4 or be)
-        return ok, len(rows), (f'{len(rows)} kept rows: {b3} deep-search refused, {b4} failed flux scale, {be} below '
+        return ok, len(rows), (f'{len(rows)} kept rows: {b3} deep-search refused (not kept by the deep omission), {b4} '
+                               f'failed flux scale, {be} below '
                                f'{floor} deg at {rac}/{decc}' + (f' e.g. {ex[:3]}' if ex else ''))
     return True, len(rows), f'{base}: not a tier-rule file ({len(rows)} rows)'
 
@@ -373,6 +421,117 @@ def compare_copy_equal(path, **ctx):
     return not diff, n, f'{n} files compared with {src}: {len(diff)} differ or missing' + (f' e.g. {diff[:3]}' if diff else '')
 
 
+# The 10-minute switch's staged builds are the EXPECTED RESULT of the production rebuild (docs/specs/tenmin_switch.md).
+# What may differ between two builds of one LST from the same inputs and code - {file: {column: rule}}, 'path' (each path's
+# last name is compared, the directories above it are where the build ran) or 'time' (not compared):
+STAGED_COLS = {'merge_provenance.csv': {'attempt_dir': 'path', 'merged_utc': 'time'},
+               'refusals_provenance.csv': {'source_attempts': 'path'},
+               'fit_positions_record.csv': {'frame': 'path', 'cutout': 'path'},
+               'pertie/pertie_frame_fits.csv': {'image': 'path'}}
+# Written cumulatively: production's window-tie script keeps the rows of every earlier run in the directory, keyed by the
+# image's path in that run's own scratch directory (sublst_pertie.py), so a stage run twice holds the same fits twice.
+# Compared as the SET of its rows, under the rules above. {file: the columns that name a fit}: rows of one file with the same
+# names must hold the same values in every other column (coordinator, 2026-12-22), else the comparison fails:
+STAGED_SETS = {'pertie/pertie_frame_fits.csv': ('image', 'ref_ra', 'ref_dec')}
+STAGED_KEYS = {'fit_positions_summary.json': {'catalogue': 'path', 'out': 'path', 'seconds': 'time'}}
+STAGED_LOGS = ('catalogs.log', 'leakveto.err', 'pertie/pertie.log')   # texts with a time or a path on most lines
+STAGED_DIRS = ('_records', '_side')                                   # unit records, and a non-production build's side files
+
+
+def _staged_tree(root):
+    """{relative path: 'link' | 'file'} of a catalog directory, STAGED_LOGS and STAGED_DIRS left out."""
+    out = {}
+    for dp, ds, fs in os.walk(root):
+        rel = os.path.relpath(dp, root)
+        if rel == '.':
+            ds[:] = [d for d in ds if d not in STAGED_DIRS]
+        for n in fs + [d for d in ds if os.path.islink(os.path.join(dp, d))]:
+            r = os.path.normpath(os.path.join(rel, n))
+            if r not in STAGED_LOGS:
+                out[r] = 'link' if os.path.islink(os.path.join(dp, n)) else 'file'
+    return out
+
+
+def _staged_same(rel, a, b):
+    """None when the two files agree under the rules of STAGED_COLS / STAGED_KEYS (every other file: byte for byte)."""
+    import json
+    import re
+
+    def by_rule(rule, v):
+        return '' if rule == 'time' else re.sub(r'/(?:[^/\s;|,]+/)*', '', str(v))
+    if rel in STAGED_KEYS:
+        da, db = (json.load(open(p)) for p in (a, b))
+        for d in (da, db):
+            d.update({k: by_rule(r, d[k]) for k, r in STAGED_KEYS[rel].items() if k in d})
+        bad = sorted(k for k in set(da) | set(db) if k not in da or k not in db or da[k] != db[k])
+        return f'key(s) {bad}' if bad else None
+    if rel in STAGED_COLS:
+        (ha, ra), (hb, rb) = _list_rows(a), _list_rows(b)
+        if rel in STAGED_SETS and ha == hb:
+            sa, sb = ({tuple(by_rule(STAGED_COLS[rel].get(c), v) if c in STAGED_COLS[rel] else v for c, v in zip(ha, x))
+                       + tuple(x[len(ha):]) for x in rows} for rows in (ra, rb))
+            if not set(STAGED_SETS[rel]) <= set(ha):
+                return f'no column(s) {sorted(set(STAGED_SETS[rel]) - set(ha))}'
+            key = [ha.index(c) for c in STAGED_SETS[rel]]
+            for side, rows in (('staged', sa), ('rebuilt', sb)):
+                seen = {}
+                for x in sorted(rows):
+                    k = tuple(x[i] for i in key)
+                    if seen.setdefault(k, x) != x:
+                        return f'the {side} build holds two fits of {k} with different values: {seen[k]} and {x}'
+            only = sorted(sa - sb)[:1] + sorted(sb - sa)[:1]
+            return (f'{len(sa - sb)} of {len(sa)} distinct rows only in the staged build, {len(sb - sa)} of {len(sb)} only in '
+                    f'the rebuilt one, e.g. {only[0]}') if only else None
+        if ha != hb or len(ra) != len(rb):
+            return f'{len(ra)} rows of {len(ha)} columns against {len(rb)} rows of {len(hb)}'
+        for i, (x, y) in enumerate(zip(ra, rb)):
+            for c, p, q in zip(ha, x, y):
+                r = STAGED_COLS[rel].get(c)
+                if (by_rule(r, p) != by_rule(r, q)) if r else p != q:
+                    return f'row {i + 1} column {c}: {p!r} against {q!r}'
+            if len(x) != len(y):
+                return f'row {i + 1}: {len(x)} fields against {len(y)}'
+        return None
+    with open(a, 'rb') as f, open(b, 'rb') as g:
+        while True:
+            x, y = f.read(1 << 20), g.read(1 << 20)
+            if x != y:
+                return f'bytes differ ({os.path.getsize(a)} against {os.path.getsize(b)} bytes)'
+            if not x:
+                return None
+
+
+@content_test('staged_rebuild')
+def staged_rebuild_equal(path, **ctx):
+    """A rebuilt 10-minute catalog directory against the staged build of the same LST (ctx staged=<its directory>), both at
+    the end of the stage veto: the same files and links under both, every file byte for byte the same except the columns
+    and keys STAGED_COLS / STAGED_KEYS names (paths by their last name, times not compared) and the files of STAGED_SETS (their
+    distinct rows, and no two rows of one fit with different values), every link's target the same last name. Not compared:
+    STAGED_LOGS and STAGED_DIRS. A file under one directory only fails."""
+    staged = ctx.get('staged')
+    if not staged or not os.path.isfile(os.path.join(staged, 'master_catalog.csv')):
+        return False, 0, f'no staged build to compare with (staged={staged!r} holds no master_catalog.csv)'
+    if os.path.realpath(staged) == os.path.realpath(path):
+        return False, 0, f'{path} is the staged build itself'
+    a, b = _staged_tree(staged), _staged_tree(path)
+    bad = [f'{r}: only in the {"staged" if r in a else "rebuilt"} directory' for r in sorted(set(a) ^ set(b))]
+    for r in sorted(set(a) & set(b)):
+        p, q = os.path.join(staged, r), os.path.join(path, r)
+        if a[r] != b[r]:
+            bad.append(f'{r}: a {a[r]} in the staged build, a {b[r]} in the rebuilt one')
+        elif a[r] == 'link':
+            s, t = (os.path.basename(os.readlink(x).rstrip('/')) for x in (p, q))
+            if s != t:
+                bad.append(f'{r}: a link to {s} in the staged build, to {t} in the rebuilt one')
+        else:
+            why = _staged_same(r, p, q)
+            if why:
+                bad.append(f'{r}: {why}')
+    n = len(set(a) | set(b))
+    return not bad, n, (f'{n} files and links compared with the staged build {staged}: {len(bad)} differ'
+                        + (' - ' + '; '.join(bad[:6]) if bad else ''))
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # sub-LST checks of shared classes
 # ---------------------------------------------------------------------------------------------------------------------
@@ -413,11 +572,13 @@ def sublst_fitted_positions(path, **ctx):
                 or any(r.get(c) for c in blank):
             bad.append(r['cand_id'])
     import numpy as np
-    _legacy('exopipe_ops')
+    ops = _legacy('exopipe_ops')
     import gate_inputs as G
+    from exopipe.phase3.lib.catalog.tier_sublst import window_exact_elevations as WE   # the floor's own elevation
     low = []
-    for r in rows:
-        e = float(G.window_elevation(r['lst'], r['date'], float(r['ra']), float(r['dec'])))
+    els = WE(ops, [(r['lst'], r['date'], r['band'], r['stokes'], r['ra'], r['dec']) for r in rows])[0]
+    for r, e in zip(rows, els):
+        e = float(e)
         if not (np.isfinite(e) and e >= G.TENMIN_ELEV_FLOOR_DEG):
             low.append(r['cand_id'])
     return not bad and not low, len(rows), f'{len(rows)} rows {kinds}; {len(bad)} failing F3/blank' + (
@@ -535,15 +696,17 @@ def sublst_localizations(path, **ctx):
 
 @content_test('merged_record', name='sublst_no_excluded_epoch')
 def sublst_no_excluded_epoch(path, **ctx):
-    """No row of the sub-LST catalogue on an (LST, band, night) data_decisions.csv excludes now (core/exclusions); > 0 rows."""
+    """The rows of the merged sub-LST catalogue on an (LST, band, night) data_decisions.csv excludes now (core/exclusions),
+    counted by LST, band and night: they pass, because the conformance removes them (the content test of its output refuses
+    one that remains), unless excluded_since.policy is 'refuse-the-attempt'. > 0 rows."""
     if not _is_sublst(path, ctx):
         return _NA
     from exopipe.phase3.core import exclusions
     ex = exclusions.for_tier('sublst')
     hdr, rows = _rows(path)
-    bad = sorted({(r['lst'], r['band'], r['date'][:10]) for r in rows if ex.is_excluded(r['lst'], r['band'], r['date'][:10])})
-    return bool(rows) and not bad, len(rows), (f'{len(rows)} rows, {len(bad)} (LST, band, night) excluded now'
-                                               + (f' e.g. {bad[:3]}' if bad else ''))
+    from exopipe.phase3.lib.catalog import excluded_since as ES
+    bad = ES.rows_by_night(rows, ex)
+    return bool(rows) and (not bad or ES.policy(ES.TIER) == ES.DROP), len(rows), f'{len(rows)} rows; {ES.text(bad)}'
 
 
 @content_test('frame_table', name='sublst_frame_times')

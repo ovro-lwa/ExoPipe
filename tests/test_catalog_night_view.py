@@ -337,11 +337,35 @@ def test_wiring():
           and bd.index('_own_delta(d, ') < bd.index('shutil.rmtree(d)')
           and bd.index('os.makedirs(d)') < bd.index("open(f'{d}/{DELTA_STARTED}', 'w')") < bd.index('res = call(')
           and bd.index('content test failed') < bd.index("os.remove(f'{d}/{DELTA_STARTED}')") < bd.index('built.append((d, '))
-    check('wiring: every delta catalog is content-tested on the night\'s own selected rows, recorded as a check, and a failed '
-          'test refuses',
-          "mine_c = set(m['appended'])" in bd and "DB.content_test(d, sorted(mine_c), vetoed=asm['vetoed'])" in bd and "s.u.check(f'delta.content.{name}', ok" in bd
-          and bd.index('DB.content_test(') < bd.index("content test failed") < bd.index('DB.write_inputs(')
+    tested = (                 # from the night's detection set to the refusal: no line between may change the set or the table
+        "            mine_c = set(m['appended'])                # every appended row of the hour (each night's, every hour's), "
+        "and this\n"
+        "            if own and os.path.exists(f'{U}/selected_{k}.csv'):   # night's own rows\n"
+        "                with open(f'{U}/selected_{k}.csv', newline='') as f:\n"
+        "                    mine_c |= {r['cand_id'] for r in csv.DictReader(f)}\n"
+        "            # the night's detections in OMIT cells of om are read by the content test itself over the build's input\n"
+        "            ok, detail, counts = DB.key_content_test(d, f'{B}/selected_{k}.csv', sorted(mine_c), om, "
+        "vetoed=asm['vetoed'])\n"
+        "            s.u.check(f'delta.content.{name}', ok, value=counts.get('sources'), detail=detail, path=d)\n"
+        "            meta['hours'][L]['keys'][k] = counts\n"
+        "            if own:\n"
+        "                meta.setdefault('keys', {})[k] = counts\n"
+        "            ctx.log.say(f'{L} {k} ({tag}): delta content test {\"PASS\" if ok else \"FAIL\"}: {detail}')\n"
+        "            if not ok:\n"
+        "                refuse(f'S-G18 delta build {L} {k} ({tag}): content test failed: {detail}')\n"
+        "            os.remove(f'{d}/{DELTA_STARTED}')\n")
+    check('wiring: every delta catalog is content-tested on the night\'s own selected rows by ONE call '
+          '(delta_build.key_content_test, tested on files in test_catalog_delta_build.py) on the night\'s detection set as '
+          'built (no line between them), recorded as a check, and a failed test refuses, whatever its counts',
+          "mine_c = set(m['appended'])" in bd and tested in bd and bd.count('DB.key_content_test(') == 1
+          and bd.index("mine_c = set(m['appended'])") < bd.index('DB.key_content_test(') < bd.index('DB.write_inputs(')
           < bd.index('built.append((d, '))
+    check('wiring (S-G28): the content test reads the night\'s detections in OMIT cells itself, over the build\'s own input, '
+          'with the one deep-omission table the stage handed the builder; the stage keeps no omitted set of its own and never '
+          'reads the record\'s dropped list',
+          bd.index('om = GS.grouping_omission(') < bd.index("omission=om))") < bd.index('DB.key_content_test(')
+          and 'DB.content_test(' not in bd and 'GS.omitted_in(' not in bd and 'dropped_cand_ids' not in bd
+          and 'omitted =' not in bd and "omission') or" not in bd)
     check('wiring: each delta catalog directory is content-tested (source_catalog) against the selection its build read, '
           'which holds the earlier nights\' members of a touched identity, not against the night\'s own selected rows',
           "built.append((d, os.path.join(B, DB.SELECTED.format(key=k))))" in bd
@@ -429,6 +453,12 @@ def test_wiring():
     check('command line: --sublst-view-hours without a night is an error', rc != 0 and '--sublst-night' in out, out[-300:])
     rc, out = cli('--sublst-night', NIGHT, '--sublst-frozen-from', f'{T}/cli_night')
     check('command line: the frozen record cannot come from the night\'s own directory', rc != 0 and 'own --out' in out, out[-300:])
+    rc, out = cli('--sublst-night', NIGHT, '--sublst-frozen-from', f'{T}/lstwide', '--sublst-noise-from', f'{T}/lstwide')
+    check('command line: a night takes no --sublst-noise-from (an all-nights rebuild\'s option)',
+          rc != 0 and '--sublst-noise-from is for an all-nights rebuild' in out, out[-300:])
+    rc, out = cli('--sublst-noise-from', f'{T}/cli_night')
+    check('command line: a rebuild\'s noise values cannot come from the directory it writes',
+          rc != 0 and '--sublst-noise-from is the rebuild\'s own --out' in out, out[-300:])
     rc, out = cli('--sublst-night', NIGHT, '--sublst-frozen-from', f'{T}/lstwide')
     check('command line: the dry run plans the stages preflight to veto, the view and the frozen conformance',
           rc == 0 and 'NIGHT PASS 2025-05-08' in out and '.veto]' in out and '.build]' not in out

@@ -42,6 +42,31 @@ def elev_window(lst, key, ra, dec, lat_deg):
     return np.degrees(np.arcsin(np.sin(dr) * np.sin(lat) + np.cos(dr) * np.cos(lat) * np.cos(hr)))
 
 
+def band_key_at_risk(rows, keys, prefix, bands, lat_deg):
+    """Rows whose 10-minute table band key production would miss (AMEND-20261222-ELEVATION-CONVENTIONS-A5; the review of
+    PR 302, decision 2): a window key <night>T<kk>, a finite formula elevation (elev_window, p3s2_conform.py:286-289, at
+    ``lat_deg``) below the tables' lowest edge (the lowest of ``bands``, 'lo-hi,...'), and that band's table
+    '<prefix>_<stokes>_<band>_el<lo>-<hi>' among ``keys``. Without the conformance runner's clamp such a row takes the
+    all-elevation table: removed with an '[all-elevation]' note, or KEPT with no note at all. Returns (count, up to 5
+    examples). The tables' prefix: P3_TABLE_PREFIX, else the cadence ('10min')."""
+    lo, hi = sorted(tuple(float(x) for x in b.split('-')) for b in str(bands).split(','))[0]
+    lab = 'el%g-%g' % (lo, hi)
+    pre = prefix or '10min'
+    n, ex = 0, []
+    for r in rows:
+        if 'T' not in str(r.get('date') or '') or f'{pre}_{r.get("stokes")}_{r.get("band")}_{lab}' not in keys:
+            continue
+        try:
+            e = float(elev_window(r['lst'], r['date'], float(r['ra']), float(r['dec']), lat_deg))
+        except (TypeError, ValueError, KeyError):
+            continue                                    # production: no elevation, its all-elevation call (unchanged)
+        if np.isfinite(e) and e < lo:
+            n += 1
+            if len(ex) < 5:
+                ex.append(f'{r.get("cand_id", "?")} ({r["stokes"]} {r["band"]} {r["date"]}: formula {e:.3f} deg)')
+    return n, ex
+
+
 def rms_by_cell(rows):
     """{(lst, band, stokes): nanmedian |peak_jy / global_snr|} (deep_tables_elev_20261006.py:121-125)."""
     acc = collections.defaultdict(list)

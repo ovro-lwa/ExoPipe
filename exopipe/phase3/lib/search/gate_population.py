@@ -180,11 +180,12 @@ _TAG = re.compile(r'^\d{8}T\d{6}$')
 
 
 def _refusal_rows(rd, cell, gate):
+    """The cell's rows of one gate's refusal file; a row cut short of its fourth field is returned too, whatever it names."""
     p = os.path.join(rd, 'refusals', f'{cell}_{gate}_excluded.csv')
     if not os.path.exists(p):
         return []
     with open(p, newline='') as fh:
-        return [r for r in csv.reader(fh) if r and len(r) >= 4 and r[0] + '_' + r[1] == cell]
+        return [r for r in csv.reader(fh) if r and (len(r) < 4 or r[0] + '_' + r[1] == cell)]
 
 
 def _by_tag(rows, admitted, col=-1):
@@ -206,26 +207,64 @@ def _utc(tag):
     return calendar.timegm(time.strptime(tag, '%Y%m%dT%H%M%S'))
 
 
+# the kinds of a _backfill_one refusal that say a reading could not be tested; the others are the attempt's records against it
+_UNTESTED = ('record', 'unplaced', 'changed-since', 'no-beam')
+
+
+def _admitted_since(row, product, first):
+    """True when a night was admitted into the master after the run tagged ``first``: the time of its admissions.csv ``row``
+    (None: unknown) and the last change of its I ``product`` (_changed) are both later."""
+    t = re.sub(r'[-:]|Z$', '', str((row or {}).get('utc') or ''))
+    return bool(_TAG.match(t)) and _utc(t) > _utc(first) and _changed(os.stat(product)) > _utc(first)
+
+
 def backfill_attempt(att, cell, stokes, cell_dir, factor, min_nights, beam_area, admitted, excluded):
     """(row, report) of _backfill_one under the reading of the admitted nights the attempt was searched with. The engine leaves
     the cell's admitted nights out of the beam population under masters_admit.ADMITTED_NIGHTS 'admitted' and keeps them under
-    production's 'absent'; the attempt does not record which. With admitted nights now, both readings are reconstructed: one
-    accepted - that one; both accepted with the same row - it; both with different rows - REFUSED (the attempt's population
-    cannot be told from its records; re-search the cell)."""
+    production's 'absent'; the attempt does not record which. With admitted nights now, both readings are reconstructed: both
+    accepted with the same row - it; one accepted and the other contradicted by the attempt's records - the accepted one; both
+    accepted with different rows, or the one that keeps them could not be tested (its refusal's kind is one of _UNTESTED: a
+    missing or changed input, not a contradiction) while the other is accepted - REFUSED (the attempt's population cannot be
+    told from its records; re-search the cell), the untestable reading's nights named. ``admitted`` = admitted.nights' {night:
+    its admissions.csv row}, or the nights alone.
+    A night the attempt never searched is in its population under neither reading: an admitted night with an I product, no
+    record in the attempt, and admitted after the attempt's first run (_admitted_since) is left out of both and listed in
+    report['admitted_never_searched']; without its admissions.csv row that cannot be shown, and it stays untestable. Records
+    of the attempt that are missing, unreadable or cut short set no night aside: they refuse, or raise."""
     adm = set(admitted)
-    r, rep = _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, adm, excluded)
+    one = lambda out: _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, out, excluded)
+    r, rep = one(adm)
     if not adm:
         return r, rep
-    r0, rep0 = _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, set(), excluded)
-    if r0 is None or (r is not None and r[3:9] == r0[3:9]):
-        rep['admitted_reading'] = 'left out' if r0 is None else 'either (the same row)'
+    r0, rep0 = one(set())
+    never = sorted(d for d in rep0.get('unplaced', ()) if d in adm and _admitted_since(
+        admitted[d] if isinstance(admitted, dict) else None,
+        os.path.join(cell_dir, 'subtracted', f'{d}_I_sub_{cell.split("_", 1)[1]}.fits'), rep0['first_run']))
+    if never:
+        r0, rep0 = one(set(never))
+        rep['admitted_never_searched'] = rep0['admitted_never_searched'] = never
+    told = sorted(adm - set(never))
+    if r is None and r0 is None:
+        rep['admitted_reading'] = 'neither'
+        return None, rep
+    if r is not None and r0 is not None and r[3:9] == r0[3:9]:
+        rep['admitted_reading'] = 'either (the same row)'
+        return r, rep
+    if r0 is None and rep0['kind'] in _UNTESTED:             # (what the other reading needs is a part of what this one needs)
+        rep['admitted_reading'], rep['kind'] = 'untestable', 'ambiguous-population'
+        rep['refused'] = (f'admitted night(s) {told}: the reading that keeps them in the beam population cannot be tested '
+                          f'({rep0["refused"]}), so the population the attempt was searched with cannot be told - re-search '
+                          f'the one cell')
+        return None, rep
+    if r0 is None:
+        rep['admitted_reading'] = 'left out'
         return r, rep
     if r is None:
-        rep0['admitted_reading'] = f'kept ({len(adm)} admitted nights in the population: an engine without admissions)'
+        rep0['admitted_reading'] = f'kept ({len(told)} admitted nights in the population: an engine without admissions)'
         return r0, rep0
     rep['admitted_reading'] = 'ambiguous'
     rep['kind'] = 'ambiguous-population'
-    rep['refused'] = (f'both readings of the {len(adm)} admitted night(s) reproduce the attempt\'s records with different '
+    rep['refused'] = (f'both readings of the {len(told)} admitted night(s) reproduce the attempt\'s records with different '
                       f'populations (left out: n {r[3]}, median {r[4] or "-"}; kept: n {r0[3]}, median {r0[4] or "-"}): the '
                       f'population it was searched with cannot be told - re-search the one cell')
     return None, rep
@@ -263,6 +302,10 @@ def _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, ad
     tags, sets = set(), {}
     for g in _PRE + ('beam',) + _KEPT + _AFTER:
         rows = _refusal_rows(rd, cell, g)
+        cut = [r for r in rows if len(r) < 4]
+        if cut:                                              # it may be the one record of its night
+            rep['refused'], rep['kind'] = f'{g} refusal row(s) cut short: {cut[:3]}', 'record'
+            return None, rep
         bt = _by_tag(rows, adm, 5 if g in _AFTER else -1)
         tags |= set(bt)
         if g not in _AFTER and len({frozenset(v) for v in bt.values()}) > 1:
@@ -303,7 +346,7 @@ def _backfill_one(att, cell, stokes, cell_dir, factor, min_nights, beam_area, ad
         rep['refused'] = ((f'night(s) {unplaced[:4]} with an I product the attempt\'s records do not place' if unplaced else '')
                           + ('; ' if unplaced and gone else '')
                           + (f'population night(s) {gone[:4]} without an I product now' if gone else ''))
-        rep['kind'] = 'unplaced'
+        rep['kind'], rep['unplaced'] = 'unplaced', unplaced
         return None, rep
     surv = (pop - sets['beam']) | (adm & searched)          # the beam gate's survivors: the nights of the engine's search loop
     vsub = lambda d: os.path.join(cell_dir, 'subtracted', f'{d}_V_sub_{scope}.fits')

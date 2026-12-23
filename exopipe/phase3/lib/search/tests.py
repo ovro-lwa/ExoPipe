@@ -6,7 +6,8 @@ fp_gate_verdicts (V_top100_fp_gate_p3.csv), detection_positions (fit_positions.c
 (frame_noise.csv: each frame's noise and the medians it was judged by) and table_pulsar_decisions (table_pulsar_decisions.csv);
 gate_population (gate_population.csv: the beam gate's population a whole-cell search judged by, read by an append);
 search_table_record (search_table_record.csv: every verdict of the search's bright-source table, its inputs and whether it was
-applied; production exopipe 55b0263). search_frame and noise_map belong to frames,
+applied; production exopipe 55b0263); attempt_links (links.json: the image files an append published as hard links to its
+base's). search_frame and noise_map belong to frames,
 master_catalog to masters; the search step runs their tests through the registry when they exist.
 
 Every test reads the file's CONTENT and works with no context: siblings are found from the path in the attempt layout
@@ -23,6 +24,7 @@ Ported from: exopipe_ops/verify_p3s3_stage.py conditions 2-5 (frames = image row
 position with a 0.5 deg cap, refusal ledgers), deep_fit_positions.py:138-159 (the fit stage's four refusals),
 sublst_fit_positions.py F1 (stamp pixels = frame pixels).
 """
+import collections
 import csv
 import glob
 import hashlib
@@ -179,6 +181,23 @@ def adopted_nights_of(path):
     return RR.adopted_dates(RR.read_adoption(att))
 
 
+def _adopted_by_stokes(dates, rows, probs):
+    """{Stokes: its adopted nights} for the Stokes of ``rows``, of an adopted attempt's adopted_dates ``dates`` ({} when
+    None: not adopted). An adoption with no night of a row's Stokes is a problem (removal_rules.adopted_of), never read
+    as every night appended."""
+    if dates is None:
+        return {}
+    from exopipe.phase3.lib.search import removal_rules as RR
+    out = {}
+    for s in sorted({r.get('stokes') for r in rows} & {'I', 'V'}):
+        try:
+            out[s] = RR.adopted_of(dates, s)
+        except RuntimeError as e:
+            probs.append(str(e))
+            out[s] = set()
+    return out
+
+
 def frame_path(attempt, label, lst, band, date, stokes):
     sub = 'iresid' if stokes == 'I' else 'vresid'
     return os.path.join(attempt, f'Run_{label}', sub, f'{lst}_{band}', f'{date}_{stokes}_redo_resid_{band}.fits')
@@ -282,6 +301,23 @@ def _excluded_now(lst, scope, dates, tier='deep'):
     return exclusions.for_tier(tier).excluded_constituents(lst, scope, sorted(dates))
 
 
+def _excluded_since(lst, scope, dates, tier, appended):
+    """(nights, text) of the row ``dates`` on nights data_decisions excludes now: the nights the test refuses, and the text of
+    those it only counts. Every excluded night refuses, but for a per-hour append (``appended``: its night) to a published
+    cell of a tier in which a night excluded after its search loses its rows in the catalog (lib/catalog/excluded_since.policy:
+    the 10-minute tier): there only the appended night refuses. The cell's other nights were searched before; refusing the
+    append for one of them would stop every later append to the cell until all of it is searched again."""
+    from exopipe.phase3.lib.catalog.excluded_since import DROP, policy
+    n = collections.Counter(d[:10] for d in dates)
+    bad = _excluded_now(lst, scope, n, tier)
+    if not bad or not appended or policy(tier) != DROP:
+        return bad, ''
+    kept = [d for d in bad if d != appended]
+    return [d for d in bad if d == appended], (
+        f'; {sum(n[d] for d in kept)} row(s) on {len(kept)} earlier night(s) excluded now, dropped by the catalog, not by this '
+        f'append: ' + ', '.join(f'{d} ({n[d]})' for d in kept)) if kept else ''
+
+
 def sha1_file(path):
     h = hashlib.sha1()
     with open(path, 'rb') as f:
@@ -296,10 +332,11 @@ def _fail(problems, value):
 
 # ---- detections -------------------------------------------------------------------------------------------------------------
 @content_test('detections')
-def schema_and_backing(path, stokes=None, cell=None, tier='deep', **ctx):
+def schema_and_backing(path, stokes=None, cell=None, tier='deep', appended=None, **ctx):
     """master_catalog.csv: the 31 fields; cand_id unique, of the writer's form and numbered in file order (candidates.py:
     n0 + i); one unit (lst, band, Stokes); |snr| at the Stokes floor; every row backed ONE-TO-ONE by a final gate-ledger row
-    of its date (cap 0.5 deg, verify_p3s3 condition 3); no row on a night data_decisions excludes now. Production's drop patch
+    of its date (cap 0.5 deg, verify_p3s3 condition 3); no row on a night data_decisions excludes now (a per-hour append to a
+    10-minute cell: none on the ``appended`` night, the others counted, _excluded_since). Production's drop patch
     (<UTC>stdrop, lib/search/attempts.py) keeps its source's numbers: they increase in file order, and its rows are exactly its
     source's less those of the nights it dropped (the drop tool's own test D1; when the source's catalogue can be read)."""
     from exopipe.phase3.config import CFG
@@ -377,8 +414,9 @@ def schema_and_backing(path, stokes=None, cell=None, tier='deep', **ctx):
         if lost:
             probs.append(f'{lost} final ledger rows without a catalogue row')
     # exclusions now
+    since = ''
     for (lst, band, st) in units:
-        bad = _excluded_now(lst, band, {r['date'][:10] for r in rows}, tier)
+        bad, since = _excluded_since(lst, band, [r['date'] for r in rows], tier, appended)
         if bad:
             probs.append(f'rows on nights data_decisions excludes now: {bad[:5]}')
     if patch:
@@ -386,7 +424,7 @@ def schema_and_backing(path, stokes=None, cell=None, tier='deep', **ctx):
     if probs:
         return _fail(probs, len(rows))
     return True, len(rows), (f'{len(rows)} rows, ids ' + ('in its source\'s order (a drop patch)' if patch else 'sequential')
-                             + ', every row backed by one final ledger row')
+                             + ', every row backed by one final ledger row' + since)
 
 
 def _patch_dropped(att, am):
@@ -567,12 +605,13 @@ def complete(path, stokes=None, cell=None, tier='deep', **ctx):
 
 # ---- image ledger -----------------------------------------------------------------------------------------------------------
 @content_test('image_ledger')
-def one_row_per_searched_epoch(path, stokes=None, cell=None, tier='deep', **ctx):
+def one_row_per_searched_epoch(path, stokes=None, cell=None, tier='deep', appended=None, **ctx):
     """v_deep_images.csv: GIMG_COLS; one row per (date, Stokes); elev_min_deg = the configured mask floor of that Stokes and
     tier (deep 25/25, sub-LST V 25 / I 20; attempts before exopipe d8beb0d recorded a literal 20.0); no row on a date refused
     from both searches or whose image was refused; one search frame per row and no other frame of that Stokes (verify_p3s3
     condition 2: frames = image rows + extraction-refused images; before code floor 20260913T054452 a sanity-refused epoch may
-    lack its frame); no image row on a night data_decisions excludes now (verify_p3s3 STALE, p3s3_stale_exclusions.py)."""
+    lack its frame); no image row on a night data_decisions excludes now (verify_p3s3 STALE, p3s3_stale_exclusions.py; a
+    per-hour append to a 10-minute cell: none on the ``appended`` night, the others counted, _excluded_since)."""
     cols, rows = _rows(path)
     if cols != GIMG_COLS:
         return False, len(rows), f'header != GIMG_COLS (11, deep_search.py:126-128): {cols}'
@@ -632,14 +671,16 @@ def one_row_per_searched_epoch(path, stokes=None, cell=None, tier='deep', **ctx)
             if extra:
                 probs.append(f'{len(extra)} {st} search frame(s) without an image row or an extraction refusal: {extra[:5]}')
     # STALE (verify_p3s3_stage.py:106-107; p3s3_stale_exclusions.py:25-27): an epoch searched (image row) on a night
-    # data_decisions.csv excludes NOW - the merge gate refuses such an attempt
-    for (lst, scope, st) in units:
-        bad = _excluded_now(lst, scope, {r['date'][:10] for r in rows if r['stokes'] == st}, tier)
+    # data_decisions.csv excludes NOW - the merge gate refuses such an attempt (the 10-minute tier: _excluded_since)
+    since = ''
+    for (lst, scope, st) in sorted(units):
+        bad, more = _excluded_since(lst, scope, [r['date'] for r in rows if r['stokes'] == st], tier, appended)
+        since += more
         if bad:
             probs.append(f'STALE: Stokes {st} searched night(s) data_decisions excludes now: {bad[:5]}')
     if probs:
         return _fail(probs, len(rows))
-    return True, len(rows), f'{len(rows)} image rows, {nframes} search frames'
+    return True, len(rows), f'{len(rows)} image rows, {nframes} search frames{since}'
 
 
 # ---- refusal record ---------------------------------------------------------------------------------------------------------
@@ -861,7 +902,7 @@ def named_and_ledgered(path, **ctx):
         probs.append('empty (the engine writes the file only with a decision)')
     rd = records_of(path)[0]
     led = os.path.join(rd, 'v_deep_ledger.csv') if rd else None
-    adopted = adopted_nights_of(path) or {}
+    adopted = _adopted_by_stokes(adopted_nights_of(path), rows, probs)
     if led and os.path.exists(led):
         ix, fin = {}, set()
         for x in _rows(led)[1]:
@@ -904,9 +945,10 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
       2 admission: admitted exactly the image-ledger nights the search did not refuse from its Stokes' search
         (adopt.skipped_nights); population = admitted, with a harvested gate-ledger row, not the
         masters' admitted nights, as the overlay records it (adopt.recorded_nights);
-      3 beam: gate_population.backfill_attempt accepts the archived attempt (every I-product night placed, the inputs
-        unchanged since the search, the residuals the survivors, the beam refusals reproduced) and the overlay's beam row
-        is its population as recorded, with the upper middle of their areas;
+      3 beam: gate_population.backfill_attempt accepts the archived attempt (every I-product night placed, one admitted
+        after the search and never searched set aside, the inputs unchanged since the search, the residuals the survivors,
+        the beam refusals reproduced) and the overlay's beam row is its population as recorded, with the upper middle of
+        their areas;
       4 V noise rule (Stokes V): the median rebuilt from the frames' IMGRMS reproduces every sanity_V refusal row (nights;
         rms and median within adopt.V_SANITY_TOL_MJY); the v_sanity row and every V row's vsanmed_jy / vsanity_x are the
         recorded population's;
@@ -972,7 +1014,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
                      None)
     ex = exclusions.load()
     excluded = lambda d: ex.is_excluded(lst, scope, d)
-    madm = set(ADS.nights(cd, scope, 'deep')[0])
+    madm = ADS.nights(cd, scope, 'deep')[0]          # {night: its admissions.csv row}
     sd = CFG.search_detect
     factor, mn, sx, smin = float(sd.BEAM_GATE_RATIO), int(sd.BEAM_GATE_MIN_NIGHTS), float(sd.SANITY_X), int(sd.SANITY_MIN_NIGHTS)
     # (1) frames
@@ -1086,6 +1128,10 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
     if jsk:
         probs.append(f'the master\'s Jupiter track has no position for {jsk[:3]} (the stage refuses such a unit)')
     floor, eep = float(CFG.catalog_conform.DEEP_ELEV_FLOOR_DEG), CFG.catalog_conform.DEEP_ELEV_EPOCH
+    efn = (rep.get('pulsar_decisions') or {}).get('elevation', 'formula')   # the prefilter's version key (absent = the formula:
+    if efn not in RR.ELEV_FUNCTIONS:                                         # every overlay written before 2026-12-19)
+        probs.append(f'reproduction.json pulsar_decisions.elevation {efn!r} is not one of {RR.ELEV_FUNCTIONS}')
+        efn = 'formula'
     kept, pre = [], []
     for x in fin:
         fr = frames.get(S, lst, scope, x['date'])
@@ -1095,7 +1141,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
         px, py = int(float(x['pix_x'])), int(float(x['pix_y']))
         sk = fr['wcs'].pixel_to_world(px, py)
         ra, dec = round(float(sk.ra.deg), 5), round(float(sk.dec.deg), 5)
-        if RR.deep_elevation(lst, ra, dec, epoch=eep, frame_time=fr['times'])[0] < floor:
+        if RR.deep_elevation(lst, ra, dec, epoch=eep, frame_time=fr['times'], function=efn)[0] < floor:
             pre.append([x['date'], px, py, 'elevation'])
             continue
         hit = next((d_ for (jra, jdec, d_) in jt if np.hypot(((jra - ra + 180.0) % 360.0 - 180.0) * np.cos(np.radians(dec)),
@@ -1110,7 +1156,7 @@ def reproduces_the_archived_attempt(path, cell_dir=None, **ctx):
                      f'finals the elevation floor and the Jupiter track remove ({len(pre)}): {[y for y in pre if y not in (have_pre or [])][:2]}')
     try:
         want_rows, again = AD.pulsar_decisions(kept, frames, {d: v for d, v in tw.items() if v is not None}, lst, scope, S, G,
-                                               PCT, eep, jt)
+                                               PCT, eep, jt, function=efn)
         want_tpd = [[str(v) for v in x] for x in want_rows]
         if again:
             probs.append(f'adopt.pulsar_decisions removes finals this test kept: {again[:2]}')
@@ -1174,7 +1220,7 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
         try:
             rules = RR.attempt_rules(att)['rules']
             if rules == 'adopted':
-                adopted = RR.adopted_dates(RR.read_adoption(att))   # compared on the date part (a night, or night and hour)
+                adopted = _adopted_by_stokes(RR.adopted_dates(RR.read_adoption(att)), rows, probs)   # date part
             else:
                 want = '1' if rules == 'once-in-search' else '0'
         except RuntimeError as e:
@@ -1230,20 +1276,25 @@ def verdicts_applied_as_ruled(path, tier='deep', **ctx):
 
 # ---- candidate stamps -------------------------------------------------------------------------------------------------------
 @content_test('candidate_stamps')
-def match_frame(path, **ctx):
+def match_frame(path, only=None, not_staged=(), **ctx):
     """candidates/ (one directory per catalogue row): <cid>_resid.fits, <cid>_master.fits and <cid>.png present; the resid
     header passes validate_header(standard), CANDID = cand_id; the stamp's pixels equal the searched frame's pixels at their
     position (NaN as 0; the stamp keeps the residual's NaN, the frame zeroes them) and the catalogue pixel lies at the stamp
-    centre +/- 1 px (sublst_fit_positions.py F1)."""
+    centre +/- 1 px (sublst_fit_positions.py F1). ``only`` (a per-hour append's verify, tier_sublst.verify_append): the
+    cand_ids whose stamps are read; the others were proven unchanged, with their rows and frames, since this test passed
+    on them. The stamp directories are matched against every catalogue row either way. ``not_staged`` (a deep append's verify on
+    the node, attempt_files.not_staged): names of master cutouts and pictures the base attempt holds that were not copied to
+    the node; their absence here is no failure - the publish links them, and attempt_links checks that it did. A test of a
+    published attempt never gets it."""
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')          # astropy FITSFixedWarning (4-axis WCS on a 2-D image) on every stamp
         from astropy.utils.exceptions import AstropyWarning
         warnings.simplefilter('ignore', AstropyWarning)
-        return _match_frame(path)
+        return _match_frame(path, only, not_staged)
 
 
-def _match_frame(path):
+def _match_frame(path, only=None, not_staged=()):
     import numpy as np
     from astropy.io import fits
     from astropy.wcs import WCS
@@ -1262,12 +1313,17 @@ def _match_frame(path):
                      f'(missing {sorted(set(want) - set(dirs))[:3]}, extra {sorted(set(dirs) - set(want))[:3]})')
     att, lab = attempt_of(path), label_of(path)
     frames = {}
-    ok = 0
+    ok = away = 0
     for r in rows:
         cid = r['cand_id']
+        if only is not None and cid not in only:
+            continue
         d = os.path.join(path, cid)
         fr, fm, fp = (os.path.join(d, f'{cid}_resid.fits'), os.path.join(d, f'{cid}_master.fits'), os.path.join(d, f'{cid}.png'))
         miss = [os.path.basename(x) for x in (fr, fm, fp) if not os.path.exists(x)]
+        left = [n for n in miss if n in not_staged and n != os.path.basename(fr)]
+        away += len(left)
+        miss = [n for n in miss if n not in left]
         if miss:
             probs.append(f'{cid}: missing {miss}')
             continue
@@ -1318,7 +1374,9 @@ def _match_frame(path):
             probs.append(f'{cid}: {type(e).__name__}: {e}')
     if probs:
         return _fail(probs, len(rows))
-    return True, len(rows), f'{ok} stamps = their searched frames, centred'
+    rest = f'; {len(rows) - ok} unchanged since verified, not read' if only is not None else ''
+    rest += f'; {away} master cutouts and pictures not on the node (linked from the base at the publish)' if away else ''
+    return True, len(rows), f'{ok} stamps = their searched frames, centred{rest}'
 
 
 # ---- v110 verdicts ----------------------------------------------------------------------------------------------------------
@@ -1436,3 +1494,11 @@ def fitted(path, tier='deep', attempt=None, **ctx):
         return _fail(probs, value)
     return True, value, (f'{len(rows)} rows on {len(per_frame)} frames; peak fallback {npk} ({100.0 * value:.1f} %), worst frame '
                          f'{100.0 * worst[0]:.0f} % ({os.path.basename(worst[1])}); {on_ctr}/{nfit} fitted rows on a pixel centre')
+
+
+@content_test('attempt_links')
+def attempt_links(path, base=None, **ctx):
+    """links.json of a published append: each file it names is the base attempt's own file (one inode), as recorded, and lies in
+    the attempt's image subtrees (attempt_files.links_test; ``base``: the attempt the append extended)."""
+    from exopipe.phase3.lib.search import attempt_files
+    return attempt_files.links_test(path, base=base)

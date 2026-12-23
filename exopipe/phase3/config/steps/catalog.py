@@ -99,7 +99,7 @@ class catalog_merge(_Section):
     HARVEST_DEST_ROOT = '/data07/gh/phase3/transients'    # where a pulled attempt lands (<root>/<label_lower>_collect_<node>/attempts/); ops/p3s3_harvest_published.sh:11 COLL [step]
     BACKING_CAP_DEG = 0.5                                 # deg, one-to-one nearest final-ledger row per (cell, Stokes, date); ops/p3s3_merge.py:21 [lit]; ops/p3s2_conform.py:95 (backing rule 2026-09-05; R-APPROVALS-20260904-2000UT)
     DUPLICATE_ROUND_DEG = 1e-4                            # deg, (cell, Stokes, date, round(ra,4), round(dec,4)) duplicate key; ops/p3s3_merge.py:137, p3s2_conform.py:474 (audit R-07)
-    STALENESS_GATE = True                                 # refuse attempts that searched a now-excluded epoch; ops/p3s3_merge.py:24-33 (CORRECTION-ITEM6-...-STALE-ATTEMPTS-AFTER-EXCLUSION-EDITS, 2026-09-07)
+    STALENESS_GATE = True                                 # refuse attempts that searched a now-excluded epoch; ops/p3s3_merge.py:24-33 (CORRECTION-ITEM6-...-STALE-ATTEMPTS-AFTER-EXCLUSION-EDITS, 2026-09-07); 10-minute tier: catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH
     UNHARVESTED = 'refuse'                                # B-30 (a): a published attempt the merge finds unharvested (its rows would be left out
                                                           # of the merged catalogue) refuses; 'warn' = production (ops/p3s3_merge.py:34-37, the
                                                           # rows dropped with a printed warning; counted in the record) [step: the harvest stage
@@ -118,7 +118,9 @@ class catalog_conform(_Section):
     """publish-side conformance (B13; ops/p3s2_conform.py) - deep, sub-LST and the fork's two calls."""
     PROTECTED_KEYS = ('SIZE_REMOVE_BEAMS', 'SIZE_FLAG_BEAMS', 'SIZE_SNR', 'NOMINAL_BEAM_ARCSEC', 'AXIS_REMOVE', 'AXIS_FLAG',
                       'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
-                      'APPROVED_SERVED_REMOVALS')    # Gregg's go per entry: changed only by a commit
+                      'DEEP_TABLE_CLAMP_MIN_DEG',   # read by the search's engine child and by the check: one value
+                      'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES',   # Gregg's go per entry: changed
+                      'APPROVALS_REASON_CHECKED', 'APPROVALS_REASON_CHECKED_TENMIN')  # only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
     SIZE_REMOVE_BEAMS = 2.5                               # beams (nominal band beam), above SIZE_SNR; ops/p3s2_conform.py:22 [lit] (Gregg 2026-09-04 ~20:00 UT)
     SIZE_FLAG_BEAMS = 2.0                                 # beams; ops/p3s2_conform.py:22 [lit]
@@ -131,7 +133,7 @@ class catalog_conform(_Section):
                                                           # PULSARS: "You should decide, based on the data (e.g. verified pulsars again) what
                                                           # is the correct threshold to use!"). The conformance's axis step above (AXIS_REMOVE
                                                           # 2.0 above SIZE_SNR 8) on attempts searched under the size / axis rule at every
-                                                          # S/N (search_detect / search_sublst SIZE_RULE 'envelope'; lib/search/size_rule).
+                                                          # S/N (search_detect.SIZE_RULE / search_sublst.SIZE_RULE_BY_LST 'envelope'; size_rule).
                                                           # The step is R-AXIS-RATIO-REMOVAL-ABOVE-8SIGMA (2026-09-05:
                                                           # "Approved - remove above 8 sigma local SNR when the normalized axis ratio exceeds
                                                           # 2.0; flag 1.5 to 2.0; no action below 8 sigma"); R-SIZE-AXIS-GATE-1.5-RATIFIED
@@ -163,6 +165,34 @@ class catalog_conform(_Section):
     DEEP_ELEV_EPOCH = 'frame-mid'                         # the frame's own mid-time (B-02 step 3b: the search's floor and the check;
                                                           # R-REFACTOR-20261016-B02-CONVENTIONS (2)); production 'mid-hour' = LST + 0.5 h,
                                                           # ops/p3s2_conform.py:187-189 (the parity file)
+    DEEP_ELEV_FUNCTION = 'exact-altaz'                    # the floor's elevation at 'frame-mid': astropy AltAz at the frame's mid-time
+                                                          # (core/astrometry.elevation_exact_deg); 'formula' = the spherical formula at
+                                                          # the apparent LST (the search's floor before 2026-12-19; production, the
+                                                          # parity file). The table band key stays on the formula (removal_rules.
+                                                          # deep_band_elevation), clamped at the lowest band's edge
+                                                          # (DEEP_TABLE_CLAMP_MIN_DEG). Kept as PROVENANCE: the step hands it to the
+                                                          # engine (EXOPIPE3_DEEP_ELEV_FUNCTION; unset or unknown refuses there);
+                                                          # the unit record (b02_conventions) keeps it as provenance only (no code
+                                                          # reads it); the conform stage.json records it and the conformant_catalog
+                                                          # content test re-judges at the recorded function ('formula' only
+                                                          # re-judges records made under it)
+    # The deep bright-source tables' band key is the FORMULA elevation at the frame mid-time (J2000 position, apparent LST,
+    # latitude 37.2398 deg), while the floor is exact (DEEP_ELEV_FUNCTION 'exact-altaz'). A row the exact floor keeps whose
+    # formula elevation is below the lowest band edge (25 deg) belongs to no band and was judged by the all-elevation table.
+    # It takes the lowest band (25-35 deg) when that elevation is at or above this value, and REFUSES below it (an
+    # inconsistency): removal_rules.deep_table_key, the one function the engine, the conformance check and the adoption's
+    # pulsar decisions use. Under 'mid-hour' or 'formula' floor and key are the same elevation and nothing changes. The
+    # 10-minute tier's rule has its own value (catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG): its key is taken at the
+    # window's 10-minute bin center, not at its mid-time, so its bound is wider.
+    # The bound: at one instant the exact and the formula elevation differ by the change of coordinates from J2000 to date
+    # (precession, nutation, aberration); the two site latitudes differ by only 0.08 arcsec. The lowest formula elevation of
+    # any position at exact elevation 25.0 deg (every azimuth, sidereal time and season; ERFA apparent place, UT1 = UTC, no
+    # refraction or polar motion; over 2024-2026 the difference agrees with core/astrometry's functions to 0.0002 deg):
+    # 24.658 deg in 2024, 24.629 in 2026, 24.573 in 2030, 24.499 in 2036 (azimuth 276 deg, late November), about 0.012 deg
+    # lower each year (tests/test_deep_table_key_clamp.py computes it). 24.4 deg is below anything a correct row reaches until
+    # about 2044; 24.5 deg would refuse correct rows from late 2036. In the 912 current attempts of 2026-12-22, 662 ledger
+    # rows are at exact elevation >= 25 deg and formula elevation < 25 deg; the lowest formula elevation is 24.680 deg. [step]
+    DEEP_TABLE_CLAMP_MIN_DEG = 24.4                       # deg, formula elevation at the frame mid-time
     DEEP_TABLE_NOISE_SNR_FLOOR = 5.0                      # |S/N| of a gate-ledger row the in-search table noise takes (removal_rules.
                                                           # table_noise_rms); ops/p3s3_curve_derive.py:94 (--floor), the installed deep
                                                           # singles tables' derivations (deep_tables_elev_20261006/derive.sh --floor 5;
@@ -181,7 +211,7 @@ class catalog_conform(_Section):
                                                           # RECORDED by the conformance that computes it (conform_table_noise.csv in the
                                                           # catalog directory, with conform_pulsar_evidence.csv: the detections near
                                                           # ATNF pulsars its pulsar step grouped; lib/catalog/wraps/conform_noise.py
-                                                          # runs the module in place with five patched lines). A per-hour 10-minute
+                                                          # runs the module in place with seven patched lines). A per-hour 10-minute
                                                           # catalog reads both frozen
                                                           # (Gregg 2026-11-12: a new night is judged by statistics frozen from earlier
                                                           # nights). Not a parity line: production writes no such record; every other
@@ -193,6 +223,26 @@ class catalog_conform(_Section):
                                                           # (one population statistic at 10 minutes: design section 2.2a). Another
                                                           # version REFUSES a frozen run until it is read for a second statistic of the
                                                           # population of rows; the record mode needs the patch text and its census only.
+    # The bright-parent table's noise values on record of each 10-minute catalog (unit <LST>_<arm>): the md5 of its
+    # conform_table_noise.csv, written between 2026-12-09 and 2026-12-12 by the all-nights conformances, by which every
+    # per-hour night is judged (TABLE_NOISE_RECORD). An all-nights REBUILD of such a unit is judged by these values too, never
+    # by values recomputed from its own rows: one noise value for one table, for both cases (the refactor chat 2026-12-22,
+    # applying ruling (2) of Gregg 2026-11-12). It names a catalog directory holding them (`--sublst-noise-from`), and
+    # carries the record byte for byte into the rebuilt catalog, so the md5 stays valid from rebuild to rebuild. They judge
+    # until a ruling or the audit pass replaces them: then this table changes by a commit. A unit without an entry records
+    # its own. [step]
+    REBUILD_NOISE_MD5 = {'00h_B': 'de0cc4faf94f22b98f5a55f163722f7c', '01h_B': '0cdbcf6c0100594a982bcf04f26c7285',
+                         '02h_B': 'b7d7f39a693ffd9411640382c306ccc0', '03h_B': 'd8843a3b806680a282a4426188477514',
+                         '04h_B': '631de6a29fb62d2623fdb8bfad645543', '05h_B': 'b24376a99eeaf435de282e369b3cac20',
+                         '06h_B': '04cf1b499a7be1b73c82afc3b05605b8', '07h_B': '3c14e0bf4a83aa224f01327a670ae18c',
+                         '08h_B': '14a0bed647fac6cb44dfa45b9f8410d9', '09h_B': '79da263d8ae855bac1922cc646c94959',
+                         '10h_B': '40d82a43aa4f7f17677de57f978b28e1', '11h_B': 'd89ff1aff082755fea496728cdedfb57',
+                         '12h_B': '0dcc302b9f918787bea2131a8d6f2bd8', '13h_B': 'c1fbd1c1b63a9c8ef1b352f0078676b9',
+                         '14h_B': '5a768e5588830561ff325a8c520238a3', '15h_B': 'bd073c7a99c79d0d85507981b71bb786',
+                         '16h_B': '8b1066f1cc42dedf002a1dc05b6d916e', '17h_B': 'c4b038f797be6aac5952710bcc8bc441',
+                         '18h_B': '4e4cc53c9221df144ff1a0ca10a3ac37', '19h_B': 'c5a07d9c681a1afa62c13c8fc05abfe3',
+                         '20h_B': 'dce04b60aa94c9ed8f451a7a607fb282', '21h_B': 'a2b8096db0616a84a69817317dc7bbd2',
+                         '22h_B': '8eb630b4d332a049763fa1b0c8d03077', '23h_B': 'd957b939b4c90bcc76a78e5017dca48f'}
     TABLE_TARGET_BEAM = True                              # gate distance in the searched frame's beam; ops/p3s2_conform.py:234 [env:P3_GATE_TARGET_BEAM] (Gregg 2026-09-24)
     TABLE_XM_EXEMPT = True                                # parent_curve_table.py:90 [env:P3_TABLE_XM_EXEMPT] (R-TABLE-EXEMPTION-PULSARS-ONLY)
     JUPITER_TRACK_RADIUS_DEG = {'Red': 5.0, 'Full': 5.0, 'Green': 0.5, 'Blue': 0.5}   # deg; ops/p3s2_conform.py:288 [lit] (Gregg 2026-09-18, R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS)
@@ -211,10 +261,10 @@ class catalog_conform(_Section):
     # `serve --tier deep`): a catalog row the served deep run serves (its cand_id, in master_catalog.csv or
     # selected_all.csv) or a source it serves ('<catalog>/<band>:<source_id>', e.g. 'I_fsb/18MHz:J2215+5136'; the
     # catalogs: served_removals.SOURCE_DIRS) that a new version no longer serves refuses the switch, unless it is listed
-    # here as (deep run label, cand_id or source key, the ID of Gregg's ruling). Only the entries of the run being
-    # switched are checked ('P3S5' = 'Run_P3S5'); another run's entries are ignored there. An entry approves the one row
-    # or source it names (a source key also its entries in the served queues); an entry that names nothing the served
-    # version serves refuses (a stale or mistyped approval). New: production served what the pass wrote.
+    # here as (deep run label, cand_id or source key, the ID of Gregg's ruling[, its cause: APPROVALS_REASON_CHECKED]). Only
+    # the entries of the run being switched are checked ('P3S5' = 'Run_P3S5'); another run's are ignored there. An entry
+    # approves the one row or source it names (a source key also its entries in the served queues); an entry that names
+    # nothing the served version serves refuses (a stale or mistyped approval). New: production served what the pass wrote.
     APPROVED_SERVED_REMOVALS = (
         # Run_P3S5. Gregg 2026-12-11, "B approved." - the ledger row: judging the served sources again under v2 rules
         # removes 7 served sources, and this approval is his go for those 7 removals (OPTB_CATALOG_PLAN item 4 T4: the
@@ -228,6 +278,94 @@ class catalog_conform(_Section):
         ('P3S5', 'VD_08h_2025-01-07_18MHz_0026', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-04-22_23MHz_0102', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-05-01_23MHz_0119', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'))
+    # More entries of the same form, kept in committed CSV files (columns run,key,ruling[,cause] or run,key,ruling,item,cause;
+    # the path relative to exopipe/phase3/config), each pinned by its sha256: a file that differs refuses every switch
+    # (served_removals.entries).
+    # approvals/elevation_exact_20261219.csv - Run_P3S5, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED
+    # (Gregg 2026-12-19: "I approved all your recommendations re the sources removed and added."): the 255 served deep V
+    # catalog rows (master_catalog.csv / selected_all.csv) below the 25 deg floor at the exact elevation of their frame's
+    # mid-time, and the 8 served V sources every served member of which is among them (4 of the 8 are also among the 180
+    # sources the judge-again stopped serving on 2026-12-18; the coordinator's decision 2026-12-19: they are elevation
+    # removals). Generated read-only from Run_P3S5 as served on 2026-12-19.
+    # approvals/deep_table_removals_20261222.csv - Run_P3S5, R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
+    # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answer 8 (Gregg 2026-12-22: "just remove them"): the other 176
+    # of the 180 (153 Stokes I, 23 Stokes V), each shown to him as removed by the bright-source tables (cause 'table'); their
+    # served rows; and the multiples fork's sources (I_fsb, I_multi, ...) every member of which is one of those rows, or one
+    # the tables had removed from the served catalog before. A served row that is lost while its source stays served, a source
+    # that was not shown, and the fork's sources 27MHz:J1049+6547, 27MHz:J1107+3617, 41MHz:J0200+8119 and
+    # 46MHz:J0807+7846 (each shows detections of 5 to 7 sigma of other nights, FI5_*, that he was not shown) get no entry:
+    # the switch refuses on them until they are ruled on.
+    # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
+    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 755 of Run_P3S5).
+    # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
+    # entry by the SERVED cand_id or source key: a searched-again detection still present under another cand_id is matched
+    # and kept), generated read-only 2026-12-21 from Run_SLSTB as served since 2026-11-25 (the legacy directory the first
+    # switch adopts) against the nine LSTs' staged search again (/lustre/gh/main/tenmin_research_20261217/search_B; same LST,
+    # window, band, Stokes; search position within half the band's beam FWHM, any S/N; then, over the rows both sides left
+    # unmatched, the served catalog position within half a beam or the search positions within 2 pixels of the band's
+    # master grid - regenerated 2026-12-22, the refactor chat's check of the rows not re-detected), one file per cause; a served
+    # source key when every served catalog member of it is approved (its catalog V, I, V_multi or I_multi). Reason-checked
+    # (APPROVALS_REASON_CHECKED_TENMIN), each by its rule:
+    # tenmin_envelope_20261219.csv - R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED (Gregg
+    #   2026-12-19: "I am pretty sure I stated on 12-17 that the data driven approach was to be carried forward. My
+    #   understanding is that allowed size constraints below 8-sigma. Sizes measured in Stokes I can be applied to Stokes
+    #   V."): 1,230 rows the envelope size rule vetoes in the search again at the nine LSTs, and 61 source keys;
+    # tenmin_search_tier_20261219.csv - R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS ("I don't know what
+    #   this refers to, but fine, go with your recommendation."): 92 rows of windows the search-tier gate (2x the cell
+    #   median) refuses, and 23 source keys;
+    # tenmin_row_line_20261219.csv - R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT ("Both gates are approved and ratified
+    #   for production"): 52 rows the row-line veto removes, and 10 source keys;
+    # tenmin_elevation_exact_20261219.csv - R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: at all 24
+    #   LSTs, 290 rows below the 25 deg floor at the exact elevation of their window's own mid-time (served
+    #   frame_times.csv) at the fitted position, the ruling's count (RESULT-20261218-ELEVATION-FORMULA-EXACT-ALTAZ-IMPACT-
+    #   COUNT-ALL-TIERS judged the fitted position) - 3 of them rows the search again did not find because its own horizon
+    #   mask hid them (the gate's reason: search_v.zenith_elevation_deg at the frame pixel holding the served search
+    #   position, the frame's MJD-MID) - and 117 source keys among the RESULT's lost sources;
+    # tenmin_items_20261222.csv - R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-
+    #   SERVE-PEEL-MEASUREMENTS, answers 1-4: the detections no ruling above covers, each approved by name for its own cause
+    #   (columns item, cause; checked entry by entry, 'per entry': lost for another cause, it refuses) -
+    #   item 1 ("Approved."): 43 V rows whose S/N or structure measured again differs (the local S/N veto 34, the structure
+    #     veto 9) and 4 source keys (J0219+6541, J0900+4638, J1516+0702, J2004+3552; J1950+1537 keeps 1 of 2);
+    #   item 2 ("Accepted."): 3 V rows the search again does not re-detect (the edge of the 25 deg mask truncates the
+    #     island: no PyBDSF source): J2110+4028, J0106+3619, J0612+6209, none on a page;
+    #   item 3 ("Remove."): J2054+3339 (59 MHz, V; its one row at 24.99 deg) and its source key;
+    #   item 4 ("Remove"): 49 rows below 25 deg that the elevation ruling's count did not hold - 16 at 19h, whose catalog
+    #     the RESULT never read, and 35 below 25 deg only at the search (peak) position (2 in both) - with their 21 source
+    #     keys, and 4 source keys not among the RESULT's sources (I and I_multi 36MHz:J1218-0705, Red:J1143-0022; their
+    #     rows are in the elevation file).
+    # Removals by the DEEP-OMISSION RULE get no entry: the gate approves them by rule (tenmin_removals.omission_by_rule).
+    APPROVED_SERVED_REMOVALS_FILES = (
+        ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
+        ('approvals/deep_table_removals_20261222.csv', '9a9927f12c6546081d07582feb610b6874366f871bd4312677073349920cb4d3'),
+        ('approvals/tenmin_envelope_20261219.csv', '7397b4a5aba5eccf473bc9ddfc2341753c86101d8146118b00c9f543d1c87363'),
+        ('approvals/tenmin_search_tier_20261219.csv', 'ae36b2cdea937524b77ab9c6d7b01c3e86a89c2854969efd30d308c0dd05adf1'),
+        ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
+        ('approvals/tenmin_elevation_exact_20261219.csv', '53b0a0909014d860564434484198d750f73f9b9a0c016c436704c5bff34150a9'),
+        ('approvals/tenmin_items_20261222.csv', '1d2d105ebdd5db9ab4222913eb4331af4ef52aee3b93473e2799bda354d0d823'))
+    # every ruling an entry may cite, and the ONE rule whose removals its entries approve: {ruling ID: the rule}; an entry
+    # under an ID that is not here refuses every switch of its tier (a mistyped ruling; the 10-minute tier's list is
+    # APPROVALS_REASON_CHECKED_TENMIN). An entry under a rule passes the gate only when the new version's record gives that
+    # rule as the removal's reason (served_removals.reason_failures: the deep
+    # judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served member it
+    # lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each entry of
+    # the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that.
+    # None (no ruling now): a ruling that approves its entries whatever removed them, e.g. detections no rule judges.
+    APPROVALS_REASON_CHECKED = {
+        'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED': 'table',         # the 7 rows' cause in the record he approved from
+        'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
+        'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
+            'per entry'}
+    # the same for the 10-minute switch's entries (run SLSTB): {ruling ID: a cause of lib/serve/tenmin_removals.CAUSES} -
+    # an entry under it passes only when the removal's record (tenmin_removals.removal_reasons: the version's and its inputs'
+    # records of the removal) gives that rule; a source key, when one lost member is the rule's and every lost member is
+    # approved itself. 'per entry': as above, the cause one of tenmin_removals.CAUSES
+    APPROVALS_REASON_CHECKED_TENMIN = {
+        'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
+        'R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED': 'envelope',
+        'R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS': 'search_tier',
+        'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT': 'row_line',
+        'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
+            'per entry'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',
@@ -235,10 +373,13 @@ class catalog_conform(_Section):
              'PULSAR_ASSOC_K': 'R-ASSOCIATION-RADIUS-QUADRATURE', 'TABLE_XM_EXEMPT': 'R-TABLE-EXEMPTION-PULSARS-ONLY',
              'DEEP_ELEV_EPOCH': ('R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',   # B-02 (a); the convention
                                  'R-REFACTOR-20261016-B02-CONVENTIONS'),                        # under the 2026-10-16 delegation
+             'DEEP_ELEV_FUNCTION': 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED',
+             'DEEP_TABLE_CLAMP_MIN_DEG': 'DECISION-20261222-DEEP-BRIGHT-SOURCE-TABLE-BAND-KEY-CLAMPED-LIKE-TENMIN',
              'DEEP_TABLE_NOISE_SNR_FLOOR': 'R-REFACTOR-20261016-B02-CONVENTIONS',          # decision (3): the table applied with
              'DEEP_TABLE_NOISE_ELEV_FLOOR_DEG': 'R-REFACTOR-20261016-B02-CONVENTIONS',     # the inputs it was derived with
              'CONFORM_AXIS_UNDER_RULE': 'R-REFACTOR-20261104-AXIS-RULE-ALONE-FULLBAND-SIZE-OFF-FROM-PULSARS',   # (its comment)
-             'TABLE_NOISE_RECORD': 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'}   # ruling (2): frozen statistics
+             'TABLE_NOISE_RECORD': 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS',   # ruling (2): frozen statistics
+             'REBUILD_NOISE_MD5': 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'}    # the same, for a rebuild
 
 
 class catalog_fitpos(_Section):
@@ -361,6 +502,8 @@ class catalog_localize(_Section):
     SNAPSHOT_TIERS = ('10s', '1min')                      # ops/snapshot_localize_tiers.sh:18 [step]
     SNAPSHOT_ALLOW_MODEL_ERRORS = False                   # ops/snapshot_localize_tiers.sh:61 [env:P3_LOC_ALLOW_MODEL_ERRORS] (Gregg 2026-10-07 item 24)
     LIST_TIERS = ('V_wb', 'V_sb', 'I_wb', 'I_sb', 'V_fwb', 'V_fsb', 'I_fwb', 'I_fsb')   # ops/p3s2_transient_list.py:30 [lit] (M15, ops 0c1580c)
+    # the fork tiers' ports are of the pages serve retires (serve.DEEP_RETIRED_PAGES): under the one multiples rule no fork
+    # runs, and the content test transient_list_rows refuses a list that holds a row of one
     LIST_PORTS = {('V', False): 8766, ('I', False): 8768, ('V', True): 8772, ('I', True): 8773}   # must equal serve ports; ops/p3s2_transient_list.py:31 [lit]
     LIST_NAME = 'TRANSIENT_LIST_{label}_{utc}.csv'        # utc = %Y%m%dT%H%M; symlink TRANSIENT_LIST_{label}_latest.csv; ops/p3s3_pass.sh:136 [step]
 
@@ -492,9 +635,10 @@ class catalog_incremental(_Section):
 class catalog_sublst(_Section):
     """sub-LST catalogue chain (sublst_catalog_chain.sh, sublst_catalogs.sh stages, sublst_catalog_publish.sh part 2)."""
     # pinned inputs (spec 'protected') + every [lit] key (bound to the in-place literal at preflight)
-    PROTECTED_KEYS = ('TIER_RULE3_PIN', 'TIER_RULE3_PIN_MD5', 'COADD_RECORDS_FROZEN', 'MEMBERSHIP_VETO_PIN',
+    PROTECTED_KEYS = ('TIER_RULE3_PIN', 'TIER_RULE3_PIN_MD5', 'TIER_RULE3_KEEP_TABLE', 'TIER_RULE3_KEEP_SHA256',
+                      'COADD_RECORDS_FROZEN', 'MEMBERSHIP_VETO_PIN',
                       'MEMBERSHIP_VETO_PIN_MD5', 'FLUX_V1_TABLE', 'TIER_RULE4_RANGE', 'ELEV_FLOOR_DEG', 'REJECTED_SYS_ARCSEC',
-                      'REJECTED_BEAM_ARCSEC')
+                      'REJECTED_BEAM_ARCSEC', 'PERTIE_FALLBACK_CLAMP_MIN_DEG', 'AUDIT_RULINGS', 'AUDIT_APPROVED_REMOVALS')
     # the sub-LST root is config.paths.SUBLST_ROOT (/lustre/gh/main/phase3/sublst; sublst_catalogs.sh:22)
     ARM_TREES = {'A': 'tenmin_root', 'B': 'tenmin_root_x2', 'BI': 'tenmin_root_x2_inj'}   # under paths.SUBLST_ROOT; sublst_catalogs.sh:20 [env:P3_TENMIN_ROOT]
     ARM = 'B'                                             # served arm; sublst_catalog_publish.sh:38, sublst_resume_from_catalogs.sh:21 [step]
@@ -510,11 +654,52 @@ class catalog_sublst(_Section):
     TABLES_REQUIRED_METRIC = 'image-pixel'                # every sublst_ table key, elevation bands present; sublst_catalogs.sh:182-183 [step] (Gregg 2026-09-30/10-01)
     TIER_RULE3_PIN = '/lustre/gh/main/phase3/deep_search_refusals/Run_P3S5_pin_20261213T013826Z/deep_search_pin.csv'   # phase3_tier_rules.py:37 [lit] (RULINGS-GREGG-20261008-TIER3-FREEZE-B2-RECHAIN-LABELS)
     TIER_RULE3_PIN_MD5 = '942b0e5a39ebdf437db691bd544bc07a'   # phase3_tier_rules.py:38 [lit]
+    # tier rule 3 honors the deep omission's KEEP (the refactor chat 2026-12-22, review of PR 295, implementing R-GREGG-20261024-
+    # DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-RELEASED "pass both = keep" and R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-
+    # ANSWERS): a row of a refused cell stays when this decision table keeps the cell (lib/catalog/wraps/omission_keep.py: every
+    # row KEEP, the pin's gate judged, the table's tag at or after the pin's attempt and within a day). The per-LST stage runs
+    # before the cumulative writes its own table, so it reads this PIN: the served build's record (Run_SLSTB 2026-11-25); a cell
+    # ABSENT or OMIT here but KEEP in a newer cumulative table stays removed (counted at the staging build, not fixed here).
+    # Production's own chain (sublst_catalogs.sh:110-131) still removes every refused row (clv15 fix_ledger FINDING-20261222-
+    # PRODUCTION-SUBLST-CATALOGS-TIER-RULE3-REMOVES-DEEP-OMISSION-KEEP-ROWS). [step]
+    TIER_RULE3_KEEP_TABLE = '/data07/gh/phase3/transients/deep_omission/deep_omission_20261125T045442Z.csv'
+    TIER_RULE3_KEEP_SHA256 = 'd49c4f3a1590fa470c2a0c6d3e3e919735656c7fc8dfa2ac581e11806a1514a9'   # [step] refused when it differs
     COADD_RECORDS_FROZEN = '/lustre/gh/main/phase3/sublst/deep_coadd_records_frozen_20261008'   # phase3_tier_rules.py:45 [env:P3_COADD_RUN unset -> lit]
     MEMBERSHIP_VETO_PIN = '/lustre/gh/main/phase3/sublst/deep_coadd_records_frozen_20261008/membership_vetoes_pinned.csv'   # phase3_tier_rules.py:54 [lit]
     MEMBERSHIP_VETO_PIN_MD5 = '851b16d86fe059c8c8bf43b1afa72344'   # phase3_tier_rules.py:55 [lit]
     TIER_RULE4_RANGE = (0.33, 3.0)                        # qa3_scale outside -> night refused when degenerate-flatDC; phase3_tier_rules.py:151 [lit] (RULING-TIER-RULE-4-FAILED-FLUX-SCALE; B-21 open)
     ELEV_FLOOR_DEG = 25.0                                 # deg at the window mid-time; gate_inputs.py:94 [lit] (IMPLEMENTED-10MIN-ELEVATION-FLOOR-25-DEG; B-25 open)
+    # The window tie's untied-row fallback tables (sublst_pertie_fallback.json, sublst_pertie_frame_fallback.json; bins 25-35,
+    # 35-50, 50-90 deg) are keyed on the nominal-LST FORMULA elevation they were derived with (sublst_pertie.py:411,
+    # gate_inputs.window_elevation), while the floor is exact (ELEV_FLOOR_DEG at window_exact_elevations). A row the exact
+    # floor admits whose formula elevation is below the lowest edge takes the lowest bin when that elevation is at or above
+    # this, and REFUSES below it (an inconsistency): the window tie runs through
+    # lib/catalog/wraps/sublst_pertie_fallback_clamp.py (clv15 fix_ledger AMEND-20261222-ELEVATION-CONVENTIONS-A4). The SAME
+    # value clamps the conformance's bright-parent table elevation BAND KEY (formula elevation; band el25-35 in [23.5, 25.0)
+    # deg, refused below): P6 of lib/catalog/wraps/conform_noise.py (AMEND-20261222-ELEVATION-CONVENTIONS-A5). [step]
+    # The bound (review of PR 302, 2026-12-22): exact minus formula elevation is at most the hour angle between a window's
+    # mid-time and the formula's bin center - at most 5 min (4.77 min measured over 4,849 production windows) = 1.25 deg of
+    # hour angle, times cos(latitude) = at most 1.00 deg of elevation - plus J2000 to date, which adds at most about 0.38
+    # deg in 2026 and grows by about 0.01 deg per year: together below 1.4 deg. A correct row at exact 25.0 deg has a
+    # formula elevation of at least 23.634 deg in 2026-12 (worst case: mid-time at the bin edge, every azimuth; 23.592 deg
+    # in 2030-01, 23.530 deg in 2035-01), so 23.5 deg is outside anything a correct row reaches; the bound reaches 23.5
+    # deg a few years after 2035. (24.0 deg, the first value, refused 20 short production windows: lowest formula
+    # elevation at exact 25.0 deg 23.834 deg, 00h 2025-09-02T01.)
+    PERTIE_FALLBACK_CLAMP_MIN_DEG = 23.5                  # deg, formula elevation
+    # A night that data_decisions.csv excludes AFTER its 10-minute search - THE ONE PLACE of this decision (read by
+    # lib/catalog/excluded_since.py; the refactor chat's reading of the exclusion rule, 2026-12-22, reported to Gregg):
+    #   'drop-its-rows'       the night's rows leave in the conformance step; the search attempt and the other nights' rows
+    #                         stay, but for a row that a later rule kept only for one of those that left (a pulsar group).
+    #                         Why: one 10-minute attempt holds every night of an LST and band, a night's residual is its
+    #                         own window image minus a Master without it, and the statistics keep a night excluded since
+    #                         (clv15 fix_ledger R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT).
+    #                         Against: the night is still in the leave-one-out Masters the other nights were searched on;
+    #                         the merge stage lists those attempts as "Masters to rebuild".
+    #   'refuse-the-attempt'  the deep tier's rule (2026-09-06, catalog_merge.STALENESS_GATE; not changed by this key): every
+    #                         row of the attempt refused, the cell searched again.
+    # Until 2026-12-22 neither happened: the exclusion test compared the window's date with the list's nights and never
+    # matched (FINDING-20261222-EXCLUSION-TEST-NEVER-MATCHES-10-MINUTE-WINDOW-DATES).
+    NIGHT_EXCLUDED_AFTER_SEARCH = 'drop-its-rows'
     PERTIE_SHARDS = 16                                    # CASA imfit shards; sublst_catalogs.sh:46-49 [arg:--shards]
     PERTIE_WORKERS = 16                                   # few-frame stage workers; sublst_catalogs.sh:48-49 [arg:--workers]
     PERTIE_TEST_PIXELS = 40                               # reference fits re-measured in the window pixels (T3); sublst_catalog_chain.sh:37 [arg:--pixels]
@@ -548,8 +733,25 @@ class catalog_sublst(_Section):
     # from the grouping run to the last view): a second item waits up to this long, then REFUSES naming the holder (the
     # grouping unit's own lock refuses at once, so two hours' items would otherwise refuse each other) [step]
     NIGHT_LOCK_WAIT_S = 7200
-    RULED = {'TIER_RULE4_RANGE': 'RULING-TIER-RULE-4-FAILED-FLUX-SCALE',
+    # THE PERIODIC AUDIT PASS (catalog --tier sublst --audit, lib/catalog/audit_sublst.py; R-GREGG-20261222-ELEVEN-ANSWERS-
+    # SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answer 7). The rulings an audit may apply
+    # and the ONE rule whose removals of served detections each approves ('' = none: a routine audit). 'elevation' approves a
+    # removal by the 10-minute 25-degree floor whose exact elevation, calculated again, is below it. Any other served
+    # detection or source an audit would remove refuses its commit, unless named below. A new ruling enters here with the code
+    # that carries it out; a new rule also needs its separate calculation in audit_sublst.
+    AUDIT_RULINGS = {'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
+                     'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS': ''}
+    # (audit name, cand_id or source key '<LST> <build>_<K>/<band>:<source_id>' as the audit's compare.json lists it, the ledger ID
+    # of Gregg's approval): single removals he approved for one audit
+    AUDIT_APPROVED_REMOVALS = ()
+    RULED = {'AUDIT_RULINGS': ('R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-'
+                               'PEEL-MEASUREMENTS', 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'),
+             'TIER_RULE4_RANGE': 'RULING-TIER-RULE-4-FAILED-FLUX-SCALE',
              'ELEV_FLOOR_DEG': 'IMPLEMENTED-10MIN-ELEVATION-FLOOR-25-DEG',
+             'PERTIE_FALLBACK_CLAMP_MIN_DEG': ('AMEND-20261222-ELEVATION-CONVENTIONS-A4-TENMIN-PERTIE-FALLBACK-BIN-KEY-STAYS-ON-'
+                                               'FORMULA-CLAMPED',
+                                               'AMEND-20261222-ELEVATION-CONVENTIONS-A5-TENMIN-CONFORM-BRIGHT-SOURCE-TABLE-BAND-'
+                                               'KEY-CLAMPED'),
              'FLUX_BAKE_POLICY': 'IMPLEMENTED-Q10-DEEP-FLUX-SCALE-BAKED-AND-Q1-FRAME-TIME-IN-10MIN-STACKS',
              'TABLES_REQUIRED_METRIC': ('R-SUBLST-TABLES-GO-ELEVATION-BANDS',
                                         'RULINGS-GREGG-20261013-DECISIONS-1-7-AND-TENMIN-TABLES'),

@@ -18,7 +18,7 @@ Classes:
                       the drop the snapshot tier's cumulative step applies (Q review F2). K1 the writer's columns and kinds,
                       every row of a served run of the summary (its batch tag); K2 every 'detection kept' row has no OMIT key, is
                       no detection the record omits, of no identity it drops; their number = the summary's kept = served -
-                      omitted - Card 2 - 1-min elevation floor, their identities = identities_kept, kept + dropped identities = identities; no detection key kept
+                      omitted - Card 2 - elevation floor, their identities = identities_kept, kept + dropped identities = identities; no detection key kept
                       twice, the kept rows' multiset digest = the summary's and kept + omitted = the served set's digest, the
                       record's detection rows = the omitted digest (Q fix verification N2); K5 the served counts beside
                       (deep_omission_served.csv) = the kept + omitted detections of each key (V_combview review F5); K3 the per-tier rows
@@ -35,6 +35,11 @@ Classes:
   omission_rejudged   deep_omission_rejudged.csv (10-s / 1-minute; production's rejudged.csv, dbc40a6): columns, one row per (batch,
                       identity, tier), qualifies 0 / 1, the removal counts, 'every member removed' exactly when nothing is left, the
                       summary's re-judging counts.
+  omission_splice     deep_omission_splice.json (the 10-minute switch's re-rate, deep_omission.splice_tenmin): the table beside
+                      it is the base's header + each carried LST's base block BYTE FOR BYTE + each re-rated LST's re-rated
+                      block byte for byte + the parent's appended rows byte for byte, nothing else; its coverage record the
+                      parent's carried cells and the re-rated cells, exactly; no re-rated cell of a carried night
+                      (deep_omission.splice_check).
   omission_served     deep_omission_served.csv (10-s / 1-minute): the served counts the decisions were made with - columns, one row per
                       key, positive counts of the snapshot tiers summing to the summary's served (V_combview review F5).
 Every test reads content and returns (passed, value, detail).
@@ -253,7 +258,7 @@ def image_of(r):
     None."""
     DO = _DO()
     if r['kind'] in ('panel', 'panel dropped', 'card2 panel', 'card2 panel dropped', 'elevation-floor panel',
-                     'elevation-floor panel dropped'):
+                     'elevation-floor panel dropped', 'card2 + elevation-floor panel', 'card2 + elevation-floor panel dropped'):
         m = re.match(r'^(?:[A-Za-z0-9]+_)?rank\d+_\d\dh_\d{4}-\d\d-\d\d_[A-Za-z0-9]+?(\d{14})', r.get('note') or '')
         return (m.group(1)[:8] + '_' + m.group(1)[8:]) if m else None
     m = DO.SNAP_CID.match(r.get('cand_id') or '')
@@ -388,7 +393,7 @@ def check_kept(path, decisions=None):
     ic = ImageCheck(summ.get('proto') or CFG.paths.SNAPSHOT_FLEET_OUT, CFG.catalog_omission.SNAPSHOT_MEMBERS)
     flagged = card2_flagged(sorted(runs), CFG.catalog_omission.SNAPSHOT_CARD2, DO.batch_tag)
     om_det = {(r['batch'], r['identity'], r['cand_id']) for r in rec
-              if r['kind'] in ('detection', 'card2 detection', 'elevation-floor 1min detection')}
+              if r['kind'] in ('detection', 'card2 detection', DO.ELEV_KIND)}
     dropped_ids = {(r['batch'], r['identity']) for r in rec if r['kind'] == 'identity dropped'}
     # the re-judging's table beside (the omit product's copy of rejudged.csv): its re-judged-out (batch, identity, tier) and notes
     rjp = os.path.join(d, DO.REJUDGED_FILE)
@@ -406,7 +411,8 @@ def check_kept(path, decisions=None):
     cat_rx = {'sources': re.compile(r'^source_catalogs_([IV])_(10s|1min)/.+_sources_survivors\.csv$'),
               'members': re.compile(r'^source_catalogs_([IV])_(10s|1min)/.+_source_members\.csv$')}
     SOURCE_KINDS = ('source dropped', 'source re-pointed', 'source routes', 'source re-judged')
-    MEMBER_KINDS = ('member row dropped', 'member row re-judged', 'card2 member row dropped', 'elevation-floor member row dropped')
+    MEMBER_KINDS = ('member row dropped', 'member row re-judged', 'card2 member row dropped', 'elevation-floor member row dropped',
+                    'card2 + elevation-floor member row dropped')
     msgs, n = [], collections.Counter()
     # pass 1: the per-tier rows (few), checked against the record; the re-pointed sources' new bests to find in pass 2
     per_tier = collections.defaultdict(collections.Counter)
@@ -434,10 +440,9 @@ def check_kept(path, decisions=None):
                     msgs.append(f'K4 {where}: its key {key} is not an OMIT key (nor a per-image one holding its image)')
                 elif key is None and not (r['note'] == DO.IDENTITY_EMPTY_NOTE and (r['batch'], r['identity']) in dropped_ids):
                     msgs.append(f'K4 {where}: neither an OMIT key nor its dropped identity')
-            if kd in ('card2 member row dropped', 'card2 panel dropped') and (r['stokes'], r['tier']) != ('V', '10s'):
+            if kd in ('card2 member row dropped', 'card2 panel dropped', 'card2 + elevation-floor member row dropped',
+                      'card2 + elevation-floor panel dropped') and (r['stokes'], r['tier']) != ('V', '10s'):
                 msgs.append(f'K4 {where}: a Card 2 row of {r["stokes"]} {r["tier"]} (Card 2 acts on 10-s Stokes V only)')
-            if kd in ('elevation-floor member row dropped', 'elevation-floor panel dropped') and r['tier'] != '1min':
-                msgs.append(f'K4 {where}: an elevation-floor row of the {r["tier"]} tier (the floor acts on 1-min rows only)')
             if kd == 'source dropped':
                 ok = ((r['batch'], r['identity']) in dropped_ids if r['note'] == DO.IDENTITY_EMPTY_NOTE
                       else r['note'] in (DO.SOURCE_EMPTY_NOTE, DO.SOURCE_EMPTY_CARD2_NOTE)
@@ -483,7 +488,9 @@ def check_kept(path, decisions=None):
                   'panel dropped': (r['batch'], src, r['stokes'], r['tier'], r['note']),
                   'card2 panel dropped': (r['batch'], src, r['stokes'], r['tier'], r['note']),
                   'elevation-floor member row dropped': (r['batch'], src, r['cand_id'], r['stokes'], r['tier']),
-                  'elevation-floor panel dropped': (r['batch'], src, r['stokes'], r['tier'], r['note'])}[kd]
+                  'elevation-floor panel dropped': (r['batch'], src, r['stokes'], r['tier'], r['note']),
+                  'card2 + elevation-floor member row dropped': (r['batch'], src, r['cand_id'], r['stokes'], r['tier']),
+                  'card2 + elevation-floor panel dropped': (r['batch'], src, r['stokes'], r['tier'], r['note'])}[kd]
             per_tier[kd][kk] += 1
     miss_rj = sorted(t for t in rj_out if not rj_seen[t])
     if miss_rj:
@@ -505,7 +512,11 @@ def check_kept(path, decisions=None):
             'elevation-floor member row dropped': ('elevation-floor member row', lambda x: (x['batch'], x['source'], x['cand_id'],
                                                                                            x['stokes'], x['tier'])),
             'elevation-floor panel dropped': ('elevation-floor panel', lambda x: (x['batch'], x['source'], x['stokes'], x['tier'],
-                                                                                 x['note']))}
+                                                                                 x['note'])),
+            'card2 + elevation-floor member row dropped': ('card2 + elevation-floor member row', lambda x: (
+                x['batch'], x['source'], x['cand_id'], x['stokes'], x['tier'])),
+            'card2 + elevation-floor panel dropped': ('card2 + elevation-floor panel', lambda x: (
+                x['batch'], x['source'], x['stokes'], x['tier'], x['note']))}
     for kd, (rk, kf) in want.items():
         exp = collections.Counter(kf(x) for x in rec if x['kind'] == rk)
         if per_tier[kd] != exp:
@@ -519,9 +530,9 @@ def check_kept(path, decisions=None):
     # per-image predicate and Card 2 are read back here (T4): a kept detection whose image holds an omitted member, or whose
     # key Card 2 flags, refuses
     dg = summ.get('digests') or {}
-    if not all(dg.get(k) for k in ('served', 'kept', 'omitted', 'omitted_cid', 'card2', 'elev1min')):
-        msgs.append('K2 the summary has no served / kept / omitted / card2 / elev1min digests (deep_omission_summary.json written '
-                    'before the served-set fingerprint, Q fix verification N2, before Card 2 or before the 1-min elevation floor, '
+    if not all(dg.get(k) for k in ('served', 'kept', 'omitted', 'omitted_cid', 'card2', 'elevation')):
+        msgs.append('K2 the summary has no served / kept / omitted / card2 / elevation digests (deep_omission_summary.json written '
+                    'before the served-set fingerprint, Q fix verification N2, before Card 2 or before the exact elevation floor, '
                     'exopipe_ops b114ff3): re-run the omit stage')
     seen_keys, n_dup = set(), 0
     D_kept = DO.MultisetDigest()
@@ -564,13 +575,13 @@ def check_kept(path, decisions=None):
                 found.add(t)
     if n_dup > 3:
         msgs.append(f'K2 {n_dup} detection keys kept twice in all')
-    if dg.get('kept') and dg.get('omitted') and dg.get('served') and dg.get('card2') and dg.get('elev1min'):
+    if dg.get('kept') and dg.get('omitted') and dg.get('served') and dg.get('card2') and dg.get('elevation'):
         if D_kept.text() != dg['kept']:
             msgs.append(f'K2 the kept rows\' digest {D_kept.text()[:24]}... is not the summary\'s kept digest '
                         f'{dg["kept"][:24]}... (a kept detection substituted, duplicated, lost or moved to another identity)')
-        if D_kept + DO.MultisetDigest(dg['omitted']) + DO.MultisetDigest(dg['card2']) + DO.MultisetDigest(dg['elev1min']) != \
+        if D_kept + DO.MultisetDigest(dg['omitted']) + DO.MultisetDigest(dg['card2']) + DO.MultisetDigest(dg['elevation']) != \
                 DO.MultisetDigest(dg['served']):
-            msgs.append('K2 the kept rows + the omitted + the Card 2 + the 1-min elevation-floor detections do not reproduce the '
+            msgs.append('K2 the kept rows + the omitted + the Card 2 + the elevation-floor detections do not reproduce the '
                         'served set\'s digest')
     if dg.get('omitted_cid'):
         D_rec = DO.MultisetDigest()
@@ -591,22 +602,40 @@ def check_kept(path, decisions=None):
     else:
         served = DO.read_served(svp)
         omitted = collections.Counter((r['lst'], r['night'], r['band'], r['stokes'], r['tier']) for r in rec
-                                      if r['kind'] == 'detection' and r.get('note') not in (DO.ALSO_CARD2, DO.ALSO_ELEV1MIN))
+                                      if r['kind'] == 'detection' and r.get('note') not in (DO.ALSO_CARD2, DO.ALSO_ELEV))
         want_c = kept_per_key + omitted
         if served != dict(want_c):
             bad = sorted(k for k in set(served) | set(want_c) if served.get(k, 0) != want_c.get(k, 0))
             msgs.append(f'K5 {len(bad)} served counts are not the kept + omitted detections of their key (e.g. {bad[:2]})')
     nk = n['detection kept']
     if not (nk == summ.get('kept') == summ.get('served', -1) - summ.get('omitted', 0) - summ.get('card2', 0)
-            - summ.get('elev1min', 0)):
+            - summ.get('elevation', 0)):
         msgs.append(f'K2 {nk} kept detections != the summary\'s kept {summ.get("kept")} (served {summ.get("served")} - omitted '
-                    f'{summ.get("omitted")} - Card 2 {summ.get("card2")} - 1-min elevation floor {summ.get("elev1min")})')
+                    f'{summ.get("omitted")} - Card 2 {summ.get("card2")} - elevation floor {summ.get("elevation")})')
     if len(kept_ids) != summ.get('identities_kept') or len(kept_ids) + len(dropped_ids) != summ.get('identities'):
         msgs.append(f'K2 identities: {len(kept_ids)} kept + {len(dropped_ids)} dropped vs the summary\'s '
                     f'{summ.get("identities_kept")} kept of {summ.get("identities")}')
     return _fail(msgs, nk, f'kept product: ' + ', '.join(f'{k} {v}' for k, v in sorted(n.items()))
                  + f'; traced to the decisions, the record, the re-judging and the summary beside ({n_img} kept detections on '
                    f'per-image keys read back)')
+
+
+REMOVED_BY_ENTRY = re.compile(r'((?:omit|card2|elevation)(?:;(?:omit|card2|elevation))*) (\d+)(?:;(?=.)|$)')
+
+
+def removed_by_parts(text):
+    """[(words, count)] of a rejudged row's removed_by: production's ';'.join('<words> <n>'), whose words are themselves the
+    ';'-joined removals a member met ('omit', 'card2', 'elevation' - e.g. 'card2;elevation 1;elevation 1', a 10-s Stokes V
+    member Card 2 and the exact floor both remove beside one the floor alone removes). ValueError when the text is not such
+    entries end to end."""
+    out, at = [], 0
+    while at < len(text):
+        m = REMOVED_BY_ENTRY.match(text, at)
+        if not m:
+            raise ValueError(f'removed_by {text!r}: no entry at {at}')
+        out.append((m.group(1), m.group(2)))
+        at = m.end()
+    return out
 
 
 def check_rejudged(path):
@@ -628,13 +657,13 @@ def check_rejudged(path):
         seen.add(k)
         try:
             q0, q1, nm, nr = int(r['qualifies_before']), int(r['qualifies_after']), int(r['n_members']), int(r['n_removed'])
-            parts = [p.rsplit(' ', 1) for p in r['removed_by'].split(';') if p]
+            parts = removed_by_parts(r['removed_by'])
             nrb = sum(int(x[1]) for x in parts)
         except (ValueError, IndexError):
             msgs.append(f'row {i + 2}: unreadable counts {r}')
             continue
         if q0 not in (0, 1) or q1 not in (0, 1) or not 1 <= nr <= nm or nrb != nr or \
-                any(not set(x[0].split(';')) <= {'omit', 'card2', 'elev1min'} for x in parts):
+                any(not set(x[0].split(';')) <= {'omit', 'card2', 'elevation'} for x in parts):
             msgs.append(f'row {i + 2} {k}: qualifies {q0}/{q1}, removed {nr} of {nm}, removed_by {r["removed_by"]!r}')
         if (r['reason_after'] == 'every member removed') != (q1 == 0 and nr == nm and r['routes_after'] == ''):
             msgs.append(f'row {i + 2} {k}: reason {r["reason_after"]!r} with {nr} of {nm} removed')
@@ -687,7 +716,7 @@ def check_served(path):
     else:
         sj = json.load(open(sp))
         # dbc40a6 / b114ff3: the Card 2 detections and the 1-min ones below the elevation floor are not counted as served
-        want = sj.get('served', -1) - sj.get('card2_served', 0) - sj.get('elev1min_served', 0)
+        want = sj.get('served', -1) - sj.get('card2_served', 0) - sj.get('elevation_served', 0)
         if want != tot:
             msgs.append(f'the counts sum to {tot}, the summary\'s served less its Card 2 and elevation-floor detections is {want}')
     return _fail(msgs, tot, f'{len(rows)} (LST, night, band, Stokes, tier) keys, {tot} served detections')
@@ -720,6 +749,36 @@ def coverage_matches_the_table(path, **ctx):
         return _fail([f'the coverage record of {table} is {om.cells_path}, not {path}'], 0, '')
     return _fail([], len(om.cells), f'{len(om.cells)} (LST, band, night, Stokes) cells, {len(om.keys)} OMIT, '
                                     f'{om.decisions} decision rows of {table}')
+
+
+@content_test('omission_floor')
+def listed_rows_are_below_the_floor(path, **ctx):
+    """deep_omission_floor.csv: the below-floor list of deep_omission.csv beside it - the one its coverage record names, every
+    row in a covered cell (wraps/builder_grouping.Omission) - and every row is below the present floor
+    (catalog_sublst.ELEV_FLOOR_DEG) at the exact elevation computed here again from the row's own positions and window times
+    (core/astrometry.elevation_exact_deg), equal to the listed one to 1e-6 deg."""
+    import numpy as np
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import astrometry as A
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    try:
+        om = BG.Omission(path[:-len(BG.FLOOR_SUFFIX)] + '.csv')
+    except BG.Refused as e:
+        return _fail([str(e)], 0, '')
+    if os.path.abspath(om.floor_path) != os.path.abspath(path) or not om.floor_sha256:
+        return _fail([f'the below-floor list of {om.path} is {om.floor_path}, not {path}'], 0, '')
+    rows, msgs = list(om.floor.values()), []
+    lim = float(CFG.catalog_sublst.ELEV_FLOOR_DEG)
+    if rows:
+        t = [A.frame_mid_utc(r['date_obs'], r['date_end']).unix for r in rows]
+        now = [A.elevation_exact_deg([float(r[a]) for r in rows], [float(r[b]) for r in rows], np.array(t))
+               for a, b in (('ra', 'dec'), ('peak_ra', 'peak_dec'))]
+        for r, e, p in zip(rows, *now):
+            if not (abs(e - float(r['elevation_deg'])) < 1e-6 and abs(p - float(r['elevation_peak_deg'])) < 1e-6):
+                msgs.append(f'{r["cand_id"]}: {e:.6f} / {p:.6f} deg, listed {r["elevation_deg"]} / {r["elevation_peak_deg"]}')
+            elif not (e < lim or p < lim) or float(r['floor_deg']) != lim:
+                msgs.append(f'{r["cand_id"]}: {e:.6f} / {p:.6f} deg is not below {lim:g} deg (listed at {r["floor_deg"]})')
+    return _fail(msgs, len(rows), f'{len(rows)} detection(s) below {lim:g} deg listed for {om.path}')
 
 
 def _csv_rows(p):
@@ -785,3 +844,11 @@ def appended_night_extends_its_parent(path, **ctx):
                                          f'cell(s) appended to {par.get("path")} (sha256 {(par.get("sha256") or "")[:12]}); '
                                          f'earlier rows byte-identical; every cell of the night\'s detections and its band '
                                          f'group\'s members proven searched')
+
+
+@content_test('omission_splice')
+def spliced_table_carries_its_rows(path, **ctx):
+    """deep_omission_splice.json: the carried rows byte-equal, the re-rated rows the re-rated table's, the coverage record
+    exactly theirs (deep_omission.splice_check, also the stage's last gate)."""
+    msgs, n, detail = _DO().splice_check(path)
+    return _fail(msgs, n, detail)
