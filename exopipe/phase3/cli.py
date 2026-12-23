@@ -258,6 +258,10 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      'catalog:sublst:allnights': ('catalog', ('--tier', 'sublst', '--stages',
                                                               'preflight,merge,tier-rules,tie-pulsars,conform,fitpos,'
                                                               'select,tie,veto')),
+                     # the same directory filled by copying the LST's finished staged build instead (lib/catalog/
+                     # place_staged): one LST; --place-staged and --place-control are free for this key and checked by the
+                     # stage; only from absent directories, its --out the placing's journal under the catalog root
+                     'catalog:sublst:place': ('catalog', ('--tier', 'sublst', '--stages', 'place')),
                      # the 10-minute switch's re-rate (docs/specs/tenmin_switch.md): the deep omission of ONLY the
                      # re-searched LSTs, each on its rebuilt all-nights catalog (--omit-lst-dir, free for this key and
                      # checked by lib/catalog/deep_omission.splice_key_refusal), every other row of the present grouping's
@@ -316,6 +320,8 @@ BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_ce
 # whole run), no override of a setting and no other --out; a changed setting is a commit.
 DEEP_SWITCH_FIXED = ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'set', 'config', 'ruling_for', 'out')
 BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
+                       # the placing takes its one LST from --lsts alone
+                       'catalog:sublst:place': ('cells', 'scopes', 'exclude_cells', 'stokes'),
                        # the re-rate takes its LSTs from --lsts alone (deep_omission.splice_tenmin checks them)
                        'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes'),
                        # the regroup groups every LST (no --lsts) and both Stokes (regroup_key_refusal checks them)
@@ -334,8 +340,10 @@ BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',)}
 # the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal); the regroup's
 # --group-omission, --group-lst-dir and --group-night-dir (the splice table, every LST's catalog directory, the present
 # grouping's night directories exactly: grouping_stage.regroup_key_refusal); the all-nights rebuild's --sublst-noise-from
-# (a read: the record of noise values, whose md5 config states: tier_sublst.noise_source_refusal).
+# (a read: the record of noise values, whose md5 config states: tier_sublst.noise_source_refusal); the placing's
+# --place-staged and --place-control (reads: the staged build and its control, checked by place_staged.checks).
 BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:allnights': ('sublst_noise_from',),
+                          'catalog:sublst:place': ('place_staged', 'place_control'),
                           'catalog:sublst:omit-splice': ('omit_lst_dir',),
                           'catalog:sublst:regroup': ('group_omission', 'group_lst_dir', 'group_night_dir'),
                           'search:sublst:promote': ('promote_plan',)}

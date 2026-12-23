@@ -730,7 +730,8 @@ def allnights_out_refusal(ctx):
     for p in recs:
         try:
             with open(p) as f:
-                k = json.load(f).get('allow_key')
+                r = json.load(f)
+            k = 'a staged build, placed' if r.get('placed') else r.get('allow_key')
         except (OSError, ValueError) as e:
             k = f'unreadable ({e})'
         if k != ALLNIGHTS_KEY:
@@ -747,8 +748,9 @@ def allnights_out_refusal(ctx):
 def allnights_built_refusal(U):
     """None when the catalog directory ``U`` holds the switch's all-nights rebuild, finished: unit records under
     _records/catalog, every one written under ALLNIGHTS_KEY, a done veto unit among them (the last stage of the key's
-    form), the band-key clamps on record (clamp_record_refusal) and, for a unit of catalog_conform.REBUILD_NOISE_MD5, its
-    conformance judged by the recorded noise values (noise_record_refusal). Else the reason - what the switch's re-rate
+    form), the band-key clamps on record (clamp_record_refusal), for a unit of catalog_conform.REBUILD_NOISE_MD5 its
+    conformance judged by the recorded noise values (noise_record_refusal), and a staged build placed there: its placing
+    finished (placed_refusal). Else the reason - what the switch's re-rate
     (lib/catalog/deep_omission.splice_key_refusal) and regroup (lib/catalog/grouping_stage.regroup_key_refusal) refuse on."""
     recs = sorted(glob.glob(os.path.join(U, '_records', 'catalog', '*.json')))
     if not recs:
@@ -769,7 +771,20 @@ def allnights_built_refusal(U):
                 + ', '.join(other[:4]))
     if not veto:
         return f'{U}: the all-nights rebuild ({ALLNIGHTS_KEY!r}) has not finished its veto stage'
-    return clamp_record_refusal(U, units) or noise_record_refusal(U, units)
+    return clamp_record_refusal(U, units) or noise_record_refusal(U, units) or placed_refusal(U, units)
+
+
+def placed_refusal(U, units):
+    """None when no unit record of ``units`` says that it was placed from a staged build (lib/catalog/place_staged), or when the
+    placing's own record, in the journal they name, is done: its content tests passed at this path. Else the reason."""
+    for u, r in sorted(units.items()):
+        if r.get('placed'):
+            J, unit = str(r['placed'].get('journal')), u.rsplit('.', 1)[0] + '.place'
+            st = (stage_record(J, unit) or {}).get('status')
+            if st != 'done':
+                return (f'{U} was placed from a staged build and its placing is not finished (record {unit} under {J}: {st}): '
+                        f'run the placing again (docs/specs/tenmin_switch.md step 5)')
+    return None
 
 
 # the all-nights stages whose unit record proves the elevation band key was clamped: {stage: (the record's meta key, the done

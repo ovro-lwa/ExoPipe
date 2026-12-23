@@ -1422,11 +1422,24 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
             rows.append(dict(c, new_source='', new_identity_id='', n_detections=0, old_sources=s0, outcome=outcome,
                              verdicts=J[s0].get('judge_confidence', '')))
     by_position = [s0 for s0 in sorted(J0) if s0 in row_of and (not append or {s0, row_of[s0]} & touched_pages)]
+
+    def newer(s0, row):               # why the judgement s0 of page row ``row`` is not carried; a real-type one is named
+        won, was = newest[row], J0[s0].get('judge_confidence', '')
+        return 'not carried: the row has a newer judgement' + (
+            f' - a REAL-TYPE label replaced: {was} by {J0[won].get("judge_confidence", "")} of {won}' if was in REAL_VERDICTS
+            else '')
     for s0 in by_position:
         rows.append(dict(at[s0][0][0], new_source='', new_identity_id='', n_detections=0, old_sources=s0,
                          outcome='placed on page row %s by its position' % row_of[s0] + (
-                             '' if newest[row_of[s0]] == s0 else ', not carried: the row has a newer judgement'),
+                             '' if newest[row_of[s0]] == s0 else ', ' + newer(s0, row_of[s0])),
                          verdicts=J0[s0].get('judge_confidence', '')))
+    # a page row's own judgement that a newer one, placed on the row by its position, replaces: every one, by name
+    own_lost = [row for row, s0 in sorted(newest.items()) if s0 != row and row in J0 and (not append or row in touched_pages)]
+    for row in own_lost:
+        rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=row, outcome=newer(row, row),
+                         verdicts=J0[row].get('judge_confidence', '')))
+    real_replaced = sum(1 for s0 in by_position + own_lost if newest[row_of.get(s0, s0)] != s0
+                        and J0[s0].get('judge_confidence') in REAL_VERDICTS)
     for s0 in placed_conf if not append else ():
         rows.append(dict(at[s0][0][0], new_source='', new_identity_id='', n_detections=0, old_sources=s0,
                          outcome='old merge conflict placed on page row %s by its position' % row_of[s0], verdicts=''))
@@ -1446,7 +1459,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     else:
         _write_csv(rp, CARRY_COLS, rows)
     return dict(judged_old=len(J0), carried=cnt['carried'], conflicts=cnt['conflicts'], unmatched=len(unmatched),
-                real_unmatched=len(real_unmatched), placed_by_position=len(by_position),
+                real_unmatched=len(real_unmatched), placed_by_position=len(by_position), real_replaced=real_replaced,
                 new_identities_touched=len(targets), retracted=cnt['retracted'], unchanged=cnt['unchanged'],
                 judged_on_new_page=cnt['own'], lines=len(raw), between_lines=(len(raw) - since) if append else 0,
                 ambiguous_kept=len(conflicts), conflicts_carried=sum(1 for r in conflicts if r.get('carried_conflict_from')),

@@ -380,6 +380,11 @@ class paths(_Section):
     #                           <SFX>.log and sublst_parentcheck_<LST>.txt of each LST (exact; chain_log_refusal,
     #                           pcheck_refusal). The catalog directory only from absent (allnights_out_refusal)
     #                                                                       enters after its check (a sandbox run, the spec)
+    #   'catalog:sublst:place'  the switch's placing of a finished staged build in the same three directories, by copy (cli.
+    #                           PERHOUR_BACKFILLS; lib/catalog/place_staged): /fast/gh/main/phase3/sublst_catalogs
+    #                           (catalog_/collect_/state_<SFX>, each only from absent, and --out _placing/<SFX>, the journal
+    #                           and the copy until it is renamed). The heavy-stage lock is opened, never created
+    #                                                                       enters after its check (a sandbox run, the spec)
     #   'catalog:sublst:omit-splice'  the switch's re-rate of the re-searched LSTs, every other row carried (cli.
     #                           PERHOUR_BACKFILLS; lib/catalog/deep_omission.splice_tenmin): /data07/gh/phase3/transients/
     #                           deep_omission_sublst_B_switch (--out, deep_omission.default_out; its cache/ and rerated/
