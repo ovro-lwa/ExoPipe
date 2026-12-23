@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""A fake Phase 1 subband, wideband step, Phase 2 and calibration check for tests/test_drive_front.py (the driver's front end,
+"""A fake Phase 1 subband, wideband step and Phase 2 for tests/test_drive_front.py (the driver's front end,
 core/front.py): records only, no data. Called as the front end's programs (front.PHASE1_PROGRAM, WIDEBAND_PROGRAM,
-PHASE2_PROGRAM, CAL_CHECK):
+PHASE2_PROGRAM):
 
     python tests/front_fake_phase.py phase1 --subband 18MHz --lst_label 07h --hour_date 2026-01-03 --run_label Run_X ...
     python tests/front_fake_phase.py wideband --run_dir <Phase 1 root>/07h/2026-01-03/Run_X --defer_email
     python tests/front_fake_phase.py phase2 --lst 07h --date 2026-01-03 --run_label Science_X --defer_email ...
-    python tests/front_fake_phase.py calcheck <state json> <reference table> <plots dir> <bp_ramp.py>
 
 It reads its roots from the environment the front end sets (EXOPIPE_PHASE1_ROOT, EXOPIPE_PHASE2_ROOT,
 EXOPIPE_PHASE2_WORK_ROOT, EXOPIPE_JUPITER_ROOT, EXOPIPE_RAW_ROOT, EXOPIPE_PHASE1_SETTINGS) and does what the plan says for
@@ -23,7 +22,6 @@ wb, p2; the last outcome repeats; absent: 'done'). Outcomes:
   hollow    exit 0 and no record of this attempt (phase1: ATTEMPT.json only; wideband: nothing; phase2: nothing)
   missing   wideband: as done, with 82MHz named in missing_subbands.csv
   extraband wideband: as done, with Green named in wideband_not_formed.csv
-calcheck: prints "OK <the state's bandpass> | fake" when the state's status is 'successful', else "REJECT ...".
 Each call appends one JSON line to calls.jsonl beside the plan: the stage, the attempt, the outcome, argv and the roots.
 """
 import argparse
@@ -47,17 +45,6 @@ def _wjson(path, obj):
 
 def main():
     kind = sys.argv[1]
-    if kind == 'calcheck':
-        state, ref = sys.argv[2], sys.argv[3]
-        st = json.load(open(state))
-        calls = os.path.join(os.path.dirname(os.environ['FRONT_FAKE_PLAN']), 'calls.jsonl')
-        with open(calls, 'a') as f:
-            f.write(json.dumps({'stage': 'cal', 'argv': sys.argv[1:], 'gsi_home': os.environ.get('GSI_HOME')}) + '\n')
-        if st.get('status') == 'successful' and st.get('bandpass'):
-            print(f'OK {st["bandpass"]} | fake (reference {ref})')
-        else:
-            print(f'REJECT {st.get("role")} status={st.get("status")}')
-        return 0
     p = argparse.ArgumentParser()
     for a in ('--subband', '--lst_label', '--hour_date', '--run_label', '--bp_table', '--xy_table', '--run_dir', '--lst',
               '--date', '--phase1_wait_max'):
