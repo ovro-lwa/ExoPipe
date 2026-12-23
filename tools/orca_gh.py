@@ -92,6 +92,20 @@ def _concat_prevalidated(ms_files, work_dir, subband, max_retries=10, **kw):
 _sp.concatenate_ms = _concat_prevalidated
 if hasattr(st, 'concatenate_ms'):
     st.concatenate_ms = _concat_prevalidated
+# ORCA's apply_calibration flags every channel at and above 85 MHz (20 of the 48 channels of the 82 MHz subband). Gregg
+# 2026-12-23: "That step should be disabled" (ledger RULING-20261223-GREGG-DISABLE-85-100MHZ-FLAG-82MHZ-SUBBAND). That one
+# call is skipped; every other flagdata call goes through.
+_orig_flagdata = _sp.flagdata
+
+
+def _flagdata_without_85mhz_cut(*args, **kw):
+    if str(kw.get('spw', '')).startswith('*:85.0~100'):
+        print('[orca_gh] channels at and above 85 MHz kept (no flag by frequency)')
+        return None
+    return _orig_flagdata(*args, **kw)
+
+
+_sp.flagdata = _flagdata_without_85mhz_cut
 try:
     import orca.transform.subband_processing as sp
     if hasattr(sp, 'NVME_BASE_DIR'):
