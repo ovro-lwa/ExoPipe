@@ -278,12 +278,20 @@ def test_hour_end_to_end_partial_refusal():
         r = _cli('drive', 'status', '--all', '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
         assert r.returncode == 0 and ('front done: Phase 1 2/3 done, 1 refused; wideband done; Phase 2 done; copy-out done'
                                       in r.stdout), r.stdout + r.stderr
-        # `drive retry --bp-table` of an hour whose chain ran: no Phase 1 runs again, so the table does not apply
+        # `drive retry --bp-table` of an hour whose chain ran: Phase 1 does not run again, so another table is refused and
+        # nothing is submitted on the products of the first one; the table it has is a retry as without the option
+        n = len(S.calls())
         r = _cli('drive', 'retry', '--epochs', E, '--bp-table', S.xy, '--cores', 'none', '--config', S.cfg)
         assert r.returncode == 0, r.stdout + r.stderr
         out = S.tick()
-        assert f'{E}: --bp-table {S.xy} does not apply: no Phase 1 of its front end runs again' in out, out
+        assert any(l.startswith(f'{E}: not retried with --bp-table {S.xy}: its Phase 1 is done, made with the bandpass table {S.bp};')
+                   for l in out) and not any(l.startswith(f'RETRY {E}') for l in out), out
+        assert S.hour(E)['state'] == 'finished' and len(S.calls()) == n, (S.hour(E), S.calls()[n:])
         assert S.spec()['phase1']['bp_table'] == S.bp and S.hour(E)['bp_table'] == S.bp, S.hour(E)
+        r = _cli('drive', 'retry', '--epochs', E, '--bp-table', S.bp, '--cores', 'none', '--config', S.cfg)
+        assert r.returncode == 0, r.stdout + r.stderr
+        out = S.tick()
+        assert any(l.startswith(f'RETRY {E}: ended done') for l in out) and not any('not retried' in l for l in out), out
     print('  1 an hour end to end (named bandpass table, partial refusal, roots, copy-out, chain): ok')
 
 

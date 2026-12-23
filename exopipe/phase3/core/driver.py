@@ -1529,8 +1529,8 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
     back to waiting, its retries reset; its stage records are kept, so it runs the steps resume_steps names. ``code``
     (`drive retry --code`): its runner job's steps run from that commit from now on (runner.repin_code) - an hour that
     ended not-allowed needs the commit whose allowance lets its steps write. ``bp_table`` (`drive retry --bp-table`): another
-    bandpass table for its Phase 1, while that has made nothing (front.retry); an hour still waiting for its first start only
-    takes the table."""
+    bandpass table for its Phase 1, while that has made nothing (front.retry), else the hour is not retried; an hour still
+    waiting for its first start only takes the table."""
     w = hours.get(epoch)
     if (w and bp_table and w['state'] == 'waiting' and w.get('source') != 'discovered'
             and not (w.get('front') or w.get('job') or w.get('phase1_root'))):
@@ -1554,8 +1554,10 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
             h.setdefault('retention_previous', []).append(h.pop('retention'))
         front.retry(ps, hours, h, bp_table)
         return
-    if bp_table:
-        ps.out(f'{epoch}: --bp-table {bp_table} does not apply: no Phase 1 of its front end runs again')
+    if bp_table and bp_table != h.get('bp_table'):
+        ps.out(f'{epoch}: not retried with --bp-table {bp_table}: its Phase 1 is done, made with the bandpass table '
+               f'{h.get("bp_table") or "of an earlier run"}; `drive retry --epochs {epoch}` without --bp-table goes on with it')
+        return
     r = _runner()
     rec = r.item_state(h['job'], epoch) if h.get('job') else {}
     ks = resume_steps(r.load_job(h['job']), rec) if h.get('job') else []
