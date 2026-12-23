@@ -601,7 +601,9 @@ def test_switched_the_merge_gate():
 
         def ran(ctx, s, cmd, args, *a, **k):
             raise Ran([cmd] + list(args))
-        for n, v, want in (('new', dict(old, V=new), lambda o, U: [wrap, o] + md5 + [U]), ('off', old, lambda o, U: [o, U])):
+        tenmin = CS.merge_runner()                             # the 10-minute tier's own runner around either (merge_tenmin.py)
+        for n, v, want in (('new', dict(old, V=new), lambda o, U: [tenmin, wrap, o] + md5 + [U]),
+                           ('off', old, lambda o, U: [tenmin, o, U])):
             t = os.path.join(d, n)
             ops = os.path.join(t, 'ops', 'p3s3_merge.py')
             names = ('coll', 'state', 'pt', 'recdir', 'src', 'U')
@@ -618,7 +620,7 @@ def test_switched_the_merge_gate():
                     raise AssertionError('the 10-minute merge stage ran no command')
                 except Ran as e:
                     assert e.args[0] == want(ops, ctx.U), e.args[0]
-            assert ops in code and (wrap in code) == (n == 'new') and s.u.meta['size_rule'] == v, code
+            assert ops in code and tenmin in code and (wrap in code) == (n == 'new') and s.u.meta['size_rule'] == v, code
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

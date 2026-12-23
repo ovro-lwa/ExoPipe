@@ -12,6 +12,9 @@ tier must share):
   own scope); or an explicit row for the band scope exists. Per-band rule: Gregg 2026-08-31 (a night bad only above
   50 MHz keeps its Red band).
 - A missing or unreadable file is a HARD REFUSAL, never an empty set (ruling C-09, Gregg 2026-08-11).
+- The list is by NIGHT. A date is asked for as the night 'YYYY-MM-DD' or as a 10-minute window of it 'YYYY-MM-DDTkk' (the
+  dates of the 10-minute tables), which is excluded with its night (``night_of``). Any other form REFUSES: it would match no
+  row, and an excluded cell would read as admitted (FINDING-20261222-EXCLUSION-TEST-NEVER-MATCHES-10-MINUTE-WINDOW-DATES).
 - The scope of a read (``CFG.exclusions.SCOPES``; production coadd_full_pipeline.load_exclusions(scope), exopipe a8b56d3)
   decides which rows count. None, the default (the co-adds, the deep tier, every reader that names no scope), skips the
   rows tagged ``CFG.exclusions.SNAPSHOT_ONLY_TAG`` (DECIDED-20261113-SNAPSHOT-OPEN-ITEMS-LOWSKY-CONFORMANCE-17H22H), so
@@ -45,11 +48,22 @@ import re
 from exopipe.phase3.core.record import Refusal
 
 _LST_RE = re.compile(r'^(\d\d)h$')
+_NIGHT_RE = re.compile('([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T[0-9]{2})?')
 _SQUASH_RE = re.compile(r'[\s_-]+')
 
 
 def _norm_scope(s):
     return str(s).replace('MHz', '').strip()
+
+
+def night_of(date):
+    """The night 'YYYY-MM-DD' of a night or of a 10-minute window 'YYYY-MM-DDTkk'; any other form refuses (module
+    docstring)."""
+    m = _NIGHT_RE.fullmatch(date) if isinstance(date, str) else None
+    if m is None:
+        raise Refusal(f'REFUSING: an exclusion was asked for the date {date!r} - the list is by night, and only YYYY-MM-DD or '
+                      f'a 10-minute window YYYY-MM-DDTkk names one')
+    return m.group(1)
 
 
 def _squash(text):
@@ -205,11 +219,11 @@ class Exclusions:
 
     # ---- the rule -----------------------------------------------------------------------------------------------
     def is_excluded(self, lst, scope, date):
-        fs = _norm_scope(scope)
+        fs, night = _norm_scope(scope), night_of(date)
         if fs in self.band_members:
-            bad = {s for (l, s, d) in self.rows if l == lst and d == date and (l, s, d) not in self.perband}
-            return bool(self.band_members[fs] & (bad - self.subband_only)) or (lst, fs, date) in self.rows
-        return (lst, fs, date) in self.rows
+            bad = {s for (l, s, d) in self.rows if l == lst and d == night and (l, s, d) not in self.perband}
+            return bool(self.band_members[fs] & (bad - self.subband_only)) or (lst, fs, night) in self.rows
+        return (lst, fs, night) in self.rows
 
     def excluded_constituents(self, lst, scope, dates):
         """The subset of ``dates`` excluded for (lst, scope). Non-empty for a master's constituents = the master
@@ -317,8 +331,8 @@ class PerNight:
         self.path = self.snapshot.path
 
     def of(self, lst, date):
-        """The Exclusions of one (LST, night)."""
-        return self.gpu if (lst, date) in self.gpu_cells else self.snapshot
+        """The Exclusions of one (LST, night); ``date`` as is_excluded takes it."""
+        return self.gpu if (lst, night_of(date)) in self.gpu_cells else self.snapshot
 
     def is_excluded(self, lst, scope, date):
         return self.of(lst, date).is_excluded(lst, scope, date)

@@ -542,15 +542,17 @@ def sublst_localizations(path, **ctx):
 
 @content_test('merged_record', name='sublst_no_excluded_epoch')
 def sublst_no_excluded_epoch(path, **ctx):
-    """No row of the sub-LST catalogue on an (LST, band, night) data_decisions.csv excludes now (core/exclusions); > 0 rows."""
+    """The rows of the merged sub-LST catalogue on an (LST, band, night) data_decisions.csv excludes now (core/exclusions),
+    counted by LST, band and night: they pass, because the conformance removes them (the content test of its output refuses
+    one that remains), unless excluded_since.policy is 'refuse-the-attempt'. > 0 rows."""
     if not _is_sublst(path, ctx):
         return _NA
     from exopipe.phase3.core import exclusions
     ex = exclusions.for_tier('sublst')
     hdr, rows = _rows(path)
-    bad = sorted({(r['lst'], r['band'], r['date'][:10]) for r in rows if ex.is_excluded(r['lst'], r['band'], r['date'][:10])})
-    return bool(rows) and not bad, len(rows), (f'{len(rows)} rows, {len(bad)} (LST, band, night) excluded now'
-                                               + (f' e.g. {bad[:3]}' if bad else ''))
+    from exopipe.phase3.lib.catalog import excluded_since as ES
+    bad = ES.rows_by_night(rows, ex)
+    return bool(rows) and (not bad or ES.policy(ES.TIER) == ES.DROP), len(rows), f'{len(rows)} rows; {ES.text(bad)}'
 
 
 @content_test('frame_table', name='sublst_frame_times')

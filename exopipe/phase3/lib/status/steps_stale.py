@@ -3,7 +3,8 @@
 record            run records (DESIGN 5, 11.5; S-G15): a done record is STALE when it was written from a dirty tree, an
                   input fingerprint changed, a config section it hashed changed, a module it imported (exopipe or legacy,
                   incl. the legacy child fingerprint) changed, an output is missing, or - for a cell / epoch unit with an
-                  admitted night set - a night it admitted is excluded now (deep requirement (d)). A record not done is
+                  admitted night set - a night it admitted is excluded now (deep requirement (d); a 10-minute search unit:
+                  the night a per-hour unit searched, every admitted night of a whole-cell one). A record not done is
                   listed with its status (not stale: unfinished). Roots: status.REPORT_ROOT, status.RECORD_ROOTS, --records,
                   and the --out of every job in runner.JOBS_ROOT.
 search_attempt    published deep search attempts that searched a night data_decisions now excludes
@@ -29,6 +30,8 @@ import sys
 from exopipe.phase3.lib.status import steps_common as K
 
 COLUMNS = ('class', 'item', 'kind', 'status', 'reason', 'step', 'root', 'detail')
+_TENMIN_SEARCH = re.compile(r'^sublst-[A-Z0-9]+_(\d\dh)_(\d+MHz|Red|Green|Blue|Full)_[IV](?:_(\d{4}-\d\d-\d\d))?$')
+#   the unit names of lib/search/tier_sublst._unit_name
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -98,10 +101,23 @@ def record_staleness(rec, ex):
     adm = rec.get('admitted') or []
     unit = rec.get('unit') or ''
     if adm and ex is not None:
+        t = _TENMIN_SEARCH.match(unit)
         # <cell>... units, and <stage>_<cell> units (masters: build_23h_23MHz, build-stats_23h_23MHz)
         m = (re.match(r'^(\d\dh)_(\d+MHz|Red|Green|Blue|Full)(?:_|$)', unit)
              or re.match(r'^[a-z][a-z-]*_(\d\dh)_(\d+MHz|Red|Green|Blue|Full)$', unit))
-        if m:
+        if t:                                                # a per-hour unit records the cell's nights, and searched its own
+            from exopipe.phase3.core import exclusions
+            from exopipe.phase3.lib.catalog import excluded_since as ES
+            bad = exclusions.for_tier('sublst').excluded_constituents(t.group(1), t.group(2),
+                                                                      [t.group(3)] if t.group(3) else adm)
+            if bad:
+                why.append(f"searched night(s) excluded now: {','.join(bad[:5])} (" + (
+                    'the catalog drops their rows; the search stands)' if ES.policy('sublst') == ES.DROP else
+                    'the catalog refuses the search: search the cell again)'))
+        elif m:
+            if any('/' in str(n) for n in adm):              # the 10-minute leave-one-out units record '<night>/<subband>'
+                from exopipe.phase3.core import exclusions   # (masters/tier_sublst._loo_unit), admitted by their tier's scope
+                ex, adm = exclusions.for_tier('sublst'), [str(n).split('/', 1)[0] for n in adm]
             bad = ex.excluded_constituents(m.group(1), m.group(2), adm)
             if bad:
                 why.append(f"admitted night(s) excluded now: {','.join(bad[:5])}")

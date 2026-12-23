@@ -158,15 +158,19 @@ record (diffscaleWindows, JSON) gives the hours, the windows, the tables and the
 none, and a later run over fewer hours of the night replaces the night's window record and window columns ('refit' the
 night's reduced folder to rebuild them); a night is the hours of one date.
 
-Excluded hours are computed like any other and carry their exclusion status (design section 1; products of excluded nights are
-allowed, Gregg 2026-10-20).  Inputs that fail a content check are REFUSED (DiffScaleRefusal, exit code 3, a message and no
+EXCLUSIONS (data_decisions.csv): a subband that is excluded for the hour is left out of every fit and window, as it is left out of
+the co-adds and of beam_response's combination, and the record names it (subbands_excluded); its reduced product is made and
+kept (products of excluded nights are allowed, Gregg 2026-10-20).  An hour whose measured subbands are all excluded has no fit.
+An hour that is excluded as a whole while its subbands are not is fitted and marked (hour_excluded_full).
+
+Inputs that fail a content check are REFUSED (DiffScaleRefusal, exit code 3, a message and no
 traceback, also for casacore and JSON errors): nothing is written for that band-hour or hour.  'run' reduces an hour's band-hours
 in memory and places them with the hour's products after the fit (placement.atomic_many); 'refit' fits every hour found in
 folders of reduced products (no peel solutions needed) and writes the same hour products and night tables; 'reduce'
 places its good files together and lists the refused ones (exit code 3).  A REFUSED BAND-HOUR (a failed content check in its
 reduction) is left out of its hour, which is fitted from the remaining subbands; the hour record and the night table list it
 with its input path and reason (refused_subbands), nothing of it is written, and the exit code is 3.  The hour itself is
-refused, with nothing of it written by that run, when its fit refuses or no band-hour survives; an earlier record of a refused
+refused, with no hour product written by that run, when its fit refuses or no band-hour survives; an earlier record of a refused
 hour stays, and the night table reports the refusal and its reason beside that record's values.  A NIGHT whose folder
 holds an hour record of another RECORD_SCHEMA is refused its table and windows, the records named (night_records;
 review 2026-12-09): fit those hours again or move the records out.  That refusal is the night's alone: 'run' and 'refit' log
@@ -191,7 +195,7 @@ import warnings
 
 import numpy as np
 
-STEP_VERSION = "diffractive_scale 1.6 (2026-12-22)"
+STEP_VERSION = "diffractive_scale 1.7 (2026-12-22)"    # 1.7: subbands excluded in data_decisions.csv are left out of the fits
 # The reduction has its own version: a change to the fit alone leaves the reduced products the same product.  1.2 adds ONE
 # array, hour_mean_phasor (reduced schema 2); every array of schema 1 is unchanged, bit for bit (checked array by array on
 # the 30 real band-hours of LST 01h and 03h, 2024-12-22).  Products of 1.0 (schema 1) still give the hourly values.
@@ -459,6 +463,20 @@ def check_subband_frequencies(band, freqs, where):
     return lo, hi
 
 
+def lst_hour_start(t_mjd_s, lst, date, where):
+    """The start (Unix s) of the LST hour that holds the snapshots.  Refuses when their median lies outside the hour: a file
+    under the name of another hour."""
+    from exopipe.common import exclusions
+    mid, hour = np.median(t_mjd_s) - MJD_UNIX_OFFSET_S, exclusions.SIDEREAL_HOUR_UTC_S
+    try:
+        start = min(exclusions.lst_hour_starts(lst, date), key=lambda s: abs(s + hour / 2 - mid))
+    except ValueError as e:
+        _refuse(f'{where}: {e}')
+    if not 0 <= mid - start <= hour:
+        _refuse(f'{where}: the snapshots (median {_mjds_to_iso(np.median(t_mjd_s))}) are not in LST {lst} of {date}')
+    return start
+
+
 def read_peel_file(path):
     """One sky peel-solution file (schema 2), with its sha256, after the content checks.  Refuses (DiffScaleRefusal) on any
     failed check."""
@@ -521,6 +539,7 @@ def read_peel_file(path):
     t = np.asarray(d['times_mjd_seconds'], dtype=float)
     if t.shape != (T,) or not np.all(np.isfinite(t)) or not np.all(np.diff(t) > 0):
         _refuse(f'{path}: times_mjd_seconds must be {T} finite, strictly increasing values')
+    lst_hour_start(t, m.group('lst'), m.group('date'), path)
     if 'n_ms' in meta and int(meta['n_ms']) != T:
         _refuse(f'{path}: metadata n_ms {meta["n_ms"]} but {T} snapshots')
     if d['solved'].dtype != bool or d['converged'].dtype != bool or d['accepted'].dtype != bool:
@@ -809,6 +828,16 @@ def reduce_in_memory(path, out_dir, positions_file=None, positions_cache=None):
     t0 = time.time()
     pf = read_peel_file(path)
     t_read = time.time() - t0
+    dst, raw, summary = reduce_opened(pf, out_dir, positions_file, positions_cache)
+    summary.update(read_s=round(t_read, 2), total_s=round(time.time() - t0, 2))
+    return dst, raw, summary
+
+
+def reduce_opened(pf, out_dir, positions_file=None, positions_cache=None):
+    """``reduce_in_memory`` of a solution file already read (``pf`` = ``read_peel_file``): one read of a 0.6 GB file then
+    serves this reduction and the per-antenna beam response (exopipe/phase1/beam_response.py ``reduce_opened``).  Nothing is
+    written.  Returns (destination path in out_dir, the product's npz bytes, summary)."""
+    path = pf['path']
     key = positions_file or pf['meta'].get('bp_table')
     if positions_cache is not None and key in positions_cache:
         positions = positions_cache[key]
@@ -843,8 +872,7 @@ def reduce_in_memory(path, out_dir, positions_file=None, positions_cache=None):
     dst = os.path.join(out_dir, name)
     raw = _npz_bytes(arrays, dst)
     summary = {'output': dst, 'input': pf['path'], 'band': pf['band'], 'date': pf['date'], 'lst': pf['lst'],
-               'sources': pf['source_names'], 'snapshots': int(len(t)), 'read_s': round(t_read, 2),
-               'total_s': round(time.time() - t0, 2)}
+               'sources': pf['source_names'], 'snapshots': int(len(t))}
     return dst, raw, summary
 
 
@@ -2028,7 +2056,8 @@ def exclusion_status(lst, date, bands, decisions=None, skip=False):
         _refuse(f'exclusion list unreadable ({err}); give --decisions CSV, or --no-exclusions outside the pipeline')
     return {'checked': True, 'fingerprint': e.fingerprint(), 'excluded_subbands': [b for b in bands if e.is_excluded(lst, b, date)],
             'hour_excluded_full': bool(e.is_excluded(lst, 'Full', date)),
-            'note': 'a measurement, not a co-add or a search: excluded hours are computed and marked (design section 1)'}
+            'note': 'an excluded subband is left out of the fits, its reduced product is kept; an hour excluded as a whole (Full) '
+                    'is fitted from its other subbands and marked'}
 
 
 # The hour's headline (_headline): which fit it is ...
@@ -2115,7 +2144,7 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False,
     10-minute block (the design's version; default once per hour).  refused_subbands: the band-hours left out after a refused
     reduction ({band, input, reason}), recorded.  window_input: a dict that receives what the night's 6-hour windows need of
     this hour (night_windows): per source the fitted dT series, per subband the hour-mean phasors and the calibration
-    tables."""
+    tables.  excl: exclusion_status; its excluded subbands are left out here, so out of the windows too."""
     if not reduced:
         _refuse('no reduced products for the hour')
     dates = {r['date'] for r in reduced}
@@ -2126,6 +2155,11 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False,
     if len(set(bands)) != len(bands):
         _refuse(f'a subband given twice: {bands}')
     date, lst = dates.pop(), lsts.pop()
+    left_out = [b for b in bands if b in (excl or {}).get('excluded_subbands', ())]
+    reduced = [r for r in reduced if r['band'] not in left_out]
+    if not reduced:
+        _refuse(f'every measured subband of LST {lst} {date} is excluded by data_decisions.csv ({", ".join(left_out)}): no fit')
+    bands = [r['band'] for r in reduced]
     ai0 = reduced[0]['arrays']['antenna_indices']
     for r in reduced[1:]:
         if not np.array_equal(r['arrays']['antenna_indices'], ai0):
@@ -2228,7 +2262,8 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False,
                              'other fits refused 97% of the refits; the design does not name an alpha test for a refit',
                'found': CENSORED_CALIBRATION_FOUND}}
     from exopipe.common import config as cfg
-    rec['subbands_missing'] = [b for b in cfg.ALL_SUBBANDS if b not in bands]
+    rec['subbands_missing'] = [b for b in cfg.ALL_SUBBANDS if b not in bands + left_out]
+    rec['subbands_excluded'] = left_out
     rec['combined'] = comb
     rec['combined_above_40MHz'] = comb40
     rec['combined_censored_above_40MHz'] = combc
@@ -3136,7 +3171,9 @@ def plot_hour(rec, path):
 def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=False, plot=True, reduced_bytes=None,
              third_order=False, block_instrument_terms=False, refused_subbands=None, window_input=None):
     """Fit one hour from its reduced band-hours.  ``reduced_bytes`` ({path: bytes}): reduced products not yet on disk; they are
-    placed together with the hour's products, so a refusal anywhere leaves nothing of this hour from this run.
+    placed together with the hour's products, so a refusal anywhere leaves nothing of this hour from this run - except when every
+    subband is excluded by data_decisions.csv: then no hour product will exist, and the reduced products are placed before the
+    refusal.
     ``window_input``: a dict that receives what the night's 6-hour windows need of this hour, once its products are placed."""
     reduced_bytes = reduced_bytes or {}
     reduced = [read_reduced(p, reduced_bytes.get(p)) for p in paths]
@@ -3147,6 +3184,8 @@ def fit_hour(paths, out_dir, positions_file=None, decisions=None, no_exclusions=
     bands = [r['band'] for r in reduced]
     excl = exclusion_status(reduced[0]['lst'], reduced[0]['date'], bands, decisions, no_exclusions)
     wi = {} if window_input is not None else None
+    if set(bands) <= set(excl.get('excluded_subbands', ())):
+        place_together(reduced_bytes)
     rec = analyze_hour(reduced, enu, pos_prov, excl, third_order=third_order, block_instrument_terms=block_instrument_terms,
                        refused_subbands=refused_subbands, window_input=wi)
     dsts = write_hour(rec, out_dir, plot=plot, extra=reduced_bytes)
@@ -3182,7 +3221,8 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
     reduction is refused is left out of its hour, which is fitted from the remaining subbands; the record and the night table
     list it (refused_subbands) and nothing of it is written (review 2026-12-08: one bad file lost an hour's 11 good subbands).
     An hour's reduced products and hour products are placed together after its fit, so a refused fit, or an hour with no
-    band-hour left, refuses the hour with nothing of it written by this run; an earlier run's record of the hour stays, and the
+    band-hour left, refuses the hour with nothing of it written by this run (the reduced products are kept when the reason is that
+    every subband is excluded: fit_hour); an earlier run's record of the hour stays, and the
     night table reports the refusal with its reason beside that record's values.  A night that is refused its table and
     windows (night_records) is logged and gets neither from this run; the run goes on with its other nights
     (_finish_night_of_a_run).  Returns the number of refusals (hours and band-hours) when every night got its table;
@@ -3248,7 +3288,7 @@ def run(folders, out_dir, positions_file=None, decisions=None, no_exclusions=Fal
             row = dict(date=date, lst=lst, status='refused', refusal=str(e), reasons=str(e),
                        refused_subbands=json.dumps(bad))
             refused_by_night.setdefault(date, []).append({'lst': lst, 'reason': str(e)})
-            log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
+            log(f'REFUSED hour {lst} {date} (no hour product written by this run): {e}')
         rows_by_night.setdefault(date, []).append(row)
         if n_hour + 1 == len(order) or order[n_hour + 1][0][0] != date:        # the night is complete
             _finish_night_of_a_run(refused_nights, out_dir, date, rows_by_night[date], inputs_by_night.pop(date, []),
@@ -3306,7 +3346,7 @@ def refit(folders, out_dir, positions_file=None, decisions=None, no_exclusions=F
             refused += 1
             row = dict(date=date, lst=lst, status='refused', refusal=str(e), reasons=str(e))
             refused_by_night.setdefault(date, []).append({'lst': lst, 'reason': str(e)})
-            log(f'REFUSED hour {lst} {date} (nothing of it written by this run): {e}')
+            log(f'REFUSED hour {lst} {date} (no hour product written by this run): {e}')
         rows_by_night.setdefault(date, []).append(row)
         if n_hour + 1 == len(order) or order[n_hour + 1][0][0] != date:        # the night is complete
             _finish_night_of_a_run(refused_nights, out_dir, date, rows_by_night[date], inputs_by_night.pop(date, []),
@@ -3464,8 +3504,9 @@ def main(argv=None):
                                            '(the 352 antennas in ITRF); default: the ANTENNA subtable of the bandpass table '
                                            'named in the peel metadata')
         if name in ('fit', 'run', 'refit'):
-            p.add_argument('--decisions', help='data_decisions.csv for the exclusion status (default: the pipeline\'s)')
-            p.add_argument('--no-exclusions', action='store_true', help='record no exclusion status (outside the pipeline)')
+            p.add_argument('--decisions', help='data_decisions.csv for the exclusions (default: the pipeline\'s)')
+            p.add_argument('--no-exclusions', action='store_true', help='leave no subband out and record no exclusion status (outside '
+                                                                        'the pipeline)')
             p.add_argument('--no-plot', action='store_true', help='skip the PNG diagnostic')
             p.add_argument('--third-order', action='store_true',
                            help='fit the nu^-3 term (for study; off by default): per antenna and snapshot, where the antenna '

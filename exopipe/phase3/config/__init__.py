@@ -22,6 +22,7 @@ Where things are
   config/steps/followup.py      `exopipe3 followup`
   config/steps/jupiter.py       `exopipe3 jupiter`
   config/steps/status.py        `exopipe3 status`
+  config/steps/peelqa.py        `exopipe3 peelqa`
   config/steps/notify.py        `exopipe3 notify`
   config/steps/drive.py         `exopipe3 drive`
   config/__init__.py            this file: the machinery (CFG, overrides, hash, describe) - nothing here is a tunable
@@ -667,7 +668,7 @@ def _load_site(cfg):
     return path
 
 
-STEP_CONFIG_MODULES = ('frames', 'flow', 'search', 'catalog', 'forced', 'curves', 'pages', 'serve', 'archive', 'masters', 'dewarp', 'install', 'calibrate', 'hybrid', 'mosaic', 'photometry', 'followup', 'jupiter', 'status', 'notify', 'drive', 'retention')   # exopipe/phase3/config/steps/<step>.py, pipeline order
+STEP_CONFIG_MODULES = ('frames', 'flow', 'search', 'catalog', 'forced', 'curves', 'pages', 'serve', 'archive', 'masters', 'dewarp', 'install', 'calibrate', 'hybrid', 'mosaic', 'photometry', 'followup', 'jupiter', 'status', 'peelqa', 'notify', 'drive', 'retention')   # exopipe/phase3/config/steps/<step>.py, pipeline order
 
 
 def _load_step_configs():
