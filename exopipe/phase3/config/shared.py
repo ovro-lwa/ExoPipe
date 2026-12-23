@@ -332,6 +332,9 @@ class paths(_Section):
     #                           _records/serve; review_hub; review_lists), /lustre/gh/main/phase3/serve (the two-port
     #                           registry) + OPS file /lustre/gh/main/exopipe_ops/sublst_cumulative.log (production's merge
     #                           log)                                                                 enters after its check
+    #   the closing step before the hour's email (runner.CHAIN_FINALLY; it has no tier)
+    #   'peelqa:epoch'          /lustre/gh/main/phase3/peel_qa (paths.PEEL_QA_ROOT: --out; <LST>/<date>/ the reductions, the
+    #                           hour's products and its record, _records/)                            enters after its check
     #   No key: the 10-second tier (not covered by the ruling), `archive push --epochs` (its push class's own key,
     #   archive:<class>), every whole-cell, --parity or injected run.
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a
@@ -343,6 +346,7 @@ class paths(_Section):
     TRANSIENTS_ROOT = '/data07/gh/phase3/transients'             # deep / sub-LST run dirs Run_<label>/
     ARCHIVE_RUN = 'Run_20260909_000000'                          # current Phase 3 archive generation under PHASE3_ARCHIVE_ROOT
     SUBLST_ROOT = '/lustre/gh/main/phase3/sublst'                # sub-LST products (coadd, stacks, search_B, code_frozen)
+    PEEL_QA_ROOT = '/lustre/gh/main/phase3/peel_qa'              # peelqa: <LST>/<date>/ the hour's products and its reductions
     SNAPSHOT_FLEET_OUT = '/lustre/gh/main/exopipe_ops/snapshot_fleet_out'   # snapshot per-cell outputs (production)
     SNAPSHOT_FLOW_ROOT = '/lustre/pipeline/exopipe/phase3/snapshot_flow'
     SNAPSHOT_CUBES_ROOT = '/lustre/pipeline/exopipe/phase3/snapshot_cubes'
@@ -776,7 +780,15 @@ class runner(_Section):
     # {record}; their exit codes are recorded and never change the item's status. The per-hour chain closes with the ONE email
     # of the hour (Gregg 2026-11-12: "one email at the end of Phase 3 that is close to identical to the current one in
     # what is included, just with the transient and forced photometry highlights added").
-    CHAIN_FINALLY = {'epoch': ['notify --epochs {item} --chain-record {record}']}
+    # Before the email, the hour's two measurements from its sky peel solutions (steps/peelqa.py). A closing step, not a
+    # step of the chain: only the email reads its products, so its failure must not stop or hold up any step of the hour, and
+    # it runs whatever the chain's outcome. The email says when it failed, was killed or is not switched on. A closing step
+    # before the last one that keeps dying is given up so that the email is still sent (driver.run_finally), and one that
+    # hangs is stopped (CLOSING_STEP_LIMIT_S).
+    CHAIN_FINALLY = {'epoch': ['peelqa --epochs {item}', 'notify --epochs {item} --chain-record {record}']}
+    # s: the longest one closing step may run under the runner; then it is stopped and the next one (the email) runs. The same
+    # hour as the per-hour driver's closing job (driver.FINALLY_RESOURCES): the largest hour measured took 482 s.
+    CLOSING_STEP_LIMIT_S = 3600
     # Roots a chain's steps read that must be directories on the node running an item (core/runner.py gate R-ROOTS: refused
     # before the first step, naming each root, instead of a step crashing on the missing path; a root the site file's
     # NODE_LOCAL_ROOTS give to another host refuses too). Config names ('section.KEY'), resolved at submit; hosts come only
