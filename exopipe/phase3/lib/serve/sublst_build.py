@@ -1332,7 +1332,8 @@ def switch_back(plan, v, served_now, note, record):
     locks the labels given on the pages of every version served since ``v`` was left (versions.served_since) are placed on the
     page rows of v that show their sources (journals.place_posted) and appended to v's journals, then U is switched to it.
     Nothing is owed: no label can be given between the two. A Refusal before anything is written when a real-type label
-    reaches no page row of v, or several. Returns (the journals, {journal: lines appended}, {version: place_posted's report})."""
+    reaches no page row of v, or several, or one that another label reaches too. Returns (the journals, {journal: lines
+    appended}, {version: place_posted's report})."""
     J, app = list(_CFG().serve.SUBLST_JOURNALS), {}
     with versions.journal_locks(plan.U, J):
         served_now()
@@ -1340,10 +1341,11 @@ def switch_back(plan, v, served_now, note, record):
         lost = [x for p in placed for x in p[3]]
         if lost:
             raise Refusal(f'not switched, nothing written: {len(lost)} real-type label(s) given since version {v.vid} was left '
-                          f'reach not exactly one of its page rows: {"; ".join(lost)}. The way out for each, on the reviewer\'s '
-                          f'word: append to that journal a line with action "retract", scope "source" and the id as source_id '
-                          f'(a merge conflict: to merge_conflicts.jsonl beside it a line with the id and an empty list "verdicts"), '
-                          f'run this again, and label the source on the restored pages when they show it')
+                          f'reach not exactly one of its page rows, or one with different labels: {"; ".join(lost)}. The way '
+                          f'out for each, on the reviewer\'s word: append to that journal a line with action "retract", scope '
+                          f'"source" and the id as source_id (a merge conflict: to merge_conflicts.jsonl beside it a line with '
+                          f'the id and an empty list "verdicts"), run this again, and label the source on the restored pages '
+                          f'when they show it')
         for w, lines, _report, _lost in placed:
             for j, n in journals.append_posted(w.run, v.run, J, lines).items():
                 app[j] = app.get(j, 0) + n

@@ -623,9 +623,12 @@ directories it is made of.
   of the later versions. The regrouping gave some sources another page id, and some ids another source, so each label goes to
   the page row that shows its source: the row that holds the same detections, else the one at the label's position. A label
   that reaches no row, or several, shows on none and is named in the unit's record. If it is a real-type label (real,
-  probably-real, lean-real) the command refuses before it writes anything, and names it with the way out. It also refuses when
-  a version served in between is no longer on disk. After it, start no cumulative build until the cause is settled: the next
-  one serves the new state again.
+  probably-real, lean-real) the command refuses before it writes anything, and names it with the way out. It refuses the same
+  way when two pages with different labels, a real-type one among them, are one page row of the earlier version. It also
+  refuses when a version served in between is no longer on disk. A label that lands on a row more than 5 arcmin from the page
+  it was given on is named in the unit's record with both positions and the detections the two pages share: look at each of
+  them on the restored pages. After the way back, start no cumulative build until the cause is settled: the next one serves
+  the new state again.
 
 ## Readers of the replaced cells
 

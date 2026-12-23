@@ -742,7 +742,13 @@ def _switch_to_unit(run, plan, vid):
             late = {}
             for vid_, by in u.meta['labels_placed'].items():
                 for s0, x in ((s0, x) for ids in by.values() for s0, x in sorted(ids.items())):
+                    far, by = x.get('apart'), (x.get('apart') or {}).get('detections')
                     u.note(f'the label {s0} ({x["label"]}) given on version {vid_}: ' + (
+                        f'on the page row {x["rows"][0]} of version {v.vid}, {far["arcmin"]} arcmin from the labeled page: the '
+                        f'label at RA, Dec {far["label_at"]} deg, the row at {far["row_at"]} deg, found by '
+                        + (f'{len(by)} shared detection(s): {", ".join(by[:3])}' if by else 'position') if far else
+                        f'not on the page row {x["rows"][0]} of version {v.vid}, which keeps the label of another page'
+                        if len(x['rows']) == 1 and x['lines'] else
                         f'on the page row {x["rows"][0]} of version {v.vid}, which shows its source' if len(x['rows']) == 1 else
                         f'on no page of version {v.vid} ({len(x["rows"])} page rows could be its source: {x["rows"]}), kept '
                         + ('in this record only: its id names another source there' if x['lines'] else 'in its journal')))

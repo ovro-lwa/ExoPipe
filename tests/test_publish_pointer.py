@@ -1522,14 +1522,16 @@ def test_design_b_labels():
                                  at=lambda f, root=None: os.path.join(root, rels[f]) if f in rels else None)
 
     def build(B, tag):
-        """a run whose four pages P1..P4 (one detection each, the same in every build) are named P1<tag>..P4<tag>"""
+        """a run whose four pages P1..P4 (one detection each, the same in every build) are named P1<tag>..P4<tag>; the page
+        P3b shows a position 12 arcmin from its detection"""
         write(f'{B}/candidates/V/x.txt', tag)
         write(f'{B}/candidates/I/y.txt', tag)
         write(f'{B}/judgements/queue_V.txt', ''.join(f'P{i}{tag}\n' for i in range(1, 5)))
         for c in ('source_catalogs_V', 'source_catalogs_V_sb'):
             write(f'{B}/{c}/23MHz_sources_survivors.csv', 'source_id,identity_id,band,group_identity_id,ra,dec,'
                   'pos_err_arcsec,best_snr,best_cand_id\n' + ''.join(
-                f'P{i}{tag},P{i}{tag},23MHz,GTV-{i},{80 + 5 * i},30.0,300.0,8.0,V1_05h_2030-01-0{i}T03_23MHz_000{i}\n'
+                f'P{i}{tag},P{i}{tag},23MHz,GTV-{i},{80 + 5 * i},{30.2 if (i, tag) == (3, "b") else 30.0},300.0,8.0,'
+                f'V1_05h_2030-01-0{i}T03_23MHz_000{i}\n'
                 for i in range(1, 5)))
             write(f'{B}/{c}/23MHz_source_members.csv', 'source_id,band,cand_id,det_ra,det_dec,det_date\n' + ''.join(
                 f'P{i}{tag},23MHz,V1_05h_2030-01-0{i}T03_23MHz_000{i},{80 + 5 * i},30.0,2030-01-0{i}T03\n' for i in range(1, 5)))
@@ -1799,7 +1801,9 @@ def test_design_b_labels():
             check('... a label of a page id it does not have on the page row of the same source, and both named',
                   {k: (x['label'], x['rows']) for k, x in u.meta['labels_placed'][last.vid][J].items()} == {
                       'P3b': ('FP', ['P30']), 'P9b': ('retracted', [])}
-                  and any('P3b' in x and 'P30' in x for x in u.notes) and any('P9b' in x and 'no page' in x for x in u.notes),
+                  and any('P3b' in x and 'P30' in x and '12.0 arcmin from the labeled page' in x
+                          and '1 shared detection(s): V1_05h_2030-01-03T03_23MHz_0003' in x for x in u.notes)
+                  and any('P9b' in x and 'no page' in x for x in u.notes),
                   (u.meta.get('labels_placed'), u.notes))
         finally:
             exclusion_gate.scan_server_page, versions.switch = saved, real_switch
@@ -1829,6 +1833,26 @@ def test_design_b_labels():
                 check(f'the way back over a {name} switch that was killed right after the pointer moved: the labels given on the '
                       'version it served are carried back', ended and uc is not None and uc.status == 'done' and u.status == 'done'
                       and versions.served(U).vid == first.vid and shown(U)[0] == want, (ended, u.status, u.reason, shown(U)))
+        finally:
+            exclusion_gate.scan_server_page = saved
+        # nothing given since: the earlier version's journals come back byte for byte, not even written anew
+        exclusion_gate.scan_server_page = lambda pg, R, strict=True, tier=None: types.SimpleNamespace(
+            hits=[], summary=lambda: 'stand-in: 0 rows')
+        try:
+            U, _, B, plan = world('back_plain')
+            post(U, 1, '0', 'one', ts='2020-01-01T00:00:00Z')
+            post(U, 3, '0', ('real', 'FP'), 'merge_conflicts.jsonl', ts='2020-01-01T00:00:00Z')
+            check('a switch, its labels carried', sublst_build.switch_stage(new_run(), plan, seeded(plan, B, 'a')).status == 'done')
+            first = next(x for x in versions.all_versions(U) if x.vid.endswith('-adopted'))
+
+            def files(R):
+                return {os.path.relpath(os.path.join(p, n), R): (read(os.path.join(p, n)), os.stat(os.path.join(p, n)).st_ino)
+                        for p, _d, nn in os.walk(R) if 'judgements' in p for n in nn if n.endswith('.jsonl')}
+            before = files(first.run)
+            u = back(first.vid)
+            check('the way back with no label given since: the labels files of the earlier version are the same, byte for byte',
+                  u.status == 'done' and versions.served(U).vid == first.vid and len(before) >= 2 and files(first.run) == before,
+                  (u.status, u.reason, before, files(first.run)))
         finally:
             exclusion_gate.scan_server_page = saved
         # a parity run: its labels come from the source run, not from the version its own pointer named before
