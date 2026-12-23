@@ -83,6 +83,12 @@ def journal_nonempty(path):
     return os.path.exists(path) and os.path.getsize(path) > 0
 
 
+def _conflicts_nonempty(run, J):
+    """the labels directory J of run holds conflicting verdicts (merge_conflicts.jsonl) - also with an empty journal"""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    return journal_nonempty(os.path.join(run, J, GS.MERGE_CONFLICTS))
+
+
 def deep_carry(old, U, log_path=None, unit=None):
     """Run deep_carry_judgements.py OLD U. Raises Refusal (G18) on its refusals; returns its CARRY lines."""
     for S_ in ('V', 'I'):
@@ -189,13 +195,14 @@ def sublst_journal_snapshot(src_run):
 
 
 def sublst_carry_maps(old_run, new_run):
-    """{Stokes: (old page members of old_run, new identities of new_run)} for the Stokes of every non-empty journal of
-    old_run - the catalogues and member maps a design-B carry reads, loaded BEFORE the journal locks are taken (only the
-    journal read and the append run under them)."""
+    """{Stokes: (old page members of old_run, new identities of new_run)} for the Stokes of every non-empty journal or
+    conflicts file of old_run - the catalogues and member maps a design-B carry reads, loaded BEFORE the journal locks are
+    taken (only the journal read and the append run under them)."""
     out = {}
     for J in _S().SUBLST_JOURNALS:
         S = _sublst_stokes(J)
-        if S not in out and journal_nonempty(os.path.join(old_run, J, 'judgements.jsonl')):
+        if S not in out and (journal_nonempty(os.path.join(old_run, J, 'judgements.jsonl'))
+                             or _conflicts_nonempty(old_run, J)):
             out[S] = (_sublst_old_members(old_run, S), _sublst_new_identities(new_run, S))
     return out
 
@@ -203,9 +210,10 @@ def sublst_carry_maps(old_run, new_run):
 def sublst_carry_journals(src_run, B, snapshot=None, maps=None):
     """Design B: carry each journal of the served run src_run into the build B by member detections (grouping_stage.
     carry_judgements; production's carry report beside each journal: carried, CONFLICT - not carried, reached no new
-    detection). ``snapshot``: the journals' lines read under the journal locks (sublst_journal_snapshot; default: read
-    here); ``maps``: sublst_carry_maps(src_run, B) (default: loaded here). Returns ({journal: counts}, {journal: number of
-    source lines carried}) - the second is where sublst_carry_between starts."""
+    detection), with the unsettled conflicts beside it - also when the journal itself is empty. ``snapshot``: the journals'
+    lines read under the journal locks (sublst_journal_snapshot; default: read here); ``maps``: sublst_carry_maps(src_run,
+    B) (default: loaded here). Returns ({journal: counts}, {journal: number of source lines carried}) - the second is where
+    sublst_carry_between starts."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     out, marks, cache = {}, {}, dict(maps or {})
     for J in _S().SUBLST_JOURNALS:
@@ -213,12 +221,10 @@ def sublst_carry_journals(src_run, B, snapshot=None, maps=None):
         a = os.path.join(src_run, J, 'judgements.jsonl')
         if snapshot is not None:
             lines = snapshot.get(J) or []
-            if not any(x.strip() for x in lines):
-                continue
-        elif not journal_nonempty(a):
-            continue
         else:
-            lines = open(a).read().splitlines()
+            lines = open(a).read().splitlines() if os.path.exists(a) else []
+        if not any(x.strip() for x in lines) and not _conflicts_nonempty(src_run, J):
+            continue
         S = _sublst_stokes(J)
         if S not in cache:
             cache[S] = (_sublst_old_members(src_run, S), _sublst_new_identities(B, S))
@@ -236,17 +242,17 @@ def sublst_carry_between(P, U, marks, maps=None):
     seed carry read) - append_between's design-B counterpart. Every new identity those lines' old pages reach is RE-DERIVED
     from the FULL old journal, in order (review 2026-11-04, F1: classify / retract / classify ends as the last action says; a
     label that now disagrees with a carried one is a CONFLICT row and a retract, never an override); grouping_stage.
-    carry_judgements(append=True). ``maps``: sublst_carry_maps(P, U's version) loaded before the journal locks (default:
-    loaded here, only for a journal with lines after its mark). Returns {journal: counts}."""
+    carry_judgements(append=True), which also carries the unsettled conflicts of P's conflicts file: a journal without new
+    lines is therefore skipped only when that file is empty too (a conflict U already holds is not written twice). ``maps``:
+    sublst_carry_maps(P, U's version) loaded before the journal locks (default: loaded here, only for a journal that is
+    carried). Returns {journal: counts}."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     out, maps = {}, dict(maps or {})
     for J in _S().SUBLST_JOURNALS:
         a = os.path.join(P, J, 'judgements.jsonl')
-        if not os.path.exists(a):
-            continue
-        lines = open(a).read().splitlines()
+        lines = open(a).read().splitlines() if os.path.exists(a) else []
         since = marks.get(J, 0)
-        if not any(l.strip() for l in lines[since:]):
+        if not any(l.strip() for l in lines[since:]) and not _conflicts_nonempty(P, J):
             continue
         S = _sublst_stokes(J)
         if S not in maps:
