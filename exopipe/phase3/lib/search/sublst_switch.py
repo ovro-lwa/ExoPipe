@@ -934,6 +934,41 @@ def _repoint(link, new):
     os.replace(tmp, link)
 
 
+def clear_interrupted(Q):
+    """The links a run stopped inside ONE link change left under a temporary name, cleared before the next run's census (every
+    lease is held). Returns their number. Without this a leftover in a tree still to move refuses every later run ('new since
+    the plan'), one in a moved tree refuses every audit ('quarantined without a manifest row'), and a .<name>.switch_link
+    beside its finished copy gets a copy of its own.
+      .<name>.switch.<pid>.tmp (_repoint): removed when it is a link to the target its row of manifest_links.csv records (the
+        rows are written before the links change); any other stays, and refuses as before;
+      .<name>.switch_link (_self_contain): the copy stands at <name>: removed; nothing stands there: renamed back."""
+    n, made = 0, {}
+    for r in read_csv(os.path.join(Q, 'manifest_links.csv')):
+        d, b = os.path.split(r['link'])
+        made.setdefault(d, set()).add((b, r['new_target']))
+    for d, links in sorted(made.items()):
+        for x in (sorted(os.listdir(d)) if os.path.isdir(d) else ()):
+            m, p = re.fullmatch(r'\.(.+)\.switch\.[0-9]+\.tmp', x), os.path.join(d, x)
+            if m and os.path.islink(p) and (m.group(1), os.readlink(p)) in links:
+                os.unlink(p)
+                n += 1
+    for d in self_contained():
+        for rel, kind, _st, _t in (walk(d) if os.path.isdir(d) else ()):
+            m = re.fullmatch(r'\.(.+)\.switch_link', os.path.basename(rel))
+            if not m or kind != 'link':
+                continue
+            p = os.path.join(d, rel)
+            place = os.path.join(os.path.dirname(p), m.group(1))
+            if not os.path.lexists(place):
+                os.rename(p, place)
+            elif os.path.isdir(place) and not os.path.islink(place):
+                os.unlink(p)
+            else:
+                continue
+            n += 1
+    return n
+
+
 class Mover:
     """Where a path is now, after the moves done so far (the longest moved prefix)."""
 
@@ -996,6 +1031,9 @@ def _apply(u, run, lay, plan, comp, workers):
     Q = lay['QRUN']
     for m in APPENDED:
         whole_lines(os.path.join(Q, m))
+    n = clear_interrupted(Q)
+    if n:
+        u.note(f'{n} link(s) under a temporary name, left by a run stopped inside one link change, cleared')
     rows = census(lay)
     if os.path.exists(os.path.join(Q, 'census_before.csv')):
         # a resumed run: the first census stands (its links found where the moves done so far left them); a link found

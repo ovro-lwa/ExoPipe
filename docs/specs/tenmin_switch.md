@@ -361,8 +361,14 @@ them, so they fail on every 10-minute version. Content test, read-only on the se
     for t in (T.manifest_current, T.folders_cover_catalogs, T.records_current):
         print(t(U + '/page_index/manifest.json', run=U), t.__name__)"
 
+    X3 serve --tier sublst --stages build,views,test
     X3 serve --tier sublst --dry-run
-    X3 serve --tier sublst
+    X3 serve --tier sublst --stages carry,swap,page-index,start,hub,verify,retire
+
+Three commands, not one: the plain `X3 serve --tier sublst` builds and switches in one go. The dry run compares the build
+directory with what is served, so it says "not compared" until the first command has made the build. Read its report: it must
+not say WOULD REFUSE, and its counts of rows and sources removed by the deep-omission rule go to Gregg before the third command
+(R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-ANSWERS).
 
 The merge leaves out the detections of the below-floor list (step 6). The LST runs' detection tables still hold them, while
 no source does; an LST run where a source does was built before step 7, and the merge refuses it. After the merge, no table
@@ -530,12 +536,16 @@ directories it is made of.
   any other combination refuses. A move whose manifest row was not yet written gets its row. Only part A can ask for a look by
   hand, because its copy is made under a temporary name beside the link (.<name>.switch_copy). A copy stopped halfway: the next
   run refuses and names it; move it aside and run the command again. A stop in the instant when the link of a directory
-  (.<name>.switch_link) makes room for its copy: the next run refuses because the link is gone; rename .switch_link back to
-  <name>, move the copy aside, and run the command again.
+  (.<name>.switch_link) makes room for its copy: the next run renames the link back and refuses in the same way. A link left
+  under a temporary name by a stop inside one link change (.<name>.switch.<process id>.tmp) is removed by the next run.
 - During steps 5 to 11: run the same command again; every stage resumes from its records. The served cumulative is untouched.
 - Going back after step 4 is not automated. The manifests (manifest_cells.csv, manifest_catalog.csv, manifest_links.csv,
   manifest_records.csv, manifest_nights_aside.csv) hold every old and new path. A return needs the refactor chat's decision
   and a reviewed script.
+- During step 12: the build, views and test change nothing that is served. The switch moves the served directory into
+  Run_SLSTB.versions and then makes the link. A stop between the two leaves no /data07/gh/phase3/transients/Run_SLSTB: run
+  the third command's `X3 serve` again before anything else, and start no page server of it meanwhile (a start makes the
+  labels directory, and with it the path). The serve moves the directory, with its labels, back first.
 - After step 12: `Run_SLSTB.versions` keeps the earlier cumulative version; the serve step's pointer can be set back to it.
 
 ## Readers of the replaced cells

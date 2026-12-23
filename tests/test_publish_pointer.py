@@ -164,7 +164,26 @@ def test_first_switch_killed():
         killed = killed_at_pointer(U, signal.SIGKILL, False, lambda: versions.switch(U, v, owe=dict(
             design_b=False, marks={}, journals=None, note='test')))
         gone, owed = not os.path.exists(f'{U}/labels.txt'), versions.owed_catchup(U)
-        versions.drop_unmoved(U)
+        os.makedirs(f'{real}/judgements_V')          # a page server started meanwhile makes the path again
+        why = refuses(versions.drop_unmoved, U)
+        check(f'... a {kind} made again meanwhile: refused, the adopted run named, the record kept',
+              why and '-adopted' in why and versions.owed_catchup(U) == owed, why)
+        os.rmdir(f'{real}/judgements_V')
+        os.rmdir(real)
+        second = f'{versions.root_of(U)}/20200101T000000Z-adopted/Run_X'
+        os.makedirs(second)
+        why = refuses(versions.drop_unmoved, U)
+        check(f'... a {kind}, two adopted runs never switched from: refused, neither moved', why and '2 adopted' in why
+              and not os.path.lexists(real) and os.path.isdir(second), why)
+        os.rmdir(second)
+        os.rmdir(os.path.dirname(second))
+        t = threading.Thread(target=versions.drop_unmoved, args=(U,))
+        with versions._lock(versions.root_of(U)):    # the lock a live switch holds
+            t.start()
+            t.join(0.5)
+            waits = t.is_alive() and not os.path.lexists(real)
+        t.join()
+        check(f'... a {kind}: while a switch holds the lock nothing is moved back', waits)
         back = os.path.realpath(U) == real and read(f'{U}/labels.txt') == 'kept' and os.path.islink(U) == (kind == 'link')
         check(f'first switch of a {kind} killed just before the pointer moves: U names nothing and the record says so; '
               'drop_unmoved moves the run back and removes the record', killed and gone and owed and back

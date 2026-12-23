@@ -30,6 +30,7 @@ import contextlib
 import csv
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -503,6 +504,74 @@ def test_resume_at_every_manifest_write():
                 break
     assert len(n) == 8 and min(n.values()) >= 2, n
     assert (n['manifest_cells.csv'], n['manifest_nightcopy.csv'], n['manifest_records.csv']) == (3 * 8, 3 * 6, 3 * 8), n
+
+
+def _stopped_at_link_change(W, plan, nth, when):
+    """A promotion stopped 'before' or 'after' the ``nth`` rename that puts a link in its place (_repoint's os.replace and the
+    two os.rename of a directory's copy), as a kill leaves it. The two names of that rename, or None when it ends before."""
+    real, hit, n = {k: getattr(os, k) for k in ('replace', 'rename')}, [], [0]
+
+    def wrap(name):
+        def f(a, b, *x, **k):
+            if not ('.switch.' in str(a) or str(a).endswith('.switch_copy') or str(b).endswith('.switch_link')):
+                return real[name](a, b, *x, **k)
+            n[0] += 1
+            if n[0] == nth and when == 'after':
+                real[name](a, b, *x, **k)
+            if n[0] == nth:
+                hit.append((str(a), str(b)))
+                raise KeyboardInterrupt('stopped')
+            return real[name](a, b, *x, **k)
+        return f
+    for k in real:
+        setattr(os, k, wrap(k))
+    try:
+        run, u = _promote(W, plan)
+        assert u.status == 'done', (nth, u.status, u.reason)
+        return None
+    except KeyboardInterrupt:
+        return hit[0]
+    finally:
+        for k, v in real.items():
+            setattr(os, k, v)
+
+
+def test_resume_inside_every_link_change():
+    """A promotion stopped inside any one link change: the next run finishes it and no temporary name is left; only a copy
+    under .switch_copy asks for a look by hand, and the run after that finishes. A link of the same form that no manifest row
+    records is not removed: it refuses."""
+    seen = {'done': 0, 'by hand': 0}
+    for what in ((k, h) for k in range(1, 100) for h in ('before', 'after')):
+        with World('linkchange_{}_{}'.format(*what)) as W:
+            lay = W.build()
+            os.symlink(os.path.join(SW.night_dir('23h', '2026-12-09'), 'own.csv'),
+                       os.path.join(W.fp, 'sublst_pages', 'p', 'n09.csv'))
+            os.symlink(f'../19h_{BAND}_I/v110_out/profile.csv', os.path.join(lay['P'], f'19h_{BAND}_V', 'down.csv'))
+            plan = _plan(W)
+            at = _stopped_at_link_change(W, plan, *what)
+            if at is None:
+                break
+            run, u = _run(SW.STAGE_APPLY, W.lus, plan)
+            if u.status != 'done':
+                assert '.switch_copy exists: an interrupted copy' in u.reason and '.switch.' not in at[0], (what, at, u.reason)
+                os.rename(re.search(r'(/\S+\.switch_copy) exists', u.reason).group(1), os.path.join(W.d, 'half'))
+                run, u = _run(SW.STAGE_APPLY, W.lus, plan)
+                seen['by hand'] += 1
+            assert u.status == 'done' and all(t['passed'] for t in u.tests), (what, at, u.status, u.reason)
+            seen['done'] += 1
+            left = [os.path.join(d, r[0]) for d in (lay['P'], lay['Q'], lay['NIGHTS'], W.fp, W.tr) for r in SW.walk(d)
+                    if re.search(r'\.switch(\.[0-9]+\.tmp|_link|_copy)$', r[0])]
+            assert not left, (what, at, left)
+            _all_recorded(W, lay, plan, what)
+    assert seen['done'] >= 30 and seen['by hand'] >= 6, seen
+    with World('linkchange_foreign') as W:
+        lay = W.build()
+        plan = _plan(W)
+        _stopped(W, 'the production cell', 1)
+        p = os.path.join(lay['P'], f'19h_{BAND}_I', '.up.csv.switch.1.tmp')
+        os.symlink('/elsewhere', p)
+        run, u = _run(SW.STAGE_APPLY, W.lus, os.path.join(W.d, 'scratch', 'plan'))
+        assert u.status == 'refused' and 'new since the plan' in u.reason and os.path.islink(p), (u.status, u.reason)
 
 
 def test_a_night_copy_without_its_row_is_read_back():

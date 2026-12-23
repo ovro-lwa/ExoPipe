@@ -1681,7 +1681,7 @@ def _restore_unmoved(U):
     """The run a killed first switch adopted (ADOPTION) moved back to where it was: U names nothing, and one adopted version is
     in no line of the pointer log (a switch logs the version it adopted once the pointer has moved)."""
     real = os.path.realpath(U)
-    if served(U) is not None or os.path.lexists(real):
+    if served(U) is not None:
         return
     log = os.path.join(root_of(U), 'POINTER_LOG.jsonl')
     logged = set()
@@ -1689,6 +1689,10 @@ def _restore_unmoved(U):
         with open(log) as f:
             logged = {json.loads(x).get('adopted') for x in f if x.strip()}
     left = [v for v in all_versions(U) if v.vid.endswith('-adopted') and v.vid not in logged and os.path.isdir(v.run)]
+    if left and os.path.lexists(real):
+        raise Refusal(f'{real} was made again after a first switch was killed: the run it adopted, with its labels, is '
+                      f'{", ".join(v.run for v in left)} - move what is at {real} aside, keep any label in it, and run the serve '
+                      f'again')
     if len(left) > 1:
         raise Refusal(f'{U} names nothing and {len(left)} adopted versions were never switched from '
                       f'({", ".join(v.vid for v in left)}): move the right one back to {real} by hand')
