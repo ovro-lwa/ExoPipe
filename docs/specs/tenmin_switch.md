@@ -124,6 +124,8 @@ Content test: `grep -vc '^#' retry_list.txt` prints 0, and each job formerly lis
    sublst_rebuild_*.sh), by `ps -eo pid,user,args`. The promotion looks on its own node only. The hazard is
    exopipe_ops staged_20261011_frozen_code/sublst_run_lst.sh line 48: its clean-start test passes while a cell is between its
    quarantine and its promotion.
+   The link census of step 3 reads the trees of `SWITCH_CENSUS_ROOTS` on this node. Links to the cells from another node's
+   disks, or from a scratch tree on Lustre, are not in it: they show the new generation after step 4.
 
 Nights that arrive during the pause run afterwards. The STOP file stays in place until step 13.
 
@@ -546,7 +548,9 @@ directories it is made of.
   Run_SLSTB.versions and then makes the link. A stop between the two leaves no /data07/gh/phase3/transients/Run_SLSTB: run
   the third command's `X3 serve` again before anything else, and start no page server of it meanwhile (a start makes the
   labels directory, and with it the path). The serve moves the directory, with its labels, back first.
-- After step 12: `Run_SLSTB.versions` keeps the earlier cumulative version; the serve step's pointer can be set back to it.
+- After step 12: `Run_SLSTB.versions` keeps the earlier cumulative version; the serve step's pointer can be set back to it by
+  `X3 serve --tier sublst --switch-to <version>`. That command has no allowance key yet: the key enters with the publish key
+  (pull request 265), and step 12 does not start before both are there.
 
 ## Readers of the replaced cells
 

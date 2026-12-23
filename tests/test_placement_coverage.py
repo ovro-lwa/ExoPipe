@@ -116,6 +116,8 @@ EXCEPTIONS = {
     ('phase3_i_deep_package_deep.py', '_sweep_stale', 'shutil.move'): (1, MOVED_ASIDE + ' - stale review directories'),
     ('lib/search/sublst_switch.py', '_repoint', 'os.replace'): (
         1, 'stays bare: a symbolic link re-pointed (a new link at a temporary name renamed over it; placement follows links)'),
+    ('lib/search/sublst_switch.py', 'clear_interrupted', 'os.rename'): (
+        1, 'stays bare: a night directory\'s link renamed back from .<name>.switch_link after a stopped run'),
     ('lib/search/sublst_switch.py', '_self_contain', 'os.rename'): (
         2, MOVED_ASIDE + ' - a night directory\'s link to a production cell renamed aside, its verified copy (each file '
            'placed by placement.copy_verified) renamed into its place'),
