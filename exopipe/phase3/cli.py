@@ -251,6 +251,24 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # the per-hour item's delta builds read builder_frozen.json version 5 only): FIRST_RUN step (4) of
                      # lib/catalog/incremental_sublst, `catalog --tier sublst --lsts L --out F_L --stages build,buildv`
                      'catalog:sublst:rebuild': ('catalog', ('--tier', 'sublst', '--stages', 'build,buildv')),
+                     # the 10-minute switch's all-nights rebuild of a re-searched LST in place (docs/specs/tenmin_switch.md,
+                     # route R1): FIRST_RUN step (1) of lib/catalog/incremental_sublst, the stages preflight..veto named
+                     # exactly, into the LST's own catalog directory after its earlier generation was moved into the
+                     # switch's quarantine Run (lib/catalog/tier_sublst.allnights_out_refusal refuses otherwise)
+                     'catalog:sublst:allnights': ('catalog', ('--tier', 'sublst', '--stages',
+                                                              'preflight,merge,tier-rules,tie-pulsars,conform,fitpos,'
+                                                              'select,tie,veto')),
+                     # the 10-minute switch's re-rate (docs/specs/tenmin_switch.md): the deep omission of ONLY the
+                     # re-searched LSTs, each on its rebuilt all-nights catalog (--omit-lst-dir, free for this key and
+                     # checked by lib/catalog/deep_omission.splice_key_refusal), every other row of the present grouping's
+                     # table carried byte for byte (splice_tenmin), into <TRANSIENTS_ROOT>/deep_omission_sublst_B_switch
+                     'catalog:sublst:omit-splice': ('catalog', ('--tier', 'sublst', '--stages', 'omit', '--omit-splice')),
+                     # the 10-minute switch's regroup (docs/specs/tenmin_switch.md): the tier-wide grouping recomputed once
+                     # in regroup mode over every LST's catalog directory and the present grouping's night directories,
+                     # filtered by the splice table (--group-omission, --group-lst-dir and --group-night-dir free for this
+                     # key and checked by lib/catalog/grouping_stage.regroup_key_refusal), into the grouping directory
+                     'catalog:sublst:regroup': ('catalog', ('--tier', 'sublst', '--stages', 'group', '--group-mode',
+                                                            'regroup')),
                      # its table filter, the existing production stage (S-G24), once the rebuild has passed: the frozen
                      # catalog's table_filter.csv + table_inputs.csv for the v2 page re-place (P18)
                      'catalog:sublst:tablefilter': ('catalog', ('--tier', 'sublst', '--stages', 'tablefilter')),
@@ -258,6 +276,12 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # that rebuild writes (lib/pages/tier_sublst.frozen_catalogs), every stage, placed on the
                      # review host as versions of Run_SLST<hh>B: `pages --tier sublst --lsts L --sublst-catalog-frozen`
                      'pages:sublst:replace': ('pages', ('--tier', 'sublst', '--sublst-catalog-frozen')),
+                     # the 10-minute switch's promotion (docs/specs/tenmin_switch.md step P; lib/search/sublst_switch): the
+                     # 324 re-searched cells renamed into production after its cells were moved whole into the switch's
+                     # quarantine Run, the links into them re-pointed, the records copied; the stage alone, every unit of the
+                     # switch (no --cells / --lsts / --stokes); --promote-plan (free for this key) names the read-only plan
+                     # run it checks by sha256 (sublst_switch.load_plan); --out must be paths.SUBLST_ROOT itself
+                     'search:sublst:promote': ('search', ('--tier', 'sublst', '--stages', 'promote')),
                      # THE DEEP SWITCH: the served deep run Run_P3S5 made a versioned run, judged again whole and
                      # switched (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED; answer 8 of R-GREGG-20261222-ELEVEN-
                      # ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS), in run
@@ -292,6 +316,12 @@ BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_ce
 # whole run), no override of a setting and no other --out; a changed setting is a commit.
 DEEP_SWITCH_FIXED = ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'set', 'config', 'ruling_for', 'out')
 BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
+                       # the re-rate takes its LSTs from --lsts alone (deep_omission.splice_tenmin checks them)
+                       'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes'),
+                       # the regroup groups every LST (no --lsts) and both Stokes (regroup_key_refusal checks them)
+                       'catalog:sublst:regroup': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes'),
+                       # the promotion moves the 324 cells of the switch together (sublst_switch.cells), never a selection
+                       'search:sublst:promote': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes'),
                        **{k: DEEP_SWITCH_FIXED for k in (
                            'serve:deep:convert', 'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union',
                            'pages:deep:rebuild', 'serve:deep:switch', 'serve:deep:switch-to', 'serve:deep:restore-pages',
@@ -299,6 +329,16 @@ BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
 # Arguments a form names by their presence, whatever their value: the version --switch-to goes back to is known only when
 # it is needed; lib/serve/deep refuses a name that is no complete sealed version of the run.
 BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',)}
+# Arguments free for one backfill key only, each checked by its stage under that key (never a path the key opens: the
+# stage refuses any value but the exact production directories): the re-rate's --omit-lst-dir LST=DIR (each DIR must be
+# the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal); the regroup's
+# --group-omission, --group-lst-dir and --group-night-dir (the splice table, every LST's catalog directory, the present
+# grouping's night directories exactly: grouping_stage.regroup_key_refusal); the all-nights rebuild's --sublst-noise-from
+# (a read: the record of noise values, whose md5 config states: tier_sublst.noise_source_refusal).
+BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:allnights': ('sublst_noise_from',),
+                          'catalog:sublst:omit-splice': ('omit_lst_dir',),
+                          'catalog:sublst:regroup': ('group_omission', 'group_lst_dir', 'group_night_dir'),
+                          'search:sublst:promote': ('promote_plan',)}
 
 
 def _perhour_key(name, sp, args):
@@ -402,7 +442,8 @@ def _backfill_key(name, sp, args):
     for key, (step, form) in PERHOUR_BACKFILLS.items():
         if step != name:
             continue
-        free = tuple(a for a in BACKFILL_FREE_ARGS if a not in BACKFILL_FIXED_ARGS.get(key, ()))
+        free = tuple(a for a in BACKFILL_FREE_ARGS if a not in BACKFILL_FIXED_ARGS.get(key, ())) \
+            + BACKFILL_KEY_FREE_ARGS.get(key, ())
         shown = BACKFILL_PRESENCE_ARGS.get(key, ())
 
         def compared(ns):

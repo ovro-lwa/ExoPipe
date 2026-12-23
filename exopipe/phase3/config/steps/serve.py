@@ -35,7 +35,9 @@ class serve(_Section):
                                                                                     # reads (mirrors of snapshot_combined_view.py)
                       'SNAPVIEW_FLOOD_FACTOR', 'SNAPVIEW_FLOOD_MIN', 'SNAPVIEW_ALIGN_FAILED', 'SNAPVIEW_ALIGN_HELD',
                       'SNAPVIEW_FP_ALIGN', 'SNAPVIEW_FP_FLOOD',   # the view's default hides: the snapshot chat's ruled content
-                      'RUN_VERSIONS_SUFFIX')                                        # the pointer form (lib/serve/versions.py)
+                      'RUN_VERSIONS_SUFFIX',                                        # the pointer form (lib/serve/versions.py)
+                      'SUBLST_REMOVALS_MATCH_ARCMIN', 'SUBLST_REMOVALS_MATCH_PIXELS',   # the 10-minute served-removals
+                      'SUBLST_REMOVALS_GRID_FILE')                                      # gate's match (tenmin_removals)
 
     # ---- served runs (production product roots, from config.paths; PROTECTED) ----------------------------------------
     RUN_ROOT_KEY = {'deep': 'TRANSIENTS_ROOT',        # /data07/gh/phase3/transients; p3s3_serve_stokes.sh:9
@@ -49,6 +51,24 @@ class serve(_Section):
     SUBLST_LST_RUN = 'Run_SLST{hh}B'        # sublst_cumulative.py:23; sublst_publish_lst.sh:16
     SUBLST_LST_RUN_GLOB = 'Run_SLST[0-9][0-9]B'   # sublst_publish_lst.sh:42; sublst_catalog_publish.sh:96
     SUBLST_BUILD_SUFFIX = '.build'          # sublst_cumulative.sh:15
+    # the 10-minute switch's served-removals gate (lib/serve/tenmin_removals.match): a served row and a new row of the same
+    # LST, window, band and Stokes are the same detection when their search positions (peak_ra, peak_dec) lie within this
+    # radius, any S/N - HALF the band's 10-minute beam FWHM (arcmin): half the median BMAJ of one window image per LST,
+    # band and Stokes (48 per band; 46 at 73MHz), the headers of tenmin_root_x2/<LST>_<band>/subtracted/*_sub_<band>.fits,
+    # read 2026-12-21 (the refactor chat 2026-12-19: "position within half the band's beam FWHM (any S/N)")
+    SUBLST_REMOVALS_MATCH_ARCMIN = {'18MHz': 16.71, '23MHz': 14.06, '27MHz': 12.09, '32MHz': 10.6, '36MHz': 9.47,
+                                    '41MHz': 8.42, '46MHz': 7.66, '50MHz': 7.06, '55MHz': 6.5, '59MHz': 6.16, '64MHz': 5.68,
+                                    '69MHz': 5.37, '73MHz': 5.09, '78MHz': 4.83, '82MHz': 4.7, 'Blue': 5.21, 'Green': 7.18,
+                                    'Red': 10.56}
+    # its second pass (the refactor chat 2026-12-22, the check of the rows not re-detected: near the horizon a 1-2 pixel
+    # shift of the search peak exceeds half a beam): over the rows both sides left unmatched, a pair whose search positions
+    # lie within this many pixels on the band's master grid (or whose served catalog position lies within the radius) is
+    # the same detection, one to one, nearest first; the grid is the celestial WCS of this file under
+    # catalog_sublst.COADD_DIR (the LST's I master of the band). The pixel route admits a pair only within 2 radii of search
+    # separation and with consistent peak fluxes (tenmin_removals.PIXEL_CAP_RADII, FLUX_SIGMA, FLUX_FRACTION; the review of
+    # PR 295, 2026-12-22)
+    SUBLST_REMOVALS_MATCH_PIXELS = 2.0
+    SUBLST_REMOVALS_GRID_FILE = '{lst}_{band}/coadd_final/I_deep_Taper_R0_{band}.fits'
     # ---- run versions and the pointer (lib/serve/versions.py; plan/CUTOVER_REMAINING_20261124.md row 8, CUTOVER_READINESS.md:
     # 333-344): a served run U is a symbolic link to <dir>/<name><RUN_VERSIONS_SUFFIX>/<vid>/<name>, switched by one atomic rename
     # once the new version is sealed; the sub-LST swap places its build as a new version (production instead renames U to

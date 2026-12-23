@@ -75,14 +75,16 @@ class _Cfg:
     """TS.cfg() with the allowance key of the run and the scratch roots (the size rule is the LST's in
     search_sublst.SIZE_RULE_BY_LST, read by size_rule.lst_rule: 03h production's as committed)."""
 
-    def __init__(self, key, root):
-        self.key, self.root = key, root
+    def __init__(self, key, root, troot=None):
+        self.key, self.root, self.troot = key, root, troot        # troot: paths.TRANSIENTS_ROOT (None: production's)
 
     def __enter__(self):
         real, me = TS.cfg(), self
 
         class _P:
             def __getattr__(self, k):
+                if k == 'TRANSIENTS_ROOT' and me.troot:
+                    return me.troot
                 return me.root if k == 'SUBLST_ROOT' else getattr(real.paths, k)
 
         class _C:
@@ -158,18 +160,26 @@ def _recorded_inputs(tree, coadd, stokes):
     return fps
 
 
-def _preflight(root, stokes, ledger_dates, key=TS.PERHOUR_KEY, rec=None, fresh=False, excluded=(), mutate=None):
+_NOT_GROUPED = (TS, 'grouped_night_refusal', lambda *a: (None, 'not grouped (stand-in)', []))   # hermetic: no production read
+
+
+def _preflight(root, stokes, ledger_dates, key=TS.PERHOUR_KEY, rec=None, fresh=False, excluded=(), mutate=None,
+               grouping=None):
     """preflight of the per-hour unit of (CELL, stokes, NIGHT) under a run holding ``key``; ``rec``: kwargs of the unit's
     last record (None: no record; its inputs are the files as they are when it is written); ``excluded``: nights excluded
-    now; ``mutate(root, tree, coadd, stokes)``: a change made after the record. The later gates stop at a stand-in
-    base_size_refusal ('LATER-GATES')."""
+    now; ``mutate(root, tree, coadd, stokes)``: a change made after the record; ``grouping(troot)``: builds a 10-minute
+    grouping under the scratch paths.TRANSIENTS_ROOT ``troot`` and the real grouped-night gate runs (None: a stand-in gate
+    that passes). The later gates stop at a stand-in base_size_refusal ('LATER-GATES')."""
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
     from exopipe.phase3.lib.search import deep_step
     ex = types.SimpleNamespace(admitted=lambda lst, band, nights: [n for n in nights if n not in excluded],
                                excluded_constituents=lambda lst, band, nights: [n for n in nights if n in excluded])
-    with _Cfg(key, root):
+    troot = os.path.join(root, '_transients') if grouping else None
+    with _Cfg(key, root, troot):
         unit, led, tree, coadd = _cell(root, stokes, ledger_dates)
+        if grouping:
+            grouping(troot)
         if rec is not None:
             _record(root, unit, **dict(dict(inputs=_recorded_inputs(tree, coadd, stokes)), **rec))
         if mutate:
@@ -179,7 +189,8 @@ def _preflight(root, stokes, ledger_dates, key=TS.PERHOUR_KEY, rec=None, fresh=F
                       (TS, '_cards', lambda p, *k: {'COADDOP': TS.cfg().search_sublst.MASTER_GEN}),
                       (exclusions, 'for_tier', lambda tier: ex),
                       (NM, 'band_member', lambda *a: None),
-                      (deep_step, 'base_size_refusal', lambda *a, **k: 'LATER-GATES')):
+                      (deep_step, 'base_size_refusal', lambda *a, **k: 'LATER-GATES'),
+                      *(() if grouping else (_NOT_GROUPED,))):
             plan = TS.preflight(types.SimpleNamespace(sublst_arm=None), run, CELL, LST, BAND, stokes, NIGHT)
     return plan, unit, led
 
@@ -356,6 +367,49 @@ def test_run_unit_stands_without_opening_the_unit():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_the_unit_records_a_late_search():
+    """GROUPED_GATE's late search (the grouping holds the night, its night pass read no window of it from the cell): the
+    plan's late_for_grouping is written into the unit's record as meta late_for_grouping (what the audit pass lists); an
+    ordinary append's record carries no such key."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import record
+    late = [dict(night_dir='/t/sublst_nights/03h_B/2024-12-28', manifest='/t/m.json', manifest_sha256='ab' * 32,
+                 view_rows=[10, 0])]
+    for with_late in (True, False):
+        d = _scratch()
+        try:
+            pub = os.path.join(d, 'out', 'search_B', f'{CELL}_I')
+
+            def preflight(args, run, cell, lst, band, stokes, date):
+                p = dict(_stand_plan(pub), stand='', refuse='STUB: refused by a later gate')
+                if with_late:
+                    p['late_for_grouping'] = late
+                return p
+            names = dict(preflight=preflight, lease_root=lambda out_root: os.path.join(out_root, '_leases'),
+                         make_lease=lambda *a, **k: None, wait_free=lambda *a, **k: None, products=lambda *a, **k: [])
+            saved = {k: getattr(TS, k) for k in names}
+            run = record.Run('search', ['test'], os.path.join(d, 'out'), CFG, config_sections=None)
+            for k, v in names.items():
+                setattr(TS, k, v)
+            try:
+                args = types.SimpleNamespace(sublst_arm='B', replay_attempt=None, sublst_keep_attempt=False)
+                TS.run_unit(args, run, CELL, LST, BAND, 'I', NIGHT, ['detect', 'publish'], os.path.join(d, 'work'))
+            finally:
+                for k, v in saved.items():
+                    setattr(TS, k, v)
+            u = run.units[-1]
+            assert u.status == 'refused', (u.status, u.reason)
+            p = record.record_path(os.path.join(d, 'out'), 'search', TS._unit_name('B', CELL, 'I', NIGHT))
+            with open(p) as fh:
+                meta = json.load(fh)['meta']
+            if with_late:
+                assert u.meta.get('late_for_grouping') == late and meta.get('late_for_grouping') == late, meta
+            else:
+                assert 'late_for_grouping' not in u.meta and 'late_for_grouping' not in meta, meta
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def _append_preflight(root, stokes, rec_rule):
     """preflight of the per-hour append of (CELL, stokes, NIGHT) (no record of the unit, the night not yet in the published
     attempt) with the REAL size gate (deep_step.base_size_refusal): the published attempt searched under ``rec_rule``
@@ -374,7 +428,7 @@ def _append_preflight(root, stokes, rec_rule):
         with _patched((TS, '_windows', lambda t, b, S: OTHER + WINDOWS),
                       (TS, '_cards', lambda p, *k: {'COADDOP': TS.cfg().search_sublst.MASTER_GEN}),
                       (exclusions, 'for_tier', lambda tier: ex), (NM, 'band_member', lambda *a: None),
-                      (TS, 'gate_population_refusal', lambda *a, **k: 'LATER-GATES')):
+                      (TS, 'gate_population_refusal', lambda *a, **k: 'LATER-GATES'), _NOT_GROUPED):
             return TS.preflight(types.SimpleNamespace(sublst_arm=None), run, CELL, LST, BAND, stokes, NIGHT)
 
 
@@ -410,8 +464,183 @@ def test_the_append_takes_the_size_rule_of_its_lst():
         LST, CELL = keep
 
 
+_READ = object()                       # _grouping's default view: the night pass read the cell's windows of the night
+
+
+def _night_dirs(troot):
+    """NIGHT_DIR of (LST, night) under the scratch TRANSIENTS_ROOT ``troot``"""
+    c = TS.cfg()
+    return lambda L, n: c.catalog_sublst.NIGHT_DIR.format(transients_root=troot, lst=L, arm=c.catalog_sublst.ARM, night=n)
+
+
+SECOND = NIGHT + '.b'                  # _grouping(second=...): the V run's other night directory of NIGHT
+
+
+def _grouping(nights=(), status='done', stokes=('I', 'V'), raw=None, extra_dirs=(), gate_raw=None, input_nights=None,
+              other_lst_nights=(), view=_READ, view_raw=None, listed=True, second=None):
+    """A builder (for _preflight's ``grouping``) of a 10-minute grouping under the scratch paths.TRANSIENTS_ROOT: one group
+    run record of ``stokes`` (status ``status``) whose input_nights are the night directories (catalog_sublst.NIGHT_DIR) of
+    ``nights`` of LST plus ``other_lst_nights`` of 04h, each with its gate record frozen_state.json ({'night': n}; ``gate_raw``:
+    that text instead, for NIGHT's) and, for NIGHT of LST, its night view manifest _side/night_view/night_view.json whose
+    jobs are ``view`` ({job: [rows, rows of the night]}; default: both Stokes of CELL read with 4 image rows of the night;
+    ``view_raw``: that text instead); ``input_nights``: recorded as given instead; ``raw``: a second record file with this
+    text; ``extra_dirs``: night directories of LST that exist but no grouping run took; ``listed`` False: the record has no
+    input_nights key. ``second`` ({job: [rows, rows of the night]}): the I and V runs are two records, and the V run's
+    night directory of NIGHT is another one (NIGHT_DIR of SECOND, frozen_state night NIGHT) whose view is ``second``.
+    ``stokes`` empty: no group record and no grouping directory."""
+    def build(troot):
+        from exopipe.phase3.lib.catalog import grouping_stage as GS
+        c = TS.cfg()
+        os.makedirs(troot, exist_ok=True)
+        nd = lambda L, n: c.catalog_sublst.NIGHT_DIR.format(transients_root=troot, lst=L, arm=c.catalog_sublst.ARM, night=n)
+        pairs = []
+        for L, n in [(LST, n) for n in nights] + [('04h', n) for n in other_lst_nights] + [(LST, n) for n in extra_dirs]:
+            D = nd(L, n)
+            _touch(os.path.join(D, 'frozen_state.json'), gate_raw if (gate_raw is not None and n == NIGHT and L == LST)
+                   else json.dumps(dict(night=n, lst=L)))
+            if n == NIGHT and L == LST and (view is not None or view_raw is not None):     # view=None: no manifest
+                jobs = {f'{CELL}_{S}': [10, 4] for S in 'IV'} if view is _READ else view
+                _touch(os.path.join(D, '_side', 'night_view', 'night_view.json'), view_raw if view_raw is not None else
+                       json.dumps(dict(night=n, mode='night', lst=L, jobs={j: dict(records={'v_deep_images.csv': r})
+                                                                            for j, r in jobs.items()})))
+            if n not in extra_dirs:
+                pairs.append([L, D])
+        if not stokes:
+            return
+        rdir = os.path.join(GS.sublst_dir(c), '_records', 'catalog')
+
+        def rec(name, st, prs):
+            meta = dict(stage=GS.STAGE, stokes=list(st))
+            if listed:
+                meta['input_nights'] = prs if input_nights is None else input_nights
+            _touch(os.path.join(rdir, name), json.dumps(dict(status=status, finished='2026-12-20T00:00:00Z',
+                                                            unit='group_sublst', meta=meta)))
+        if second is None:
+            rec('group_sublst.json', stokes, pairs)
+        else:
+            D2 = nd(LST, SECOND)
+            _touch(os.path.join(D2, 'frozen_state.json'), json.dumps(dict(night=NIGHT, lst=LST)))
+            _touch(os.path.join(D2, '_side', 'night_view', 'night_view.json'), json.dumps(dict(
+                night=NIGHT, mode='night', lst=LST, jobs={j: dict(records={'v_deep_images.csv': r})
+                                                          for j, r in second.items()})))
+            rec('group_sublst.json', ('I',), pairs)
+            rec('group_sublst_v.json', ('V',), [p for p in pairs if p != [LST, nd(LST, NIGHT)]] + [[LST, D2]])
+        if raw is not None:
+            _touch(os.path.join(rdir, 'zz_other.json'), raw)
+    return build
+
+
+def test_the_append_of_a_grouped_night_refuses():
+    """epoch.not_grouped_elsewhere (PR 295): the per-hour append of a night the 10-minute grouping holds from a night
+    directory REFUSES when that directory's night pass read windows of the night from the cell while the published image
+    ledger holds no window of it - named: the LST, the night, the night directory, its view manifest, the ledger, the audit
+    pass. EVERY night directory of the night is judged (the I and V runs' lists may differ). A latest group run that is not
+    done does not refuse by itself: the night is judged by its recorded input_nights and the LST's night directory of the
+    night on disk. A late search (the night pass read no window from the cell) passes and the plan carries
+    late_for_grouping (each night directory, its manifest and sha256); an ordinary append carries none. A grouped night the
+    ledger holds is the dup gates' (stand or refuse) and never reaches this gate; every LST alike (no list)."""
+    import hashlib
+    mp_of = lambda D: os.path.join(D, '_side', 'night_view', 'night_view.json')
+    R0 = {f'{CELL}_I': [10, 0], f'{CELL}_V': [10, 4]}
+    for name, grp, ledger, rec, want, late_in in [
+            ('grouped, not in the ledger', _grouping(nights=(NIGHT, '2024-12-26')), [], None, 'grouped', ()),
+            ('grouped, the night pass read no window of the cell', _grouping(nights=(NIGHT,), view=R0), [], None,
+             f'read a window of it from {CELL}_I (no image row of the night in', ((NIGHT, [10, 0]),)),
+            ('grouped, the cell not in the night view', _grouping(nights=(NIGHT,), view={f'{CELL}_V': [10, 4]}), [], None,
+             f'read a window of it from {CELL}_I (absent from', ((NIGHT, None),)),
+            ('two directories: the V run\'s read the cell', _grouping(nights=(NIGHT,), view=R0, second={f'{CELL}_I': [8, 3]}),
+             [], None, 'grouped:' + SECOND, ()),
+            ('two directories: the I run\'s read the cell', _grouping(nights=(NIGHT,), second={f'{CELL}_I': [8, 0]}),
+             [], None, 'grouped', ()),
+            ('two directories, neither read the cell', _grouping(nights=(NIGHT,), view=R0, second={f'{CELL}_I': [8, 0]}),
+             [], None, 'from 2 night director(ies)', ((NIGHT, [10, 0]), (SECOND, [8, 0]))),
+            ('not done: its listed night directory read the cell', _grouping(nights=(NIGHT,), status='refused'), [], None,
+             'grouped', ()),
+            ('not done, unlisted: the night directory on disk read the cell',
+             _grouping(status='refused', listed=False, extra_dirs=(NIGHT,)), [], None, 'grouped', ()),
+            ('not done: no night directory of the night', _grouping(nights=('2024-12-26',), status='refused'), [], None,
+             f'has no night directory of {NIGHT} on disk', ()),
+            ('done, unlisted: the record alone decides', _grouping(listed=False, extra_dirs=(NIGHT,)), [], None,
+             f'holds no night of {LST}', ()),
+            ('grouped, in the ledger, own record', _grouping(nights=(NIGHT,)), WINDOWS, {}, 'stand', ()),
+            ('grouped, in the ledger, no own record', _grouping(nights=(NIGHT,)), WINDOWS, None, 'dup', ()),
+            ('not grouped: other nights of the LST', _grouping(nights=('2024-12-26',)), [], None,
+             f'1 night director(ies) of {LST}, none of them of {NIGHT}', ()),
+            ('not grouped: no night of the LST', _grouping(other_lst_nights=(NIGHT,)), [], None, f'holds no night of {LST}',
+             ()),
+            ('no grouping yet', _grouping(stokes=()), [], None, 'no grouping yet', ())]:
+        d = _scratch()
+        try:
+            plan, _unit, led = _preflight(d, 'I', ledger, rec=rec, grouping=grp)
+            gates = {g[0]: g for g in plan['gates']}
+            r = plan['refuse'] or ''
+            nd = _night_dirs(os.path.join(d, '_transients'))
+            if want.startswith('grouped'):
+                D = nd(LST, want.split(':', 1)[1] if ':' in want else NIGHT)
+                assert not gates[TS.GROUPED_GATE][1] and gates['epoch.not_yet_searched'][1], (name, plan['gates'])
+                for part in (TS.GROUPED_GATE, f'{LST} {NIGHT}', f'night directory {D},', led, 'audit pass', 'REFUSING',
+                             f'{CELL}_I', 'image row(s) of the night', mp_of(D)):
+                    assert part in r, (name, part, r)
+                assert ('latest run not done' in r) == ('not done' in name), (name, r)
+            elif want == 'stand':
+                assert plan['stand'] and not r and TS.GROUPED_GATE not in gates, (name, r)
+            elif want == 'dup':
+                assert 'already in the published attempt' in r and TS.GROUPED_GATE not in gates, (name, r)
+            else:
+                assert r == 'LATER-GATES' and gates[TS.GROUPED_GATE][1] and want in gates[TS.GROUPED_GATE][2], \
+                    (name, r, gates.get(TS.GROUPED_GATE))
+            if late_in:
+                exp = []
+                for n, rows in late_in:
+                    with open(mp_of(nd(LST, n)), 'rb') as fh:
+                        exp.append(dict(night_dir=nd(LST, n), manifest=mp_of(nd(LST, n)),
+                                        manifest_sha256=hashlib.sha256(fh.read()).hexdigest(), view_rows=rows))
+                assert plan.get('late_for_grouping') == exp, (name, plan.get('late_for_grouping'), exp)
+                assert 'late_for_grouping' in gates[TS.GROUPED_GATE][2], (name, gates[TS.GROUPED_GATE])
+            else:
+                assert 'late_for_grouping' not in plan, (name, plan.get('late_for_grouping'))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    with _Cfg(TS.PERHOUR_KEY, '/nonexistent'):                       # another arm: no grouping reads its cells
+        why, detail, late = TS.grouped_night_refusal(LST, NIGHT, 'A', '/x/v_deep_images.csv', f'{CELL}_I')
+        assert why is None and 'not the catalog' in detail and late == [], detail
+
+
+def test_an_unreadable_grouping_refuses_the_append():
+    """epoch.not_grouped_elsewhere fails closed: whether the grouping holds the night cannot be told -> REFUSED, never
+    passed: TRANSIENTS_ROOT not visible; a grouping record that is not JSON (never skipped); input_nights that are present
+    but not [LST, directory] pairs; a group run of one Stokes only; night directories of the LST with no
+    grouping record; a grouped night directory of the LST whose frozen_state.json cannot be read; for the night, a night
+    view manifest that is missing, unreadable, of another night, or whose job entry is malformed."""
+    for name, grp, want in [
+            ('TRANSIENTS_ROOT not visible', lambda troot: None, 'is not visible'),
+            ('a record that is not JSON', _grouping(nights=('2024-12-26',), raw='{not json'), 'cannot be read'),
+            ('input_nights malformed', _grouping(input_nights=[[LST]]), 'not a list of'),
+            ('input_nights not a list', _grouping(input_nights={'03h': 'x'}), 'not a list of'),
+            ('one Stokes only', _grouping(nights=('2024-12-26',), stokes=('I',)), 'Stokes I only'),
+            ('night dirs, no grouping', _grouping(stokes=(), extra_dirs=('2024-12-26',)), 'a grouping is expected'),
+            ('gate record unreadable', _grouping(nights=(NIGHT,), gate_raw='{x'), 'which night it holds cannot be told'),
+            ('night view manifest unreadable', _grouping(nights=(NIGHT,), view_raw='{x'), 'cannot be read'),
+            ('night view manifest missing', _grouping(nights=(NIGHT,), view_raw=None, view=None), 'cannot be read'),
+            ('night view of another night', _grouping(nights=(NIGHT,), view_raw=json.dumps(dict(
+                night='2024-12-26', mode='night', jobs={}))), 'not the night view of'),
+            ('night view job malformed', _grouping(nights=(NIGHT,), view={f'{CELL}_I': 'x'}), 'not [rows, rows of'),
+            ('night view job without records', _grouping(nights=(NIGHT,), view_raw=json.dumps(dict(
+                night=NIGHT, mode='night', jobs={f'{CELL}_I': {}}))), 'KeyError')]:
+        d = _scratch()
+        try:
+            plan, _unit, _led = _preflight(d, 'I', [], grouping=grp)
+            g = {x[0]: x for x in plan['gates']}.get(TS.GROUPED_GATE)
+            r = plan['refuse'] or ''
+            assert g and not g[1] and want in r and TS.GROUPED_GATE in r and 'REFUSING' in r, (name, r)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 TESTS = [test_own_done_rules, test_preflight_stands_only_with_every_window_and_the_own_record,
-         test_run_unit_stands_without_opening_the_unit, test_the_append_takes_the_size_rule_of_its_lst]
+         test_run_unit_stands_without_opening_the_unit, test_the_unit_records_a_late_search,
+         test_the_append_takes_the_size_rule_of_its_lst,
+         test_the_append_of_a_grouped_night_refuses, test_an_unreadable_grouping_refuses_the_append]
 
 
 def main():

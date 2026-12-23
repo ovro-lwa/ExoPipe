@@ -2405,11 +2405,12 @@ def dir_cells(D, reader):
 
 
 def tenmin_table(lsts, out_csv, rdir=None, cache_dir=None, seed_dir=None, reader=None, frame_rms=None, lst_dirs=None,
-                 cells=False):
+                 cells=False, floor=False):
     """The 10-minute decision table of ``lsts`` into ``out_csv`` - what the cumulative merge reads (SUBLST_DEEP_OMISSION).
     Window-rms caches: the stage's own under ``cache_dir`` (window_rms_<LST>.csv, written), production's under ``seed_dir``
     (read only). lst_dirs ({LST: directory}, --omit-lst-dir): the detections rated for those LSTs instead of the published
-    runs. cells: also write the table's coverage record (tenmin_cells; recs.cells = (path, sha256, number of cells)).
+    runs. cells: also write the table's coverage record (tenmin_cells; recs.cells = (path, sha256, number of cells)); floor: and
+    the below-floor list of the directories rated (floor_list; recs.floor = its record).
     Returns (rows, TenminRecords). G1 the refusal record; G2 an LST without its detections; G13 (tenmin_cells)."""
     c = _c()
     rdir = rdir or c.REFUSALS
@@ -2428,11 +2429,14 @@ def tenmin_table(lsts, out_csv, rdir=None, cache_dir=None, seed_dir=None, reader
         rows += decide_tenmin(L, rdir=rdir, recs=recs, reader=reader)
     record_unmoved(g1b, 'the 10-minute decision table')
     write_decisions(out_csv, rows, TIER_TENMIN)
-    recs.cells = None
+    recs.cells = recs.floor = None
     if cells:
         from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
         n = tenmin_cells(lsts, recs, reader)
-        p, sha = BG.write_cells(out_csv, n)
+        data = None
+        if floor:
+            data, recs.floor = floor_list([(L, recs.run_dir(L), 'taken in') for L in lsts], reader=reader)
+        p, sha = BG.write_cells(out_csv, n, floor=data)
         recs.cells = (p, sha, len(set(n) | {(r['lst'], r['band'], r['night'], r['stokes']) for r in rows}))
     return rows, recs
 
@@ -2445,11 +2449,13 @@ def tenmin_served_of(recs):
     return f
 
 
-def run_tenmin(lsts, out, rdir=None, seed_dir=None, u=None, label='omit', frame_rms=None, lst_dirs=None):
+def run_tenmin(lsts, out, rdir=None, seed_dir=None, u=None, label='omit', frame_rms=None, lst_dirs=None, floor=False):
     """The 10-minute stage on the published LST runs of ``lsts`` (``lst_dirs``, --omit-lst-dir: those LSTs' catalog
     directories instead): the decision table, its coverage record, the detections the cumulative merge's drop removes (their
     record) into ``out``. Window rms: production's cache catalog_omission.TENMIN_RMS_CACHE_SEED is read as a seed
-    (``seed_dir`` '' = none); the stage's own cache under <out>/cache. Returns the summary dict."""
+    (``seed_dir`` '' = none); the stage's own cache under <out>/cache. floor: with the below-floor list of the directories rated
+    (floor_list) - what the stage gives when the present grouping's table has one, so that a full table made after the switch
+    keeps its floor (run; a grouping refuses to go back to a table without). Returns the summary dict."""
     c = _c()
     rdir = rdir or c.REFUSALS
     reader = Reader()
@@ -2457,7 +2463,7 @@ def run_tenmin(lsts, out, rdir=None, seed_dir=None, u=None, label='omit', frame_
     seed_dir = c.TENMIN_RMS_CACHE_SEED if seed_dir is None else (seed_dir or None)
     os.makedirs(out, exist_ok=True)
     rows, recs = tenmin_table(lsts, os.path.join(out, 'deep_omission.csv'), rdir=rdir, cache_dir=os.path.join(out, 'cache'),
-                              seed_dir=seed_dir, reader=reader, frame_rms=frame_rms, lst_dirs=lst_dirs, cells=True)
+                              seed_dir=seed_dir, reader=reader, frame_rms=frame_rms, lst_dirs=lst_dirs, cells=True, floor=floor)
     OM, why = omitted_keys(rows), why_of(rows)
     absent = absent_gate(rows, tenmin_served_of(recs))
     rules = tenmin_rule_check(lsts)                     # G12: each LST's jobs searched under its configured size rule
@@ -2472,7 +2478,7 @@ def run_tenmin(lsts, out, rdir=None, seed_dir=None, u=None, label='omit', frame_
                 absent_with_served=len(absent), window_rms=dict(sorted(recs.n.items())), rms_cache_seed=seed_dir,
                 rated=dict((L, recs.run_dir(L)) for L in lsts), lst_dirs=dict(recs.lst_dirs),
                 cells=dict(path=recs.cells[0], sha256=recs.cells[1], cells=recs.cells[2]),
-                seconds=round(time.time() - t0, 1))
+                seconds=round(time.time() - t0, 1), **(dict(floor=recs.floor) if recs.floor else {}))
     _write_summary(out, summ, n_det + n_rjm, 'decision table %s; %d (lst, band, night, Stokes) omitted; %d sources re-judged out'
                    ' (%d member rows)' % (os.path.join(out, 'deep_omission.csv'), len(OM), len(rej), n_rjm))
     if u is not None:
@@ -2828,7 +2834,7 @@ def append_night(parent, lst, night, night_dir, out, search_out=None, label=None
         fh.write(data + buf.getvalue().encode('utf-8'))
     counts = {k: int(v or 0) for k, v in P.detections.items()}
     counts.update(mine)
-    BG.write_cells(table, counts)
+    BG.write_cells(table, counts, floor=P.floor_data)      # the parent's below-floor list with it, unchanged (Omission.extends)
     try:
         V = BG.Omission(table)
     except BG.Refused as e:
@@ -2858,9 +2864,9 @@ def carry_night(parent, lst, night, record, out):
     """THE VERDICTS OF AN APPENDED NIGHT, CARRIED to another decision table (the audit pass, lib/catalog/audit_sublst.py, which
     replays the nights appended after the first one it judges again): the rows append_night appended for ``night`` of ``lst`` -
     ``record``, its APPEND_RECORD - are appended byte for byte to the table ``parent`` (a ref) as <out>/deep_omission.csv,
-    and the night's cells to its coverage record. Nothing is rated: a night's verdicts depend on its own LST's nights only
-    (append_night: the served rate is per LST), and a night of an LST the audit judges again is never carried. The rows are the
-    recorded table's last ones, proven against the record: the bytes before them must have the recorded parent's sha256, and
+    and the night's cells to its coverage record; the parent's below-floor list goes on with it. Nothing is rated: a night's
+    verdicts depend on its own LST's nights only (append_night: the served rate is per LST), and a night of an LST the audit
+    judges again is never carried. The rows are the recorded table's last ones, proven against the record: the bytes before them must have the recorded parent's sha256, and
     they must be ``appended_rows`` rows of the night. A parent that already rates the night takes nothing (as append_night,
     'covered'). REFUSES (refuse): no record of the night, a recorded table changed since, or a carried table that
     does not extend its parent with the night. Returns the summary as append_night does (status 'carried' or 'covered')."""
@@ -2903,7 +2909,7 @@ def carry_night(parent, lst, night, record, out):
         fh.write(P.data + tail)
     counts = {k: int(v or 0) for k, v in P.detections.items()}
     counts.update(mine)
-    BG.write_cells(table, counts)
+    BG.write_cells(table, counts, floor=P.floor_data)      # the parent's below-floor list, unchanged (Omission.extends)
     try:
         V = BG.Omission(table)
     except BG.Refused as e:
@@ -2917,6 +2923,529 @@ def carry_night(parent, lst, night, record, out):
     with placement.atomic(os.path.join(out, APPEND_RECORD)) as tmp, open(tmp, 'w') as fh:
         json.dump(dict(summ, version=1), fh, indent=1, sort_keys=True)
     return summ
+
+
+# =====================================================================================================================
+# THE 10-MINUTE SWITCH'S RE-RATE (docs/specs/tenmin_switch.md): the re-searched LSTs re-rated, every other row carried
+# =====================================================================================================================
+
+SPLICE_DIR = 'deep_omission_sublst_B_switch'     # under paths.TRANSIENTS_ROOT: the splice's production --out (default_out)
+SPLICE_RECORD = 'deep_omission_splice.json'      # beside its table: what was carried from which tables, what was re-rated
+SPLICE_RERATED = 'rerated'                        # in the splice's out: the re-rated LSTs' own table and coverage record
+SPLICE_KEY = 'catalog:sublst:omit-splice'         # its allowance key (cli.PERHOUR_BACKFILLS)
+SPLICE_REDECIDE = 'the re-rate\'s refusal record must be re-decided by the refactor chat'
+
+
+def _csv_records(data):
+    """[record bytes] of CSV bytes split at line feeds, a record continued while a quote is open (a field with a line
+    break); None when the data does not end with a whole record."""
+    parts = data.split(b'\n')
+    if parts[-1]:
+        return None
+    out, cur = [], b''
+    for p in parts[:-1]:
+        cur += p + b'\n'
+        if cur.count(b'"') % 2 == 0:
+            out.append(cur)
+            cur = b''
+    return None if cur else out
+
+
+def lst_blocks(data, what):
+    """(header bytes, [LST in table order], {LST: [record bytes]}) of a 10-minute decision table's bytes, every row of an
+    LST in ONE contiguous block (tenmin_table writes the LSTs one after another). REFUSES a table that does not end with a
+    whole row, whose first column is not lst, or that holds an LST's rows in two places."""
+    recs = _csv_records(data) if data else None
+    if not recs:
+        refuse(f'{what} is empty or does not end with a whole row: it cannot be split by LST byte for byte')
+    hdr, order, blocks = recs[0], [], {}
+    cols = next(csv.reader(io.StringIO(hdr.decode('utf-8'), newline='')), [])
+    if not cols or cols[0] != 'lst':
+        refuse(f'{what} has the columns {cols[:4]}: its first column is not lst')
+    for r in recs[1:]:
+        L = next(csv.reader(io.StringIO(r.decode('utf-8'), newline='')))[0]
+        if L in blocks and order[-1] != L:
+            refuse(f'{what} holds rows of {L} in two places (not one block per LST): it cannot be split by LST')
+        if L not in blocks:
+            order.append(L)
+            blocks[L] = []
+        blocks[L].append(r)
+    return hdr, order, blocks
+
+
+def append_chain(P):
+    """([{lst, night, dir}] of the nights appended to the decision table ``P`` (an Omission), oldest first; the ref of the
+    first table, the one without an APPEND_RECORD beside it - the omit stage's full table the nights were appended to). Each
+    table's APPEND_RECORD (append_night) names the table beside it and the table it appended to. REFUSES a record that does
+    not name the table beside it (by sha256 of the table and of its coverage record), an unreadable one, or a loop."""
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    chain, ref, seen = [], P.ref(), set()
+    while True:
+        d = os.path.dirname(os.path.abspath(ref['path']))
+        if d in seen:
+            refuse(f'the append records from {P.path} loop at {d}')
+        seen.add(d)
+        ap = os.path.join(d, APPEND_RECORD)
+        if not os.path.exists(ap):
+            return chain[::-1], ref
+        try:
+            with open(ap) as f:
+                a = json.load(f)
+            t, par = a['table'], a['parent']
+            named = (t['sha256'], t['cells_sha256'])
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            refuse(f'the append record {ap} is unreadable ({type(e).__name__}: {e})')
+        if named != (ref['sha256'], ref['cells_sha256']):
+            refuse(f'the append record {ap} names a table of sha256 {str(named[0])[:12]}, not the table beside it '
+                   f'({ref["path"]}, sha256 {ref["sha256"][:12]})')
+        chain.append(dict(lst=a.get('lst'), night=a.get('night'), dir=d))
+        ref = dict(path=par.get('path'), sha256=par.get('sha256'), cells_sha256=par.get('cells_sha256'),
+                   cells_path=par.get('cells_path') or BG.cells_path(par.get('path') or 'x.csv'))
+
+
+def base_omit_record(B):
+    """(path, record) of the omit stage's unit record of the full decision table ``B`` (an Omission): the one done 10-minute
+    omit record in <B's directory>/_records/catalog whose summary names B's coverage record by sha256 (the coverage record
+    names the table's sha256: Omission checks it). REFUSES none or several."""
+    hits = []
+    for p in sorted(glob.glob(os.path.join(os.path.dirname(B.path), '_records', 'catalog', '*.json'))):
+        try:
+            with open(p) as f:
+                r = json.load(f)
+        except (OSError, ValueError):
+            continue
+        m = r.get('meta') or {}
+        if m.get('stage') == STAGE and m.get('tier') == TIER_TENMIN and r.get('status') == 'done' and \
+                ((m.get('summary') or {}).get('cells') or {}).get('sha256') == B.cells_sha256:
+            hits.append((p, r))
+    if len(hits) != 1:
+        refuse(f'{len(hits)} done 10-minute omit unit record(s) of the base table {B.path} (coverage record sha256 '
+               f'{B.cells_sha256[:12]}) in {os.path.dirname(B.path)}/_records/catalog, one needed: what it was rated on '
+               f'(its LSTs, their size rules, its refusal record) cannot be read')
+    return hits[0]
+
+
+def recorded_refusal_digest(rec):
+    """(root, number of files, content sha256) of the deep refusal record the omit unit record ``rec`` was rated on:
+    meta.input_digests['refusals'] (a record of more than 300 files: Reader.record), else the record's inputs in its
+    summary's refusals directory (each file's size and sha1; Reader.record lists 300 or fewer one by one), digested as
+    Reader.digest does. None when the record holds neither."""
+    m = rec.get('meta') or {}
+    d = (m.get('input_digests') or {}).get('refusals') or {}
+    if d.get('content_sha256'):
+        return d.get('root'), int(d.get('files') or 0), d['content_sha256']
+    root = (m.get('summary') or {}).get('refusals') or m.get('refusals')
+    inp = rec.get('inputs') if isinstance(rec.get('inputs'), dict) else {}
+    items = sorted((p, v) for p, v in inp.items() if root and os.path.dirname(p) == root and
+                   p.endswith('_excluded.csv') and isinstance(v, dict))
+    if not items:
+        return None
+    h = hashlib.sha256()
+    for p, v in items:
+        h.update(f'{p}\0{v.get("size")}\0{v.get("sha1")}\n'.encode())
+    return root, len(items), h.hexdigest()
+
+
+def refusal_digest(rdir, lsts, as_root=None):
+    """(number of files, content sha256, {path: (size, sha1)}) of the deep refusal record ``rdir`` as the omit stage reads
+    it for ``lsts`` (load_refusals: each LST's *_excluded.csv files) and digests it (Reader.digest), each path spelled
+    under ``as_root`` instead of ``rdir`` (the directory as the recorded run named it: a pointer and its target are read
+    as the same files, their content compared)."""
+    reader = Reader()
+    for L in lsts:
+        load_refusals(rdir, L, reader)
+    files = dict(reader.files.get('refusals', {}))
+    rd, root = os.path.abspath(rdir), os.path.abspath(as_root or rdir)
+    h = hashlib.sha256()
+    for p, (n, s) in sorted((os.path.join(root, os.path.relpath(os.path.abspath(q), rd)), v) for q, v in files.items()):
+        h.update(f'{p}\0{n}\0{s}\n'.encode())
+    return len(files), h.hexdigest(), files
+
+
+# ---- THE BELOW-FLOOR LIST (wraps/builder_grouping, module text; Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-
+# AND-DOC-UPDATE-APPROVED) ------------------------------------------------------------------------------------------------
+# an LST's directory rebuilt under the exact floor, one that was not, a night's; the cumulative build (serve's own last check)
+FLOOR_KINDS = ('rebuilt', 'taken in', 'night', 'build')
+FLOOR_NONE_BELOW = {'rebuilt': ('was rebuilt for the switch and holds', 'the rebuild\'s own floor removes them'),
+                    'build': ('holds', 'nothing below the elevation floor is served')}      # the kinds that may hold none
+
+
+def floor_list(dirs, reader=None, times=None):
+    """(bytes of the below-floor list, its record) of the catalog directories ``dirs`` [(lst, directory, kind of FLOOR_KINDS)]:
+    every row of each master_catalog.csv (the grouping's detections; pertie_detections.csv adds none) whose exact elevation at
+    its window's own mid-time is below catalog_sublst.ELEV_FLOOR_DEG at its position (ra, dec) or at its peak (peak_ra,
+    peak_dec), as a rebuild judges both (tier_sublst.elevation_floor before the fit, elevation_floor_fitted after it) - sorted by
+    cand_id, columns wraps/builder_grouping.FLOOR_COLS. A window's times are the directory's own frame_times.csv, else its stack
+    header (tier_sublst.window_times; ``times`` replaces it in the tests). The record: the limit, the number of rows, and for
+    each directory its kind, its rows, those listed, and the sha256 of the two tables judged (what a later run checks:
+    floor_refusal). REFUSES: a table without the columns judged, a row without a window time or a finite elevation at either
+    position (never "above"), and a row below the floor in a 'rebuilt' directory (the rebuild removes them itself) or in a
+    'build' (serve/sublst_build.elevation_floor_check: the cumulative the merge left them out of)."""
+    import numpy as np
+    from exopipe.phase3.lib.catalog import tests_sublst as CT
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    limit = float(_cfg().catalog_sublst.ELEV_FLOOR_DEG)
+    reader = reader or Reader()
+    times = times or (lambda *k: TS.window_times(CT._legacy('exopipe_ops'), *k))
+    need = ('cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'peak_ra', 'peak_dec')
+    out, recs = [], []
+    for L, D, kind in dirs:
+        def read(name, missing_ok=False, D=D):
+            t = reader.text(os.path.join(D, name), 'tenmin_floor', missing_ok=missing_ok)
+            if t is None:
+                return None, (), []
+            rd = csv.DictReader(io.StringIO(t, newline=''))
+            rows = list(rd)
+            return hashlib.sha256(t.encode('utf-8')).hexdigest(), rd.fieldnames or (), rows
+        try:
+            msha, hdr, rows = read('master_catalog.csv')
+        except FileNotFoundError:
+            refuse(f'G19 the elevation floor of {L}: no {D}/master_catalog.csv')
+        if set(need) - set(hdr):
+            refuse(f'G19 the elevation floor of {L}: {D}/master_catalog.csv has no column {sorted(set(need) - set(hdr))}')
+        fsha, _h, frows = read('frame_times.csv', missing_ok=True)
+        ft = {}
+        for r in frows:
+            m = TS._WINDOW_KEY.fullmatch(r['date'])
+            if m and r['date_obs'] and r['date_end']:
+                ft[(r['lst'], m.group(1), r['band'], r['stokes'], int(m.group(2)))] = (r['date_obs'], r['date_end'])
+
+        def at(*k, ft=ft):
+            if k not in ft:
+                ft[k] = times(*k)
+            return ft[k]
+        el = TS.window_exact_elevations(None, [(r['lst'], r['date'], r['band'], r['stokes'], r[a], r[b])
+                                               for a, b in (('ra', 'dec'), ('peak_ra', 'peak_dec')) for r in rows], at)[0]
+        el = el[:len(rows)], el[len(rows):]
+        bad = [r['cand_id'] for r, e, p in zip(rows, *el) if not (np.isfinite(e) and np.isfinite(p))]
+        if bad:
+            refuse(f'G19 the elevation floor of {L}: no window time or no elevation for {len(bad)} row(s) of {D}/'
+                   f'master_catalog.csv, e.g. {", ".join(bad[:5])} - a row that cannot be judged is never taken as above it')
+        low = [(r, e, p) for r, e, p in zip(rows, *el) if e < limit or p < limit]
+        if low and kind in FLOOR_NONE_BELOW:
+            how, why = FLOOR_NONE_BELOW[kind]
+            refuse(f'G19 {D} {how} {len(low)} row(s) below {limit:g} deg (exact, at the position or at the peak): '
+                   + ', '.join(f'{r["cand_id"]} {e:.4f}/{p:.4f}' for r, e, p in low[:5]) + f' - {why}')
+        for r, e, p in low:
+            m = TS._WINDOW_KEY.fullmatch(r['date'])
+            w = at(r['lst'], m.group(1), r['band'], r['stokes'], int(m.group(2)))
+            out.append(dict({c: r[c] for c in need}, elevation_deg=f'{e:.9f}', elevation_peak_deg=f'{p:.9f}',
+                            floor_deg=f'{limit!r}', date_obs=w[0], date_end=w[1], directory=D))
+        recs.append(dict(lst=L, directory=D, kind=kind, rows=len(rows), below=len(low), master_catalog=msha, frame_times=fsha))
+    buf = io.StringIO(newline='')
+    w = csv.DictWriter(buf, fieldnames=BG.FLOOR_COLS)
+    w.writeheader()
+    w.writerows(sorted(out, key=lambda r: r['cand_id']))
+    return buf.getvalue().encode('utf-8'), dict(limit_deg=limit, rows=len(out), directories=recs)
+
+
+def floor_refusal(rec, lst_dirs, night_dirs):
+    """None when the below-floor list the splice's record ``rec`` names was made for exactly the catalog directories a grouping
+    takes in - ``lst_dirs`` {lst: directory}, then ``night_dirs`` [(lst, directory)] - from their tables as they are now, at the
+    present limit; else the reason (grouping_stage.regroup_key_refusal, condition 7)."""
+    fl = rec.get('floor') or {}
+    if not fl.get('sha256'):
+        return 'the splice made no below-floor list (its record names none): detections below the elevation floor would stay'
+    limit = float(_cfg().catalog_sublst.ELEV_FLOOR_DEG)
+    if fl.get('limit_deg') != limit:
+        return f'the below-floor list was judged at {fl.get("limit_deg")} deg, the floor is {limit:g} deg'
+    want = sorted(lst_dirs.items()) + list(night_dirs)
+    have = [(d['lst'], d['directory']) for d in fl['directories']]
+    if sorted(have) != sorted(want):
+        diff = sorted(set(have) ^ set(want))
+        return (f'the below-floor list was made for {len(have)} catalog directories, the regroup is given {len(want)}: '
+                + '; '.join(f'{L}={D}' + (' (not judged)' if (L, D) in want else ' (not grouped)') for L, D in diff[:6]))
+    for d in fl['directories']:
+        for name, key in (('master_catalog.csv', 'master_catalog'), ('frame_times.csv', 'frame_times')):
+            p = os.path.join(d['directory'], name)
+            try:
+                with open(p, 'rb') as f:
+                    now = hashlib.sha256(f.read()).hexdigest()
+            except FileNotFoundError:
+                now = None
+            if now != d[key]:
+                return (f'{p} changed since the below-floor list was written from it (sha256 {str(d[key])[:12]} then, '
+                        f'{str(now)[:12]} now): splice again')
+    return None
+
+
+def _carried_nights(P, B):
+    """{(lst, night)} the verdicts appended to the base ``B`` decide in ``P`` (an Omission extending B): the nights of
+    the cells P holds and B does not, and of P's rows after B's."""
+    return ({(k[0], k[2]) for k in P.cells - B.cells}
+            | {(r['lst'], r['night']) for r in P.rows[B.decisions:]})
+
+
+def splice_tenmin(parent, lsts, out, lst_dirs, rdir=None, seed_dir=None, frame_rms=None, u=None, label='omit',
+                  group_dirs=None):
+    """THE SWITCH'S RE-RATE (docs/specs/tenmin_switch.md; the refactor chat's F5 decision, 2026-12-22): the 10-minute
+    decision table ``parent`` (a ref {path, sha256, cells_sha256}: the table the present grouping recorded) with ONLY the
+    re-searched LSTs ``lsts`` re-rated on their rebuilt all-nights catalogs (``lst_dirs``), every other row carried byte for
+    byte. The parent is a full omit-stage table (its BASE, found by the APPEND_RECORD chain: append_chain) with the verdicts
+    of appended nights after it; the base's rows are one block per LST (tenmin_table decides each LST on that LST's inputs
+    only, and the builds' tier rule reads the pinned table, not this one - so a re-rated LST changes no other LST's rows).
+    The new table <out>/deep_omission.csv = the base's header + for each LST of the base, in its order, the base's block
+    (a carried LST) or the re-rated block (tenmin_table into <out>/SPLICE_RERATED) + the parent's rows after the base (every
+    appended night's verdicts, verbatim; EARLIER_VERDICTS_RULING). Its coverage record: the parent's cells of the carried
+    LSTs and of the appended nights, unchanged, and the re-rated cells. Beside it: deep_omission_dropped.csv (the re-rated
+    LSTs' detections it drops), the summary and SPLICE_RECORD; splice_check is its content test and its last gate.
+    ``group_dirs`` ({lst: catalog directory} of every LST, [(lst, night directory)]): the directories the regroup will take in,
+    of which the table carries the below-floor list (floor_list, made before the re-rate; a directory not of a re-rated LST is
+    judged because nothing rebuilds it). None: no list - only for a parent without one; the switch's regroup refuses it.
+    REFUSES (each before the table is written):
+      - ``lsts`` other than exactly the base's LSTs whose configured size rule (search_sublst.SIZE_RULE_BY_LST) differs from
+        the rule the base was rated under (its record's lst_rules); a re-rated LST without its --omit-lst-dir;
+      - condition 1: the deep refusal record ``rdir`` (catalog_omission.REFUSALS) read for every LST of the base with another
+        content digest than the base's record names (a file added, removed or changed since), checked before the re-rate,
+        and any refusal file the re-rate read other than the checked one - the refusal names both digests and says
+        SPLICE_REDECIDE; the re-rate NEVER falls back to the newer record;
+      - condition 2: a re-rated cell of a night the carried appended verdicts decide (a verdict decided twice);
+      - condition 3: G12 (tenmin_rule_check) on the re-rated LSTs; the carried LSTs keep the base's rule by the first refusal;
+      - G19 (floor_list): a row of ``group_dirs`` whose elevation cannot be judged, or one below the floor in a rebuilt LST;
+      - the parent not extending its base (Omission.extends), a base not one block per LST, an append record not of the table
+        beside it, a base without its one omit unit record, a re-rated table with another header, an out holding a
+        finished splice (never written over: moved aside first).
+    Condition 4 (the re-rate after the search promotion) is G12: before the promotion the re-searched LSTs' search jobs
+    hold production's rule. Returns the summary."""
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    from exopipe.phase3.lib.search import size_rule as SZ
+    from exopipe.phase3.core import placement
+    c = _c()
+    t0 = time.time()
+    rdir = rdir or c.REFUSALS
+    seed_dir = c.TENMIN_RMS_CACHE_SEED if seed_dir is None else (seed_dir or None)
+    out = os.path.abspath(out)
+    if os.path.exists(os.path.join(out, SPLICE_RECORD)):
+        refuse(f'{out} holds a finished splice ({SPLICE_RECORD}): a splice is never written over - move it aside first')
+    ref = parent if isinstance(parent, dict) else dict(path=parent)
+    try:
+        P = BG.Omission(ref.get('path'), ref.get('sha256'), ref.get('cells_sha256'))
+    except BG.Refused as e:
+        refuse(f'the table the splice carries from: {e}')
+    chain, bref = append_chain(P)
+    try:
+        B = BG.Omission(bref['path'], bref.get('sha256'), bref.get('cells_sha256'))
+    except BG.Refused as e:
+        refuse(f'the base table of {P.path}: {e}')
+    why = P.extends(B.ref())
+    if why:
+        refuse(f'{P.path} does not extend its base table {B.path}: {why}')
+    rpath, brec = base_omit_record(B)
+    bs = (brec.get('meta') or {}).get('summary') or {}
+    blsts = list(bs.get('lsts') or [])
+    brules = (bs.get('rejudge_size_gate') or {}).get('lst_rules') or {}
+    if not blsts or set(blsts) - set(brules):
+        refuse(f'the base table\'s record {rpath} names no size rule for {sorted(set(blsts) - set(brules)) or "any LST"}: '
+               f'which LSTs the switch re-rates cannot be told')
+    want = [L for L in blsts if SZ.lst_rule(L) != brules[L]]
+    if not want or sorted(lsts) != want:
+        refuse(f'the splice re-rates exactly the LSTs whose configured 10-minute size rule (search_sublst.SIZE_RULE_BY_LST) '
+               f'differs from the rule the base table {B.path} was rated under ({", ".join(want) or "none"}); --lsts names '
+               f'{", ".join(sorted(lsts)) or "none"}')
+    lsts = list(want)
+    miss = [L for L in lsts if L not in (lst_dirs or {})]
+    if miss:
+        refuse(f're-rated LST(s) {", ".join(miss)} without --omit-lst-dir: the switch re-rates an LST on its rebuilt '
+               f'all-nights catalog, never on its published run')
+    # condition 1, before the re-rate: the refusal record read for every LST of the base has the base's content digest
+    dig = recorded_refusal_digest(brec)
+    if not dig:
+        refuse(f'condition 1: the base table\'s record {rpath} holds no digest of the deep refusal record it was rated on, '
+               f'so the record cannot be shown unchanged - {SPLICE_REDECIDE} - REFUSING')
+    broot, bn, bsha = dig
+    n, sha, vfiles = refusal_digest(rdir, blsts, as_root=broot)
+    if (n, sha) != (bn, bsha):
+        refuse(f'condition 1, DIGEST MISMATCH: the deep refusal record {os.path.abspath(rdir)} reads {n} file(s) of content '
+               f'sha256 {sha} for the base\'s LSTs; the base table {B.path} was rated on {bn} file(s) of content sha256 '
+               f'{bsha} ({broot}) - the record changed since the base; {SPLICE_REDECIDE}; the re-rate never falls back to '
+               f'the newer record - REFUSING')
+    hdr, border, bblocks = lst_blocks(B.data, f'the base table {B.path}')
+    if border != [L for L in blsts if L in bblocks]:
+        refuse(f'the base table {B.path} holds its LSTs in the order {border}, not its record\'s {blsts}')
+    tail = P.data[len(B.data):]
+    carried = _carried_nights(P, B)
+    both = sorted({(k[0], k[2]) for k in B.cells if k[0] in lsts} & carried)
+    if both:
+        refuse(f'night(s) of re-rated LSTs decided both in the base table and after it: {both[:6]} - the splice cannot carry '
+               f'their appended verdicts byte for byte')
+    rules = tenmin_rule_check(lsts)          # G12, conditions 3 and 4: each re-rated LST's jobs searched under its rule
+    reader, floor, floor_rec = Reader(), None, None
+    if group_dirs is not None:
+        gl, gn = group_dirs
+        off = [f'{L}={gl.get(L)}' for L in lsts if os.path.abspath(gl.get(L) or '') != os.path.abspath(lst_dirs[L])]
+        if off:
+            refuse(f'the below-floor list is asked for {", ".join(off)}, not for the directory the LST is re-rated on')
+        floor, floor_rec = floor_list([(L, D, 'rebuilt' if L in lsts else 'taken in') for L, D in sorted(gl.items())]
+                                      + [(L, D, 'night') for L, D in gn], reader=reader)
+    elif P.floor_sha256:
+        refuse(f'{P.path} has a below-floor list ({P.floor_path}): the splice needs the grouping\'s directories to judge again')
+    # the re-rate
+    sub = os.path.join(out, SPLICE_RERATED)
+    os.makedirs(sub, exist_ok=True)
+    rows, recs = tenmin_table(lsts, os.path.join(sub, 'deep_omission.csv'), rdir=rdir, cache_dir=os.path.join(out, 'cache'),
+                              seed_dir=seed_dir, reader=reader, frame_rms=frame_rms, lst_dirs=lst_dirs, cells=True)
+    # condition 1, after: the re-rate read exactly the checked files
+    bad = sorted(p for p, v in reader.files.get('refusals', {}).items() if vfiles.get(p) != v)
+    if bad:
+        refuse(f'condition 1, DIGEST MISMATCH: the re-rate read {len(bad)} deep refusal file(s) other than the ones checked '
+               f'against the base\'s digest {bsha} ({", ".join(bad[:3])}) - the record changed during the re-rate; '
+               f'{SPLICE_REDECIDE}; the re-rate never falls back to the newer record - REFUSING')
+    try:
+        N = BG.Omission(os.path.join(sub, 'deep_omission.csv'))
+    except BG.Refused as e:
+        refuse(f'the re-rated table: {e}')
+    clash = sorted({(k[0], k[2]) for k in N.cells} & carried)
+    if clash:
+        refuse(f'condition 2: re-rated cell(s) of {len(clash)} night(s) the carried appended verdicts decide: '
+               + ', '.join(f'{a} {b}' for a, b in clash[:8]) + f' - an earlier verdict is never recomputed '
+               f'({EARLIER_VERDICTS_RULING})')
+    nhdr, _nord, nblocks = lst_blocks(N.data, f'the re-rated table {N.path}')
+    if rows and nhdr != hdr:
+        refuse(f'the re-rated table {N.path} has the header {nhdr!r}, the base {hdr!r}: its rows cannot be spliced byte for '
+               f'byte')
+    other = sorted(set(nblocks) - set(lsts))
+    if other:
+        refuse(f'the re-rated table {N.path} holds rows of LST(s) {other} it did not re-rate')
+    data = hdr + b''.join(b''.join(nblocks.get(L, []) if L in lsts else bblocks.get(L, [])) for L in blsts) + tail
+    table = os.path.join(out, 'deep_omission.csv')
+    with placement.atomic(table) as tmp, open(tmp, 'wb') as fh:
+        fh.write(data)
+    counts = {k: BG._ndet(P.detections.get(k)) for k in P.cells if k[0] not in lsts or (k[0], k[2]) in carried}
+    counts.update({k: BG._ndet(N.detections.get(k)) for k in N.cells})
+    BG.write_cells(table, counts, floor=floor)
+    try:
+        V = BG.Omission(table)
+    except BG.Refused as e:
+        refuse(f'the spliced table {table}: {e}')
+    OM, why = omitted_keys(rows), why_of(rows)
+    absent = absent_gate(rows, tenmin_served_of(recs))
+    rec, rej, n_rjm = tenmin_detections(lsts, OM, why, recs, reader)
+    tenmin_rejudge_gate(rej)
+    write_record(os.path.join(out, 'deep_omission_dropped.csv'), rec, TENMIN_RECORD_COLS)
+    n_det = sum(1 for x in rec if x['kind'] == 'detection')
+    h256 = lambda b: hashlib.sha256(b).hexdigest()   # noqa: E731
+    summ = dict(tier=TIER_TENMIN, label=label, status='spliced', lsts=list(lsts),
+                carried_lsts=[L for L in blsts if L not in lsts], order=blsts, refusals=os.path.abspath(rdir),
+                omitted=n_det, rejudged=len(rej), rejudged_members=n_rjm,
+                rejudge_size_gate=tenmin_size_gate_summary(lsts, rules), base_lst_rules=dict(brules),
+                decisions=len(V.rows), rerated_decisions=len(rows), omit_keys=len(V.keys),
+                verdicts=dict(collections.Counter(r['verdict'] for r in rows)), absent_with_served=len(absent),
+                window_rms=dict(sorted(recs.n.items())), rms_cache_seed=seed_dir,
+                rated=dict((L, recs.run_dir(L)) for L in lsts), lst_dirs=dict(recs.lst_dirs),
+                cells=dict(path=V.cells_path, sha256=V.cells_sha256, cells=len(V.cells)),
+                table=V.ref(), parent=P.ref(), base=B.ref(), base_record=rpath, rerated_table=N.ref(),
+                appended_nights=chain, carried_nights=sorted(f'{a} {b}' for a, b in carried),
+                refusal_digest=dict(root=broot, files=bn, content_sha256=bsha, read=os.path.abspath(rdir), files_read=n,
+                                    content_sha256_read=sha),
+                blocks={L: dict(source='rerated' if L in lsts else 'base',
+                                rows=len((nblocks if L in lsts else bblocks).get(L, [])),
+                                sha256=h256(b''.join((nblocks if L in lsts else bblocks).get(L, []))),
+                                base_rows=len(bblocks.get(L, [])), base_sha256=h256(b''.join(bblocks.get(L, []))))
+                        for L in blsts},
+                tail=dict(bytes=len(tail), rows=len(P.rows) - B.decisions, sha256=h256(tail)),
+                carried_rows=sum(len(bblocks.get(L, [])) for L in blsts if L not in lsts) + len(P.rows) - B.decisions,
+                earlier_verdicts=EARLIER_VERDICTS_RULING)
+    if floor_rec:
+        summ['floor'] = dict(floor_rec, path=V.floor_path, sha256=V.floor_sha256)
+    summ['seconds'] = round(time.time() - t0, 1)
+    _write_summary(out, summ, n_det + n_rjm, 'decision table %s spliced: %s re-rated, %d carried row(s) of %s'
+                   % (table, ', '.join(lsts), summ['carried_rows'], P.path))
+    with placement.atomic(os.path.join(out, SPLICE_RECORD)) as tmp, open(tmp, 'w') as fh:
+        json.dump(dict(summ, version=1), fh, indent=1, sort_keys=True)
+    msgs, _n, _d = splice_check(os.path.join(out, SPLICE_RECORD))
+    if msgs:
+        os.replace(os.path.join(out, SPLICE_RECORD), os.path.join(out, SPLICE_RECORD + '.failed'))
+        refuse(f'the spliced table {table} fails its content test: ' + '; '.join(msgs[:6]))
+    if u is not None:
+        reader.record(u, {'refusals': rdir, 'tenmin_frames': recs.tree, 'tenmin_searched': recs.search,
+                          'tenmin_served': None, 'tenmin_members': None, 'tenmin_pertie': None})
+        for p in (P.path, P.cells_path, B.path, B.cells_path, rpath):
+            u.add_input(p)
+    return summ
+
+
+def splice_check(path):
+    """The content test of a splice (class omission_splice; splice_tenmin's last gate): ([failures], carried rows, detail) of
+    its SPLICE_RECORD ``path``. The table beside it is the recorded one, unchanged; the parent, base and re-rated tables the
+    record names are unchanged and the parent extends the base; the table is EXACTLY the base's header + for each LST of the
+    record's order the base's block BYTE FOR BYTE (a carried LST) or the re-rated table's block byte for byte (a re-rated
+    LST) + the parent's bytes after the base byte for byte (the appended nights' verdicts); its coverage record holds
+    exactly every carried cell (the parent's, of a carried LST or a carried appended night) with the parent's verdicts and
+    detections and every re-rated cell with the re-rated table's; no re-rated cell is of a carried night (condition 2); its
+    below-floor list is the recorded one, with the recorded number of rows of each directory, none of a re-rated LST."""
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    try:
+        with open(path) as f:
+            rec = json.load(f)
+        om = {k: BG.Omission(rec[k]['path'], rec[k]['sha256'], rec[k]['cells_sha256'])
+              for k in ('table', 'parent', 'base', 'rerated_table')}
+        R, order = list(rec['lsts']), list(rec['order'])
+    except (OSError, ValueError, KeyError, TypeError, BG.Refused) as e:
+        return [f'{path}: {type(e).__name__}: {e}'], 0, ''
+    V, P, B, N = om['table'], om['parent'], om['base'], om['rerated_table']
+    msgs = []
+    if os.path.dirname(V.path) != os.path.dirname(os.path.abspath(path)):
+        msgs.append(f'the record names {V.path}, not the table beside it')
+    why = P.extends(B.ref())
+    if why:
+        msgs.append(f'the parent does not extend the base: {why}')
+    if not P.data.startswith(B.data):
+        return msgs + ['the base is not a byte prefix of the parent'], 0, ''
+    tail = P.data[len(B.data):]
+    try:
+        hdr, border, bb = lst_blocks(B.data, f'the base {B.path}')
+        _h, _o, nb = lst_blocks(N.data, f'the re-rated table {N.path}')
+        body = V.data[:len(V.data) - len(tail)] if V.data.endswith(tail) else None
+        vh, _vo, vb = lst_blocks(body, f'the table {V.path} without the parent\'s tail') if body else (None, [], {})
+    except Exception as e:                                      # a refusal of the split: the table cannot be checked
+        return msgs + [f'{type(e).__name__}: {e}'], 0, ''
+    if body is None:
+        msgs.append(f'the table does not end with the parent\'s {len(tail)} byte(s) after the base (the appended nights\' '
+                    f'verdicts) byte for byte')
+    if vh is not None and vh != hdr:
+        msgs.append('the table\'s header is not the base\'s byte for byte')
+    if [L for L in order if L in bb] != border:
+        msgs.append(f'the base\'s LST order {border} is not the record\'s {order}')
+    carried_rows = 0
+    for L in order:
+        exp = nb.get(L, []) if L in R else bb.get(L, [])
+        if vb.get(L, []) != exp:
+            msgs.append(f'{L}: the table\'s rows are not the {"re-rated" if L in R else "base"} table\'s block byte for byte '
+                        f'({len(vb.get(L, []))} row(s), {len(exp)} expected)')
+        if L not in R:
+            carried_rows += len(exp)
+    if body is not None and V.data != hdr + b''.join(b''.join(nb.get(L, []) if L in R else bb.get(L, [])) for L in order) \
+            + tail:
+        msgs.append('the table holds bytes beyond the header, the blocks and the parent\'s tail')
+    carried = _carried_nights(P, B)
+    want = {k: (P._cov[k], BG._ndet(P.detections.get(k))) for k in P.cells if k[0] not in R or (k[0], k[2]) in carried}
+    want.update({k: (N._cov[k], BG._ndet(N.detections.get(k))) for k in N.cells})
+    got = {k: (V._cov[k], BG._ndet(V.detections.get(k))) for k in V.cells}
+    diff = sorted(k for k in set(want) | set(got) if want.get(k) != got.get(k))
+    if diff:
+        msgs.append(f'{len(diff)} cell(s) of the coverage record not the parent\'s (carried) or the re-rated table\'s: '
+                    + ', '.join('/'.join(k) for k in diff[:6]))
+    fl = rec.get('floor') or {}
+    if (fl.get('sha256') or '') != V.floor_sha256:
+        msgs.append(f'the record names the below-floor list {str(fl.get("sha256"))[:12]}, the table '
+                    f'{V.floor_sha256[:12] or "none"}')
+    elif fl:
+        n, dirs = collections.Counter(r['directory'] for r in V.floor.values()), fl['directories']
+        if n != collections.Counter({d['directory']: d['below'] for d in dirs if d['below']}) or fl['rows'] != len(V.floor):
+            msgs.append(f'the below-floor list holds {len(V.floor)} row(s) of {len(n)} directories, the record counts '
+                        f'{fl["rows"]} of {sum(1 for d in dirs if d["below"])}')
+        if any(float(r['floor_deg']) != fl['limit_deg'] for r in V.floor.values()):
+            msgs.append(f'a row of the below-floor list was judged at another limit than the record\'s {fl["limit_deg"]} deg')
+        if [d['lst'] for d in dirs if d['kind'] == 'rebuilt'] != R or any(d['below'] for d in dirs if d['kind'] == 'rebuilt'):
+            msgs.append('the below-floor list does not hold every re-rated LST as rebuilt with no row below the floor')
+    clash = sorted({(k[0], k[2]) for k in N.cells} & carried)
+    if clash:
+        msgs.append(f'condition 2: re-rated cells of carried night(s) {clash[:6]}')
+    carried_rows += len(P.rows) - B.decisions
+    return msgs, carried_rows, (f'{carried_rows} carried row(s) byte-equal ({len(order) - len(R)} LST block(s) of the base '
+                                f'{B.path} and {len(P.rows) - B.decisions} appended row(s) of {P.path}); {len(R)} LST(s) '
+                                f're-rated ({", ".join(R)}): {len(N.rows)} row(s) of {N.path}; coverage {len(V.cells)} cells')
 
 
 def injected_record_gate(rdir):
@@ -2994,6 +3523,11 @@ def add_arguments(p):
                    help='--stages omit, tier sublst: rate this LST on the detections of its catalog directory DIR '
                         '(master_catalog.csv, pertie_detections.csv) instead of its published run - the directory the '
                         'grouping reads (--group-lst-dir), as production rates the runs its merge reads; repeatable')
+    p.add_argument('--omit-splice', action='store_true',
+                   help='--stages omit, tier sublst: the 10-minute switch\'s re-rate (docs/specs/tenmin_switch.md; '
+                        'splice_tenmin): re-rate ONLY --lsts (exactly the LSTs whose configured size rule differs from the '
+                        'one the base table was rated under), each on its --omit-lst-dir, and carry every other row of the '
+                        'table the present 10-minute grouping recorded byte for byte; out <TRANSIENTS_ROOT>/' + SPLICE_DIR)
     p.add_argument('--omit-refusals', metavar='DIR',
                    help='--stages omit: the deep refusal record - an override of the RULED catalog_omission.REFUSALS (as --set '
                         'catalog_omission.REFUSALS=DIR: needs --ruling-for catalog_omission.REFUSALS=<ledger ID> or a --out '
@@ -3006,6 +3540,8 @@ def default_out(args):
     cfg = _cfg()
     if getattr(args, 'tier', None) == TIER_SNAPSHOT:
         return os.path.join(cfg.paths.SNAPSHOT_REVIEW_ROOT, 'deep_omission', getattr(args, 'run_label', None) or 'Run_SNAPOMIT')
+    if getattr(args, 'omit_splice', False):         # the switch's re-rate: its own directory, never the pinned tables'
+        return os.path.join(cfg.paths.TRANSIENTS_ROOT, SPLICE_DIR)
     return os.path.join(cfg.paths.TRANSIENTS_ROOT, 'deep_omission')
 
 
@@ -3043,6 +3579,58 @@ def refusals_arg(args):
     return _c().REFUSALS
 
 
+def present_omission():
+    """The ref of the 10-minute decision table the present grouping recorded (grouping_stage.grouping_omission of
+    catalog_grouping.SUBLST_DIR, every Stokes): what the switch's re-rate carries from - never a table named on the command
+    line. Its refusals refuse the unit."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    try:
+        return GS.grouping_omission(GS.sublst_dir()).ref()
+    except GS.StageRefusal as e:
+        refuse(f'the table the present 10-minute grouping recorded: {e}')
+
+
+def present_group_dirs(lst_dirs):
+    """({lst: catalog directory} of every LST, [(lst, night directory)]) the switch's regroup takes in, as its check under its key
+    demands them (grouping_stage.regroup_key_refusal, conditions 2 and 3): each LST's catalog directory
+    (tier_sublst.lst_catalog_dir), a re-rated one by ``lst_dirs``, and the present grouping record's night directories without
+    the ones the switch leaves out (grouping_stage.switch_nights)."""
+    from exopipe.phase3.core import cells
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    try:
+        rec = GS.regroup_present(GS.sublst_dir())[2]
+    except GS.StageRefusal as e:
+        refuse(f'the night directories of the present 10-minute grouping: {e}')
+    arm = _cfg().catalog_sublst.ARM
+    return ({L: os.path.abspath(lst_dirs.get(L) or TS.lst_catalog_dir(L, arm)) for L in cells.LSTS},
+            GS.switch_nights(rec)[0])
+
+
+def present_has_floor():
+    """True when the table the present 10-minute grouping recorded has a below-floor list: a new full table then has one too
+    (grouping_stage refuses to group by a table without). False without a grouping."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    return bool(GS.present_floor_list(GS.sublst_dir(), ('I', 'V')))
+
+
+def splice_key_refusal(lst_dirs):
+    """Under the re-rate's key (SPLICE_KEY): None when every --omit-lst-dir is its LST's production catalog directory
+    (lib/catalog/tier_sublst.lst_catalog_dir) holding the switch's all-nights rebuild (tier_sublst.allnights_built_refusal);
+    else the reason."""
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    arm = _cfg().catalog_sublst.ARM
+    bad = [f'{L}={D} (its catalog directory is {TS.lst_catalog_dir(L, arm)})' for L, D in sorted(lst_dirs.items())
+           if os.path.abspath(D) != os.path.abspath(TS.lst_catalog_dir(L, arm))]
+    if bad:
+        return '--omit-lst-dir names another directory than the LST\'s catalog directory: ' + '; '.join(bad[:4])
+    for L, D in sorted(lst_dirs.items()):
+        why = TS.allnights_built_refusal(D)
+        if why:
+            return f'{L}: {why}'
+    return None
+
+
 def run(args, run):
     """`exopipe3 catalog --tier snapshot|sublst --stages omit` - one unit '<label>.omit' (label = --run, else from the batch
     tags / 'Run_SLSTOMIT'). A gate refuses the unit (exit 2)."""
@@ -3052,6 +3640,9 @@ def run(args, run):
     rdir = refusals_arg(args)
     injected_record_gate(rdir)               # N1: before the dry-run plan too, whichever route set the record
     out = os.path.abspath(run.out_root)
+    splice = bool(getattr(args, 'omit_splice', False))
+    if splice and tier != TIER_TENMIN:
+        raise SystemExit('error: --omit-splice is the 10-minute tier\'s (--tier sublst)')
     if tier == TIER_SNAPSHOT:
         runs = _runs_arg(args)
         label = getattr(args, 'run_label', None) or 'Run_SNAPOMIT_' + '_'.join(batch_tag(r) for r in runs)[:120]
@@ -3061,7 +3652,7 @@ def run(args, run):
         if not raw:
             raise SystemExit('error: catalog --tier sublst --stages omit needs --lsts (the LSTs of the cumulative)')
         lsts = [cells.parse_lst(x) for x in cells.expand(raw, universe=cells.LSTS, kind='LST')]
-        label = getattr(args, 'run_label', None) or 'Run_SLSTOMIT'
+        label = getattr(args, 'run_label', None) or ('Run_SLSTOMIT_SPLICE' if splice else 'Run_SLSTOMIT')
         lst_dirs = {}
         for x in getattr(args, 'omit_lst_dir', None) or []:
             L, sep, D = x.partition('=')
@@ -3071,16 +3662,25 @@ def run(args, run):
             if L in lst_dirs or L not in lsts:
                 raise SystemExit(f'error: --omit-lst-dir {x!r}: an LST of --lsts, once')
             lst_dirs[L] = os.path.abspath(D)
+        if splice and getattr(_cfg(), 'allow_key', None) == SPLICE_KEY:
+            why = splice_key_refusal(lst_dirs)
+            if why:
+                refuse(f'the switch\'s re-rate under its key {SPLICE_KEY!r}: {why}')
     if run.dry_run:
         print(f'[{label}.{STAGE}] tier {tier}: refusal record {rdir}; out {out}; '
               + (f'runs {" ".join(runs)}' if tier == TIER_SNAPSHOT else f'LSTs {" ".join(lsts)}'
-                 + (f'; rated on {", ".join(f"{L}={D}" for L, D in sorted(lst_dirs.items()))}' if lst_dirs else '')))
+                 + (f'; rated on {", ".join(f"{L}={D}" for L, D in sorted(lst_dirs.items()))}' if lst_dirs else ''))
+              + ('; SPLICE: only these LSTs re-rated, every other row of the present grouping\'s table carried' if splice
+                 else ''))
         return 0
     with run.unit(f'{label}.{STAGE}', tier=tier, stage=STAGE, refusals=rdir) as u:
         if tier == TIER_SNAPSHOT:
             summ = run_snapshot(runs, out, rdir=rdir, u=u, label=label)
+        elif splice:
+            summ = splice_tenmin(present_omission(), lsts, out, lst_dirs, rdir=rdir, u=u, label=label,
+                                 group_dirs=present_group_dirs(lst_dirs))
         else:
-            summ = run_tenmin(lsts, out, rdir=rdir, u=u, label=label, lst_dirs=lst_dirs)
+            summ = run_tenmin(lsts, out, rdir=rdir, u=u, label=label, lst_dirs=lst_dirs, floor=present_has_floor())
         u.meta['summary'] = summ
         u.note('deep omission (%s): %d decisions, %d OMIT keys, %d detections omitted%s' % (
             tier, summ['decisions'], summ['omit_keys'], summ['omitted'],
@@ -3090,6 +3690,13 @@ def run(args, run):
         u.add_output(os.path.join(out, 'deep_omission_dropped.csv'), 'omission_record', tier=tier, decisions=dec)
         if tier == TIER_TENMIN:            # the cells the table decides (the grouping and the builds refuse any other)
             u.add_output(os.path.join(out, 'deep_omission_cells.csv'), 'omission_cells', tier=tier, decisions=dec)
+            if summ.get('floor'):          # the detections below the elevation floor it drops from directories nobody rebuilds
+                u.add_output(os.path.join(out, 'deep_omission_floor.csv'), 'omission_floor', tier=tier, decisions=dec)
+                u.note(f'elevation floor: {summ["floor"]["rows"]} detection(s) below {summ["floor"]["limit_deg"]:g} deg in '
+                       f'{sum(1 for d in summ["floor"]["directories"] if d["below"])} of '
+                       f'{len(summ["floor"]["directories"])} catalog directories listed')
+        if splice:                         # what was carried from which tables, what was re-rated (splice_check)
+            u.add_output(os.path.join(out, SPLICE_RECORD), 'omission_splice', tier=tier)
         if tier == TIER_SNAPSHOT:          # the drop the snapshot tier's cumulative step applies (Q review F2)
             u.add_output(os.path.join(out, 'deep_omission_served.csv'), 'omission_served', tier=tier)
             u.add_output(os.path.join(out, REJUDGED_FILE), 'omission_rejudged', tier=tier)

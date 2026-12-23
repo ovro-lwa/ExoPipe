@@ -19,6 +19,16 @@ Checks, data-free (a stand-in module that holds the patched line and writes what
                 the record leaves the group; refusals: no evidence record, a malformed one, one of another module
                 version, a needed evidence row without a position error, a row of another night, no night, another
                 cadence
+  frozen-lst    an all-nights rebuild judged by the recorded medians: rows added to the detection set move its own medians
+                and flip a detection's verdict when they are recomputed, and change nothing under the recorded values; the
+                record is carried byte for byte, the pulsar evidence recorded as the record mode records it; refusals: a
+                (LST, band, Stokes) the record lacks or holds no finite value of, another md5 or none, a night, no path to
+                carry the record to or the record itself, another module version; a module that exits early writes neither
+                file
+  rebuild       the stage: catalog_conform.REBUILD_NOISE_MD5 pins the records, a pinned LST refuses without
+                --sublst-noise-from (a file of the pinned md5, listed by its directory's own done conformance), before any
+                write and in the dry run's plan; the stage run with it records which record and md5 judged the catalog, and
+                refuses a runner that says otherwise; the switch's gate refuses a rebuild judged by recomputed values
   wiring        the 10-minute conform stage runs the runner in record mode under catalog_conform.TABLE_NOISE_RECORD
                 ['sublst'] and registers the record; the config names the ruling and the checked module version
 Real module (read only; skipped where exopipe_ops is not mounted): the patch applies to the live p3s2_conform.py, the
@@ -26,11 +36,13 @@ patched source compiles, and the module's path-normalized sha1 is the one config
 Run: python tests/test_catalog_conform_noise.py
 """
 import csv
+import hashlib
 import math
 import os
 import shutil
 import subprocess
 import sys
+import types
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -292,6 +304,11 @@ def psr(d):
     return dict(ln.split('|') for ln in lines[:-1]), lines[-1]
 
 
+def md5_of(path):
+    with open(path, 'rb') as f:
+        return hashlib.md5(f.read()).hexdigest()
+
+
 def norm_of(module):
     with open(module) as f:
         return CN.normalized_sha1(module, f.read())
@@ -442,6 +459,312 @@ def test_frozen(rec, m, used_all):
                     tree='tree4')
     check('the path-normalized sha1 of a tree\'s own copy equals the live-rooted one', norm_of(m5) == norm_of(m6)
           and norm_of(m5) != norm_of(m), f'{norm_of(m5)} {norm_of(m6)}')
+
+
+    # the one-night mode's own words and values, exactly: the whole-LST mode beside it changes nothing of them
+    rc, out = child(m, df, 'frozen', rec, acc)
+    with open(m) as f:
+        sha1 = hashlib.sha1(f.read().encode()).hexdigest()
+    with open(rec, 'rb') as f:
+        rs = hashlib.sha1(f.read()).hexdigest()
+    evr = os.path.join(os.path.dirname(rec), CN.EVIDENCE_FILE)
+    with open(evr, 'rb') as f:
+        es = hashlib.sha1(f.read()).hexdigest()
+    want = [f'CONFORM-NOISE frozen 01h 73MHz I: recorded median 3.85 Jy over 2 rows (used); this run\'s own 1 rows give 7.0 Jy '
+            f'(not used)',
+            f'CONFORM-NOISE done: module sha1 {sha1}; mode frozen; 1 (LST, band, Stokes) of this run read frozen from {rec} '
+            f'(sha1 {rs}; 4 recorded), 0 from the night\'s own rows; pulsar evidence: 0 recorded detection(s) of other nights '
+            f'in {evr} (sha1 {es}), 0 joined a group of {NIGHT} in 0 pulsar look-up(s); 0 pulsar(s) named only by other '
+            f'nights\' table notes']
+    got = [ln for ln in out.splitlines() if ln.startswith(('CONFORM-NOISE frozen', 'CONFORM-NOISE done'))]
+    check('frozen: the one-night mode\'s lines are exactly these', rc == 0 and got == want, got)
+
+
+# the parent table's verdict with the noise in it: a detection goes when its parent (2.39 Jy) is at least 8 noise values -
+# the recorded 41 MHz Stokes I median of 0.3 Jy keeps it (7.97), a slightly smaller recomputed one removes it (8.10)
+PCT_VERDICT = PCT_STANDIN.replace("    return np.ones(len(ra), bool), [f'table: parent S=99 at 0.10 bw (image-pixel) < 1.00 (bin 0-1e9) elev {e!r}",
+                                  "    big = frame_rms_jy > 0 and 2.39 / frame_rms_jy >= 8.0\n"
+                                  "    return np.full(len(ra), big), [f'table: parent S={2.39 / (frame_rms_jy or 1.0):.3f} elev {e!r}")
+
+
+def test_frozen_lst(m):
+    """The mode frozen-lst: every row of an LST judged by the recorded medians."""
+    def go(d, mode, record, copy=None, md5=None, accepted=None, **k):
+        x = dict(k.pop('extra', {}))
+        if copy:
+            x['EXOPIPE3_CONFORM_NOISE_COPY'] = copy
+        if md5:
+            x['EXOPIPE3_CONFORM_NOISE_MD5'] = md5
+        return child(m, d, mode, record, [norm_of(m)] if accepted is None else accepted, extra=x,
+                     evidence=os.path.join(d, CN.EVIDENCE_FILE), **k)
+
+    def verdicts(d, n):
+        """The table step's verdict of the first ``n`` rows (a stand-in row without a cand_id is named by its index)."""
+        with open(os.path.join(d, 'table.csv')) as f:
+            got = dict((ln.split('|')[0], ln.split('|')[1:]) for ln in f.read().splitlines())
+        return [got.get(str(i)) for i in range(n)]
+    base = [r for r in ROWS if r[1] != '55MHz']                     # every key with a finite median
+    d0, _ = rundir('lst_recorded', base, pct=PCT_VERDICT)
+    rec = os.path.join(d0, CN.FILE)
+    rc, out = go(d0, 'record', rec)
+    # the rebuild's detection set: the same rows, four fainter ones added (as a re-search adds and loses rows)
+    more = base + [('01h', '41MHz', 'I', f'2025-01-{x}T05', '2.9', '10') for x in ('04', '05', '06')] \
+        + [('01h', '73MHz', 'I', '2025-01-04T05', '1.0', '10')]
+    dr, _ = rundir('lst_recomputed', more, pct=PCT_VERDICT)
+    rc2, out2 = go(dr, 'record', os.path.join(dr, CN.FILE))
+    own = CN.read_record(os.path.join(dr, CN.FILE))[0][('01h', '41MHz', 'I')][1]
+    n = len(base)
+    check('frozen-lst: the defect - recomputed from the changed detection set the 41 MHz I median falls from 0.3 to 0.29 Jy and '
+          'the three rows of the earlier set lose their verdict (kept, then removed)',
+          rc == rc2 == 0 and own == 0.29 and [v[0] for v in verdicts(d0, 3)] == ['0'] * 3
+          and [v[0] for v in verdicts(dr, 3)] == ['1'] * 3, (own, verdicts(d0, 3), verdicts(dr, 3), out2[-300:]))
+    df, _ = rundir('lst_frozen', more, pct=PCT_VERDICT)
+    copy, evr, pin = os.path.join(df, CN.FILE), os.path.join(df, CN.EVIDENCE_FILE), md5_of(rec)
+    rc, out = go(df, 'frozen-lst', rec, copy, pin)
+    check('frozen-lst: the recorded values judge the changed detection set - every row of the earlier set keeps its verdict and '
+          'its note', rc == 0 and verdicts(df, n) == verdicts(d0, n) and None not in verdicts(df, n), out[-500:])
+    seen = {tuple(ln.split(',')[:3]): ln.split(',')[4] for ln in used(df).splitlines() if ln.startswith('01h,')}
+    check('frozen-lst: every key is given the recorded median, none the run\'s own',
+          rc == 0 and seen == {k: repr(v[1]) for k, v in CN.read_record(rec)[0].items()}, seen)
+    check('frozen-lst: the record is carried byte for byte', rc == 0 and md5_of(copy) == pin)
+    done = [ln for ln in out.splitlines() if ln.startswith('CONFORM-NOISE done')]
+    check('frozen-lst: the done line names the mode, the record, its md5 and the copy, and that nothing was computed from the '
+          'run\'s rows', len(done) == 1 and f'mode frozen-lst; {3} (LST, band, Stokes) of this run, every night, read frozen from '
+          f'{rec} (md5 {pin}; ' in done[0] and "none computed from this run's rows" in done[0] and f'to {copy}' in done[0], done)
+    check('frozen-lst: the run\'s own median is printed beside the recorded one, not used',
+          "recorded median 0.3 Jy over 3 rows (used); this run's own 6 rows give 0.29 Jy (not used)" in out, out[-600:])
+    # a key the record holds and this run has no row of: named, and its look-up answers as recorded
+    d1, _ = rundir('lst_idle_key', [r for r in more if r[1] != '73MHz'])
+    rc, out = go(d1, 'frozen-lst', rec, os.path.join(d1, CN.FILE), pin)
+    check('frozen-lst: a recorded key without a row of this run is named, and the record is still carried whole',
+          rc == 0 and '3 recorded, no row of this run: 01h 73MHz I)' in out and md5_of(os.path.join(d1, CN.FILE)) == pin, out[-400:])
+
+    def refuses(name, words, rows=more, record=rec, stop=2, keep=False, **k):
+        d, _ = rundir(f'lst_r{N[0]}', rows)
+        c = k.pop('copy', os.path.join(d, CN.FILE))
+        rc_, out_ = go(d, 'frozen-lst', record, c, k.pop('md5', pin), **k)
+        check(f'frozen-lst: {name}', rc_ == stop and all(w in out_ for w in words) and not os.path.exists(os.path.join(d, CN.FILE))
+              and not os.path.exists(os.path.join(d, CN.EVIDENCE_FILE)) and not os.path.exists(os.path.join(d, 'used.csv')) | keep,
+              (rc_, out_[-400:]))
+    refuses('a (LST, band, Stokes) the record lacks refuses, never the run\'s own median',
+            ('REFUSING', 'no recorded noise for 2 (LST, band, Stokes)', '01h 82MHz I, 01h 82MHz V', 'not used'),
+            rows=more + [('01h', '82MHz', s_, '2025-01-09T00', '5.0', '10') for s_ in 'VI'])
+    d2, _ = rundir('lst_record_n0', ROWS)                            # a record with 55 MHz I of no finite value
+    rec0 = os.path.join(d2, CN.FILE)
+    go(d2, 'record', rec0)
+    refuses('a key recorded with no finite value refuses as a missing one does', ('no recorded noise for 1', '01h 55MHz I'),
+            rows=more + [('01h', '55MHz', 'I', '2025-01-09T00', '5.0', '10')], record=rec0, md5=md5_of(rec0))
+    refuses('another md5 than the stated one refuses, naming both', ('REFUSING', pin, '0' * 32, 'not the recorded noise values'),
+            md5='0' * 32)
+    refuses('no md5 stated refuses', ('REFUSING', 'the stated one is not set'), md5=None)
+    refuses('a night refuses', ('REFUSING', 'judges every night of an LST'), extra={'EXOPIPE3_CONFORM_NOISE_NIGHT': NIGHT})
+    refuses('no path to carry the record to refuses', ('REFUSING', 'EXOPIPE3_CONFORM_NOISE_COPY=None'), copy=None)
+    refuses('the record itself as the path refuses', ('REFUSING', 'not the record'), copy=rec)
+    refuses('no record refuses', ('no table-noise record',), record=os.path.join(T, 'no_such.csv'))
+    refuses('a module outside the accepted versions refuses', ('is not one the frozen mode was checked for',), accepted=['0' * 40])
+    refuses('another cadence refuses', ('cadence only',), extra={'P3_CADENCE': 'deep'})
+    refuses('a module that exits early writes neither file', ('stand-in REFUSING before the table step',), stop=1,
+            extra={'STANDIN_EXIT_EARLY': '1'})
+    other = os.path.join(T, 'other_module.csv')
+    with open(rec) as f, open(other, 'w') as g:
+        g.write(f.read().replace(norm_of(m), '0' * 40))
+    refuses('a record of another module version refuses: a rebuild does not replace recorded values',
+            ('computed by other code', 'a ruling or the audit pass does'), record=other, md5=md5_of(other))
+    zero = os.path.join(T, 'zero.csv')
+    with open(rec) as f, open(zero, 'w') as g:
+        g.write(f.read().replace(',3,0.3,', ',3,0.0,'))
+    refuses('a recorded median of 0.0 Jy refuses as no usable noise', ('not a finite positive number', '41MHz'), record=zero,
+            md5=md5_of(zero))
+    check('frozen-lst: no refusal changed the record', md5_of(rec) == pin)
+    # the pulsar step: this run holds every night's rows, so its groups and its evidence are the record mode's
+    a, _ = rundir('lst_ev_record', EROWS)
+    go(a, 'record', os.path.join(a, CN.FILE))
+    b, _ = rundir('lst_ev_frozen', EROWS)
+    rc, out = go(b, 'frozen-lst', os.path.join(a, CN.FILE), os.path.join(b, CN.FILE), md5_of(os.path.join(a, CN.FILE)))
+    ea, eb = (os.path.join(x, CN.EVIDENCE_FILE) for x in (a, b))
+    check('frozen-lst: the pulsar step\'s verdicts and the evidence recorded are the record mode\'s, byte for byte',
+          rc == 0 and used(b) == used(a) and md5_of(ea) == md5_of(eb) and len(CN.read_evidence(eb)[0]) == 7
+          and f'7 detection(s) near ATNF pulsars recorded in {eb}' in out, out[-400:])
+
+
+class _Patch:
+    """Set attributes for a block, restore after."""
+
+    def __init__(self, *items):
+        self.items, self.saved = items, []
+
+    def __enter__(self):
+        for obj, k, v in self.items:
+            self.saved.append((obj, k, getattr(obj, k)))
+            setattr(obj, k, v)
+
+    def __exit__(self, *a):
+        for obj, k, v in reversed(self.saved):
+            setattr(obj, k, v)
+
+
+def test_rebuild(m):
+    """The stage's side of an all-nights rebuild: which record judges it, and what stops a rebuild judged otherwise."""
+    from exopipe.phase3.lib.catalog import tier_sublst as TS, conform_inputs as CI
+    from exopipe.phase3.lib.search import size_rule as SZ
+    from exopipe.phase3.core import env as _env, record as R
+    _env.legacy()
+    from exopipe.phase3.config import CFG
+    cc = CFG.sections()['catalog_conform']
+    pins = cc.REBUILD_NOISE_MD5
+    check('rebuild: the noise records of all 24 LSTs are pinned by md5, under the ruling',
+          sorted(pins) == [f'{h:02d}h_{CFG.catalog_sublst.ARM}' for h in range(24)] and len(set(pins.values())) == 24
+          and all(len(x) == 32 and set(x) <= set('0123456789abcdef') for x in pins.values())
+          and cc.RULED.get('REBUILD_NOISE_MD5') == 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS')
+    src, _ = rundir('rebuild_src', [r for r in ROWS if r[1] != '55MHz'])
+    rec, evr = TS.conform_noise_record(src), TS.conform_pulsar_evidence(src)
+    child(m, src, 'record', rec)
+    pin = md5_of(rec)
+
+    def stage(d, status='done', unit='01h_B.conform', **meta):
+        p = R.record_path(d, 'catalog', unit)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        R.atomic_write_json(p, dict(status=status, finished='2026-12-10T00:00:00Z', reason='', meta=dict(
+            {'output_fingerprints': TS.output_fingerprints((TS.conform_noise_record(d), TS.conform_pulsar_evidence(d)))}, **meta)))
+    stage(src)
+    U = os.path.join(T, 'rebuild_out')
+    os.makedirs(U)
+    said = []
+    ctx = types.SimpleNamespace(
+        U=U, c=CFG.catalog_sublst, night=None, noise_from=src, frozen_from=None, unit='01h_B', arm='B', lst='01h', dry=False,
+        pt=os.path.join(U, 'pertie'), py={'default': 'python3'}, tables='/x/tables.json', roots_csv='/x/roots.csv',
+        opsc=lambda n_: os.path.join(os.path.dirname(m), n_), size_rule=lambda: None,
+        env=lambda **k: dict(k), log=types.SimpleNamespace(path=os.path.join(U, 'catalogs.log'), say=said.append, raw=said.append))
+    P = (cc, 'REBUILD_NOISE_MD5', {'01h_B': pin})
+    sel = ['preflight', 'conform']
+
+    def why(sel_=sel, patch=P, **k):
+        with _Patch(patch):
+            return TS.noise_source_refusal(types.SimpleNamespace(**dict(vars(ctx), **k)), sel_)
+    check('rebuild: the record of the pinned md5, listed by its directory\'s done conformance, is accepted', why() is None, why())
+    check('rebuild: a pinned LST without --sublst-noise-from refuses, naming the option and the key',
+          all(x in str(why(noise_from=None)) for x in ('--sublst-noise-from', 'REBUILD_NOISE_MD5', pin, 'never by values recomputed')))
+    none = (cc, 'REBUILD_NOISE_MD5', {'02h_B': pin})
+    check('rebuild: an LST without a pin needs no option (it records its own values), and refuses with one',
+          why(patch=none, noise_from=None) is None and 'names no record of 01h_B' in str(why(patch=none)))
+    check('rebuild: a pass without the conformance, and a night pass, are not concerned',
+          why(['merge', 'fitpos'], noise_from=None) is None and why(noise_from=None, night=NIGHT) is None)
+    check('rebuild: another md5 refuses, naming both', all(
+        x in str(why(patch=(cc, 'REBUILD_NOISE_MD5', {'01h_B': 'f' * 32}))) for x in (pin, 'f' * 32, 'not the values it is judged by')))
+    check('rebuild: a directory without the record refuses', 'no table-noise record' in str(why(noise_from=U)))
+    off = {'deep': False, 'sublst': False, 'fork': False}
+    with _Patch((cc, 'TABLE_NOISE_RECORD', off)):
+        check('rebuild: with the noise record off (a stand-in module) the option refuses, and none is needed',
+              'recomputes the noise' in str(why()) and why(noise_from=None) is None)
+    stage(src, status='refused')
+    check('rebuild: a record whose directory\'s conformance is not done refuses (the night pass\'s own test)', 'is refused' in str(why()))
+    stage(src)
+
+    class Unit:
+        def __init__(self):
+            self.meta, self.notes = {}, []
+
+        def note(self, x):
+            self.notes.append(x)
+
+        def check(self, *a, **k):
+            pass
+
+        def set_admitted(self, x):
+            pass
+
+    def step():
+        got = types.SimpleNamespace(inp=[], out=[], code=[])
+        return types.SimpleNamespace(u=Unit(), got=got, inp=lambda *a: got.inp.extend(a), out=lambda *a: got.out.append(a[0]),
+                                     code=lambda *a: got.code.extend(a), keep_stage_copy=lambda: None)
+    calls = []
+
+    def run_child(cx, s_, script, argv, env=None, log=None, cwd=None, **k):
+        """The stage's call: the runner itself, on the stand-in module."""
+        calls.append(env)
+        e = {k_: v for k_, v in os.environ.items() if not k_.startswith(('EXOPIPE3_CONFORM_NOISE_', 'STANDIN_'))}
+        e.update({k_: str(v) for k_, v in env.items()}, P3_CADENCE='10min')
+        r = subprocess.run([sys.executable, script] + argv, env=e, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True)
+        return types.SimpleNamespace(rc=r.returncode, ok=r.returncode == 0, tail='\n'.join(r.stdout.splitlines()[-40:]))
+
+    def patched(call=run_child, sha=None):
+        return _Patch(P, (TS, 'call', call), (TS, 'tables_present', lambda *a: (True, 1)), (TS, 'table_notes', lambda p: ('ok', 0, 0)),
+                      (TS, '_admitted', lambda p: None), (cc, 'NOISE_MODULE_SHA1', sha or (norm_of(m),)),
+                      (CI, 'record', lambda p: (os.path.join(p, CI.DIR), 'sums')), (CI, 'check', lambda *a: (True, 'x')),
+                      (SZ, 'conform_axis_refusal', lambda *a: None), (SZ, 'conform_env', lambda *a: {}),
+                      (SZ, 'conform_removals', lambda *a: (None, None)))
+    rundir('rebuild_out', [r for r in ROWS if r[1] != '55MHz'] + [('01h', '41MHz', 'I', '2025-01-08T00', '2.0', '10')])
+    s, plan = step(), []
+    with patched():
+        TS.st_conform(ctx, s, plan)
+    crec, cev, meta = TS.conform_noise_record(U), TS.conform_pulsar_evidence(U), s.u.meta
+    check('rebuild: the stage runs the runner in the mode frozen-lst, with the band-key clamp', len(calls) == 1
+          and calls[0]['EXOPIPE3_CONFORM_NOISE_MODE'] == 'frozen-lst' and calls[0].get(CN.CLAMP_ENV)
+          and any('mode frozen-lst' in x and rec in x and pin in x for x in plan), calls)
+    check('rebuild: the provenance names the record and the md5 that judged it, and the record is an input',
+          meta.get('table_noise_frozen_from') == rec and meta.get('table_noise_md5') == pin and f'(md5 {pin}; ' in meta.get('table_noise', '')
+          and rec in s.got.inp, meta)
+    check('rebuild: the rebuilt catalog holds the record byte for byte and its own pulsar evidence, both registered as outputs',
+          md5_of(crec) == pin and os.path.isfile(cev) and crec in s.got.out and cev in s.got.out, s.got.out)
+
+    def lying(edit):
+        def f(*a, **k):
+            r = run_child(*a, **k)
+            r.tail = edit(r.tail)
+            return r
+        return f
+
+    def changed(*a, **k):
+        r = run_child(*a, **k)
+        with open(crec, 'a') as f:
+            f.write('01h,99MHz,I,1,1.0,x\n')
+        return r
+    for name, call in (('says the mode record', lying(lambda x: x.replace('mode frozen-lst; ', 'mode record; '))),
+                       ('names another md5', lying(lambda x: x.replace(f'(md5 {pin}; ', f'(md5 {"0" * 32}; '))),
+                       ('left another record in the catalog directory', changed)):
+        s, got = step(), None
+        with patched(call):
+            try:
+                TS.st_conform(ctx, s, [])
+            except R.Refusal as e:
+                got = str(e)
+        check(f'rebuild: a runner that {name} refuses the stage, and the provenance names no md5',
+              got is not None and 'not judged by the recorded noise values' in got and 'table_noise_md5' not in s.u.meta, (got, s.u.meta))
+    s, got, plan = step(), None, []
+    del calls[:]
+    cx = types.SimpleNamespace(**dict(vars(ctx), noise_from=None))
+    with patched():
+        try:
+            TS.st_conform(cx, s, plan)
+        except R.Refusal as e:
+            got = str(e)
+        cx.dry = True
+        TS.st_conform(cx, s, plan)
+    check('rebuild: the stage itself refuses a pinned LST without the option before the module runs, and the dry run plans the '
+          'refusal', str(got).startswith('S-G13: ') and '--sublst-noise-from' in str(got) and calls == []
+          and sum('REFUSED (S-G13)' in x for x in plan) == 2, (got, plan))
+    # the switch's gate (allnights_built_refusal, after the band-key clamps): judged by the pinned values, or not taken
+    G = lambda units: TS.noise_record_refusal(U, units)                   # noqa: E731
+    done = {'01h_B.conform': dict(status='done', meta={'table_noise_md5': pin})}
+    with patched():
+        TS.st_conform(ctx, step(), [])
+    with _Patch(P):
+        check('gate: a rebuild judged by the pinned values passes', G(done) is None, G(done))
+        a = G({'01h_B.conform': dict(status='done', meta={'table_noise': 'CONFORM-NOISE done: mode record'})})
+        check('gate: a rebuild that recomputed its noise refuses (no md5 in its provenance)',
+              'was not judged by the recorded noise values' in str(a) and 'meta.table_noise_md5 is None' in str(a), a)
+        a = G({'01h_B.conform': dict(status='done', meta=None)})
+        check('gate: a conformance without provenance refuses', 'meta.table_noise_md5 is None' in str(a), a)
+        check('gate: a unit without a pin, another stage or a conformance not done is not this gate\'s',
+              G({'02h_B.conform': dict(status='done', meta={}), '01h_B.tie': dict(status='done', meta={}),
+                 '01h_B.conform': dict(status='error', meta={})}) is None)
+        with open(crec, 'a') as f:
+            f.write('\n')
+        check('gate: a record in the catalog directory that is not the pinned one refuses', f'{crec} has md5 ' in str(G(done)), G(done))
+        os.remove(crec)
+        check('gate: no record in the catalog directory refuses', 'unreadable' in str(G(done)), G(done))
+    CFG.reset()
 
 
 def test_evidence():
@@ -619,11 +942,16 @@ def test_wiring():
           < body.index("EXOPIPE3_CONFORM_NOISE_MODE='frozen'"))
     check('wiring: with the key off the module runs as before (the stand-in path: the runner refuses any other text)',
           "res = call(ctx, s, script, [U], env=ctx.env(**env_x), log=ctx.log.path, cwd=U)" in body
-          and body.count('call(ctx, s, conform_noise_runner(), [script, U]') == 2 and "MODE='passthrough'" not in body)
+          and body.count('call(ctx, s, conform_noise_runner(), [script, U]') == 3 and "MODE='passthrough'" not in body)
     def at(x):                                  # the position of a text, -1 when absent (a check fails; never a crash)
         return body.find(x)
     upd, run1, kdl = at("    if frozen or rec_on:\n        env_x.update(kc)\n"), at('call(ctx, s, conform_noise_runner()'), \
         at("'no band-key clamp' in kd")
+    with open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'catalog', 'tier_sublst.py')) as f:
+        rn = f.read()
+    rn = rn[rn.index('\ndef run(args, run):'):]
+    check('wiring: a pass is refused for its noise source before any write of the run (check_from may restore outputs)',
+          0 < rn.find('or noise_source_refusal(ctx, sel))') < rn.find('    if why:\n') < rn.find('with run.unit('))
     check('wiring: the runner\'s modes (record, frozen) pass the band-key clamp (catalog_sublst.PERTIE_FALLBACK_CLAMP_MIN_DEG, '
           'the floor) and refuse without the runner\'s clamp line (AMEND-20261222-ELEVATION-CONVENTIONS-A5); the key off '
           'notes the clamp absent',
@@ -717,6 +1045,8 @@ def main():
     try:
         rec, m, used_all = test_passthrough_and_record()
         test_frozen(rec, m, used_all)
+        test_frozen_lst(m)
+        test_rebuild(m)
         test_evidence()
         test_patch()
         test_wiring()

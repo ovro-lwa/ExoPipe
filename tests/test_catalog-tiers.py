@@ -830,6 +830,8 @@ STUB_TIER_RULES = '''
 DEEP_REFUSALS = "stub pin (md5 x)"
 def deep_search_refused(lst, date, band, stokes):
     return "beam" if (band == "23MHz" and stokes == "V") else ""
+def deep_search_published():
+    return {("14h_23MHz", "V"): "lwacalim07,20261201T000000"}
 def flux_scale_failed(lst, date, band):
     return "degenerate-flatDC qa3_scale 5" if date == "2025-04-07" else ""
 '''
@@ -1155,6 +1157,11 @@ def test_e2e_sublst(site):
                                                                      'master_catalog_fluxscale_refused.csv',
                                                                      'master_catalog_elevation_floor.csv')}
     rec = json.load(open(f'{U}/_records/catalog/14h_B.tier-rules.json'))
+    k3 = rcsv(f'{U}/master_catalog_deepsearch_kept.csv')
+    r3 = rcsv(f'{U}/master_catalog_deepsearch_refused.csv')
+    ok("tier-rules: rule 3 removes the refused row whose cell the pinned deep-omission table does not keep (no row), "
+       "naming why; the kept-by-KEEP record is written, empty", rc == 0 and k3 == [] and len(r3) == 1
+       and r3[0]['deep_search_gate'] == 'beam' and r3[0]['deep_omission'] == 'deep omission: no row', (k3, r3))
     ok('tier-rules: rule 3, rule 4 and the elevation floor remove exactly their rows; content tests pass',
        rc == 0 and kept == ['V1'] and gone == {'master_catalog_deepsearch_refused.csv': ['V2'],
                                                'master_catalog_fluxscale_refused.csv': ['I1'],

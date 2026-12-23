@@ -19,6 +19,7 @@ first that does not end done stops the item):
         I-G3  both Stokes were grouped from the same directories, and the grouping holds an all-nights catalog directory F of
               this hour (its --group-lst-dir);
         I-G4  this night of this hour was not appended before from another directory;
+        I-G11 the 10-minute switch did not leave the night out of the grouping (grouping_stage.nights_left_out);
         I-G5  F holds its image table v_deep_images.csv;
         I-G6  F's conformance record <LST>_<arm>.conform is done and lists conform_table_noise.csv and
               conform_pulsar_evidence.csv as they are now (tier_sublst.frozen_records_refusal: the frozen statistics the
@@ -105,7 +106,9 @@ BUILD_STAGES = 'build,buildv,view'
 # what writes the frozen state (named in every refusal of the gate)
 FIRST_RUN = ('The frozen state is written by the all-nights 10-minute pass under design B, in this order: (1) for every LST '
              'hour L, `exopipe3 catalog --tier sublst --lsts L --out F_L --until veto` over all nights (preflight..veto; its '
-             'conformance writes conform_table_noise.csv and conform_pulsar_evidence.csv); (2) the deep omission of all '
+             'conformance writes conform_table_noise.csv and conform_pulsar_evidence.csv; the rebuild of an LST whose noise '
+             'values are on record, catalog_conform.REBUILD_NOISE_MD5, also takes `--sublst-noise-from <the catalog directory '
+             'holding them>`); (2) the deep omission of all '
              'hours on the same detections, `exopipe3 catalog --tier sublst --stages omit --lsts <every hour> --omit-lst-dir '
              'L=F_L (every hour) --out O` (O/deep_omission.csv, the decision table, rated on the F_L catalogs as production '
              'rates the runs it merges, and O/deep_omission_cells.csv, the cells it decides); (3) ONE tier-wide grouping (one state per Stokes for the whole tier, not one per LST) '
@@ -115,7 +118,8 @@ FIRST_RUN = ('The frozen state is written by the all-nights 10-minute pass under
              'cells from its input and writes source_catalogs_<build>_<key>/builder_frozen.json naming O\'s sha256)')
 # arguments of a batch catalog run that the per-hour item sets itself
 OWN_ARGS = (('stages', '--stages'), ('from_stage', '--from'), ('until_stage', '--until'), ('sublst_night', '--sublst-night'),
-            ('sublst_frozen_from', '--sublst-frozen-from'), ('group_input', '--group-input'), ('group_omission', '--group-omission'),
+            ('sublst_frozen_from', '--sublst-frozen-from'), ('sublst_noise_from', '--sublst-noise-from'),
+            ('group_input', '--group-input'), ('group_omission', '--group-omission'),
             ('group_new_state', '--group-new-state'), ('group_mode', '--group-mode'), ('group_lst_dir', '--group-lst-dir'),
             ('group_partition', '--group-partition'),
             ('group_night_dir', '--group-night-dir'))
@@ -225,6 +229,10 @@ def frozen_state(lst, night, arm, out, grouping_dir, builds, view_hours=None, cf
         if other == night:
             raise rec.Refusal(f'I-G4 the night {night} of {lst} was appended to the grouping from {D}, not from {out}: one '
                               f'night of an hour has one directory')
+    if (lst, night) in {(L, os.path.basename(D)) for L, D in GS.nights_left_out(grouping_dir)}:
+        raise rec.Refusal(f'I-G11 the 10-minute switch left the night {night} of {lst} out of the grouping {grouping_dir}: the '
+                          f'first audit after the switch judges it again (docs/specs/tenmin_switch.md); a per-hour item never '
+                          f'groups it')
     images = os.path.join(F, DB.IMAGES)
     if not os.path.isfile(images):
         raise rec.Refusal(f'I-G5 the all-nights directory {F} of {lst} holds no {DB.IMAGES} (every delta build reads it). '
@@ -528,8 +536,8 @@ def _rate_night(u, st, out):
                                lst_dirs={lst: st['frozen_from']}, night_dirs={lst: before})
     except (rec.Refusal, DO.OmissionRefusal) as e:
         u.refuse(f'the night\'s deep-omission verdicts: {e}')
-    u.add_input(cur.path)
-    u.add_input(cur.cells_path)
+    for p in cur.files():
+        u.add_input(p)
     for p in summ.get('deep_record_files') or ():      # the deep search's record of the night: image ledgers, refusal files
         u.add_input(p)
     u.meta['omission_append'] = summ
@@ -537,6 +545,8 @@ def _rate_night(u, st, out):
     if summ['status'] == 'appended':
         u.add_output(t['path'], 'omission_decisions', tier='sublst')
         u.add_output(t['cells_path'], 'omission_cells', tier='sublst', decisions=t['path'])
+        if cur.floor_sha256:                          # the below-floor list goes on with the table, unchanged
+            u.add_output(GS._bg().floor_path(t['path']), 'omission_floor', tier='sublst', decisions=t['path'])
         u.add_output(os.path.join(os.path.dirname(t['path']), DO.APPEND_RECORD), 'omission_append', tier='sublst')
         u.note(f'night {night} of {lst}: {summ["appended_rows"]} decision row(s) ({summ["verdicts"]}) and '
                f'{summ["appended_cells"]} cell(s) appended to {cur.path} (sha256 {cur.sha256[:12]}) as {t["path"]} (sha256 '

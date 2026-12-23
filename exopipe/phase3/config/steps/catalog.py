@@ -120,7 +120,7 @@ class catalog_conform(_Section):
                       'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
                       'DEEP_TABLE_CLAMP_MIN_DEG',   # read by the search's engine child and by the check: one value
                       'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES',   # Gregg's go per entry: changed
-                      'APPROVALS_REASON_CHECKED')                                     # only by a commit
+                      'APPROVALS_REASON_CHECKED', 'APPROVALS_REASON_CHECKED_TENMIN')  # only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
     SIZE_REMOVE_BEAMS = 2.5                               # beams (nominal band beam), above SIZE_SNR; ops/p3s2_conform.py:22 [lit] (Gregg 2026-09-04 ~20:00 UT)
     SIZE_FLAG_BEAMS = 2.0                                 # beams; ops/p3s2_conform.py:22 [lit]
@@ -223,6 +223,26 @@ class catalog_conform(_Section):
                                                           # (one population statistic at 10 minutes: design section 2.2a). Another
                                                           # version REFUSES a frozen run until it is read for a second statistic of the
                                                           # population of rows; the record mode needs the patch text and its census only.
+    # The bright-parent table's noise values on record of each 10-minute catalog (unit <LST>_<arm>): the md5 of its
+    # conform_table_noise.csv, written between 2026-12-09 and 2026-12-12 by the all-nights conformances, by which every
+    # per-hour night is judged (TABLE_NOISE_RECORD). An all-nights REBUILD of such a unit is judged by these values too, never
+    # by values recomputed from its own rows: one noise value for one table, for both cases (the refactor chat 2026-12-22,
+    # applying ruling (2) of Gregg 2026-11-12). It names a catalog directory holding them (`--sublst-noise-from`), and
+    # carries the record byte for byte into the rebuilt catalog, so the md5 stays valid from rebuild to rebuild. They judge
+    # until a ruling or the audit pass replaces them: then this table changes by a commit. A unit without an entry records
+    # its own. [step]
+    REBUILD_NOISE_MD5 = {'00h_B': 'de0cc4faf94f22b98f5a55f163722f7c', '01h_B': '0cdbcf6c0100594a982bcf04f26c7285',
+                         '02h_B': 'b7d7f39a693ffd9411640382c306ccc0', '03h_B': 'd8843a3b806680a282a4426188477514',
+                         '04h_B': '631de6a29fb62d2623fdb8bfad645543', '05h_B': 'b24376a99eeaf435de282e369b3cac20',
+                         '06h_B': '04cf1b499a7be1b73c82afc3b05605b8', '07h_B': '3c14e0bf4a83aa224f01327a670ae18c',
+                         '08h_B': '14a0bed647fac6cb44dfa45b9f8410d9', '09h_B': '79da263d8ae855bac1922cc646c94959',
+                         '10h_B': '40d82a43aa4f7f17677de57f978b28e1', '11h_B': 'd89ff1aff082755fea496728cdedfb57',
+                         '12h_B': '0dcc302b9f918787bea2131a8d6f2bd8', '13h_B': 'c1fbd1c1b63a9c8ef1b352f0078676b9',
+                         '14h_B': '5a768e5588830561ff325a8c520238a3', '15h_B': 'bd073c7a99c79d0d85507981b71bb786',
+                         '16h_B': '8b1066f1cc42dedf002a1dc05b6d916e', '17h_B': 'c4b038f797be6aac5952710bcc8bc441',
+                         '18h_B': '4e4cc53c9221df144ff1a0ca10a3ac37', '19h_B': 'c5a07d9c681a1afa62c13c8fc05abfe3',
+                         '20h_B': 'dce04b60aa94c9ed8f451a7a607fb282', '21h_B': 'a2b8096db0616a84a69817317dc7bbd2',
+                         '22h_B': '8eb630b4d332a049763fa1b0c8d03077', '23h_B': 'd957b939b4c90bcc76a78e5017dca48f'}
     TABLE_TARGET_BEAM = True                              # gate distance in the searched frame's beam; ops/p3s2_conform.py:234 [env:P3_GATE_TARGET_BEAM] (Gregg 2026-09-24)
     TABLE_XM_EXEMPT = True                                # parent_curve_table.py:90 [env:P3_TABLE_XM_EXEMPT] (R-TABLE-EXEMPTION-PULSARS-ONLY)
     JUPITER_TRACK_RADIUS_DEG = {'Red': 5.0, 'Full': 5.0, 'Green': 0.5, 'Blue': 0.5}   # deg; ops/p3s2_conform.py:288 [lit] (Gregg 2026-09-18, R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS)
@@ -258,8 +278,9 @@ class catalog_conform(_Section):
         ('P3S5', 'VD_08h_2025-01-07_18MHz_0026', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-04-22_23MHz_0102', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-05-01_23MHz_0119', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'))
-    # More entries of the same form, kept in committed CSV files (columns run,key,ruling[,cause]; the path relative to
-    # exopipe/phase3/config), each pinned by its sha256: a file that differs refuses every switch (served_removals.entries).
+    # More entries of the same form, kept in committed CSV files (columns run,key,ruling[,cause] or run,key,ruling,item,cause;
+    # the path relative to exopipe/phase3/config), each pinned by its sha256: a file that differs refuses every switch
+    # (served_removals.entries).
     # approvals/elevation_exact_20261219.csv - Run_P3S5, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED
     # (Gregg 2026-12-19: "I approved all your recommendations re the sources removed and added."): the 255 served deep V
     # catalog rows (master_catalog.csv / selected_all.csv) below the 25 deg floor at the exact elevation of their frame's
@@ -276,12 +297,55 @@ class catalog_conform(_Section):
     # the switch refuses on them until they are ruled on.
     # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
     # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 755 of Run_P3S5).
+    # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
+    # entry by the SERVED cand_id or source key: a searched-again detection still present under another cand_id is matched
+    # and kept), generated read-only 2026-12-21 from Run_SLSTB as served since 2026-11-25 (the legacy directory the first
+    # switch adopts) against the nine LSTs' staged search again (/lustre/gh/main/tenmin_research_20261217/search_B; same LST,
+    # window, band, Stokes; search position within half the band's beam FWHM, any S/N; then, over the rows both sides left
+    # unmatched, the served catalog position within half a beam or the search positions within 2 pixels of the band's
+    # master grid - regenerated 2026-12-22, the refactor chat's check of the rows not re-detected), one file per cause; a served
+    # source key when every served catalog member of it is approved (its catalog V, I, V_multi or I_multi). Reason-checked
+    # (APPROVALS_REASON_CHECKED_TENMIN), each by its rule:
+    # tenmin_envelope_20261219.csv - R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED (Gregg
+    #   2026-12-19: "I am pretty sure I stated on 12-17 that the data driven approach was to be carried forward. My
+    #   understanding is that allowed size constraints below 8-sigma. Sizes measured in Stokes I can be applied to Stokes
+    #   V."): 1,230 rows the envelope size rule vetoes in the search again at the nine LSTs, and 61 source keys;
+    # tenmin_search_tier_20261219.csv - R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS ("I don't know what
+    #   this refers to, but fine, go with your recommendation."): 92 rows of windows the search-tier gate (2x the cell
+    #   median) refuses, and 23 source keys;
+    # tenmin_row_line_20261219.csv - R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT ("Both gates are approved and ratified
+    #   for production"): 52 rows the row-line veto removes, and 10 source keys;
+    # tenmin_elevation_exact_20261219.csv - R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: at all 24
+    #   LSTs, 290 rows below the 25 deg floor at the exact elevation of their window's own mid-time (served
+    #   frame_times.csv) at the fitted position, the ruling's count (RESULT-20261218-ELEVATION-FORMULA-EXACT-ALTAZ-IMPACT-
+    #   COUNT-ALL-TIERS judged the fitted position) - 3 of them rows the search again did not find because its own horizon
+    #   mask hid them (the gate's reason: search_v.zenith_elevation_deg at the frame pixel holding the served search
+    #   position, the frame's MJD-MID) - and 117 source keys among the RESULT's lost sources;
+    # tenmin_items_20261222.csv - R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-
+    #   SERVE-PEEL-MEASUREMENTS, answers 1-4: the detections no ruling above covers, each approved by name for its own cause
+    #   (columns item, cause; checked entry by entry, 'per entry': lost for another cause, it refuses) -
+    #   item 1 ("Approved."): 43 V rows whose S/N or structure measured again differs (the local S/N veto 34, the structure
+    #     veto 9) and 4 source keys (J0219+6541, J0900+4638, J1516+0702, J2004+3552; J1950+1537 keeps 1 of 2);
+    #   item 2 ("Accepted."): 3 V rows the search again does not re-detect (the edge of the 25 deg mask truncates the
+    #     island: no PyBDSF source): J2110+4028, J0106+3619, J0612+6209, none on a page;
+    #   item 3 ("Remove."): J2054+3339 (59 MHz, V; its one row at 24.99 deg) and its source key;
+    #   item 4 ("Remove"): 49 rows below 25 deg that the elevation ruling's count did not hold - 16 at 19h, whose catalog
+    #     the RESULT never read, and 35 below 25 deg only at the search (peak) position (2 in both) - with their 21 source
+    #     keys, and 4 source keys not among the RESULT's sources (I and I_multi 36MHz:J1218-0705, Red:J1143-0022; their
+    #     rows are in the elevation file).
+    # Removals by the DEEP-OMISSION RULE get no entry: the gate approves them by rule (tenmin_removals.omission_by_rule).
     APPROVED_SERVED_REMOVALS_FILES = (
         ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
-        ('approvals/deep_table_removals_20261222.csv', '9a9927f12c6546081d07582feb610b6874366f871bd4312677073349920cb4d3'))
+        ('approvals/deep_table_removals_20261222.csv', '9a9927f12c6546081d07582feb610b6874366f871bd4312677073349920cb4d3'),
+        ('approvals/tenmin_envelope_20261219.csv', '7397b4a5aba5eccf473bc9ddfc2341753c86101d8146118b00c9f543d1c87363'),
+        ('approvals/tenmin_search_tier_20261219.csv', 'ae36b2cdea937524b77ab9c6d7b01c3e86a89c2854969efd30d308c0dd05adf1'),
+        ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
+        ('approvals/tenmin_elevation_exact_20261219.csv', '53b0a0909014d860564434484198d750f73f9b9a0c016c436704c5bff34150a9'),
+        ('approvals/tenmin_items_20261222.csv', '1d2d105ebdd5db9ab4222913eb4331af4ef52aee3b93473e2799bda354d0d823'))
     # every ruling an entry may cite, and the ONE rule whose removals its entries approve: {ruling ID: the rule}; an entry
-    # under an ID that is not here refuses every switch (a mistyped ruling). An entry under a rule passes the gate only when
-    # the new version's record gives that rule as the removal's reason (served_removals.reason_failures: the deep
+    # under an ID that is not here refuses every switch of its tier (a mistyped ruling; the 10-minute tier's list is
+    # APPROVALS_REASON_CHECKED_TENMIN). An entry under a rule passes the gate only when the new version's record gives that
+    # rule as the removal's reason (served_removals.reason_failures: the deep
     # judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served member it
     # lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each entry of
     # the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that.
@@ -289,6 +353,17 @@ class catalog_conform(_Section):
     APPROVALS_REASON_CHECKED = {
         'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED': 'table',         # the 7 rows' cause in the record he approved from
         'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
+        'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
+            'per entry'}
+    # the same for the 10-minute switch's entries (run SLSTB): {ruling ID: a cause of lib/serve/tenmin_removals.CAUSES} -
+    # an entry under it passes only when the removal's record (tenmin_removals.removal_reasons: the version's and its inputs'
+    # records of the removal) gives that rule; a source key, when one lost member is the rule's and every lost member is
+    # approved itself. 'per entry': as above, the cause one of tenmin_removals.CAUSES
+    APPROVALS_REASON_CHECKED_TENMIN = {
+        'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
+        'R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED': 'envelope',
+        'R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS': 'search_tier',
+        'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT': 'row_line',
         'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
             'per entry'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
@@ -303,7 +378,8 @@ class catalog_conform(_Section):
              'DEEP_TABLE_NOISE_SNR_FLOOR': 'R-REFACTOR-20261016-B02-CONVENTIONS',          # decision (3): the table applied with
              'DEEP_TABLE_NOISE_ELEV_FLOOR_DEG': 'R-REFACTOR-20261016-B02-CONVENTIONS',     # the inputs it was derived with
              'CONFORM_AXIS_UNDER_RULE': 'R-REFACTOR-20261104-AXIS-RULE-ALONE-FULLBAND-SIZE-OFF-FROM-PULSARS',   # (its comment)
-             'TABLE_NOISE_RECORD': 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'}   # ruling (2): frozen statistics
+             'TABLE_NOISE_RECORD': 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS',   # ruling (2): frozen statistics
+             'REBUILD_NOISE_MD5': 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'}    # the same, for a rebuild
 
 
 class catalog_fitpos(_Section):
@@ -559,7 +635,8 @@ class catalog_incremental(_Section):
 class catalog_sublst(_Section):
     """sub-LST catalogue chain (sublst_catalog_chain.sh, sublst_catalogs.sh stages, sublst_catalog_publish.sh part 2)."""
     # pinned inputs (spec 'protected') + every [lit] key (bound to the in-place literal at preflight)
-    PROTECTED_KEYS = ('TIER_RULE3_PIN', 'TIER_RULE3_PIN_MD5', 'COADD_RECORDS_FROZEN', 'MEMBERSHIP_VETO_PIN',
+    PROTECTED_KEYS = ('TIER_RULE3_PIN', 'TIER_RULE3_PIN_MD5', 'TIER_RULE3_KEEP_TABLE', 'TIER_RULE3_KEEP_SHA256',
+                      'COADD_RECORDS_FROZEN', 'MEMBERSHIP_VETO_PIN',
                       'MEMBERSHIP_VETO_PIN_MD5', 'FLUX_V1_TABLE', 'TIER_RULE4_RANGE', 'ELEV_FLOOR_DEG', 'REJECTED_SYS_ARCSEC',
                       'REJECTED_BEAM_ARCSEC', 'PERTIE_FALLBACK_CLAMP_MIN_DEG', 'AUDIT_RULINGS', 'AUDIT_APPROVED_REMOVALS')
     # the sub-LST root is config.paths.SUBLST_ROOT (/lustre/gh/main/phase3/sublst; sublst_catalogs.sh:22)
@@ -577,6 +654,16 @@ class catalog_sublst(_Section):
     TABLES_REQUIRED_METRIC = 'image-pixel'                # every sublst_ table key, elevation bands present; sublst_catalogs.sh:182-183 [step] (Gregg 2026-09-30/10-01)
     TIER_RULE3_PIN = '/lustre/gh/main/phase3/deep_search_refusals/Run_P3S5_pin_20261213T013826Z/deep_search_pin.csv'   # phase3_tier_rules.py:37 [lit] (RULINGS-GREGG-20261008-TIER3-FREEZE-B2-RECHAIN-LABELS)
     TIER_RULE3_PIN_MD5 = '942b0e5a39ebdf437db691bd544bc07a'   # phase3_tier_rules.py:38 [lit]
+    # tier rule 3 honors the deep omission's KEEP (the refactor chat 2026-12-22, review of PR 295, implementing R-GREGG-20261024-
+    # DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-RELEASED "pass both = keep" and R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-
+    # ANSWERS): a row of a refused cell stays when this decision table keeps the cell (lib/catalog/wraps/omission_keep.py: every
+    # row KEEP, the pin's gate judged, the table's tag at or after the pin's attempt and within a day). The per-LST stage runs
+    # before the cumulative writes its own table, so it reads this PIN: the served build's record (Run_SLSTB 2026-11-25); a cell
+    # ABSENT or OMIT here but KEEP in a newer cumulative table stays removed (counted at the staging build, not fixed here).
+    # Production's own chain (sublst_catalogs.sh:110-131) still removes every refused row (clv15 fix_ledger FINDING-20261222-
+    # PRODUCTION-SUBLST-CATALOGS-TIER-RULE3-REMOVES-DEEP-OMISSION-KEEP-ROWS). [step]
+    TIER_RULE3_KEEP_TABLE = '/data07/gh/phase3/transients/deep_omission/deep_omission_20261125T045442Z.csv'
+    TIER_RULE3_KEEP_SHA256 = 'd49c4f3a1590fa470c2a0c6d3e3e919735656c7fc8dfa2ac581e11806a1514a9'   # [step] refused when it differs
     COADD_RECORDS_FROZEN = '/lustre/gh/main/phase3/sublst/deep_coadd_records_frozen_20261008'   # phase3_tier_rules.py:45 [env:P3_COADD_RUN unset -> lit]
     MEMBERSHIP_VETO_PIN = '/lustre/gh/main/phase3/sublst/deep_coadd_records_frozen_20261008/membership_vetoes_pinned.csv'   # phase3_tier_rules.py:54 [lit]
     MEMBERSHIP_VETO_PIN_MD5 = '851b16d86fe059c8c8bf43b1afa72344'   # phase3_tier_rules.py:55 [lit]

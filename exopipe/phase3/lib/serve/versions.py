@@ -60,7 +60,8 @@ ADOPTION. The first switch of a run that is still a plain directory (today's Run
 system; R lies beside the real directory; an empty run directory is refused, nothing moved), then switches. Between the
 rename and the switch, about a millisecond once per run, U does not exist; a page already built keeps its own realpath (the
 page code resolves --run once) and reads on. Any failure after the rename and before U points at the new version moves the
-run back to where it was (U as before) and removes the adopted version. The adopted version's record (state 'adopted') is
+run back to where it was (U as before) and removes the adopted version; after a kill there the next serve of the run does so
+before anything else (drop_unmoved). The adopted version's record (state 'adopted') is
 written only after the rename;
 seal_adopted() then gives it a manifest (state 'sealed', the adoption kept in the record), so it can be switched back to like
 any other version - publish() does so after the switch, outside the lock (one walk of the old run).
@@ -91,7 +92,8 @@ with ``owe`` records it as owed BEFORE it moves the pointer (R/CATCHUP_OWED.json
 and the caller removes the record when the catch-up has ended: a process killed at any moment in between leaves it. A
 catch-up that fails records its error there (owe_catchup). Until catchup_done() removes it, begin(), place() and switch() of U
 refuse and retention keeps the old version. The next serve of the run (sub-LST or deep) completes the owed catch-up before it
-builds. A 'begun' record whose version U does not name is of a switch that never moved the pointer: drop_unmoved() removes it.
+builds. A 'begun' record whose version U does not name is of a switch that never moved the pointer: drop_unmoved() removes it,
+after it has moved back the run that a killed first switch had adopted.
 
 RETENTION (retire). Kept: the version the pointer names (and any version another link in U's directory names), the newest
 serve.RUN_VERSIONS_KEEP sealed versions (an adopted version without its manifest cannot be switched back to: it is not one of
@@ -1667,10 +1669,40 @@ def settled(U, owed):
 
 def drop_unmoved(U):
     """Remove the record of a switch that was killed before it moved the pointer ('begun', and U does not name its version):
-    nothing was switched, so nothing is owed. Under the lock a switch holds from the record to the rename."""
-    if (owed_catchup(U) or {}).get('begun'):
+    nothing was switched, so nothing is owed. Under the lock a switch holds from the record to the rename. A first switch killed
+    there has left U naming nothing: the run it adopted, with its labels, is moved back first (_restore_unmoved)."""
+    if (owed_catchup(U) or {}).get('begun') or (os.path.isdir(root_of(U)) and not os.path.lexists(os.path.realpath(U))):
         with _lock(root_of(U)):
+            _restore_unmoved(U)
             _drop_unmoved(U)
+
+
+def _restore_unmoved(U):
+    """The run a killed first switch adopted (ADOPTION) moved back to where it was: U names nothing, and one adopted version is
+    in no line of the pointer log (a switch logs the version it adopted once the pointer has moved)."""
+    real = os.path.realpath(U)
+    if served(U) is not None:
+        return
+    log = os.path.join(root_of(U), 'POINTER_LOG.jsonl')
+    logged = set()
+    if os.path.exists(log):
+        with open(log) as f:
+            logged = {json.loads(x).get('adopted') for x in f if x.strip()}
+    left = [v for v in all_versions(U) if v.vid.endswith('-adopted') and v.vid not in logged and os.path.isdir(v.run)]
+    if left and os.path.lexists(real):
+        raise Refusal(f'{real} was made again after a first switch was killed: the run it adopted, with its labels, is '
+                      f'{", ".join(v.run for v in left)} - move what is at {real} aside, keep any label in it, and run the serve '
+                      f'again')
+    if len(left) > 1:
+        raise Refusal(f'{U} names nothing and {len(left)} adopted versions were never switched from '
+                      f'({", ".join(v.vid for v in left)}): move the right one back to {real} by hand')
+    if left:
+        _guard(U, 'the pointer')
+        undo = _unadopt(left[0], real)
+        if undo:
+            raise Refusal(undo)
+        print(f'versions: {U} named nothing, a first switch was killed before it moved the pointer: the run {left[0].vid} '
+              f'moved back to {real}', file=sys.stderr, flush=True)
 
 
 def _drop_unmoved(U):

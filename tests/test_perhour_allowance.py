@@ -462,6 +462,17 @@ def test_a_keyed_run_never_repoints_a_path():
         assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
     rc, txt = run(reb + common + ['--set', 'catalog_sublst.PERTIE_SHARDS=5'])
     assert rc == 0 and "RAN 'catalog:sublst:rebuild'" in txt, (rc, txt[-600:])
+    # the switch's all-nights rebuild key (preflight..veto): the search it reads is the committed one - pointing it at
+    # the research search refuses (the switch promotes the research cells into the committed search first)
+    alln = ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES, '--lsts', '13h']
+    assert backfill_key_of(alln) == 'catalog:sublst:allnights'
+    for s in (['--set', 'catalog_sublst.SEARCH_DIR=/lustre/gh/main/tenmin_research_20261217/search_{arm}'],
+              ['--set', 'catalog_sublst.CAT_ROOT=/data07/gh/phase3/sublst_catalogs_v2'],
+              ['--set', 'catalog_sublst.ARM=A'], ['--set', 'catalog_sublst.SFX_19H_LEGACY=False']):
+        rc, txt = run(alln + common + s)
+        assert rc == 2 and 're-point a path' in txt and 'RAN' not in txt, (s, rc, txt[-600:])
+    rc, txt = run(alln + common + ['--set', 'catalog_sublst.PERTIE_SHARDS=5', '--set', 'catalog_fitpos.NPROC[sublst]=5'])
+    assert rc == 0 and "RAN 'catalog:sublst:allnights'" in txt, (rc, txt[-600:])
     tf = ['catalog', '--tier', 'sublst', '--stages', 'tablefilter', '--lsts', '10h']   # its table filter: the same
     assert backfill_key_of(tf) == 'catalog:sublst:tablefilter'
     rc, txt = run(tf + common + ['--set', 'catalog_sublst.ARM=A'])
@@ -908,6 +919,209 @@ def test_the_tenmin_frozen_tablefilter_key():
             assert not CFG.run_writes_allowed(p), p
 
 
+ALLNIGHTS_STAGES = 'preflight,merge,tier-rules,tie-pulsars,conform,fitpos,select,tie,veto'
+# the roots and exact ops files the switch's all-nights key will enter with (config/shared.py, the planned keys' map;
+# docs/specs/tenmin_switch.md): the catalog root, the heavy lock, the window tie's scratch default; each LST's chain log
+# and parents-check file
+ALLNIGHTS_ROOTS = ('/fast/gh/main/phase3/sublst_catalogs', '/fast/gh/main/phase3/sublst_heavy.lock',
+                   '/fast/gh/main/phase3/sublst_pertie_scratch')
+ALLNIGHTS_OPS = tuple(f'/lustre/gh/main/exopipe_ops/sublst_catalog_chain_{x}.log'
+                      for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B']) \
+    + tuple(f'/lustre/gh/main/exopipe_ops/sublst_parentcheck_{h:02d}h.txt' for h in range(24))
+
+
+def test_the_tenmin_allnights_key():
+    """cli.PERHOUR_BACKFILLS: `catalog --tier sublst --stages preflight,...,veto` (the stages named exactly) over any
+    --lsts, with the free arguments, has the key 'catalog:sublst:allnights' (the 10-minute switch's all-nights rebuild,
+    FIRST_RUN step 1, in place); --until veto, another stage list, a night pass, an arm, --epochs, --parity, an injection
+    or the deep tier does not. Not entered (it enters after its check). Under its roots it opens the catalog root, the
+    heavy lock, the tie's scratch default and the exact ops files, nothing else; the parents check's file refuses unless
+    the key names it (pcheck_refusal); the catalog directory is written only from absent (allnights_out_refusal)."""
+    from exopipe.phase3.lib.catalog import tier_sublst as T
+    k = T.ALLNIGHTS_KEY
+    assert k == 'catalog:sublst:allnights' and CLI.BACKFILL_KEY_FREE_ARGS[k] == ('sublst_noise_from',)
+    base = ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES]
+    for extra in ([], ['--lsts', '13h'], ['--lsts', '19h', '--out', '/x/catalog_B', '--cores', 'none'],
+                  ['--lsts', '23h', '--set', 'catalog_sublst.PERTIE_SHARDS=5', '--ruling-for', 'x.Y=R-1', '--resume'],
+                  ['--lsts', '13h', '--sublst-noise-from', '/x/catalog_13h_B']):      # the recorded noise values that judge it
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra
+    for a in (['catalog', '--tier', 'sublst', '--until', 'veto'],
+              ['catalog', '--tier', 'sublst', '--from', 'preflight', '--until', 'veto'],
+              ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES.replace(',veto', '')],
+              ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES + ',build'],
+              ['catalog', '--tier', 'sublst', '--stages', 'veto,' + ALLNIGHTS_STAGES.replace(',veto', '')],
+              base + ['--sublst-night', '2026-12-12', '--sublst-frozen-from', '/x/c'], base + ['--sublst-arm', 'B'],
+              base + ['--sublst-frozen-from', '/x/c'],                    # of the catalog directories, the noise's only
+              base + ['--sublst-grouping', '/x/g'], base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'],
+              base + ['--injected', '--out', '/x/y'], ['catalog', '--tier', 'deep', '--stages', ALLNIGHTS_STAGES]):
+        assert backfill_key_of(a) is None, a
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    assert k not in CFG.paths.PRODUCTION_WRITES_ALLOWED and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
+    assert ALLNIGHTS_ROOTS[0] == CFG.catalog_sublst.CAT_ROOT
+    ops = CFG.paths.OPS_ROOT
+    cat = os.path.join(CFG.catalog_sublst.CAT_ROOT, 'catalog_13h_B')
+    with allowance(roots={k: ALLNIGHTS_ROOTS}, ops_files={k: ALLNIGHTS_OPS}, key=k):
+        for p in (os.path.join(cat, 'master_catalog.csv'), os.path.join(CFG.catalog_sublst.CAT_ROOT, 'collect_13h_B', 'x'),
+                  os.path.join(CFG.catalog_sublst.CAT_ROOT, 'state_B', 'x'), ALLNIGHTS_ROOTS[1],
+                  os.path.join(ALLNIGHTS_ROOTS[2], 'pertie_13h_x'),
+                  os.path.join(ops, 'sublst_catalog_chain_13h_B.log'), os.path.join(ops, 'sublst_catalog_chain_B.log'),
+                  os.path.join(ops, 'sublst_parentcheck_13h.txt'), os.path.join(ops, 'sublst_parentcheck_19h.txt')):
+            assert CFG.run_writes_allowed(p), p
+        for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst', 'x'), CFG.paths.SUBLST_ROOT,
+                  os.path.join(CFG.paths.SUBLST_ROOT, 'search_B', '13h_18MHz_I'), ALLNIGHTS_ROOTS[1] + '.x',
+                  os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLST13B'), '/fast/gh/main/phase3/sublst_tie/work/x',
+                  os.path.join(ops, 'x'), os.path.join(ops, 'sublst_parentcheck_13h_B.txt'),
+                  os.path.join(ops, 'sublst_catalog_chain_19h_B.log'), os.path.join(ops, 'sublst_search_state_B', 'x')):
+            assert not CFG.run_writes_allowed(p), p
+        # the parents check's file under OPS_ROOT: refused unless named; a run without preflight or a non-production
+        # pass never refuses
+        ctx = types.SimpleNamespace(prod=True, cfg=CFG, pcheck_txt=os.path.join(ops, 'sublst_parentcheck_13h.txt'))
+        assert T.pcheck_refusal(ctx, ['preflight', 'merge']) is None
+        ctx.pcheck_txt = os.path.join(ops, 'sublst_parentcheck_13h_B.txt')
+        assert 'sublst_parentcheck_13h_B.txt' in (T.pcheck_refusal(ctx, ['preflight']) or '')
+        assert T.pcheck_refusal(ctx, ['merge', 'tier-rules']) is None
+        ctx.prod = False
+        assert T.pcheck_refusal(ctx, ['preflight']) is None
+    with allowance(key='catalog:sublst:rebuild', committed=True):         # the builds' key names no parents-check file
+        ctx = types.SimpleNamespace(prod=True, cfg=CFG, pcheck_txt=os.path.join(ops, 'sublst_parentcheck_13h.txt'))
+        assert T.pcheck_refusal(ctx, ['preflight']) and T.pcheck_refusal(ctx, ['build', 'buildv']) is None
+    # the catalog directory only from absent: absent, empty, or every unit record written under this key (a resumed
+    # keyed run); an earlier generation (a record of another key or none, files without records) refuses
+    root = os.path.join(SCRATCH, 'perhour_allowance_allnights_out')
+    shutil.rmtree(root, ignore_errors=True)
+    U = os.path.join(root, 'catalog_13h_B')
+
+    def rec(name, key):
+        os.makedirs(os.path.join(U, '_records', 'catalog'), exist_ok=True)
+        with open(os.path.join(U, '_records', 'catalog', name), 'w') as f:
+            json.dump(dict(status='done', **({'allow_key': key} if key else {})), f)
+    with allowance(key=k):
+        ctx = types.SimpleNamespace(prod=True, cfg=CFG, U=U)
+        assert T.allnights_out_refusal(ctx) is None                     # absent
+        os.makedirs(U)
+        assert T.allnights_out_refusal(ctx) is None                     # empty
+        rec('13h_B.preflight.json', k)
+        rec('13h_B.merge.json', k)
+        with open(os.path.join(U, 'master_catalog.csv'), 'w') as f:
+            f.write('x\n')
+        assert T.allnights_out_refusal(ctx) is None                     # a resumed keyed run
+        rec('13h_B.build.json', 'catalog:sublst:rebuild')
+        why = T.allnights_out_refusal(ctx)
+        assert why and 'earlier generation' in why and '13h_B.build.json' in why and 'quarantine' in why, why
+        rec('13h_B.build.json', None)
+        assert 'earlier generation' in (T.allnights_out_refusal(ctx) or '')
+        shutil.rmtree(os.path.join(U, '_records'))
+        why = T.allnights_out_refusal(ctx)                              # files and no record at all
+        assert why and 'no unit record' in why and 'master_catalog.csv' in why, why
+        ctx.prod = False
+        assert T.allnights_out_refusal(ctx) is None                     # a non-production pass: its own --out
+    with allowance(key='catalog:sublst:rebuild', committed=True):       # the builds' key builds over its directory
+        assert T.allnights_out_refusal(types.SimpleNamespace(prod=True, cfg=CFG, U=U)) is None
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def test_the_tenmin_omit_splice_key():
+    """cli.PERHOUR_BACKFILLS: `catalog --tier sublst --stages omit --omit-splice` over --lsts and --omit-lst-dir (free for
+    this key only: cli.BACKFILL_KEY_FREE_ARGS; the stage checks every value under the key), with the free arguments, has the
+    key 'catalog:sublst:omit-splice' (the 10-minute switch's re-rate, lib/catalog/deep_omission.splice_tenmin); without
+    --omit-splice, with --omit-refusals, --cells, --stokes or --exclude-cells, another stage list, --epochs, --parity, an
+    injection or the snapshot tier it has none, and --omit-lst-dir makes no other command keyed. Its production location is
+    <TRANSIENTS_ROOT>/deep_omission_sublst_B_switch (the stage's default_out with --omit-splice; without it the pinned
+    tables' directory, unchanged). Not entered (it enters after its check); under its planned root it opens that directory
+    alone - never the pinned tables', the grouping's or a night's."""
+    from exopipe.phase3.lib.catalog import deep_omission as DO
+    from exopipe.phase3.steps import catalog as step
+    k = DO.SPLICE_KEY
+    assert k == 'catalog:sublst:omit-splice' and CLI.BACKFILL_KEY_FREE_ARGS[k] == ('omit_lst_dir',)
+    assert all('omit_lst_dir' not in v for k_, v in CLI.BACKFILL_KEY_FREE_ARGS.items() if k_ != k)
+    base = ['catalog', '--tier', 'sublst', '--stages', 'omit', '--omit-splice']
+    for extra in ([], ['--lsts', '13h,14h'], ['--lsts', '23h', '--omit-lst-dir', '23h=/x/catalog_23h_B',
+                                              '--omit-lst-dir', '19h=/x/catalog_B'],
+                  ['--lsts', '13h', '--cores', 'none', '--set', 'catalog_omission.READ_WORKERS=5', '--resume'],
+                  ['--lsts', '13h', '--out', '/x/y']):
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra                       # not a per-hour chain step
+    for a in (['catalog', '--tier', 'sublst', '--stages', 'omit', '--lsts', '13h'],
+              ['catalog', '--tier', 'sublst', '--stages', 'omit', '--lsts', '13h', '--omit-lst-dir', '13h=/x/c'],
+              base + ['--omit-refusals', '/x/r'], base + ['--cells', '13h_18MHz'], base + ['--stokes', 'I'],
+              base + ['--exclude-cells', '13h_18MHz'], ['catalog', '--tier', 'sublst', '--stages', 'omit,group', '--omit-splice'],
+              base + ['--epochs', ITEM], base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+              ['catalog', '--tier', 'snapshot', '--stages', 'omit', '--omit-splice'],
+              ['catalog', '--tier', 'sublst', '--stages', 'build,buildv', '--omit-lst-dir', '13h=/x/c'],
+              ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES, '--omit-lst-dir', '13h=/x/c']):
+        assert backfill_key_of(a) is None, a
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    assert k not in CFG.paths.PRODUCTION_WRITES_ALLOWED and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
+    sp = parser_of('catalog')
+    U = os.path.join(CFG.paths.TRANSIENTS_ROOT, DO.SPLICE_DIR)
+    assert step.default_out(sp.parse_args(base[1:] + ['--lsts', '13h'])) == U == \
+        '/data07/gh/phase3/transients/deep_omission_sublst_B_switch'
+    assert step.default_out(sp.parse_args(['--tier', 'sublst', '--stages', 'omit', '--lsts', '13h'])) == \
+        os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission')
+    with allowance(roots={k: (U,)}, key=k):
+        assert CFG.run_writes_allowed(os.path.join(U, 'deep_omission.csv')) and \
+            CFG.run_writes_allowed(os.path.join(U, DO.SPLICE_RERATED, 'deep_omission.csv')) and g_out(U) is None
+        for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission', 'x'), U + '_x',
+                  os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst', 'x'),
+                  os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights', '23h_B', '2026-12-08', 'x'),
+                  os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission_sublst_B_20261212', 'x'),
+                  os.path.join(CFG.paths.OPS_ROOT, 'x')):
+            assert not CFG.run_writes_allowed(p), p
+        assert g_out(os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission'))
+
+
+def test_the_tenmin_regroup_key():
+    """cli.PERHOUR_BACKFILLS: `catalog --tier sublst --stages group --group-mode regroup` with --group-omission,
+    --group-lst-dir and --group-night-dir (free for this key only: cli.BACKFILL_KEY_FREE_ARGS; the stage checks every value
+    under the key, grouping_stage.regroup_key_refusal), with the free arguments, has the key 'catalog:sublst:regroup' (the
+    10-minute switch's regroup on the splice table); without --group-mode regroup (another mode, none), with --lsts, --cells,
+    --stokes, --group-stokes, --group-input, --group-new-state, another stage list, --epochs, --parity, an injection or the
+    snapshot tier it has none, and the three arguments make no other command keyed. Its production location is the grouping
+    directory (the stage's default_out). Not entered (it enters after its check); under its planned root it opens that
+    directory alone - never the splice's, the pinned tables', a night's or a catalog directory."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.steps import catalog as step
+    k = GS.REGROUP_KEY
+    assert k == 'catalog:sublst:regroup' and CLI.BACKFILL_KEY_FREE_ARGS[k] == ('group_omission', 'group_lst_dir',
+                                                                               'group_night_dir')
+    assert all(not set(v) & {'group_omission', 'group_lst_dir', 'group_night_dir'}
+               for k_, v in CLI.BACKFILL_KEY_FREE_ARGS.items() if k_ != k)
+    base = ['catalog', '--tier', 'sublst', '--stages', 'group', '--group-mode', 'regroup']
+    free = ['--group-omission', '/x/deep_omission_sublst_B_switch', '--group-lst-dir', '00h=/x/catalog_00h_B',
+            '--group-lst-dir', '19h=/x/catalog_B', '--group-night-dir', '23h=/x/2026-12-10']
+    for extra in ([], free, free + ['--cores', 'none', '--set', 'catalog_grouping.REPEAT_RUNGS=multiples-level'],
+                  free + ['--out', '/x/y', '--resume']):
+        assert backfill_key_of(base + extra) == k, extra
+        assert key_of(base + extra) is None, extra
+    g = ['catalog', '--tier', 'sublst', '--stages', 'group']
+    for a in (g + free, g + ['--group-mode', 'incremental'] + free, g + ['--group-mode', 'batch'] + free,
+              base + free + ['--lsts', '13h'], base + free + ['--cells', '13h_18MHz'], base + free + ['--stokes', 'I'],
+              base + free + ['--group-stokes', 'I'], base + free + ['--group-input', '/x/frozen'],
+              base + free + ['--group-new-state'], ['catalog', '--tier', 'sublst', '--stages', 'omit,group', '--group-mode',
+                                                    'regroup'] + free,
+              base + free + ['--epochs', ITEM], base + free + ['--parity', '--out', '/x/y'],
+              base + free + ['--injected', '--out', '/x/y'],
+              ['catalog', '--tier', 'snapshot', '--stages', 'group', '--group-mode', 'regroup'],
+              ['catalog', '--tier', 'sublst', '--stages', 'build,buildv', '--group-omission', '/x/o'],
+              ['catalog', '--tier', 'sublst', '--stages', 'omit', '--omit-splice', '--group-lst-dir', '13h=/x/c'],
+              ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES, '--group-night-dir', '13h=/x/c']):
+        assert backfill_key_of(a) is None, a
+    assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
+    assert k not in CFG.paths.PRODUCTION_WRITES_ALLOWED and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
+    U = GS.sublst_dir()
+    assert step.default_out(parser_of('catalog').parse_args(base[1:] + free)) == U == \
+        '/data07/gh/phase3/transients/grouping_sublst'
+    with allowance(roots={k: (U,)}, key=k):
+        assert CFG.run_writes_allowed(os.path.join(U, 'grouping_I', 'detections.csv')) and \
+            CFG.run_writes_allowed(os.path.join(U, '_records', 'catalog', 'replaced', 'x.json')) and g_out(U) is None
+        for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission_sublst_B_switch', 'x'), U + '_x',
+                  os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission', 'x'),
+                  os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights', '23h_B', '2026-12-08', 'x'),
+                  os.path.join(CFG.catalog_sublst.CAT_ROOT, 'catalog_13h_B', 'x'), os.path.join(CFG.paths.OPS_ROOT, 'x')):
+            assert not CFG.run_writes_allowed(p), p
+
+
 def test_a_write_is_allowed_only_under_the_keys_roots():
     sub, tra = _paths()
     k = 'search:sublst:epoch'
@@ -1195,8 +1409,9 @@ def test_the_deep_switch_keys():
     it names, and never opens the plain switch's key. The new search of the two cells with an older pulsar record: those two
     cells, Stokes I, --fresh, nothing wider or narrower. No key is a chain step's; one not entered opens no path."""
     assert set(SWITCH_FORMS) <= set(CLI.PERHOUR_BACKFILLS) and not set(SWITCH_FORMS) & set(WANT_KEYS)
-    assert {k: v for k, v in CLI.BACKFILL_FIXED_ARGS.items() if k != 'pages:sublst:replace'} == {
+    assert {k: v for k, v in CLI.BACKFILL_FIXED_ARGS.items() if ':sublst:' not in k} == {
         k: CLI.DEEP_SWITCH_FIXED for k in SWITCH_FORMS}
+    assert all(':sublst:' in k for k in CLI.BACKFILL_KEY_FREE_ARGS)
     assert CLI.BACKFILL_PRESENCE_ARGS == {'serve:deep:switch-to': ('switch_to',)}
     for k, form in SWITCH_FORMS.items():
         assert backfill_key_of(form) == k, (k, backfill_key_of(form))
@@ -1246,6 +1461,75 @@ def test_the_deep_switch_keys():
         with allowance(key=k, committed=True):
             for p in runs:
                 assert not CFG.run_writes_allowed(p), (k, p)
+
+
+def keys_for(name, sp, args):
+    """every key a parsed command has: each form of cli.PERHOUR_BACKFILLS asked alone (so an earlier one hides no later one),
+    the per-hour chain's and the audit's"""
+    out = {CLI._perhour_key(name, sp, args), CLI._audit_key(name, args)}
+    for k, v in CLI.PERHOUR_BACKFILLS.items():
+        with mock.patch.object(CLI, 'PERHOUR_BACKFILLS', {k: v}):
+            out.add(CLI._backfill_key(name, sp, args))
+    return out - {None}
+
+
+def test_a_command_has_one_key_and_never_another_tiers():
+    """Over every form of cli.PERHOUR_BACKFILLS (the 10-minute switch's and the deep switch's among them), every command of
+    the per-hour chain and the audit's form: one key, of the command's own step and tier. Every argument of a form is set to
+    another value in turn: a free one keeps the key, any other leaves no key. And no command at all can match two forms: each
+    two forms of one step differ in an argument that is free for neither."""
+    forms = CLI.PERHOUR_BACKFILLS
+    assert {'search:sublst:promote', 'catalog:sublst:allnights', 'catalog:sublst:omit-splice', 'catalog:sublst:regroup'} \
+        | set(SWITCH_FORMS) <= set(forms)
+    parsers = {n: parser_of(n) for n in {step for step, _form in forms.values()} | {a[0] for a in chain_commands()}}
+
+    def parsed(name, form):
+        a = parsers[name].parse_args(list(form))
+        a.step_argv = []
+        return a
+
+    def free_of(k):
+        return set(CLI.BACKFILL_FREE_ARGS) - set(CLI.BACKFILL_FIXED_ARGS.get(k, ())) | set(CLI.BACKFILL_KEY_FREE_ARGS.get(k, ()))
+    n_args, turned = 0, []
+    for k, (step, form) in forms.items():
+        sp, args = parsers[step], parsed(step, form)
+        assert k.split(':')[:2] == [step, args.tier] and keys_for(step, sp, args) == {k}, (k, keys_for(step, sp, args))
+        free, shown = free_of(k), CLI.BACKFILL_PRESENCE_ARGS.get(k, ())
+        for a in vars(args):
+            if a in ('epochs', 'step_argv'):
+                continue
+            other = parsed(step, form)
+            setattr(other, a, 'another value')
+            got = keys_for(step, sp, other)
+            if got != ({k} if a in free or a in shown else set()):
+                turned.append((k, a, sorted(got)))
+            n_args += 1
+        for t in {'deep', 'sublst', 'snapshot'} - {args.tier}:              # the same command of another tier
+            other = parsed(step, form)
+            other.tier = t
+            assert all(x.split(':')[1] == t for x in keys_for(step, sp, other)), (k, t, keys_for(step, sp, other))
+        other = parsed(step, form)
+        other.epochs = ITEM
+        assert not keys_for(step, sp, other) & set(forms), (k, 'with --epochs')
+    # the arguments that make a command another keyed one: --switch-to, and --audit beside --stages (an audit has stages of its
+    # own and refuses the names of another pass: audit_sublst.run)
+    assert sorted(turned) == [(f'catalog:sublst:{x}', 'audit', ['catalog:sublst:audit']) for x in (
+        'allnights', 'rebuild', 'tablefilter')] + [('serve:deep:switch', 'switch_to', ['serve:deep:switch-to'])], turned
+    assert n_args > 500, n_args
+    for k1, (step, f1) in forms.items():
+        for k2, (step2, f2) in forms.items():
+            if k1 < k2 and step == step2:
+                a1, a2 = vars(parsed(step, f1)), vars(parsed(step, f2))
+                shown = CLI.BACKFILL_PRESENCE_ARGS.get(k1, ()) + CLI.BACKFILL_PRESENCE_ARGS.get(k2, ())
+                assert any((a1[a] is not None) != (a2[a] is not None) if a in shown else a1[a] != a2[a]
+                           for a in set(a1) - free_of(k1) - free_of(k2)), (k1, k2, 'one command can match both')
+    for argv in chain_commands():
+        args = parsed(argv[0], argv[1:])
+        want = key_of(argv)
+        assert keys_for(argv[0], parsers[argv[0]], args) == ({want} if want else set()), argv
+        assert want is None or want in ('peelqa:epoch',) or want.split(':')[1] == args.tier, (want, argv)
+    assert keys_for('catalog', parsers['catalog'], parsed('catalog', ['--tier', 'sublst', '--audit', 'A1'])) == \
+        {'catalog:sublst:audit'}
 
 
 def test_a_deep_publish_key_needs_its_way_back():
@@ -1486,10 +1770,12 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_deep_search_keys_as_entered,
          test_the_deep_photometry_key,
          test_the_deep_rebase_key,
-         test_the_deep_switch_keys, test_a_deep_publish_key_needs_its_way_back,
+         test_the_deep_switch_keys, test_a_command_has_one_key_and_never_another_tiers,
+         test_a_deep_publish_key_needs_its_way_back,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
-         test_the_ten_minute_size_rule_of_the_chain,
+         test_the_ten_minute_size_rule_of_the_chain, test_the_tenmin_allnights_key, test_the_tenmin_omit_splice_key,
+         test_the_tenmin_regroup_key,
          test_every_setting_the_photometry_content_tests_read_is_closed_under_the_key]
 
 

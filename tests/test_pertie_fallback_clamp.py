@@ -425,8 +425,14 @@ def test_stage():
     assert done_m in st.notes and done_f in st.notes and done_m in said, (st.notes, said)
     assert st.meta.get('pertie_clamp') == [done_m, done_f], st.meta
     assert all(WRAP + ' ' + script in ln for ln in plan) and '23.5,25.0' in plan[0], plan
-    # a runner that ends without its done line (measure, then frames) refuses the stage: the clamp is not proven applied
+    # a runner that ends without its done line (measure, then frames) refuses the stage: the clamp is not proven applied;
+    # its start line alone is no proof
+    start = (f'PERTIE-CLAMP start: {script} measure; untied-row fallback bin key on the formula elevation, a key-less elevation '
+             f'in [23.5, 25) deg takes the lowest bin, below 23.5 deg refuses ({A4})\n')
     for k, tails in ((1, [(True, 'x\n2026-12-22T00:00:00Z MEASURED 240 rows\n')]),
+                     (1, [(True, start + '2026-12-22T00:00:00Z MEASURED 240 rows\n')]),
+                     (2, [(True, 'x\n2026-12-22T00:00:00Z MEASURED 240 rows\n' + done_m),
+                          (True, start.replace('measure', 'frames') + '2026-12-22T00:00:00Z FRAMES-DONE x\n')]),
                      (2, [(True, 'x\n2026-12-22T00:00:00Z MEASURED 240 rows\n' + done_m),
                           (True, '2026-12-22T00:00:00Z FRAMES-DONE x\n')])):
         o, s, st, said = _ctx()

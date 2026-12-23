@@ -584,6 +584,9 @@ def add_arguments(p):
                         'injections (default search_sublst.ARM); sets the label SLST<hh><arm> and <out>/search_<arm>/')
     g.add_argument('--sublst-keep-attempt', action='store_true',
                    help='keep the node-local attempt dir after a published success (default: removed, as SP:57)')
+    g.add_argument('--promote-plan', default=None, metavar='DIR',
+                   help='the 10-minute switch (--stages promote, or promote-plan to carry unchanged md5s): the directory '
+                        'of a promote-plan run, its files checked by sha256 (lib/search/sublst_switch)')
 
 
 def default_out(args):
@@ -739,6 +742,164 @@ def perhour_own_done(run, unit):
     """The run id of perhour_own_record(run, unit), or None."""
     rec = perhour_own_record(run, unit)
     return (rec.get('run_id') or '(no run id)') if rec else None
+
+
+# THE GROUPED-NIGHT GATE of a per-hour append (the refactor chat 2026-12-22, PR 295; Gregg's standing rule that a new night
+# does not change earlier verdicts: a grouped night is judged again only by the audit pass, ruling 4 of
+# R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, not built). The append of night N of LST L to the cell C (<cell>_<Stokes>)
+# REFUSES when the present 10-minute grouping holds N of L from a night directory whose night pass read windows of N from C
+# (its night view's manifest, lib/catalog/night_view.py: image rows of N in C's view) while C's published image ledger holds
+# no window of N: the cell was replaced since (the 10-minute switch), and the append would put into it a night the grouping
+# already holds from its night directory. A cell the night pass read no window of N from (refused or not searched then; a
+# retry of the hour searches it late) appends as before, and its unit's record carries meta late_for_grouping (every night
+# directory of the night with its view manifest's path and sha256) so the audit pass can list the late searches; the
+# grouping takes their rows only at that pass. The grouping's record is one file (Run_SLSTB.group.json) that every group
+# run overwrites: a record whose latest run is not done does not stop the search of every LST - the night is then judged
+# by the record's input_nights (when it lists them) together with the LST's own night directory of the night on disk.
+GROUPED_GATE = 'epoch.not_grouped_elsewhere'
+_GROUPED_CACHE = {}
+
+
+def _grouping_nights(gdir):
+    """{Stokes: dict(status, path, nights=[(LST, night directory), ...])} of the LATEST group run of each Stokes recorded
+    under <gdir>/_records/catalog (status: the run's, any; nights: meta input_nights, [] when the record lists none - a
+    grouping of the all-nights catalogs only, or a run that stopped before its input), or raises ValueError naming what
+    cannot be read: an unreadable record file (never skipped: the latest run could be the one skipped), a Stokes with no
+    group run while the other has one, an input_nights that is present but not a list of [LST, directory] pairs. {} when
+    the directory holds no group record (no grouping)."""
+    rdir = os.path.join(gdir, '_records', 'catalog')
+    files = sorted(glob.glob(os.path.join(rdir, '*.json')))
+    stamp = tuple((p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in files)
+    if _GROUPED_CACHE.get(gdir, (None,))[0] == stamp:
+        return _GROUPED_CACHE[gdir][1]
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    latest = {}
+    for p in files:
+        try:
+            with open(p) as f:
+                r = json.load(f)
+            meta = r.get('meta') or {}
+        except (OSError, ValueError, AttributeError) as e:
+            raise ValueError(f'the grouping record {p} cannot be read ({type(e).__name__}: {e})')
+        if meta.get('stage') != GS.STAGE:
+            continue
+        for S in meta.get('stokes') or ():
+            k = (r.get('finished') or '', p)
+            if S in ('I', 'V') and k > latest.get(S, (('', ''),))[0]:
+                latest[S] = (k, r)
+    if not latest:
+        out = {}
+    elif sorted(latest) != ['I', 'V']:
+        raise ValueError(f'{rdir} records a group run of Stokes {", ".join(sorted(latest))} only')
+    else:
+        out = {}
+        for S, ((fin, p), r) in latest.items():
+            nights = (r.get('meta') or {}).get('input_nights')
+            if nights is None:
+                nights = []                   # listed none (grouping_stage writes the key only with night directories)
+            if not isinstance(nights, list) or not all(isinstance(x, (list, tuple)) and len(x) == 2
+                                                       and all(isinstance(y, str) and y for y in x) for x in nights):
+                raise ValueError(f'the latest group run of Stokes {S} ({p}) records input_nights that are not a list of '
+                                 f'[LST, night directory] pairs: {str(nights)[:200]}')
+            out[S] = dict(status=r.get('status'), path=p, nights=[tuple(x) for x in nights])
+    _GROUPED_CACHE[gdir] = (stamp, out)
+    return out
+
+
+def grouped_night_refusal(lst, night, arm, ledger, job):
+    """(refusal or None, detail, late) of the gate GROUPED_GATE for the per-hour append of ``night`` of ``lst`` to the
+    published cell ``job`` (<cell>_<Stokes>) whose image ledger ``ledger`` holds no window of the night (the caller's
+    epoch.not_yet_searched passed). Every LST, no list. The night directories that hold the night: those the 10-minute
+    grouping's latest run of either Stokes recorded (meta input_nights; the I and V lists may differ) whose gate record
+    frozen_state.json names this night, and - when that latest run is not done - also the LST's own night directory of the
+    night on disk (catalog_sublst.NIGHT_DIR). It REFUSES when the night pass of ANY of them read image rows of the night from
+    ``job`` (its night view manifest <night dir>/_side/night_view/night_view.json: jobs[job].records['v_deep_images.csv'] =
+    [rows, rows of the night]), and when that cannot be told: paths.TRANSIENTS_ROOT not visible on this node, a grouping
+    record that cannot be read or is malformed (_grouping_nights), a recorded night directory of the LST whose gate record
+    cannot be read, a night directory of the night whose view manifest cannot be read or is not the view of this night, or
+    no grouping record while night directories of the LST exist.
+    It PASSES, for a named reason, when: the search arm is not the catalog's (catalog_sublst.ARM: no grouping reads its
+    cells); NO GROUPING YET - the grouping directory holds no group record at all and the LST has no night directory (no
+    night of it can be grouped); no night directory holds the night (the grouping holds other nights of the LST, or none:
+    its all-nights catalog only); every night directory of the night read no window of it from ``job`` (absent from the
+    view, or no image row of the night in it) - a LATE search: ``late`` is then [dict(night_dir, manifest,
+    manifest_sha256, view_rows)] for the unit's record (meta late_for_grouping), else []."""
+    c = cfg()
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    cs = c.catalog_sublst
+    if arm != cs.ARM:
+        return None, f'arm {arm} is not the catalog\'s arm {cs.ARM}: no 10-minute grouping reads its cells', []
+    troot = c.paths.TRANSIENTS_ROOT
+    gdir = GS.sublst_dir(c)
+    head = f'{GROUPED_GATE}: the per-hour append of {lst} {night} (published image ledger {ledger}, no window of the night)'
+    if not os.path.isdir(troot):
+        return (f'{head}: paths.TRANSIENTS_ROOT {troot} is not visible on {socket.gethostname()}, so whether the 10-minute '
+                f'grouping holds the night cannot be read - REFUSING'), None, []
+    own = sorted(glob.glob(cs.NIGHT_DIR.format(transients_root=troot, lst=lst, arm=cs.ARM, night='*')))
+    try:
+        by_s = _grouping_nights(gdir)
+    except (OSError, ValueError) as e:
+        return f'{head}: the 10-minute grouping {gdir} cannot be read: {e} - REFUSING', None, []
+    if not by_s:
+        if own:
+            return (f'{head}: the 10-minute grouping {gdir} holds no group record, but {len(own)} night director(ies) of '
+                    f'{lst} exist ({", ".join(own[:3])}{" ..." if len(own) > 3 else ""}): a grouping is expected and cannot '
+                    f'be read - REFUSING'), None, []
+        return None, (f'no grouping yet: {gdir} holds no group record and {lst} has no night directory '
+                      f'({cs.NIGHT_DIR}): no night of {lst} can be grouped'), []
+    undone = sorted(f'{S}: {x["status"]!r} ({x["path"]})' for S, x in by_s.items() if x['status'] != 'done')
+    src = (f'the 10-minute grouping {gdir}' if not undone else
+           f'the 10-minute grouping {gdir} (latest run not done - {"; ".join(undone)}: judged by its recorded '
+           f'input_nights and the night directory of the night on disk)')
+    dirs = sorted({D for x in by_s.values() for L, D in x['nights'] if L == lst})
+    holding = []
+    for D in dirs:
+        try:
+            with open(os.path.join(D, 'frozen_state.json')) as f:       # incremental_sublst.GATE_RECORD
+                held = json.load(f).get('night')
+        except (OSError, ValueError, AttributeError) as e:
+            return (f'{head}: {src} holds a night of {lst} from {D}, whose gate record frozen_state.json cannot be read '
+                    f'({type(e).__name__}: {e}): which night it holds cannot be told - REFUSING'), None, []
+        if held == night:
+            holding.append(D)
+    mine = cs.NIGHT_DIR.format(transients_root=troot, lst=lst, arm=cs.ARM, night=night)
+    if undone and os.path.isdir(mine) and os.path.realpath(mine) not in {os.path.realpath(D) for D in holding}:
+        holding.append(mine)
+    from exopipe.phase3.lib.catalog import night_view as NV
+    late = []
+    for D in holding:
+        mp = os.path.join(D, '_side', 'night_view', NV.MANIFEST)     # catalog/tier_sublst.py Stage.src: <night dir>/_side/night_view
+        try:
+            with open(mp, 'rb') as f:
+                raw = f.read()
+            man = json.loads(raw)
+            if man.get('night') != night or man.get('mode') != 'night' or not isinstance(man.get('jobs'), dict):
+                raise ValueError(f'not the night view of {night} (night {man.get("night")!r}, mode {man.get("mode")!r}, '
+                                 f'jobs {type(man.get("jobs")).__name__})')
+            got = man['jobs'].get(job)
+            rows = None if got is None else got['records']['v_deep_images.csv']
+            if rows is not None and not (isinstance(rows, list) and len(rows) == 2 and all(isinstance(x, int) for x in rows)):
+                raise ValueError(f'jobs[{job!r}] records v_deep_images.csv {rows!r}: not [rows, rows of the night]')
+        except (OSError, ValueError, AttributeError, KeyError, TypeError) as e:
+            return (f'{head}: {src} holds the night {night} of {lst} from {D}, whose night view manifest {mp} cannot be '
+                    f'read ({type(e).__name__}: {e}): whether its night pass read {job} cannot be told - REFUSING'), None, []
+        if rows and rows[1] > 0:
+            return (f'{head}: {src} holds the night {night} of {lst} from the night directory {D}, whose night pass read '
+                    f'{rows[1]} image row(s) of the night from {job} ({mp}), and the published image ledger {ledger} holds '
+                    f'no window of it (the published cell was replaced since the night was grouped): appending it would '
+                    f'put into the cell a night the grouping already holds. A grouped night is judged again only by the '
+                    f'audit pass (ruling 4 of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, not built) - REFUSING'), None, []
+        late.append(dict(night_dir=D, manifest=mp, manifest_sha256=hashlib.sha256(raw).hexdigest(), view_rows=rows))
+    if late:
+        return None, (f'{src} holds the night {night} of {lst} from {len(late)} night director(ies) '
+                      f'({", ".join(x["night_dir"] for x in late)}), but no night pass of them read a window of it from '
+                      f'{job} (' + '; '.join(f'{"absent from" if x["view_rows"] is None else "no image row of the night in"} '
+                                             f'{x["manifest"]}' for x in late)
+                      + '): a late search of the cell (refused or not searched then); recorded as meta late_for_grouping '
+                        'for the audit pass, which alone takes its rows into the grouping'), late
+    tail = '' if not undone else f'; {lst} has no night directory of {night} on disk ({mine})'
+    return None, ((f'{src} holds {len(dirs)} night director(ies) of {lst}, none of them of {night}' if dirs else
+                   f'{src} holds no night of {lst} (its all-nights catalog only)') + tail), []
 
 
 def _coadd_inputs(coadd, band):
@@ -976,6 +1137,12 @@ def preflight(args, run, cell, lst, band, stokes, date):
             plan['refuse'] = (f'windows {dup} of {date} are already in the published attempt {pub}: a re-search of a night '
                               f'is a full run of the cell (--fresh), never a second append')
             return plan
+        why, detail, late = grouped_night_refusal(lst, date, arm, prev_led, f'{cell}_{stokes}')   # the ledger lacks the night
+        if not gate(GROUPED_GATE, why is None, why or detail):
+            plan['refuse'] = why
+            return plan
+        if late:                          # a late search of a grouped night: the unit's record names it for the audit pass
+            plan['late_for_grouping'] = late
         from exopipe.phase3.lib.search.deep_step import base_size_refusal     # one attempt, one size / axis rule
         why = base_size_refusal(pub, label, cadence='10min', lst=lst, stokes=stokes)   # the LST's rule (SIZE_RULE_BY_LST)
         if not gate('epoch.size_rule_of_the_base', why is None, why or f'{rule}, as the published attempt'):
@@ -2745,6 +2912,8 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
         u.meta.update(stages=stages, tree=plan['tree'], coadd=plan['coadd'], windows=len(plan['windows']),
                       excluded_nights=plan['excluded_nights'], gates=plan['gates'],
                       included_dates=plan['included_dates'])
+        if plan.get('late_for_grouping'):     # GROUPED_GATE: what the audit pass lists (a late search of a grouped night)
+            u.meta['late_for_grouping'] = plan['late_for_grouping']
         for name, ok, det in plan['gates']:
             if ok or not (plan['noinput'] and not plan['refuse']):
                 u.check(f'preflight:{name}', ok, detail=det)
@@ -2892,6 +3061,20 @@ def run(args, run):
         return gate_backfill(args, run)
     if getattr(args, 'gate_backfill_write', False):
         raise refusal(f'--gate-backfill-write is a switch of --stages {GP.BACKFILL_STAGE} only; this run lists '
+                      f'{listed or "all stages"}')
+    from exopipe.phase3.lib.search import sublst_switch as SW
+    sw = [x for x in listed if x in SW.STAGES]
+    if sw:                              # the 10-minute switch's promotion (docs/specs/tenmin_switch.md step P), alone
+        if listed != sw[:1]:
+            raise refusal(f'--stages {sw[0]} runs alone; also listed: {[x for x in listed if x != sw[0]]}')
+        sel = [f'--{a.replace("_", "-")}' for a in ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'epochs')
+               if getattr(args, a, None)]
+        if sel:
+            raise refusal(f'--stages {sw[0]} acts on every unit of the switch together (search_sublst.SWITCH_LSTS); '
+                          f'it takes none of {sel}')
+        return SW.run_stage(sw[0], args, run)
+    if getattr(args, 'promote_plan', None):
+        raise refusal(f'--promote-plan is an argument of --stages {SW.STAGE_APPLY} / {SW.STAGE_PLAN} only; this run lists '
                       f'{listed or "all stages"}')
     stages = stage_list(args, c.search_sublst.STAGES, tier=TIER)
     workers = max(1, int(getattr(args, 'workers', None) or 1))

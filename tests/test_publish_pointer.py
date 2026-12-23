@@ -149,6 +149,58 @@ def killed_at_pointer(U, sig, after, fn):
         (os.WIFEXITED(st) and os.WEXITSTATUS(st) == 42)
 
 
+def test_first_switch_killed():
+    """A first switch killed between the move of the served directory into a version and the pointer leaves U naming nothing;
+    drop_unmoved moves the directory back - also where U was a link to it - and touches nothing in any other state"""
+    for kind in ('directory', 'link'):
+        U = f'{TMP}/first_{kind}/Run_X'
+        real = U if kind == 'directory' else f'{TMP}/first_{kind}_run/Run_X'
+        write(f'{real}/labels.txt', 'kept')
+        if kind == 'link':
+            os.makedirs(os.path.dirname(U))
+            os.symlink(real, U)
+        v = new_version(U, 'A')
+        versions.seal(v)
+        killed = killed_at_pointer(U, signal.SIGKILL, False, lambda: versions.switch(U, v, owe=dict(
+            design_b=False, marks={}, journals=None, note='test')))
+        gone, owed = not os.path.exists(f'{U}/labels.txt'), versions.owed_catchup(U)
+        os.makedirs(f'{real}/judgements_V')          # a page server started meanwhile makes the path again
+        why = refuses(versions.drop_unmoved, U)
+        check(f'... a {kind} made again meanwhile: refused, the adopted run named, the record kept',
+              why and '-adopted' in why and versions.owed_catchup(U) == owed, why)
+        os.rmdir(f'{real}/judgements_V')
+        os.rmdir(real)
+        second = f'{versions.root_of(U)}/20200101T000000Z-adopted/Run_X'
+        os.makedirs(second)
+        why = refuses(versions.drop_unmoved, U)
+        check(f'... a {kind}, two adopted runs never switched from: refused, neither moved', why and '2 adopted' in why
+              and not os.path.lexists(real) and os.path.isdir(second), why)
+        os.rmdir(second)
+        os.rmdir(os.path.dirname(second))
+        t = threading.Thread(target=versions.drop_unmoved, args=(U,))
+        with versions._lock(versions.root_of(U)):    # the lock a live switch holds
+            t.start()
+            t.join(0.5)
+            waits = t.is_alive() and not os.path.lexists(real)
+        t.join()
+        check(f'... a {kind}: while a switch holds the lock nothing is moved back', waits)
+        back = os.path.realpath(U) == real and read(f'{U}/labels.txt') == 'kept' and os.path.islink(U) == (kind == 'link')
+        check(f'first switch of a {kind} killed just before the pointer moves: U names nothing and the record says so; '
+              'drop_unmoved moves the run back and removes the record', killed and gone and owed and back
+              and versions.owed_catchup(U) is None and [x.vid for x in versions.all_versions(U)] == [v.vid],
+              (killed, gone, owed, back, versions.all_versions(U)))
+        R, adopted = versions.root_of(U), versions.switch(U, v)['adopted']
+        versions.drop_unmoved(U)
+        os.rename(U, f'{U}.away')                    # U missing for another reason: its adopted version was switched from
+        if kind == 'link':
+            os.symlink(real, U)
+        same_root = versions.root_of(U) == R
+        versions.drop_unmoved(U)
+        check(f'... a {kind} that was switched: nothing is moved back, whether U names a version or nothing', same_root
+              and not os.path.exists(U) and not os.path.lexists(real) and read(f'{adopted.run}/labels.txt') == 'kept',
+              (same_root, adopted))
+
+
 def test_switch():
     d = f'{TMP}/switch'
     U = f'{d}/Run_X'
@@ -518,6 +570,15 @@ def test_cli():
 
 
 # ---- 8. the sub-LST switch stage ---------------------------------------------------------------------------------------------
+def gate_passes(U, served_run):
+    """A stand-in for sublst_build.served_removals_gate that passes: these tests check the switch's mechanics; the gate is
+    tested in tests/test_tenmin_removals.py (whose switch test runs the real one)."""
+    def check(run):
+        return True, 'stand-in: nothing compared'
+    check.lines = []
+    return check
+
+
 def test_sublst_switch():
     from exopipe.phase3.core.record import Run
     from exopipe.phase3.lib.serve import flow, sublst_build
@@ -536,6 +597,8 @@ def test_sublst_switch():
     write(f'{B}/{J}/judgements.jsonl', '{"a": 1}\n')                       # the journal copied at the carry
     write(f'{U}/{J}/judgements.jsonl', '{"a": 1}\n{"b": 2}\n')             # a verdict between the carry and the switch
     orig = (flow.build_page_index, flow._index_current)
+    orig_gate = sublst_build.served_removals_gate
+    sublst_build.served_removals_gate = gate_passes     # the served-removals gate: tests/test_tenmin_removals.py
     flow.build_page_index = lambda u, R, publisher=False: None
     flow._index_current = lambda R: ''
     try:
@@ -603,6 +666,7 @@ def test_sublst_switch():
               'was served' in (refuses(versions.unplace, versions.served(U), f'{d}/elsewhere', sealed=True) or ''))
     finally:
         flow.build_page_index, flow._index_current = orig
+        sublst_build.served_removals_gate = orig_gate
 
 
 # ---- 9. no judgement lost after a switch (finding 1) -------------------------------------------------------------------------
@@ -1111,6 +1175,8 @@ def test_review_round2():
     def refusing(*a, **k):
         raise Refusal('stand-in: the switch refused')
     orig = (flow.build_page_index, flow._index_current)
+    orig_gate = sublst_build.served_removals_gate
+    sublst_build.served_removals_gate = gate_passes     # the served-removals gate: tests/test_tenmin_removals.py
     flow.build_page_index = lambda u, R, publisher=False: None
     flow._index_current = lambda R: ''
     try:
@@ -1167,7 +1233,8 @@ def test_review_round2():
         journals.sublst_carry_journals = lambda src, B_, snapshot=None, maps=None: (
             events.append(('carry', snapshot, maps)) or ({J: {}}, {J: len(snapshot[J])}))
         journals.sublst_copy_journals = lambda src, B_: events.append('copy') or real[4](src, B_)
-        journals.sublst_carry_between = lambda P, U_, marks, maps=None: events.append(('between', P, marks, maps)) or {J: 0}
+        journals.sublst_carry_between = lambda P, U_, marks, maps=None, check=False: (
+            events.append(('asked' if check else 'between', P, U_, os.path.realpath(U), marks, maps)) or {J: 0})
         try:
             GS.mode = lambda: types.SimpleNamespace(design_b=True)
             st = flow.new_state()
@@ -1191,13 +1258,34 @@ def test_review_round2():
             state = flow.new_state()
             state.update(version=versions.place(U, B), carry_src=U, design_b=True, marks={J: 1})
             v1 = state['version']
+            stub_between = journals.sublst_carry_between
+
+            def dropping(P, U_, marks, maps=None, check=False):
+                stub_between(P, U_, marks, maps=maps, check=check)
+                raise Refusal('stand-in: a real-type label reaches no page row')
+            journals.sublst_carry_between = dropping
+            try:
+                u = sublst_build.switch_stage(new_run(), plan, state)
+            finally:
+                journals.sublst_carry_between = stub_between
+            asked = ('asked', legacy_real, v1.run, legacy_real, {J: 1}, {'V': ('old', 'new')})
+            check('a real-type label given since the carry that reaches no page row: refused under the journal locks before '
+                  'the switch - U unchanged, nothing caught up or owed, the build moved back to B', u.status == 'refused'
+                  and 'stand-in: a real-type label' in (u.reason or '') and 'SWITCHED' not in u.reason
+                  and events == [('maps', legacy_real, v1.run), 'lock', asked] and os.path.realpath(U) == legacy_real
+                  and os.path.isdir(B) and not os.path.exists(v1.dir) and versions.owed_catchup(U) is None,
+                  (u.status, u.reason, events))
+            events.clear()
+            state = flow.new_state()
+            state.update(version=versions.place(U, B), carry_src=U, design_b=True, marks={J: 1})
+            v1 = state['version']
             u = sublst_build.switch_stage(new_run(), plan, state)
             prev = versions.Version(v1.root, u.meta.get('previous') or '', 'Run_SLSTB')
             check('design-B catch-up: the maps of the old run (the legacy directory, adopted by this switch) and the new '
-                  'version loaded before the locks; under them only the switch and the tail carried with those maps',
-                  u.status == 'done' and events == [('maps', legacy_real, v1.run), 'lock',
-                                                    ('between', prev.run, {J: 1}, {'V': ('old', 'new')}), 'unlock'],
-                  (u.status, u.reason, events))
+                  'version loaded before the locks; under them only the question, the switch and the tail carried with '
+                  'those maps', u.status == 'done' and events == [
+                      ('maps', legacy_real, v1.run), 'lock', ('asked', legacy_real, v1.run) + (legacy_real, {J: 1}, asked[5]),
+                      ('between', prev.run, U, v1.run, {J: 1}, asked[5]), 'unlock'], (u.status, u.reason, events))
         finally:
             (versions.journal_locks, journals.sublst_carry_maps, journals.sublst_journal_snapshot,
              journals.sublst_carry_journals, journals.sublst_copy_journals, journals.sublst_carry_between, GS.mode) = real
@@ -1272,6 +1360,7 @@ def test_review_round2():
                       and len(left) == 1 and why is None and os.path.isdir(B), (left, served, why))
     finally:
         flow.build_page_index, flow._index_current = orig
+        sublst_build.served_removals_gate = orig_gate
     # finding 8: adoption rolls back on any failure before U points at the new version
     L = f'{d}/adopt/Run_L'
     write(f'{L}/x.txt', 'legacy')
@@ -1438,16 +1527,18 @@ def test_design_b_labels():
         write(f'{B}/candidates/I/y.txt', tag)
         write(f'{B}/judgements/queue_V.txt', ''.join(f'P{i}{tag}\n' for i in range(1, 5)))
         for c in ('source_catalogs_V', 'source_catalogs_V_sb'):
-            write(f'{B}/{c}/23MHz_sources_survivors.csv', 'source_id,identity_id,band,group_identity_id\n' + ''.join(
-                f'P{i}{tag},P{i}{tag},23MHz,GTV-{i}\n' for i in range(1, 5)))
+            write(f'{B}/{c}/23MHz_sources_survivors.csv', 'source_id,identity_id,band,group_identity_id,ra,dec,'
+                  'pos_err_arcsec,best_snr,best_cand_id\n' + ''.join(
+                f'P{i}{tag},P{i}{tag},23MHz,GTV-{i},{80 + 5 * i},30.0,300.0,8.0,V1_05h_2030-01-0{i}T03_23MHz_000{i}\n'
+                for i in range(1, 5)))
             write(f'{B}/{c}/23MHz_source_members.csv', 'source_id,band,cand_id,det_ra,det_dec,det_date\n' + ''.join(
                 f'P{i}{tag},23MHz,V1_05h_2030-01-0{i}T03_23MHz_000{i},{80 + 5 * i},30.0,2030-01-0{i}T03\n' for i in range(1, 5)))
         return B
 
     def post(R, i, tag, verdict, fn='judgements.jsonl', **k):
         """a page server's write on page P<i> of the run R: a label, a retraction (verdict None) or, in the conflicts file,
-        the two verdicts of a merged page"""
-        rec = {'source_id': f'P{i}{tag}', 'ts': f'2030-02-01T00:00:{next(clock):02d}Z'}
+        the two verdicts of a merged page; ``k``: further fields"""
+        rec = {'source_id': f'P{i}{tag}', 'ts': '2030-02-01T00:%02d:%02dZ' % divmod(next(clock), 60)}
         if fn != 'judgements.jsonl':
             rec.update(verdicts=[dict(judge_confidence=c, judge_fp_reason='', judge_fp_reason_2='', source=f'S{n}', ts=rec['ts'])
                                  for n, c in enumerate(verdict)])
@@ -1455,6 +1546,7 @@ def test_design_b_labels():
             rec.update(action='retract', scope='source')
         else:
             rec.update(action='classify', scope='source', judge_confidence='FP', judge_fp_reason=verdict, judge_fp_reason_2='')
+        rec.update(k)
         os.makedirs(f'{R}/{J}', exist_ok=True)
         with open(f'{R}/{J}/{fn}', 'a') as f:
             f.write(json.dumps(rec) + '\n')
@@ -1493,7 +1585,9 @@ def test_design_b_labels():
             return killed_at_pointer(U, sig, moved, lambda: sublst_build.switch_stage(new_run(), plan, state))
         real = journals.sublst_carry_between
 
-        def failing(*a, **k):
+        def failing(*a, check=False, **k):
+            if check:                                # the question before the switch
+                return real(*a, check=True, **k)
             raise OSError(5, 'stand-in catch-up failure')
         journals.sublst_carry_between = failing
         try:
@@ -1501,11 +1595,12 @@ def test_design_b_labels():
         finally:
             journals.sublst_carry_between = real
         return u.status == 'refused' and 'OWED' in (u.reason or '')
-    clock = iter(range(60))
-    orig = (flow.build_page_index, flow._index_current, GS.mode)
+    clock = iter(range(3600))
+    orig = (flow.build_page_index, flow._index_current, GS.mode, sublst_build.served_removals_gate)
     flow.build_page_index = lambda u, R, publisher=False: None
     flow._index_current = lambda R: ''
     GS.mode = lambda: types.SimpleNamespace(design_b=True)
+    sublst_build.served_removals_gate = gate_passes     # the served-removals gate: tests/test_tenmin_removals.py
     try:
         U, _, B, plan = world('labels')
         post(U, 1, '0', 'one')
@@ -1578,6 +1673,63 @@ def test_design_b_labels():
             else:                                    # (the next build starts from an empty directory)
                 versions.unplace(state['version'], B, sealed=True)
                 os.rename(B, f'{B}.killed{k}')
+        # labels and a conflict record under former names (P<i>x is no page id: placed by the stored position), one label
+        # given after the seed carry; the switch killed at each moment and then repeated
+        def killed_in(mod, fn, when, plan, state):
+            """the switch killed at the first call of mod.fn for which when(args, keywords)"""
+            real = getattr(mod, fn)
+
+            def dying(*a, **k):
+                if when(a, k):
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return real(*a, **k)
+
+            def switching():
+                setattr(mod, fn, dying)
+                sublst_build.switch_stage(new_run(), plan, state)
+            return killed_at_pointer(plan.U, signal.SIGKILL, False, switching)
+        kills = {'asked': (journals, 'sublst_carry_between', lambda a, k: k.get('check')),
+                 'adopted': (versions, '_atomic_json', lambda a, k: a[0].endswith('-adopted/VERSION.json')),
+                 'unrecorded': (versions, 'owe_catchup', lambda a, k: True)}
+        for name, what, moved in (('asked', 'killed while it asks about the labels', False),
+                                  ('adopted', 'killed right after it moved the served directory into a version', False),
+                                  ('unrecorded', 'killed before it recorded what it will owe', False),
+                                  ('before', 'killed just before the pointer moves', False),
+                                  ('after', 'killed right after the pointer moves', True),
+                                  ('failing', 'its catch-up failing', True), ('done', 'not killed', None)):
+            U, _, B, plan = world(f'placed_{name}')
+            at = {i: dict(src_ra=str(80.0 + 5 * i), src_dec='30.0') for i in range(1, 5)}
+            post(U, 1, 'x', 'one', judge_confidence='real', **at[1])
+            post(U, 3, 'x', 'three', **at[3])
+            post(U, 3, 'x', None)
+            post(U, 3, 'x', ('real', 'FP'), 'merge_conflicts.jsonl')
+            state = seeded(plan, B, 'a')
+            seed = shown(state['version'].run)
+            post(U, 2, 'x', 'two', judge_confidence='real', **at[2])
+            if name == 'done':
+                u = sublst_build.switch_stage(new_run(), plan, state)
+                ended = u.status == 'done'
+            else:
+                ended = killed_in(*kills[name], plan, state) if name in kills else interrupted(
+                    U, None if name == 'failing' else signal.SIGKILL, moved, plan, state)
+            owed = versions.owed_catchup(U) is not None
+            uc = sublst_build.catchup_stage(new_run(), plan)
+            tag = 'a'
+            if moved is False:                       # the serve repeated: a new build, its seed carry, its switch
+                tag = 'b'
+                u = sublst_build.switch_stage(new_run(), plan, seeded(plan, B, tag))
+                ended = ended and u.status == 'done' and uc is None
+            ok, why = content(U)
+            now = GS._latest_state(f'{U}/{J}/judgements.jsonl')
+            check(f'design B, real labels and a conflict under former names, the switch {what}'
+                  + (', then repeated' if moved is False else ', then the owed catch-up' if moved else '')
+                  + ': each label on the page at its position, once, and the conflict once',
+                  ended and seed == ({'P1a': 'one'}, ['P3a'], ['P1a']) and (owed if moved else moved is False or not owed)
+                  and versions.owed_catchup(U) is None and ok
+                  and shown(U) == ({f'P1{tag}': 'one', f'P2{tag}': 'two'}, [f'P3{tag}'], [f'P1{tag}', f'P2{tag}'])
+                  and {n: (r['judge_confidence'], r['carried_by_position']) for n, r in now.items()} == {
+                      f'P1{tag}': ('real', 'P1x'), f'P2{tag}': ('real', 'P2x')},
+                  (ended, owed, uc and (uc.status, uc.reason), seed, shown(U), now, why))
         # a parity run: its labels come from the source run, not from the version its own pointer named before
         U, src, B, plan = world('parity', parity=True)
         post(src, 1, '0', 'one')
@@ -1598,7 +1750,7 @@ def test_design_b_labels():
                   and uc is not None and uc.status == 'done' and ok and shown(U) == (want, [], had + [f'P{2 + k}k{k}']),
                   (ended, owed, uc and (uc.status, uc.reason), shown(U), want, why))
     finally:
-        flow.build_page_index, flow._index_current, GS.mode = orig
+        flow.build_page_index, flow._index_current, GS.mode, sublst_build.served_removals_gate = orig
 
 
 # ---- 13. content: the manifest's sha256 and the content test's re-reads (PR 155, coordinator on finding 9) -----------------
@@ -1759,6 +1911,7 @@ def main():
         test_coalescer_wired()
         test_review_round2()
         test_design_b_labels()
+        test_first_switch_killed()
         test_fork_during_a_renewal()
         test_content_hashes()
     finally:

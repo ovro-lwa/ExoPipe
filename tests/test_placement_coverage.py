@@ -31,6 +31,7 @@ MODULES = ['core/manifest.py', 'lib/calibrate/common.py', 'lib/calibrate/fluxsca
            'lib/mosaic/steps_worker.py', 'lib/notify/qa.py', 'lib/photometry/steps_common.py', 'lib/photometry/steps_deep.py',
            'lib/photometry/tests_cutouts.py', 'lib/retention/plan.py', 'lib/search/c50.py', 'lib/search/deep_step.py',
            'lib/search/adopt.py',          # option B step 2
+           'lib/search/sublst_switch.py',  # the 10-minute switch's promotion (docs/specs/tenmin_switch.md step P)
            'lib/search/attempt_files.py',  # an append's hard links; the removal from superseded attempts
            'phase3_i_deep_final.py', 'phase3_i_deep_package_deep.py', 'steps/followup.py', 'steps/hybrid.py',
            # P3
@@ -63,6 +64,8 @@ EXCEPTIONS = {
     ('lib/catalog/deep_chain.py', 'DeepRun.st_list', 'os.replace'): (1, 'stays bare: a symlink (placement follows symlinks)'),
     ('lib/catalog/deep_omission.py', 'TenminRecords.write_cache', 'os.replace'): (
         1, 'stays bare: the window-rms cache, re-derivable, not a product'),
+    ('lib/catalog/deep_omission.py', 'splice_tenmin', 'os.replace'): (
+        1, MOVED_ASIDE + ' - the switch\'s splice record that failed its content test, set aside as .failed'),
     ('lib/catalog/deep_omission.py', 'run_snapshot', 'os.rename'): (
         1, 'stays bare: the re-judging work directory renamed to <out>/_rejudge (the children\'s scratch)'),
     ('lib/catalog/grouping_stage.py', 'run_group', 'os.rename'): (
@@ -111,6 +114,22 @@ EXCEPTIONS = {
     ('lib/search/deep_step.py', 'adopt_stage', 'os.rename'): (
         1, MOVED_DIR + ' (an adoption overlay\'s content-tested temporary sibling, written by placement, into place once)'),
     ('phase3_i_deep_package_deep.py', '_sweep_stale', 'shutil.move'): (1, MOVED_ASIDE + ' - stale review directories'),
+    ('lib/search/sublst_switch.py', '_repoint', 'os.replace'): (
+        1, 'stays bare: a symbolic link re-pointed (a new link at a temporary name renamed over it; placement follows links)'),
+    ('lib/search/sublst_switch.py', 'clear_interrupted', 'os.rename'): (
+        1, 'stays bare: a night directory\'s link renamed back from .<name>.switch_link after a stopped run'),
+    ('lib/search/sublst_switch.py', '_self_contain', 'os.rename'): (
+        2, MOVED_ASIDE + ' - a night directory\'s link to a production cell renamed aside, its verified copy (each file '
+           'placed by placement.copy_verified) renamed into its place'),
+    ('lib/search/sublst_switch.py', '_self_contain', 'os.replace'): (
+        1, 'stays bare: a night directory\'s link to a production file replaced by its copy, written and verified by '
+           'placement.copy_verified'),
+    ('lib/search/sublst_switch.py', '_move_tree', 'os.rename'): (
+        1, MOVED_DIR + ' (a production cell or catalogue directory into the quarantine Run, a research cell into production)'),
+    ('lib/search/sublst_switch.py', '_aside', 'os.rename'): (
+        1, MOVED_DIR + ' (a night directory set aside under sublst_nights/_superseded)'),
+    ('lib/search/sublst_switch.py', '_records', 'os.rename'): (
+        1, MOVED_ASIDE + ' - a per-hour record of a switched cell, into the quarantine Run (sha256 checked)'),
     # P3
     ('lib/jupiter/v2.py', 'st_prepare', 'os.replace'): (
         1, MOVED_ASIDE + ' - earlier derived roots (directories) moved to _superseded/<tag>'),

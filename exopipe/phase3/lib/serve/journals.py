@@ -169,17 +169,34 @@ def _sublst_stokes(J):
     return J.split('_')[1][0]
 
 
+def _sublst_old_catalogs(src, S):
+    """the catalogue directories of the served run's Stokes pages: its views source_catalogs_<S> and source_catalogs_<S>_multi"""
+    return [os.path.join(src, f'source_catalogs_{S}'), os.path.join(src, f'source_catalogs_{S}_multi')]
+
+
 def _sublst_old_members(src, S):
-    """{page id: [cand_id]} of the served run's Stokes pages (its views source_catalogs_<S> and source_catalogs_<S>_multi: the
-    membership the judgements were made on)"""
+    """{page id: [cand_id]} of the served run's Stokes pages (the membership the judgements were made on)"""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
-    return GS.page_members([os.path.join(src, f'source_catalogs_{S}'), os.path.join(src, f'source_catalogs_{S}_multi')])
+    return GS.page_members(_sublst_old_catalogs(src, S))
 
 
 def _sublst_new_identities(B, S):
     """{cand_id: (identity name, stable ID)} of the build's design-B catalogues of the Stokes (source_catalogs_<S>_sb, _wb)"""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     return GS.identities_of_catalogs([os.path.join(B, f'source_catalogs_{S}_{t}') for t in ('sb', 'wb')])
+
+
+def _sublst_why_left(old, new, S):
+    """``explain`` of a carry from the served run old to new (grouping_stage.carry_judgements): why each served detection is on
+    no page of new (tenmin_removals.why_left). Only a refusal asks it, and nothing it meets may stand in the refusal's place:
+    a reason that cannot be read is said to be so, with the error."""
+    def why(cands):
+        from exopipe.phase3.lib.serve import tenmin_removals as TR
+        try:
+            return TR.why_left(old, new, S, cands)
+        except Exception as e:
+            return {c: f'reason not read ({type(e).__name__}: {e})' for c in cands}
+    return why
 
 
 def sublst_journal_snapshot(src_run):
@@ -210,10 +227,11 @@ def sublst_carry_maps(old_run, new_run):
 def sublst_carry_journals(src_run, B, snapshot=None, maps=None):
     """Design B: carry each journal of the served run src_run into the build B by member detections (grouping_stage.
     carry_judgements; production's carry report beside each journal: carried, CONFLICT - not carried, reached no new
-    detection), with the unsettled conflicts beside it - also when the journal itself is empty. ``snapshot``: the journals'
-    lines read under the journal locks (sublst_journal_snapshot; default: read here); ``maps``: sublst_carry_maps(src_run,
-    B) (default: loaded here). Returns ({journal: counts}, {journal: number of source lines carried}) - the second is where
-    sublst_carry_between starts."""
+    detection), with the unsettled conflicts beside it - also when the journal itself is empty. A judgement whose id is no
+    page row of src_run is placed by its stored position first, and a real-type one that would be dropped refuses (its
+    ``old_catalogs``). ``snapshot``: the journals' lines read under the journal locks (sublst_journal_snapshot; default: read
+    here); ``maps``: sublst_carry_maps(src_run, B) (default: loaded here). Returns ({journal: counts}, {journal: number of
+    source lines carried}) - the second is where sublst_carry_between starts."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     out, marks, cache = {}, {}, dict(maps or {})
     for J in _S().SUBLST_JOURNALS:
@@ -230,14 +248,16 @@ def sublst_carry_journals(src_run, B, snapshot=None, maps=None):
             cache[S] = (_sublst_old_members(src_run, S), _sublst_new_identities(B, S))
         try:
             out[J] = GS.carry_judgements(a, cache[S][0], cache[S][1], os.path.join(B, J), os.path.basename(B.rstrip('/')),
-                                         carried_from_run=os.path.basename(src_run.rstrip('/')), lines=lines)
+                                         carried_from_run=os.path.basename(src_run.rstrip('/')), lines=lines,
+                                         old_catalogs=_sublst_old_catalogs(src_run, S),
+                                         explain=_sublst_why_left(src_run, B, S))
         except GS.StageRefusal as e:
             raise Refusal(f'G18 design-B journal carry {J}: {e}') from None
         marks[J] = len(lines)
     return out, marks
 
 
-def sublst_carry_between(P, U, marks, maps=None):
+def sublst_carry_between(P, U, marks, maps=None, check=False):
     """Design B: the lines journalled on the old servers (journals of P) after the carry point (marks: the number of lines the
     seed carry read) - append_between's design-B counterpart. Every new identity those lines' old pages reach is RE-DERIVED
     from the FULL old journal, in order (review 2026-11-04, F1: classify / retract / classify ends as the last action says; a
@@ -245,7 +265,8 @@ def sublst_carry_between(P, U, marks, maps=None):
     carry_judgements(append=True), which also carries the unsettled conflicts of P's conflicts file: a journal without new
     lines is therefore skipped only when that file is empty too (a conflict U already holds is not written twice). ``maps``:
     sublst_carry_maps(P, U's version) loaded before the journal locks (default: loaded here, only for a journal that is
-    carried). Returns {journal: counts}."""
+    carried). ``check``: write nothing; Refusal when one of those lines leaves a real-type label that reaches no page row of
+    U (the switch asks this before it switches, under the same locks). Returns {journal: counts}."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     out, maps = {}, dict(maps or {})
     for J in _S().SUBLST_JOURNALS:
@@ -257,9 +278,13 @@ def sublst_carry_between(P, U, marks, maps=None):
         S = _sublst_stokes(J)
         if S not in maps:
             maps[S] = (_sublst_old_members(P, S), _sublst_new_identities(U, S))
-        out[J] = GS.carry_judgements(a, maps[S][0], maps[S][1], os.path.join(U, J),
-                                     os.path.basename(U.rstrip('/')), carried_from_run=os.path.basename(P.rstrip('/')),
-                                     lines=lines, append=True, since=since)
+        try:
+            out[J] = GS.carry_judgements(a, maps[S][0], maps[S][1], os.path.join(U, J),
+                                         os.path.basename(U.rstrip('/')), carried_from_run=os.path.basename(P.rstrip('/')),
+                                         lines=lines, append=True, since=since, old_catalogs=_sublst_old_catalogs(P, S),
+                                         check=check, explain=_sublst_why_left(P, U, S))
+        except GS.StageRefusal as e:
+            raise Refusal(f'G18 design-B journal carry {J}: {e}') from None
     return out
 
 

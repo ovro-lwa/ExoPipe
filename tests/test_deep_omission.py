@@ -17,6 +17,8 @@ R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-RELEASED).
   tenmin     a synthetic window tree, searched lists, window-rms table, published LST runs and wideband windows (WBMEMB):
              production's sublst_deep_omission.decide (its roots patched) and the port byte for byte; the detections the merge's
              drop removes = production's sublst_deep_omission_drop.filter_rows on the member tables
+  floor      the below-floor list beside the 10-minute table (deep_omission_floor.csv) through the omit stage, the night append and
+             the switch's re-rate (the data-free tests of the list itself: tests/test_tenmin_below_floor.py)
   serve      `serve --tier sublst` build: the stage's table written outside the build, recorded, passed to the in-place merge
              as SUBLST_DEEP_OMISSION (the merge itself stubbed)
   serve_merge the same build with the REAL in-place merge (production's sublst_cumulative.py + sublst_deep_omission_drop.py,
@@ -1097,6 +1099,433 @@ def test_tenmin_append_night():
         assert msg.startswith('G6') and 'hold served detections' in msg, msg
 
 
+def _step_omit(argv, out, patches):
+    """One `exopipe3 catalog ... --stages omit` run in this process into the non-production ``out`` (test_stage's way):
+    (unit statuses, unit reasons, the omit unit record or None)."""
+    import argparse
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import record
+    from exopipe.phase3.steps import catalog as step
+    p = argparse.ArgumentParser()
+    step.add_arguments(p)
+    p.add_argument('--tier')
+    p.add_argument('--run', dest='run_label')
+    p.add_argument('--lsts')
+    p.add_argument('--epochs')
+    a = p.parse_args(argv)
+    CFG.authorize(out=out)                  # as the CLI: --omit-refusals overrides a RULED key into a non-production --out
+    run = record.Run('catalog', argv, out, CFG)
+    try:
+        with Patch(*patches):
+            step.run(a, run)
+    finally:
+        CFG.reset()
+        CFG.authorize()
+    recs = sorted(glob.glob(os.path.join(out, '_records', 'catalog', '*.omit.json')))
+    return [u.status for u in run.units], [u.reason for u in run.units], (json.load(open(recs[-1])) if recs else None)
+
+
+def floor_ready(D, low=()):
+    """The catalog directory ``D`` as the exact floor judges it: every row of its master_catalog.csv gets its LST and its two
+    positions (Dec +89 deg: at 36 to 38 deg at every time; the peak of the cand_ids ``low`` at Dec -60 deg: always below the
+    horizon) and frame_times.csv its windows' times. Returns D."""
+    p = os.path.join(D, 'master_catalog.csv')
+    rows = [dict(r, lst=_DO().TENMIN_CID.match(r['cand_id']).group(2), ra='90.0', dec='89.0', peak_ra='90.0',
+                 peak_dec='-60.0' if r['cand_id'] in low else '89.0') for r in _rows(p)]
+    _wcsv(p, list(rows[0]), rows)
+    wins = sorted({(r['stokes'], r['lst'], r['band'], r['date']) for r in rows})
+    _wcsv(os.path.join(D, 'frame_times.csv'), ['stokes', 'lst', 'band', 'date', 'date_obs', 'date_end'],
+          [dict(stokes=w[0], lst=w[1], band=w[2], date=w[3], date_obs=f'{w[3][:10]}T06:{w[3][-2:]}:00',
+                date_end=f'{w[3][:10]}T06:{int(w[3][-2:]) + 10}:00') for w in wins])
+    return D
+
+
+def kept_rows(D, om, n=1):
+    """``n`` cand_ids of the catalog directory ``D`` in cells the table ``om`` keeps."""
+    out = [r['cand_id'] for _p, r, _k in _DO().dir_rows(D, _DO().Reader()) if om.omitted(r['cand_id'], r['stokes']) is None][:n]
+    assert len(out) == n, (D, len(out))
+    return out
+
+
+def test_tenmin_floor():
+    """The below-floor list (deep_omission.floor_list; Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-
+    UPDATE-APPROVED) through the omit stage: a full table made while the present grouping's table has a list gets one (its
+    directories judged, the class omission_floor recorded and tested), none otherwise; the detections of an appended night's
+    table follow the parent's list, byte for byte; the merge's prediction and the table itself do not change; a re-rate of a
+    parent with a list needs the grouping's directories, and judges every one of them again: a row of another LST's directory or
+    of a night is listed, one in a rebuilt LST refuses, and so does an LST re-rated on another directory than is grouped."""
+    DO, C = _DO(), _cfg()
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    root, rdir, sl, tr, frms = tenmin_world('tenmin_floor')
+    sout = deep_attempts(os.path.join(root, 'search_out'), rdir)
+    N5 = NIGHTS[3]
+    F5, D5, F6 = (os.path.join(root, x) for x in ('F5', 'night5', 'F6'))
+    for F, lst in ((F5, '05'), (F6, '06')):
+        shutil.copytree(os.path.join(tr, f'Run_SLST{lst}B'), F)
+    mc = _rows(os.path.join(F5, 'master_catalog.csv'))
+    _wcsv(os.path.join(F5, 'master_catalog.csv'), list(mc[0]), [r for r in mc if r['date'][:10] != N5])
+    _wcsv(os.path.join(D5, 'master_catalog.csv'), list(mc[0]), [r for r in mc if r['date'][:10] == N5])
+    paths = [(C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.paths, 'OPS_ROOT', os.path.join(root, 'ops')),
+             (C.catalog_omission, 'TENMIN_FRAME_RMS', frms), (C.catalog_omission, 'TENMIN_RMS_CACHE_SEED', '')]
+    argv = ['--tier', 'sublst', '--stages', 'omit', '--lsts', '05h,06h', '--omit-refusals', rdir, '--omit-lst-dir', f'05h={F5}',
+            '--omit-lst-dir', f'06h={F6}']
+    base = {}
+    for had in (False, True):
+        out = os.path.join(root, f'base{int(had)}')
+        os.makedirs(out)
+        if had:                             # one detection of each catalog directory below the floor, in cells the table keeps
+            low5, low6 = kept_rows(F5, base[False]), kept_rows(F6, base[False])
+            floor_ready(F5, low5), floor_ready(F6, low6)
+        st, why, rec = _step_omit(argv, out, paths + [(DO, 'present_has_floor', lambda had=had: had)])
+        assert st == ['done'] and all(t['passed'] for t in rec['tests']), (st, why)
+        base[had] = BG.Omission(os.path.join(out, 'deep_omission.csv'))
+        assert ('omission_floor' in {o['class'] for o in rec['outputs']}) == had == ('floor' in rec['meta']['summary']) == \
+            any(t['name'].startswith('omission_floor.') for t in rec['tests']), rec['outputs']
+    n, b = base[False], base[True]
+    assert not n.floor_sha256 and set(b.floor) == set(low5 + low6) and b.data == n.data and b.cells == n.cells, b.floor
+    assert [(d['lst'], d['kind'], d['below']) for d in rec['meta']['summary']['floor']['directories']] == [
+        ('05h', 'taken in', 1), ('06h', 'taken in', 1)], rec['meta']['summary']['floor']
+    assert all(b.omitted(c) and n.omitted(c) is None and b.outcome(c) == BG.FLOOR_OUTCOME for c in low5 + low6)
+    # a night appended: the parent's list with it, byte for byte; from a parent without one, none
+    with Patch(*paths, (C.catalog_omission, 'REFUSALS', os.path.join(root, 'no_merged_record'))):
+        for had, par in base.items():
+            s = DO.append_night(par.ref(), '05h', N5, D5, os.path.join(root, f'n5_{int(had)}', DO.APPEND_DIR), lst_dirs={'05h': F5},
+                                search_out=sout, seed_dir='', frame_rms=frms)
+            P = BG.Omission(s['table']['path'])
+            assert s['status'] == 'appended' and P.floor_data == par.floor_data and P.extends(par.ref()) == '', s
+            for t in validate.run('omission_append', os.path.join(root, f'n5_{int(had)}', DO.APPEND_DIR, DO.APPEND_RECORD),
+                                  tier='sublst'):
+                assert t['passed'], t
+    # the switch's re-rate of a parent with a list (P)
+    F6r = os.path.join(root, 'F6r')
+    shutil.copytree(F6, F6r)
+    floor_ready(F6r)
+    lowN = kept_rows(D5, P)
+    floor_ready(D5, lowN)
+    rules = [(C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope', ['06h']))]
+    with Patch(*rules):
+        set_job_rule(sl, 'envelope', ['06h'])
+
+    def splice(name, dirs=None, nights=(('05h', D5),), F=F6r, group=True):
+        with Patch(*(paths + rules)):
+            return DO.splice_tenmin(P.ref(), ['06h'], _fresh(f'tenmin_floor_{name}'), {'06h': F}, rdir=rdir, seed_dir='',
+                                    frame_rms=frms, group_dirs=(dirs or {'05h': F5, '06h': F}, list(nights)) if group else None)
+    s = splice('ok')
+    V = BG.Omission(s['table']['path'])
+    assert set(V.floor) == set(low5 + lowN) and s['floor']['sha256'] == V.floor_sha256 and s['floor']['path'] == V.floor_path and [
+        (d['lst'], d['directory'], d['kind'], d['below']) for d in s['floor']['directories']] == [
+            ('05h', F5, 'taken in', 1), ('06h', F6r, 'rebuilt', 0), ('05h', D5, 'night', 1)], s['floor']
+    rp = os.path.join(root, '..', 'tenmin_floor_ok', DO.SPLICE_RECORD)
+    assert DO.splice_check(rp)[0] == [], DO.splice_check(rp)[0]
+    for name, kw, word in (('nogroup', dict(group=False), 'the splice needs the grouping\'s directories to judge again'),
+                           ('elsewhere', dict(dirs={'05h': F5, '06h': F6}), 'not for the directory the LST is re-rated on'),
+                           ('absent', dict(dirs={'05h': F5}), '06h=None, not for the directory'),
+                           ('rebuilt_low', dict(F=F6), 'was rebuilt for the switch and holds 1 row(s) below 25 deg')):
+        m = _raises(_REFUSED, splice, name, **kw)
+        assert word in m and not os.path.exists(os.path.join(root, '..', f'tenmin_floor_{name}', 'deep_omission.csv')), (name, m)
+    # the content test of the record: each number of the list it states
+    with open(rp) as f:
+        good = json.load(f)
+    fl = good['floor']
+    dirs = fl['directories']
+    other = [dict(d, below=d['below'] + (d['kind'] == 'night') - (d['kind'] == 'taken in')) for d in dirs]
+    for name, floor, word in (('no list', None, 'the record names the below-floor list None'),
+                              ('another list', dict(fl, sha256='0' * 64), 'the record names the below-floor list 000000000000'),
+                              ('the counts per directory', dict(fl, directories=other), 'the record counts'),
+                              ('the number of rows', dict(fl, rows=3), 'the record counts 3 of 2'),
+                              ('the limit', dict(fl, limit_deg=24.0), 'judged at another limit'),
+                              ('no rebuilt LST', dict(fl, directories=[dict(d, kind='taken in') for d in dirs]),
+                               'does not hold every re-rated LST as rebuilt')):
+        with open(rp, 'w') as f:
+            json.dump({k: v for k, v in dict(good, floor=floor).items() if v is not None}, f)
+        assert any(word in x for x in DO.splice_check(rp)[0]), (name, DO.splice_check(rp)[0])
+    with open(rp, 'w') as f:
+        json.dump(good, f)
+
+
+def test_tenmin_splice():
+    """The 10-minute switch's re-rate (deep_omission.splice_tenmin, `--stages omit --omit-splice`): a base table rated on
+    every LST under production's size rule (a real omit unit, its record), two nights appended to it (one of a carried LST,
+    one of the re-rated LST), then the re-rated LST's rule switched to 'envelope' and its all-nights catalog rebuilt: the
+    spliced table = the base's header + the carried LST's base rows BYTE FOR BYTE + the re-rated LST's rows as a fresh omit
+    stage rates them + both appended nights' rows byte for byte; its coverage record the parent's carried cells and the
+    re-rated cells exactly; both appended nights still rated; the record's content test passes. The two detections below the
+    elevation floor, one of the carried LST's catalog directory and one of an appended night's, are in its below-floor list. The refusal record is read
+    through a link to the one the base was rated on (the same files: the digest is over their content). Refusals: --lsts
+    other than the LSTs whose rule changed; a re-rated LST without --omit-lst-dir; condition 1 - a refusal file of a CARRIED
+    LST changed or a file added since the base (DIGEST MISMATCH, the refactor chat re-decides; never the newer record), a
+    file read by the re-rate other than the checked ones; condition 2 - a re-rated cell of a carried appended night; G12 -
+    the re-rated LST's jobs still under production's rule (before the promotion); an out holding a finished splice; a base
+    without its unit record; an append record not of the table beside it; a base with an LST in two places. The content
+    test fails a carried row changed and a table without the appended rows. Under its key the re-rate rates only the LSTs'
+    production catalog directories holding the all-nights rebuild."""
+    DO, C = _DO(), _cfg()
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    root, rdir, sl, tr, frms = tenmin_world('tenmin_splice')
+    sout = deep_attempts(os.path.join(root, 'search_out'), rdir)            # the per-hour deep search's own record
+    N5, N6 = NIGHTS[3], NIGHTS[2]                     # the appended nights: 05h (carried), 06h (re-rated)
+    # the merged record as the base read it: without the appended nights' rows (production's predates December)
+    rb = os.path.join(root, 'refusals_base')
+    os.makedirs(rb)
+    for p in sorted(glob.glob(os.path.join(rdir, '*_excluded.csv'))):
+        keep = [r for r in _csv_rows(p) if r and (r[0], r[2]) not in (('05h', N5), ('06h', N6))]
+        with open(os.path.join(rb, os.path.basename(p)), 'w', newline='') as f:
+            csv.writer(f).writerows(keep)
+    link = os.path.join(root, 'refusals_link')        # another name of the same record (production: a run pointer)
+    os.symlink(rb, link)
+
+    def split(lst, night, name, extra=()):
+        """the LST's all-nights directory (its published run, copied) without the night, and the night's own directory"""
+        F, D = os.path.join(root, name, 'F'), os.path.join(root, name, 'night')
+        shutil.copytree(os.path.join(tr, f'Run_SLST{lst[:2]}B'), F)
+        mc = _rows(os.path.join(F, 'master_catalog.csv'))
+        _wcsv(os.path.join(F, 'master_catalog.csv'), list(mc[0]), [r for r in mc if r['date'][:10] != night] + list(extra))
+        _wcsv(os.path.join(D, 'master_catalog.csv'), list(mc[0]), [r for r in mc if r['date'][:10] == night])
+        return F, D
+
+    F5, D5 = split('05h', N5, 's5')
+    F6, D6 = split('06h', N6, 's6')
+    paths = [(C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.paths, 'OPS_ROOT', os.path.join(root, 'ops')),
+             (C.catalog_omission, 'TENMIN_FRAME_RMS', frms), (C.catalog_omission, 'TENMIN_RMS_CACHE_SEED', '')]
+    base = os.path.join(root, 'base')
+    os.makedirs(base)
+    st, why, brec = _step_omit(['--tier', 'sublst', '--stages', 'omit', '--lsts', '05h,06h', '--omit-refusals', rb,
+                                '--omit-lst-dir', f'05h={F5}', '--omit-lst-dir', f'06h={F6}'], base, paths)
+    assert st == ['done'] and brec['status'] == 'done', (st, why)
+    B = BG.Omission(os.path.join(base, 'deep_omission.csv'))
+    assert brec['meta']['summary']['rejudge_size_gate']['lst_rules'] == {'05h': 'production', '06h': 'production'}
+    # the record lists its few refusal files one by one (more than 300: a digest): both forms give Reader.digest's value
+    rd = DO.Reader()
+    for L in ('05h', '06h'):
+        DO.load_refusals(rb, L, rd)
+    assert 'refusals' not in (brec['meta'].get('input_digests') or {}) and \
+        DO.recorded_refusal_digest(brec) == (rb, ) + rd.digest('refusals'), DO.recorded_refusal_digest(brec)
+    assert DO.recorded_refusal_digest({'meta': {'input_digests': {'refusals': {'root': '/x', 'files': 3,
+                                                                              'content_sha256': 'ab'}}}}) == ('/x', 3, 'ab')
+    with Patch(*paths, (C.catalog_omission, 'REFUSALS', os.path.join(root, 'no_merged_record'))):
+        kw = dict(search_out=sout, seed_dir='', frame_rms=frms)
+        s1 = DO.append_night(B.ref(), '05h', N5, D5, os.path.join(root, 'n5', DO.APPEND_DIR), lst_dirs={'05h': F5}, **kw)
+        s2 = DO.append_night(s1['table'], '06h', N6, D6, os.path.join(root, 'n6', DO.APPEND_DIR), lst_dirs={'06h': F6}, **kw)
+    assert s1['status'] == s2['status'] == 'appended' and s1['appended_rows'] > 0 and s2['appended_rows'] > 0, (s1, s2)
+    P = BG.Omission(s2['table']['path'])
+    assert DO.append_chain(P) == ([dict(lst='05h', night=N5, dir=os.path.join(root, 'n5', DO.APPEND_DIR)),
+                                   dict(lst='06h', night=N6, dir=os.path.join(root, 'n6', DO.APPEND_DIR))],
+                                  dict(B.ref())), DO.append_chain(P)
+    # the switch: 06h re-searched under 'envelope', its all-nights catalog rebuilt (here: 40 more detections of a refused
+    # cell, which changes the cell's rate), no detection of the appended night in it
+    mc = _rows(os.path.join(F6, 'master_catalog.csv'))
+    more = [dict(mc[0], cand_id=f'I1_06h_{NIGHTS[1]}T00_27MHz_{9000 + k}', band='27MHz', date=f'{NIGHTS[1]}T00', stokes='I')
+            for k in range(40)]
+    F6r, _d = split('06h', N6, 's6r', extra=more)
+    rules = [(C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope', ['06h']))]
+    with Patch(*rules):
+        set_job_rule(sl, 'envelope', ['06h'])
+    out = os.path.join(root, 'splice')
+    os.makedirs(out)
+    # what the regroup takes in: the carried LST's directory, the rebuilt one, both nights' (present_group_dirs)
+    low = kept_rows(F5, P) + kept_rows(D6, P)
+    for D in (F5, F6r, D5, D6):
+        floor_ready(D, low)
+    asked = []
+    sp = paths + rules + [(DO, 'present_omission', lambda: P.ref()), (DO, 'present_group_dirs', lambda dirs: asked.append(dirs) or (
+        {'05h': F5, '06h': F6r}, [('05h', D5), ('06h', D6)]))]
+    st, why, rec = _step_omit(['--tier', 'sublst', '--stages', 'omit', '--omit-splice', '--lsts', '06h', '--omit-refusals',
+                               link, '--omit-lst-dir', f'06h={F6r}'], out, sp)
+    assert st == ['done'] and rec['unit'] == 'Run_SLSTOMIT_SPLICE.omit', (st, why)
+    assert {o['class'] for o in rec['outputs']} == {'omission_decisions', 'omission_record', 'omission_cells',
+                                                    'omission_splice', 'omission_floor'}, rec['outputs']
+    assert asked == [{'06h': F6r}] and any(t['name'] == 'omission_floor.listed_rows_are_below_the_floor' for t in rec['tests']), asked
+    assert all(t['passed'] for t in rec['tests']) and \
+        any(t['name'] == 'omission_splice.spliced_table_carries_its_rows' for t in rec['tests']), rec['tests']
+    summ = rec['meta']['summary']
+    assert summ['lsts'] == ['06h'] and summ['carried_lsts'] == ['05h'] and summ['parent'] == P.ref(), summ
+    # independently: the re-rated rows = a fresh omit stage's on the rebuilt catalog; the rest the base's and the parent's
+    ind = os.path.join(root, 'independent')
+    with Patch(*(paths + rules)):
+        DO.run_tenmin(['06h'], ind, rdir=rb, seed_dir='', frame_rms=frms, lst_dirs={'06h': F6r})
+
+    def lines(p):
+        with open(p, 'rb') as f:
+            return f.read().splitlines(keepends=True)
+    bl, il = lines(B.path), lines(os.path.join(ind, 'deep_omission.csv'))
+    with open(B.path, 'rb') as f, open(P.path, 'rb') as g:
+        tail = g.read()[len(f.read()):]
+    b05 = b''.join(x for x in bl[1:] if x.startswith(b'05h,'))
+    b06 = b''.join(x for x in bl[1:] if x.startswith(b'06h,'))
+    with open(os.path.join(out, 'deep_omission.csv'), 'rb') as f:
+        got = f.read()
+    assert il[0] == bl[0] and b05 and tail.count(b'\n') == s1['appended_rows'] + s2['appended_rows']
+    assert got == bl[0] + b05 + b''.join(il[1:]) + tail, 'the spliced table is not base 05h + re-rated 06h + appended rows'
+    assert b''.join(il[1:]) != b06, 'the re-rate changed nothing (the fixture does not test the splice)'
+    cov = lambda p: {(r['lst'], r['band'], r['night'], r['stokes']): (r['verdict'], r['detections'])  # noqa: E731
+                     for r in _rows(BG.cells_path(p))}
+    want = {k: v for k, v in cov(P.path).items() if k[0] == '05h' or (k[0], k[2]) == ('06h', N6)}
+    want.update(cov(os.path.join(ind, 'deep_omission.csv')))
+    assert cov(os.path.join(out, 'deep_omission.csv')) == want
+    V = BG.Omission(os.path.join(out, 'deep_omission.csv'))
+    assert set(V.floor) == set(low) and [d['below'] for d in summ['floor']['directories']] == [1, 0, 0, 1], summ['floor']
+    assert V.night_refusal('05h', N5) == '' == V.night_refusal('06h', N6) and summ['table'] == V.ref()
+
+    # refusals (direct calls, each into a fresh out: nothing of the table written)
+    def refused(name, lsts=('06h',), dirs=None, rdir_=rb, more_p=()):
+        o = _fresh(f'tenmin_splice_r_{name}')
+        with Patch(*(paths + rules + list(more_p))):
+            m = _raises(_REFUSED, DO.splice_tenmin, P.ref(), list(lsts), o, {'06h': F6r} if dirs is None else dirs,
+                        rdir=rdir_, seed_dir='', frame_rms=frms)
+        assert not os.path.exists(os.path.join(o, 'deep_omission.csv')), name
+        return m
+    for ls in (('05h', '06h'), ('05h',), ()):
+        m = refused('lsts', lsts=ls)
+        assert 're-rates exactly the LSTs whose configured' in m and '(06h)' in m, m
+    assert 'without --omit-lst-dir' in refused('nodir', dirs={})
+    # condition 1: a CARRIED LST's refusal file changed; a file added
+    def change(d, name='05h_23MHz_sanity_I_excluded.csv'):
+        with open(os.path.join(d, name), 'a') as f:            # one more refusal row of the carried LST's own night
+            f.write(f'05h,23MHz,{NIGHTS[5]},{TAG}\n')
+    for name, fn in (('changed', change),
+                     ('added', lambda d: open(os.path.join(d, '06h_18MHz_beam_excluded.csv'), 'w').write(
+                         f'06h,18MHz,{NIGHTS[0]},2.0,1.5,{TAG}\n'))):
+        d = os.path.join(root, f'refusals_{name}')
+        shutil.copytree(rb, d)
+        fn(d)
+        m = refused(name, rdir_=d)
+        assert 'condition 1, DIGEST MISMATCH' in m and DO.SPLICE_REDECIDE in m and 'never falls back' in m, m
+        assert not os.path.isdir(os.path.join(root, f'tenmin_splice_r_{name}', DO.SPLICE_RERATED)), 're-rated anyway'
+    bn = DO.recorded_refusal_digest(brec)
+    m = refused('during', more_p=[(DO, 'refusal_digest', lambda r, ls, as_root=None: (bn[1], bn[2], {}))])
+    assert 'condition 1, DIGEST MISMATCH: the re-rate read' in m and DO.SPLICE_REDECIDE in m, m
+    # condition 2: the rebuilt catalog holds detections of the carried appended night of 06h
+    nd = _rows(os.path.join(D6, 'master_catalog.csv'))
+    F6b, _d = split('06h', N6, 's6b', extra=more + nd)
+    m = refused('cond2', dirs={'06h': F6b})
+    assert m.startswith('condition 2') and f'06h {N6}' in m, m
+    # G12 (conditions 3 and 4): the re-rated LST's jobs still searched under production's rule
+    with Patch(*rules):
+        set_job_rule(sl, 'production', ['06h'])
+    try:
+        assert 'G12' in refused('g12')
+    finally:
+        with Patch(*rules):
+            set_job_rule(sl, 'envelope', ['06h'])
+    # a finished splice is never written over
+    with Patch(*(paths + rules)):
+        m = _raises(_REFUSED, DO.splice_tenmin, P.ref(), ['06h'], out, {'06h': F6r}, rdir=rb, seed_dir='', frame_rms=frms)
+    assert 'finished splice' in m, m
+    # the base's unit record; an append record not of the table beside it
+    rp = glob.glob(os.path.join(base, '_records', 'catalog', '*.omit.json'))[0]
+    os.rename(rp, rp + '.x')
+    try:
+        assert '0 done 10-minute omit unit record(s)' in refused('norec')
+    finally:
+        os.rename(rp + '.x', rp)
+    ap = os.path.join(root, 'n5', DO.APPEND_DIR, DO.APPEND_RECORD)
+    with open(ap) as f:
+        a = json.load(f)
+    with open(ap, 'w') as f:
+        json.dump(dict(a, table=dict(a['table'], sha256='0' * 64)), f)
+    try:
+        assert 'not the table beside it' in refused('chain')
+    finally:
+        with open(ap, 'w') as f:
+            json.dump(a, f)
+    msg = _raises(_REFUSED, DO.lst_blocks, bl[0] + bl[1] + b'06h,x\n' + bl[1], 'a table')
+    assert 'in two places' in msg, msg
+    # the content test: a carried row changed (its coverage record rewritten to match), the appended rows left out
+    for name, edit in (('row', lambda b: b.replace(b05, b05[:-3] + b'99' + b05[-3:], 1)),     # a carried row's last field
+                       ('tail', lambda b: b[:len(b) - len(tail)])):
+        d = _fresh(f'tenmin_splice_ct_{name}')
+        t = os.path.join(d, 'deep_omission.csv')
+        with open(t, 'wb') as f:
+            f.write(edit(got))
+        BG.write_cells(t, {k: int(v[1]) for k, v in want.items()}, floor=V.floor_data)
+        try:
+            W = BG.Omission(t)
+        except BG.Refused:
+            raise AssertionError(f'the {name} edit does not leave a readable table')
+        with open(os.path.join(d, DO.SPLICE_RECORD), 'w') as f:
+            json.dump(dict(rec['meta']['summary'], table=W.ref()), f)
+        res = list(validate.run('omission_splice', os.path.join(d, DO.SPLICE_RECORD)))
+        assert res and not any(r['passed'] for r in res), res
+        msgs = DO.splice_check(os.path.join(d, DO.SPLICE_RECORD))[0]
+        assert any(x.startswith('05h:') for x in msgs) if name == 'row' else \
+            any('does not end with the parent' in x for x in msgs), msgs
+    # under its key: only the LSTs' production catalog directories holding the finished all-nights rebuild
+    cat = os.path.join(root, 'cat')
+    with Patch((C.catalog_sublst, 'CAT_ROOT', cat)):
+        U = TS.lst_catalog_dir('06h', C.catalog_sublst.ARM)
+        assert 'another directory' in DO.splice_key_refusal({'06h': F6r})
+        os.makedirs(os.path.join(U, '_records', 'catalog'))
+        assert 'no unit record' in DO.splice_key_refusal({'06h': U})
+        for unit, key, status in (('06h_B.preflight', TS.ALLNIGHTS_KEY, 'done'), ('06h_B.veto', TS.ALLNIGHTS_KEY, 'error')):
+            with open(os.path.join(U, '_records', 'catalog', unit + '.json'), 'w') as f:
+                json.dump(dict(unit=unit, status=status, allow_key=key), f)
+        assert 'has not finished its veto stage' in DO.splice_key_refusal({'06h': U})
+        with open(os.path.join(U, '_records', 'catalog', '06h_B.veto.json'), 'w') as f:
+            json.dump(dict(unit='06h_B.veto', status='done', allow_key=TS.ALLNIGHTS_KEY), f)
+        # the band-key clamps' records (AMEND-20261222-ELEVATION-CONVENTIONS-A4, -A5): the conformance's done line and the
+        # two window ties' (measure and frames); a catalog without one of them enters neither the re-rate nor the regroup
+        kd = 'CONFORM-KEY-CLAMP done: 0 row(s) of 9 10-minute table call(s) keyed at the lowest band (x)'
+        pd = ['PERTIE-CLAMP done: measure: 0 lookup(s) clamped', 'PERTIE-CLAMP done: frames: 0 lookup(s) clamped']
+
+        def unit(stage, meta, status='done'):
+            with open(os.path.join(U, '_records', 'catalog', f'06h_B.{stage}.json'), 'w') as f:
+                json.dump(dict(unit=f'06h_B.{stage}', status=status, allow_key=TS.ALLNIGHTS_KEY, meta=meta), f)
+
+        noise = TS.conform_noise_record(U)                           # the recorded noise values that judged the conformance
+
+        def noise_file(text='lst,band,stokes,n,median_jy\n'):
+            with open(noise, 'w') as f:
+                f.write(text)
+        noise_file()
+        pin = TS.md5_file(noise)
+
+        def clamps():
+            unit('conform', {'table_key_clamp': kd, 'table_noise_md5': pin})
+            unit('tie-pulsars', {'pertie_clamp': pd})
+            unit('tie', {'pertie_clamp': pd})
+        why = DO.splice_key_refusal({'06h': U})
+        assert all(f'no done {x} unit' in why for x in ('conform', 'tie-pulsars', 'tie')) and 'clamp is not on record' in why
+        clamps()
+        with Patch((C.catalog_conform, 'REBUILD_NOISE_MD5', {'06h_B': pin})):
+            assert DO.splice_key_refusal({'06h': U}) is None
+            # judged by noise values recomputed from its own rows (no md5 in its provenance), or holding another record
+            unit('conform', {'table_key_clamp': kd})
+            why = DO.splice_key_refusal({'06h': U})
+            assert 'not judged by the recorded noise values' in why and 'meta.table_noise_md5 is None' in why, why
+            clamps()
+            noise_file('another record\n')
+            why = DO.splice_key_refusal({'06h': U})
+            assert 'not judged by the recorded noise values' in why and f'{noise} has md5 ' in why, why
+            noise_file()
+            assert DO.splice_key_refusal({'06h': U}) is None
+        assert 'the recorded values have ' + C.catalog_conform.REBUILD_NOISE_MD5['06h_B'] in DO.splice_key_refusal({'06h': U})
+        for stage, meta, status, word in (
+                ('conform', {}, 'done', '06h_B.conform: meta.table_key_clamp'),                     # built before the clamp
+                ('conform', None, 'done', '06h_B.conform: meta.table_key_clamp'),
+                ('conform', {'table_key_clamp': 'CONFORM-KEY-CLAMP off: the noise record off'}, 'done', 'KEY-CLAMP off'),
+                ('conform', {'table_key_clamp': 'CONFORM-KEY-CLAMP done: no band-key clamp (P3_TABLE_ELEV not 1)'}, 'done',
+                 'no band-key clamp'),
+                ('conform', {'table_key_clamp': kd}, 'error', 'no done conform unit'),
+                ('tie', {}, 'done', '06h_B.tie: meta.pertie_clamp'),
+                ('tie', {'pertie_clamp': pd[:1]}, 'done', '06h_B.tie: meta.pertie_clamp'),          # measure alone
+                ('tie', {'pertie_clamp': [pd[0], 'PERTIE-CLAMP start: x frames']}, 'done', '06h_B.tie: meta.pertie_clamp'),
+                ('tie-pulsars', {}, 'done', '06h_B.tie-pulsars: meta.pertie_clamp'),
+                ('tie-pulsars', {'pertie_clamp': pd}, 'error', 'no done tie-pulsars unit')):
+            clamps()
+            unit(stage, meta, status)
+            why = DO.splice_key_refusal({'06h': U})
+            assert why and word in why and 'clamp is not on record' in why and why.count('06h_B.') <= 1, (stage, meta, why)
+        clamps()
+        with Patch((C.catalog_conform, 'REBUILD_NOISE_MD5', {'06h_B': pin})):
+            assert DO.splice_key_refusal({'06h': U}) is None
+        with open(os.path.join(U, '_records', 'catalog', '06h_B.merge.json'), 'w') as f:
+            json.dump(dict(unit='06h_B.merge', status='done', allow_key=None), f)
+        assert 'not written by the all-nights rebuild' in DO.splice_key_refusal({'06h': U})
+
+
 def _refused():
     from exopipe.phase3.core.record import Refusal
     return Refusal
@@ -1239,15 +1668,30 @@ def test_serve_build():
         u2 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_envrule'], out, C), plan)
     assert len(calls) == 2 and calls[1][2].get('P3_SIZE_GATE_7_8') == 'inf' and u2.meta['rejudge_size_gate'] == dict(
         rule='envelope', gate_beams='inf', env={'P3_SIZE_GATE_7_8': 'inf'}), (calls[1][2], u2.meta.get('rejudge_size_gate'))
-    # G12, the merge's ONE gate: production's drop takes one P3_SIZE_GATE_7_8 for every LST it merges - LSTs of two rules
-    # refuse before the merge (each LST's jobs under its own rule, so the per-LST check passes), naming each LST's rule
+    # G12, EACH LST'S GATE (Gregg 2026-12-19, R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED): production's drop
+    # reads one P3_SIZE_GATE_7_8 for every LST it merges, so LSTs of two rules merge through the per-LST runner
+    # (scripts.run_through; lib/catalog/wraps/sublst_rejudge_per_lst.py) with each LST's gate and no P3_SIZE_GATE_7_8
+    thru = []
+
+    def fake_through(runner, name, args=(), env=None, **kw):
+        thru.append((runner, name, list(args), dict(env or {})))
+        return types.SimpleNamespace(ok=False, rc=1, tail='stopped by the test', reason='stopped by the test', refused=False)
     for m in (by_lst('envelope', ['05h']), by_lst('envelope', ['06h'])):
-        with pt(m):
+        with pt(m), Patch((sublst_build.scripts, 'run_through', fake_through)):
             set_job_rule(sl, 'configured')
             u3 = sublst_build.build_stage(record.Run('serve', ['test_serve_build_mixed'], out, C), plan)
-        assert u3.status == 'refused' and "G12 the merge's re-judging gate" in u3.reason and len(calls) == 2, (u3.reason, calls)
-        env_l = [L for L in plan.lsts if m[L] == 'envelope'][0]
-        assert f'envelope: {env_l}' in u3.reason and 'production: ' in u3.reason, u3.reason
+        assert u3.status == 'refused' and 'merge failed' in u3.reason and len(calls) == 2, (u3.reason, calls)
+        runner, name, args, env = thru[-1]
+        want = {L: 'inf' if m[L] == 'envelope' else '1.7' for L in plan.lsts}
+        assert (name == 'sublst_cumulative' and args[1:] == plan.lsts and os.path.isfile(runner)
+                and os.path.basename(runner) == 'sublst_rejudge_per_lst.py'), thru[-1]
+        assert ('P3_SIZE_GATE_7_8' not in env and json.loads(env['EXOPIPE3_SUBLST_REJUDGE_GATES']) == want
+                and env['SUBLST_DEEP_OMISSION'].endswith('Z.csv')), env
+        assert u3.meta['rejudge_size_gate'] == dict(rule='per LST', gate_beams='per LST', lst_rules={L: m[L] for L in plan.lsts},
+                                                    lst_gate_beams=want, runner='sublst_rejudge_per_lst.py'), u3.meta
+        assert os.path.abspath(runner) in u3.inputs and all(f'{L} {want[L]} beams' in ' '.join(u3.notes)
+                                                               for L in plan.lsts), (u3.inputs, u3.notes)
+    assert len(thru) == 2, thru
     set_job_rule(sl, 'configured')
     table = calls[0][2].get('SUBLST_DEEP_OMISSION', '')
     assert table.startswith(os.path.join(out, 'sublst', 'deep_omission', 'deep_omission_')) and table.endswith('Z.csv'), table
@@ -1659,6 +2103,80 @@ def test_serve_build_merge():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+
+def test_serve_merge_floor():
+    """The below-floor list with PRODUCTION'S merge and drop (their pinned text, the data roots pointed at the fixture) run through
+    the per-LST runner as the design-B serve runs them (sublst_build.merge_call, scripts.run_through): one listed detection per
+    LST, in a cell the table keeps and in no source (the LST build dropped it), leaves the merged pertie_detections.csv and
+    master_catalog.csv; every other row of every table is the one of the same merge without a list; the list goes into the build
+    and check_merge_omission accepts it. A listed detection still a member of a source of its LST run refuses the merge."""
+    import types
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    from exopipe.phase3.lib.serve import sublst_build as SB
+    DO, C = _DO(), _cfg()
+    root, rdir, sl, tr, frms = tenmin_world('serve_merge_floor', seed=13)
+    lsts, runs = ['05h', '06h'], {L: os.path.join(tr, f'Run_SLST{L[:2]}B') for L in ('05h', '06h')}
+    with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr)):
+        DO.run_tenmin(lsts, os.path.join(root, 'plain'), rdir=rdir, seed_dir='', frame_rms=frms)
+        om0 = BG.Omission(os.path.join(root, 'plain', 'deep_omission.csv'))
+        low = [kept_rows(runs[L], om0)[0] for L in lsts]
+    members = {}                                        # the members tables that hold them, as they were
+    for R in runs.values():
+        for p in glob.glob(os.path.join(R, 'source_catalogs_*', '*_source_members.csv')):
+            rows = _rows(p)
+            if any(r['cand_id'] in low for r in rows):
+                members[p] = rows
+                _wcsv(p, list(rows[0]), [r for r in rows if r['cand_id'] not in low])
+    assert len(members) == 2, list(members)
+    merge_ready(tr, lsts)
+    table = os.path.join(root, 'listed', 'deep_omission.csv')
+    os.makedirs(os.path.dirname(table))
+    shutil.copy(om0.path, table)
+    rows = [dict(zip(('lst', 'band', 'night', 'stokes'), BG.cell_of(c)), cand_id=c, elevation_deg=24.9, elevation_peak_deg=30,
+                 floor_deg=25) for c in low]
+    q = os.path.join(root, 'list.csv')
+    _wcsv(q, BG.FLOOR_COLS, [{k: r.get(k, '') for k in BG.FLOOR_COLS} for r in rows])
+    with open(q, 'rb') as f:
+        BG.write_cells(table, {k: BG._ndet(om0.detections.get(k)) for k in om0.cells}, floor=f.read())
+    om = BG.Omission(table)
+    ops_dir = os.path.join(root, 'ops')
+    prod_merge_copy(ops_dir, tr, sl)
+
+    def merge(name, o):
+        """the merge of both LSTs, under two size rules (the runner then without a list too)"""
+        B = os.path.join(root, name)
+        with Patch((SB.scripts, 'ops_root', lambda: ops_dir), (C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope', ['05h']))):
+            runner, env, _rec = SB.merge_call(lsts, o.path, floor=o)
+            assert runner == SB.rejudge_runner(), (name, runner)
+            res = SB.scripts.run_through(runner, 'sublst_cumulative', [B] + lsts, env=env, log=os.path.join(root, name + '.log'))
+        return B, res
+    (B0, r0), (B1, r1) = merge('B0', om0), merge('B1', om)
+    assert r0.ok and r1.ok, (r0.tail[-600:], r1.tail[-600:])
+    files = {b: {os.path.relpath(p, b) for p in glob.glob(os.path.join(b, '*.csv')) + glob.glob(os.path.join(b, '*', '*.csv'))}
+             for b in (B0, B1)}
+    assert files[B1] - files[B0] == {SB.FLOOR_COPY} and files[B0] < files[B1], (files[B0], files[B1])
+    left = {}
+    for rel in sorted(files[B0]):
+        a, b = _csv_rows(os.path.join(B0, rel)), _csv_rows(os.path.join(B1, rel))
+        if a != b:
+            left[rel] = sorted(r[a[0].index('cand_id')] for r in a if r not in b)
+            assert [r for r in a if r in b] == b, rel
+    assert left == {'master_catalog.csv': sorted(low), 'pertie_detections.csv': sorted(low)}, left
+
+    def refuse(why):
+        raise _refused()(why)
+    u = types.SimpleNamespace(meta={}, note=lambda x: None, refuse=refuse)
+    SB.check_merge_omission(B1, om, u)
+    assert u.meta['merge_omission']['floor_list']['rows'] == 2, u.meta
+    SB.check_merge_omission(B0, om0, u)
+    assert 'floor_list' not in u.meta['merge_omission'], u.meta
+    # an LST run whose source still holds the detection was not built by the grouping that has the list
+    p, rows = sorted(members.items())[0]
+    _wcsv(p, list(rows[0]), rows)
+    r2 = merge('B2', om)[1]
+    assert not r2.ok and 'was not built by the grouping that has the list' in r2.tail and os.path.basename(p) in r2.tail, \
+        r2.tail[-600:]
+
 
 def test_gates():
     from exopipe.phase3.core.record import Refusal
@@ -2461,7 +2979,7 @@ def test_elev_exact_removed():
             and 'REFUSED' in str(prod), (what, port, prod)
 
 
-TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
+TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_floor, test_tenmin_splice, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge, test_serve_merge_floor,
          test_gates, test_content,
          test_kept_product, test_stage, test_refusals_override, test_pending_values, test_production_bugs_pinned,
          test_injected_record, test_record_one_version, test_real_one_lst]

@@ -65,6 +65,14 @@ and the detections dropped; a delta build REFUSES a frozen record made under ano
 (P3_DETREC_BUILDER_OUT) gets one row per dropped detection with builder_outcome OMIT_OUTCOME, so the record still accounts for
 every selected detection (S-G25).
 
+BELOW-FLOOR LIST (Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: the exact elevation
+holds for served rows in every tier). A table can carry a third file, deep_omission_floor.csv (floor_path; written by the omit
+stage, deep_omission.floor_list): the detections of the catalog directories the grouping takes in as they are whose exact
+elevation is below the floor. Omission.omitted drops a listed detection as it drops one of an OMIT cell - by its cand_id, so
+from the same places: the grouping, the builds, the merge (builder_outcome FLOOR_OUTCOME). The coverage record names the list's
+sha256 on every row (column floor_sha256): a list that is missing, changed, or not named REFUSES. A coverage record without the
+column has no list.
+
 FROZEN STATISTICS (EXOPIPE3_FROZEN_MODE; the per-hour 10-minute catalog build: Gregg 2026-11-13, fix ledger
 R-GREGG-20261113-SPEEDUP-CHECKIN-TEN-ANSWERS answer 3, "the builder runs only on the sources the new night touches, with its
 statistics frozen from the last all-nights build, and writes a delta rather than a whole new catalog"; arrival order:
@@ -235,12 +243,18 @@ OMISSION_CELLS_SHA256_ENV = 'EXOPIPE3_GROUPING_OMISSION_CELLS_SHA256'   # the ta
 OMISSION_COLS = ('lst', 'band', 'night', 'stokes', 'verdict')
 OMISSION_INPUTS = 'builder_inputs'          # beside the build's input: the rows the omission keeps, one file per output directory
 OMIT_OUTCOME = 'deep omission: OMIT cell, dropped before the builder'
+FLOOR_OUTCOME = 'below the exact elevation floor, dropped before the builder'
 # production's cand_id pattern (sublst_deep_omission_drop.py:43): Stokes letter, LST, night, band
 OMISSION_CID = re.compile(r'^([IV])\w*?_(\d\dh)_(\d{4}-\d\d-\d\d)T\d\d_([^_]+)_\d+$')
 
 
 OMISSION_CELLS_SUFFIX = '_cells.csv'        # the coverage record beside the table: deep_omission.csv -> deep_omission_cells.csv
 OMISSION_CELLS_COLS = ('lst', 'band', 'night', 'stokes', 'verdict', 'detections', 'table_sha256')
+FLOOR_SUFFIX = '_floor.csv'                 # the below-floor list beside the table: deep_omission_floor.csv (module text)
+FLOOR_SHA_COL = 'floor_sha256'              # the coverage record's column that names it; no such column: no list
+# a listed detection: its two judged positions, their exact elevations (deg), the limit, the window's start and end, its catalog
+FLOOR_COLS = ('cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'peak_ra', 'peak_dec', 'elevation_deg',
+              'elevation_peak_deg', 'floor_deg', 'date_obs', 'date_end', 'directory')
 # the builder's per-detection record columns (build_source_catalogs_v3.py:1195-1198, the builder of catalog_grouping.BUILDER_SHA1):
 # the part of a key whose every selected row is in an OMIT cell, written here because no builder runs for it
 DETREC_COLS = ('cand_id', 'lst', 'band', 'stokes', 'date', 'snr', 'builder_outdir', 'leakveto', 'band_built', 'sstack_gate',
@@ -253,6 +267,12 @@ def cells_path(table):
     """The coverage record of the decision table ``table``."""
     p = os.path.abspath(table)
     return (p[:-4] if p.endswith('.csv') else p) + OMISSION_CELLS_SUFFIX
+
+
+def floor_path(table):
+    """The below-floor list of the decision table ``table``."""
+    p = os.path.abspath(table)
+    return (p[:-4] if p.endswith('.csv') else p) + FLOOR_SUFFIX
 
 
 def cell_of(cand_id, stokes=None):
@@ -270,21 +290,27 @@ def _cell_verdicts(rows):
     return {k: ';'.join(sorted(s)) for k, s in v.items()}
 
 
-def write_cells(table, rate_cells):
+def write_cells(table, rate_cells, floor=None):
     """The coverage record of ``table`` (written by the 10-minute omit stage right after the table): one row per (lst, band,
     night, Stokes) cell the table decides - every cell of the detections it was computed on (``rate_cells``: {cell: number of
     detections}; verdict '' = no decision row: the deep search did not refuse the cell, so the cell is kept) and every cell with
-    a decision row (its verdicts) - each row naming the table's sha256. Returns (path, sha256)."""
+    a decision row (its verdicts) - each row naming the table's sha256. ``floor`` (the bytes of a below-floor list, FLOOR_COLS)
+    is written first (floor_path) and its sha256 named on every row; None: no list, and no column. Returns (path, sha256)."""
     with open(table, 'rb') as f:
         data = f.read()
     sha = hashlib.sha256(data).hexdigest()
     ver = _cell_verdicts(csv.DictReader(io.StringIO(data.decode('utf-8'), newline='')))
-    p = cells_path(table)
+    p, q, extra = cells_path(table), floor_path(table), []
+    if floor is not None:
+        with open(q + '.tmp', 'wb') as f:
+            f.write(floor)
+        os.replace(q + '.tmp', q)
+        extra = [hashlib.sha256(floor).hexdigest()]
     with open(p + '.tmp', 'w', newline='') as f:
         w = csv.writer(f)
-        w.writerow(OMISSION_CELLS_COLS)
+        w.writerow(OMISSION_CELLS_COLS + ((FLOOR_SHA_COL,) if extra else ()))
         for k in sorted(set(ver) | set(rate_cells)):
-            w.writerow(list(k) + [ver.get(k, ''), rate_cells.get(k, 0), sha])
+            w.writerow(list(k) + [ver.get(k, ''), rate_cells.get(k, 0), sha] + extra)
     os.replace(p + '.tmp', p)
     with open(p, 'rb') as f:
         return p, hashlib.sha256(f.read()).hexdigest()
@@ -302,6 +328,36 @@ _PARSED = collections.OrderedDict()     # Omission: {(path, sha256, cells_sha256
 _PARSED_MAX = 8
 
 
+def _floor_rows(data, p, cells):
+    """{cand_id: row} of the below-floor list ``data`` (the bytes of ``p``). REFUSES: other columns than FLOOR_COLS, a cand_id
+    listed twice, one that does not name its cell or whose cell is not in ``cells`` (the coverage record's), and a row whose two
+    elevations are not both numbers with one below its limit (nothing at or above the floor is ever dropped by a list)."""
+    try:
+        rd = csv.DictReader(io.StringIO(data.decode('utf-8'), newline=''))
+        rows, hdr = list(rd), tuple(rd.fieldnames or ())
+    except (UnicodeDecodeError, csv.Error) as e:
+        raise Refused(f'the below-floor list {p} is unreadable ({type(e).__name__}: {e}) - REFUSING')
+    if hdr != FLOOR_COLS:
+        raise Refused(f'the below-floor list {p} has the columns {", ".join(hdr) or "none"}, not {", ".join(FLOOR_COLS)} - '
+                      f'REFUSING')
+    out, bad = {}, []
+    for r in rows:
+        c = r['cand_id']
+        try:
+            e, k, lim = float(r['elevation_deg']), float(r['elevation_peak_deg']), float(r['floor_deg'])
+            low = e < lim or k < lim            # nan is below nothing
+        except (TypeError, ValueError):
+            low = False
+        cell = cell_of(c, r['stokes'])
+        if c in out or not low or cell is None or cell not in cells or cell[0] != r['lst'] or cell[1] != r['band']:
+            bad.append(c + (' twice' if c in out else ' not below its limit' if not low else ' in no cell of the coverage record'))
+        out[c] = r
+    if bad:
+        raise Refused(f'{len(bad)} row(s) of the below-floor list {p} cannot be used: ' + '; '.join(bad[:8])
+                      + (' ...' if len(bad) > 8 else '') + ' - REFUSING')
+    return out
+
+
 def _ndet(v):
     try:
         return int(v or 0)
@@ -316,9 +372,11 @@ class Omission:
     a cell outside it - a night newer than the table, or detections other than the table's - REFUSES (fail closed) instead of
     being kept. REFUSES (Refused): a missing or unreadable table or coverage record, a table without the columns OMISSION_COLS
     or without a row, a sha256 other than ``sha256`` / ``cells_sha256`` when given, a coverage record of another table, and a
-    cell whose verdicts in the table differ from its coverage record (a decision row added, changed or removed since). The
-    bytes of both files are read and hashed every time (a table changed since is never taken for the recorded one); the
-    PARSE of one (path, sha256, cells_sha256) is done once per process (_PARSED, the last _PARSED_MAX tables)."""
+    cell whose verdicts in the table differ from its coverage record (a decision row added, changed or removed since). A
+    below-floor list beside the table (floor_path, module text) is read and hashed likewise; the coverage record and the file
+    present must name the same one, or both none. The bytes of the files are read and hashed every time (a table changed since
+    is never taken for the recorded one); the PARSE of one (path, sha256, cells_sha256, list) is done once per process
+    (_PARSED, the last _PARSED_MAX tables)."""
 
     def __init__(self, path, sha256=None, cells_sha256=None):
         if not path:
@@ -327,7 +385,10 @@ class Omission:
         self.cells_path = cells_path(self.path)
         data, self.sha256 = self._read(self.path, 'decision table', sha256)
         cdata, self.cells_sha256 = self._read(self.cells_path, 'coverage record', cells_sha256)
-        key = (self.path, self.sha256, self.cells_sha256)
+        self.floor_path = floor_path(self.path)
+        self.floor_data, self.floor_sha256 = (self._read(self.floor_path, 'table\'s below-floor list', None)
+                                              if os.path.lexists(self.floor_path) else (None, ''))
+        key = (self.path, self.sha256, self.cells_sha256, self.floor_sha256)
         if key in _PARSED:
             _PARSED.move_to_end(key)                     # each instance its own containers (no caller edits the cache)
             self.__dict__.update({k: copy.copy(v) for k, v in _PARSED[key].items()})
@@ -359,8 +420,16 @@ class Omission:
             raise Refused(f'the coverage record {self.cells_path} belongs to another decision table (sha256 '
                           f'{sorted(other)[0][:12]}; {self.path} has {self.sha256[:12]}): the table changed after the omit stage '
                           f'wrote both - run the omit stage again - REFUSING')
+        named = {r.get(FLOOR_SHA_COL) or '' for r in crows}
+        if named != {self.floor_sha256}:
+            raise Refused(f'the coverage record {self.cells_path} names '
+                          + (' and '.join(sorted(n[:12] or 'none' for n in named))) + ' as the below-floor list, and '
+                          f'{self.floor_path} ' + (f'has sha256 {self.floor_sha256[:12]}' if self.floor_sha256 else
+                                                   'does not exist') + ': the list is missing, changed or another table\'s - '
+                          'REFUSING')
         self.data, self.rows = data, rows
         self.cells = set(cov)
+        self.floor = _floor_rows(self.floor_data, self.floor_path, self.cells) if self.floor_sha256 else {}
         self._cov = cov
         self.detections = {(r['lst'], r['band'], r['night'], r['stokes']): r['detections'] for r in crows}
         self.keys = {k for k, v in ver.items() if 'OMIT' in v.split(';')}
@@ -385,8 +454,12 @@ class Omission:
                           f'group again - REFUSING')
         return data, sha
 
+    def files(self):
+        """The files read: the table, its coverage record and, when it has one, its below-floor list."""
+        return [self.path, self.cells_path] + ([self.floor_path] if self.floor_sha256 else [])
+
     def ref(self):
-        """What a record names: the table and its coverage record, by path and sha256."""
+        """What a record names: the table and its coverage record (which names the below-floor list), by path and sha256."""
         return dict(path=self.path, sha256=self.sha256, cells_path=self.cells_path, cells_sha256=self.cells_sha256)
 
     def same(self, rec):
@@ -401,7 +474,8 @@ class Omission:
         verdicts and detections; and the rows after the prefix decide only cells it does not hold - except the cells of a
         night it decided on NO detection (decision rows only, no cell of the night with detections), which rows after the
         prefix may decide (the cell's verdicts then hold its earlier ones) and which take the night's detections. Earlier
-        verdicts never change (ruling (1) of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS). Else the reason it is neither."""
+        verdicts never change (ruling (1) of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS), nor does the below-floor list. Else
+        the reason it is neither."""
         rec = rec or {}
         if self.same(rec):
             return ''
@@ -411,6 +485,9 @@ class Omission:
             A = Omission(rec['path'], rec['sha256'], rec['cells_sha256'])
         except Refused as e:
             return f'the recorded table cannot be read as it was recorded: {e}'
+        if A.floor_sha256 != self.floor_sha256:
+            return (f'{self.path} has the below-floor list {self.floor_sha256[:12] or "none"}, the recorded table {A.path} '
+                    f'{A.floor_sha256[:12] or "none"}: a listed detection would come back, or another one leave')
         if not (A.data.endswith(b'\n') and self.data.startswith(A.data)):
             return (f'{self.path} (sha256 {self.sha256[:12]}) does not begin with the recorded table {A.path} (sha256 '
                     f'{A.sha256[:12]}) byte for byte: an earlier decision row changed')
@@ -431,15 +508,20 @@ class Omission:
         return ''
 
     def omitted(self, cand_id, stokes=None, lst=None):
-        """The OMIT cell of a detection, or None (kept) - production's omitted(cand_id, stokes) of the merge's drop. A cand_id
-        that does not name its cell REFUSES; a cell the coverage record does not hold raises Uncovered (fail closed)."""
+        """The cell of a detection the table drops (its cell is OMIT, or the below-floor list names it), or None (kept) -
+        production's omitted(cand_id, stokes) of the merge's drop, plus the list. A cand_id that does not name its cell REFUSES;
+        a cell the coverage record does not hold raises Uncovered (fail closed)."""
         k = cell_of(cand_id, stokes)
         if k is None:
             raise Refused(f'{cand_id!r} ({lst or "-"}) does not name its (LST, night, band): whether the deep omission drops it '
                           f'cannot be told - REFUSING')
         if k not in self.cells:
             raise Uncovered(k)
-        return k if k in self.keys else None
+        return k if k in self.keys or cand_id in self.floor else None
+
+    def outcome(self, cand_id, stokes=None):
+        """The builder_outcome of a dropped detection (omitted): its OMIT cell first, else the below-floor list."""
+        return OMIT_OUTCOME if cell_of(cand_id, stokes) in self.keys else FLOOR_OUTCOME
 
     def uncovered(self, cells, what):
         """The refusal of detections in cells the table does not decide, naming the cells and their nights."""
@@ -488,7 +570,8 @@ class Omission:
 
     def summary(self, dropped=()):
         return dict(self.ref(), decisions=self.decisions, omit_keys=len(self.keys), cells=len(self.cells), lsts=self.lsts,
-                    dropped=len(dropped), dropped_cand_ids=sorted(r['cand_id'] for r in dropped))
+                    dropped=len(dropped), dropped_cand_ids=sorted(r['cand_id'] for r in dropped),
+                    **(dict(floor_sha256=self.floor_sha256, below_floor=len(self.floor)) if self.floor_sha256 else {}))
 
 
 def omission_input(selected, out_dir, om):
@@ -505,8 +588,9 @@ def omission_input(selected, out_dir, om):
         hdr, rows = list(rd.fieldnames or []), list(rd)
     kept, gone = om.split(rows, what=selected)
     if gone and not kept:
-        raise Refused(f'{selected}: all {len(gone)} selected rows are in OMIT cells of {om.path}: nothing to build for '
-                      f'{os.path.basename(os.path.normpath(out_dir))} (the stage builds nothing for such a key) - REFUSING')
+        raise Refused(f'{selected}: all {len(gone)} selected rows are in OMIT cells of {om.path} or in its below-floor list: '
+                      f'nothing to build for {os.path.basename(os.path.normpath(out_dir))} (the stage builds nothing for such '
+                      f'a key) - REFUSING')
     if not gone:
         return selected, gone
     os.makedirs(d, exist_ok=True)
@@ -518,16 +602,16 @@ def omission_input(selected, out_dir, om):
     return p, gone
 
 
-def _omit_row(r, out_name):
+def _omit_row(r, out_name, om):
     return dict(cand_id=r['cand_id'], lst=r.get('lst', ''), band=r.get('band', ''), stokes=r.get('stokes', ''),
                 date=r.get('date', ''), snr=r.get('snr', ''), builder_outdir=out_name, leakveto='not-reached',
-                sstack_verdict='not-reached', builder_outcome=OMIT_OUTCOME)
+                sstack_verdict='not-reached', builder_outcome=om.outcome(r['cand_id'], r.get('stokes')))
 
 
-def omission_outcomes(part, gone, out_dir):
-    """One per-detection record row (P3_DETREC_BUILDER_OUT ``part``, the builder's columns) per dropped detection, outcome
-    OMIT_OUTCOME, appended after the builder wrote the part. A part the builder did not write is left absent (the record
-    stage refuses it)."""
+def omission_outcomes(part, gone, out_dir, om):
+    """One per-detection record row (P3_DETREC_BUILDER_OUT ``part``, the builder's columns) per detection the table ``om``
+    dropped, its outcome om.outcome, appended after the builder wrote the part. A part the builder did not write is left
+    absent (the record stage refuses it)."""
     if not gone or not part or not os.path.exists(part):
         return 0
     with open(part, newline='') as f:
@@ -537,18 +621,18 @@ def omission_outcomes(part, gone, out_dir):
     with open(part, 'a', newline='') as f:
         w = csv.DictWriter(f, fieldnames=hdr, extrasaction='ignore')
         for r in gone:
-            w.writerow(_omit_row(r, os.path.basename(os.path.normpath(out_dir))))
+            w.writerow(_omit_row(r, os.path.basename(os.path.normpath(out_dir)), om))
     return len(gone)
 
 
-def omission_only_part(part, gone, out_name):
-    """The per-detection record part of a key whose every selected row is in an OMIT cell (no builder runs): the builder's
-    columns DETREC_COLS, one OMIT_OUTCOME row per detection, so the record still accounts for every selected row (S-G25)."""
+def omission_only_part(part, gone, out_name, om):
+    """The per-detection record part of a key whose every selected row the table ``om`` drops (no builder runs): the builder's
+    columns DETREC_COLS, one row per detection with its outcome, so the record still accounts for every selected row (S-G25)."""
     with open(part + '.tmp', 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=DETREC_COLS, extrasaction='ignore')
         w.writeheader()
         for r in gone:
-            w.writerow(_omit_row(r, out_name))
+            w.writerow(_omit_row(r, out_name, om))
     os.replace(part + '.tmp', part)
     return len(gone)
 
@@ -1560,15 +1644,18 @@ def run(builder, args, mode, table=None, tier=None, rungs='multiples-level', acc
           + (f'; frozen statistics: {frozen_mode}' + (f', record {frozen.rec_path} sha1 {frozen.rec_sha1}' if frozen.active else '')
              + (', every identity touched' if frozen.active and frozen.touch_all else '') if frozen_mode else '')
           + (f'; deep omission {hook.omission.path} sha256 {hook.omission.sha256[:16]} ({len(hook.omission.keys)} OMIT keys): '
-             f'{len(hook.omission_gone)} input row(s) in OMIT cells dropped, the builder reads {args[0]}'
+             f'{len(hook.omission_gone)} input row(s) in OMIT cells'
+             + (f' or in the below-floor list (sha256 {hook.omission.floor_sha256[:16]})' if hook.omission.floor_sha256 else '')
+             + f' dropped, the builder reads {args[0]}'
              if hook.omission is not None else ''),
           flush=True)
     code = compile(patched, builder, 'exec')
     exec(code, mod.__dict__)
     if hook.omission is not None:
-        n_out = omission_outcomes(os.environ.get('P3_DETREC_BUILDER_OUT') or '', hook.omission_gone, out_dir)
+        n_out = omission_outcomes(os.environ.get('P3_DETREC_BUILDER_OUT') or '', hook.omission_gone, out_dir, hook.omission)
         if n_out:
-            print(f'DETREC-BUILDER deep omission: {n_out} dropped detection(s) recorded with outcome {OMIT_OUTCOME!r}', flush=True)
+            print(f'DETREC-BUILDER deep omission: {n_out} dropped detection(s) recorded with outcome {OMIT_OUTCOME!r}'
+                  + (f' or {FLOOR_OUTCOME!r}' if hook.omission.floor else ''), flush=True)
     rec_sha256 = ''
     if frozen_mode == 'record':
         p, n_rows, n_src = frozen.write_record(out_dir, sha1, norm)

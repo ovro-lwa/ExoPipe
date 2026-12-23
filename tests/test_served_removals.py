@@ -78,7 +78,8 @@ TABLE_ROWS = dict(I=184, V=23)
 KEYS_SHA256 = dict(elevation_rows='66fa4bae7383cc37fe7d3704cc4f616fd228400494818c7b6d69dd323a85dccd',
                    table_rows='638af29d9ba1230c956d057bd39f3e94a5f219256b02653d33004d567c884d86',
                    table_sources='6d5866f7cd8d1a3eaca3478babfc940db5737a50b29021f11cbf17b93ec2381f')
-RUNS = ('P3SX', 'P3SY', 'P3S5')      # the deep runs of the scratch deep served-run root (the approvals name them)
+RUNS = ('P3SX', 'P3SY', 'P3S5', 'SLSTB')     # the runs of the scratch served-run root (the approvals name them: the
+#                                               committed files name Run_P3S5 and the 10-minute Run_SLSTB)
 
 
 def make_world():
@@ -179,7 +180,7 @@ def pages_judged(yes=True):
     """While it holds, the comparison's result bears the mark of the retired multiples pages' check ('retired')."""
     real_compare = SR.compare
     if yes:
-        SR.compare = lambda served, new: dict(real_compare(served, new), retired={})
+        SR.compare = lambda served, new, layout=None: dict(real_compare(served, new, layout), retired={})
     try:
         yield
     finally:
@@ -1564,7 +1565,10 @@ def test_approvals_files():
             ('other columns', None, 'run,key\nP3SX,VD_7\n', 'columns'),
             ('a row with an empty key', None, 'run,key,ruling\nP3SX,,R-X\n', 'is not (deep run label'),
             ('a repeated (run, key) - Run_X = X', None, 'run,key,ruling\nP3SX,VD_7,R-X\nRun_P3SX,VD_7,R-Y\n', 'again'),
-            ('an entry that is not (path, sha256)', [('a.csv',)], good, 'is not (path, sha256)')):
+            ('an entry that is not (path, sha256)', [('a.csv',)], good, 'is not (path, sha256)'),
+            ('an empty cause', None, 'run,key,ruling,item,cause\nSLSTB,V1_7,R-X,1,\n', 'ruling ID, item, cause)'),
+            ('a row without the file\'s cause column', None, 'run,key,ruling,item,cause\nSLSTB,V1_7,R-X\n', 'item, cause)'),
+            ('an item column without a cause', None, 'run,key,ruling,item\nSLSTB,V1_7,R-X,1\n', 'columns')):
         if files is None:
             write(f'{d}/b.csv', text)
             files = [('b.csv', hashlib.sha256(text.encode()).hexdigest())]
@@ -1574,6 +1578,13 @@ def test_approvals_files():
         except Refusal as e:
             why = str(e)
         check(f'approvals file: {what} - refused', why and words in why, why)
+    # a file with an item and a cause per entry: the cause is the entry's fourth value, the item stays in the file
+    named = 'run,key,ruling,item,cause\nRun_SLSTB,V1_7,R-X,4,elevation\n'
+    write(f'{d}/n.csv', named)
+    both = (('a.csv', sha), ('n.csv', hashlib.sha256(named.encode()).hexdigest()))
+    check('a file with item and cause: four strings an entry, the last its cause; the other files\' entries have three',
+          SR.file_entries(both, base=d) == [('P3SX', 'VD_7', 'R-X'), ('Run_P3SY', 'V/23MHz:J0001+0001', 'R-Y'),
+                                            ('Run_SLSTB', 'V1_7', 'R-X', 'elevation')], SR.file_entries(both, base=d))
     # a key approved twice anywhere refuses (the review of 2026-12-19): across two files, between the config's tuple and a
     # file, in the config's tuple; approvals() refuses it too (a caller handing entries of its own)
     other = 'run,key,ruling\nRun_P3SX,VD_7,R-Y\n'
@@ -1628,20 +1639,22 @@ def test_config():
     EL = 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED'
     TB = ('R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-'
           'MEASUREMENTS')
-    files = [os.path.basename(p) for p, _ in c.APPROVED_SERVED_REMOVALS_FILES]
-    fe, fd = (SR.file_entries([x]) for x in c.APPROVED_SERVED_REMOVALS_FILES)
+    every = SR.file_entries(c.APPROVED_SERVED_REMOVALS_FILES)     # the 10-minute files' (run SLSTB): test_tenmin_removals.py
+    files = {os.path.basename(p): (p, sha) for p, sha in c.APPROVED_SERVED_REMOVALS_FILES}
+    fe, fd = (SR.file_entries([files[x]]) for x in ('elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv'))
     eight = {'V/59MHz:J1010-2311', 'V/69MHz:J1417+5737', 'V/69MHz:J2215+0756', 'V/69MHz:J2319+0555', 'V/73MHz:J1130+6023',
              'V/78MHz:J0953+1011', 'V/Blue:J2319+0553', 'V/Full:J2319+0551'}
     keys = [e[1] for e in fe]
     check('the exact-elevation approvals file: 255 deep V rows and the 8 V sources of Run_P3S5, each under the ruling; '
-          'reason-checked (elevation), the 7 rows\' too (table), no other ruling named; both keys protected; entries() = the 7 + the 263 + the table removals\' file',
-          files == ['elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv'] and len(fe) == 263
-          and {e[0] for e in fe} == {'P3S5'} and {e[2] for e in fe} == {EL}
+          'reason-checked (elevation), the 7 rows\' too (table), no other ruling named; both keys protected; entries() = the 7 '
+          '+ every file\'s (the deep files: the 263 and the table removals; the others are the 10-minute run SLSTB\'s)',
+          len(fe) == 263 and {e[0] for e in fe} == {'P3S5'} and {e[2] for e in fe} == {EL}
           and set(k for k in keys if '/' in k) == eight and sum(k.startswith('VD_') for k in keys) == 255
           and len(set(keys)) == 263 and SR.reason_checked() == c.APPROVALS_REASON_CHECKED
           and c.APPROVALS_REASON_CHECKED == {OPTB: 'table', EL: 'elevation', TB: SR.PER_ENTRY}
           and {'APPROVED_SERVED_REMOVALS_FILES', 'APPROVALS_REASON_CHECKED'} <= set(c.PROTECTED_KEYS)
-          and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(fe) + tuple(fd), (len(fe), keys[:10]))
+          and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(every)
+          and [e for e in every if SR.run_label(e[0]) != 'SLSTB'] == fe + fd, (len(fe), keys[:10]))
     kd = [e[1] for e in fd]
     by = {x: sum(k.startswith(f'{x}/') for k in kd) for x, _, _ in SR.SOURCE_DIRS}
     check('the table removals\' file (answer 8 of 2026-12-22): Run_P3S5, one ruling, each entry with its own cause '
@@ -1778,7 +1791,8 @@ def real(judged):
               why[:7] != 'PASSED:' and rows and not any(x[0] or x[1] for x in diff.values()), diff)
         check(f'real, ({name}): no stale key, no approval whose cause is not the removal\'s', 'STALE OR' not in why
               and 'REASON NOT' not in why, [x for x in why.split('\n') if 'REASON NOT' in x or 'STALE OR' in x][:5])
-        mine = {e[1] for e in ent if e[2] in [r for r, x in SR.reason_checked().items() if x == SR.PER_ENTRY]}
+        mine = {e[1] for e in ent if SR.run_label(e[0]) == SR.run_label(label)
+                and e[2] in [r for r, x in SR.reason_checked().items() if x == SR.PER_ENTRY]}
         unused = {ln.split()[2]: ln for ln in lines if ln.startswith('  note: approval ') and ln.split()[2] in mine}
         by_ruling = [k for k, ln in unused.items() if 'leaves with the former multiples chain by the ruling' in ln]
         print(f'({name}) entries with a cause of their own:', len(mine), 'of them unused:', len(unused), '- of a source that '

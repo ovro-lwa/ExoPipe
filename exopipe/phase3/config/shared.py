@@ -371,6 +371,33 @@ class paths(_Section):
     #   'catalog:sublst:audit'  the same three (lib/catalog/audit_sublst.py, on demand, no chain step): _audit/<id>/ and
     #                           _superseded/ beside the night directories, the links at the old nights' paths, the
     #                           regrouping and its records in the served grouping                    enters after its check
+    #   'catalog:sublst:allnights'  the 10-minute switch's all-nights rebuild of one re-searched LST, preflight..veto in
+    #                           place (cli.PERHOUR_BACKFILLS; docs/specs/tenmin_switch.md): /fast/gh/main/phase3/
+    #                           sublst_catalogs (catalog_sublst.CAT_ROOT: --out catalog_<SFX>, collect_<SFX>, state_<SFX>),
+    #                           /fast/gh/main/phase3/sublst_heavy.lock, /fast/gh/main/phase3/sublst_pertie_scratch (the
+    #                           window tie's own scratch default, sublst_pertie.py:452/:850; unguarded: listed so the
+    #                           allowance names every production path the key writes) + OPS files sublst_catalog_chain_
+    #                           <SFX>.log and sublst_parentcheck_<LST>.txt of each LST (exact; chain_log_refusal,
+    #                           pcheck_refusal). The catalog directory only from absent (allnights_out_refusal)
+    #                                                                       enters after its check (a sandbox run, the spec)
+    #   'catalog:sublst:omit-splice'  the switch's re-rate of the re-searched LSTs, every other row carried (cli.
+    #                           PERHOUR_BACKFILLS; lib/catalog/deep_omission.splice_tenmin): /data07/gh/phase3/transients/
+    #                           deep_omission_sublst_B_switch (--out, deep_omission.default_out; its cache/ and rerated/
+    #                           inside). Never over a finished splice    enters after its check (a sandbox run, the spec)
+    #   'catalog:sublst:regroup'  the switch's regroup of the tier-wide grouping on the splice table (cli.PERHOUR_BACKFILLS;
+    #                           lib/catalog/grouping_stage.regroup_key_refusal): /data07/gh/phase3/transients/grouping_sublst
+    #                           (--out, grouping_stage.default_out: its tables, state, records and the items' lock). Every
+    #                           input exactly the present grouping's, the all-nights directories every LST's catalog
+    #                           directory                                enters after its check (a sandbox run, the spec)
+    #   'search:sublst:promote'  the switch's promotion of the 324 re-searched cells (cli.PERHOUR_BACKFILLS; lib/search/
+    #                           sublst_switch, --out paths.SUBLST_ROOT exactly): /lustre/gh/main/phase3/sublst (search_B/<cell>
+    #                           renamed, _quarantine/<search_sublst.SWITCH_RUN>/ with its manifests, _records/search),
+    #                           /fast/gh/main/phase3/sublst_catalogs (catalog_/collect_/state_<SFX> of the nine LSTs renamed
+    #                           out) and /fast/gh/main/phase3/_quarantine/<SWITCH_RUN> (search_sublst.SWITCH_CAT_QUARANTINE),
+    #                           /data07/gh/phase3/transients (sublst_nights: the 23h night copies and the night set aside;
+    #                           the census's re-pointed links in Run_SLST*, sublst_nights, _sublst_pages_night) and
+    #                           /fast/gh/main/phase3/sublst_pages (re-pointed links); the research root is only read and
+    #                           emptied of the cells it promotes                 enters after its check (a sandbox run, the spec)
     #   'pages:sublst:epoch'    /fast/gh/main/phase3/sublst_pages (pages.PRODUCTION_OUT['sublst'], --out) and,
     #                           in the place target's local directory /data07/gh/phase3/transients,
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and

@@ -891,7 +891,7 @@ def test_deep():
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
         root = scratch_root()                       # M1: the root under TMP before a run is made in it
-        for lab in ('P3S5', plan.label):
+        for lab in ('P3S5', 'SLSTB', plan.label):   # the approvals' run labels (the 10-minute files': SLSTB)
             os.makedirs(f'{root}/Run_{lab}')
         # THE DEEP TIER PUBLISHES ONLY THROUGH VERSIONS: a production (non-parity) serve of the unconverted run refuses,
         # naming the convert, nothing done; the dry form says so; a parity serve runs in place as before
@@ -1302,7 +1302,7 @@ def test_switch_to():
               {**CFG.catalog_conform.APPROVALS_REASON_CHECKED, 'R-TEST-GATE': None})]
     J = 'judgements_V/judgements.jsonl'
     with patch(*stubs):
-        for lab in ('P3S5', plan.label):
+        for lab in ('P3S5', 'SLSTB', plan.label):   # the approvals' run labels (the 10-minute files': SLSTB)
             os.makedirs(f'{scratch_root()}/Run_{lab}')
         why = refuses(back, '20260101T000000Z')
         check('--switch-to on a run that is not versioned: refused (convert first), nothing done', why
@@ -1704,7 +1704,7 @@ def test_killed_switch():
                (flow, 'hub_stage', lambda *a, **k: None), (flow, 'verify_stage', lambda *a: None),
                (deep.exclusion_gate, 'fresh_exclusions', lambda tier=None: ex),
                (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{TMP}/killed/deeproot')):
-        for lab in ('P3S5', 'TEST'):
+        for lab in ('P3S5', 'SLSTB', 'TEST'):       # the approvals' run labels, and this test's run
             os.makedirs(f'{scratch_root()}/Run_{lab}')
         w = world('switch')
         w.convert()
