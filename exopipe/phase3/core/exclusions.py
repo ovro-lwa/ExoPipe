@@ -301,7 +301,7 @@ def _recorded_version(path, sha1):
     d, name = os.path.split(os.path.realpath(path))
 
     def git(*a, stdin=None):
-        r = subprocess.run(['git', '-C', d] + list(a), input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        r = subprocess.run(['git', '-C', d] + list(a), input=stdin, capture_output=True,
                            env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
         if r.returncode:
             raise Refusal(f'REFUSING: the recorded version {sha1} of {path} cannot be looked up: git {a[0]} in {d}: '
