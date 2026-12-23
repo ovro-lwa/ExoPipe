@@ -154,6 +154,10 @@ class serve(_Section):
                                             # 10-minute panels' run context as page text, Gregg 2026-10-22)
     SUBLST_FILTER_TIER = 'tenmin'           # --tier of bright_source_filter_precompute.py and scintillation_index.py on the new build
                                             # (sublst_cumulative.sh:177-180; R-GREGG-20261112-FILTERS-FINALIZE-BRIGHT-AND-SCINTILLATION)
+    # the shared table cache scintillation_index.py reads and REWRITES when a table is new (its default --cache,
+    # scintillation_index.py:64, which production's sublst_cumulative.sh uses): a production serve of the sub-LST tier
+    # passes it explicitly and guards it (G23: written only when the run may write it; lib/serve/sublst_build.filters)
+    SUBLST_SCINT_CACHE = '/lustre/gh/main/phase3/scintillation_index_cache/table_index_v2.json'
     SNAPSHOT_SOURCE = '/fast/gh/main/phase3/snapshot_rechain_{label}/{label}'   # on site CHAIN_HOST; snapshot_rechain_batch.sh:51
     SNAPSHOT_COPY_EXCLUDE = ('tmp_panels', 'tmp_panel_queue')      # snapshot_serve.sh:28
     SNAPSHOT_SERVE_HOLD = '/lustre/gh/main/exopipe_ops/snapshot_batch/SERVE_HOLD'   # THE SERVE HOLD: while this file exists (any
@@ -368,7 +372,13 @@ class serve(_Section):
         # The FALSE-POSITIVE GROUND-TRUTH SAMPLES (Gregg's overnight task 2026-10-22, REFACTOR-FP-GROUNDTRUTH-SAMPLE-20261022,
         # ledger 2782: blind, stratified samples of identities on their own queue and labels, same code as their parents
         # p8766 p8768 p8787 p8788 then); p9411 / p9412 re-registered with --filter-defaults off (R-GREGG-20261023-DEEP-TRACKING-
-        # ON-BY-DEFAULT, ledger 2853); p9413 / p9414 serve the frozen tree their parent Run_SLSTB was published from
+        # ON-BY-DEFAULT, ledger 2853); p9413 / p9414 serve the frozen tree their parent Run_SLSTB was published from.
+        # version='adopted' (p9413 / p9414): the page is PINNED TO THE ADOPTED VERSION of its run - once Run_SLSTB is
+        # a pointer it reads the legacy tree at its fixed path Run_SLSTB.versions/<vid>-adopted/Run_SLSTB, never
+        # through the pointer: its queue, journal and catalogs are that tree's (the cumulative's builds carry only
+        # serve.SUBLST_JOURNALS, and their regrouped catalogs do not hold the sample's ids). The sub-LST serve adopts
+        # the run and re-registers these pages there before its first switch (lib/serve/sublst_build.repoint_stage);
+        # retention keeps a version a registered page reads (lib/serve/versions.registered_readers)
         ('deep', 'fp-sample-V'): dict(port=9411, family='pinned', program='classify', start='stages', stokes='V', kind='single',
                                       run='Run_P3S5', queue='judgements/queue_fpsample_V_20261022.txt',
                                       labels='judgements_fpsample_V_20261022', catalog='source_catalogs_V', env={},
@@ -384,6 +394,7 @@ class serve(_Section):
         ('sublst', 'fp-sample-V'): dict(port=9413, family='pinned', program='classify', start='stages', stokes='V', kind='single',
                                         run='Run_SLSTB', queue='judgements/queue_fpsample_V_20261022.txt',
                                         labels='judgements_fpsample_V_20261022', catalog='source_catalogs_V', loc_offsets=True,
+                                        version='adopted',
                                         code='/lustre/gh/main/phase3/sublst/code_frozen/SLSTB_20261022T072542Z/exopipe_ops/'
                                              'classify_transients.py',
                                         title='FP ground-truth sample 3 of 4: 10-minute Stokes V, 60 sources (blind: please '
@@ -391,6 +402,7 @@ class serve(_Section):
         ('sublst', 'fp-sample-I'): dict(port=9414, family='pinned', program='classify', start='stages', stokes='I', kind='single',
                                         run='Run_SLSTB', queue='judgements/queue_fpsample_I_20261022.txt',
                                         labels='judgements_fpsample_I_20261022', catalog='source_catalogs_I', loc_offsets=True,
+                                        version='adopted',
                                         code='/lustre/gh/main/phase3/sublst/code_frozen/SLSTB_20261022T072542Z/exopipe_ops/'
                                              'classify_transients.py',
                                         title='FP ground-truth sample 4 of 4: 10-minute Stokes I, 81 sources (blind: please '

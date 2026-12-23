@@ -414,8 +414,10 @@ number of appended detections in the placed page runs equals the number the grou
 
 ### Step 12. The cumulative serve
 
-Open on 2026-12-22: no key for this step is entered. PR #265 brings `serve:sublst:replace`, with guards on each write. It
-allows `--set search_sublst.SIZE_RULE` under the key, which must go now that the config key has ended.
+The key of this step, `serve:sublst:replace`, is not entered yet; it enters on Gregg's answers, with the way back,
+`serve:sublst:switch-to` (without it the configuration does not load), and with production's merge log as its one OPS file.
+It fits the first and the third command below exactly, with no option added but `--dry-run`, `--cores`, `--work` or
+`--workers`. The plain `X3 serve --tier sublst` builds and switches in one go and has no key.
 
 Precondition: the switch commit holds PR #321, which v2 has since 2026-12-23 (merge 25c1fb17). Without it the page-index tests
 of the serve step, folders_cover_catalogs and records_current, look for the 10-minute catalogs where only the deep tier has
@@ -428,10 +430,10 @@ them, so they fail on every 10-minute version. Content test, read-only on the se
         print(t(U + '/page_index/manifest.json', run=U), t.__name__)"
 
     X3 serve --tier sublst --stages build,views,test
-    X3 serve --tier sublst --dry-run
+    X3 serve --tier sublst --stages carry,swap,page-index,start,hub,verify,retire --dry-run
     X3 serve --tier sublst --stages carry,swap,page-index,start,hub,verify,retire
 
-Three commands, not one: the plain `X3 serve --tier sublst` builds and switches in one go. The dry run compares the build
+The dry run compares the build
 directory with what is served, so it says "not compared" until the first command has made the build. Read its report: it must
 not say WOULD REFUSE, and its counts of rows and sources removed by the deep-omission rule go to Gregg before the third command
 (R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-ANSWERS).
@@ -615,9 +617,15 @@ directories it is made of.
   Run_SLSTB.versions and then makes the link. A stop between the two leaves no /data07/gh/phase3/transients/Run_SLSTB: run
   the third command's `X3 serve` again before anything else, and start no page server of it meanwhile (a start makes the
   labels directory, and with it the path). The serve moves the directory, with its labels, back first.
-- After step 12: `Run_SLSTB.versions` keeps the earlier cumulative version; the serve step's pointer can be set back to it by
-  `X3 serve --tier sublst --switch-to <version>`. That command has no allowance key yet: the key enters with the publish key
-  (pull request 265), and step 12 does not start before both are there.
+- After step 12: `Run_SLSTB.versions` keeps the earlier cumulative version, and the way back is one command, which the third
+  command prints with the version's name:
+  `X3 serve --tier sublst --switch-to <version>` (first with `--dry-run`). It carries back the labels given since on the pages
+  of the later versions. The regrouping gave some sources another page id, and some ids another source, so each label goes to
+  the page row that shows its source: the row that holds the same detections, else the one at the label's position. A label
+  that reaches no row, or several, shows on none and is named in the unit's record. If it is a real-type label (real,
+  probably-real, lean-real) the command refuses before it writes anything, and names it with the way out. It also refuses when
+  a version served in between is no longer on disk. After it, start no cumulative build until the cause is settled: the next
+  one serves the new state again.
 
 ## Readers of the replaced cells
 

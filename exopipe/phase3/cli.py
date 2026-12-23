@@ -162,19 +162,34 @@ def _allowance_entered(CFG, key):
                                 or key in dict(getattr(CFG.paths, 'PRODUCTION_WRITES_ALLOWED_OPS_FILES', None) or {}))
 
 
-def _guard_out(out, key=None, mod=None):
+def _guard_out(out, key=None, mod=None, args=None):
     """The refusal text when --out is a production root during the refactor window, else None (exit 2, not 1). ``key``: the
     step's name in the narrow cutover allowance (paths.PRODUCTION_WRITES_ALLOWED: 'hybrid', 'mosaic:v5', ..., or a per-hour
     chain step's '<step>:<tier>:epoch', _perhour_key). ``mod``: the step module, whose own production trees are guarded
-    too (_production_root), so such a step refuses here, before it runs, as every other step does (PR #230 review)."""
+    too (_production_root), so such a step refuses here, before it runs, as every other step does (PR #230 review).
+    A step whose --out is a shared root it writes only in part (`serve --tier sublst`: paths.TRANSIENTS_ROOT)
+    names those parts (its keyed_out_writes(args, out): the paths under --out written outside its guarded write
+    sites, e.g. its own records): --out passes when ``key`` opens each of them, so the key never opens the whole
+    root; every other write under --out is guarded where it is made (register.guard, G23) and refuses unless the
+    key opens it."""
     from exopipe.phase3.config import CFG
     if CFG.writes_allowed(key, out):
+        return None
+    parts = getattr(mod, 'keyed_out_writes', None) if key is not None and args is not None else None
+    parts = parts(args, out) if callable(parts) else None
+    if parts and all(_under_path(p, out) and CFG.writes_allowed(key, p) for p in parts):
         return None
     root = _production_root(CFG, out, mod)
     if root is not None:
         return (f'--out {out} is under the production root {root}, paths.PRODUCTION_WRITES is False (refactor window) and '
                 f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {key!r}. Write parity/scratch output to your own root.')
     return None
+
+
+def _under_path(path, root):
+    """Is ``path`` ``root`` or below it (both resolved)?"""
+    real, r = os.path.realpath(path), os.path.realpath(root)
+    return real == r or real.startswith(r.rstrip('/') + '/')
 
 
 def _allow_key(name, args):
@@ -310,18 +325,32 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # the new search of the two cells whose adopted search holds a pulsar record of an older catalog
                      # (09h and 23h, 32 MHz, Stokes I): these cells and this Stokes only
                      'search:deep:pulsar-cells': ('search', ('--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz',
-                                                             '--stokes', 'I', '--fresh'))}
+                                                             '--stokes', 'I', '--fresh')),
+                     # the 10-minute switch's cumulative serve (docs/specs/tenmin_switch.md, step 12): the build of Run_SLSTB
+                     # from the 24 placed page runs, then - another command, BACKFILL_MORE_FORMS - its switch and pages
+                     'serve:sublst:replace': ('serve', ('--tier', 'sublst', '--stages', 'build,views,test')),
+                     # its way back: the switch to an earlier sealed version, whichever is named (BACKFILL_PRESENCE_ARGS)
+                     'serve:sublst:switch-to': ('serve', ('--tier', 'sublst', '--switch-to', 'VERSION'))}
+# The other commands of a key whose work is more than one command, each a whole form of its own. The cumulative serve: the
+# counts of what the build removes go to Gregg between its two commands, so `serve --tier sublst`, which builds and
+# switches in one go, is no form of the key.
+BACKFILL_MORE_FORMS = {'serve:sublst:replace': (('--tier', 'sublst', '--stages',
+                                                 'carry,swap,page-index,start,hub,verify,retire'),)}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
-# Unit-selection arguments that stay part of a backfill's form (never free for that key): a sub-LST page run placed
+# Unit-selection arguments that stay part of a backfill's form (never free for that key). A sub-LST page run placed
 # under production replaces the served run of every set whole, so `--stokes I` (the I sets only) would serve an hour
 # with no V pages (PR-3 review; the place stage refuses it too: lib/pages/tier_sublst.missing_sets); --cells does not
-# select sub-LST pages at all.
-# The deep switch (DEEP_SWITCH_FIXED): no unit selection (a pass over some LSTs or one Stokes would be switched in as the
-# whole run), no override of a setting and no other --out; a changed setting is a commit.
+# select sub-LST pages at all. The sub-LST cumulative is ONE product of every LST run, so
+# `serve --tier sublst --lsts 10h` would replace it with a part of itself; --resume (units skipped on earlier records) is
+# not its form either.
+# The deep switch, and the cumulative serve with its way back (DEEP_SWITCH_FIXED): no unit selection (a pass over some LSTs
+# or one Stokes would be switched in as the whole run), no override of a setting and no other --out; a changed setting is a
+# commit.
 DEEP_SWITCH_FIXED = ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'set', 'config', 'ruling_for', 'out')
 BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
                        # the placing takes its one LST from --lsts alone
                        'catalog:sublst:place': ('cells', 'scopes', 'exclude_cells', 'stokes'),
+                       **{k: DEEP_SWITCH_FIXED + ('resume',) for k in ('serve:sublst:replace', 'serve:sublst:switch-to')},
                        # the re-rate takes its LSTs from --lsts alone (deep_omission.splice_tenmin checks them)
                        'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes'),
                        # the regroup groups every LST (no --lsts) and both Stokes (regroup_key_refusal checks them)
@@ -334,7 +363,7 @@ BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
                            'search:deep:pulsar-cells')}}
 # Arguments a form names by their presence, whatever their value: the version --switch-to goes back to is known only when
 # it is needed; lib/serve/deep refuses a name that is no complete sealed version of the run.
-BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',)}
+BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',), 'serve:sublst:switch-to': ('switch_to',)}
 # Arguments free for one backfill key only, each checked by its stage under that key (never a path the key opens: the
 # stage refuses any value but the exact production directories): the re-rate's --omit-lst-dir LST=DIR (each DIR must be
 # the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal); the regroup's
@@ -456,13 +485,14 @@ def _backfill_key(name, sp, args):
 
         def compared(ns):
             return {k: v is not None if k in shown else v for k, v in vars(ns).items() if k not in free}
-        try:
-            with contextlib.redirect_stderr(io.StringIO()):
-                t = sp.parse_args(list(form))
-        except SystemExit:
-            continue
-        if compared(t) == compared(args):
-            return key
+        for f in (form,) + BACKFILL_MORE_FORMS.get(key, ()):
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    t = sp.parse_args(list(f))
+            except SystemExit:
+                continue
+            if compared(t) == compared(args):
+                return key
     return None
 
 
@@ -500,13 +530,16 @@ def _names_a_path(v):
 # '{transients_root}': a value without '/', so _names_a_path misses it), the name of the view's reference-tie table
 # prep copies (NIGHT_TIE) and the root its page runs and staged catalog views are written under (NIGHT_OUT, on the
 # placed runs' file system so carried files are hard links). The per-hour photometry: the name of a searched run's directory
-# (photometry_frames.SRC_RUN_DIR), which also says where in a published attempt its frames and refusal ledgers are. An entry
-# of a dict key ('serve.RUN_NAME[sublst]') counts as its key.
+# (photometry_frames.SRC_RUN_DIR), which also says where in a published attempt its frames and refusal ledgers are. The
+# sub-LST cumulative serve: its build directory's suffix (Run_SLSTB.build, removed before each build), its coalescing slot's
+# directory and the LST runs' name and glob (the runs it merges; their versions roots hold its reader holds). An entry of a
+# dict key ('serve.RUN_NAME[sublst]') counts as its key.
 KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'search_sublst.RUN_LABEL',
                        'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                        'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
                        'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE', 'pages_sublst.NIGHT_OUT',
-                       'photometry_frames.SRC_RUN_DIR')
+                       'serve.SUBLST_BUILD_SUFFIX', 'serve.COALESCE_SLOT_DIR', 'serve.SUBLST_LST_RUN',
+                       'serve.SUBLST_LST_RUN_GLOB', 'photometry_frames.SRC_RUN_DIR')
 # Config keys whose override weakens a gate a keyed run was checked under, or narrows what it places, without naming a
 # path: refused under any allowance key (keyed_gate_overrides; PR-3 review). The sub-LST pages: the files whose absence
 # refuses a frozen catalog (P18, NIGHT_ALL_NIGHTS_FILES; REQUIRED_FILES is protected), the frozen-code gate (P16,
@@ -1342,7 +1375,7 @@ def main(argv=None):
     if getattr(mod, 'WRITES', True) and not args.dry_run:
         # a per-hour chain step's own key (PERHOUR_CHAIN), else the step's name in the 11-18 allowance (_allow_key)
         key = CFG.allow_key or _allow_key(name, args)
-        why = _guard_out(out, key, mod)
+        why = _guard_out(out, key, mod, args)
         if why:
             print(f'REFUSED: {why}', file=sys.stderr)
             if outcome_fd and _allowance_entered(CFG, key):

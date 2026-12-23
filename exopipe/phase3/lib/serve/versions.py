@@ -55,7 +55,9 @@ missing, added, of another size or modification time (verify(): one walk of the 
 passes the record seal() returned, and its walk stands for the switch's: the record and manifest are checked, the run is not
 walked again). Names, counts or a marker alone never make a version complete.
 
-ADOPTION. The first switch of a run that is still a plain directory (today's Run_SLSTB) or a link to one (Run_P3S5 ->
+ADOPTION. adopt() adopts alone (U pointed at its adopted version, the content unchanged): the sub-LST serve does so
+before its first switch while a registered page is pinned to that version (lib/serve/sublst_build.repoint_stage).
+The first switch of a run that is still a plain directory (today's Run_SLSTB) or a link to one (Run_P3S5 ->
 /fast/gh/main/phase3/Run_P3S5) first moves that directory into R as version <its mtime>-adopted (a rename on its own file
 system; R lies beside the real directory; an empty run directory is refused, nothing moved), then switches. Between the
 rename and the switch, about a millisecond once per run, U does not exist; a page already built keeps its own realpath (the
@@ -98,7 +100,10 @@ after it has moved back the run that a killed first switch had adopted.
 RETENTION (retire). Kept: the version the pointer names (and any version another link in U's directory names), the newest
 serve.RUN_VERSIONS_KEEP sealed versions (an adopted version without its manifest cannot be switched back to: it is not one of
 them, and it is kept until seal_adopted gives it one), every version with a live hold (LEASES; a review page's: HOLDS) or a
-live builder (LEASES), the old version of an owed catch-up. Everything else - older versions and abandoned unsealed
+live builder (LEASES), the old version of an owed catch-up, every version a page of the two-port registry reads at
+its fixed path (registered_readers: a page pinned to a version, as the 10-minute FP ground-truth samples are to the
+adopted Run_SLSTB; kept while it is registered - also by a reviewed plan, which retire derives again under the lock;
+a registry that cannot be read keeps every version). Everything else - older versions and abandoned unsealed
 builds - is retired, ONLY through a dry run first: retire(U) writes the plan (R/retire_plans/RETIRE_PLAN_<UTC>.json: the versions and
 their sizes) and deletes nothing; retire(U, plan=<that file>) re-derives the plan under the lock and refuses (nothing deleted)
 unless every planned version is still to be retired; each one is logged, then renamed out of R's names (R/.retiring_<vid>)
@@ -475,13 +480,13 @@ def place(U, B, note=''):
 
 
 def ever_served(v):
-    """True when R/POINTER_LOG.jsonl records a switch to ``v`` or a link names it now (a version readers may have seen). No
-    log: no switch was ever made under R (the first switch writes it), so not served by a switch. A log that exists and
+    """True when R/POINTER_LOG.jsonl records a switch to ``v`` or its adoption (the run that was served before the first
+    switch), or a link names it now (a version readers may have seen). No log: no switch was ever made under R (the first switch writes it), so not served by a switch. A log that exists and
     cannot be read or parsed: Refusal (it cannot be decided)."""
     log = os.path.join(v.root, 'POINTER_LOG.jsonl')
     try:
         with open(log) as f:
-            if any(json.loads(x).get('to') == v.vid for x in f if x.strip()):
+            if any(v.vid in (e.get('to'), e.get('adopted')) for e in (json.loads(x) for x in f if x.strip())):
                 return True
     except FileNotFoundError:
         pass
@@ -489,6 +494,36 @@ def ever_served(v):
         raise Refusal(f'{log} cannot be read ({e}): whether version {v.vid} was served is not known') from None
     U = (v.builder() or {}).get('pointer') or os.path.join(os.path.dirname(v.root), v.name)
     return v.vid in _linked_vids(U, v.root)
+
+
+def served_since(U, v):
+    """[(Version, UTC of the switch to it)]: what U served since version ``v`` was last left, in order, from the pointer log.
+    A switch that ended between the pointer's move and its line (killed; the line could not be written) is not in the log: the
+    version it served is the next line's 'from', or the one U names now, and it counts from the line before. Refusal when the
+    log does not say when it was left, or when one of them is no longer on disk (its labels with it)."""
+    log = os.path.join(root_of(U), 'POINTER_LOG.jsonl')
+    try:
+        with open(log) as f:
+            sw = [e for e in (json.loads(x) for x in f if x.strip()) if 'from' in e and e.get('to')]
+    except (OSError, ValueError) as e:
+        raise Refusal(f'{log} cannot be read ({e}): what was served since version {v.vid} is not known') from None
+    now, whole = served(U), []
+    for e in sw + ([{'from': now.vid, 'to': None}] if now is not None else []):
+        if whole and e['from'] != whole[-1]['to']:         # (an adoption's line names no version left)
+            whole.append({'from': whole[-1]['to'], 'to': e['from'] or e['to'], 'utc': whole[-1]['utc']})
+        if e['to'] and whole[-1:] != [e] and not (whole and e['from'] is None and whole[-1]['to'] == e['to']):
+            whole.append(e)
+    sw = whole
+    left = [i for i, e in enumerate(sw) if e['from'] == v.vid]
+    if not left:
+        raise Refusal(f'{log} records no switch from version {v.vid}: what was served since is not known')
+    have = {x.vid: x for x in all_versions(U)}
+    since = sw[left[-1]:]
+    gone = sorted({e['to'] for e in since} - set(have))
+    if gone:
+        raise Refusal(f'version(s) {", ".join(gone)}, served since version {v.vid}, are no longer on disk: the labels given '
+                      f'on their pages cannot be carried back')
+    return [(have[e['to']], e['utc']) for e in since if e['to'] != v.vid]
 
 
 def unplace(v, B, sealed=False):
@@ -1056,6 +1091,65 @@ def switch(U, v, note='', record=None, to_work=False, owe=None):
                        **({'converted_from': converted, 'work': work_path(U)} if converted else {})})
     return {'previous': prev, 'current': v, 'adopted': adopted, 'verify': detail,
             'converted': work_path(U) if converted else None, 'owed': owed}
+
+
+def _write_pointer(U, v):
+    """U made a link to version ``v``: a new link under a temporary name beside U, renamed over U (one atomic rename);
+    the temporary link removed when that fails."""
+    tmp = os.path.join(os.path.dirname(os.path.abspath(U)), f'.{v.name}.pointer.{os.getpid()}')
+    try:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        os.symlink(_link_target(U, v), tmp)
+        os.replace(tmp, U)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def adopt(U, note=''):
+    """THE ADOPTION ALONE: the legacy run U (a directory, or a link to one) moved into its versions root as its adopted
+    version (ADOPTION, _adopt) and U pointed at THAT version - the run's content unchanged, now at a fixed path
+    (R/<vid>-adopted/<name>) that no later switch of U moves. The sub-LST serve adopts this way before its first switch
+    when a registered page is pinned to the adopted version (lib/serve/sublst_build.repoint_stage): that page is
+    re-registered at the fixed path while U and the fixed path still name the same files, and only then is U switched.
+    The caller holds the journal locks of U's journals (journal_locks) and calls seal_adopted afterwards, outside the
+    lock. A failure before U points at the adopted version moves the run back (U as before). Refusal when U is already a
+    pointer or not a run directory (nothing moved). Returns the adopted Version."""
+    _guard(U, 'the pointer')
+    R = root_of(U)
+    with _lock(R):
+        refuse_owed(U, 'not adopted')
+        if served(U) is not None:
+            raise Refusal(f'{U} is already a pointer (to {os.readlink(U)}) - nothing adopted')
+        if not os.path.lexists(U):
+            raise Refusal(f'{U} does not exist - nothing adopted')
+        a, _, real = _adopt(U, R)
+        try:
+            _write_pointer(U, a)
+        except BaseException as e:
+            undo = _unadopt(a, real)
+            if not isinstance(e, Exception):
+                if undo:
+                    print(f'versions: {undo}', file=sys.stderr, flush=True)
+                raise
+            raise Refusal(f'not adopted: the pointer could not be written ({e})'
+                          + (f' - AND {undo}' if undo else f' - {U} unchanged')) from e
+        _append_jsonl(os.path.join(R, 'POINTER_LOG.jsonl'),
+                      {'utc': _utc(), 'pointer': os.path.abspath(U), 'from': None, 'to': a.vid, 'adopted': a.vid,
+                       'by': me(note)})
+    return a
+
+
+def adopted_run(U):
+    """The run directory of U's adopted legacy version (R/<vid>-adopted/<name>, ADOPTION) when U is a pointer; U itself
+    when U is not a pointer (the legacy run before its adoption: the same files); None when U is a pointer and has no
+    adopted version, or more than one (it cannot be told which)."""
+    if served(U) is None:
+        return U
+    ad = [v for v in all_versions(U) if _is_adopted(v)]
+    return ad[0].run if len(ad) == 1 else None
 
 
 def publish(U, v, required=(), checks=(), note='', switch_guard=None):
@@ -1776,6 +1870,46 @@ def _hold_text(path, h, why):
     return f'{h["kind"] + " " if h.get("kind") else ""}pid {h.get("pid")} on {h.get("host")}; hold {path}'
 
 
+def entry_paths(e):
+    """The absolute paths a registry entry names: its strings starting with '/' (argv, env values, root, code)."""
+    if isinstance(e, str):
+        return [e] if e.startswith('/') else []
+    if isinstance(e, dict):
+        return [p for x in e.values() for p in entry_paths(x)]
+    if isinstance(e, (list, tuple)):
+        return [p for x in e for p in entry_paths(x)]
+    return []
+
+
+def registered_readers(R):
+    """{vid: [page id]}: the versions of the versions root R that a page of the two-port registry READS AT ITS FIXED
+    PATH - an entry of registry.json or registered_pages.json in serve.TWO_PORT_DIR whose path names <R>/<vid>/<name>
+    itself (read lexically: a page pinned to that version, e.g. the 10-minute FP ground-truth samples p9413 / p9414 on
+    the adopted legacy run of Run_SLSTB; a path through the pointer U is not one: it reads whatever U names). Raises
+    OSError / ValueError when a registry file exists and cannot be read (the caller keeps every version)."""
+    S = _S()
+    real = os.path.realpath(R)
+    suf = _suffix()
+    out = {}
+    for f in (S.TWO_PORT_REGISTRY, S.TWO_PORT_REGISTERED):
+        try:
+            with open(os.path.join(S.TWO_PORT_DIR, f)) as fh:
+                pages = json.load(fh).get('pages') or []
+        except FileNotFoundError:
+            continue
+        for e in pages:
+            for p in entry_paths(e):
+                parts = os.path.normpath(p).split(os.sep)
+                for i in range(1, len(parts) - 2):
+                    if parts[i] == parts[i + 2] + suf and _VID_RE.match(parts[i + 1]) and \
+                            os.path.realpath(os.sep.join(parts[:i + 1])) == real:
+                        ids = out.setdefault(parts[i + 1], [])
+                        if e.get('id') not in ids:
+                            ids.append(e.get('id'))
+                        break
+    return out
+
+
 def retention(U, keep=None, keep_adopted=False):
     """[(Version, 'keep' | 'retire', why)] for every version of U, oldest first (see RETENTION). ``keep_adopted``: every
     adopted legacy run is kept too (the unattended retire, serve --retire-apply)."""
@@ -1786,6 +1920,10 @@ def retention(U, keep=None, keep_adopted=False):
     vs = all_versions(U)
     cur = served(U)
     linked = _linked_vids(U, R)
+    try:
+        readers, unread = registered_readers(R), None
+    except (OSError, ValueError) as e:
+        readers, unread = {}, f'{type(e).__name__}: {str(e)[:200]}'
     owed = (owed_catchup(U) or {}).get('from_version')
     done = [v for v in vs if (v.record() or {}).get('state') == 'sealed']     # switchable: a manifest to verify against
     newest = {v.vid for v in done[-keep:]}
@@ -1801,6 +1939,12 @@ def retention(U, keep=None, keep_adopted=False):
             out.append((v, 'keep', 'the pointer names it'))
         elif v.vid in linked:
             out.append((v, 'keep', 'a link names it'))
+        elif v.vid in readers:
+            out.append((v, 'keep', f'read at its fixed path by the registered page(s) '
+                                   f'{", ".join(map(str, readers[v.vid]))} ({_S().TWO_PORT_DIR})'))
+        elif unread is not None:
+            out.append((v, 'keep', f'the two-port registry in {_S().TWO_PORT_DIR} could not be read ({unread}): a '
+                                   f'registered page may read this version at its fixed path'))
         elif v.vid == owed:
             out.append((v, 'keep', f'its journal lines are owed to the served version ({OWED_FILE})'))
         elif live_holds:

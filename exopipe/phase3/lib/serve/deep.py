@@ -92,7 +92,11 @@ THE SWITCH TO AN EARLIER VERSION (--switch-to VERSION, no stage: it runs alone; 
        What it stops serving and serves again is counted and recorded, not gated: taking a publish back is its purpose.
        The work directory keeps the newer state, so the next publish serves that again; the registered page entries are not
        changed (_after_switch_to).
+       The same command takes the sub-LST cumulative back (serve --tier sublst; unit sublst_<run>_switch_to), under its build
+       lock too; there the labels given on the pages of every version served since go to the page rows of the earlier version
+       that show their sources, and a real-type one that reaches none, or several, refuses (sublst_build.switch_back).
 """
+import contextlib
 import copy
 import os
 import sys
@@ -575,15 +579,15 @@ def _journal_outputs(u, U, J, old):
 
 # ---- the switch to an earlier version (--switch-to) ------------------------------------------------------------------
 def _version_named(plan, vid):
-    """(the version ``vid`` of the deep run, the version it serves now). Refusal for a parity serve, a run that is not
+    """(the version ``vid`` of the run, the version it serves now). Refusal for a parity serve, a run that is not
     versioned and an unknown version (the run's versions named)."""
     U = plan.U
     if plan.parity:
-        raise Refusal('--switch-to: a parity serve serves its mirror in place - only the served deep run has versions')
+        raise Refusal('--switch-to: a parity serve serves its mirror in place - only the served run has versions')
     cur = versions.served(U)
     if cur is None:
-        raise Refusal(f'--switch-to {vid}: {U} is not a versioned run, it has no earlier version - '
-                      + CONVERT_FIRST.format(label=plan.label or '<label>'))
+        raise Refusal(f'--switch-to {vid}: {U} is not a versioned run, it has no earlier version'
+                      + (' - ' + CONVERT_FIRST.format(label=plan.label or '<label>') if plan.tier == 'deep' else ''))
     have = versions.all_versions(U)
     v = next((x for x in have if x.vid == vid), None)
     if v is None:
@@ -608,7 +612,7 @@ def _switch_to_refusals(plan, v, cur):
                  if p and not os.path.exists(p)]
         if lacks:                                          # what the seal of a publish requires (sublst_build.seal_required)
             why.append(f'version {v.vid} holds no {" and no ".join(lacks)}: page {pg.key} cannot be built on it')
-        scan = exclusion_gate.scan_server_page(pg, v.run, strict=True, tier='deep')
+        scan = exclusion_gate.scan_server_page(pg, v.run, strict=True, tier=plan.tier)
         lines.append(f'G17 serve-time exclusion gate, page {pg.key} of version {v.vid}: {scan.summary()}')
         if scan.hits:
             why.append(f'G17 serve-time exclusion gate: page {pg.key} of version {v.vid} shows rows on cells excluded '
@@ -640,6 +644,10 @@ def _differences(cur, v):
 
 def _after_switch_to(plan, v):
     """What the switch to the earlier version ``v`` does not do (printed and recorded)."""
+    if plan.tier == 'sublst':
+        return [f'the LST runs keep the newer state: the next cumulative build serves it again, against version {v.vid} and '
+                f'with the approvals of its removals - run none while version {v.vid} is to stay',
+                'the registered page entries are as they were']
     label = plan.label or '<label>'
     return [f'the work directory {versions.work_path(plan.U)} keeps the newer state: the next publish (serve --tier deep, '
             f'the per-hour chain\'s included) serves it again - keep the deep publishes stopped while version {v.vid} is to '
@@ -672,7 +680,7 @@ def describe_switch_to(plan, vid):
 
 def switch_to(run, plan, vid):
     """THE SWITCH TO AN EARLIER VERSION (module text). A Refusal when the request itself is wrong or a publish holds the
-    slot; the unit deep_<run>_switch_to is refused for everything else. A refusal before the switch changes nothing."""
+    slot; the unit <tier>_<run>_switch_to is refused for everything else. A refusal before the switch changes nothing."""
     from exopipe.phase3.lib.serve import coalesce
     from exopipe.phase3.lib.serve import sublst_build as SB
     U = plan.U
@@ -680,14 +688,15 @@ def switch_to(run, plan, vid):
     versions._guard(U, 'the switch to an earlier version of')
     slot = coalesce.slot_for(U)
     # held, never submitted: a request left to another builder would run a publish in the place of this switch
-    with slot.held(f'serve --tier deep --switch-to {vid} {run.run_id}') as mine:
+    with slot.held(f'serve --tier {plan.tier} --switch-to {vid} {run.run_id}') as mine:
         if not mine:
             b = slot.builder() or {}
             raise Refusal(f'--switch-to {vid}: a publish of {U} runs (pid {b.get("pid")} on {b.get("host")}, since '
                           f'{b.get("utc")}; slot {slot.d}) - nothing done; run this again when it has ended')
-        if flow.halts(SB.catchup_stage(run, plan), 'catch-up', need_done=True):
-            return
-        _switch_to_unit(run, plan, vid)
+        with SB.build_lock(plan) if plan.tier == 'sublst' else contextlib.nullcontext():
+            if flow.halts(SB.catchup_stage(run, plan), 'catch-up', need_done=True):
+                return
+            _switch_to_unit(run, plan, vid)
     if slot.pending():
         print(f'serve: a publish of {U} was requested while the switch to {vid} ran (slot {slot.d}): the next serve of the run '
               f'builds it and serves the newer state again', file=sys.stderr)
@@ -696,7 +705,7 @@ def switch_to(run, plan, vid):
 def _switch_to_unit(run, plan, vid):
     from exopipe.phase3.lib.serve import sublst_build as SB
     U = plan.U
-    with run.unit(f'deep_{plan.run_name}_switch_to', stage='switch-to', tier='deep', version=vid) as u:
+    with run.unit(f'{plan.tier}_{plan.run_name}_switch_to', stage='switch-to', tier=plan.tier, version=vid) as u:
         v, cur = _version_named(plan, vid)
         why, lines = _switch_to_refusals(plan, v, cur)
         for x in lines:
@@ -728,8 +737,18 @@ def _switch_to_unit(run, plan, vid):
                 return SB.catch_up(cur.run, U, False, {}, journal_dirs=J)
             except Exception as e:
                 raise Refusal(SB._owe(plan, v, cur, cur.run, False, {}, e, journal_dirs=J)) from e
-        sw, J, app = _switch_journalled(U, v, versions.journal_dirs(cur.run, v.run), served_now, switch, after)
-        late = _late_journals(plan, v, cur, U, [cur.run], J, sw['owed'])
+        if plan.tier == 'sublst':
+            J, app, u.meta['labels_placed'] = SB.switch_back(plan, v, served_now, note=_note(u), record=rec)
+            late = {}
+            for vid_, by in u.meta['labels_placed'].items():
+                for s0, x in ((s0, x) for ids in by.values() for s0, x in sorted(ids.items())):
+                    u.note(f'the label {s0} ({x["label"]}) given on version {vid_}: ' + (
+                        f'on the page row {x["rows"][0]} of version {v.vid}, which shows its source' if len(x['rows']) == 1 else
+                        f'on no page of version {v.vid} ({len(x["rows"])} page rows could be its source: {x["rows"]}), kept '
+                        + ('in this record only: its id names another source there' if x['lines'] else 'in its journal')))
+        else:
+            sw, J, app = _switch_journalled(U, v, versions.journal_dirs(cur.run, v.run), served_now, switch, after)
+            late = _late_journals(plan, v, cur, U, [cur.run], J, sw['owed'])
         u.meta.update(version=v.vid, previous=cur.vid, caught_up=app, journals=J, late_journals=late)
         u.note(f'switched back: {U} -> version {v.vid} (previous {cur.vid}); {detail}; journal lines of {cur.vid} it lacked, '
                f'appended: {app}; journals begun on {cur.vid} across the switch, caught up: {late}')
@@ -737,7 +756,7 @@ def _switch_to_unit(run, plan, vid):
             u.note(x)
             print(f'serve: {x}', flush=True)
         u.add_output(v.path('VERSION.json'), 'run_version', pointer=U)
-        _journal_outputs(u, U, sorted(set(J) | set(late)), cur.run)
+        _journal_outputs(u, U, sorted(set(J) | set(late)), cur.run if plan.tier == 'deep' else '')
     return u
 
 
