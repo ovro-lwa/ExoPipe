@@ -7,7 +7,7 @@ RULING-20261223-GREGG-DISABLE-85-100MHZ-FLAG-82MHZ-SUBBAND: "That step should be
 2. No code line of exopipe/phase1, exopipe/phase2 or exopipe/common names 85 MHz as a number (in Hz, in MHz or as a CASA
    selection) or gives wsclean a channel range.
 3. tools/orca_gh.py, which runs the ORCA code of another account, skips that code's 85-100 MHz flag and no other flag.
-Limit: a cut by channel number in a new place, or through a number written in another way, is not found by 2.
+Limit: a cut by channel number in a new place, or through a bare 85 (in MHz) outside a CASA selection, is not found by 2.
 Data-free (casacore, casatasks and bdsf stubbed where absent)."""
 import logging
 import os
@@ -96,12 +96,12 @@ def test_the_calibration_flags_no_channel_of_the_82mhz_subband_by_its_frequency(
     assert 'flag' not in code.replace(ms, '').replace('flagbackup=False', '') and 'spw=' not in code
 
 
-CUT = re.compile(r"(?<![\w.-])85(\.0*)?\s*(e6|\*\s*1e6|_?000_?000|MHz|~)|channel-?_?range", re.I)
+CUT = re.compile(r"(?<![\w.-])85(\.0*)?\s*(e6|\*\s*1e6|_?000_?000|MHz|~)|~\s*\d+(\.\d+)?\s*MHz['\"]|channel-?_?range", re.I)
 
 
 @pytest.mark.parametrize('line', ["spw='*:85.0~100.0MHz'", 'spw="*:85~100MHz"', 'if max_freq_hz > 85e6:', 'CUT_HZ = 85.0 * 1e6',
                                   'flag[:, (freq >= 85e6) & (freq <= 100e6)] = True', 'flag[:, 85e6 <= freq] = True',
-                                  'TOP = 85_000_000', "args += ['-channel-range', '0', '28']"])
+                                  'TOP = 85_000_000', "spw=f'*:{TOP_MHZ}~100MHz'", "args += ['-channel-range', '0', '28']"])
 def test_the_search_below_finds_every_form_of_the_cut(line):
     assert CUT.search(line)
 
