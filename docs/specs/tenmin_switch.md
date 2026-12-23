@@ -244,8 +244,8 @@ which their rebuild removes.
 
 Every reader of the table drops a listed detection as it drops one of a cell the table omits: the regroup, the builds of step
 8 (their per-detection record says "below the exact elevation floor"), the per-hour nights and the merge of step 12. The
-coverage record names the list's sha256, so a list that is missing or changed refuses. An appended night carries its parent's
-list on unchanged, and a grouping refuses a table without a list once the present one has it.
+coverage record names the list's sha256, so a list that is missing or changed refuses. An appended night, and one the audit
+pass carries on, keeps its parent's list unchanged, and a grouping refuses a table without a list once the present one has it.
 
 Content test: `deep_omission.splice_check` on deep_omission_splice.json, the stage's own last gate. Carried rows equal the
 base table's and the parent's appended rows; the re-rated blocks are exactly the nine. The class `omission_floor` computes

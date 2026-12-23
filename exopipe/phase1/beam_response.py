@@ -330,11 +330,8 @@ def lst_bins(t_mjd_s, lst, date, where):
     """The 6-minute bin (0-9) of the LST hour of each snapshot, and the times of the bin centers (MJD s).  Snapshots just outside
     the hour go to its first or last bin."""
     from exopipe.common import exclusions
-    unix = np.asarray(t_mjd_s) - ds.MJD_UNIX_OFFSET_S
-    hour = exclusions.SIDEREAL_HOUR_UTC_S
-    start = min(exclusions.lst_hour_starts(lst, date), key=lambda s: abs(s + hour / 2 - np.median(unix)))
-    if not 0 <= np.median(unix) - start <= hour:
-        _refuse(f'{where}: the snapshots (median {ds._mjds_to_iso(np.median(t_mjd_s))}) are not in LST {lst} of {date}')
+    start = ds.lst_hour_start(t_mjd_s, lst, date, where)
+    unix, hour = np.asarray(t_mjd_s) - ds.MJD_UNIX_OFFSET_S, exclusions.SIDEREAL_HOUR_UTC_S
     return (np.clip(np.floor((unix - start) / (hour / N_BINS)).astype(int), 0, N_BINS - 1),
             start + ds.MJD_UNIX_OFFSET_S + (np.arange(N_BINS) + 0.5) * hour / N_BINS)
 

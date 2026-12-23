@@ -2214,6 +2214,10 @@ def test_malformed_inputs_are_refused_and_nothing_is_written():
         ('band_mismatch', lambda a: a.__setitem__('metadata_json', meta_with(a, band='55MHz')), good_name, None, 'metadata says'),
         ('date_mismatch', lambda a: a.__setitem__('metadata_json', meta_with(a, date='2024-12-23')), good_name, None, 'metadata says'),
         ('n_ms', lambda a: a.__setitem__('metadata_json', meta_with(a, n_ms=41)), good_name, None, 'n_ms'),
+        # a file of LST 03h under the name of 04h, and one of the next night: name and metadata agree, the times do not
+        ('other_hour', None, f'50MHz_{DATE}_04h_sky.npz', None, 'are not in LST 04h of 2024-12-22'),
+        ('other_night', lambda a: a['times_mjd_seconds'].__iadd__(86400.0), good_name, None, 'are not in LST 03h of 2024-12-22'),
+        ('no_such_hour', None, f'50MHz_{DATE}_24h_sky.npz', None, '24h'),
         ('freq_outside', lambda a: a.__setitem__('frequencies_hz', a['frequencies_hz'] + 5e6), good_name, None, 'outside'),
         ('freq_count', lambda a: a.__setitem__('frequencies_hz', a['frequencies_hz'][:3]), good_name, None, 'channel frequencies'),
         ('freq_order', lambda a: a.__setitem__('frequencies_hz', a['frequencies_hz'][::-1].copy()), good_name, None, 'increasing'),
@@ -2569,23 +2573,23 @@ def test_a_refused_night_does_not_end_a_run_over_several_nights():
 
 
 def test_command_line_end_to_end():
-    """run, reduce and fit on a synthetic folder <root>/<band>/peeling_solutions/ (4 subbands, a dispersive and a
-    non-dispersive source), positions from the fixture, the exclusion status from a synthetic data_decisions.csv."""
-    bands = ['41MHz', '55MHz', '69MHz', '82MHz']
+    """run, reduce and fit on a synthetic folder <root>/<band>/peeling_solutions/ (4 subbands and a fifth that a synthetic
+    data_decisions.csv excludes, a dispersive and a non-dispersive source), positions from the fixture."""
+    bands, left_out = ['41MHz', '55MHz', '69MHz', '82MHz'], '59MHz'
     root = os.path.join(_SCRATCH, 'cli', 'Run_synthetic')
-    h = Hour(bands, [dict(name='SynD', screen=dict(beta=1.8, r_diff60_m=12e3, seed=51)),
-                     dict(name='SynN', screen=dict(beta=1.8, r_diff60_m=12e3, seed=52), dispersive=False)], seed=9)
-    files = {b: write_peel_file(root, b, h.arrays(b)) for b in bands}
+    h = Hour(bands + [left_out], [dict(name='SynD', screen=dict(beta=1.8, r_diff60_m=12e3, seed=51)),
+                                  dict(name='SynN', screen=dict(beta=1.8, r_diff60_m=12e3, seed=52), dispersive=False)], seed=9)
+    files = {b: write_peel_file(root, b, h.arrays(b)) for b in bands + [left_out]}
     dd = os.path.join(_SCRATCH, 'cli', 'data_decisions.csv')
     with open(dd, 'w') as f:
-        f.write('lst,subband,date,verdict,reason\n03h,55MHz,2024-12-22,exclude,synthetic test row\n')
+        f.write(f'lst,subband,date,verdict,reason\n03h,{left_out},2024-12-22,exclude,synthetic test row\n')
     out1 = os.path.join(_SCRATCH, 'cli', 'out_run')
     t0 = time.time()
     p = _cli('run', root, '--out', out1, '--positions', POSITIONS_CSV, '--decisions', dd)
     t_run = time.time() - t0
     assert p.returncode == 0, p.stderr[-3000:] + p.stdout[-2000:]
     red = sorted(os.listdir(os.path.join(out1, 'reduced')))
-    assert len(red) == 4 and all(x.startswith('diffscaleReduced_') and x.endswith('.npz') for x in red), red
+    assert len(red) == 5 and all(x.startswith('diffscaleReduced_') and x.endswith('.npz') for x in red), red
     top = sorted(x for x in os.listdir(out1) if x != 'reduced')
     kinds = sorted(x.split('_')[0] for x in top)
     assert kinds == ['diffscale', 'diffscaleDr', 'diffscaleNight', 'diffscalePlot', 'diffscaleSources', 'diffscaleWindows'], top
@@ -2594,12 +2598,15 @@ def test_command_line_end_to_end():
         rec = json.load(f)
     assert rec['status'] == 'measured' and rec['combined']['sources'] == ['SynD'], rec['combined'].get('sources')
     assert any('not dispersive' in x for x in _src(rec, 'SynN')['reasons'])
-    assert rec['exclusion']['checked'] and rec['exclusion']['excluded_subbands'] == ['55MHz'], rec['exclusion']
+    assert rec['exclusion']['checked'] and rec['exclusion']['excluded_subbands'] == [left_out], rec['exclusion']
+    # the excluded subband: its reduced product is written, and it is in no fit, named
+    assert sum(f'_{left_out}_' in x for x in red) == 1 and [s['band'] for s in rec['subbands']] == sorted(bands), rec['subbands']
+    assert rec['subbands_excluded'] == [left_out], rec['subbands_excluded']
     from exopipe.phase3.core import exclusions as ex
     assert rec['exclusion']['hour_excluded_full'] == ex.Exclusions(path=dd).is_excluded(LST, 'Full', DATE)
     assert {s['band']: s['input_sha256'] for s in rec['subbands']} == {b: _sha(files[b]) for b in bands}
     assert rec['antenna_positions']['source'].startswith('file:') and rec['subbands_missing'] == [
-        b for b in cfg.ALL_SUBBANDS if b not in bands]
+        b for b in cfg.ALL_SUBBANDS if b not in files]
     for k in ('peel_settings', 'code', 'settings'):
         assert rec[k], k
     for csvp in (x for x in top if x.endswith('.csv')):
@@ -2643,7 +2650,7 @@ def test_command_line_end_to_end():
     assert wrec['hours'][0]['window_status'] == nrow[wkey + '_status'] and len(wrec['hours'][0]['reduced_files']) == 4
     # reduce + fit give the same hour
     out2 = os.path.join(_SCRATCH, 'cli', 'out_steps')
-    p = _cli('reduce', *files.values(), '--out', os.path.join(out2, 'reduced'), '--positions', POSITIONS_CSV)
+    p = _cli('reduce', *(files[b] for b in bands), '--out', os.path.join(out2, 'reduced'), '--positions', POSITIONS_CSV)
     assert p.returncode == 0, p.stderr[-3000:]
     reds = sorted(os.path.join(out2, 'reduced', x) for x in os.listdir(os.path.join(out2, 'reduced')))
     p = _cli('fit', *reds, '--out', out2, '--no-exclusions', '--no-plot')
@@ -2656,6 +2663,15 @@ def test_command_line_end_to_end():
     assert recf['exclusion'] == {'checked': False, 'reason': '--no-exclusions given'}
     assert list(res)[:3] == ['status', 'status_text', 'headline'] and res['status_all_subbands'] == 'measured', res     # the headline first
     assert res['headline']['beta'] == recf['headline']['beta'] == recf['combined_above_40MHz']['beta'], res['headline']
+    # the same hour without the exclusion holds the fifth subband, and its value differs
+    p = _cli('fit', *[os.path.join(out1, 'reduced', x) for x in red], '--out', os.path.join(_SCRATCH, 'cli', 'out_all'),
+             '--no-exclusions', '--no-plot')
+    assert p.returncode == 0, p.stderr[-3000:]
+    res5 = json.loads(p.stdout.strip().splitlines()[-1])
+    with open(res5['products']['record']) as f:
+        rec5 = json.load(f)
+    assert [s['band'] for s in rec5['subbands']] == sorted(files) and rec5['subbands_excluded'] == []
+    assert res5['D1km_60MHz_vertical_rad2'] != res['D1km_60MHz_vertical_rad2'], res5
     # refit (review 2026-12-08): every hour in folders of reduced products, without the peel solutions; the reduced products
     # are read, never rewritten; the same value as run; the night table is written; --out may not hold the inputs
     red_sha = {x: _sha(os.path.join(out1, 'reduced', x)) for x in red}
@@ -2778,6 +2794,18 @@ def test_command_line_end_to_end():
         rows = list(_csv.DictReader(f.read().splitlines()[1:]))
     assert len(rows) == 1 and rows[0]['status'] == 'measured' and not rows[0]['refusal'], rows
     assert json.loads(rows[0]['refused_subbands']) == rec1['refused_subbands']
+    # every measured subband excluded: no fit and no earlier value replaced, and the reduced products are kept
+    all_out = os.path.join(_SCRATCH, 'cli', 'data_decisions_all.csv')
+    with open(all_out, 'w') as f:
+        f.write('lst,subband,date,verdict,reason\n' + ''.join(f'03h,{b},2024-12-22,exclude,synthetic test row\n' for b in bands))
+    two, out_two = os.path.join(_SCRATCH, 'cli', 'Run_two'), os.path.join(_SCRATCH, 'cli', 'out_two')
+    for b in bands[:2]:
+        with open(files[b], 'rb') as f:
+            _write(os.path.join(two, b, 'peeling_solutions', os.path.basename(files[b])), dict(np.load(io.BytesIO(f.read()))))
+    p = _cli('run', two, '--out', out_two, '--positions', POSITIONS_CSV, '--decisions', all_out, '--no-plot')
+    assert p.returncode == ds.REFUSED_EXIT_CODE and 'Traceback' not in p.stderr, p.stderr[-2000:]
+    assert 'every measured subband of LST 03h 2024-12-22 is excluded by data_decisions.csv (41MHz, 55MHz): no fit' in p.stdout, p.stdout
+    assert len(os.listdir(os.path.join(out_two, 'reduced'))) == 2 and not [x for x in os.listdir(out_two) if x.startswith('diffscale_')]
     refusals.append(f'one refused band-hour (one snapshot): hour measured from {len(bands)} subbands, listed: '
                     f'{rec1["refused_subbands"][0]["reason"][-110:]}')
     # every band-hour refused: the hour is refused, nothing of it written by this run, the earlier record stays
@@ -2834,7 +2862,7 @@ def test_command_line_end_to_end():
     p = _cli('run', root, '--out', os.path.join(root, '41MHz', 'peeling_solutions'), '--positions', POSITIONS_CSV,
              '--no-exclusions')
     assert p.returncode == ds.REFUSED_EXIT_CODE and 'input folder' in p.stderr, p.stderr[-1000:]
-    REPORT.append(f'command line: run on 4 subbands x 2 sources x 352 antennas x {N_SNAP} snapshots x {CH_PER_BAND} channels took {t_run:.0f} s '
+    REPORT.append(f'command line: run on 5 subbands x 2 sources x 352 antennas x {N_SNAP} snapshots x {CH_PER_BAND} channels took {t_run:.0f} s '
                   f'(reduce + fit + plot); reduce/fit by hand gave the same combined value; refusals (exit code '
                   f'{ds.REFUSED_EXIT_CODE}; a refused hour writes nothing of it and leaves earlier files byte-identical; '
                   f'a refit into a folder holding an hour record of another record schema exits '

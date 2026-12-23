@@ -92,7 +92,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from exopipe.phase3.core.record import NoInput, Refusal
-from exopipe.phase3.lib.serve import common, flow, journals, queues, scripts, tess, versions, views
+from exopipe.phase3.lib.serve import audit_note, common, flow, journals, queues, scripts, tess, versions, views
 from exopipe.phase3.lib.serve.plan import ReviewHook
 
 STAGES = ('build', 'views', 'test', 'carry', 'swap', 'page-index', 'start', 'hub', 'verify', 'retire')
@@ -417,11 +417,13 @@ def stokes_link_stage(B, u):
     out = {os.path.dirname(os.path.dirname(present[S]['path'])) for S in ('I', 'V')}
     if len(out) != 1:
         u.refuse(f'G30 cross-Stokes link: the I and V grouping tables are in two directories {sorted(out)}')
+    out = out.pop()
     try:
-        p = SL.publish(out.pop(), B, {S: present[S]['sha1'] for S in ('I', 'V')})
+        p = SL.publish(out, B, {S: present[S]['sha1'] for S in ('I', 'V')})
     except SL.LinkRefused as e:
         u.refuse(f'G30 cross-Stokes link: {e}')
     u.add_output(p, 'stokes_link')
+    audit_note.copy_table(out, B, u)                       # the verdicts an audit of the grouping changed, for its pages
     counts = SL.read_summary(os.path.dirname(p))['counts']
     u.meta['stokes_link'] = counts
     u.note(f"G30 cross-Stokes link: {counts['linked_pairs']} linked I/V pairs, {counts['ambiguous_components']} ambiguous "

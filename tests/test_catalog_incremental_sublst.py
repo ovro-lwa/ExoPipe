@@ -395,13 +395,13 @@ class _UnitRefusal:
         pass
 
 
-def _run(out, argv, dry=False):
+def _run(out, argv, dry=False, **k):
     a = parsed('catalog', argv + ['--out', out])
     from exopipe.phase3.core import cells
     r = record.Run('catalog', ['exopipe3', 'catalog'] + argv, out, CFG, dry_run=dry, resume=a.resume)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        rc = INC.run(a, r, cells.expand_epochs(a.epochs))
+        rc = INC.run(a, r, cells.expand_epochs(a.epochs), **k)
     return a, r, rc, buf.getvalue()
 
 
@@ -785,6 +785,82 @@ def test_a_retried_item_resumes_at_its_first_unit_that_does_not_stand():
         gr = json.load(f)
     assert (gr['run_id'], gr['gate_unit']) == (r.run_id, f'{u}.{INC.STAGE_GATE}'), (gr.get('run_id'), r.run_id)
     assert record.load_record(out, 'catalog', f'{u}.group')['status'] == 'done'
+
+
+def test_the_audit_ends_an_item_after_its_grouping():
+    """run(until='group') (the audit pass, lib/catalog/audit_sublst.py): the units up to the grouping, no build and no view; the
+    item holds its hour's lock, shared, meanwhile, and refuses while the audit pass holds it."""
+    g = tmp('until_g')
+    grouping(g, {LST: all_nights(os.path.join(tmp('until_F'), 'F'))})
+    argv = ['--tier', 'sublst', '--incremental', '--epochs', f'{LST}_{NIGHT}', '--sublst-grouping', g, '--sublst-view-hours', LST]
+    u, seen = f'{LST}_{ARM}', []
+
+    def night_pass(run, args, unit, stages):
+        try:
+            with INC.lst_lock(g, LST, 0, 'the audit', shared=False):
+                seen.append('the hour is free')
+        except GS.StageRefusal:
+            pass
+        with INC.lst_lock(g, LST, 0, 'another item'):
+            seen.append(stages or 'the night pass')
+        return {s: argparse.Namespace(status='done') for s in TS.NIGHT_DEFAULT}
+
+    def some_output(unit, _st, out, *a):                      # a unit without an output ends no-input
+        unit.add_output(os.path.join(out, INC.GATE_RECORD), 'night_frozen_state')
+        return {}, {}
+    with Patch((INC, '_night_pass', night_pass), (INC, '_rate_night', some_output),
+               (INC, '_group', lambda run, unit, st, out, *a: some_output(unit, st, out))):
+        for until, passes in (('group', ['the night pass']), (None, ['the night pass', INC.BUILD_STAGES])):
+            seen.clear()
+            _a, r, rc, txt = _run(tmp('until_out'), argv, until=until)
+            st = [(x.name, x.status) for x in r.units]
+            assert st == [(f'{u}.{s}', 'done') for s in ('frozen-state', 'omit', 'group')] and seen == passes, (until, st, seen, txt)
+        with INC.lst_lock(g, LST, 0, 'audit a1', shared=False), Patch((CFG.catalog_sublst, 'NIGHT_LOCK_WAIT_S', 0)):
+            msg = raises(record.Refusal, _run, tmp('until_out'), argv)
+            assert f'the audit pass holds the nights of {LST}' in msg and f'pid {os.getpid()} host' in msg, msg
+
+
+def test_the_gate_refuses_a_grouping_an_audit_left_half_replaced():
+    """The audit pass was cut off while it replaced the served grouping (its marker stands): the item ends at its gate, by name."""
+    g, F = tmp('switch_g'), all_nights(os.path.join(tmp('switch_F'), 'F'))
+    grouping(g, {LST: F})
+    argv, ran = ['--tier', 'sublst', '--incremental', '--epochs', f'{LST}_{NIGHT}', '--sublst-grouping', g, '--sublst-view-hours', LST], []
+    with open(os.path.join(g, '.audit_switch.json'), 'w') as f:
+        json.dump(dict(audit='a7', written='2026-12-22T00:00:00Z'), f)
+    with Patch((INC, '_night_pass', lambda *a: ran.append(1) or {})):
+        x = _run(tmp('switch_out'), argv)[1].units[0]
+        assert x.status == 'refused' and 'the audit a7 was cut off while it replaced the grouping' in x.reason and not ran, x.reason
+        os.remove(os.path.join(g, '.audit_switch.json'))
+        x = _run(tmp('switch_out2'), argv)[1].units[0]
+        assert (x.status, ran) == ('done', [1]), (x.status, x.reason)
+
+
+def test_an_attempt_judged_beside_a_night_audited_since_is_refused():
+    """An item resumed after the audit pass judged an earlier night of its hour again: its night pass was judged beside the old
+    directory, which the grouping no longer holds - REFUSED by name; beside the nights the grouping holds it goes on."""
+    g, F, old, new = tmp('since_g'), all_nights(os.path.join(tmp('since_F'), 'F')), tmp('since_old'), tmp('since_new')
+    other = tmp('since_other')
+    grouping(g, {LST: F}, nights=[(LST, new)])
+    out, u = tmp('since_out'), f'{LST}_{ARM}'
+    _stage_records(out, u, list(TS.NIGHT_DEFAULT)[:3])
+    os.rename(old, old + '.superseded')                      # as the audit's commit leaves it: aside, a link at its path
+    os.symlink(new, old)
+    argv = ['--tier', 'sublst', '--incremental', '--epochs', f'{LST}_{NIGHT}', '--sublst-grouping', g, '--sublst-view-hours', LST,
+            '--resume']
+
+    def attempt(beside):
+        with open(os.path.join(out, INC.GATE_RECORD), 'w') as f:
+            json.dump(dict(nights_before=[['18h', other]] + [[LST, x] for x in beside]), f)
+        ran = []
+        with Patch((INC, '_night_pass', lambda *a: ran.append(1) or {})):
+            _a, r, rc, txt = _run(out, argv)
+        return r.units[0], ran
+    x, ran = attempt([old])
+    assert x.status == 'refused' and old in x.reason and other not in x.reason and 'judged them again since' in x.reason \
+        and not ran, (x.status, x.reason)
+    x, ran = attempt([new])
+    assert (x.status, ran) == ('done', [1]), (x.status, x.reason)
+    assert INC.audited_since(tmp('since_none'), LST, []) == []           # no earlier attempt
 
 
 def test_the_pages_of_the_item_come_from_its_night_directory():

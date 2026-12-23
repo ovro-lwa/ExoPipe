@@ -48,7 +48,9 @@ MODULES = ['core/manifest.py', 'lib/calibrate/common.py', 'lib/calibrate/fluxsca
            'lib/masters/vclean_masters.py', 'lib/pages/tess_orbits.py', 'lib/photometry/tests.py', 'lib/qa/percentiles.py',
            'lib/search/deep_search.py', 'lib/search/tier_sublst.py', 'lib/serve/queues.py',
            # P6
-           'lib/flow/steps_snapshot.py', 'lib/photometry/steps_snapshot.py', 'lib/search/tier_snapshot.py']
+           'lib/flow/steps_snapshot.py', 'lib/photometry/steps_snapshot.py', 'lib/search/tier_snapshot.py',
+           # the peel measurements (a closing step of the per-hour chain) and their section of the email
+           'lib/peelqa/stages.py', 'lib/peelqa/tests.py', 'lib/notify/peelqa.py']
 # every entry's reason: 'stays bare[ until ...]: <why>' or the planned PR 'P<n>: <what>' - nothing else (an entry without
 # a reason or a planned PR fails the guard)
 REASON = re.compile(r'^(stays bare( until [^:]+)?|P[1-9][0-9]*): \S.{9,}$', re.S)
@@ -217,6 +219,11 @@ EXCEPTIONS = {
         1, MOVED_ASIDE + ' - superseded stage-1 files moved to the quarantine directory'),
     ('lib/search/tier_snapshot.py', 'ship', 'shutil.move'): (
         1, MOVED_ASIDE + ' - earlier outcome files the new search contradicts (--fresh)'),
+    # the peel measurements
+    ('lib/peelqa/stages.py', '_move_aside', 'os.replace'): (
+        1, MOVED_ASIDE + ' - replaced reductions and hour products, to the hour\'s superseded/<run id>/'),
+    ('lib/notify/peelqa.py', 'population', 'os.replace'): (
+        1, 'stays bare: cache - the scales of the measured hours for the email\'s percentiles, re-derivable, not a product'),
 }
 CALLS = {'os': ('replace', 'rename', 'renames'), 'shutil': ('move',)}
 

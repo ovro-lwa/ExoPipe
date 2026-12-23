@@ -43,6 +43,7 @@ STEPS = [
     ('pages', 'review pages (served queues, inspection twins, multiples), incremental or full', 'per hour'),
     ('serve', 'review servers and the hub; served-queue and exclusion content tests; exact-pid restart', 'per hour'),
     ('archive', 'manifest, checksum transfer, content audit, quarantine; retire excluded nights; rollback', 'per hour'),
+    ('peelqa', "the hour's diffractive scale and per-antenna beam response, from its sky peel solutions", 'per hour'),
     ('notify', "the hour's one email: the Phase 2 report plus the Phase 3 highlights (target detections, top transients)", 'per hour'),
     # survey (intermittent): many hours on disk (DESIGN 12.2)
     ('masters', 'co-add masters + LOO + QA gates; V clean; flux scale; PB maps; source catalogue (all tiers)', 'survey'),
@@ -203,6 +204,9 @@ def _allow_key(name, args):
 # paths.OPS_ROOT, paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) in its own pull request, citing its passed check.
 PERHOUR_CHAIN = 'epoch'
 PERHOUR_TIERS = ('deep', 'sublst')
+# The closing steps of the chain (runner.CHAIN_FINALLY) that write under a production root: the same rule, compared with the
+# chain's closing lines, and the key '<step>:epoch', for they have no tier. The email has none (its --out is its own).
+PERHOUR_CLOSING = ('peelqa',)
 # no key: the runner and the driver (they launch the steps; each step process computes its own), and the archive push (it
 # writes the archive under its push class's own key, archive:<class>, which the ruling does not name)
 PERHOUR_NO_KEY = ('run', 'drive', 'archive')
@@ -304,18 +308,19 @@ BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:allnights': ('sublst_noise_from',),
 
 def _perhour_key(name, sp, args):
     """'<step>:<tier>:epoch' when this command is a step of the per-hour chain for its --epochs item (see PERHOUR_CHAIN),
-    else None. ``sp``: the step's parser, as main built it; ``args``: what it parsed."""
+    '<step>:epoch' when it is a closing step of it (PERHOUR_CLOSING), else None. ``sp``: the step's parser, as main built it;
+    ``args``: what it parsed."""
     if name in PERHOUR_NO_KEY or not getattr(args, 'epochs', None) or getattr(args, 'parity', False) \
             or getattr(args, 'injected', False) or getattr(args, 'inject', None):
         return None
-    tier = getattr(args, 'tier', None)
-    if tier not in PERHOUR_TIERS:
+    tier, closing = getattr(args, 'tier', None), name in PERHOUR_CLOSING
+    if tier not in PERHOUR_TIERS and not closing:
         return None
     import io
     from exopipe.phase3.core import runner
     free = PERHOUR_FREE_ARGS + PERHOUR_NARROWING_ARGS.get(f'{name}:{tier}', ())
     want = {k: v for k, v in vars(args).items() if k not in free}
-    for argv in runner.chain_steps(PERHOUR_CHAIN):
+    for argv in (runner.chain_finally if closing else runner.chain_steps)(PERHOUR_CHAIN):
         if not argv or argv[0] != name:
             continue
         a = [x.replace('{item}', args.epochs) for x in runner._subst_vars(list(argv))]
@@ -327,7 +332,7 @@ def _perhour_key(name, sp, args):
         except SystemExit:
             continue
         if {k: v for k, v in vars(t).items() if k not in free} == want:
-            return f'{name}:{tier}:epoch'
+            return f'{name}:epoch' if closing else f'{name}:{tier}:epoch'
     return None
 
 
@@ -415,6 +420,17 @@ def _backfill_key(name, sp, args):
     return None
 
 
+def _audit_key(name, args):
+    """'catalog:sublst:audit' for the audit pass of the 10-minute catalog on the served grouping (`catalog --tier sublst
+    --audit <id>`, lib/catalog/audit_sublst.py) in its own form - no argument of another catalog pass, no other grouping, no
+    parity run or injection - else None. Like every key it opens nothing until it enters paths.PRODUCTION_WRITES_ALLOWED."""
+    if name != 'catalog' or not getattr(args, 'audit', None) or getattr(args, 'parity', False) or getattr(args, 'injected', False) \
+            or getattr(args, 'inject', None) or getattr(args, 'sublst_grouping', None):
+        return None
+    from exopipe.phase3.lib.catalog import audit_sublst
+    return None if audit_sublst.other_arguments(args) else audit_sublst.ALLOW_KEY
+
+
 def _names_a_path(v):
     """True when a config value names a file or directory: a string with a '/' (an absolute or relative path, or a template
     such as '{ops_root}/x.lock'), or a container holding one."""
@@ -472,13 +488,15 @@ KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'sea
 # no per-hour chain line overrides it, and the one-rule gates (the append's epoch.size_rule_of_the_base, the catalog's S-G7,
 # the serve's G12) compare the records on disk with the configured rule only - an override that agrees with the records
 # but not with the ruling (e.g. production at an envelope LST whose units have not been re-searched yet) would pass them and
-# write production rows under a rule Gregg did not set. An entry of a dict key counts as its key.
+# write production rows under a rule Gregg did not set. The served removals an audit of the 10-minute catalog may make
+# (catalog_sublst.AUDIT_RULINGS, AUDIT_APPROVED_REMOVALS): the gate of its commit. An entry of a dict key counts as its key.
 KEYED_GATE_KEYS = ('pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED', 'pages_sublst.SHARD_FAILURE',
                    'pages_sublst.FRESH_RUN_DIR', 'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
                    'pages.SUBLST_INDEX_ORDER', 'pages.REQUIRE_STAGE_RECORDS', 'pages_sublst.STAGING_MIN_FREE_BYTES',
                    'pages_sublst.STAGING_EST_BYTES', 'pages_sublst.STAGING_BLOCK_EST_BYTES',
                    'pages_sublst.STAGING_MASTER_EST_BYTES', 'search.STAGES', 'search_sublst.STAGES', 'search_fit.ON',
                    'photometry.EPOCH_STAGES', 'search_sublst.SIZE_RULE_BY_LST',
+                   'catalog_sublst.AUDIT_RULINGS', 'catalog_sublst.AUDIT_APPROVED_REMOVALS',
                    'photometry_measure.T4_FRAMES', 'photometry_measure.T4_ROWS_PER_FRAME', 'photometry_measure.N4_TARGETS',
                    'photometry_measure.N4_FRAMES', 'photometry_measure.SHARDS', 'photometry_frames.FL2_EXISTENCE_ROWS',
                    'photometry_frames.FL4_DIGEST_CELLS', 'photometry_frames.FL5_THERMNOI_ROWS',
@@ -1183,9 +1201,9 @@ def main(argv=None):
 
     from exopipe.phase3.config import CFG, ConfigRefusal, step_sections
     from exopipe.phase3.core import record
-    # the per-hour allowance key (PERHOUR_CHAIN; or a PERHOUR_BACKFILLS key), from the committed chain: before any override is
-    # applied; cleared below for an injected run (also one inherited from its parent)
-    _set_allow_key(CFG, _perhour_key(name, sp, args) or _backfill_key(name, sp, args))
+    # the per-hour allowance key (PERHOUR_CHAIN; or a PERHOUR_BACKFILLS key, or the 10-minute audit's), from the committed
+    # chain: before any override is applied; cleared below for an injected run (also one inherited from its parent)
+    _set_allow_key(CFG, _perhour_key(name, sp, args) or _backfill_key(name, sp, args) or _audit_key(name, args))
     try:
         sections = step_sections(mod)          # CONFIG + shared sections: the step's resume hash (DESIGN 11.4)
         # Ruled keys may be overridden with --ruling-for or into a non-production --out; `run submit` and `drive` forward

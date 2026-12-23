@@ -2860,6 +2860,71 @@ def append_night(parent, lst, night, night_dir, out, search_out=None, label=None
     return summ
 
 
+def carry_night(parent, lst, night, record, out):
+    """THE VERDICTS OF AN APPENDED NIGHT, CARRIED to another decision table (the audit pass, lib/catalog/audit_sublst.py, which
+    replays the nights appended after the first one it judges again): the rows append_night appended for ``night`` of ``lst`` -
+    ``record``, its APPEND_RECORD - are appended byte for byte to the table ``parent`` (a ref) as <out>/deep_omission.csv,
+    and the night's cells to its coverage record; the parent's below-floor list goes on with it. Nothing is rated: a night's
+    verdicts depend on its own LST's nights only (append_night: the served rate is per LST), and a night of an LST the audit
+    judges again is never carried. The rows are the recorded table's last ones, proven against the record: the bytes before them must have the recorded parent's sha256, and
+    they must be ``appended_rows`` rows of the night. A parent that already rates the night takes nothing (as append_night,
+    'covered'). REFUSES (refuse): no record of the night, a recorded table changed since, or a carried table that
+    does not extend its parent with the night. Returns the summary as append_night does (status 'carried' or 'covered')."""
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    from exopipe.phase3.core import placement
+    try:
+        P = BG.Omission(parent['path'], parent['sha256'], parent['cells_sha256'])
+        base = dict(lst=lst, night=night, parent=P.ref())
+        if P.rated_cells(lst, night):
+            return dict(base, status='covered', table=P.ref(), appended_rows=0, appended_cells=0)
+        try:
+            with open(record) as f:
+                r = json.load(f)
+        except (OSError, ValueError) as e:
+            refuse(f'{record}: the record of the verdicts of the night {night} of {lst} cannot be read ({type(e).__name__}): the '
+                   f'night cannot be carried to {P.path}')
+        if (r.get('lst'), r.get('night'), r.get('status')) not in ((lst, night, 'appended'), (lst, night, 'carried')):
+            refuse(f'{record} records {r.get("status")} verdicts of the night {r.get("night")} of {r.get("lst")}, not the ones '
+                   f'appended for {night} of {lst}')
+        t = r['table']
+        T = BG.Omission(t['path'], t['sha256'], t['cells_sha256'])
+    except BG.Refused as e:
+        refuse(f'the verdicts of the night {night} of {lst} carried to another table: {e}')
+    n = int(r['appended_rows'])
+    lines = T.data.splitlines(keepends=True)
+    head, tail = b''.join(lines[:len(lines) - n]), b''.join(lines[len(lines) - n:])
+    rows = list(csv.reader(io.StringIO(tail.decode('utf-8'), newline='')))
+    hdr = next(csv.reader(io.StringIO(T.data.decode('utf-8'), newline='')))
+    il, ib = hdr.index('lst'), hdr.index('night')
+    if hashlib.sha256(head).hexdigest() != r['parent']['sha256'] or len(rows) != n \
+            or any(len(x) != len(hdr) or (x[il], x[ib]) != (lst, night) for x in rows):
+        refuse(f'{T.path}: its last {n} row(s) are not the ones {record} says were appended for the night {night} of {lst} to '
+               f'the table of sha256 {str(r["parent"]["sha256"])[:12]}')
+    if next(csv.reader(io.StringIO(P.data.decode('utf-8'), newline=''))) != hdr or not P.data.endswith(b'\n'):
+        refuse(f'G17 the table {P.path} has other columns than {T.path}, or does not end with a whole row')
+    mine = {k: int(T.detections.get(k) or 0) for k in T.cells if (k[0], k[2]) == (lst, night)}
+    os.makedirs(out, exist_ok=True)
+    table = os.path.join(out, 'deep_omission.csv')
+    with placement.atomic(table) as tmp, open(tmp, 'wb') as fh:
+        fh.write(P.data + tail)
+    counts = {k: int(v or 0) for k, v in P.detections.items()}
+    counts.update(mine)
+    BG.write_cells(table, counts, floor=P.floor_data)      # the parent's below-floor list, unchanged (Omission.extends)
+    try:
+        V = BG.Omission(table)
+    except BG.Refused as e:
+        refuse(f'the carried table {table}: {e}')
+    why = V.extends(P.ref()) or V.night_refusal(lst, night)
+    if why:
+        refuse(f'the carried table {table} does not extend {P.path} with the night: {why}')
+    summ = dict(base, status='carried', table=V.ref(), appended_rows=n, appended_cells=len(V.cells - P.cells),
+                carried_from=dict(record=os.path.abspath(record), table=T.ref()), omit_keys=len(V.keys - P.keys),
+                earlier_verdicts=EARLIER_VERDICTS_RULING)
+    with placement.atomic(os.path.join(out, APPEND_RECORD)) as tmp, open(tmp, 'w') as fh:
+        json.dump(dict(summ, version=1), fh, indent=1, sort_keys=True)
+    return summ
+
+
 # =====================================================================================================================
 # THE 10-MINUTE SWITCH'S RE-RATE (docs/specs/tenmin_switch.md): the re-searched LSTs re-rated, every other row carried
 # =====================================================================================================================

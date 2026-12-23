@@ -15,7 +15,8 @@ them beside its table and every reader of the table drops them. No production da
   5. the builder's input and its per-detection record;
   6. the serve build (serve/sublst_build): the list copied into the build, no table of it names a listed detection, and the floor
      judged again on every row of the finished build;
-  7. the content test of the list.
+  7. the content test of the list;
+  8. a night of a later hour, and one the audit pass carries, take the list on unchanged; the audit names such a removal "elevation".
 
 Usage: python tests/test_tenmin_below_floor.py [test names]
 """
@@ -482,7 +483,8 @@ def test_serve_checks():
         assert 'nothing below the elevation floor is served' in m and low['cand_id'] in m and 'elevation_floor' not in u.meta, m
     build(rows=(b, det(7, k=3)))
     write_csv(f'{B}/frame_times.csv', FT, [r for r in read_csv(f'{B}/frame_times.csv') if r['date'].endswith('02')])
-    with patch((_TS, 'window_times', lambda *k: None)):
+    from exopipe.phase3.lib.catalog import tests_sublst as TSL
+    with patch((_TS, 'window_times', lambda *k: None), (TSL, '_legacy', lambda name: None)):     # no production code root on GitHub
         assert 'no window time or no elevation for 1 row(s)' in raises(Refusal, SB.elevation_floor_check, B, Unit())
     build()
     write_csv(f'{B}/source_catalogs_I_sb/41MHz_source_members.csv', ['source_id', 'cand_id'], [dict(cand_id=c['cand_id']) for c in
@@ -555,6 +557,60 @@ def test_present_dirs():
     for got, want in (('', False), ('ab', True)):
         with patch((GS, 'present_floor_list', lambda d, S, got=got: got)):
             assert DO.present_has_floor() is want
+
+
+def test_a_night_carries_the_list():
+    """The per-hour item's omit unit names the list among its inputs and its outputs; the audit pass's carry_night writes it beside
+    the table it carries a night to; the audit's verdict of a listed detection is "removed by elevation"."""
+    _C, Refusal, DO, _TS, BG = mods()
+    from exopipe.phase3.lib.catalog import audit_sublst as AU
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+    d = fresh('night')
+    a, b, c = det(1), det(2), det(3, stokes='V')
+    N2, V = '2025-01-05', ('04h', '41MHz', NIGHT, 'V')
+
+    def appended(par, out, floor):
+        """What append_night leaves for the night N2: the parent's bytes, one row, the night's cell, the record."""
+        os.makedirs(out)
+        p = f'{out}/deep_omission.csv'
+        with open(p, 'wb') as f:
+            f.write(par.data + f'04h,41MHz,{N2},I,beam,OMIT,t\r\n'.encode())
+        BG.write_cells(p, {**{k: BG._ndet(n) for k, n in par.detections.items()}, ('04h', '41MHz', N2, 'I'): 2}, floor=floor)
+        s = dict(lst='04h', night=N2, status='appended', table=BG.Omission(p).ref(), parent=par.ref(), appended_rows=1,
+                 appended_cells=1, verdicts='1 OMIT')
+        with open(f'{out}/{DO.APPEND_RECORD}', 'w') as f:
+            json.dump(s, f)
+        return s
+    for name, listed in (('with', [a, c]), ('without', None)):
+        par = BG.Omission(table(f'{d}/{name}', listed, omit=[V]))
+        ins, outs = [], []
+        u = Unit()
+        u.add_input, u.add_output = ins.append, lambda p, cls, **k: outs.append((cls, p, k))
+        with patch((GS, 'grouping_omission', lambda g, *k: par), (GS, 'recorded_inputs', lambda g, S: ({}, [])),
+                   (DO, 'append_night', lambda *k, **kw: appended(par, k[4], par.floor_data))):
+            _p, t = IS._rate_night(u, dict(grouping_dir='g', lst='04h', night=N2, omission=par.ref(), frozen_from='f'), f'{d}/n_{name}')
+        q = f'{d}/n_{name}/{DO.APPEND_DIR}/deep_omission_floor.csv'
+        assert ins == par.files() and [x[1:] for x in outs if x[0] == 'omission_floor'] == (
+            [(q, dict(tier='sublst', decisions=t['path']))] if listed else []), (ins, outs)
+        assert [x[0] for x in outs if x[0] != 'omission_floor'] == ['omission_decisions', 'omission_cells', 'omission_append'], outs
+        # carried to another table (the replay's, with another verdict of an earlier night), which has the list too
+        p2 = f'{d}/replay_{name}/deep_omission.csv'
+        os.makedirs(os.path.dirname(p2))
+        with open(p2, 'wb') as f:
+            f.write(par.data + b'04h,41MHz,2025-01-03,I,beam,KEEP,t\r\n')
+        BG.write_cells(p2, {k: BG._ndet(n) for k, n in par.detections.items()}, floor=par.floor_data)
+        s = DO.carry_night(BG.Omission(p2).ref(), '04h', N2, f'{d}/n_{name}/{DO.APPEND_DIR}/{DO.APPEND_RECORD}', f'{d}/carried_{name}')
+        T2 = BG.Omission(s['table']['path'])
+        assert s['status'] == 'carried' and T2.floor_data == par.floor_data and T2.rated_cells('04h', N2), s
+        # the audit's verdicts: a listed detection, one kept, one in an OMIT cell (listed too), one nothing explains
+        D = catalog(f'{d}/cat_{name}', [a, b, c, det(4)])
+        v = AU.night_verdicts(D, '04h', {b['cand_id']: b}, par)
+        assert [v[x['cand_id']]['rule'] for x in (a, b, c, det(4))] == [
+            'elevation' if listed else 'unexplained', '', 'deep_omission', 'unexplained'], v
+        if listed:
+            assert v[a['cand_id']]['verdict'] == 'removed' and v[a['cand_id']]['row']['cand_id'] == a['cand_id'] and \
+                v[a['cand_id']]['reason'] == 'elevation 24.5 deg, at its peak 24.6 deg (below-floor list)', v[a['cand_id']]
 
 
 def main():
