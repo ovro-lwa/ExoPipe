@@ -43,6 +43,13 @@ checks, runnable with python, under a minute. Scratch under $TMPDIR.
    discards the snapshot, a switch of U by another serve during the publish refuses, a
    failed catch-up is owed and completed by the next serve, a partial stage selection refuses, convert twice is no-input, a
    parity convert refuses, retire runs for deep (a dry run; with --retire-apply its own plan applied, the served version kept).
+   The switch to an earlier version (serve --switch-to): U names it again with every label of the version left (posted
+   during the switch, on a page first labelled since, included), the work directory and the version left unchanged, what is
+   served no longer and again counted; it refuses - nothing changed - an unknown, unsealed, never served, served, damaged
+   version, one without a page's queue, one showing a cell excluded today, an unconverted run, a parity serve, another
+   option beside it, another tier, and at once while a publish holds the slot; a publish requested meanwhile is named; an
+   owed catch-up is completed first, a failed one owed; the dry form says the same and changes nothing; the next publish
+   serves the work directory's newer state again.
 9. cli: an injected run with --out U (a versioned run) is guarded on U's work directory and its writer lock, never on the
    version U names; nothing is written into the version.
 10. Review of #278 round 4: every test - run by main() as a script, or collected one by one under pytest - sees a
@@ -55,6 +62,7 @@ Run it as a script or under pytest (each test then asserts its own checks):
 
     env TMPDIR=<scratch> python -m pytest -q tests/test_publish_versions_deep_lst.py
 """
+import argparse
 import contextlib
 import fcntl
 import io
@@ -62,6 +70,7 @@ import json
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1225,6 +1234,551 @@ def test_deep():
 
 
 # ---- 9. cli: an injected run with --out U ---------------------------------------------------------------------------------
+def test_switch_to():
+    """serve --tier deep --switch-to VERSION (lib/serve/deep.switch_to, steps/serve.switch_to)."""
+    from exopipe.phase3 import cli
+    from exopipe.phase3.lib.serve import coalesce, deep, exclusion_gate, flow, journals, sublst_build
+    from exopipe.phase3.lib.serve import plan as planmod
+    from exopipe.phase3.steps import serve as step
+    d = f'{TMP}/switch_to'
+    os.makedirs(f'{d}/real')
+    real = legacy_run(f'{d}/real/Run_P3SX')
+    write(f'{real}/judgements_V/judgements.jsonl', '{"line": 0}\n')
+
+    def catalogs(R, rows, sources):
+        for name in ('master_catalog.csv', 'selected_all.csv'):
+            write(f'{R}/{name}', 'cand_id\n' + ''.join(f'{x}\n' for x in rows))
+        write(f'{R}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\n' + ''.join(f'{x}\n' for x in sources))
+        write(f'{R}/judgements/queue_p3s3_V.txt', ''.join(f'{x}_05h_2025-01-01_23MHz\n' for x in sources))
+    catalogs(real, ('VD_0', 'VD_1'), ('J1', 'J2'))
+    write(f'{real}/source_catalogs_I/README.txt', 'no Stokes I source in this stand-in\n')
+    U = f'{d}/served/Run_P3SX'
+    os.makedirs(os.path.dirname(U))
+    os.symlink(real, U)
+    rels = {'queue': 'judgements/queue_p3s3_V.txt', 'catalog': 'source_catalogs_V'}
+    page = types.SimpleNamespace(key='V', kind='single', stokes='V', extra_argv=lambda *a, **k: [],
+                                 at=lambda f, root=None: os.path.join(root, rels[f]) if f in rels else None)
+    plan = types.SimpleNamespace(U=U, U_src=U, run_name='Run_P3SX', parity=False, pages=[page], tier='deep', label='TEST',
+                                 log_path=f'{U}/incremental.log', family='deep', out=f'{d}/out', gates=[],
+                                 retired=[])
+    hooks, excluded = {}, set()
+
+    def views(run, p, state, marker=True):
+        if hooks.get('views'):
+            hooks.pop('views')(run, p)
+
+    def build_index(u, R, publisher=False):
+        write(f'{R}/page_index/manifest.json', '{}')
+        if hooks.get('index'):
+            hooks.pop('index')()
+
+    def runs_as(fn, *a):
+        run = Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None)
+        try:
+            fn(run, *a)
+        finally:
+            release_writers()
+        return run
+
+    def publish():
+        pargs = types.SimpleNamespace(carry_from=None, no_hub=False, retire_plan=None)
+        return runs_as(lambda run: deep.run(pargs, run, plan, [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]))
+
+    def back(vid):
+        return runs_as(deep.switch_to, plan, vid)
+
+    def tree(R):
+        paths = [os.path.join(p, f) for p, _, fs in os.walk(R) for f in fs]
+        return {os.path.relpath(x, R): os.readlink(x) if os.path.islink(x) else read(x) for x in paths}
+    ex = types.SimpleNamespace(is_excluded=lambda lst, band, date: (lst, band, date) in excluded)
+    stubs = [(flow, 'build_page_index', build_index), (deep, 'views_stage', views),
+             (flow, '_index_current', lambda R: '' if os.path.isfile(f'{R}/page_index/manifest.json') else 'no index'),
+             (flow, 'test_stage', lambda *a, **k: None), (flow, 'start_stage', lambda *a: None),
+             (flow, 'hub_stage', lambda *a, **k: None), (flow, 'verify_stage', lambda *a: None),
+             (exclusion_gate, 'fresh_exclusions', lambda tier=None: ex),
+             (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot'),
+             (CFG.catalog_grouping, 'MULTIPLES_RULE', 'production'),
+             (CFG.catalog_conform, 'APPROVALS_REASON_CHECKED',          # this test's approvals: a ruling that names no cause
+              {**CFG.catalog_conform.APPROVALS_REASON_CHECKED, 'R-TEST-GATE': None})]
+    J = 'judgements_V/judgements.jsonl'
+    with patch(*stubs):
+        for lab in ('P3S5', plan.label):
+            os.makedirs(f'{scratch_root()}/Run_{lab}')
+        why = refuses(back, '20260101T000000Z')
+        check('--switch-to on a run that is not versioned: refused (convert first), nothing done', why
+              and 'is not a versioned run, it has no earlier version - convert first' in why and os.readlink(U) == real, why)
+        runs_as(lambda run: deep.convert_stage(run, plan))
+        v1, W = versions.served(U), versions.work_path(U)
+        # the newer state: J2 and its row gone (approved), VD_2 and J3 new; a label on a page first labelled since
+        catalogs(W, ('VD_0', 'VD_2'), ('J1', 'J3'))
+        ok = tuple((plan.label, x, 'R-TEST-GATE') for x in ('VD_1', 'V/23MHz:J2'))
+        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ok)):
+            pub = publish()
+        v2 = versions.served(U)
+        check('the fixture: a second version is served, without J2 and VD_1', v2.vid != v1.vid
+              and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_2'],
+              [(x.name, x.status, (x.reason or '')[:300]) for x in pub.units])
+        write(f'{U}/{J}', '{"line": "on v2"}\n', mode='a')
+        write(f'{U}/judgements_I/judgements.jsonl', '{"first": "page I, on v2"}\n')
+
+        # ---- the refusals: nothing changed by any of them, the dry form says the same
+        state = {'link': os.readlink(U), 'v1': tree(v1.run), 'v2': tree(v2.run), 'W': tree(W)}
+
+        def unchanged():
+            return (os.readlink(U) == state['link'] and tree(v1.run) == state['v1'] and tree(v2.run) == state['v2']
+                    and tree(W) == state['W'] and coalesce.slot_for(U).builder() is None)
+
+        def refused_both(what, vid, words, by_unit=True):
+            dry = '\n'.join(deep.describe_switch_to(plan, vid))
+            why, run = None, None
+            try:
+                run = back(vid)
+            except Refusal as e:
+                why = str(e)
+            u = run.units[-1] if run and run.units else None
+            if u is not None:
+                why = u.reason if u.status == 'refused' else None
+            check(f'--switch-to {what}: refused{" (its unit)" if by_unit else ""}, the dry form WOULD REFUSE, nothing changed',
+                  why and words in why and (u is not None) == by_unit and 'WOULD REFUSE: ' in dry
+                  and words in dry.split('WOULD REFUSE: ', 1)[1] and 'would switch' not in dry and unchanged(), (why, dry))
+        refused_both('an unknown version', '20260101T000000Z', f'no version of {U}; its versions: {v1.vid}, {v2.vid} '
+                     f'({v2.vid} is served)', by_unit=False)
+        refused_both('the version served now', v2.vid, f'serves version {v2.vid} already')
+        other = versions.begin(U, note='another build')
+        write(f'{other.run}/a.txt', 'other')
+        refused_both('a version not sealed', other.vid, 'is not sealed')
+        versions.seal(other, note='another build')
+        refused_both('a sealed version never served', other.vid, 'was never served')
+        excluded.add(('05h', '23MHz', '2025-01-01'))
+        refused_both('a version showing rows on a cell excluded today', v1.vid, f'page V of version {v1.vid} shows rows on '
+                     f'cells excluded today')
+        excluded.clear()
+        os.rename(f'{v1.run}/judgements/queue_p3s3_V.txt', f'{d}/q')
+        state['v1'] = tree(v1.run)
+        refused_both('a version without a page\'s queue', v1.vid, f'version {v1.vid} holds no judgements/queue_p3s3_V.txt: page '
+                     f'V cannot be built on it')
+        os.rename(f'{d}/q', f'{v1.run}/judgements/queue_p3s3_V.txt')
+        os.rename(f'{v1.run}/source_catalogs_V', f'{d}/c')
+        state['v1'] = tree(v1.run)
+        refused_both('a version without a page\'s catalog', v1.vid, f'version {v1.vid} holds no source_catalogs_V: page V '
+                     f'cannot be built on it')
+        os.rename(f'{d}/c', f'{v1.run}/source_catalogs_V')
+        st = os.stat(f'{v1.run}/sub/b.csv')
+        good = read(f'{v1.run}/sub/b.csv')
+        write(f'{v1.run}/sub/b.csv', good.replace('1', '7'))
+        os.utime(f'{v1.run}/sub/b.csv', ns=(st.st_atime_ns, st.st_mtime_ns))      # size and time as sealed: content only
+        state['v1'] = tree(v1.run)
+        run = back(v1.vid)
+        u = run.units[-1]
+        check('--switch-to a version whose content is not its manifest\'s (size and time as sealed): refused, nothing changed',
+              u.status == 'refused' and 'not switched: ' in u.reason and 'sub/b.csv' in u.reason and unchanged(),
+              (u.status, u.reason))
+        write(f'{v1.run}/sub/b.csv', good)
+        os.utime(f'{v1.run}/sub/b.csv', ns=(st.st_atime_ns, st.st_mtime_ns))
+        state['v1'] = tree(v1.run)
+        slot = coalesce.slot_for(U)
+        fd = slot._try_lock()                              # a publish of U holds the slot
+        t0 = time.time()
+        why = refuses(back, v1.vid)
+        os.close(fd)
+        check('--switch-to while a publish holds the slot: refused at once, no request left to it, nothing changed', why
+              and f'a publish of {U} runs' in why and time.time() - t0 < 5 and not slot.pending() and unchanged(), why)
+        why = refuses(runs_as, deep.switch_to, types.SimpleNamespace(**dict(vars(plan), parity=True)), v1.vid)
+        check('--switch-to of a parity serve: refused', why and 'a parity serve serves its mirror in place' in why
+              and unchanged(), why)
+
+        # ---- the step: the option runs alone, for the deep tier, behind the plan's gates
+        def cmd(*argv):
+            sp = argparse.ArgumentParser(prog='exopipe3 serve')
+            step.add_arguments(sp)
+            cli._common(sp, step)
+            return sp.parse_args(list(argv))
+        made = []
+
+        def make(args, out):
+            made.append(args.switch_to)
+            return plan
+        for what, argv, words in (
+                ('a stage', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', v1.vid, '--stages', 'start'], '--stages given'),
+                ('--no-hub', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', v1.vid, '--no-hub'], '--no-hub given'),
+                ('a Stokes', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', v1.vid, '--stokes', 'V'], '--stokes given'),
+                ('an empty value', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', ''], 'names no version (an empty value)'),
+                ('a blank value', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', ' '], 'names no version (an empty value)'),
+                ('another tier', ['--tier', 'sublst', '--switch-to', v1.vid], 'is the deep tier\'s')):
+            with patch((planmod, 'make', make)):
+                why = refuses(runs_as, lambda run: step.run(cmd(*argv), run))
+            check(f'--switch-to with {what}: refused before the plan is made', why and words in why and not made
+                  and unchanged(), (why, made))
+        alone = cmd('--tier', 'deep', '--run', 'P3SX', '--switch-to', v1.vid)
+        with patch((planmod, 'make', make), (plan, 'gates', [('G25', 'another host')])):
+            why = refuses(runs_as, lambda run: step.run(alone, run))
+        check('--switch-to behind the plan\'s gates (G25): refused', why == 'G25: another host' and unchanged(), why)
+
+        # ---- the dry run, then the switch, a label posted on the version left during it
+        run = Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None)
+        run.dry_run = True
+        buf = io.StringIO()
+        with patch((planmod, 'make', make), (flow, 'print_plan_header', lambda p, s: None)), \
+                contextlib.redirect_stdout(buf):
+            step.run(alone, run)
+        dry = buf.getvalue()
+        check('the dry form: the versions, what is served no longer and again, the notes; nothing changed',
+              f'would switch {U} from version {v2.vid} back to {v1.vid}' in dry and 'WOULD REFUSE' not in dry
+              and f'served by {v2.vid} and not by {v1.vid}: 1 catalog rows, 1 of 2 sources and 1 of 2 queue entries; served by '
+              f'{v1.vid} and not by {v2.vid}: 1 catalog rows, 1 of 2 sources and 1 of 2 queue entries' in dry
+              and 'keeps the newer state' in dry and 'is a separate step after this one' in dry and not run.units
+              and unchanged(), dry)
+
+        def label_during():                                # posted while the version's content is read
+            write(f'{v2.run}/{J}', '{"line": "during the switch"}\n', mode='a')
+            write(f'{v2.run}/judgements_Q/judgements.jsonl', '{"first": "page Q, during the switch"}\n')
+            slot.request('a publish asked for meanwhile')
+        pointed = versions.switch
+
+        def begun_at_the_switch(*a, **k):                  # a page's first label, after the journals to lock were listed
+            write(f'{v2.run}/judgements_R/judgements.jsonl', '{"first": "page R, at the switch"}\n')
+            return pointed(*a, **k)
+        hooks['index'] = label_during
+        out, err = io.StringIO(), io.StringIO()
+        with patch((planmod, 'make', make), (versions, 'switch', begun_at_the_switch)), contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(out):
+            run = runs_as(lambda run: step.run(alone, run))
+        u = run.units[-1]
+        check('--switch-to: U names the earlier version again, its content as sealed', [x.name for x in run.units] == [
+              'deep_Run_P3SX_switch_to'] and u.status == 'done' and versions.served(U).vid == v1.vid
+              and versions.verify(v1)[0] and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_1'],
+              (u.status, u.reason))
+        check('every label of the version left is served: posted on it since the publish, during the switch, on pages first '
+              'labelled on it', read(f'{U}/{J}').splitlines() == ['{"line": 0}', '{"line": "on v2"}',
+                                                                  '{"line": "during the switch"}']
+              and read(f'{U}/judgements_I/judgements.jsonl') == '{"first": "page I, on v2"}\n'
+              and read(f'{U}/judgements_Q/judgements.jsonl') == '{"first": "page Q, during the switch"}\n'
+              and os.path.isfile(f'{U}/judgements_R/judgements.jsonl')
+              and read(f'{U}/judgements_R/judgements.jsonl') == '{"first": "page R, at the switch"}\n'
+              and list(u.meta.get('late_journals') or ()) == ['judgements_R'],
+              (read(f'{U}/{J}'), sorted(os.listdir(U)), u.meta.get('late_journals')))
+        check('it says, on the screen and in its unit, that the work directory keeps the newer state and that the former page '
+              'entries are a step of their own, by its command', all(any(w in x for x in u.notes) and w in out.getvalue() for w in (
+                  'keeps the newer state', 'is a separate step after this one',
+                  '(exopipe3 serve --tier deep --run TEST --stages restore-pages)')), (out.getvalue(), u.notes))
+        diff = u.meta.get('differences') or {}
+        check('the unit records the versions, the journals, and by name the sources and queue entries served no longer and again',
+              u.meta.get('version') == v1.vid and u.meta.get('previous') == v2.vid
+              and u.meta.get('journals') == ['judgements_I', 'judgements_Q', 'judgements_V']
+              and diff.get('no_longer_served') == {'rows': 1, 'sources': ['V/23MHz:J3'],
+                                                   'queues': ['queue_p3s3_V.txt V/23MHz:J3']}
+              and diff.get('served_again') == {'rows': 1, 'sources': ['V/23MHz:J2'],
+                                               'queues': ['queue_p3s3_V.txt V/23MHz:J2']}, u.meta)
+        check('the work directory and the version left are as they were (its two labels aside)', tree(W) == state['W']
+              and {k: x for k, x in tree(v2.run).items() if not k.startswith('judgements_')}
+              == {k: x for k, x in state['v2'].items() if not k.startswith('judgements_')})
+        check('a publish requested during the switch: named, its request kept', slot.pending()
+              and 'was requested while the switch' in err.getvalue(), err.getvalue())
+        slot._take()
+
+        # ---- the next publish serves the work directory again (approved as before), every label with it
+        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ok)):
+            pub = publish()
+        v3 = versions.served(U)
+        check('the next publish serves the work directory\'s newer state again, the labels with it', v3.vid not in (
+              v1.vid, v2.vid) and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_2']
+              and read(f'{U}/{J}').splitlines()[-1] == '{"line": "during the switch"}'
+              and os.path.isfile(f'{U}/judgements_Q/judgements.jsonl'), [(x.name, x.status, x.reason) for x in pub.units])
+
+        # ---- U switched by another while the content is read; a failed catch-up is owed, the next one completes it first
+        hooks['index'] = lambda: versions.switch(U, v2, note='another')
+        run = back(v1.vid)
+        u = run.units[-1]
+        check('U switched by another process meanwhile: refused, the other\'s version served', u.status == 'refused'
+              and f'names {v2.vid}, not {v3.vid} as when this began' in u.reason and versions.served(U).vid == v2.vid,
+              (u.status, u.reason))
+        real_cu = sublst_build.catch_up
+
+        def failing(*a, **k):                              # (and a line written past the locks: only the old version has it)
+            write(f'{v2.run}/{J}', '{"line": "owed"}\n', mode='a')
+            raise OSError('stand-in: the catch-up failed')
+        write(f'{U}/{J}', '{"line": "before the switch"}\n', mode='a')
+        with patch((sublst_build, 'catch_up', failing)):
+            run = back(v1.vid)
+        u, owed = run.units[-1], versions.owed_catchup(U)
+        check('a failed catch-up: the switch made, the catch-up OWED; what was posted before the switch is served', u.status
+              == 'refused' and 'OWED' in u.reason and versions.served(U).vid == v1.vid and owed
+              and owed['from_version'] == v2.vid and '{"line": "owed"}' not in read(f'{U}/{J}')
+              and read(f'{U}/{J}').count('{"line": "before the switch"}') == 1, (u.status, u.reason, owed))
+        dry = '\n'.join(deep.describe_switch_to(plan, v3.vid))
+
+        def refusing(*a, **k):
+            raise Refusal('stand-in: the catch-up refused')
+        with patch((sublst_build, 'catch_up', refusing)):
+            run = back(v3.vid)
+        check('an owed catch-up that fails again stops the switch: U unchanged, still owed', [(x.name, x.status) for x in
+              run.units] == [('deep_Run_P3SX_catchup', 'refused')] and versions.served(U).vid == v1.vid
+              and versions.owed_catchup(U), [(x.name, x.status, x.reason) for x in run.units])
+        run = back(v3.vid)
+        check('the next --switch-to completes the owed catch-up first (its dry form says so), then switches', [
+              (x.name, x.status) for x in run.units] == [('deep_Run_P3SX_catchup', 'done'), ('deep_Run_P3SX_switch_to', 'done')]
+              and f'first the owed journal catch-up of version {v2.vid} into {v1.vid}' in dry
+              and versions.served(U).vid == v3.vid and versions.owed_catchup(U) is None
+              and '{"line": "owed"}' in read(f'{U}/{J}'), ([(x.name, x.status, x.reason) for x in run.units], dry))
+        # the labels cannot be copied before the switch: refused, nothing switched, nothing owed
+        write(f'{U}/{J}', '{"line": "not copied"}\n', mode='a')
+        for what, exc in (('fails', OSError(28, 'stand-in: no space left')), ('refuses', Refusal('stand-in: placement'))):
+            def no_copy(*a, **k):
+                raise exc
+            with patch((journals, 'append_between', no_copy)):
+                run = back(v1.vid)
+            u = run.units[-1]
+            check(f'the copy of the labels before the switch {what}: refused, U unchanged, nothing owed', u.status == 'refused'
+                  and f'not switched: the labels of {v3.run} could not be copied into version {v1.vid}' in u.reason
+                  and 'stand-in' in u.reason and versions.served(U).vid == v3.vid and versions.owed_catchup(U) is None,
+                  (u.status, u.reason))
+        # a version left whose catalogs cannot be read is what a switch back is for: named, not a refusal
+        os.remove(f'{v3.run}/master_catalog.csv')
+        run = back(v1.vid)
+        u = run.units[-1]
+        check('the version left lost its master_catalog.csv: stated, the switch made', u.status == 'done'
+              and versions.served(U).vid == v1.vid and any(f'version {v3.vid} holds no master_catalog.csv - nothing of it is '
+                                                           f'counted' in x for x in u.notes), (u.status, u.reason, u.notes))
+        write(f'{v3.run}/selected_all.csv', 'other\nVD_0\n')          # no cand_id column: its rows cannot be read
+        out = '\n'.join(deep.describe_switch_to(plan, v3.vid))
+        check('a version that cannot be read for the comparison: named, no refusal', 'could not be compared (Refusal: ' in out
+              and 'has no column cand_id' in out and f'would switch {U}' in out and 'WOULD REFUSE' not in out, out)
+
+
+def killed_at(points, sig, fn):
+    """fn() in a child process that gets the signal ``sig`` at a point: ``points(kill)`` returns the patch items (patch) that
+    call kill() there. Returns True when the child ended by it (SIGINT: as the KeyboardInterrupt it raises)."""
+    sys.stdout.flush()
+    pid = os.fork()
+    if pid == 0:
+        code = 98
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+
+            def kill():
+                os.kill(os.getpid(), sig)
+                time.sleep(30)                             # (the interrupt is raised here at once)
+            for item in points(kill):                      # one by one: a later one wraps the earlier (the child ends anyway)
+                setattr(*item())
+            fn()
+            code = 97
+        except KeyboardInterrupt:
+            code = 42
+        finally:
+            os._exit(code)
+    st = os.waitpid(pid, 0)[1]
+    return (os.WIFSIGNALED(st) and os.WTERMSIG(st) == sig) if sig == signal.SIGKILL else \
+        (os.WIFEXITED(st) and os.WEXITSTATUS(st) == 42)
+
+
+def at(mod, name, kill, after=False, only=lambda *a: True, do=None, nth=1):
+    """A patch item, made when it is applied: ``mod.name`` that calls ``do()`` and then kill() before (``after``: after) its
+    ``nth`` call for which ``only(*args)`` holds."""
+    def make():
+        real, left = getattr(mod, name), [nth]
+
+        def w(*a, **k):
+            left[0] -= bool(only(*a))
+            now = not left[0] and only(*a)
+            if now:
+                if do:
+                    do()
+                if not after and kill:
+                    kill()
+            got = real(*a, **k)
+            if now and after and kill:
+                kill()
+            return got
+        return mod, name, w
+    return make
+
+
+def test_killed_switch():
+    """No label is lost, and none is served twice, whatever moment a switch of the deep run is killed at (SIGKILL, SIGINT): what
+    was posted before the switch is served without a further command; a rerun or the next publish completes the rest first."""
+    from exopipe.phase3.core import placement
+    from exopipe.phase3.lib.serve import deep, flow, journals
+    page_j, conflicts = 'judgements_V/judgements.jsonl', 'judgements_V/merge_conflicts.jsonl'
+    rels = {'queue': 'judgements/queue_p3s3_V.txt', 'catalog': 'source_catalogs_V'}
+    page = types.SimpleNamespace(key='V', kind='single', stokes='V', extra_argv=lambda *a, **k: [],
+                                 at=lambda f, root=None: os.path.join(root, rels[f]) if f in rels else None)
+    ex = types.SimpleNamespace(is_excluded=lambda lst, band, date: False)
+
+    def world(name):
+        d = f'{TMP}/killed/{name}'
+        os.makedirs(f'{d}/real')
+        real, U = legacy_run(f'{d}/real/Run_P3SX'), f'{d}/served/Run_P3SX'
+        write(f'{real}/{page_j}', '{"line": 0}\n')
+        for f in ('master_catalog.csv', 'selected_all.csv'):
+            write(f'{real}/{f}', 'cand_id\nVD_0\n')
+        write(f'{real}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\nJ1\n')
+        write(f'{real}/source_catalogs_I/README.txt', 'no Stokes I source in this stand-in\n')
+        write(f'{real}/{rels["queue"]}', 'J1_05h_2025-01-01_23MHz\n')
+        os.makedirs(os.path.dirname(U))
+        os.symlink(real, U)
+        plan = types.SimpleNamespace(U=U, U_src=U, run_name='Run_P3SX', parity=False, pages=[page], tier='deep', label='TEST',
+                                     log_path=f'{U}/incremental.log', family='deep', out=f'{d}/out', gates=[], retired=[])
+
+        def runs(fn, *a):
+            run = Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None)
+            try:
+                fn(run, *a)
+            finally:
+                release_writers()
+            return run
+        pargs = types.SimpleNamespace(carry_from=None, no_hub=False, retire_plan=None)
+        w = types.SimpleNamespace(U=U, plan=plan, real=real, want={page_j: ['{"line": 0}']})
+        w.convert = lambda: runs(lambda run: deep.run(pargs, run, plan, ['convert']))
+        w.publish = lambda: runs(lambda run: deep.run(pargs, run, plan, [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]))
+        w.back = lambda vid: runs(deep.switch_to, plan, vid)
+
+        def post(R, f, line):                              # a page's server, on the run R it serves
+            write(f'{R}/{f}', line + '\n', mode='a')
+            w.want.setdefault(f, []).append(line)
+        w.post = post
+        w.labels = lambda: {os.path.relpath(x, os.path.realpath(U)): read(x).splitlines() for x in
+                            [os.path.join(p, f) for p, _, fs in os.walk(os.path.realpath(U)) for f in fs
+                             if os.path.basename(p).startswith('judgements') and f.endswith('.jsonl')]}
+        return w
+
+    # the moments, in the order a switch passes them: (name, the pointer has moved, points(world, the served run) -> patch items)
+    def label(w, old):                                     # a first label on a page of the old version, at the switch
+        return at(versions, 'switch', None, do=lambda: write(f'{old}/judgements_S/judgements.jsonl', LATE + '\n', mode='a'))
+    moments = [
+        ('before the labels are copied', 0, lambda w, old, kill: [at(journals, 'append_between', kill)]),
+        ('while a label file is written', 0, lambda w, old, kill: [
+            at(placement, 'replace', kill, only=lambda tmp, dst, *a: dst.endswith('/judgements.jsonl'))]),
+        ('after the copy, before the switch', 0, lambda w, old, kill: [at(versions, 'switch', kill)]),
+        ('between the owed record and the pointer', 0, lambda w, old, kill: [
+            at(os, 'replace', kill, only=lambda a, b: b == w.U)]),
+        ('right after the pointer moved', 1, lambda w, old, kill: [
+            label(w, old), at(os, 'replace', kill, after=True, only=lambda a, b: b == w.U)]),
+        ('before the second copy', 1, lambda w, old, kill: [label(w, old), at(journals, 'append_between', kill, nth=2)]),
+        ('after the second copy', 1, lambda w, old, kill: [label(w, old), at(journals, 'append_between', kill, after=True, nth=2)]),
+        ('before the owed record is removed', 1, lambda w, old, kill: [label(w, old), at(versions, 'settled', kill)]),
+        ('after the owed record is removed', 1, lambda w, old, kill: [
+            label(w, old), at(versions, 'settled', kill, after=True)])]
+
+    def one(w, k, what, moved, points, sig, act, target, again):
+        """Label, kill ``act`` at the moment, label again, ``again()``; the labels each time against what was posted."""
+        global LATE
+        name = f'{act.__name__}, killed ({sig.name}) {what}'
+        old, before, LATE = os.path.realpath(w.U), versions.served(w.U), f'{{"line": "first, {k}"}}'
+        w.post(old, page_j, f'{{"line": "before {k}"}}')
+        w.post(old, conflicts, f'{{"conflict": "before {k}"}}')
+        during = f'{{"line": "during {k}"}}'                # (posted while the command runs, before its first copy)
+        ended = killed_at(lambda kill: points(w, old, kill) + [at(
+            journals, 'append_between', None, do=lambda: write(f'{old}/{page_j}', during + '\n', mode='a'))], sig, act)
+        w.want[page_j].append(during)
+        if moved:                                          # (it reached the switch: the late first label is on the old run)
+            w.want.setdefault('judgements_S/judgements.jsonl', []).append(LATE)
+        now = versions.served(w.U)
+        have = w.labels()
+        late = 'judgements_S/judgements.jsonl'
+        check(f'{name}: {"switched" if moved else "not switched"}, every label posted before is served without a further command',
+              ended and (now is not None and (before is None or now.vid != before.vid) if moved else
+                         (now and now.vid) == (before and before.vid))
+              and all(have.get(f) == v for f, v in w.want.items() if f != late)
+              and (target is None or not moved or now.vid == target), (ended, now and now.vid, have, w.want))
+        w.post(os.path.realpath(w.U), page_j, f'{{"line": "after {k}"}}')
+        if moved and what != 'after the owed record is removed':   # the page of the late label, on the version served now
+            w.post(os.path.realpath(w.U), late, f'{{"line": "first page, after {k}"}}')
+        elif moved:
+            check(f'{name}: the first label posted at the switch is served too', have.get(late) == w.want[late], have)
+        run = again()
+        v = versions.served(w.U)
+        check(f'{name}: the next command leaves every label served once, in the order posted, nothing owed; the version is its '
+              f'manifest', w.labels() == w.want and versions.owed_catchup(w.U) is None and versions.verify(v)[0]
+              and versions.verify(versions.Version(v.root, now.vid, v.name) if now else v)[0],
+              ([(x.name, x.status, (x.reason or '')[:300]) for x in run.units], w.labels(), w.want, versions.verify(v)))
+        return run
+
+    def build_index(u, R, publisher=False):
+        write(f'{R}/page_index/manifest.json', '{}')
+    with patch((flow, 'build_page_index', build_index), (deep, 'views_stage', lambda *a, **k: None),
+               (flow, '_index_current', lambda R: '' if os.path.isfile(f'{R}/page_index/manifest.json') else 'no index'),
+               (flow, 'test_stage', lambda *a, **k: None), (flow, 'start_stage', lambda *a: None),
+               (flow, 'hub_stage', lambda *a, **k: None), (flow, 'verify_stage', lambda *a: None),
+               (deep.exclusion_gate, 'fresh_exclusions', lambda tier=None: ex),
+               (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{TMP}/killed/deeproot')):
+        for lab in ('P3S5', 'TEST'):
+            os.makedirs(f'{scratch_root()}/Run_{lab}')
+        w = world('switch')
+        w.convert()
+        first = versions.served(w.U)
+        w.publish()
+        for k, (what, moved, points) in enumerate(moments):
+            for sig in (signal.SIGKILL, signal.SIGINT):
+                def switch_to():
+                    w.back(first.vid)
+                run = one(w, f'{k}{sig.name}', what, moved, points, sig, switch_to, first.vid, lambda: w.back(first.vid))
+                got = [(x.name[len('deep_Run_P3SX_'):], x.status) for x in run.units]
+                want = ([] if not moved or what == 'after the owed record is removed' else [('catchup', 'done')]) + [
+                    ('switch_to', 'refused' if moved else 'done')]
+                check(f'switch_to, killed ({sig.name}) {what}, run again: '
+                      + (f'the owed copy completed first, then "serves version X already"' if len(want) > 1 else
+                         'the version is served already' if moved else 'switched'), got == want
+                      and versions.served(w.U).vid == first.vid
+                      and (not moved or f'serves version {first.vid} already' in (run.units[-1].reason or '')),
+                      [(x.name, x.status, x.reason) for x in run.units])
+                w.publish()
+                check(f'switch_to, killed ({sig.name}) {what}: the next publish serves every label once',
+                      versions.served(w.U).vid != first.vid and w.labels() == w.want, (w.labels(), w.want))
+        for k, (what, moved, points) in enumerate(moments):
+            for sig in (signal.SIGKILL, signal.SIGINT):
+                def publish():
+                    w.publish()
+                n = len(versions.all_versions(w.U))
+                run = one(w, f'p{k}{sig.name}', what, moved, points, sig, publish, None, w.publish)
+                check(f'publish, killed ({sig.name}) {what}: the next publish {"completes the owed copy and " if moved else ""}'
+                      f'serves a new version', [x.name for x in run.units if x.name.endswith('_catchup')]
+                      == (['deep_Run_P3SX_catchup'] if moved and what != 'after the owed record is removed' else [])
+                      and run.units[-1].status == 'done' and len(versions.all_versions(w.U)) > n,
+                      [(x.name, x.status, x.reason) for x in run.units])
+        for k, (what, moved, points) in enumerate(moments):
+            if what == 'between the owed record and the pointer':
+                continue                                   # (the legacy run is moved by then: put back by hand)
+            for sig in (signal.SIGKILL, signal.SIGINT):
+                w = world(f'convert{k}{sig.name}')
+
+                def convert():
+                    w.convert()
+                run = one(w, f'c{k}{sig.name}', what, moved, points, sig, convert, None, w.convert)
+                check(f'convert, killed ({sig.name}) {what}, run again: converted', versions.served(w.U) is not None
+                      and os.path.isdir(versions.work_path(w.U)), [(x.name, x.status, x.reason) for x in run.units])
+
+
+LATE = ''
+
+
+def test_slot_held():
+    """coalesce.Slot.held: the lock for work that is no build."""
+    from exopipe.phase3.lib.serve import coalesce
+    U = f'{TMP}/held/Run_X'
+    os.makedirs(U)
+    a, b = coalesce.slot_for(U), coalesce.slot_for(U)
+    with a.held('mine') as mine:
+        who = b.builder() or {}
+        with b.held('second') as second:
+            pass
+        b.request('a build')
+        got = b.drain(lambda: 0)
+        still = a.builder()
+        check('held: ours, its holder recorded; a second holder is told no at once and leaves the record; a build coalesces, its '
+              'request kept', mine is True and second is False and who.get('pid') == os.getpid() and still
+              and got['status'] == 'coalesced' and not got['builds'] and b.pending(), (mine, second, who, got))
+    built = []
+    with contextlib.suppress(ValueError):
+        with a.held('fails') as mine:
+            raise ValueError
+    got = b.drain(lambda: built.append(1) or 0)
+    check('released at the end and after an exception: no holder recorded, the kept request built once', a.builder() is None
+          and built == [1] and got['status'] == 'built' and not b.pending(), (a.builder(), built, got))
+
+
 def test_cli_injected():
     d = f'{TMP}/cli'
     U = f'{d}/served/Run_INJ'
@@ -1477,6 +2031,9 @@ def main():
         test_g30()
         test_g6c()
         test_deep()
+        test_switch_to()
+        test_killed_switch()
+        test_slot_held()
         test_cli_injected()
         test_aliases()
         test_root_entries()

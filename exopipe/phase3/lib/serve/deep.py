@@ -59,16 +59,19 @@ switch (unit deep_<run>_switch)  the snapshot's page index, the seal (every page
        did not write, G33: no file the pages read - serve.SERVED_READS: queues, page JSON/CSV, HTML, the merge links,
        never a log - names the work directory and no link resolves into it, the manifest), then under the journal locks
        - the served version's journal directories listed again under them until
-       none is new, a new one copied in first - U switched to it (refused when U names another version than the one whose
-       journals were copied) and the lines journalled on the old version since the copy appended (journals.append_between);
-       a journal begun on the old version across the switch caught up under its own lock; a failure is OWED:
-       versions.owe_catchup. A refusal before the switch discards the snapshot; U unchanged.
+       none is new - the lines journalled on the old version since the copy appended to the snapshot's journals
+       (journals.append_between), U switched to it (refused when U names another version than the one whose journals were
+       copied) and the lines appended once more; a journal begun on the old version across the switch caught up under its
+       own lock. A process killed at any moment loses no label: before the pointer moves the snapshot holds every line,
+       and the rest is recorded as OWED before the pointer moves (versions.switch ``owe``) until it is done, as is a
+       catch-up that fails (versions.owe_catchup): the next publish or --switch-to completes it first. A refusal before the
+       switch discards the snapshot; U unchanged.
        In the snapshot the views stage also removes the band files its views no longer write (views.deep_stokes_view /
        deep_multi_view prune): a band that vanished is not served from the work directory's earlier view.
 start, hub, verify  as above, on U (the new version).
 These run together (views, test, start; carry with --carry-from) through U's coalescing slot (lib/serve/coalesce.py):
-one publish at a time, a request during one gets one follow-up. The switch prints THE WAY BACK (retired.rollback): the
-Python call versions.switch to the version served before (there is no command for it), then
+one publish at a time, a request during one gets one follow-up. The switch prints THE WAY BACK (retired.rollback): `serve
+--tier deep --run <label> --switch-to <the version served before>`, then
 restore-pages (unit deep_<run>_restore_pages; only when named, alone)  the former registry entries of the retired multiples
        pages and of their main pages, kept in retired_pages.json, registered again in one registration (restore_stage;
        all of them or none): refused while U names a version without the fork's products, and while a publish of U runs.
@@ -77,6 +80,18 @@ A parity serve is never versioned: it serves its mirror in place. THE DEEP TIER 
 ONLY THROUGH VERSIONS: a serve of views, test, carry, page-index, start, hub or verify on a deep run that is not
 converted (U not a pointer) and not a parity serve REFUSES (CONVERT_FIRST) - in place it would rewrite the served run
 while its pages read it.
+THE SWITCH TO AN EARLIER VERSION (--switch-to VERSION, no stage: it runs alone; unit deep_<run>_switch_to; switch_to):
+       U switched to a sealed version that was served before - the way back from a publish. It holds U's coalescing slot
+       (refused at once while a publish runs), completes an owed catch-up first, and refuses a version that is unknown, not
+       sealed, never served or served now, one without a page's queue or catalog view, one whose pages show a row on a cell
+       excluded today (G17 on every page: an earlier version was judged by the exclusions of its day), and one that is not
+       its manifest in content
+       (versions.verify, read before the journal locks are taken: labels are posted meanwhile). Then the switch and the
+       catch-up of the labels exactly as in a publish: every label of the version served until now is in the earlier one
+       (which keeps those lines when the switch then refuses: they are labels of the run, and it is not served).
+       What it stops serving and serves again is counted and recorded, not gated: taking a publish back is its purpose.
+       The work directory keeps the newer state, so the next publish serves that again; the registered page entries are not
+       changed (_after_switch_to).
 """
 import copy
 import os
@@ -289,8 +304,8 @@ def convert_stage(run, plan):
                 rec = versions.seal(v, checks=[('page_index_current', SB.index_check)], note=_note(u),
                                     forbid=[versions.work_path(U)], source_strict=True)
 
-                def switch():
-                    sw = versions.switch(U, v, note=_note(u), record=rec, to_work=True)
+                def switch(J):
+                    sw = versions.switch(U, v, note=_note(u), record=rec, to_work=True, owe=_owed(plan, J))
                     state['switched'] = True
                     return sw
 
@@ -301,7 +316,7 @@ def convert_stage(run, plan):
                         raise Refusal(SB._owe(plan, v, None, sw['converted'], False, {}, e, journal_dirs=J)) from e
                 sw, J, app = _switch_journalled(U, v, versions.journal_dirs(legacy), lambda: legacy, switch, after)
                 W = sw['converted']
-                late = _late_journals(plan, v, None, U, [W, legacy], J)
+                late = _late_journals(plan, v, None, U, [W, legacy], J, sw['owed'])
             except Exception as e:
                 if not state['switched'] and os.path.isdir(v.dir):
                     _discard(v, e, _note(u))
@@ -327,88 +342,61 @@ def _discard(v, e, note):
 JOURNAL_ROUNDS = 20      # the switch re-lists the journal directories under their locks until none is new; then it refuses
 
 
-def _seed_journals(src, run, js):
-    """The journals ``js`` of ``src`` into the unsealed ``run``: copied when ``run`` has none (sublst_copy_journals), else
-    the lines it lacks appended (append_between). The caller holds their journal locks."""
-    for J in js:
-        if os.path.exists(os.path.join(run, J, 'judgements.jsonl')):
-            journals.append_between(src, run, [J])
-        else:
-            journals.sublst_copy_journals(src, run, journals=[J])
+def _owed(plan, J):
+    """versions.switch ``owe``: what the catch-up after a switch of the deep run needs (the journals J, copied by lines)."""
+    return {'design_b': False, 'marks': {}, 'journals': list(J), 'note': f'serve --tier {plan.tier} {plan.run_name}'}
 
 
 def _switch_journalled(U, v, J, src_of, switch, after):
     """THE SWITCH UNDER THE JOURNAL LOCKS: under the locks of the journal directories J, ``src_of()`` (the run labels are posted
     to now; it may refuse) is listed again; a journal directory begun on it since J was listed (a first label on a page) is
-    copied into ``v`` under its lock and the list taken again with it, until none is new (JOURNAL_ROUNDS, else Refusal); then
-    ``switch()`` and ``after(sw, J)`` (the catch-up of J's lines) inside the same locks. Returns (sw, J, after's result)."""
+    added and the list taken again under its lock too, until none is new (JOURNAL_ROUNDS, else Refusal). Then, inside the
+    same locks, THE CATCH-UP BEFORE THE SWITCH: the lines of J that ``v`` lacks are appended to it, so that whatever ends this
+    process after the pointer has moved, no label is missing (a failure refuses, nothing switched); ``switch(J)``; and
+    ``after(sw, J)``, the same catch-up once more. Returns (sw, J, after's result: the lines both appended)."""
     J, pending = sorted(set(J)), []
     for _ in range(JOURNAL_ROUNDS):
         with versions.journal_locks(U, J + pending):
             src = src_of()
-            if pending:
-                _seed_journals(src, v.run, pending)
-                J = sorted(set(J) | set(pending))
+            J = sorted(set(J) | set(pending))
             pending = [x for x in versions.journal_dirs(src) if x not in J]
             if pending:
                 continue                               # the locks again, with the new journals
-            sw = switch()
-            return sw, J, after(sw, J)
+            try:
+                early = journals.append_between(src, v.run, J)
+            except Exception as e:
+                raise Refusal(f'not switched: the labels of {src} could not be copied into version {v.vid} '
+                              f'({type(e).__name__}: {str(e)[:300]}) - {U} unchanged') from e
+            sw = switch(J)
+            app = after(sw, J)
+            return sw, J, {k: early.get(k, 0) + app.get(k, 0) for k in sorted({**early, **app})}
     raise Refusal(f'journal directories kept appearing on the served run while {U} was switched ({JOURNAL_ROUNDS} rounds; '
                   f'the last: {pending}) - not switched')
 
 
-def _late_journals(plan, v, prev, U, olds, J):
+def _late_journals(plan, v, prev, U, olds, J, owed):
     """THE JOURNALS BEGUN ON THE OLD RUN ACROSS THE SWITCH: a journal directory of ``olds`` (the old version's run; for a
     conversion the work directory and the legacy path) not in J - a first label whose POST held that journal's lock, which the
     switch did not hold - is caught up into U under its own lock (the POST is done by then; a later one is answered by a page
-    of the new version), until none is new. A failure is OWED (sublst_build._owe). Returns {journal: lines appended}."""
+    of the new version), until none is new; the catch-up of the switch has then ended: its record ``owed`` is removed
+    (versions.settled). A failure is OWED (sublst_build._owe). Returns {journal: lines appended}."""
     from exopipe.phase3.lib.serve import sublst_build as SB
     out = {}
     try:
         for _ in range(JOURNAL_ROUNDS):
             new = [x for x in versions.journal_dirs(*[o for o in olds if os.path.isdir(o)]) if x not in J and x not in out]
             if not new:
+                versions.settled(U, owed)
                 return out
             with versions.journal_locks(U, new):
                 for o in olds:
                     if os.path.isdir(o):
-                        for k, n in _merge_old_first(o, U, new).items():
+                        for k, n in journals.merge_old_first(o, U, new).items():
                             out[k] = out.get(k, 0) + n
         raise Refusal(f'journal directories kept appearing on {olds[0]} after the switch ({JOURNAL_ROUNDS} rounds)')
     except Exception as e:
         allj = versions.journal_dirs(*[o for o in olds if os.path.isdir(o)])
         raise Refusal(SB._owe(plan, v, prev, olds[0], False, {}, e, journal_dirs=allj)) from e
-
-
-def _merge_old_first(old, U, js):
-    """The lines of the journals ``js`` of the run ``old`` into U's (the caller holds their journal locks): a journal U lacks is
-    appended (journals.append_between); one a page of U's version began since the switch is written anew (a temporary file
-    renamed over it) as the old run's lines, then U's lines the old run lacks - the labels in the order they were posted.
-    Returns {journal: old lines U lacked}."""
-    out = {}
-    for J in js:
-        a, b = os.path.join(old, J, 'judgements.jsonl'), os.path.join(U, J, 'judgements.jsonl')
-        if not os.path.exists(a):
-            continue
-        if not os.path.exists(b):
-            out[J] = journals.append_between(old, U, [J]).get(J, 0)
-            continue
-        with open(a) as f:
-            olds = [x for x in f.read().splitlines() if x.strip()]
-        with open(b) as f:
-            news = [x for x in f.read().splitlines() if x.strip()]
-        have, seen = set(news), set(olds)
-        add = [x for x in olds if x not in have]
-        if add:
-            tmp = f'{b}.merge.{os.getpid()}'
-            with open(tmp, 'w') as f:
-                f.write('\n'.join(olds + [x for x in news if x not in seen]) + '\n')
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, b)
-        out[J] = len(add)
-    return out
 
 
 def snapshot_stage(run, plan, state):
@@ -475,8 +463,8 @@ def switch_stage(run, plan, state):
                                   f'whose journals the snapshot holds - not switched')
                 return cur.run
 
-            def switch():
-                sw = versions.switch(plan.U, v, note=_note(u), record=rec)
+            def switch(J):
+                sw = versions.switch(plan.U, v, note=_note(u), record=rec, owe=_owed(plan, J))
                 state['switched'] = True                   # served now: never discarded, also when the catch-up fails
                 return sw
 
@@ -487,7 +475,7 @@ def switch_stage(run, plan, state):
                     raise Refusal(SB._owe(plan, v, sw['previous'], sw['previous'].run, False, {}, e, journal_dirs=J)) from e
             sw, J, app = _switch_journalled(plan.U, v, J, served_seed, switch, after)
             prev = sw['previous']
-            late = _late_journals(plan, v, prev, plan.U, [prev.run], J)
+            late = _late_journals(plan, v, prev, plan.U, [prev.run], J, sw['owed'])
         except Exception as e:
             if not state.get('switched') and v is not None and os.path.isdir(v.dir):
                 _discard(v, e, _note(u))
@@ -540,8 +528,8 @@ def _former_pages(plan):
         raise Refusal(f'restore-pages: {register.retired_file(d)} records no retired page of the deep tier - nothing to restore')
     if bad:
         raise Refusal(f'restore-pages: {"; ".join(bad)} - nothing registered. The former pages need the version they were '
-                      f'served from: {plan.U} is to name that version first (the Python call versions.switch, which the publish '
-                      f'that retired them printed)')
+                      f'served from: `exopipe3 serve --tier deep --run {plan.label} --switch-to <version id>` first (the publish '
+                      f'that retired them printed the id)')
     p2.pages = [pg for pg in p2.all_pages if f'p{pg.port}' in entries]
     return p2, entries
 
@@ -583,6 +571,174 @@ def _journal_outputs(u, U, J, old):
         j, ref = os.path.join(U, jd, 'judgements.jsonl'), os.path.join(old, jd, 'judgements.jsonl')
         if os.path.exists(j):
             u.add_output(j, 'judgement_journal', carried_from=ref if os.path.exists(ref) else None)
+
+
+# ---- the switch to an earlier version (--switch-to) ------------------------------------------------------------------
+def _version_named(plan, vid):
+    """(the version ``vid`` of the deep run, the version it serves now). Refusal for a parity serve, a run that is not
+    versioned and an unknown version (the run's versions named)."""
+    U = plan.U
+    if plan.parity:
+        raise Refusal('--switch-to: a parity serve serves its mirror in place - only the served deep run has versions')
+    cur = versions.served(U)
+    if cur is None:
+        raise Refusal(f'--switch-to {vid}: {U} is not a versioned run, it has no earlier version - '
+                      + CONVERT_FIRST.format(label=plan.label or '<label>'))
+    have = versions.all_versions(U)
+    v = next((x for x in have if x.vid == vid), None)
+    if v is None:
+        raise Refusal(f'--switch-to {vid}: no version of {U}; its versions: {", ".join(x.vid for x in have)} '
+                      f'({cur.vid} is served)')
+    return v, cur
+
+
+def _switch_to_refusals(plan, v, cur):
+    """Why ``v`` may not be served again ([] when it may): what the module text names, except its content
+    (versions.verify, the slow test). Read-only. Returns (reasons, lines)."""
+    if v.vid == cur.vid:
+        return [f'{plan.U} serves version {v.vid} already'], []
+    if v.record() is None:
+        return [f'version {v.vid} is not sealed (no completion record: a build that did not finish)'], []
+    if not versions.ever_served(v):
+        return [f'version {v.vid} was never served: a new state is served by a publish and its gates, never by '
+                f'--switch-to'], []
+    why, lines = [], []
+    for pg in plan.pages:
+        lacks = [os.path.relpath(p, v.run) for p in (pg.at('queue', v.run), pg.at('catalog', v.run))
+                 if p and not os.path.exists(p)]
+        if lacks:                                          # what the seal of a publish requires (sublst_build.seal_required)
+            why.append(f'version {v.vid} holds no {" and no ".join(lacks)}: page {pg.key} cannot be built on it')
+        scan = exclusion_gate.scan_server_page(pg, v.run, strict=True, tier='deep')
+        lines.append(f'G17 serve-time exclusion gate, page {pg.key} of version {v.vid}: {scan.summary()}')
+        if scan.hits:
+            why.append(f'G17 serve-time exclusion gate: page {pg.key} of version {v.vid} shows rows on cells excluded '
+                       f'today ({scan.summary()}) - an excluded cell is never served again; publish a new version instead')
+    return why, lines
+
+
+def _differences(cur, v):
+    """(line, record): what the served version ``cur`` serves and ``v`` does not, and the reverse, in catalog rows, sources
+    and queue entries (served_removals.compare, both ways). A report: what cannot be compared is named and stops nothing
+    (the version left may be the broken one)."""
+    try:
+        a, b = SR.read_state(cur.run), SR.read_state(v.run)
+        ways = (('no_longer_served', SR.compare(a, b)), ('served_again', SR.compare(b, a)))
+    except Exception as e:                              # noqa: BLE001 - reported, see above
+        return f'what the two versions serve could not be compared ({type(e).__name__}: {e})', None
+
+    def text(c):
+        return (f'{len(c["rows"])} catalog rows, {len(c["sources"])} of {c["n_sources"]} sources and {len(c["queues"])} of '
+                f'{c["n_queued"]} queue entries')
+    rec = {k: {'rows': len(c['rows']), 'sources': [s['key'] for s in c['sources']],
+               'queues': [f'{q["queue"]} {q["key"]}' for q in c['queues']]} for k, c in ways}
+    lacks = [(x.vid, ', '.join(n for n in SR.ROW_FILES + SR.REQUIRED_DIRS if not os.path.exists(os.path.join(x.run, n))))
+             for x in (cur, v)]
+    return (f'served by {cur.vid} and not by {v.vid}: {text(ways[0][1])}; served by {v.vid} and not by {cur.vid}: '
+            f'{text(ways[1][1])}' + ''.join(f'; version {vid} holds no {n} - nothing of it is counted' for vid, n in lacks
+                                            if n)), rec
+
+
+def _after_switch_to(plan, v):
+    """What the switch to the earlier version ``v`` does not do (printed and recorded)."""
+    label = plan.label or '<label>'
+    return [f'the work directory {versions.work_path(plan.U)} keeps the newer state: the next publish (serve --tier deep, '
+            f'the per-hour chain\'s included) serves it again - keep the deep publishes stopped while version {v.vid} is to '
+            f'stay. That publish is compared with version {v.vid}, so it needs the approvals of its removals '
+            f'(catalog_conform.APPROVED_SERVED_REMOVALS; put back when a commit has taken them out since)',
+            'the registered page entries are as they were: registering former entries, where the publish taken back '
+            'changed them, is a separate step after this one '
+            + (f'(exopipe3 serve --tier deep --run {label} --stages restore-pages)' if 'restore-pages' in STAGES else
+               '(this code has no stage for it)')]
+
+
+def describe_switch_to(plan, vid):
+    """The dry form of switch_to (read-only): its lines."""
+    try:
+        v, cur = _version_named(plan, vid)
+        why, lines = _switch_to_refusals(plan, v, cur)
+        owed = versions.owed_catchup(plan.U)
+    except Refusal as e:
+        return [f'  WOULD REFUSE: {e}']
+    out = [f'  {x}' for x in lines + ([_differences(cur, v)[0]] if not why else [])]
+    if owed:
+        out.append(f'  first the owed journal catch-up of version {owed.get("from_version")} into '
+                   f'{owed.get("to_version")}')
+    if why:
+        return out + [f'  WOULD REFUSE: {w}' for w in why]
+    return out + [f'  would switch {plan.U} from version {cur.vid} back to {v.vid}, once its content is re-read against its '
+                  f'manifest (not done here) and with the labels posted on {cur.vid} carried over'] + \
+        [f'  then: {x}' for x in _after_switch_to(plan, v)]
+
+
+def switch_to(run, plan, vid):
+    """THE SWITCH TO AN EARLIER VERSION (module text). A Refusal when the request itself is wrong or a publish holds the
+    slot; the unit deep_<run>_switch_to is refused for everything else. A refusal before the switch changes nothing."""
+    from exopipe.phase3.lib.serve import coalesce
+    from exopipe.phase3.lib.serve import sublst_build as SB
+    U = plan.U
+    _version_named(plan, vid)
+    versions._guard(U, 'the switch to an earlier version of')
+    slot = coalesce.slot_for(U)
+    # held, never submitted: a request left to another builder would run a publish in the place of this switch
+    with slot.held(f'serve --tier deep --switch-to {vid} {run.run_id}') as mine:
+        if not mine:
+            b = slot.builder() or {}
+            raise Refusal(f'--switch-to {vid}: a publish of {U} runs (pid {b.get("pid")} on {b.get("host")}, since '
+                          f'{b.get("utc")}; slot {slot.d}) - nothing done; run this again when it has ended')
+        if flow.halts(SB.catchup_stage(run, plan), 'catch-up', need_done=True):
+            return
+        _switch_to_unit(run, plan, vid)
+    if slot.pending():
+        print(f'serve: a publish of {U} was requested while the switch to {vid} ran (slot {slot.d}): the next serve of the run '
+              f'builds it and serves the newer state again', file=sys.stderr)
+
+
+def _switch_to_unit(run, plan, vid):
+    from exopipe.phase3.lib.serve import sublst_build as SB
+    U = plan.U
+    with run.unit(f'deep_{plan.run_name}_switch_to', stage='switch-to', tier='deep', version=vid) as u:
+        v, cur = _version_named(plan, vid)
+        why, lines = _switch_to_refusals(plan, v, cur)
+        for x in lines:
+            u.note(x)
+        if why:
+            u.refuse('; '.join(why))
+        line, diff = _differences(cur, v)
+        u.note(line)
+        u.meta['differences'] = diff
+        flow.build_page_index(u, v.run)                    # kept when current; its files are not the manifest's
+        ok, detail = versions.verify(v)                    # the whole content test, before the journal locks
+        u.check('version_content', ok, detail=detail)
+        if not ok:
+            u.refuse(f'not switched: {detail}')
+        rec = v.record()
+
+        def served_now():
+            now = versions.served(U)
+            if now is None or now.vid != cur.vid:
+                raise Refusal(f'{U} names {now.vid if now else "no version"}, not {cur.vid} as when this began - not '
+                              f'switched')
+            return now.run
+
+        def switch(J):                                     # verified above: its record stands for that reading
+            return versions.switch(U, v, note=_note(u), record=rec, owe=_owed(plan, J))
+
+        def after(sw, J):
+            try:
+                return SB.catch_up(cur.run, U, False, {}, journal_dirs=J)
+            except Exception as e:
+                raise Refusal(SB._owe(plan, v, cur, cur.run, False, {}, e, journal_dirs=J)) from e
+        sw, J, app = _switch_journalled(U, v, versions.journal_dirs(cur.run, v.run), served_now, switch, after)
+        late = _late_journals(plan, v, cur, U, [cur.run], J, sw['owed'])
+        u.meta.update(version=v.vid, previous=cur.vid, caught_up=app, journals=J, late_journals=late)
+        u.note(f'switched back: {U} -> version {v.vid} (previous {cur.vid}); {detail}; journal lines of {cur.vid} it lacked, '
+               f'appended: {app}; journals begun on {cur.vid} across the switch, caught up: {late}')
+        for x in _after_switch_to(plan, v):
+            u.note(x)
+            print(f'serve: {x}', flush=True)
+        u.add_output(v.path('VERSION.json'), 'run_version', pointer=U)
+        _journal_outputs(u, U, sorted(set(J) | set(late)), cur.run)
+    return u
 
 
 def _on(plan, v):
@@ -635,8 +791,12 @@ def run(args, run, plan, stages):
         restore_stage(run, plan)
         return
     rest = [s for s in stages if s not in DEFAULT_OFF]
-    if 'convert' in stages and flow.halts(convert_stage(run, plan), 'convert'):
-        return
+    if 'convert' in stages:
+        from exopipe.phase3.lib.serve import sublst_build as SB
+        if flow.halts(SB.catchup_stage(run, plan), 'catch-up', need_done=True):      # a conversion killed after its switch
+            return
+        if flow.halts(convert_stage(run, plan), 'convert'):
+            return
     if versioned(plan) and set(rest) & {'views', 'test', 'carry', 'start'}:
         missing = [s for s in PUBLISH if s not in rest]
         if missing:

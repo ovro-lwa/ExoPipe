@@ -954,8 +954,9 @@ def switch_stage(run, plan, state):
     (versions.unplace; a sealed, never served V loses its record first): U unchanged; that refusal is the one raised (a
     failure of the move back is added to its text, never in its place). The catalogues and member maps of a design-B
     catch-up are loaded before the locks: under them run only the switch, the read of the old journals' tails and the
-    append. A catch-up that fails after the switch is OWED (versions.owe_catchup: the old version and the marks): every later
-    build or switch of U refuses and the old version is retained until catchup_stage completes it. Returns the unit."""
+    append. A catch-up that fails after the switch, or whose process is killed before its end, is OWED (versions.switch
+    ``owe``, versions.owe_catchup: the old version and the marks): every later build or switch of U refuses and the old
+    version is retained until catchup_stage completes it. Returns the unit."""
     S = _CFG().serve
     v = state.get('version')
     B = build_dir(plan)
@@ -977,7 +978,10 @@ def switch_stage(run, plan, state):
                                            (os.path.realpath(plan.U) if os.path.isdir(plan.U) else None))
             maps = journals.sublst_carry_maps(old, v.run) if design_b and old else None      # before the locks
             with versions.journal_locks(plan.U, S.SUBLST_JOURNALS):
-                sw = versions.switch(plan.U, v, note=f'serve --tier sublst {u.name}', record=rec)
+                sw = versions.switch(plan.U, v, note=f'serve --tier sublst {u.name}', record=rec,
+                                     owe={'design_b': bool(design_b), 'marks': marks, 'journals': None,
+                                          'from_run': src if plan.parity else None,
+                                          'note': f'serve --tier {plan.tier} {plan.run_name}'})
                 switched = True
                 prev = sw['previous']
                 between_src = src if plan.parity else (prev.run if prev else None)
@@ -987,6 +991,7 @@ def switch_stage(run, plan, state):
                         app = catch_up(between_src, plan.U, design_b, marks, maps if same else None)
                     except Exception as e:
                         raise Refusal(_owe(plan, v, prev, between_src, design_b, marks, e)) from e
+                    versions.settled(plan.U, sw['owed'])
                     u.note(f'journal lines recorded on the old servers between the '
                            f'{"carry" if design_b else "copy"} and the swap, {"carried" if design_b else "appended"}: {app}')
         except Exception as e:
@@ -1028,14 +1033,15 @@ def switch_stage(run, plan, state):
     return u
 
 
-def catch_up(P, U, design_b, marks, maps=None, journal_dirs=None):
+def catch_up(P, U, design_b, marks, maps=None, journal_dirs=None, late=False):
     """The journal lines written on the old run P after the seed carry/copy, into U's served version: design B,
     journals.sublst_carry_between from the marks (maps loaded before the locks); else journals.append_between (the exact
-    lines U lacks; ``journal_dirs`` its journals, default serve.SUBLST_JOURNALS - the deep run's: versions.journal_dirs). Both
-    are safe to repeat (an owed catch-up is retried in full). The caller holds the journal locks."""
+    lines U lacks; ``journal_dirs`` its journals, default serve.SUBLST_JOURNALS - the deep run's: versions.journal_dirs), put
+    before the lines U's own pages wrote since when ``late`` (journals.merge_old_first). Both are safe to repeat (an owed
+    catch-up is retried in full). The caller holds the journal locks."""
     if design_b:
         return journals.sublst_carry_between(P, U, marks, maps=maps)
-    return journals.append_between(P, U, journal_dirs)
+    return (journals.merge_old_first if late else journals.append_between)(P, U, journal_dirs)
 
 
 def _owe(plan, v, prev, P, design_b, marks, e, journal_dirs=None):
@@ -1061,13 +1067,16 @@ _add_failure = versions.add_failure      # a failure added to the refusal's text
 def catchup_stage(run, plan):
     """THE OWED CATCH-UP (unit sublst_<run>_catchup), before any build or switch: when U owes the catch-up of an old
     version's journal lines (versions.owed_catchup), it is run again (maps loaded first, then under the journal locks the
-    tails read and appended) and its record removed (versions.catchup_done). None when nothing is owed; a refusal leaves the
-    record (every build and switch keeps refusing). Returns the unit."""
+    tails read and appended) and its record removed (versions.catchup_done). None when nothing is owed, also when the record
+    is of a switch killed before it moved the pointer (versions.drop_unmoved); a refusal leaves the record (every build and
+    switch keeps refusing). Returns the unit."""
     S = _CFG().serve
+    versions.drop_unmoved(plan.U)
     rec = versions.owed_catchup(plan.U)
     if rec is None:
         return None
-    J = rec.get('journals') or S.SUBLST_JOURNALS          # the deep run's: the journals its switch caught up
+    J = rec.get('journals')                    # the deep run's: the journals its switch caught up, and any begun since
+    J = S.SUBLST_JOURNALS if J is None else sorted(set(J) | set(versions.journal_dirs(rec.get('from_run'))))
     with run.unit(f'{plan.tier}_{plan.run_name}_catchup', stage='catch-up', tier=plan.tier, parity=plan.parity) as u:
         cur = versions.served(plan.U)
         if cur is None or cur.vid != rec.get('to_version'):
@@ -1078,10 +1087,10 @@ def catchup_stage(run, plan):
             u.refuse(f'the old run {P} of the owed catch-up is gone - its journal lines cannot be caught up')
         maps = journals.sublst_carry_maps(P, cur.run) if rec.get('design_b') else None
         with versions.journal_locks(plan.U, J):
-            app = catch_up(P, plan.U, rec.get('design_b'), rec.get('marks') or {}, maps, journal_dirs=J)
+            app = catch_up(P, plan.U, rec.get('design_b'), rec.get('marks') or {}, maps, journal_dirs=J, late=True)
             versions.catchup_done(plan.U, rec)
         u.meta.update(owed=rec, caught_up=app)
-        u.note(f'the owed catch-up of {rec.get("from_version")} into {cur.vid} completed: {app}; record removed')
+        u.note(f'the owed catch-up of {rec.get("from_version") or P} into {cur.vid} completed: {app}; record removed')
         for jd in J:
             j = os.path.join(plan.U, jd, 'judgements.jsonl')
             if os.path.exists(j):
