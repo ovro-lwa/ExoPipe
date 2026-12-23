@@ -972,6 +972,11 @@ def gate_g3(out, archive=True):
         raise Refusal(f'--out {out} is under the production tree {hit}, paths.PRODUCTION_WRITES is False and '
                       f'paths.PRODUCTION_WRITES_ALLOWED does not open it to {c.allow_key!r} (gate G3); pass --out to your '
                       f'own root')
+    real = os.path.realpath(out)
+    for r in (c.paths.PHASE3_ARCHIVE_ROOT, Q.records_root()):          # open to the key for the frames and their quarantine only
+        if (real + '/').startswith(os.path.realpath(r).rstrip('/') + '/'):
+            raise Refusal(f'gate G3: --out {out} is under {r}, which holds archived frames or the records of their quarantine, '
+                          f'never the output root of a run')
     roots = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT) + (
         (c.paths.PHASE3_ARCHIVE_ROOT, Q.records_root()) if archive else ())
     shut = [r for r in roots if not c.run_writes_allowed(r)]
@@ -1747,11 +1752,12 @@ def writes_production_archive(ctx):
     return os.path.realpath(ctx['archive_root']) == os.path.realpath(_cfg().paths.PHASE3_ARCHIVE_ROOT)
 
 
-def supersedes(item):
+def supersedes(item, f):
     """The archived search frames a unit is about to replace (quarantine.select_frames): every one of the (cell, Stokes) for
-    a fresh attempt, those of its own nights for an append (left by an earlier try that did not publish: preflight refuses a
-    night its base attempt holds)."""
-    return list(item.dates) if item.mode == 'incremental' else 'cell'
+    a fresh attempt, those of the nights it writes for an append (left by an earlier try that did not publish: preflight
+    refuses a night its base attempt holds). An append writes the listed nights that are admitted (f['admitted'], preflight): the
+    frames of a listed night that is excluded or has no epoch product are not replaced, and stay."""
+    return [d for d in item.dates if d in f['admitted']] if item.mode == 'incremental' else 'cell'
 
 
 def stage_quarantine(u, item, ctx, f):
@@ -1768,14 +1774,14 @@ def stage_quarantine(u, item, ctx, f):
         # the archive step's quarantine (lib/archive/quarantine.py): the port of production's move loop, recorded in this unit
         # with its gates (G2: the flag or this run's key, G7 precheck, the round gate) and the round's manifest of record under
         # archive.RECORDS_ROOT (never paths.OPS_ROOT); the writer claim (G12) is the search's own cell lock
-        Q.quarantine_for_search(u, item.cell, item.stokes, launch, rnd, apply=True, check_writer=False, supersedes=supersedes(item),
+        Q.quarantine_for_search(u, item.cell, item.stokes, launch, rnd, apply=True, check_writer=False, supersedes=supersedes(item, f),
                                 log=os.path.join(ctx['out'], '_records', 'search', 'logs', f'{item.name}.quarantine.log'))
         return
     # a scratch run: the frames a production run would move, nothing moved; the round gate read only
     arch = c.paths.PHASE3_ARCHIVE_ROOT
-    old = Q.select_frames(arch, c.paths.ARCHIVE_RUN, item.cell, item.stokes, launch, supersedes(item))
+    old = Q.select_frames(arch, c.paths.ARCHIVE_RUN, item.cell, item.stokes, launch, supersedes(item, f))
     if not old and item.mode == 'incremental':
-        u.note(f'quarantine (plan only): no archived search frame of {", ".join(item.dates)} in place')
+        u.note(f'quarantine (plan only): no archived search frame of {", ".join(supersedes(item, f))} in place')
         return
     rnd = Q.free_round(arch, rnd, old)
     Q.round_gate(arch, rnd, launch, Q.round_records_dir(arch, rnd), create=False)
@@ -1795,7 +1801,7 @@ def stage_quarantine(u, item, ctx, f):
            f'{os.path.join(Q.round_records_dir(arch, rnd), item.cell + "_" + item.stokes + ".csv")})')
 
 
-def refuse_frames_in_place(item, ctx):
+def refuse_frames_in_place(item, ctx, f):
     """No frame of the production archive is replaced in place: a unit whose engine writes there refuses while a frame it would
     replace (supersedes) is still there - the quarantine stage did not run (--stages), or could not act."""
     from exopipe.phase3.core.record import Refusal
@@ -1803,7 +1809,7 @@ def refuse_frames_in_place(item, ctx):
     if not (archive_write(ctx) and writes_production_archive(ctx)):
         return
     inplace = Q.select_frames(ctx['archive_root'], _cfg().paths.ARCHIVE_RUN, item.cell, item.stokes, run_launch(ctx)[0],
-                              supersedes(item))
+                              supersedes(item, f))
     if inplace:
         raise Refusal(f'{item.cell} {item.stokes}: {len(inplace)} archived search frame(s) this unit would replace are in place, '
                       f'e.g. {inplace[0]} - the quarantine stage moves them first (--stages quarantine,...); REFUSED before the '
@@ -1815,7 +1821,7 @@ def stage_detect(u, item, ctx, f):
     from exopipe.phase3.core import legacy
     from exopipe.phase3.core.record import NoInput, Refusal
     c = _cfg()
-    refuse_frames_in_place(item, ctx)             # before anything is copied or searched
+    refuse_frames_in_place(item, ctx, f)          # before anything is copied or searched
     label = ctx['label']
     tag = _utc_tag()
     attempt = os.path.join(ctx['attempts'], f'{item.cell}_{item.stokes}_{tag}')

@@ -21,8 +21,10 @@ under paths.OPS_ROOT (p3s5_state/frame_quarantine, :18), which v2 never writes. 
 record (its launch epoch); a round production used, or a round of another launch epoch, refuses (round_gate). The old
 p3s5_state manifests stay where they are, read only (the refactor chat's decision of 2026-11-27, cutover row 64 step 2).
 """
+import csv
 import fcntl
 import glob
+import io
 import json
 import math
 import os
@@ -152,6 +154,14 @@ def read_epoch_file(p):
     return x
 
 
+def read_round(path):
+    """A round's record. A file that cannot be read as one (empty, cut short) is a Refusal that names it, not a JSON error."""
+    try:
+        return K.read_json(path)
+    except (OSError, ValueError) as e:
+        raise Refusal(f'{path}: not a readable round record ({type(e).__name__}: {e}) - REFUSED') from e
+
+
 def round_gate(archive_root, round_name, launch, rdir, create=False):
     """A NEW round (the refactor chat's decision of 2026-11-27): the round's record in ``rdir`` names this launch epoch, or
     there is no record and no quarantine Run of that name in the archive (a Run without a v2 record is a round production
@@ -176,7 +186,7 @@ def round_gate(archive_root, round_name, launch, rdir, create=False):
                           f'this run {float(launch)} - one round per launch; a new launch needs a new round (launch date)')
         return rec
     if os.path.exists(rec_path):
-        return compare(K.read_json(rec_path))
+        return compare(read_round(rec_path))
     qroot = quarantine_root(archive_root, round_name)
     if os.path.lexists(qroot):
         raise Refusal(f'quarantine round {round_name}: {qroot} exists with no v2 round record ({rec_path}) - an earlier '
@@ -187,14 +197,24 @@ def round_gate(archive_root, round_name, launch, rdir, create=False):
     os.makedirs(rdir, exist_ok=True)
     rec = dict(want, created=K.utc(), host=os.uname()[1])
     try:
-        fd = os.open(rec_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        link_new(rec_path, rec)
     except FileExistsError:                       # a concurrent unit of the same launch wrote it first
-        return compare(K.read_json(rec_path))
-    with os.fdopen(fd, 'w') as fh:
-        json.dump(rec, fh, indent=1)
+        return compare(read_round(rec_path))
+    return rec
+
+
+def link_new(path, obj):
+    """Write ``obj`` (JSON) to a new file: whole or not at all, and never over another (FileExistsError). A writer killed on
+    the way leaves nothing at ``path``, at most its own temporary file beside it, which nothing reads."""
+    tmp = f'{path}.{os.uname()[1]}.{os.getpid()}.tmp'
+    with open(tmp, 'w') as fh:
+        json.dump(obj, fh, indent=1)
         fh.flush()
         os.fsync(fh.fileno())
-    return rec
+    try:
+        os.link(tmp, path)
+    finally:
+        os.unlink(tmp)
 
 
 def select_frames(archive_root, run_name, cell, stokes, launch, supersedes=None):
@@ -310,23 +330,29 @@ def begin_moves(rdir, cell, stokes, rows):
     p = moves_record(rdir, cell, stokes)
     if os.path.lexists(p):
         raise Refusal(f'{p} is there: moves of {cell} {stokes} were not finished - REFUSED')
-    tmp = f'{p}.{os.uname()[1]}.{os.getpid()}.tmp'
-    with open(tmp, 'w') as fh:
-        json.dump({'cell': cell, 'stokes': stokes, 'created': K.utc(), 'host': os.uname()[1], 'rows': rows}, fh, indent=1)
-        fh.flush()
-        os.fsync(fh.fileno())
     try:
-        os.link(tmp, p)                           # whole or not at all, and never over another
-    finally:
-        os.unlink(tmp)
+        link_new(p, {'cell': cell, 'stokes': stokes, 'created': K.utc(), 'host': os.uname()[1], 'rows': rows})
+    except FileExistsError as e:
+        raise Refusal(f'{p}: another unit began to move frames of {cell} {stokes} just now - REFUSED') from e
     return p
+
+
+def whole_lines(manifest):
+    """(the whole lines of a manifest, what follows its last line end), as bytes; the second is not empty when its writer
+    was killed in the middle of a row."""
+    if not os.path.exists(manifest):
+        return b'', b''
+    with open(manifest, 'rb') as fh:
+        data = fh.read()
+    n = data.rfind(b'\n') + 1
+    return data[:n], data[n:]
 
 
 def finish_moves(u, archive_root, round_name, launch, cell, stokes, out=None):
     """What an interrupted unit left (moves_record) in a round of this launch, brought to an end: a file that was moved and
     has no manifest row gets its one row, after its size and md5 are checked against the record; a file still in place is left
-    to the plan that follows. A file that is in neither place, or whose copy in quarantine differs from the record, refuses.
-    Returns the rows added."""
+    to the plan that follows. A manifest row cut short by the kill is taken off and its file listed again from the record. A
+    file that is in neither place, or whose copy in quarantine differs from the record, refuses. Returns the rows added."""
     added = []
     for rnd in launch_rounds(archive_root, round_name, out):
         rdir = round_records_dir(archive_root, rnd, out)
@@ -337,7 +363,8 @@ def finish_moves(u, archive_root, round_name, launch, cell, stokes, out=None):
         manifest = os.path.join(rdir, f'{cell}_{stokes}.csv')
         try:
             rows = K.read_json(p)['rows']
-            listed = {r['dest'] for r in K.read_csv(manifest)[1]} if os.path.exists(manifest) else set()
+            whole, torn = whole_lines(manifest)
+            listed = {r['dest'] for r in csv.DictReader(io.StringIO(whole.decode(), newline=''))}
             todo = [r for r in rows if os.path.lexists(r['dest']) and r['dest'] not in listed]
             gone = [r['path'] for r in rows if not os.path.lexists(r['dest']) and not os.path.lexists(r['path'])]
         except (KeyError, TypeError, ValueError) as e:
@@ -348,6 +375,14 @@ def finish_moves(u, archive_root, round_name, launch, cell, stokes, out=None):
             size, md5 = os.path.getsize(r['dest']), K.checksum(r['dest'], 'md5')
             if size != int(r['bytes']) or (r['md5'] and md5 != r['md5']):
                 raise Refusal(f"{r['dest']}: {size} bytes, md5 {md5}; its record {p} has {r['bytes']}, {r['md5']} - REFUSED")
+        if torn:                                  # the record holds this row in full: its file is in ``todo``
+            tmp = f'{manifest}.{os.uname()[1]}.{os.getpid()}.tmp'
+            with open(tmp, 'wb') as fh:
+                fh.write(whole)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, manifest)
+            u.note(f'{manifest}: a row cut short by an interrupted unit taken off, its file listed again: {torn!r}')
         with K.CsvAppender(manifest, K.sec().QUARANTINE_COLUMNS) as w:
             for r in todo:
                 # the rename's own time (the file's change time), not that of this listing
@@ -461,9 +496,8 @@ def quarantine_for_search(u, cell, stokes, launch, round_name, apply=False, arch
     moving = begin_moves(rdir, cell, stokes, rows) if rows else None      # on disk before the first move
     with K.CsvAppender(manifest, K.sec().QUARANTINE_COLUMNS) as w:
         for r in rows:
-            b, m, t = K.quarantine_move(r['path'], r['dest'], 'md5', what=f'{cell} {stokes}: quarantine')
-            if r['md5'] and m != r['md5']:
-                u.note(f"{r['path']}: md5 changed between plan and move ({r['md5']} -> {m}); recorded value is the move's")
+            b, m, t = K.quarantine_move(r['path'], r['dest'], 'md5', what=f'{cell} {stokes}: quarantine',
+                                        planned=(r['bytes'], r['md5']))
             w.write(dict(r, bytes=b, md5=m, moved_at=t))
     if moving:
         os.unlink(moving)
@@ -482,7 +516,7 @@ def newest_round_epoch():
     for d in sorted(glob.glob(K.expand(K.sec().SEARCH_QUARANTINE_RECORDS_DIR, run=q.RUN_PREFIX + '*'))):
         rp, fp = os.path.join(d, q.ROUND_RECORD), os.path.join(d, os.path.basename(lf))
         if os.path.exists(rp):
-            found.append((record_epoch(K.read_json(rp), rp), rp))
+            found.append((record_epoch(read_round(rp), rp), rp))
         if os.path.lexists(fp):
             found.append((read_epoch_file(fp), fp))
     if os.path.lexists(lf):
@@ -560,9 +594,9 @@ def begin_launch(u, epoch=None, retire=False, apply=False):
                           f'UTC date would share a quarantine round; REFUSED')
         odir = round_records_dir(arch, ornd)
         orec = os.path.join(odir, q.ROUND_RECORD)
-        if os.path.exists(orec) and record_epoch(K.read_json(orec), orec) != old:
-            raise Refusal(f'begin-launch: the round record {orec} names launch epoch '
-                          f'{K.read_json(orec).get("launch_epoch")}, the launch file {old} - REFUSED')
+        oepoch = record_epoch(read_round(orec), orec) if os.path.exists(orec) else old
+        if oepoch != old:
+            raise Refusal(f'begin-launch: the round record {orec} names launch epoch {oepoch}, the launch file {old} - REFUSED')
         plan['retired_to'] = os.path.join(odir, os.path.basename(p))
         if os.path.lexists(plan['retired_to']):
             raise Refusal(f'begin-launch: {plan["retired_to"]} exists - the launch of round {ornd} was retired already; '

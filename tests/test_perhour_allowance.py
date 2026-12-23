@@ -172,9 +172,10 @@ def g_search_deep(path):                  # search --tier deep gate G3 (lib/sear
     c = CFG
     keep = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT,
             c.archive.SEARCH_QUARANTINE_RECORDS_DIR)
-    try:                                  # the search's own production roots: here the probed path, so only --out decides
-        c.search_run.PRODUCTION_WORK_ROOT = c.search_run.PRODUCTION_ATTEMPT_ROOT = c.paths.PHASE3_ARCHIVE_ROOT = path
-        c.archive.SEARCH_QUARANTINE_RECORDS_DIR = os.path.join(path, 'round')
+    try:                                  # the search's own production roots: here the probed path, so only --out decides; the
+        c.search_run.PRODUCTION_WORK_ROOT = c.search_run.PRODUCTION_ATTEMPT_ROOT = path          # archive and the records of
+        c.paths.PHASE3_ARCHIVE_ROOT = os.path.join(path, 'archive')      # its quarantine beside it (an --out is never in them)
+        c.archive.SEARCH_QUARANTINE_RECORDS_DIR = os.path.join(path, 'records', 'round')
         from exopipe.phase3.core.record import Refusal
         try:
             mode = DS.gate_g3(path)
