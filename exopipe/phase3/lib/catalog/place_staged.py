@@ -335,15 +335,14 @@ class Copy:
 
     def entries(self):
         """[(kind or 'as_built', path in its tree, 'file' | 'dir' | 'link', source, link target)]: the unit records last."""
-        from exopipe.phase3.lib.search.sublst_switch import walk
         out = []
-        for rel, typ, st, target in walk(self.D):
+        for rel, typ, target in listing(self.D):
             src, top = os.path.join(self.D, rel), rel.split(os.sep)
             kind = 'catalog'
             if top[0] == '_side':
                 name = top[1] if len(top) > 1 else None
                 if name is None or name in self.empty:
-                    if typ != 'dir' and (st.st_size or len(top) > 2):
+                    if typ != 'dir' and (len(top) > 2 or os.lstat(src).st_size):
                         raise refusal(f'{src} is not empty: not a finished build')
                     continue
                 if name in self.side:
@@ -455,6 +454,25 @@ def put(dst, b, src, may_write):
     return got
 
 
+def listing(root):
+    """[(path under ``root``, 'file' | 'dir' | 'link' | 'other', link target)] of every entry, links not followed, sorted: from
+    the directories alone, no file is asked for its size or times."""
+    out, stack = [], ['']
+    while stack:
+        rel = stack.pop()
+        with os.scandir(os.path.join(root, rel)) as it:
+            for e in it:
+                r, target = os.path.join(rel, e.name), ''
+                typ = ('link' if e.is_symlink() else 'dir' if e.is_dir(follow_symlinks=False)
+                       else 'file' if e.is_file(follow_symlinks=False) else 'other')
+                if typ == 'link':
+                    target = os.readlink(e.path)
+                elif typ == 'dir':
+                    stack.append(r)
+                out.append((r, typ, target))
+    return sorted(out)
+
+
 def read_ahead(entries):
     """(entry, its bytes or None for a directory or link) in the order given, READERS files read at a time, a few ahead."""
     def read(e):
@@ -476,7 +494,6 @@ def copy_all(cp, moved):
     """Every entry of the build at its place (the journal's tree, or production once the directory was renamed); the manifest's
     rows. What a stopped run left under a temporary name is removed; any other extra entry refuses."""
     from exopipe.phase3.core import placement, record, tempnames
-    from exopipe.phase3.lib.search.sublst_switch import walk
     lay, man, keep = cp.lay, [], collections.defaultdict(set)
     base = {k: lay['final' if moved[k] else 'temp'][k] for k in KINDS}
     base['as_built'] = lay['built']
@@ -509,7 +526,7 @@ def copy_all(cp, moved):
             cp.fps[row['path']] = (record.fingerprint(src), record.fingerprint(dst))
         man.append(dict(row, how=how, sha256_source=_sha(b), sha256=sha, bytes=len(new)))
     for kind, d in base.items():
-        for rel, typ, _st, _t in walk(d):
+        for rel, typ, _t in listing(d):
             if rel in keep[kind]:
                 continue
             if typ == 'file' and tempnames.tail().search(rel) and not moved.get(kind):
