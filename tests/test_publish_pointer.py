@@ -1753,8 +1753,16 @@ def test_design_b_labels():
             scans.append((pg.key, R, tier))
             return types.SimpleNamespace(hits=[], summary=lambda: 'stand-in: 0 rows')
 
+        def lock_held():
+            with open(sublst_build.build_lock_path(plan)) as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    return True
+            return False
+
         def switch(*a, **k):
-            held.append([os.path.exists(sublst_build.build_lock_path(plan)), k.get('owe')])
+            held.append([lock_held(), k.get('owe'), 'P3b' in shown(first.run)[0]])
             return real_switch(*a, **k)
 
         def back(vid):
@@ -1774,9 +1782,9 @@ def test_design_b_labels():
             u = back(first.vid)
             ok, why = content(U)
             check('the way back to the run adopted by the first switch: served again, its content as sealed, under the build '
-                  'lock, the exclusion gate asked for the sub-LST tier, nothing owed',
+                  'lock, its labels in it before the pointer moves, the exclusion gate asked for the sub-LST tier, nothing owed',
                   u.status == 'done' and u.name == 'sublst_Run_SLSTB_switch_to' and versions.served(U).vid == first.vid and ok
-                  and held == [[True, None]] and versions.owed_catchup(U) is None
+                  and held == [[True, None, True]] and versions.owed_catchup(U) is None
                   and set(scans) == {('V', first.run, 'sublst')}, (u.status, u.reason, why, held, scans))
             check('... with the labels given on the pages of both later versions, once each, the newest last: no carried line, '
                   'no retract of a carry, no label older than its version', shown(U) == (
