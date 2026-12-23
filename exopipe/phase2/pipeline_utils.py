@@ -124,16 +124,10 @@ def calculate_spwmap(ms_path, caltable_path, logger=None):
 
 # --- CALIBRATION ---
 def apply_calibration(ms_path, bp_table, xy_table, logger):
-    try:
-        with pt.table(os.path.join(ms_path, "SPECTRAL_WINDOW"), ack=False) as t:
-            freqs = t.getcol("CHAN_FREQ").ravel()
-            max_freq_hz = np.max(freqs)
-        if max_freq_hz > 85e6:
-            logger.info(f"Flagging frequencies > 85 MHz in {os.path.basename(ms_path)}...")
-            flagdata(vis=ms_path, mode='manual', spw='*:85.0~100.0MHz', flagbackup=False)
-    except Exception as e:
-        logger.warning(f"Could not check frequencies for >85MHz flagging: {e}")
-
+    # No channel is flagged by its frequency here. Until 2026-12-23 every channel at or above 85 MHz was, which took 20 of the
+    # 48 channels of the 82 MHz subband (82.34-86.84 MHz). Gregg 2026-12-23: "The reason the 82 MHz subband has no data for
+    # 40% of the subband is simply because it is flagged in the pipeline because it is noisy. That step should be disabled"
+    # (ledger RULING-20261223-GREGG-DISABLE-85-100MHZ-FLAG-82MHZ-SUBBAND).
     # FIX: direct call (was broken as utils.calculate_spwmap in Gemini version)
     bp_map = calculate_spwmap(ms_path, bp_table, logger)
     xy_map = calculate_spwmap(ms_path, xy_table, logger)
