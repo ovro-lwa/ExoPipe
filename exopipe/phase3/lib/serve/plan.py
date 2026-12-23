@@ -127,6 +127,12 @@ class Page:
             self.run_name = c['run']
             self.root_src = os.path.join(run_root(self.tier), self.run_name)
             self.root = os.path.join(plan.out, self.tier, self.run_name) if plan.parity else self.root_src
+            if c.get('version') == 'adopted':   # pinned to its run's ADOPTED version, at that version's fixed path
+                from exopipe.phase3.lib.serve import versions
+                fixed = versions.adopted_run(self.root)
+                self.unpinned = None if fixed else (f'{self.root} is a pointer without one adopted version: the page '
+                                                    f'is pinned to its adopted legacy run (serve.PAGES version)')
+                self.root = fixed or self.root
         elif self.program in ('jupiter', 'http'):
             self.run_name = key
             self.root = self.root_src = _CFG().serve.JUPITER_ROOTS[c['root']]

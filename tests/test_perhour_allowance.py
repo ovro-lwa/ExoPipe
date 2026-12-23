@@ -527,7 +527,10 @@ def test_a_keyed_run_never_repoints_a_path():
                                             'search.RUN_LABEL', 'catalog_sublst.ARM', 'catalog_sublst.SFX_19H_LEGACY',
                                             'catalog_sublst.LABEL', 'serve.RUN_NAME', 'pages_sublst.CODE_TREE',
                                             'pages_sublst.NIGHT_BASE_RUNS', 'pages_sublst.NIGHT_TIE',
-                                            'pages_sublst.NIGHT_OUT', 'photometry_frames.SRC_RUN_DIR'}
+                                            'pages_sublst.NIGHT_OUT',
+                                            'serve.SUBLST_BUILD_SUFFIX', 'serve.COALESCE_SLOT_DIR',
+                                            'serve.SUBLST_LST_RUN', 'serve.SUBLST_LST_RUN_GLOB',
+                                            'photometry_frames.SRC_RUN_DIR'}
     assert set(CLI.KEYED_GATE_KEYS) == {'pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PINNED',
                                         'pages_sublst.SHARD_FAILURE', 'pages_sublst.FRESH_RUN_DIR',
                                         'pages_sublst.WIPE_CANDIDATES', 'pages.PAGE_SETS', 'pages.STAGES',
@@ -639,9 +642,9 @@ def test_as_committed_only_the_entered_keys_open():
     assert CFG.search_sublst.ARM == 'B' and CFG.search_sublst.PUBLISH_SUBDIR == 'search_{arm}'
     chain_logs = tuple(os.path.join(CFG.paths.OPS_ROOT, f'sublst_catalog_chain_{x}.log')
                        for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B'])   # the frozen-state rebuild's
-    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {'frames:sublst:epoch': (MT.nonmember_file(),),
-                                                             'catalog:sublst:rebuild': chain_logs,
-                                                             'catalog:sublst:tablefilter': chain_logs}
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {
+        'frames:sublst:epoch': (MT.nonmember_file(),), 'catalog:sublst:rebuild': chain_logs,
+        'catalog:sublst:tablefilter': chain_logs}
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:rebuild') == (
         CFG.catalog_sublst.CAT_ROOT, os.path.join(os.path.dirname(CFG.catalog_sublst.CAT_ROOT), 'sublst_heavy.lock'))
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:tablefilter') == (
@@ -1412,7 +1415,7 @@ def test_the_deep_switch_keys():
     assert {k: v for k, v in CLI.BACKFILL_FIXED_ARGS.items() if ':sublst:' not in k} == {
         k: CLI.DEEP_SWITCH_FIXED for k in SWITCH_FORMS}
     assert all(':sublst:' in k for k in CLI.BACKFILL_KEY_FREE_ARGS)
-    assert CLI.BACKFILL_PRESENCE_ARGS == {'serve:deep:switch-to': ('switch_to',)}
+    assert CLI.BACKFILL_PRESENCE_ARGS == {k: ('switch_to',) for k in ('serve:deep:switch-to', 'serve:sublst:switch-to')}
     for k, form in SWITCH_FORMS.items():
         assert backfill_key_of(form) == k, (k, backfill_key_of(form))
         assert key_of(form) is None, k                                                    # not a per-hour chain step
@@ -1532,8 +1535,8 @@ def test_a_command_has_one_key_and_never_another_tiers():
         {'catalog:sublst:audit'}
 
 
-def test_a_deep_publish_key_needs_its_way_back():
-    """config.shared.check_deep_way_back, at every load of the configuration (paths.VALIDATE): a key that publishes the deep run
+def test_a_publish_key_needs_its_way_back():
+    """config.shared.check_way_back, at every load of the configuration (paths.VALIDATE): a key that publishes the deep run
     or its pages is entered only beside the two commands of its way back, --switch-to and --stages restore-pages, each with its
     roots; and the commands a publish prints (lib/serve/retired.rollback) are exactly those two, open where they write."""
     import shlex
@@ -1555,6 +1558,16 @@ def test_a_deep_publish_key_needs_its_way_back():
             return str(e)
         finally:
             CFG.paths.PRODUCTION_WRITES_ALLOWED = saved
+    sublst = dict(shared.SUBLST_WAY_BACK_ROOTS)                        # the sub-LST cumulative's: one command, four roots
+    assert set(shared.SUBLST_PUBLISH_KEYS) == {'serve:sublst:replace', 'serve:sublst:epoch'} and set(sublst) == {
+        'serve:sublst:switch-to'} and set(sublst['serve:sublst:switch-to']) < set(shared._SERVE_SUBLST_ROOTS)
+    for k in shared.SUBLST_PUBLISH_KEYS:
+        roots = sublst['serve:sublst:switch-to']
+        for less in ({}, {'serve:sublst:switch-to': roots[:3]}, {'serve:sublst:switch-to': ()}, back):
+            assert f'{k} is entered without its way back: serve:sublst:switch-to must open' in (
+                loads(dict(less, **{k: shared._SERVE_SUBLST_ROOTS})) or ''), (k, less)
+        assert loads(dict(sublst, **{k: shared._SERVE_SUBLST_ROOTS})) is None, k
+    assert loads(sublst) is None
     for k in shared.DEEP_PUBLISH_KEYS:
         pub = {k: (CFG.paths.TRANSIENTS_ROOT,)}
         why = loads(pub) or ''
@@ -1631,12 +1644,12 @@ def test_the_install_lock_and_the_merge_log_under_ops():
     src = inspect.getsource(SB)
     i = src.index("log = os.path.join(scripts.ops_root(), 'sublst_cumulative.log')")
     j = src.index('if not plan.parity and not _CFG().run_writes_allowed(log):', i)
-    assert j < src.index("scripts.run('sublst_cumulative'", i) and j < src.index('shutil.rmtree(B)', i)
+    assert j < src.index("scripts.run('sublst_cumulative'", i) and j < src.index('remove_stale_build(B)', i)
     log = os.path.join(CFG.paths.OPS_ROOT, 'sublst_cumulative.log')
     with allowance(key='serve:sublst:epoch'):
         assert not CFG.run_writes_allowed(log)
     with allowance(ops_files={'serve:sublst:epoch': (log,)}, key='serve:sublst:epoch'):
-        assert CFG.run_writes_allowed(log)
+        assert CFG.run_writes_allowed(log) and not CFG.run_writes_allowed(log + '.1')
 
 
 # ---- 5. injected ----------------------------------------------------------------------------------------------------------
@@ -1771,7 +1784,7 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_the_deep_photometry_key,
          test_the_deep_rebase_key,
          test_the_deep_switch_keys, test_a_command_has_one_key_and_never_another_tiers,
-         test_a_deep_publish_key_needs_its_way_back,
+         test_a_publish_key_needs_its_way_back,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
          test_the_ten_minute_size_rule_of_the_chain, test_the_tenmin_allnights_key, test_the_tenmin_omit_splice_key,

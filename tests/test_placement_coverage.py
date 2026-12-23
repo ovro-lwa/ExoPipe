@@ -154,6 +154,7 @@ EXCEPTIONS = {
     ('lib/serve/versions.py', '_adopt', 'os.rename'): (1, MOVED_DIR + ' (a served run adopted as a version)'),
     ('lib/serve/versions.py', 'switch', 'os.replace'): (
         1, 'stays bare: the served pointer, a symlink (placement follows symlinks)'),
+    ('lib/serve/versions.py', '_write_pointer', 'os.replace'): (1, 'stays bare: the served pointer, as in switch'),
     ('lib/serve/versions.py', 'discard', 'os.rename'): (1, MOVED_DIR + ' (a version renamed out before its deletion)'),
     ('lib/serve/versions.py', '_to_work', 'os.rename'): (1, MOVED_DIR + ' (a legacy run moved to its work directory)'),
     ('lib/serve/versions.py', '_unwork', 'os.rename'): (1, MOVED_DIR + ' (the work directory moved back)'),

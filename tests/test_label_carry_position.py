@@ -554,6 +554,137 @@ def test_the_criterion_is_the_groupings():
         assert len(got[0]) == n and got[1] == near, (k, v, got)
 
 
+def way_back(labels, conflicts_=(), J='judgements_I'):
+    """({page id: its verdict on the restored pages}, the report, the refusals, the lines the restored journal took, P's run,
+    R's run) of the labels given on the pages of version P, which R, the version restored, takes (journals.place_posted)"""
+    d = tempfile.mkdtemp(dir=TOP)
+    P, R = f'{d}/Run_NEW', f'{d}/Run_OLD'
+
+    def rows(*rr):                                         # (a fifth field: the Dec of the detections, when not the row's)
+        return [(n, n, '55MHz', ra, dec, 20.0, 9.0, [(f'I1_10h_2025-01-{day:02d}T0{day % 6}_55MHz_0001', ra, (*at, dec)[0])
+                                                     for day in days]) for n, ra, dec, days, *at in rr]
+    catalogs(f'{R}/source_catalogs_I', rows(
+        ('J1000+1000', 150.0, 10.0, [1]), ('J1100+1000', 165.0, 10.0, [2]), ('J1100+1003', 165.0, 10.05, [3]),
+        ('J1200+1000', 180.0, 10.0, [4]), ('J1300+1000', 195.0, 10.0, [5]), ('J1400+0959', 210.0, 9.99, [6]),
+        ('J1400+1001', 210.0, 10.01, [7]), ('J1500+1000', 225.0, 10.0, [8]), ('J1700+1000', 255.0, 10.0, [9, 10]),
+        ('J1800+1010', 270.0, 10.17, [13], 10.08), ('J1900+1000', 285.0, 10.1, [19], 10.05),
+        ('J2000+1000', 300.0, 10.08, [20], 10.04)), 'identity_id')
+    catalogs(f'{P}/source_catalogs_I', rows(
+        ('J1000+1000', 150.0, 10.0, [1, 11]), ('J1100+1000', 165.0, 10.05, [12]), ('J1200+1000', 180.0, 10.05, [14]),
+        ('J1300+1001', 195.0, 10.01, [5, 15]), ('J1400+1000', 210.0, 10.0, [6, 7]), ('J1600+1000', 240.0, 10.0, [16]),
+        ('J1700+1000', 255.0, 10.005, [9]), ('J1700+0959', 255.0, 9.995, [10]), ('J1800+1000', 270.0, 10.0, [13], 10.08),
+        ('J1900+1000', 285.0, 10.0, [19], 10.05), ('J2000+1000', 300.0, 10.0, [20], 10.04)), 'identity_id')
+    for run, name, recs in ((R, 'judgements', [label('J1300+1000', 'FP', 'old', ts='2026-11-01T00:00:00Z')]),
+                            (P, 'judgements', labels), (P, 'merge_conflicts', conflicts_)):
+        os.makedirs(f'{run}/{J}', exist_ok=True)
+        with open(f'{run}/{J}/{name}.jsonl', 'a') as f:
+            f.write(''.join(json.dumps(r) + '\n' for r in recs))
+    before = open(f'{R}/{J}/judgements.jsonl').read()
+    lines, report, lost = journals.place_posted(P, R, '2026-12-24T00:00:00Z', [J, 'judgements_V'])
+    assert open(f'{R}/{J}/judgements.jsonl').read() == before, 'placing wrote'
+    n = journals.append_posted(P, R, [J, 'judgements_V'], lines)
+    after = open(f'{R}/{J}/judgements.jsonl').read()
+    assert after.startswith(before) and n.get(J, 0) == len(after.splitlines()) - 1, n
+    assert not any(journals.append_posted(P, R, [J], journals.place_posted(P, R, '2026-12-24T00:00:00Z', [J])[0]).values())
+    assert open(f'{R}/{J}/judgements.jsonl').read() == after, 'repeated: a line twice'
+    state = {k: (r['judge_confidence'], r['judge_fp_reason']) for k, r in GS._latest_state(f'{R}/{J}/judgements.jsonl').items()}
+    return state, report.get(J, {}), lost, [json.loads(x) for x in after.splitlines()[1:]], P, R
+
+
+def given(sid, conf, reason='', dec='10.0', **k):
+    """a label given on P; its stored position is the row's"""
+    return label(sid, conf, reason, str(15.0 * int(sid[1:3])), dec, ts='2026-12-24T01:00:00Z', **k)
+
+
+OLD_ROW = {'J1300+1000': ('FP', 'old')}
+
+
+def test_the_way_back_same_name():
+    """the same name reaches the same source, or the source at its position, never another source of that name"""
+    a, b, c = given('J1000+1000', 'real'), given('J1100+1000', 'real', dec='10.05'), given('J1200+1000', 'FP', 'x', dec='10.05')
+    state, report, lost, got, P, _R = way_back([a, b, c])
+    assert state == {'J1000+1000': ('real', ''), 'J1100+1003': ('real', ''), **OLD_ROW} and not lost, (state, lost)
+    assert got[0] == a and got[1] == dict(b, source_id='J1100+1003', carried_from_source='J1100+1000',
+                                          carried_from_run='Run_NEW'), got
+    assert report == {'J1100+1000': dict(label='real', rows=['J1100+1003'], lines=[]),
+                      'J1200+1000': dict(label='FP', rows=[], lines=[json.dumps(c)])}, report
+    for conf in GS.REAL_VERDICTS:                          # the source of that name in R is 3 arcmin away: another one
+        state, _r, lost, got, P, _R = way_back([given('J1200+1000', conf, dec='10.05')])
+        assert state == OLD_ROW and got == [] and lost == [
+            f'J1200+1000 ({conf}) of {P}/judgements_I/judgements.jsonl: no page row'], (state, lost)
+
+
+def test_the_way_back_renamed_row():
+    """a renamed row, by its detections (its position alone would not do: the label stores none); a retraction goes with it"""
+    x = dict(given('J1300+1001', 'real', 'n'), src_ra='', src_dec='')
+    state, report, lost, got, _P, _R = way_back([x])
+    assert state == {'J1300+1000': ('real', 'n')} and not lost and report['J1300+1001']['rows'] == ['J1300+1000'], (state, lost)
+    state, report, lost, got, _P, _R = way_back([x, retract('J1300+1001')])
+    assert state == {} and not lost and got[1]['retract_carried_from_run'] == 'Run_NEW' and 'carried_from_run' not in got[1], got
+    assert report['J1300+1001']['label'] == 'retracted', report
+
+
+def test_the_way_back_ambiguous_or_nowhere():
+    """a label whose detections two rows of R hold, or that no row of R shows: a real-type one refuses, by name; another is kept
+    in R's journal, on no page; what the next build's carry wrote and what is older than the version stay behind"""
+    for sid, words in (('J1400+1000', '2 page rows (J1400+0959, J1400+1001)'), ('J1600+1000', 'no page row')):
+        x = given(sid, 'lean-real')
+        state, report, lost, _got, P, _R = way_back([x])
+        assert lost == [f'{sid} (lean-real) of {P}/judgements_I/judgements.jsonl: {words}'], lost
+        y = given(sid, 'FP', 'y')
+        state, report, lost, got, _P, _R = way_back([x, y])  # the last label counts
+        assert not lost and got == [x, y] and state == {sid: ('FP', 'y'), **OLD_ROW}, (lost, got)
+        assert report == {sid: dict(label='FP', rows=[] if sid == 'J1600+1000' else ['J1400+0959', 'J1400+1001'], lines=[])}, report
+        assert not way_back([x, retract(sid)])[2]
+        c = dict(ts='2026-12-24T02:00:00Z', origin='post', source_id=sid, group_identity_id='', verdicts=[
+            dict(judge_confidence='real', source='A', ts='1'), dict(judge_confidence='FP', source='B', ts='2')])
+        assert way_back([], [c])[2][0].startswith(f'{sid} (real|FP) of ') and not way_back([], [c, dict(c, verdicts=[])])[2]
+    for x in (given('J1600+1000', 'real', carried_from_run='Run_OLD'), dict(given('J1600+1000', 'real'), ts='2026-12-01T00:00:00Z'),
+              dict(retract('J1300+1001'), retract_carried_from_run='Run_OLD')):
+        state, report, lost, got, _P, _R = way_back([x])
+        assert (state, report, lost, got) == (OLD_ROW, {}, [], []), (state, report, lost, got)
+
+
+def test_the_way_back_two_pages_one_row():
+    """two page rows of P that are one row of R: different verdicts with a real-type one refuse, whichever came last and also when
+    the real one was carried to P; the way out, a retraction of one of them, leaves the other; equal ones pass"""
+    a, b, Y = 'J1700+1000', 'J1700+0959', 'J1700+1000'
+    carried = lambda s: given(s, 'real', carried_from_run='Run_OLD')                          # noqa: E731
+    for labels in ([given(a, 'real'), given(b, 'FP')], [given(b, 'FP'), given(a, 'real')], [given(a, 'FP'), given(b, 'lean-real')],
+                   [carried(a), carried(b), given(b, 'FP')], [given(a, 'real'), given(b, 'lean-real')]):
+        lost = way_back(labels)[2]
+        assert lost and all('the page row J1700+1000, with another label than J1700+' in x for x in lost), (labels, lost)
+        for s, other in ((a, b), (b, a)):
+            state, report, lost, _got, _P, _R = way_back(labels + [retract(s)])
+            want = [r['judge_confidence'] for r in labels if r['source_id'] == other][-1]
+            if any(r['source_id'] == other and 'carried_from_run' not in r for r in labels):
+                assert state[Y][0] == want and not lost, (labels, s, state, lost)
+            else:                                              # the other's label is R's own: nothing is appended
+                assert not lost and _got == [], (lost, _got)
+    c = dict(ts='2026-12-24T02:00:00Z', origin='post', source_id=a, group_identity_id='', verdicts=[
+        dict(judge_confidence='real', source='A', ts='1'), dict(judge_confidence='FP', source='B', ts='2')])
+    assert way_back([given(b, 'FP')], [c])[2]
+    for v in ('real', 'FP'):
+        state, report, lost, _got, _P, _R = way_back([given(a, v), given(b, v)])
+        assert state == {Y: (v, ''), **OLD_ROW} and not lost and report[b]['rows'] == [Y], (state, lost)
+    state, _r, lost, _got, _P, _R = way_back([given(a, 'FP', 'x'), given(b, 'FP', 'y')])          # no real-type one: the later
+    assert state[Y] == ('FP', 'y') and not lost, (state, lost)
+
+
+def test_the_way_back_far_from_its_page():
+    """a label that lands, by a detection both pages hold, on a row more than 5 arcmin from its page is carried and named with
+    both positions and that detection, also when the row has the same id; one 4.8 arcmin away is not named"""
+    a, b, c = (given(s, 'real') for s in ('J1800+1000', 'J1900+1000', 'J2000+1000'))
+    state, report, lost, got, _P, _R = way_back([a, b, c])
+    assert not lost and got[1:] == [b, c] and state == {'J1800+1010': ('real', ''), 'J1900+1000': ('real', ''),
+                                                        'J2000+1000': ('real', ''), **OLD_ROW}, (state, lost, got)
+    assert report == {
+        'J1800+1000': dict(label='real', rows=['J1800+1010'], lines=[], apart=dict(
+            label_at=[270.0, 10.0], row_at=[270.0, 10.17], arcmin=10.2, detections=['I1_10h_2025-01-13T01_55MHz_0001'])),
+        'J1900+1000': dict(label='real', rows=['J1900+1000'], lines=[], apart=dict(
+            label_at=[285.0, 10.0], row_at=[285.0, 10.1], arcmin=6.0, detections=['I1_10h_2025-01-19T01_55MHz_0001']))}, report
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_') and callable(f)]
     for n, f in tests:

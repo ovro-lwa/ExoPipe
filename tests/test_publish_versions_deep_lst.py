@@ -1404,7 +1404,7 @@ def test_switch_to():
                 ('a Stokes', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', v1.vid, '--stokes', 'V'], '--stokes given'),
                 ('an empty value', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', ''], 'names no version (an empty value)'),
                 ('a blank value', ['--tier', 'deep', '--run', 'P3SX', '--switch-to', ' '], 'names no version (an empty value)'),
-                ('another tier', ['--tier', 'sublst', '--switch-to', v1.vid], 'is the deep tier\'s')):
+                ('another tier', ['--tier', 'snapshot', '--switch-to', v1.vid], 'is the deep and the sub-LST tier\'s')):
             with patch((planmod, 'make', make)):
                 why = refuses(runs_as, lambda run: step.run(cmd(*argv), run))
             check(f'--switch-to with {what}: refused before the plan is made', why and words in why and not made

@@ -16,12 +16,16 @@
                               placed as a new version of U and U switched to it (lib/serve/versions.py, sublst_build)
   append_between              sublst_cumulative.sh:108-120 (lines journalled on the old servers between copy and swap)
   merge_old_first             the same lines put before those the new run's pages wrote since (a catch-up made late)
-Each of the last three takes every file of serve.LABEL_FILES of a labels directory: the journal and merge_conflicts.jsonl.
+  place_posted                the way back of the cumulative: where the labels given on a later version's own pages belong
+  append_posted               in an earlier version, by their detections, else by position; and those lines appended
+Each of the last four takes every file of serve.LABEL_FILES of a labels directory: the journal and merge_conflicts.jsonl.
 """
+import calendar
 import csv
 import json
 import os
 import shutil
+import time
 
 from exopipe.phase3.core import placement
 from exopipe.phase3.core.record import Refusal
@@ -304,9 +308,119 @@ def merge_old_first(P, U, journals=None):
     return _merge(P, U, journals, order)
 
 
-def _merge(P, U, journals, order):
+APART_ARCMIN = 5.0              # the way back names each label whose row in the earlier version is farther than this from its page
+
+
+def _page_positions(cat_dirs):
+    """{page id: (RA, Dec) in deg}: the position each page of the catalogue directories shows, its largest-S/N band row's"""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    best = {}
+    for r in (r for d in cat_dirs for r in GS._survivor_rows(d).values()):
+        snr = abs(float(r['best_snr']))
+        if snr > best.get(GS._page_id(r), (-1.0,))[0]:
+            best[GS._page_id(r)] = (snr, float(r['ra']), float(r['dec']))
+    return {k: v[1:] for k, v in best.items()}
+
+
+def place_posted(P, R, since, journals):
+    """THE WAY BACK of the sub-LST cumulative, read only: where the labels GIVEN ON the pages of version P (served since UTC
+    ``since``) belong in the earlier version R. The lines a design-B carry wrote into P (carried_from_run,
+    retract_carried_from_run) stay behind: they are R's own labels under P's page ids, and a retract among them, for a conflict
+    in P, would take a label of R away.
+    A page id may name another source in R. So a label goes where the switch's own carry would put it: to the page row of R
+    that holds the detections of its page row in P (grouping_stage._Matcher: same band, LST and date, within half a beam); when
+    R holds none of them, to the page row at its stored position (grouping_stage.rows_at: astrometry.identity_association). A
+    line keeps its text when that row has the same id, else it takes the row's id and says where it comes from. A label that
+    reaches no row of R, or several, is not placed: its line is kept in R's journal when its id is no page row of R (it shows
+    on no page, and the next build's carry looks for its row by position), else only in the report, for there it would show on
+    another source. Several page rows of P can be one row of R, which shows one label: verdicts that differ, a real-type one
+    among them (carried to P or given there), are not placed for the later to replace the other, they are reported as
+    unplaced; and a retraction on one of those pages takes no label of another away.
+    Returns ({journal: {line: the line R gets, or None}}, {journal: {page id: dict(label, rows, lines not kept)} of those not
+    simply kept}, [the real-type labels among the unplaced ones, in words]). A detection both pages hold can lie far from the
+    position either page shows: a label that lands on a row more than APART_ARCMIN from its page is in the report, whatever its
+    id, with ``apart``: dict(label_at, row_at: the two positions, RA and Dec in deg; arcmin; detections: those they share, []
+    when the row was found by position)."""
+    from exopipe.phase3.core import astrometry
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from_ = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(calendar.timegm(time.strptime(since, '%Y-%m-%dT%H:%M:%SZ')) - 600))
+    out, report, lost, pages = {}, {}, [], {}
+    for J in journals:
+        path = os.path.join(P, J, 'judgements.jsonl')
+        recs = {x: json.loads(x) for name in _S().LABEL_FILES for x in _lines(os.path.join(P, J, name))}
+        recs = {x: r for x, r in recs.items() if not ('carried_from_run' in r or 'retract_carried_from_run' in r
+                                                      or str(r.get('ts') or since) < from_)}
+        if not recs:                                       # (10 minutes: a label's time is its sending, not its writing)
+            continue
+        S = _sublst_stokes(J)
+        if S not in pages:
+            there = _sublst_old_members(R, S)
+            pages[S] = (_sublst_old_members(P, S), set(there),
+                        GS._Matcher([dict(d, page=pg) for pg, dets in there.items() for d in dets]),
+                        _page_positions(_sublst_old_catalogs(P, S)), _page_positions(_sublst_old_catalogs(R, S)))
+        old, there, match, at_P, at_R = pages[S]
+        final = GS.read_journal(None, lines=_lines(path))
+        open_ = GS._open_conflicts(path, final)
+        last = {}                                          # page id -> its last label given on P that holds a position
+        for r in recs.values():
+            if r.get('src_ra') or r.get('source_id') not in last:
+                last[r.get('source_id')] = r
+        held = {s0: ([final[s0]] if s0 in final else []) + (open_.get(s0) or {}).get('verdicts', [])
+                for s0 in (*last, *(s for s in (*final, *open_) if s not in last))}
+        given = set(last)                                  # the other judged pages of P: what a row of R shows of them counts
+        last.update({s0: final.get(s0) or open_[s0] for s0 in held if s0 not in given})
+        rows = {s0: sorted({n['page'] for d in old.get(s0, ()) for n in match(d)}) for s0 in last}
+        far = {s0: r for s0, r in last.items() if not rows[s0]}
+        for s0, (found, _near) in (GS.rows_at(far, _sublst_old_catalogs(R, S)) if far else {}).items():
+            rows[s0] = [x['position_row'] for x in found]
+        beside = {s0: [s for s in held if s != s0 and held[s] and rows[s0][0] in rows[s]] if len(rows[s0]) == 1 else []
+                  for s0 in given}                         # the other judged pages of P that are the same row of R
+        apart = {}
+        for s0 in (s for s in given if len(rows[s]) == 1 and (held[s] or not beside[s])):
+            a = at_P.get(s0) or (float(last[s0]['src_ra']), float(last[s0]['src_dec']))
+            sep = float(astrometry.sep_arcmin(*a, *at_R[rows[s0][0]]))
+            if not sep <= APART_ARCMIN:
+                apart[s0] = dict(label_at=list(a), row_at=list(at_R[rows[s0][0]]), arcmin=round(sep, 2), detections=[
+                    d['cand_id'] for d in old.get(s0, ()) if any(n['page'] == rows[s0][0] for n in match(d))])
+        out[J] = {}
+        for x, r in recs.items():
+            s0 = r.get('source_id')
+            if beside[s0] and not held[s0]:                # retracted: the row keeps the label of the other page
+                out[J][x] = None
+            elif len(rows[s0]) != 1:
+                out[J][x] = None if s0 in there else x
+            elif rows[s0] == [s0]:
+                out[J][x] = x
+            else:                                          # (no time of its own: a repeated way back finds the line there)
+                mark = 'retract_carried_from_run' if r.get('action') == 'retract' else 'carried_from_run'
+                out[J][x] = json.dumps(dict(r, source_id=rows[s0][0], carried_from_source=s0,
+                                            **{mark: os.path.basename(P.rstrip('/'))}))
+        label_of = {s0: '|'.join(v.get('judge_confidence') or '' for v in h) or 'retracted' for s0, h in held.items()}
+        for s0 in sorted((s for s in given if rows[s] != [s] or beside[s] or s in apart), key=str):
+            label = label_of[s0]
+            said = {v.get('judge_confidence') for s in (s0, *beside[s0]) for v in held[s]}
+            report.setdefault(J, {})[s0] = dict(label=label, rows=rows[s0], lines=[x for x, r in recs.items()
+                                                                                  if r.get('source_id') == s0 and not out[J][x]],
+                                                 **({'apart': apart[s0]} if s0 in apart else {}))
+            if beside[s0] and held[s0] and len(said) > 1 and said & set(GS.REAL_VERDICTS):
+                lost.append(f'{s0} ({label}) of {path}: the page row {rows[s0][0]}, with another label than '
+                            + ', '.join(f'{s} ({label_of[s]})' for s in beside[s0]))
+            if len(rows[s0]) != 1 and any(v.get('judge_confidence') in GS.REAL_VERDICTS for v in held[s0]):
+                lost.append(f'{s0} ({label}) of {path}: ' + (f'{len(rows[s0])} page rows ({", ".join(rows[s0])})' if rows[s0]
+                                                             else 'no page row'))
+    return out, report, lost
+
+
+def append_posted(P, R, journals, lines):
+    """The labels given on version P into the journals of the earlier version R as place_posted placed them (``lines``), the
+    newest last. Returns {journal: lines appended}."""
+    return _merge(P, R, journals, lambda old, new, lacks: new + lacks, lambda J, x: lines.get(J, {}).get(x))
+
+
+def _merge(P, U, journals, order, line_of=None):
     """Each label file of U that lacks a line of P's written anew as ``order(P's lines, U's lines, the lines U lacks)``, by
     one rename (placement.atomic): a process killed at any moment leaves the old file or the new one, never part of a line.
+    With ``line_of`` P's line counts as line_of(journal, line), and not at all where that is None.
     Returns {journal: journal lines U lacked}."""
     out = {}
     for J in (_S().SUBLST_JOURNALS if journals is None else journals):
@@ -316,7 +430,7 @@ def _merge(P, U, journals, order):
                 continue
             old, new = _lines(a), _lines(b)
             have = set(new)
-            lacks = [x for x in old if x not in have]
+            lacks = [x for x in (old if line_of is None else (line_of(J, x) for x in old)) if x and x not in have]
             if lacks:
                 os.makedirs(os.path.dirname(b), exist_ok=True)
                 with placement.atomic(b, tag='labels') as tmp, open(tmp, 'w') as f:
