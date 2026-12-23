@@ -933,6 +933,34 @@ ALLNIGHTS_OPS = tuple(f'/lustre/gh/main/exopipe_ops/sublst_catalog_chain_{x}.log
     + tuple(f'/lustre/gh/main/exopipe_ops/sublst_parentcheck_{h:02d}h.txt' for h in range(24))
 
 
+def test_the_tenmin_place_key():
+    """cli.PERHOUR_BACKFILLS: `catalog --tier sublst --stages place` over any --lsts, with --place-staged and --place-control
+    free, has the key 'catalog:sublst:place' (the 10-minute switch puts a staged build in production's place, runbook step
+    5); a cell or scope selection, another stage with it, a night pass, --epochs, --parity, an injection or another tier does
+    not. Not entered. Under its root it opens the catalog root and nothing else, and its journal is under that root."""
+    from exopipe.phase3.lib.catalog import place_staged as P
+    k = P.ALLOW_KEY
+    assert k == 'catalog:sublst:place' and CLI.BACKFILL_KEY_FREE_ARGS[k] == ('place_staged', 'place_control')
+    base = ['catalog', '--tier', 'sublst', '--stages', 'place']
+    for extra in ([], ['--lsts', '13h', '--place-staged', '/x/catalog_13h_B'],
+                  ['--lsts', '19h', '--place-staged', '/x/catalog_B', '--place-control', '/y/catalog_20h_B=/x/catalog_20h_B', '--cores', 'none']):
+        assert backfill_key_of(base + extra) == k and key_of(base + extra) is None, extra
+    for a in (base[:-1] + ['place,veto'], base[:-1] + [ALLNIGHTS_STAGES], base[:3], base + ['--cells', '13h_18MHz_I'],
+              base + ['--stokes', 'V'], base + ['--sublst-night', '2026-12-12', '--sublst-frozen-from', '/x/c'],
+              base + ['--sublst-arm', 'B'], base + ['--sublst-noise-from', '/x/c'], base + ['--epochs', ITEM],
+              base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
+              ['catalog', '--tier', 'deep', '--stages', 'place']):
+        assert backfill_key_of(a) != k, a
+    assert k not in WANT_KEYS and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED \
+        and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
+    root = CFG.catalog_sublst.CAT_ROOT
+    with allowance(roots={k: (root,)}, key=k):
+        assert CFG.run_writes_allowed(P.layout('13h')['J']) and CFG.run_writes_allowed(os.path.join(root, 'state_B', 'x'))
+        for p in (CFG.paths.SUBLST_ROOT, os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLST13B'), ALLNIGHTS_ROOTS[1],
+                  P.layout('13h')['old'], os.path.join(CFG.paths.OPS_ROOT, 'x')):
+            assert not CFG.run_writes_allowed(p), p
+
+
 def test_the_tenmin_allnights_key():
     """cli.PERHOUR_BACKFILLS: `catalog --tier sublst --stages preflight,...,veto` (the stages named exactly) over any
     --lsts, with the free arguments, has the key 'catalog:sublst:allnights' (the 10-minute switch's all-nights rebuild,
@@ -1517,7 +1545,7 @@ def test_a_command_has_one_key_and_never_another_tiers():
     # the arguments that make a command another keyed one: --switch-to, and --audit beside --stages (an audit has stages of its
     # own and refuses the names of another pass: audit_sublst.run)
     assert sorted(turned) == [(f'catalog:sublst:{x}', 'audit', ['catalog:sublst:audit']) for x in (
-        'allnights', 'rebuild', 'tablefilter')] + [('serve:deep:switch', 'switch_to', ['serve:deep:switch-to'])], turned
+        'allnights', 'place', 'rebuild', 'tablefilter')] + [('serve:deep:switch', 'switch_to', ['serve:deep:switch-to'])], turned
     assert n_args > 500, n_args
     for k1, (step, f1) in forms.items():
         for k2, (step2, f2) in forms.items():

@@ -32,6 +32,7 @@ MODULES = ['core/manifest.py', 'lib/calibrate/common.py', 'lib/calibrate/fluxsca
            'lib/photometry/tests_cutouts.py', 'lib/retention/plan.py', 'lib/search/c50.py', 'lib/search/deep_step.py',
            'lib/search/adopt.py',          # option B step 2
            'lib/search/sublst_switch.py',  # the 10-minute switch's promotion (docs/specs/tenmin_switch.md step P)
+           'lib/catalog/place_staged.py',  # a staged build put in production's place (the same page, step 5)
            'lib/search/attempt_files.py',  # an append's hard links; the removal from superseded attempts
            'phase3_i_deep_final.py', 'phase3_i_deep_package_deep.py', 'steps/followup.py', 'steps/hybrid.py',
            # P3
@@ -130,6 +131,8 @@ EXCEPTIONS = {
         1, MOVED_DIR + ' (a night directory set aside under sublst_nights/_superseded)'),
     ('lib/search/sublst_switch.py', '_records', 'os.rename'): (
         1, MOVED_ASIDE + ' - a per-hour record of a switched cell, into the quarantine Run (sha256 checked)'),
+    ('lib/catalog/place_staged.py', 'run', 'os.rename'): (
+        1, MOVED_DIR + ' (a staged build\'s copy, each file placed by placement.atomic and read back, into an absent place)'),
     # P3
     ('lib/jupiter/v2.py', 'st_prepare', 'os.replace'): (
         1, MOVED_ASIDE + ' - earlier derived roots (directories) moved to _superseded/<tag>'),

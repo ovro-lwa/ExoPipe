@@ -229,7 +229,8 @@ def test_the_four_labels():
     assert verdicts(w.state('I')) == {'J0212+5222': ('probably-FP', '', 'J0212+5223'), 'J2215+5135': ('real', '', None)}
     assert outcomes(w.report('I')) == [
         ('J0212+5223', 'placed on page row J0212+5222 by its position'),
-        ('J2215+5134', 'placed on page row J2215+5135 by its position, not carried: the row has a newer judgement')]
+        ('J2215+5134', 'placed on page row J2215+5135 by its position, not carried: the row has a newer judgement - a '
+                       'REAL-TYPE label replaced: real by real of J2215+5135')]
     # three band rows of J0212+5222 lie near the label: the report gives the one of highest probability
     r = w.report('I')[-2]
     assert (r['old_sources'], r['position_band']) == ('J0212+5223', 'Red'), r
@@ -241,8 +242,19 @@ def test_the_last_given_wins():
     for labels, want in (([I2, own_fp], ('FP', 'sidelobe', None)), ([own_fp, I2], ('real', '', 'J2215+5134'))):
         w = World(I=labels).seed()
         assert verdicts(w.state('I')) == {'J2215+5135': want}, (want, w.state('I'))
-        assert ('not carried' in w.report('I')[-1]['outcome']) == (want[2] is None), w.report('I')
-        assert w.counts['judgements_I']['judged_old'] == 2
+        # the loser is named either way, also when it is the page row's own label; a real-type one as such
+        lost = [(r['old_sources'], r['outcome']) for r in w.report('I') if 'newer judgement' in r['outcome']]
+        assert lost == ([('J2215+5134', 'placed on page row J2215+5135 by its position, not carried: the row has a newer '
+                                        'judgement - a REAL-TYPE label replaced: real by FP of J2215+5135')] if want[2] is None
+                        else [('J2215+5135', 'not carried: the row has a newer judgement')]), lost
+        assert w.counts['judgements_I']['judged_old'] == 2 and w.counts['judgements_I']['real_replaced'] == (want[2] is None)
+    # the page row's own real label under a newer FP placed on the row by its position: named, and counted
+    w = World(I=[I2_OWN, dict(I2, judge_confidence='FP')]).seed()
+    assert verdicts(w.state('I')) == {'J2215+5135': ('FP', '', 'J2215+5134')}, w.state('I')
+    r = w.report('I')[-1]
+    assert (r['old_sources'], r['outcome'], r['verdicts'], w.counts['judgements_I']['real_replaced']) == (
+        'J2215+5135', 'not carried: the row has a newer judgement - a REAL-TYPE label replaced: real by FP of J2215+5134',
+        'real', 1), r
     # two old names of one page row: the later one, and the report names both
     other = dict(I2, source_id='J2215+5136', judge_confidence='lean-FP')
     w = World(I=[I2, other]).seed()
@@ -415,7 +427,8 @@ def test_labels_between_the_carry_and_the_switch():
     assert w.state('V') == {} and w.counts['judgements_V']['retracted'] == 1
     w = World(V=[V1]).seed().between('V', [label('J0922+5039', 'FP', 'leakage')])
     assert verdicts(w.state('V')) == {'J0922+5039': ('FP', 'leakage', None)}
-    assert outcomes(w.report('V'))[-1][1].endswith('not carried: the row has a newer judgement'), w.report('V')
+    assert outcomes(w.report('V'))[-1][1].endswith('not carried: the row has a newer judgement - a REAL-TYPE label replaced: '
+                                                   'probably-real by FP of J0922+5039'), w.report('V')
     w = World(V=[label('J0922+5039', 'FP', 'leakage')]).seed().between('V', [V1])
     assert verdicts(w.state('V')) == {'J0922+5039': ('probably-real', 'low-significance', 'J0922+5038')}
     # the same label sent again writes nothing; the same verdict under the row's own name is written once (its provenance)

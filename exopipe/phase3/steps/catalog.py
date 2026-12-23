@@ -211,6 +211,8 @@ def add_arguments(p):
     from exopipe.phase3.lib.catalog import grouping_stage
     grouping_stage.add_arguments(p.add_argument_group('grouping (item F.3): deep stage group; --tier sublst --stages group '
                                                       '(lib/catalog/grouping_stage.py)'))
+    from exopipe.phase3.lib.catalog import place_staged
+    place_staged.add_arguments(p.add_argument_group('--stages place, tier sublst (lib/catalog/place_staged.py)'))
     from exopipe.phase3.lib.catalog import audit_sublst
     audit_sublst.add_arguments(p.add_argument_group('--audit, tier sublst (lib/catalog/audit_sublst.py)'))
     inc = _incremental_module()
@@ -246,9 +248,11 @@ def default_out(args):
             return inc.default_out(args)
     if args.tier == 'deep' or getattr(args, 'incremental', False):
         return f'{CFG.paths.TRANSIENTS_ROOT}/Run_{args.run_label or CFG.catalog.DEEP_RUN_LABEL}'
-    from exopipe.phase3.lib.catalog import deep_omission, grouping_stage, run_samples
+    from exopipe.phase3.lib.catalog import deep_omission, grouping_stage, place_staged, run_samples
     if deep_omission.wants(args):
         return deep_omission.default_out(args)
+    if place_staged.wants(args):
+        return place_staged.default_out(args)
     if run_samples.wants(args):
         return run_samples.default_out(args)
     if grouping_stage.wants(args):
@@ -307,9 +311,11 @@ def run(args, run):
         except ValueError as e:
             print(f'error: {e}', file=sys.stderr)
             return record.EXIT_ERROR
-    from exopipe.phase3.lib.catalog import deep_omission, grouping_stage, run_samples
+    from exopipe.phase3.lib.catalog import deep_omission, grouping_stage, place_staged, run_samples
     if deep_omission.wants(args):
         return deep_omission.run(args, run)
+    if place_staged.wants(args):
+        return place_staged.run(args, run)
     if run_samples.wants(args):
         return run_samples.backfill_main(args, run)
     if grouping_stage.wants(args):

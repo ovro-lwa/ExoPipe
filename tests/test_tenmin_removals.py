@@ -1597,6 +1597,13 @@ def test_tier_rule3_keep():
             assert r[0] is True and r[1] == 1 and '1 in master_catalog.csv, 0 in master_catalog_fluxscale_refused.csv, ' \
                 '0 in master_catalog_elevation_floor.csv; 0 in none of them, 0 in two or more, 0 also in' in r[2] \
                 and 'not written: master_catalog_fluxscale_refused.csv' in r[2], r
+            # the conformance removed the kept row later: judged by the catalog as tier rules left it (ctx asrun) it passes
+            r = kept_case(['V3'], [])
+            assert r[0] is False and '1 in none of them' in r[2], r
+            write_csv(f'{U}/master_catalog_asrun.csv', hdr, [r for r in cat if r['cand_id'] in ('V0', 'V3')])
+            r = CT.tier_rules_recomputed(f'{U}/{TS.RULE3_KEPT}', asrun=True)
+            assert r[0] is True and '1 in master_catalog_asrun.csv, 0 in ' in r[2], r
+            os.remove(f'{U}/master_catalog_asrun.csv')
             r = kept_case(['V3'], ['V0'])                          # removed by the elevation floor after tier rule 3: passes
             assert r[0] is True and '0 in master_catalog.csv, 0 in master_catalog_fluxscale_refused.csv, 1 in ' \
                 'master_catalog_elevation_floor.csv; 0 in none of them' in r[2], r
