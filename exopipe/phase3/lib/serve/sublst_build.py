@@ -14,7 +14,11 @@ build  (unit sublst_<run>_build)  the build lock (G12; sublst_cumulative.sh:23 f
        omission_decisions; window-rms cache beside it, production's cache read as a seed in a parity run) - under design B
        instead THE table the 10-minute grouping recorded (G6c, grouping_omission_table: same path and sha256 as the grouping
        and the LST builds dropped by, every detection merged in a cell it decides; after the merge the drop's named table
-       and its copy in B are checked against it, check_merge_omission);
+       and its copy in B are checked against it, check_merge_omission); a table with a below-floor list (the detections of LST
+       catalogs taken in as they are whose exact elevation is below the floor; Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-
+       EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED): the merge leaves them out of every table (the per-LST runner), copies the list
+       to B/deep_omission_floor.csv, and the views unit ends with the floor judged again on every row of B
+       (elevation_floor_check);
        rm -rf B; SUBLST_DEEP_OMISSION=<table> sublst_cumulative.py B LSTs (the merge drops the OMIT rows per LST in place,
        sublst_deep_omission_drop.py, and records them: B/deep_omission_dropped.csv, class omission_record, with its
        per-instant test; its re-judging of a partial survivor's remaining single takes the builder's own 7-8 sigma gate under
@@ -561,8 +565,8 @@ def grouping_omission_table(plan, u, gdir=None):
     if unc:
         u.refuse(f'G6c {om.uncovered(unc, "the LST runs the cumulative merges")}')
     deep_omission.absent_gate(om.rows, deep_omission.tenmin_served_of(deep_omission.TenminRecords(deep_omission.Reader())))
-    u.add_input(om.path)
-    u.add_input(om.cells_path)
+    for p in om.files():                                 # the table, its coverage record, its below-floor list if it has one
+        u.add_input(p)
     u.meta['grouping_omission'] = dict(om.ref(), grouping_dir=gdir)
     u.note(f'deep-omission decision table of the grouping {om.path} (sha256 {om.sha256[:16]}): {om.decisions} decisions, '
            f'{len(om.keys)} (LST, band, night, Stokes) omitted; every detection of the {len(plan.lsts)} LST runs in one of its '
@@ -585,29 +589,39 @@ def rejudge_runner():
                         'sublst_rejudge_per_lst.py')
 
 
-def merge_call(lsts, table):
+def merge_call(lsts, table, floor=None):
     """(runner or None, environment, record) of the merge (production's sublst_cumulative.py, in place) for the LSTs
     ``lsts`` and the deep-omission decision table ``table``. The drop's re-judging takes each LST's gate
     (tenmin_merge_gates). LSTs of ONE rule: production's script itself, with that rule's environment (P3_SIZE_GATE_7_8 =
     inf under 'envelope'; nothing set, the drop's 1.7, under 'production'). LSTs of TWO rules: the runner rejudge_runner(),
     which runs the same script with each LST's gate (EXOPIPE3_SUBLST_REJUDGE_GATES, {LST: beams}) and no P3_SIZE_GATE_7_8.
+    ``floor`` (the grouping's Omission): when its table has a below-floor list, the runner in either case, with the list and
+    its sha256 (EXOPIPE3_SUBLST_FLOOR_LIST, _SHA256) - it leaves the listed detections out.
     The record: {'rule', 'gate_beams', 'env'} for one rule; {'rule': 'per LST', 'gate_beams': 'per LST', 'lst_rules',
-    'lst_gate_beams', 'runner'} for two (deep_omission.PER_LST, as the stage's prediction records them)."""
+    'lst_gate_beams', 'runner'} for the runner (deep_omission.PER_LST, as the stage's prediction records two rules), and
+    'floor_list' (path, sha256, rows) with a list."""
     from exopipe.phase3.lib.catalog import deep_omission as _DO
     gates = tenmin_merge_gates(lsts)
-    if len({(str(g[0]), json.dumps(g[1], sort_keys=True), g[2]) for g in gates.values()}) == 1:
+    listed = floor is not None and bool(floor.floor_sha256)
+    if not listed and len({(str(g[0]), json.dumps(g[1], sort_keys=True), g[2]) for g in gates.values()}) == 1:
         g78, g_env, g_rule = next(iter(gates.values()))     # the build refuses an empty merge before (NoInput)
         return None, dict(g_env, SUBLST_DEEP_OMISSION=table), dict(rule=g_rule, gate_beams=str(g78), env=g_env)
     per = {L: str(g[0]) for L, g in gates.items()}
-    return (rejudge_runner(), {'SUBLST_DEEP_OMISSION': table, 'EXOPIPE3_SUBLST_REJUDGE_GATES': json.dumps(per, sort_keys=True)},
-            dict(rule=_DO.PER_LST, gate_beams=_DO.PER_LST, lst_rules={L: g[2] for L, g in gates.items()},
-                 lst_gate_beams=per, runner=os.path.basename(rejudge_runner())))
+    env = {'SUBLST_DEEP_OMISSION': table, 'EXOPIPE3_SUBLST_REJUDGE_GATES': json.dumps(per, sort_keys=True)}
+    rec = dict(rule=_DO.PER_LST, gate_beams=_DO.PER_LST, lst_rules={L: g[2] for L, g in gates.items()},
+               lst_gate_beams=per, runner=os.path.basename(rejudge_runner()))
+    if listed:
+        env.update(EXOPIPE3_SUBLST_FLOOR_LIST=floor.floor_path, EXOPIPE3_SUBLST_FLOOR_SHA256=floor.floor_sha256)
+        rec['floor_list'] = dict(path=floor.floor_path, sha256=floor.floor_sha256, rows=len(floor.floor))
+    return rejudge_runner(), env, rec
 
 
 def check_merge_omission(B, om, u):
     """G6c after the merge: production's drop names the table it loaded (deep_omission_summary.txt 'decision table: <path>',
     sublst_deep_omission_drop.finish) and copies it into the build (deep_omission.csv): the path must be the grouping's
-    table and the copy, and the table now, must have its recorded sha256 - else the merge dropped by another table: REFUSES."""
+    table and the copy, and the table now, must have its recorded sha256 - else the merge dropped by another table: REFUSES.
+    The same of its below-floor list (deep_omission_floor.csv in the build): the grouping's list, unchanged, when it has one,
+    none when it has none; and no table of the build names a listed detection (listed_left)."""
     with open(os.path.join(B, 'deep_omission_summary.txt')) as f:
         lines = f.read().splitlines()
     named = [x[len('decision table: '):].rsplit(';', 1)[0] for x in lines if x.startswith('decision table: ')]
@@ -620,6 +634,70 @@ def check_merge_omission(B, om, u):
             u.refuse(f'G6c the merge\'s deep-omission drop read another table: {p} has sha256 {sha[:12]}, the grouping recorded '
                      f'{om.sha256[:12]} ({om.path})')
     u.meta['merge_omission'] = dict(path=om.path, sha256=om.sha256, copy=os.path.join(B, 'deep_omission.csv'))
+    mine = os.path.join(B, FLOOR_COPY)
+    if not om.floor_sha256:
+        if os.path.lexists(mine):
+            u.refuse(f'G6c {mine} exists though the grouping\'s table {om.path} has no below-floor list')
+        return
+    for p in (mine, om.floor_path):
+        try:
+            with open(p, 'rb') as f:
+                sha = hashlib.sha256(f.read()).hexdigest()
+        except FileNotFoundError:
+            u.refuse(f'G6c the below-floor list {p} is missing (the grouping recorded {om.floor_path}, {om.floor_sha256[:12]})')
+        if sha != om.floor_sha256:
+            u.refuse(f'G6c the below-floor list {p} has sha256 {sha[:12]}, the grouping recorded {om.floor_sha256[:12]}')
+    left = listed_left(B, om.floor)
+    if left:
+        u.refuse(f'G6c detections below the elevation floor are left in the merged build: '
+                 + '; '.join(f'{p} {len(c)} ({", ".join(c[:3])})' for p, c in sorted(left.items())[:6]))
+    u.meta['merge_omission']['floor_list'] = dict(path=om.floor_path, sha256=om.floor_sha256, copy=mine, rows=len(om.floor))
+    u.note(f'elevation floor: {len(om.floor)} detection(s) of the grouping\'s below-floor list, none in a table of the build')
+
+
+FLOOR_COPY = 'deep_omission_floor.csv'                    # wraps/sublst_rejudge_per_lst.FLOOR_COPY: the list in the build
+DETECTION_IDS = ('cand_id', 'member_cand_id', 'best_cand_id')
+
+
+def listed_left(B, listed):
+    """{table (relative to B): [cand_id]} of the tables of the build ``B`` (its own and its source_catalogs*' .csv files, the
+    drop's own records deep_omission*.csv aside) that name a detection of ``listed``."""
+    out = {}
+    for p in sorted(glob.glob(os.path.join(B, '*.csv')) + glob.glob(os.path.join(B, 'source_catalogs*', '*.csv'))):
+        if os.path.basename(p).startswith('deep_omission'):
+            continue
+        with open(p, newline='') as f:
+            rd = csv.DictReader(f)
+            cols = [c for c in DETECTION_IDS if c in (rd.fieldnames or ())]
+            hit = sorted({r[c] for r in rd for c in cols if r[c] in listed}) if cols else []
+        if hit:
+            out[os.path.relpath(p, B)] = hit
+    return out
+
+
+def elevation_floor_check(B, u):
+    """G34 THE ELEVATION FLOOR OF WHAT IS SERVED, judged again at the end of the build (Gregg 2026-12-19, R-GREGG-20261219-
+    ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: the exact elevation holds for served rows in every tier): when the build
+    has a below-floor list, every row of its master_catalog.csv is at or above catalog_sublst.ELEV_FLOOR_DEG at its position and
+    at its peak, at its window's own mid-time by the build's frame_times.csv (deep_omission.floor_list, the function that made
+    the list; it REFUSES a row below or one it cannot judge), and every detection of the source tables is such a row. A build
+    without a list - the grouping before the 10-minute switch - is not judged. Returns the record, or None."""
+    if not os.path.isfile(os.path.join(B, FLOOR_COPY)):
+        return None
+    from exopipe.phase3.lib.catalog import deep_omission
+    rec = deep_omission.floor_list([('the 10-minute cumulative', B, 'build')])[1]
+    with open(os.path.join(B, 'master_catalog.csv'), newline='') as f:
+        judged = {r['cand_id'] for r in csv.DictReader(f)}
+    for p in sorted(glob.glob(os.path.join(B, 'source_catalogs*', '*_source_members.csv'))):
+        with open(p, newline='') as f:
+            out = sorted({r['cand_id'] for r in csv.DictReader(f)} - judged)
+        if out:
+            u.refuse(f'G34 {len(out)} member detection(s) of {os.path.relpath(p, B)} are not in the build\'s master_catalog.csv '
+                     f'(e.g. {", ".join(out[:3])}): their elevation was not judged')
+    u.meta['elevation_floor'] = dict(limit_deg=rec['limit_deg'], rows=rec['directories'][0]['rows'], below=0)
+    u.note(f'elevation floor: {rec["directories"][0]["rows"]} rows judged at their window\'s mid-time, none below '
+           f'{rec["limit_deg"]:g} deg')
+    return rec
 
 
 def pin_lsts(plan, u, stack):
@@ -681,16 +759,17 @@ def build_stage(run, plan):
         # --stages omit) uses the same value per LST
         from exopipe.phase3.lib.catalog import deep_omission as _DO
         _DO.tenmin_rule_check(list(plan.lsts))           # G12: each LST's search jobs under its configured size rule
-        runner, m_env, gate_rec = merge_call(plan.lsts, table)   # G12: each LST's re-judging gate
+        # G12: each LST's re-judging gate; the below-floor list of the grouping's table, when it has one
+        runner, m_env, gate_rec = merge_call(plan.lsts, table, floor=om)
         u.meta['rejudge_size_gate'] = gate_rec
         if runner is None:
             u.note(f're-judging 7-8 sigma gate: {gate_rec["gate_beams"]} beams (size rule {gate_rec["rule"]!r}; merge '
                    f'environment {gate_rec["env"] or "none"})')
             res = scripts.run('sublst_cumulative', [B] + list(plan.lsts), env=m_env, log=log, unit=u)
         else:
-            u.note('re-judging 7-8 sigma gates per LST (two size rules; the merge runs through '
-                   f'{gate_rec["runner"]}): ' + ', '.join(f'{L} {gate_rec["lst_gate_beams"][L]} beams '
-                                                         f'({gate_rec["lst_rules"][L]})' for L in plan.lsts))
+            u.note(f're-judging 7-8 sigma gates per LST (the merge runs through {gate_rec["runner"]}): '
+                   + ', '.join(f'{L} {gate_rec["lst_gate_beams"][L]} beams ({gate_rec["lst_rules"][L]})'
+                               for L in plan.lsts))
             u.add_input(runner)
             res = scripts.run_through(runner, 'sublst_cumulative', [B] + list(plan.lsts), env=m_env, log=log, unit=u)
         if not res.ok:
@@ -796,6 +875,7 @@ def views_stage(run, plan, state):
             u.add_output(mv['dir'], 'served_view', tier='sublst')
         filters(u, B, log)
         tess_coverage(u, plan, B, log)
+        elevation_floor_check(B, u)                       # last: on the finished build, by the window times just written
         u.meta['refused_pages'] = dict(state['refused'])
     return u
 
@@ -1038,6 +1118,8 @@ def switch_stage(run, plan, state):
                 u.meta['served_removals_by_omission'] = getattr(removals, 'omission', {})
                 # the multiples sources left with one detection, which the main page shows (tenmin_removals.one_left_by_rule)
                 u.meta['served_removals_one_left'] = getattr(removals, 'one_left', {})
+                # the detections of the below-floor list: how many U serves now, and the others by name (describe_floor)
+                u.meta['served_removals_below_floor'] = getattr(removals, 'floor', {})
             maps = journals.sublst_carry_maps(old, v.run) if design_b and old else None      # before the locks
             with versions.journal_locks(plan.U, S.SUBLST_JOURNALS):
                 if maps is not None:          # a real-type label given since the carry that reaches no page row: not switched

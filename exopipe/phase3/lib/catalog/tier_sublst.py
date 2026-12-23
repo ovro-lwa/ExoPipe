@@ -1380,17 +1380,19 @@ def window_exact_elevations(ops, rows, times=None):
     from exopipe.phase3.core import astrometry as A
     wt, cache = ((times, {}) if times is not None else
                  (lambda *key: window_times(ops, *key), _WINDOW_TIMES))
-    t, miss = np.full(len(rows), np.nan), []
+    t, miss, mid = np.full(len(rows), np.nan), [], {}         # mid: each window's mid-time, computed once per call
     for i, (lst, date, band, st, _ra, _dec) in enumerate(rows):
         m = _WINDOW_KEY.fullmatch(str(date))
         key = (lst, m.group(1), band, st, int(m.group(2))) if m else None
         if key is not None and key not in cache:
             cache[key] = wt(*key)
         w = cache.get(key) if key is not None else None
-        try:
-            t[i] = A.frame_mid_utc(w[0], w[1]).unix if w else np.nan
-        except ValueError:
-            pass
+        if w and key not in mid:
+            try:
+                mid[key] = A.frame_mid_utc(w[0], w[1]).unix
+            except ValueError:
+                mid[key] = np.nan
+        t[i] = mid[key] if w else np.nan
         if not np.isfinite(t[i]):
             miss.append(i)
     def _f(x):
@@ -2866,7 +2868,7 @@ def _build_delta(ctx, s, plan, tag):
         om = GS.grouping_omission(ctx.grouping_dir, tuple(sorted(tables)))
     except GS.StageRefusal as e:
         refuse(f'S-G28 delta build ({tag}): {e}')
-    s.inp(om.path, om.cells_path)
+    s.inp(*om.files())
     s.u.meta['grouping_omission'] = om.ref()
     why = om.night_refusal(ctx.lst, ctx.night)      # a night the table predates has no verdict: refused (fail closed)
     if why:
@@ -3170,7 +3172,7 @@ def _build(ctx, s, plan, tag):
             om = GS.grouping_omission(ctx.grouping_dir, stokes)
         except GS.StageRefusal as e:
             refuse(f'S-G28 design B: {e}')
-        s.inp(om.path, om.cells_path)
+        s.inp(*om.files())
         s.u.meta['grouping_omission'] = om.ref()
     built = []
     for k in SPLIT_KEYS:
@@ -3192,7 +3194,7 @@ def _build(ctx, s, plan, tag):
                 if os.path.isdir(f'{U}/{d}'):
                     shutil.rmtree(f'{U}/{d}')
                 os.makedirs(os.path.dirname(part), exist_ok=True)
-                GS._bg().omission_only_part(part, gone, d)
+                GS._bg().omission_only_part(part, gone, d, om)
                 why = (f'{k} ({tag}): all {n} selected rows in OMIT cells of {om.path} (sha256 {om.sha256[:12]}) - not built, '
                        f'no catalog')
                 s.u.meta.setdefault('omission_unbuilt', {})[f'{tag}_{k}'] = why

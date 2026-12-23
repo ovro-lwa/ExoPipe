@@ -4,8 +4,8 @@ Procedure for putting the 10-minute re-search of nine LST hours into production 
 place). Code: `lib/search/sublst_switch.py` (the promotion), `lib/catalog/tier_sublst.py` (the all-nights rebuild),
 `lib/catalog/deep_omission.py` (the re-rate), `lib/catalog/grouping_stage.py` (the regroup), `lib/serve/tenmin_removals.py`
 (the removals gate). Standing tests: tests/test_search_sublst_switch.py, test_staged_rebuild.py, test_perhour_allowance.py,
-test_catalog-tiers.py, test_deep_omission.py, test_catalog_grouping_stage.py, test_tenmin_removals.py. Refactor chat,
-2026-12-22.
+test_catalog-tiers.py, test_deep_omission.py, test_tenmin_below_floor.py, test_catalog_grouping_stage.py,
+test_tenmin_removals.py. Refactor chat, 2026-12-23.
 
 Nothing on this page runs without the refactor chat's explicit go. The per-hour chain is paused from step 2 to step 13.
 
@@ -28,8 +28,8 @@ Rulings behind the switch (clv15 fix_ledger.csv), and where each is implemented:
 | R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE: "The newer \"envelope\" rule" | `search_sublst.SIZE_RULE_BY_LST`; calibration size_envelope_sublst.json, md5 7e7da6dfcda065d8379e104d74d064fb; steps 4-5 here |
 | R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED | the same rule; approvals/tenmin_envelope_20261219.csv. The Card 5 text of clv15 PHASE3_ARCHITECTURE.md (lines 1072-1079) is not updated yet; owner: refactor chat |
 | R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS: "... fine, go with your recommendation." | approvals/tenmin_search_tier_20261219.csv, the removals gate (step 12) |
-| R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED: "Fine." | `lib/serve/sublst_build.merge_call`, `lib/serve/wraps/sublst_rejudge_per_lst.py` |
-| R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: "Agreed" | the exact 25 deg floor; approvals/tenmin_elevation_exact_20261219.csv |
+| R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED: "Fine." | `lib/serve/sublst_build.merge_call`, `lib/catalog/wraps/sublst_rejudge_per_lst.py` |
+| R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: "Agreed" | the exact 25 deg floor; approvals/tenmin_elevation_exact_20261219.csv; for the catalogs nobody rebuilds, the below-floor list (step 6) and the check on the finished cumulative (step 12). Its second half, the rows to be admitted again, is not done for the other 15 LSTs: see "The 15 LSTs not rebuilt" |
 | R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answers 1-4: "Approved." / "Accepted." / "Remove." / "Remove" | approvals/tenmin_items_20261222.csv: 98 detections, each entry for one named detection and one named cause (step 12) |
 | AMEND-20261222-ELEVATION-CONVENTIONS-A4-A5-LOWER-LIMIT-23P5-AND-RECORD-OFF-REFUSES-AT-RISK-ROWS (refactor chat) | the band-key clamp [23.5, 25) deg in conform, window tie and complete-parent filter; its record is required by steps 6 and 7 |
 | R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, ruling (2): "frozen ones from earlier nights everywhere" / "Approved."; the refactor chat, 2026-12-22, for a rebuild of an existing LST | the bright-parent table's noise values: `catalog_conform.REBUILD_NOISE_MD5`, option `--sublst-noise-from` (step 5); required by steps 6 and 7 |
@@ -84,8 +84,11 @@ them.
 ### Step 0. Preconditions
 
 1. The refactor chat's go, given after Gregg's answers (2026-12-22, above) and after the staged counts.
-2. All nine staged builds are finished, on the switch commit's catalog code. Every served detection they lose is one of
-   the approved ones. A loss outside the approvals stops the switch and goes to the refactor chat.
+2. All nine staged builds are finished, on the switch commit's catalog code. Every served detection they lose is one of the
+   approved ones. A loss outside the approvals stops the switch and goes to the refactor chat. The builds were started on an
+   earlier commit (d7030d91). They count when 19h, rebuilt from its conformance onward on the switch's final commit, equals
+   its staged build byte for byte in every table. Content test of each staged build: its nine stages done and their recorded
+   tests passed again, the pinned noise values, no row below 25.0 deg at its position or at its peak.
 3. The allowance entries `search:sublst:promote`, `catalog:sublst:allnights`, `catalog:sublst:omit-splice` and
    `catalog:sublst:regroup` are in `paths.PRODUCTION_WRITES_ALLOWED` (config/shared.py). Each enters by its own commit, which
    cites its sandbox run. On 2026-12-22 none of the four is entered.
@@ -93,7 +96,8 @@ them.
    2026-12-22T15:58Z). Another digest means that the carried rows and the re-rated rows would rest on different deep
    catalogs. The re-rate refuses then, and the refactor chat decides.
 5. No night of the nine was appended to the grouping except 23h 2026-12-08 and 2026-12-10. List the night directories of the
-   present record, TR/grouping_sublst/_records/catalog/Run_SLSTB.group.json (`meta.input_nights`; 31 on 2026-12-22).
+   present record, TR/grouping_sublst/_records/catalog/Run_SLSTB.group.json (`meta.input_nights`; 35 in the record of
+   2026-12-22T23:10Z).
 6. Space: 1 TB free on /data07 after 183 GB of copies (2.6 TB free on 2026-12-22); on /fast about 38 GB for the catalogs plus
    41 GB of page staging (252 GB free); the moves on Lustre need none. MemAvailable at least 150 GiB before step 12.
 7. A ledger row states why, the outcome, "complete when" (step 14), the consequence and the code that changes.
@@ -223,13 +227,29 @@ verdicts of all appended nights are carried byte for byte:
     X3 catalog --tier sublst --stages omit --omit-splice --lsts 13h,14h,15h,16h,18h,19h,20h,21h,23h \
        --omit-lst-dir 13h=CAT/catalog_13h_B ... --omit-lst-dir 19h=CAT/catalog_B ... --omit-lst-dir 23h=CAT/catalog_23h_B
 
-Output: TR/deep_omission_sublst_B_switch/deep_omission.csv with its coverage record, dropped rows, summary and
-deep_omission_splice.json. It refuses when an LST's rebuild is unfinished, when its conform, pulsar-tie or window-tie unit has
-no clamp record, when its conformance was not judged by the recorded noise values (step 5), when the refusal record's digest
-changed (step 0.4), or over a finished splice.
+Output: TR/deep_omission_sublst_B_switch/deep_omission.csv with its coverage record, dropped rows, summary,
+deep_omission_splice.json and the below-floor list, deep_omission_floor.csv. It refuses when an LST's rebuild is unfinished,
+when its conform, pulsar-tie or window-tie unit has no clamp record, when its conformance was not judged by the recorded
+noise values (step 5), when the refusal record's digest changed (step 0.4), or over a finished splice.
+
+**The below-floor list.** The regroup takes in the catalogs of 15 LSTs and the appended nights as they are, and they hold
+detections below 25 deg; the 15 catalogs were built with the older elevation formula. The ruling holds for every served row,
+so the switch may not carry them on. The stage computes the exact elevation of every row of every catalog directory the
+regroup will take in: the 24 LST directories and the night directories of the present grouping record. A row is listed when
+it is below 25.0 deg at its fitted position or at its peak, the two positions a rebuild judges, at the middle of its own
+window. A row without a window time or without a finite elevation refuses. A rebuilt LST must hold no such row; one that does
+refuses. No LST is named in the code, so the list stays right if one of the 15 is rebuilt first. On 2026-12-23, before the
+switch: 237 of 63,655 rows at the 15 LSTs, 28 of 7,650 rows in the 35 night directories, and 105 of 33,450 rows at the nine,
+which their rebuild removes.
+
+Every reader of the table drops a listed detection as it drops one of a cell the table omits: the regroup, the builds of step
+8 (their per-detection record says "below the exact elevation floor"), the per-hour nights and the merge of step 12. The
+coverage record names the list's sha256, so a list that is missing or changed refuses. An appended night carries its parent's
+list on unchanged, and a grouping refuses a table without a list once the present one has it.
 
 Content test: `deep_omission.splice_check` on deep_omission_splice.json, the stage's own last gate. Carried rows equal the
-base table's and the parent's appended rows; the re-rated blocks are exactly the nine.
+base table's and the parent's appended rows; the re-rated blocks are exactly the nine. The class `omission_floor` computes
+the elevation of every listed row again.
 
 Two tables are in use by design. Tier rule 3 of step 5 reads the pinned table of 2026-11-25
 (`catalog_sublst.TIER_RULE3_KEEP_TABLE`, TR/deep_omission/deep_omission_20261125T045442Z.csv). The grouping drops the OMIT
@@ -247,8 +267,10 @@ The night arguments are printed from the present record, never typed:
     python3 -c "import json; r = json.load(open('TR/grouping_sublst/_records/catalog/Run_SLSTB.group.json')); \
       print(' '.join(f'--group-night-dir {L}={D}' for L, D in r['meta']['input_nights']))"
 
-Content test: the classes `grouping_table`, `grouping_state` and `stokes_link`, run by the stage, and the six checks of
-`grouping_stage.regroup_key_refusal`. The replaced record is kept in _records/catalog/replaced/. The new record's
+Content test: the classes `grouping_table`, `grouping_state` and `stokes_link`, run by the stage, and the seven checks of
+`grouping_stage.regroup_key_refusal`. The seventh is the below-floor list's: it must have been made for exactly the
+directories named here, at the present limit, and their master_catalog.csv and frame_times.csv must have the sha256 they had
+then. If one changed, run step 6 again. The replaced record is kept in _records/catalog/replaced/. The new record's
 `meta.omission.sha256` must equal the sha256 of the splice table. The per-hour chain takes its table from that record, so
 nothing else has to be pointed at the new table.
 
@@ -269,8 +291,8 @@ a whole and change with any rebuild of all nights. The per-hour nights of step 1
 Content test: the stage's own classes; then, for each LST and build, builder_frozen.json names the splice table's sha256. For
 the 15 LSTs not re-searched, compare the files before and after with
 /fast/gh/claude_tmp/catcheck_20261217/rebuild_content_test.py: only builder_frozen.json, grouping_table.json, the rejected
-record, logs and records may change. An LST where the regroup changed an identity will differ there. Report it with the
-identities; it is a finding, not an error of the step.
+record, logs and records may change. An LST where the regroup changed an identity, or one that holds a listed detection (step
+6), will differ there. Report it with the identities; it is a finding, not an error of the step.
 
 ### Step 9. The table filter
 
@@ -310,7 +332,8 @@ The first command names one grouped night. It never searches or groups again (th
 night deltas of every hour and writes one index of views at the present grouping. The second places those views.
 
 Content test: the item's units end done or skipped-valid; hour_views.json names all 24 hours at the new grouping's sha1; the
-number of appended detections in the placed page runs equals the number the grouping holds for the 31 night directories.
+number of appended detections in the placed page runs equals the number the grouping holds for the night directories of step
+7.
 
 ### Step 12. The cumulative serve
 
@@ -331,9 +354,20 @@ Content test, read-only on the served version, with the switch commit's code (al
     X3 serve --tier sublst --dry-run
     X3 serve --tier sublst
 
-The dry run lists every served detection and source that the new cumulative would lose, each with its reason and approval. The
-removals gate runs again before the pointer moves. An entry of tenmin_items_20261222.csv approves one named detection for one
-named cause, so a listed detection lost for another cause refuses, and so does any detection outside the approvals.
+The merge leaves out the detections of the below-floor list (step 6). The LST runs' detection tables still hold them, while
+no source does; an LST run where a source does was built before step 7, and the merge refuses it. After the merge, no table
+of the build may name one, and the build keeps the list as deep_omission_floor.csv. The last act of the build is to compute
+the exact elevation of every row of its master_catalog.csv again. One row below 25.0 deg, or one that cannot be judged,
+refuses, and nothing is placed. On the 96,263 rows served on 2026-12-23 that takes 48 s and finds 340 below; the new version
+must have none. Every hour's serve after the switch makes the same check. A build whose grouping has no list, as all before
+the switch, is not checked.
+
+The dry run lists every served detection and source that the new cumulative would lose, each with its reason and approval. A
+served detection of the below-floor list is a loss for the cause "elevation" and needs its approval like any other. The
+listed ones that are not served need none, and the report names each with its two elevations:
+I1_06h_2025-01-02T02_27MHz_2565, I1_06h_2025-01-02T05_Red_8164 and the 28 of the appended nights. The removals gate runs
+again before the pointer moves. An entry of tenmin_items_20261222.csv approves one named detection for one named cause, so a
+listed detection lost for another cause refuses, and so does any detection outside the approvals.
 
 A served source is followed by its detections, not by its name. It is kept when every detection of it that the new catalog
 holds is on a source of the same page and band, and at least one is. It may have another name then: the report says so, and
@@ -364,13 +398,19 @@ A detection can also stay in the new catalog and still leave the page: the new s
 7 sigma is not shown. The gate counts it as lost. On 2026-12-22 these are J1906+1835 (14h, 55 MHz, S/N 7.13 to 6.77), J0400+7151
 (19h, 59 MHz, 7.19 to 6.96) and J1434-2358 (15h, 78 MHz, 7.08 to 6.94), all Stokes V and without an approval.
 
-The cause is the 25-degree elevation mask of the Stokes V search. 66 served cells (14h, 15h, 19h and 23h, all bands but 14h
-18 MHz, 14h Green, 15h Green, 19h 18 MHz, 23h 82 MHz and 23h Blue) were searched on 2026-10-09 to 10-12, when that mask was
-drawn around the image center. Since 2026-10-13 it is drawn around the zenith at the window's own time, so near the edge it
-covers other pixels of the ring in which the local noise is measured. The two searches read identical residual frames. The new
-search found 3,106 Stokes V rows of these 66 cells again. The change touches the ring of 372: 344 of them have another S/N, their
-noise changed by factors of 0.95 to 1.07, up in 180 and down in 162. The other 2,734 have the same S/N, and so have all
-5,585 rows of the other 96 cells, which were searched with the present mask.
+Two of them moved because the noise in their denominator did, one because its peak did. The S/N is the fitted peak over the
+local noise. J1906+1835 has the same fitted peak (1.037 Jy/beam) and a noise of 145 and then 153 mJy/beam; J1434-2358 the
+same peak (1.219 Jy/beam) and 172 and then 176 mJy/beam. J0400+7151's noise did not change (280 mJy/beam both times). Its
+fitted peak fell from 2.011 to 1.953 Jy/beam, because the old mask had cut through the box its peak is fitted in (77 of 169
+pixels, the nearest one pixel from the peak). The new value comes from the whole source.
+
+The common cause is the 25-degree elevation mask of the Stokes V search. 66 served cells (14h, 15h, 19h and 23h, all bands
+but 14h 18 MHz, 14h Green, 15h Green, 19h 18 MHz, 23h 82 MHz and 23h Blue) were searched on 2026-10-09 to 10-12, when that
+mask was drawn around the image center. Since 2026-10-13 it is drawn around the zenith at the window's own time, so near the
+edge it covers other pixels of the ring in which the local noise is measured, and of the fitting box. The two searches read
+identical residual frames. The new search found 3,106 Stokes V rows of these 66 cells again. The change touches the ring of
+372: 344 of them have another S/N, their noise changed by factors of 0.95 to 1.07, up in 180 and down in 162. The other 2,734
+have the same S/N, and so have all 5,585 rows of the other 96 cells, which were searched with the present mask.
 
 Gregg's labels are carried to the new rows when the build is placed, before the gate runs. A label is stored under the name the
 row had when he gave it. If the served page has no row of that name any more, the label is placed on the page row at its
@@ -424,7 +464,8 @@ The switch is complete when all of these hold, each quoted in the ledger:
 
 - the audit passes;
 - the nine `staged_rebuild` comparisons passed;
-- the splice check and the new grouping record name the same table sha256;
+- the splice check and the new grouping record name the same table sha256, and the served version holds that table's
+  below-floor list; its finished build had 0 rows below 25.0 deg;
 - all 24 LSTs' frozen records name that table;
 - the serve gate printed 0 unapproved losses;
 - a random sample of the 98 approved detections is absent from Run_SLSTB, and the 15 other LSTs' served detections are
@@ -433,6 +474,23 @@ The switch is complete when all of these hold, each quoted in the ledger:
 Then one commit removes the applied Run_SLSTB entries from the approvals files. They name detections that are no longer
 served, and the gate refuses such entries at the next serve. The quarantine Run is kept; removing it later is a separate
 decision.
+
+## The 15 LSTs not rebuilt
+
+The accepted design of 2026-12-19 (ledger REVIEW-20261219-V2-EXACT-ELEVATION-DESIGN-ROUTE-C-ACCEPTED) says: every LST is run
+again, `catalog --tier sublst --from tier-rules`, together with this switch. The code and this procedure rebuild only the
+nine. For the other 15 (00h to 12h, 17h, 22h) the switch does one half of the ruling, which is to take out what is below 25.0
+deg. The other half is still owed: rows that the older floor removed although their exact elevation is 25.0 deg or more.
+There are 1,805 of them among the 78,424 rows it removed there:
+
+| 00h | 01h | 02h | 03h | 04h | 05h | 06h | 07h | 08h | 09h | 10h | 11h | 12h | 17h | 22h |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 35 | 54 | 45 | 85 | 107 | 51 | 202 | 268 | 151 | 129 | 150 | 91 | 154 | 84 | 199 |
+
+They are counted at the floor itself. How many the later stages keep is not known. The refactor chat decided on 2026-12-23
+that this is a separate step after the switch: `--from tier-rules` to `tablefilter` for each of the 15, about 48 h of stage
+time by the recorded times. It ends as the switch does, with a new decision table and its below-floor list, one regroup and
+the builds. For the nine, step 5 admits theirs again (597 rows of 36,757).
 
 ## Interruption and return
 

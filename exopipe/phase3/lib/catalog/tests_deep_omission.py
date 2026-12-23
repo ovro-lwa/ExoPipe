@@ -751,6 +751,36 @@ def coverage_matches_the_table(path, **ctx):
                                     f'{om.decisions} decision rows of {table}')
 
 
+@content_test('omission_floor')
+def listed_rows_are_below_the_floor(path, **ctx):
+    """deep_omission_floor.csv: the below-floor list of deep_omission.csv beside it - the one its coverage record names, every
+    row in a covered cell (wraps/builder_grouping.Omission) - and every row is below the present floor
+    (catalog_sublst.ELEV_FLOOR_DEG) at the exact elevation computed here again from the row's own positions and window times
+    (core/astrometry.elevation_exact_deg), equal to the listed one to 1e-6 deg."""
+    import numpy as np
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import astrometry as A
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    try:
+        om = BG.Omission(path[:-len(BG.FLOOR_SUFFIX)] + '.csv')
+    except BG.Refused as e:
+        return _fail([str(e)], 0, '')
+    if os.path.abspath(om.floor_path) != os.path.abspath(path) or not om.floor_sha256:
+        return _fail([f'the below-floor list of {om.path} is {om.floor_path}, not {path}'], 0, '')
+    rows, msgs = list(om.floor.values()), []
+    lim = float(CFG.catalog_sublst.ELEV_FLOOR_DEG)
+    if rows:
+        t = [A.frame_mid_utc(r['date_obs'], r['date_end']).unix for r in rows]
+        now = [A.elevation_exact_deg([float(r[a]) for r in rows], [float(r[b]) for r in rows], np.array(t))
+               for a, b in (('ra', 'dec'), ('peak_ra', 'peak_dec'))]
+        for r, e, p in zip(rows, *now):
+            if not (abs(e - float(r['elevation_deg'])) < 1e-6 and abs(p - float(r['elevation_peak_deg'])) < 1e-6):
+                msgs.append(f'{r["cand_id"]}: {e:.6f} / {p:.6f} deg, listed {r["elevation_deg"]} / {r["elevation_peak_deg"]}')
+            elif not (e < lim or p < lim) or float(r['floor_deg']) != lim:
+                msgs.append(f'{r["cand_id"]}: {e:.6f} / {p:.6f} deg is not below {lim:g} deg (listed at {r["floor_deg"]})')
+    return _fail(msgs, len(rows), f'{len(rows)} detection(s) below {lim:g} deg listed for {om.path}')
+
+
 def _csv_rows(p):
     with open(p, newline='') as f:
         return list(csv.reader(f))

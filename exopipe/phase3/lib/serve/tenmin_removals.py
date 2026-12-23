@@ -25,9 +25,10 @@ THE REMOVAL'S REASON (removal_reasons) - read from the records of the version's 
 row the version no longer serves, in this order, the first record within the match radius of its search position in the
 same LST, window, band and Stokes:
   'elevation'      a row of the LST run's master_catalog_elevation_floor(_fitted).csv (the exact-elevation floors,
-                   tier_sublst.elevation_floor / elevation_floor_fitted); else - a row the new search did not find - the
-                   new search's own horizon mask at the served search position: search_v.zenith_elevation_deg (the mask's
-                   function) at the center of the pixel of the frame's own WCS that holds the position (the mask is
+                   tier_sublst.elevation_floor / elevation_floor_fitted) or of the version's own deep_omission_floor.csv (the
+                   below-floor list: the detections of an LST catalog taken in as it was, deep_omission.floor_list); else
+                   - a row the new search did not find - the new search's own horizon mask at the served search position:
+                   search_v.zenith_elevation_deg (the mask's function) at the center of the pixel of the frame's own WCS that holds the position (the mask is
                    judged per pixel), at search_v.frame_mid_time (MJD-MID) of the frame the served frame_times.csv names,
                    below catalog_sublst.ELEV_FLOOR_DEG (the refactor chat 2026-12-22: "the value that actually hid the
                    row"; a frame that cannot be read REFUSES);
@@ -60,6 +61,9 @@ cell it names - and the detection is a 'detection' row of the version's deep_omi
 queue entries) when every member it lost is such a row and none is still in the catalog. Anything else the drop removed
 (an ABSENT member, a re-judged source's remaining detection, a record whose table does not match) needs an entry. The
 report and the switch's record give the rule's removed rows and sources per LST, band and Stokes (describe_omission).
+
+THE BELOW-FLOOR LIST (describe_floor): a listed detection that is served now is a lost row, cause 'elevation', and needs its
+approval like any other; the listed ones not served now lose nothing and need none - the report names each with its cause.
 
 THE APPROVALS: catalog_conform.APPROVED_SERVED_REMOVALS(_FILES) entries of the run label 'SLSTB' (Run_SLSTB), keyed by the
 SERVED cand_id or source key, as the deep gate's. An entry under a ruling of catalog_conform.APPROVALS_REASON_CHECKED_TENMIN
@@ -115,6 +119,7 @@ LAYOUT = SR.Layout(
 KEY_COLS = ('cand_id', 'lst', 'date', 'band', 'stokes', 'peak_ra', 'peak_dec')
 NEW = 'new:'        # a new row no served row matches keeps its own cand_id under this prefix (never a served cand_id)
 ELEVATION_FILES = ('master_catalog_elevation_floor.csv', 'master_catalog_elevation_floor_fitted.csv')
+BELOW_FLOOR = 'deep_omission_floor.csv'          # the version's below-floor list (serve/sublst_build.FLOOR_COPY)
 DROPPED = 'deep_omission_dropped.csv'
 REJECTED = 'rejected.csv'
 LEDGER = 'v_deep_ledger.csv'
@@ -461,6 +466,12 @@ def _window(cand_id):
     return parts[2] if len(parts) >= 5 else ''
 
 
+def _below(r):
+    """The words of a below-floor list row: its exact elevations at its position and at its peak."""
+    return (f'{BELOW_FLOOR} {r["cand_id"]} {_float(r["elevation_deg"], BELOW_FLOOR):.4f} deg (at its peak '
+            f'{_float(r["elevation_peak_deg"], BELOW_FLOOR):.4f} deg)')
+
+
 class _Records:
     """The reason records, each file read once (only for the LSTs and jobs a lost row needs)."""
     def __init__(self, run, ev, served_run=None):
@@ -533,6 +544,12 @@ class _Records:
             self._c[key] = fn()
         return self._c[key]
 
+    def below_floor(self):
+        """The rows of the version's below-floor list; [] without one."""
+        p = os.path.join(self.run, BELOW_FLOOR)
+        return self._memo('below_floor', lambda: list(SR._rows(p, KEY_COLS + ('elevation_deg', 'elevation_peak_deg')))
+                          if os.path.isfile(p) else [])
+
     def floor_records(self, lst):
         def f():
             out = collections.defaultdict(list)
@@ -543,6 +560,10 @@ class _Records:
                         ra, dec = _pos(r, f'{p} {r["cand_id"]}')
                         out[(r['lst'], r['date'], r['band'], r['stokes'])].append(
                             (ra, dec, f'{name} {r["cand_id"]} {r.get("window_elevation_deg", "")} deg'.strip()))
+            for r in self.below_floor():
+                if r['lst'] == lst:
+                    ra, dec = _pos(r, f'{BELOW_FLOOR} {r["cand_id"]}')
+                    out[(r['lst'], r['date'], r['band'], r['stokes'])].append((ra, dec, _below(r)))
             return out
         return self._memo(('elev', lst), f)
 
@@ -1075,12 +1096,27 @@ def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, 
     by_rule, rule = omission_by_rule(res, why, dropped, om, new['rows'].get('master_catalog.csv', set()), srows)
     singles, one = one_left_by_rule(res, approved, want, by_rule, why, st, new, run, {s: n for n, s in m['map'].items()})
     every = dict(by_rule, **dict(singles, **approved))      # an entry of the lists keeps its own ruling
-    lines = describe_omission(om, rule) + describe_one_left(one)
+    below, floor = describe_floor(run, srows)
+    lines = describe_omission(om, rule) + describe_one_left(one) + below
     lines += SR.report(res, every, SR.approvals_elsewhere(entries, label), layout=LAYOUT)
     lines += describe_match(m) + describe_reasons(res, why, every)
     return {'result': res, 'approved': every, 'listed': approved, 'by_rule': rule, 'one_left': one, 'omission': om.ref(),
+            'floor': floor,
             'lines': lines, 'reasons': why, 'match': m, 'failures': reason_failures(res, approved, new, why, want),
             'served_run': st['run']}
+
+
+def describe_floor(run, served):
+    """(report lines, record) of the version's below-floor list against the served rows (``served``: catalog_rows): the count of
+    the listed detections served now - lost rows, judged as such - and by name, cause 'elevation', those not served."""
+    rows = _Records(run, None).below_floor()
+    if not rows:
+        return [], {}
+    rest = sorted((r for r in rows if r['cand_id'] not in served), key=lambda r: r['cand_id'])
+    return ([f'below the elevation floor ({BELOW_FLOOR}): {len(rows)} detections listed, in no table of the version; '
+             f'{len(rows) - len(rest)} served now (lost rows, reason elevation), {len(rest)} not served now (nothing to approve)']
+            + [f'  not served, elevation: {_below(r)}' for r in rest],
+            dict(listed=len(rows), served=len(rows) - len(rest), not_served=[r['cand_id'] for r in rest]))
 
 
 def describe_match(m, n=10):
@@ -1142,6 +1178,7 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
                               per_lst_band_stokes={' '.join(k): v for k, v in sorted(a['by_rule']['cells'].items())})
         one = a['one_left']['passed']
         check.one_left = dict(rule=ONE_LEFT, sources=[r['key'] for r in one], per_lst_stokes=one_left_counts(one))
+        check.floor = a['floor']
         return True, (f'against {a["served_run"]}: {res["n_rows"]["master_catalog.csv"]} catalog rows, '
                       f'{res["n_sources"]} sources and {res["n_queued"]} queue entries served; {len(res["rows"])} rows, '
                       f'{len(res["sources"])} sources and {len(res["queues"])} queue entries no longer served, each '
@@ -1150,7 +1187,7 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
                       f'{len(a["match"]["renamed"])} rows renamed or moved (matched); {res["kept"]} sources kept '
                       f'({res["renamed"]} renamed), {len(res["unused"])} unused approvals; added {res["added_rows"]} rows, '
                       f'{res["added_sources"]} sources')
-    check.lines, check.omission, check.one_left = [], {}, {}
+    check.lines, check.omission, check.one_left, check.floor = [], {}, {}, {}
     return check
 
 

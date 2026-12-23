@@ -29,7 +29,11 @@ gate (lib/catalog/wraps/sublst_rejudge_per_lst.py, sublst_build.merge_call / scr
   8. the gate's approvals of a multiples source left with one detection (one_left_by_rule): each of its five conditions
      holds and fails, the report and the switch's record; and the eight such sources of 19h, with the values of the served
      run, of the finished 19h rebuild and of the committed approvals (EIGHT);
-  9. why_left, the reasons in the refusal of a label carry: an excluded night (a window date against a list by night), a
+  9. the below-floor list (deep_omission_floor.csv; the exact elevation of served rows, R-GREGG-20261219-ELEVATION-EXACT-ON-
+     SERVED-AND-DOC-UPDATE-APPROVED): the reason 'elevation' of a lost row it lists, approved like any other loss; the listed
+     detections nobody serves named in the report; the runner's census of the two wrapped functions, the rows it leaves out,
+     its refusals, the copy in the build;
+  10. why_left, the reasons in the refusal of a label carry: an excluded night (a window date against a list by night), a
      detection still in the catalog and the builder's test that left it off the pages, a removal with and without an
      approval for its own cause.
 
@@ -370,6 +374,53 @@ def test_reasons():
               [dict(kind='m', lst='13h', stokes='V', band='23MHz', cand_id='V1_13h_2025-04-01T04_23MHz_0099', why='w')])
     assert 'does not hold' in refuses(TR.removal_reasons, [W(4)], TR.catalog_rows(S), f'{d}/new2', RAD, ev,
                                       served_run=S)
+
+
+BF_COLS = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'peak_ra', 'peak_dec', 'elevation_deg',
+           'elevation_peak_deg']
+
+
+def bf_row(cid, ra, dec, el=24.9, peak=24.8):
+    """A row of the below-floor list: a master_catalog row with its two exact elevations."""
+    return dict(mc_row(cid, ra, dec), elevation_deg=f'{el:.4f}', elevation_peak_deg=f'{peak:.4f}')
+
+
+def test_below_floor_list():
+    d = fresh('below_floor')
+    S, N, W = reasons_world(d)
+    ev = evidence(d)
+    rest = tuple(('SLSTB', W(k), R0) for k in range(4, 14) if k != 9) + (('SLSTB', W(3), RE), ('SLSTB', 'V/23MHz:JX', RE))
+    # no list: W(9) is a measurement veto, the report has no line of the list
+    why, lines = run_gate(d, rest + (('SLSTB', W(9), RE),), N, checked=CHECKED, ev=ev)
+    assert f"approval {W(9)} ({RE}) REASON NOT 'elevation'" in why and not any('below the elevation floor' in x for x in lines), why
+    # the list: W(9)'s detection of the LST run (renamed), one 60 arcmin from W(12), one nobody serves of another LST
+    far, other = 'V1_13h_2025-04-01T12_23MHz_0044', 'I1_06h_2025-01-02T05_Red_8164'
+    listed = [bf_row(W(9)[:-4] + '0031', 109.01, 30.0), bf_row(W(4), 104.0, 30.0), bf_row(far, 112.0, 31.0),
+              bf_row(other, 90.0, 5.0, 24.5975, 24.5017)]
+    write_csv(f'{N}/deep_omission_floor.csv', BF_COLS, listed)
+    why = TR.removal_reasons([W(k) for k in (4, 5, 9, 12)], TR.catalog_rows(S), N, RAD, ev, served_run=S)
+    assert {k: why[W(k)][0] for k in (4, 5, 9, 12)} == {4: 'elevation', 5: 'conformance', 9: 'elevation', 12: 'not_redetected'}, why
+    assert 'deep_omission_floor.csv ' + W(9)[:-4] + '0031 24.9000 deg (at its peak 24.8000 deg)' in why[W(9)][1], why
+    # a listed row served now is a lost row like any other: refused without an approval, passed with one for elevation
+    why, lines = run_gate(d, rest, N, checked=CHECKED, ev=ev)
+    assert 'without an approved entry' in why and W(9) in why, why
+    ok, lines = run_gate(d, rest + (('SLSTB', W(9), RE),), N, checked=CHECKED, ev=ev)
+    assert ok[0] is True, ok
+    # the report: the counts, and by name with cause and elevations each listed detection that is not served; W(4) is
+    text = '\n'.join(lines)
+    assert 'below the elevation floor (deep_omission_floor.csv): 4 detections listed, in no table of the version; 1 served now' \
+        in text and '3 not served now (nothing to approve)' in text, text
+    assert f'  not served, elevation: deep_omission_floor.csv {other} 24.5975 deg (at its peak 24.5017 deg)' in lines \
+        and not any('not served, elevation' in x and W(4) in x for x in lines), text
+    g = gate_in(d, rest + (('SLSTB', W(9), RE),), checked=CHECKED, ev=ev)
+    assert g.floor == {}, g.floor
+    with patch((SR, 'deep_root', lambda: d)):
+        g(N)
+    assert g.floor == dict(listed=4, served=1, not_served=sorted([W(9)[:-4] + '0031', far, other])), g.floor
+    # a list without its elevation columns refuses
+    write_csv(f'{N}/deep_omission_floor.csv', BF_COLS[:-1], listed)
+    why, _ = run_gate(d, rest + (('SLSTB', W(9), RE),), N, checked=CHECKED, ev=ev)
+    assert isinstance(why, str) and 'elevation_peak_deg' in why, why
 
 
 def test_reason_check():
@@ -2229,6 +2280,131 @@ def test_runner_merge():
     assert p.returncode == 2 and "re-judging of LST '05h'" in p.stderr, p.stderr
 
 
+DROP_FL = '''import os
+SIZE_GATE_7_8 = float(os.environ.get('P3_SIZE_GATE_7_8', '1.7'))
+
+
+def filter_rows(L, R, rel, rows):
+    return [dict(r, gate=_rejudge(L, r)) for r in rows]
+
+
+def _rejudge(L, r):
+    return SIZE_GATE_7_8
+
+
+def finish(B):
+    with open(B + '/finished', 'w') as f:
+        f.write('drop')
+'''
+MERGE_FL = '''import csv
+import json
+import os
+import sys
+import sublst_deep_omission_drop as OMIT
+B, out = sys.argv[1], {}
+for L in sys.argv[2:]:
+    R = os.environ['TEST_RUNS'] + '/' + L
+    for rel in json.loads(os.environ['TEST_TABLES']):
+        with open(R + '/' + rel) as f:
+            rr = list(csv.DictReader(f))
+        rr = OMIT.filter_rows(L, R, rel, rr)
+        out.setdefault(rel, []).extend(rr)
+OMIT.finish(B)
+with open(B + '/out.json', 'w') as f:
+    json.dump(out, f)
+'''
+
+
+def test_runner_below_floor():
+    R = load_runner()
+    assert R.census_drop(DROP_FL) == [] and R.census_merge(MERGE_FL) == [] and R.census_floor(DROP_FL, MERGE_FL) == []
+    drops = {
+        'filter_rows is defined 0 time': DROP_FL.replace('def filter_rows(', 'def rows_of('),
+        'finish is defined 2 time': DROP_FL + '\n\ndef finish(B):\n    return None\n',
+        'filter_rows does not take exactly (L, R, rel, rows)': DROP_FL.replace('(L, R, rel, rows)', '(L, R, rows, rel)'),
+        'finish does not take exactly (B)': DROP_FL.replace('def finish(B):', 'def finish(B, *more):'),
+        'finish does not take exactly (B), or is decorated': DROP_FL.replace('def finish(B):', '@staticmethod\ndef finish(B):'),
+        'filter_rows is named again': DROP_FL + '\n\ndef also(rows):\n    return filter_rows(1, 2, 3, rows)\n',
+        'finish is named again': DROP_FL + '\nfrom os import path as finish\n',
+        'does not parse': DROP_FL + '\ndef (:\n'}
+    for want, src in drops.items():
+        got = R.census_floor(src, MERGE_FL)
+        assert any(want in g for g in got), (want, got)
+    merges = {
+        'names filter_rows 0 time(s)': MERGE_FL.replace('rr = OMIT.filter_rows(L, R, rel, rr)', 'pass'),
+        'names filter_rows 2 time(s)': MERGE_FL + 'OMIT.filter_rows(1, 2, 3, [])\n',
+        'names finish 1 time(s), 0 as a call': MERGE_FL.replace('OMIT.finish(B)', 'end = OMIT.finish'),
+        'names finish 2 time(s), 1 as a call': MERGE_FL + 'end = OMIT.finish\n',
+        'does not parse': MERGE_FL + 'def (:\n'}
+    for want, src in merges.items():
+        got = R.census_floor(DROP_FL, src)
+        assert any(want in g for g in got), (want, got)
+    ops_ = '/lustre/gh/main/exopipe_ops'
+    if os.path.isfile(f'{ops_}/sublst_deep_omission_drop.py') and os.path.isfile(f'{ops_}/sublst_cumulative.py'):
+        with open(f'{ops_}/sublst_deep_omission_drop.py') as f, open(f'{ops_}/sublst_cumulative.py') as g:
+            assert R.census_floor(f.read(), g.read()) == [], 'the below-floor census fails on production\'s files'
+
+    d = fresh('runner_floor')
+    ops, out = f'{d}/ops', f'{d}/out'
+    write(f'{ops}/sublst_deep_omission_drop.py', DROP_FL)
+    write(f'{ops}/sublst_cumulative.py', MERGE_FL)
+    os.makedirs(out)
+    lsts, gate = ['00h', '13h'], '{"13h": "inf", "00h": "1.7"}'
+    rows = {'00h': ['a', 'b', 'c'], '13h': ['d', 'e']}
+    det = ['pertie_detections.csv', 'master_catalog.csv', 'selected_all.csv']
+    src = 'source_catalogs_V/23MHz_source_members.csv'
+    for L in lsts:
+        for rel in det + [src]:
+            keep = [c for c in rows[L] if rel != src or c not in ('b', 'd')]
+            write_csv(f'{d}/runs/{L}/{rel}', ['cand_id', 'x'], [dict(cand_id=c, x='1') for c in keep])
+    lst = f'{d}/T_floor.csv'
+    write_csv(lst, ['cand_id', 'lst'], [dict(cand_id='b', lst='00h'), dict(cand_id='d', lst='13h')])
+    data = open(lst, 'rb').read()
+    sha = hashlib.sha256(data).hexdigest()
+
+    def run(tables=det + [src], path=lst, pin=sha, more=()):
+        for n in ('out.json', 'finished', 'deep_omission_floor.csv'):
+            if os.path.exists(f'{out}/{n}'):
+                os.remove(f'{out}/{n}')
+        env = dict(more, TEST_RUNS=f'{d}/runs', TEST_TABLES=json.dumps(tables))
+        env.update({k: v for k, v in (('EXOPIPE3_SUBLST_FLOOR_LIST', path), ('EXOPIPE3_SUBLST_FLOOR_SHA256', pin)) if v})
+        p = run_runner(ops, out, lsts, gate, env)
+        got = json.load(open(f'{out}/out.json')) if os.path.exists(f'{out}/out.json') else None
+        return p, got
+    # a list: its detections leave the detection tables, before the drop; the others and each LST's gate as without one
+    p, got = run()
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert {k: [r['cand_id'] for r in v] for k, v in got.items()} == dict({k: ['a', 'c', 'e'] for k in det}, **{src: ['a', 'c', 'e']}) \
+        and [r['gate'] for r in got['master_catalog.csv']] == [1.7, 1.7, float('inf')], got
+    assert open(f'{out}/deep_omission_floor.csv', 'rb').read() == data and os.path.exists(f'{out}/finished') \
+        and 'below the elevation floor: master_catalog.csv of 00h: 1 row(s) left out' in p.stdout \
+        and 'below the elevation floor: 2 detection(s) listed' in p.stdout, p.stdout
+    # no list: every row stays, no copy
+    p, got = run(path='', pin='')
+    assert p.returncode == 0 and [r['cand_id'] for r in got['master_catalog.csv']] == list('abcde') \
+        and not os.path.exists(f'{out}/deep_omission_floor.csv') and 'elevation floor' not in p.stdout, (got, p.stdout, p.stderr)
+    # a source-level table that names a listed detection refuses, in any of the three columns
+    for col in ('cand_id', 'member_cand_id', 'best_cand_id'):
+        for L in lsts:
+            write_csv(f'{d}/runs/{L}/V_sources_survivors.csv', ['source_id', col], [{'source_id': 'J', col: 'b' if L == '00h' else 'e'}])
+        p, got = run(tables=['V_sources_survivors.csv'])
+        assert p.returncode == 2 and got is None and 'holds 1 detection(s) of the below-floor list (e.g. b)' in p.stderr \
+            and 'V_sources_survivors.csv of the 00h run' in p.stderr, (col, p.stdout, p.stderr)
+    # the list and its sha256: one without the other, other bytes, no file, no cand_id column - before the merge runs
+    write_csv(f'{d}/cols.csv', ['cand', 'lst'], [dict(cand='b', lst='00h')])
+    cols = hashlib.sha256(open(f'{d}/cols.csv', 'rb').read()).hexdigest()
+    for path, pin, want in ((lst, '', 'go together'), ('', sha, 'go together'), (lst, '0' * 64, 'has sha256'),
+                            (f'{d}/none.csv', sha, 'cannot be read'), (f'{d}/cols.csv', cols, 'has no columns cand_id and lst')):
+        p, got = run(path=path, pin=pin)
+        assert p.returncode == 2 and got is None and want in p.stderr, (want, p.stdout, p.stderr)
+    # a production edit past the wrap refuses with a list and passes without one
+    write(f'{ops}/sublst_deep_omission_drop.py', DROP_FL + '\n\ndef also(rows):\n    return filter_rows(1, 2, 3, rows)\n')
+    p, got = run()
+    assert p.returncode == 2 and got is None and 'filter_rows is named again' in p.stderr, p.stderr
+    p, got = run(path='', pin='')
+    assert p.returncode == 0 and got, p.stderr
+
+
 def test_run_through():
     from exopipe.phase3.core import legacy
     from exopipe.phase3.lib.serve import scripts
@@ -2244,14 +2420,14 @@ def test_run_through():
 
 
 def main():
-    tests = [test_match, test_gate, test_reasons, test_reason_check, test_named_approvals, test_second_pass,
+    tests = [test_match, test_gate, test_reasons, test_below_floor_list, test_reason_check, test_named_approvals, test_second_pass,
              test_pixel_route_hides_nothing, test_equal_cand_id_ambiguity, test_row_only_wrong_reason_refuses,
              test_source_approval_with_member_still_served_refuses, test_multi_pages_are_no_retired_fork, test_gate_boundaries,
              test_ledger_tie_refuses, test_search_floor, test_mask_elevation,
              test_switch, test_both_tiers_approvals_together, test_committed,
              test_omission_record, test_tier_rules_keep, test_tier_rule3_keep, test_served_test_keep_wrap, test_omission_by_rule,
              test_one_left_by_rule, test_the_eight_of_19h, test_why_left, test_singles_of_the_grouping_refuse,
-             test_runner_gates_and_census, test_runner_merge, test_run_through]
+             test_runner_gates_and_census, test_runner_merge, test_runner_below_floor, test_run_through]
     assert {t.__name__ for t in tests} == {n for n in globals() if n.startswith('test_')}, 'a test is not listed'
     tests = [t for t in tests if not sys.argv[1:] or t.__name__ in sys.argv[1:]]    # optional: the named tests only
     fails = 0

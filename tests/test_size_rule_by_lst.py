@@ -332,7 +332,9 @@ def test_the_serve_merge_reads_the_lsts_rule():
     """The cumulative serve's merge (sublst_build.merge_call, G12; Gregg 2026-12-19,
     R-GREGG-20261219-CUMULATIVE-DROP-PER-LST-SIZE-RULE-APPROVED: the drop uses each LST's own size rule): LSTs of one rule run
     production's script itself with that rule's gate and environment; LSTs of two rules run it through the per-LST runner
-    (lib/catalog/wraps/sublst_rejudge_per_lst.py), each LST with its own gate, P3_SIZE_GATE_7_8 never set."""
+    (lib/catalog/wraps/sublst_rejudge_per_lst.py), each LST with its own gate, P3_SIZE_GATE_7_8 never set. A grouping table with a
+    below-floor list runs through the runner whatever the rules, with the list and its sha256 (the exact elevation of served rows,
+    R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED); one without a list changes nothing."""
     from exopipe.phase3.lib.serve import sublst_build as SB
     for name, m in _mappings():
         with _mapping(m):
@@ -344,6 +346,20 @@ def test_the_serve_merge_reads_the_lsts_rule():
                 g, genv = GATE[rule]
                 assert runner is None and env == dict(genv, SUBLST_DEEP_OMISSION='T.csv') \
                     and rec == dict(rule=rule, gate_beams=g, env=genv), (name, rule, runner, env, rec)
+            listed = types.SimpleNamespace(floor_sha256='ab12', floor_path='T_floor.csv', floor={'a': {}, 'b': {}})
+            none = types.SimpleNamespace(floor_sha256='', floor_path='T_floor.csv', floor={})
+            for ls in [[L for L in LSTS if m[L] == rule] for rule in SZ.RULES] + [list(LSTS)]:
+                if not ls:
+                    continue
+                assert SB.merge_call(ls, 'T.csv', floor=none) == SB.merge_call(ls, 'T.csv'), (name, ls)
+                runner, env, rec = SB.merge_call(ls, 'T.csv', floor=listed)
+                want = {L: GATE[m[L]][0] for L in ls}
+                assert runner == SB.rejudge_runner() and json.loads(env.pop('EXOPIPE3_SUBLST_REJUDGE_GATES')) == want \
+                    and env == dict(SUBLST_DEEP_OMISSION='T.csv', EXOPIPE3_SUBLST_FLOOR_LIST='T_floor.csv',
+                                    EXOPIPE3_SUBLST_FLOOR_SHA256='ab12'), (name, ls, runner, env)
+                assert rec == dict(rule='per LST', gate_beams='per LST', lst_rules={L: m[L] for L in ls}, lst_gate_beams=want,
+                                   runner='sublst_rejudge_per_lst.py',
+                                   floor_list=dict(path='T_floor.csv', sha256='ab12', rows=2)), (name, rec)
             if len(set(m.values())) == 2:
                 runner, env, rec = SB.merge_call(list(LSTS), 'T.csv')
                 want = {L: GATE[m[L]][0] for L in LSTS}
@@ -365,7 +381,7 @@ def test_the_engine_child_and_the_build_are_wired_to_it():
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_search.py')).read()
     assert src.count('_SZ.engine_rule(cadence, lst, stokes)') == 1 and '_SZ.engine_rule(cadence)' not in src
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'serve', 'sublst_build.py')).read()
-    assert src.count('= merge_call(plan.lsts, table)') == 1 and 'def tenmin_merge_gate(' not in src \
+    assert src.count('= merge_call(plan.lsts, table, floor=om)') == 1 and 'def tenmin_merge_gate(' not in src \
         and 'tenmin_size_gate()' not in src
 
 

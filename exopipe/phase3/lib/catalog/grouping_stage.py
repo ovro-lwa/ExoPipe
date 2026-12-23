@@ -1654,6 +1654,20 @@ def grouping_omission(grouping_dir, stokes=('I', 'V')):
         raise StageRefusal(f'S-G28 the table the grouping {grouping_dir} recorded: {e}')
 
 
+def present_floor_list(grouping_dir, stokes):
+    """The sha256 of the below-floor list (wraps/builder_grouping, module text) of the table the latest 10-minute grouping run of
+    any Stokes in ``stokes`` was made with, or was refused for not having (its record's meta 'floor_list'); '' without one, or
+    without a grouping. From the records only."""
+    for S in stokes:
+        try:
+            sha = (_latest_group_record(grouping_dir, S)[2].get('meta') or {}).get('floor_list')
+        except StageRefusal:                      # no grouping of this Stokes yet
+            continue
+        if sha:
+            return sha
+    return ''
+
+
 # ---- THE 10-MINUTE SWITCH'S REGROUP (docs/specs/tenmin_switch.md, route R1) --------------------------------------------
 # After the promotion of the re-searched cells, the all-nights rebuild of the re-searched LSTs and the re-rate (the splice,
 # lib/catalog/deep_omission.splice_tenmin), the tier-wide grouping is recomputed once in regroup mode over every LST's
@@ -1705,7 +1719,9 @@ def regroup_key_refusal(args, out, lsts, stokes, present, cfg=None):
         directory the splice rated, holding the finished all-nights rebuild (tier_sublst.allnights_built_refusal);
     (5) O1: no (LST, night) of a night directory has rows in that LST's catalog directory (the night would be grouped twice);
     (6) every cell of those directories holds exactly the detections the splice table's coverage record lists for it, and
-        every covered cell with detections is among them - the table rated exactly what is grouped."""
+        every covered cell with detections is among them - the table rated exactly what is grouped;
+    (7) the splice table's below-floor list was made for exactly those directories, from their tables as they are now
+        (deep_omission.floor_refusal): no detection below the elevation floor is grouped, whichever directory it is in."""
     from exopipe.phase3.core import cells
     from exopipe.phase3.lib.catalog import deep_omission as DO
     from exopipe.phase3.lib.catalog import tier_sublst as TS
@@ -1776,7 +1792,7 @@ def regroup_key_refusal(args, out, lsts, stokes, present, cfg=None):
         return (f'{len(diff)} cell(s) whose detections in the grouped directories differ from the splice table\'s coverage '
                 f'record (the table did not rate what is grouped): ' + ', '.join(
                     f'{"_".join(k)} {have.get(k, 0)} vs {cov.get(k, "not covered")}' for k in diff[:6]))
-    return None
+    return DO.floor_refusal(srec, ld, nd)
 
 
 def _regroup_checked(args, out, lsts, stokes, held):
@@ -1868,9 +1884,18 @@ def run(args, run):
 def _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells):
     """the body of the 10-minute group unit (run holds the unit lock)"""
     try:
+        had = present_floor_list(out, ('I', 'V'))
+        if had:
+            u.meta['floor_list'] = had            # kept in the record of a refused run too
         omission = omission_of(getattr(args, 'group_omission', None))
-        u.add_input(omission.path)
-        u.add_input(omission.cells_path)
+        if omission.floor_sha256:
+            u.meta['floor_list'] = omission.floor_sha256
+        elif had:
+            raise StageRefusal(f'S-G28 {omission.path} has no below-floor list, the table of the present grouping has one (sha256 '
+                               f'{had[:12]}): the detections below the elevation floor it drops would come back - run the omit '
+                               f'stage again - REFUSING')
+        for p in omission.files():
+            u.add_input(p)
         if src:
             for n in ('master_catalog.csv', 'pertie_detections.csv'):
                 u.add_input(os.path.join(src, n))
