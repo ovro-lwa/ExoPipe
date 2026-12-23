@@ -57,7 +57,7 @@ KEY_LISTS = ('PRODUCTION_WRITES_ALLOWED', 'PRODUCTION_WRITES_ALLOWED_OPS_FILES')
 # where a detection the deep omission keeps may be at the end of the nine stages: in exactly one of these
 FINAL_LISTS = ('master_catalog.csv',) + tuple(f'master_catalog_{x}.csv' for x in (
     'removed', 'fluxscale_refused', 'elevation_floor', 'elevation_floor_fitted', 'ghost_removed', 'deepsearch_refused'))
-READERS = 8                             # files of the staged build read ahead at a time (local disk; a cold small file takes 30 ms)
+READERS = 8                             # files or directories read at a time (local disk; a cold small one takes 30 ms)
 MANIFEST_COLS = ('path', 'source', 'how', 'sha256_source', 'sha256', 'bytes', 'target')
 
 
@@ -456,20 +456,21 @@ def put(dst, b, src, may_write):
 
 def listing(root):
     """[(path under ``root``, 'file' | 'dir' | 'link' | 'other', link target)] of every entry, links not followed, sorted: from
-    the directories alone, no file is asked for its size or times."""
-    out, stack = [], ['']
-    while stack:
-        rel = stack.pop()
+    the directories alone (READERS at a time), no file is asked for its size or times."""
+    def one(rel):
+        got = []
         with os.scandir(os.path.join(root, rel)) as it:
             for e in it:
-                r, target = os.path.join(rel, e.name), ''
                 typ = ('link' if e.is_symlink() else 'dir' if e.is_dir(follow_symlinks=False)
                        else 'file' if e.is_file(follow_symlinks=False) else 'other')
-                if typ == 'link':
-                    target = os.readlink(e.path)
-                elif typ == 'dir':
-                    stack.append(r)
-                out.append((r, typ, target))
+                got.append((os.path.join(rel, e.name), typ, os.readlink(e.path) if typ == 'link' else ''))
+        return got
+    out, level = [], ['']
+    with concurrent.futures.ThreadPoolExecutor(READERS) as ex:
+        while level:
+            found = [e for got in ex.map(one, level) for e in got]
+            out += found
+            level = [r for r, typ, _t in found if typ == 'dir']
     return sorted(out)
 
 
