@@ -334,6 +334,9 @@ FORMULA_DEFS = {
     ('exopipe/phase3/core/astrometry.py', 'elevation_formula_deg'): ('formula', 'the legacy formula (band keys, fit bins)'),
     ('exopipe/phase3/lib/calibrate/cuts.py', 'elev_mid_hour'): ('formula', 'the table band key at the mid-hour LST'),
     ('exopipe/phase3/lib/calibrate/cuts.py', 'elev_window'): ('formula', 'the 10-minute table band key at the window LST'),
+    ('exopipe/phase3/lib/catalog/audit_sublst.py', 'elevation_separate_deg'): ('formula', 'not the formula: the exact '
+                                                                 'elevation a second way (CIRS, Earth rotation angle), for '
+                                                                 'the audit\'s completion test; its callers stay listed'),
     ('exopipe/phase3/lib/catalog/grouping.py', 'elevation_pa'): ('formula', 'the grouping covariance\'s elevation and angle'),
     ('exopipe/phase3/lib/catalog/tests.py', '_mid_el'): ('formula', 'a remove-mode stage re-judged at production\'s formula'),
     ('exopipe/phase3/lib/masters/shflux.py', 'elevation_deg'): ('formula', 'which calibrators are high enough to scale a Master'),
@@ -378,6 +381,8 @@ FORMULA_NAMES_EXTRA = {
 _FIT = 'bins of a fit, not a floor'
 _BAND = 'the table band key: the parent-curve tables were derived at the formula'
 FORMULA_SITES = {
+    ('exopipe/phase3/lib/catalog/audit_sublst.py', '_Audit.verify', 'elevation_separate_deg'): (1, False, 'the audit\'s '
+        'completion test: the floor\'s verdicts judged by a second calculation; it removes nothing'),
     ('exopipe/phase3/core/fitting.py', 'detection_position', 'elevation_formula_deg'): (1, False, _FIT + ' (astrometric '
                                                                                         'error model)'),
     ('exopipe/phase3/core/fitting.py', 'radio_position', 'elevation_formula_deg'): (1, False, _FIT + ' (astrometric error '

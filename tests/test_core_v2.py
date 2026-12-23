@@ -951,6 +951,40 @@ def test_item4_chain_closing_steps_run_whatever_the_outcome():
             assert st['status'] == 'done' and 'finally' not in st and 'chain_status' not in st, st
 
 
+def test_item4_a_closing_step_that_hangs_is_stopped_and_the_next_one_runs():
+    """runner.CLOSING_STEP_LIMIT_S: a closing step that does not end (one that ignores SIGTERM, one that ends on it) is stopped
+    and recorded as an error with the reason, and the closing step after it (the email) runs."""
+    import socket
+    from exopipe.phase3.core import runner
+    conf = runner._cfg().runner
+    with Scratch('item4hang') as d:
+        prog = os.path.join(d, 'step.py')
+        with open(prog, 'w') as f:                    # it ends by itself after 12 s, so that a runner without a limit gets there too
+            f.write('import signal, sys, time\n'
+                    'if sys.argv[1] == "deaf":\n    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                    'if sys.argv[1] == "polite":\n    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n'
+                    'print("started", sys.argv[1], flush=True)\n'
+                    'time.sleep(0 if sys.argv[1] in ("quick", "mail") else 12)\n'
+                    'if sys.argv[1] == "mail":\n    print("email of", sys.argv[2], flush=True)\n')
+        rec_path, log = os.path.join(d, 'item.json'), os.path.join(d, 'log.txt')
+        j = {'chain_finally': [['quick'], ['deaf'], ['polite'], ['mail', '{record}']], 'forward_argv': [], 'pkg_root': REPO}
+        rec, old, t0 = {}, (getattr(conf, 'CLOSING_STEP_LIMIT_S', None), getattr(runner, '_CLOSING_STOP_S', None)), time.time()
+        conf.CLOSING_STEP_LIMIT_S, runner._CLOSING_STOP_S = 3, 2.0
+        try:
+            runner._closing_steps(j, '03h_2024-12-22', rec_path, rec, log, socket.gethostname(), 0, 1, 'done', 0,
+                                  [sys.executable, prog], d)
+        finally:
+            conf.CLOSING_STEP_LIMIT_S, runner._CLOSING_STOP_S = old
+        quick, deaf, polite, mail = json.load(open(rec_path))['finally']
+        why = 'stopped at its time limit of 0.05 minutes (runner.CLOSING_STEP_LIMIT_S)'
+        assert (deaf['status'], deaf.get('reason'), deaf['rc']) == ('error', why, -9), deaf
+        assert (polite['status'], polite['reason'], polite['rc']) == ('error', why, 0), polite        # its exit code says done
+        assert quick['status'] == mail['status'] == 'done' and 'reason' not in quick and 'reason' not in mail, (quick, mail)
+        text = open(log).read()
+        assert f'email of {rec_path}' in text and text.count(why) == 2 and time.time() - t0 < 25, text
+        assert rec['chain_status'] == 'done' and not [p for p in (deaf['pid'], polite['pid']) if os.path.exists(f'/proc/{p}')]
+
+
 def test_item4_submit_forwards_set_and_config():
     import socket
     from exopipe.phase3.core import runner

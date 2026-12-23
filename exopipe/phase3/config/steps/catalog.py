@@ -99,7 +99,7 @@ class catalog_merge(_Section):
     HARVEST_DEST_ROOT = '/data07/gh/phase3/transients'    # where a pulled attempt lands (<root>/<label_lower>_collect_<node>/attempts/); ops/p3s3_harvest_published.sh:11 COLL [step]
     BACKING_CAP_DEG = 0.5                                 # deg, one-to-one nearest final-ledger row per (cell, Stokes, date); ops/p3s3_merge.py:21 [lit]; ops/p3s2_conform.py:95 (backing rule 2026-09-05; R-APPROVALS-20260904-2000UT)
     DUPLICATE_ROUND_DEG = 1e-4                            # deg, (cell, Stokes, date, round(ra,4), round(dec,4)) duplicate key; ops/p3s3_merge.py:137, p3s2_conform.py:474 (audit R-07)
-    STALENESS_GATE = True                                 # refuse attempts that searched a now-excluded epoch; ops/p3s3_merge.py:24-33 (CORRECTION-ITEM6-...-STALE-ATTEMPTS-AFTER-EXCLUSION-EDITS, 2026-09-07)
+    STALENESS_GATE = True                                 # refuse attempts that searched a now-excluded epoch; ops/p3s3_merge.py:24-33 (CORRECTION-ITEM6-...-STALE-ATTEMPTS-AFTER-EXCLUSION-EDITS, 2026-09-07); 10-minute tier: catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH
     UNHARVESTED = 'refuse'                                # B-30 (a): a published attempt the merge finds unharvested (its rows would be left out
                                                           # of the merged catalogue) refuses; 'warn' = production (ops/p3s3_merge.py:34-37, the
                                                           # rows dropped with a printed warning; counted in the record) [step: the harvest stage
@@ -211,7 +211,7 @@ class catalog_conform(_Section):
                                                           # RECORDED by the conformance that computes it (conform_table_noise.csv in the
                                                           # catalog directory, with conform_pulsar_evidence.csv: the detections near
                                                           # ATNF pulsars its pulsar step grouped; lib/catalog/wraps/conform_noise.py
-                                                          # runs the module in place with five patched lines). A per-hour 10-minute
+                                                          # runs the module in place with seven patched lines). A per-hour 10-minute
                                                           # catalog reads both frozen
                                                           # (Gregg 2026-11-12: a new night is judged by statistics frozen from earlier
                                                           # nights). Not a parity line: production writes no such record; every other
@@ -561,7 +561,7 @@ class catalog_sublst(_Section):
     # pinned inputs (spec 'protected') + every [lit] key (bound to the in-place literal at preflight)
     PROTECTED_KEYS = ('TIER_RULE3_PIN', 'TIER_RULE3_PIN_MD5', 'COADD_RECORDS_FROZEN', 'MEMBERSHIP_VETO_PIN',
                       'MEMBERSHIP_VETO_PIN_MD5', 'FLUX_V1_TABLE', 'TIER_RULE4_RANGE', 'ELEV_FLOOR_DEG', 'REJECTED_SYS_ARCSEC',
-                      'REJECTED_BEAM_ARCSEC', 'PERTIE_FALLBACK_CLAMP_MIN_DEG')
+                      'REJECTED_BEAM_ARCSEC', 'PERTIE_FALLBACK_CLAMP_MIN_DEG', 'AUDIT_RULINGS', 'AUDIT_APPROVED_REMOVALS')
     # the sub-LST root is config.paths.SUBLST_ROOT (/lustre/gh/main/phase3/sublst; sublst_catalogs.sh:22)
     ARM_TREES = {'A': 'tenmin_root', 'B': 'tenmin_root_x2', 'BI': 'tenmin_root_x2_inj'}   # under paths.SUBLST_ROOT; sublst_catalogs.sh:20 [env:P3_TENMIN_ROOT]
     ARM = 'B'                                             # served arm; sublst_catalog_publish.sh:38, sublst_resume_from_catalogs.sh:21 [step]
@@ -599,6 +599,20 @@ class catalog_sublst(_Section):
     # deg a few years after 2035. (24.0 deg, the first value, refused 20 short production windows: lowest formula
     # elevation at exact 25.0 deg 23.834 deg, 00h 2025-09-02T01.)
     PERTIE_FALLBACK_CLAMP_MIN_DEG = 23.5                  # deg, formula elevation
+    # A night that data_decisions.csv excludes AFTER its 10-minute search - THE ONE PLACE of this decision (read by
+    # lib/catalog/excluded_since.py; the refactor chat's reading of the exclusion rule, 2026-12-22, reported to Gregg):
+    #   'drop-its-rows'       the night's rows leave in the conformance step; the search attempt and the other nights' rows
+    #                         stay, but for a row that a later rule kept only for one of those that left (a pulsar group).
+    #                         Why: one 10-minute attempt holds every night of an LST and band, a night's residual is its
+    #                         own window image minus a Master without it, and the statistics keep a night excluded since
+    #                         (clv15 fix_ledger R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT).
+    #                         Against: the night is still in the leave-one-out Masters the other nights were searched on;
+    #                         the merge stage lists those attempts as "Masters to rebuild".
+    #   'refuse-the-attempt'  the deep tier's rule (2026-09-06, catalog_merge.STALENESS_GATE; not changed by this key): every
+    #                         row of the attempt refused, the cell searched again.
+    # Until 2026-12-22 neither happened: the exclusion test compared the window's date with the list's nights and never
+    # matched (FINDING-20261222-EXCLUSION-TEST-NEVER-MATCHES-10-MINUTE-WINDOW-DATES).
+    NIGHT_EXCLUDED_AFTER_SEARCH = 'drop-its-rows'
     PERTIE_SHARDS = 16                                    # CASA imfit shards; sublst_catalogs.sh:46-49 [arg:--shards]
     PERTIE_WORKERS = 16                                   # few-frame stage workers; sublst_catalogs.sh:48-49 [arg:--workers]
     PERTIE_TEST_PIXELS = 40                               # reference fits re-measured in the window pixels (T3); sublst_catalog_chain.sh:37 [arg:--pixels]
@@ -632,7 +646,20 @@ class catalog_sublst(_Section):
     # from the grouping run to the last view): a second item waits up to this long, then REFUSES naming the holder (the
     # grouping unit's own lock refuses at once, so two hours' items would otherwise refuse each other) [step]
     NIGHT_LOCK_WAIT_S = 7200
-    RULED = {'TIER_RULE4_RANGE': 'RULING-TIER-RULE-4-FAILED-FLUX-SCALE',
+    # THE PERIODIC AUDIT PASS (catalog --tier sublst --audit, lib/catalog/audit_sublst.py; R-GREGG-20261222-ELEVEN-ANSWERS-
+    # SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answer 7). The rulings an audit may apply
+    # and the ONE rule whose removals of served detections each approves ('' = none: a routine audit). 'elevation' approves a
+    # removal by the 10-minute 25-degree floor whose exact elevation, calculated again, is below it. Any other served
+    # detection or source an audit would remove refuses its commit, unless named below. A new ruling enters here with the code
+    # that carries it out; a new rule also needs its separate calculation in audit_sublst.
+    AUDIT_RULINGS = {'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
+                     'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS': ''}
+    # (audit name, cand_id or source key '<LST> <build>_<K>/<band>:<source_id>' as the audit's compare.json lists it, the ledger ID
+    # of Gregg's approval): single removals he approved for one audit
+    AUDIT_APPROVED_REMOVALS = ()
+    RULED = {'AUDIT_RULINGS': ('R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-'
+                               'PEEL-MEASUREMENTS', 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'),
+             'TIER_RULE4_RANGE': 'RULING-TIER-RULE-4-FAILED-FLUX-SCALE',
              'ELEV_FLOOR_DEG': 'IMPLEMENTED-10MIN-ELEVATION-FLOOR-25-DEG',
              'PERTIE_FALLBACK_CLAMP_MIN_DEG': ('AMEND-20261222-ELEVATION-CONVENTIONS-A4-TENMIN-PERTIE-FALLBACK-BIN-KEY-STAYS-ON-'
                                                'FORMULA-CLAMPED',

@@ -1249,13 +1249,21 @@ def root_stands(root, digest):
     return True
 
 
-def read_indexes(night_dirs):
-    """[(night directory, its index)] of the night directories that hold one, newest written first."""
-    got = []
+def read_indexes(night_dirs, inside=False):
+    """[(night directory, its index)] of the night directories that hold one, newest written first. ``inside``: delta
+    directories and view roots an index lists outside every directory of ``night_dirs`` are left out of it (they lie in a night
+    directory the audit pass, lib/catalog/audit_sublst.py, has replaced: it is about to move, or has moved, aside)."""
+    got, homes = [], [os.path.realpath(x) + os.sep for x in night_dirs]
     for d in dict.fromkeys(os.path.abspath(x) for x in night_dirs):
         p = os.path.join(d, INDEX)
         if os.path.exists(p):
-            got.append((d, _json(p)))
+            ix = _json(p)
+            for e in (ix.get('hours') or {}).values() if inside else ():
+                for rec, name in [(e, 'root')] + [(k, 'dir') for k in (e.get('keys') or {}).values()]:
+                    if rec.get('kind') in ('view', 'delta') and rec.get(name) \
+                            and not any((os.path.realpath(rec[name]) + os.sep).startswith(h) for h in homes):
+                        rec[name] = None
+            got.append((d, ix))
     return sorted(got, key=lambda x: str(x[1].get('written', '')), reverse=True)
 
 

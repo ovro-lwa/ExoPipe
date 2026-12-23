@@ -19,9 +19,9 @@ LAYOUT (name = basename(U); R = the VERSIONS ROOT, <dir>/<name><serve.RUN_VERSIO
   R/<vid>/MANIFEST.tsv     seal(): every file and link of the run - kind (f / l), relative path, size in bytes, mtime in ns,
                            link target, the file's sha256 (CONTENT; empty when not hashed) - sorted by path; but the
                            REVIEW STATE the pages and the serve append to while the version is served
-                           (serve.RUN_VERSIONS_MUTABLE, recorded in VERSION.json: the judgement journals, the run's
-                           incremental.log, the page index's DIRTY marker, a publish marker), so a version stays verifiable
-                           after it was served
+                           (serve.RUN_VERSIONS_MUTABLE, recorded in VERSION.json: the judgement journals, their conflicts
+                           and carry reports, the run's incremental.log, the page index's DIRTY marker, a publish
+                           marker), so a version stays verifiable after it was served
   R/<vid>/VERSION.json     seal(), written LAST and atomically: THE COMPLETION RECORD (name, version, sealed UTC, file and byte
                            counts, the manifest's sha256, the required paths and the caller's content checks with their results)
   R/<vid>/holds/<id>.json  hold(): a reader of the version (a build that reads it); retire() never deletes a held version.
@@ -212,6 +212,17 @@ _RENEW_LOCK = threading.Lock()     # held while a renewed lease file is renamed 
 _RENEWER = [None]
 _RENEW_WAKE = threading.Event()   # set by renew(): a new lease is renewed on the period of now, not of the last sleep
 _INFLIGHT = {}                     # path -> Event set when the renewal of it in progress has ended (renew_stop waits for it)
+
+
+def _renewer_after_fork():
+    """In a forked child: the renewer thread stayed in the parent, whose leases are its own - no renewal is in progress here"""
+    global _RENEW_LOCK, _RENEW_WAKE
+    _RENEW_LOCK, _RENEW_WAKE, _RENEWER[0] = threading.Lock(), threading.Event(), None
+    _RENEW.clear()
+    _INFLIGHT.clear()
+
+
+os.register_at_fork(after_in_child=_renewer_after_fork)
 
 
 def _renew_one(path, done):

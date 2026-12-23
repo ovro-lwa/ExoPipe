@@ -194,7 +194,8 @@ def night_frozen_state(path, **ctx):
 @content_test('night_grouping_record')
 def night_grouping_record(path, **ctx):
     """The per-hour item's grouping record, tested for its own claims: an incremental run whose night list holds this night
-    directory (the record's own directory) once; both Stokes' tables named with their sha1; the run's record named (a later
+    directory (the record's own directory; ``night_dir`` when it lies elsewhere: a night the audit pass carried, lib/catalog/
+    audit_sublst.py) once; both Stokes' tables named with their sha1; the run's record named (a later
     run of the same unit name rewrites that file, so its present content is not this record's claim); the deep-omission
     decision table the night was grouped under, unchanged, decides the night (I-G9)."""
     try:
@@ -204,7 +205,7 @@ def night_grouping_record(path, **ctx):
     msgs = []
     if g.get('mode') != 'incremental':
         msgs.append(f'mode {g.get("mode")!r}, not incremental')
-    here = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+    here = os.path.realpath(ctx.get('night_dir') or os.path.dirname(os.path.abspath(path)))
     held = [d for L, d in (g.get('nights') or []) if os.path.realpath(d) == here]
     if len(held) != 1:
         msgs.append(f'the night list holds this directory {len(held)} time(s)')

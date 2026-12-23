@@ -34,6 +34,8 @@ jobs:
         run: python tests/test_sublst_nonmember.py
       - name: exclusion read scopes (default, snapshot tiers per night)
         run: python tests/test_exclusion_scope.py
+      - name: exclusion test on the window dates of the 10-minute tables ('YYYY-MM-DDTkk' judged by its night, any other form refused; a night excluded after its search loses its rows, the attempt stays)
+        run: python tests/test_exclusion_window_dates.py
       - name: 10-minute x2-aligned residual of a night that is not in the window Masters
         run: python tests/test_sublst_refine_nonmember.py
       - name: per-hour non-member refine rerun - a rerun of the hour's chain step (run retry) leaves a unit standing when its last record is this stage's own done under the per-hour key and the night's residuals on disk are exactly its outputs (no record written, the space gate not consulted), and an aligner out-of-memory ERROR line is an error (retryable) before the write phase, never the night's G-C7 refusal
@@ -46,6 +48,8 @@ jobs:
         run: python tests/test_sublst_wideband_perhour.py
       - name: 10-minute catalog of one night in the per-hour chain (the frozen-state gate, the item's refusals, pages of the night)
         run: python tests/test_catalog_incremental_sublst.py
+      - name: periodic audit pass of the 10-minute catalog (nights judged again, served identities kept, the removals gate, the commit, its completion test)
+        run: python tests/test_catalog_audit_sublst.py
       - name: deep catalog harvest pulls each attempt's rules record (required under the check; cutover row 64)
         run: python tests/test_catalog_harvest_rules.py
       - name: deep catalog takes each published attempt from the omission's shared resolver, through its own state (never production's register; cutover row 64)
@@ -292,3 +296,5 @@ jobs:
         run: python tests/test_diffractive_scale.py
       - name: antenna response relative to the core median along the tracks of the bright sources (design 2026-12-17 section 4, Gregg 2026-12-22) - synthetic gains at the 352 real antenna positions with a known response per antenna, a gain error per bandpass table, a flicker and a unitary matrix common to all antennas, and noise correlated in time; the values recovered and the share of antennas that each error covers measured, inside a night and between nights; flagged antennas missing, never 1.0; the sky position of a bin the same on every night; which nights enter which value (another bandpass table, other peel settings, an excluded night); refusals with nothing written; the command line end to end; no product, title or help text calls the result a beam
         run: python tests/test_beam_response.py
+      - name: the peel measurements of an hour (a closing step of the per-hour chain before the email; both tools from one read of each solution file, the Phase 1 run of the hour's images, missing, truncated and changed files, two runs of one subband, a retry that measures nothing again, excluded hours, the content tests, the allowance key) and their section of the email (every outcome in words, a refit labeled, percentiles)
+        run: python tests/test_peelqa.py

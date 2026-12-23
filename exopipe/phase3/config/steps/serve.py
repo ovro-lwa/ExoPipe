@@ -62,6 +62,8 @@ class serve(_Section):
                                             # journal, and the conflicting verdicts of merged pages (label_identity
                                             # .MERGE_CONFLICTS); every switch carries the lines of both
     RUN_VERSIONS_MUTABLE = ('judgements*/judgements.jsonl', 'judgements*/merge_conflicts.jsonl',
+                            'judgements*/carry_report.csv',   # (a design-B switch appends the rows of the labels it carries
+                                            # after the seal: grouping_stage.carry_judgements, append)
                             'judgements*/*.labels.*.tmp',   # (the temporary file of a catch-up killed while it wrote: journals)
                             'incremental.log', 'page_index/*', 'page_index_build.log',
                             'PUBLISH_IN_PROGRESS.txt*')   # (fnmatch, relative to the run) the review state appended while a
