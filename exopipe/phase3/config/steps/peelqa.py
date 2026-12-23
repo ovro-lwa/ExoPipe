@@ -1,5 +1,5 @@
 """Configuration of `exopipe3 peelqa` - the hour's two measurements from its sky peel solutions: the ionosphere's diffractive
-scale and each antenna's beam response.
+scale and each antenna's response.
 
 Per run: --set peelqa.KEY=VALUE or --config FILE; `exopipe3 config --step peelqa` lists the section. The settings of the two
 measurements themselves are constants of exopipe/phase1/diffractive_scale.py and beam_response.py, written into every product.

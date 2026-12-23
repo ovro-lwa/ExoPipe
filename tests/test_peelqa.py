@@ -17,7 +17,7 @@ output root; the step runs through cli.main in the chain's own command form.
   5. two runs of one subband: Phase 2's log decides; without one the subband is refused; never a guess;
   6. an hour without files is done with zero measurements (exit 0), told apart from an hour whose files are all unusable (exit 2);
   7. excluded hours and subbands are measured and marked, and an excluded subband is in no fit;
-  8. the chain: a closing step before the email, never a step; its allowance key, refused as committed;
+  8. the chain: a closing step before the email, never a step; its allowance key opens its own root to the chain's form alone;
   9. the content tests refuse what they are there to refuse: wrong files, and right files with changed values;
  10. the email: every outcome in plain words and never the word beam, the refit labeled, an earlier run's values dated, the
      percentiles with the exclusions of the day the email is made, and the whole email of `notify`.
@@ -50,6 +50,7 @@ from exopipe.phase3.core import record, runner, validate  # noqa: E402
 from exopipe.phase3.lib.notify import peelqa as mail      # noqa: E402
 from exopipe.phase3.lib.peelqa import stages              # noqa: E402
 from exopipe.phase3.lib.peelqa import tests as content    # noqa: E402,F401  (registers the content tests)
+from exopipe.phase3.steps import peelqa as step           # noqa: E402
 
 LST, DATE = D.LST, D.DATE
 ITEM = f'{LST}_{DATE}'
@@ -726,6 +727,17 @@ def _key(argv):
     return cli._perhour_key('peelqa', sp, sp.parse_args(argv))
 
 
+@contextlib.contextmanager
+def _without_key():
+    """The allowance table without the step's key."""
+    was = CFG.paths.PRODUCTION_WRITES_ALLOWED
+    CFG.paths.PRODUCTION_WRITES_ALLOWED = {k: v for k, v in was.items() if k != 'peelqa:epoch'}
+    try:
+        yield
+    finally:
+        CFG.paths.PRODUCTION_WRITES_ALLOWED = was
+
+
 def test_the_place_in_the_chain_and_the_key():
     fin = [s[0] for s in runner.chain_finally('epoch')]
     assert fin == ['peelqa', 'notify'], fin                                         # before the email, which stays last
@@ -734,11 +746,16 @@ def test_the_place_in_the_chain_and_the_key():
     assert _key(['--epochs', ITEM]) == _key(['--epochs', ITEM, '--resume', '--out', '/x']) == 'peelqa:epoch'
     for more in (['--fresh'], ['--parity'], ['--injected']):
         assert _key(['--epochs', ITEM] + more) is None, more
-    # as committed the production root is closed: refused, nothing written
-    assert CFG.paths.PEEL_QA_ROOT == '/lustre/gh/main/phase3/peel_qa' and 'peelqa:epoch' not in CFG.paths.PRODUCTION_WRITES_ALLOWED
+    # the key opens the step's own root and nothing beside it; a command of another form carries no key and stays refused
+    root = '/lustre/gh/main/phase3/peel_qa'
+    assert CFG.paths.PEEL_QA_ROOT == root and CFG.paths.PRODUCTION_WRITES_ALLOWED['peelqa:epoch'] == (root,)
+    assert cli._guard_out(root, 'peelqa:epoch', step) is None and cli._guard_out(f'{root}/{LST}/{DATE}', 'peelqa:epoch', step) is None
+    for out, key in ((root, None), (os.path.dirname(root), 'peelqa:epoch'), (root + '_2', 'peelqa:epoch')):
+        assert 'is under the production root' in (cli._guard_out(out, key, step) or ''), (out, key)
+    # without the key the production root is closed: refused, nothing written
     text = io.StringIO()
     me = ['peelqa', '--epochs', ITEM, '--cores', 'none']
-    with Tree() as t, contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
+    with Tree() as t, _without_key(), contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
         assert cli.main(me) == 2 and cli.main(me + ['--fresh']) == 2
         # the chain's own form never re-points a path, a scratch run of another form does
         other = Tree(FEW[:1])
@@ -1049,7 +1066,7 @@ def test_the_low_band_excess_is_named_for_what_it_is():
 
 def test_an_hour_excluded_after_it_was_measured():
     """data_decisions.csv is read when the email is made: an hour excluded since, as a whole or by a subband its fit holds, is
-    neither ranked nor counted, and one readmitted is again."""
+    neither ranked nor counted, and one readmitted is again. A fit that holds an excluded subband shows none of its values."""
     t = clean_hour()
     day = '2024-12-01'
 
@@ -1074,10 +1091,14 @@ def test_an_hour_excluded_after_it_was_measured():
     for row in (('07h', 'Full', day), ('07h', '55MHz', day), ('07h', '55MHz', day, perband), ('08h', '18MHz', day)):
         assert cell('00h', row) == '94 (among 8 hours)', (row, cell('00h', row))
         text = html(row[0], row)
-        assert _row(text, 'all subbands')[-1] == 'not ranked: the hour is excluded', text
         assert '<b>This hour is excluded by data_decisions.csv</b>: measured, not ranked.' in text, text
         again = f'fit the hour again: <code>exopipe3 peelqa --epochs {row[0]}_{day}</code>'
-        assert (f'Excluded after the fit was made, which still holds: {row[1]}.' in text) == (again in text) == (row[1] != 'Full'), text
+        late = f'Excluded after the fit was made: {row[1]}. The fit still holds this data, so its values are not shown.'
+        assert (late in text) == (again in text) == (row[1] != 'Full'), text
+        if row[1] == 'Full':                        # no subband of the fit is excluded itself: the values, not ranked
+            assert _row(text, 'all subbands')[-1] == 'not ranked: the hour is excluded', text
+        else:                                       # the fit holds excluded data: no value, percentile, status or excess of it
+            assert not any(x in text for x in ('<table', '&plusmn;', 'Status: ', 'Low-band excess', ' m)')), text
     # a row for a subband that the fit does not hold, and that leaves Full alone
     assert cell('07h', ('07h', '18MHz', day)) == cell('07h') == '17 (among 9 hours)', cell('07h')
     # readmitted after the fit had left it out: the hour is ranked, and what its fit lacks is said
@@ -1288,9 +1309,10 @@ def test_the_email_dates_an_earlier_runs_values():
 def test_the_email_when_there_is_no_measurement():
     t = full_hour()
     empty = tempfile.mkdtemp(dir=SCRATCH)
-    # as committed: the key is not entered, whatever the closing step's entry says about the refusal
+    # without the allowance key, whatever the closing step's entry says about the refusal
     for chain in (_chain(None), _chain('refused', rc=2), None, os.path.join(SCRATCH, 'no_such.json')):
-        html = _mail('/lustre/gh/main/phase3/peel_qa', chain)
+        with _without_key():
+            html = _mail('/lustre/gh/main/phase3/peel_qa', chain)
         assert 'not switched on yet' in html and 'peelqa:epoch' in html and 'failed' not in html, html
     # switched on, and no record
     assert 'No measurement of this hour is recorded' in _mail(empty, _chain(None))

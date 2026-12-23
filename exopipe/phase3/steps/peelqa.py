@@ -1,4 +1,4 @@
-"""exopipe3 peelqa - the hour's diffractive scale and per-antenna beam response, measured from its sky peel solutions.
+"""exopipe3 peelqa - the hour's diffractive scale and per-antenna response, measured from its sky peel solutions.
 
 Phase 1 peels the bright sources and saves the solutions: a gain per source, antenna, channel and 10-second snapshot. Two
 quantities are measured from them. The DIFFRACTIVE SCALE of the ionosphere (exopipe/phase1/diffractive_scale.py): the distance
@@ -16,7 +16,7 @@ Per hour: a closing step of the 'epoch' chain (runner.CHAIN_FINALLY), before the
 writes. It runs whatever the chain's outcome, and its own outcome never changes the hour's nor holds a step up: the email says
 "peel measurement failed: <reason>".
 Units of work: each subband of the hour (<LST>_<date>.<subband>), one after another, then <LST>_<date>.hour, the fit over the
-subbands and the hour's summary of the beam response. A subband already measured from the same file by the same version of both
+subbands and the hour's summary of the antenna response. A subband already measured from the same file by the same version of both
 tools is not read again (lib/peelqa/stages.already_measured), with or without --resume; --fresh measures it again. An earlier
 result that is still valid stays until a new one has passed its content tests, marked with why it was kept: its solution file is
 gone and the tool has a newer version since, or the new measurement or fit was refused.
@@ -39,7 +39,7 @@ Failure modes:
       earlier one stays.
   P4  anything else: exit 1; the subbands measured before it keep their products and records.
 """
-SUMMARY = "the hour's diffractive scale and per-antenna beam response, from its sky peel solutions"
+SUMMARY = "the hour's diffractive scale and per-antenna response, from its sky peel solutions"
 TIERS = ()
 SELECTORS = ('epochs',)
 CONFIG = ('peelqa', 'paths')
