@@ -1,10 +1,11 @@
 # The 10-minute switch procedure: nine LST hours re-searched under the envelope size rule
 
-Procedure for putting the 10-minute re-search of nine LST hours into production (route R1: quarantine, then rebuild in
-place). Code: `lib/search/sublst_switch.py` (the promotion), `lib/catalog/tier_sublst.py` (the all-nights rebuild),
+Procedure for putting the 10-minute re-search of nine LST hours into production (route R1: quarantine, then new catalogs in
+their place). Code: `lib/search/sublst_switch.py` (the promotion), `lib/catalog/place_staged.py` (the placing of the staged
+builds), `lib/catalog/tier_sublst.py` (the all-nights build),
 `lib/catalog/deep_omission.py` (the re-rate), `lib/catalog/grouping_stage.py` (the regroup), `lib/serve/tenmin_removals.py`
-(the removals gate). Standing tests: tests/test_search_sublst_switch.py, test_staged_rebuild.py, test_perhour_allowance.py,
-test_catalog-tiers.py, test_deep_omission.py, test_tenmin_below_floor.py, test_catalog_grouping_stage.py,
+(the removals gate). Standing tests: tests/test_search_sublst_switch.py, test_place_staged.py, test_staged_rebuild.py,
+test_perhour_allowance.py, test_catalog-tiers.py, test_deep_omission.py, test_tenmin_below_floor.py, test_catalog_grouping_stage.py,
 test_tenmin_removals.py. Refactor chat, 2026-12-23.
 
 Nothing on this page runs without the refactor chat's explicit go. The per-hour chain is paused from step 2 to step 13.
@@ -17,9 +18,10 @@ function of signal-to-noise ratio. The nine were searched again in full, 9 LSTs 
 `/lustre/gh/main/tenmin_research_20261217`. The other 15 LSTs already ran under the envelope rule and are not searched again.
 
 The decision (refactor chat, 2026-12-22): route R1. The production cells and the catalog generation built from them are moved
-whole into a quarantine Run, the re-searched cells are renamed into their place, and the catalogs are rebuilt in production's
-own directories by production's own commands. Builds made earlier in scratch (the staged builds) are the expected result the
-rebuild is compared with. They are never copied into production.
+whole into a quarantine Run, and the re-searched cells are renamed into their place. The nine catalogs were built beforehand in
+scratch (the staged builds), by production's command, from the cells and inputs production has after the promotion. Since
+2026-12-23 (refactor chat) they are copied into production's place by a stage of their own, which first shows that the same
+command would give the same result there. Building again in production's directories stays as the fallback (step 5).
 
 Rulings behind the switch (clv15 fix_ledger.csv), and where each is implemented:
 
@@ -36,11 +38,13 @@ Rulings behind the switch (clv15 fix_ledger.csv), and where each is implemented:
 
 ## Terms
 
-- **Switch tree, switch commit**: a clean, detached worktree at the v2 commit that contains this procedure and the four
+- **Switch tree, switch commit**: a clean, detached worktree at the v2 commit that contains this procedure and the
   allowance entries of step 0. Every command below runs in it.
 - **The nine**: 13h 14h 15h 16h 18h 19h 20h 21h 23h. **SFX**: `<LST>_B`, and `B` alone for 19h.
 - **CAT** = /fast/gh/main/phase3/sublst_catalogs; **TR** = /data07/gh/phase3/transients; **JOBS** =
   /lustre/gh/main/exopipe_ops/refactor_20261012/perhour_backlog_20261215 (the feeder's directory).
+- **STAGED** = /data07/gh/claude_tmp/tenmin_staging_20261222/cd7030d91, the staged builds catalog_<SFX>; each holds its own
+  collect and state directories, logs and lock under `_side/`.
 - **Quarantine Run**: Run_TENMIN_SWITCH_20261222, for the cells under /lustre/gh/main/phase3/sublst/_quarantine, for the
   catalogs under /fast/gh/main/phase3/_quarantine. **CATQ** = /fast/gh/main/phase3/_quarantine/Run_TENMIN_SWITCH_20261222.
 - **Night directory**: one appended night of one LST hour, TR/sublst_nights/<LST>_B/<YYYY-MM-DD>.
@@ -66,7 +70,8 @@ Measured times name their source. "Not measured" means that no run of this step 
 | 2 | STOP file; wait for running items; look for legacy writers on every node | - | up to one item (longest pages step measured: 181.5 min) |
 | 3 | `promote-plan` | none (read-only) | about 160 min for two full reads (90 + 72 min, 6 readers); less with a carried plan |
 | 4 | `promote` | search:sublst:promote | not measured; the copies are about 183 GB, the re-read about 72 min |
-| 5 | All-nights rebuild of the nine, one at a time, each compared with its staged build | catalog:sublst:allnights | 31.4 h in total (13h 9.6, 14h 2.9, 15h 3.9, 16h 2.8, 18h 2.4, 19h 2.2, 20h 2.0, 21h 3.6, 23h 2.0; production records, 13h with 1-2 workers) |
+| 5 | The nine staged builds placed, one at a time | catalog:sublst:place | not measured in production. Trials into a scratch root on the local disk that holds the staged builds: 13h (212181 files, 11 GB) 117 min, the files not in memory and the directories still listed one at a time; 14h (79424 files) 2.2 min, everything in memory. Plan at most 2 h per LST |
+| 5, fallback | All-nights rebuild of an LST, compared with its staged build | catalog:sublst:allnights | 31.4 h for all nine (13h 9.6, 14h 2.9, 15h 3.9, 16h 2.8, 18h 2.4, 19h 2.2, 20h 2.0, 21h 3.6, 23h 2.0; production records, 13h with 1-2 workers) |
 | 6 | Re-rate of the nine, every other row carried | catalog:sublst:omit-splice | not measured; the 24-LST base run took 12.2 min |
 | 7 | Regroup | catalog:sublst:regroup | not measured; an incremental grouping takes 1.6-1.7 min |
 | 8 | Builds of all 24 LSTs | catalog:sublst:rebuild | 2.9 h (2026-12-17) |
@@ -77,7 +82,9 @@ Measured times name their source. "Not measured" means that no run of this step 
 | 13 | Feeder restart | - | minutes |
 | 14 | Audit, first post-switch checks, closing commit | none (read-only) | one full read of the quarantine, about 90 min |
 
-The measured times of steps 2 to 11 add up to about 57 h; steps 4, 6 and 7 come on top. The heavy-stage lock
+The measured times of steps 2 to 11 add up to about 26 h without step 5; its placings add at most 2 h per LST (57 h
+in all with the fallback for all nine);
+steps 4, 6 and 7 come on top. The heavy-stage lock
 (/fast/gh/main/phase3/sublst_heavy.lock) is held for each rebuild, so no two of them overlap and no night pass runs beside
 them.
 
@@ -85,13 +92,18 @@ them.
 
 1. The refactor chat's go, given after Gregg's answers (2026-12-22, above) and after the staged counts.
 2. All nine staged builds are finished, on the switch commit's catalog code. Every served detection they lose is one of the
-   approved ones. A loss outside the approvals stops the switch and goes to the refactor chat. The builds were started on an
-   earlier commit (d7030d91). They count when 19h, rebuilt from its conformance onward on the switch's final commit, equals
-   its staged build byte for byte in every table. Content test of each staged build: its nine stages done and their recorded
-   tests passed again, the pinned noise values, no row below 25.0 deg at its position or at its peak.
-3. The allowance entries `search:sublst:promote`, `catalog:sublst:allnights`, `catalog:sublst:omit-splice` and
-   `catalog:sublst:regroup` are in `paths.PRODUCTION_WRITES_ALLOWED` (config/shared.py). Each enters by its own commit, which
-   cites its sandbox run. On 2026-12-22 none of the four is entered.
+   approved ones. A loss outside the approvals stops the switch and goes to the refactor chat. The builds were made by an
+   earlier commit (d7030d91). They count when 20h, built again whole (all nine stages) by the switch commit's production
+   command, equals its staged build: the CONTROL of step 5. Content test of each staged build: its nine stages done and their
+   recorded tests passed again, the pinned noise values, no row below 25.0 deg at its position or at its peak.
+   The control runs in a scratch root shown at production's paths (a private mount namespace with production read-only and
+   the re-searched cells over production's), so its files name production's paths. It is also compared with the placed form of
+   the staged 20h in the same root, file for file, the five path-bearing files included. An edit of data_decisions.csv or of any other input
+   after a staged build was made voids the build: step 5 refuses it, and that LST is built again.
+3. The allowance entries `search:sublst:promote`, `catalog:sublst:place`, `catalog:sublst:allnights` (the fallback),
+   `catalog:sublst:omit-splice` and `catalog:sublst:regroup` are in `paths.PRODUCTION_WRITES_ALLOWED` (config/shared.py). Each
+   enters by its own commit, which cites its sandbox run. On 2026-12-23 none of the five is entered. These lists are not part of
+   what step 5 calls the same code; any other change of config/shared.py is, and needs a new control.
 4. The deep refusal record is still the one the base table was rated on: 842 files, digest 80e60c2f... (equal at
    2026-12-22T15:58Z). Another digest means that the carried rows and the re-rated rows would rest on different deep
    catalogs. The re-rate refuses then, and the refactor chat decides.
@@ -168,9 +180,46 @@ their night directories. The other nights are searched again in step 13.
 
 From here on production has no all-nights catalog of the nine until step 5 ends for each. The served pages do not change.
 
-### Step 5. The all-nights rebuild of the nine
+### Step 5. The staged builds in production's place
 
-For each LST, one at a time, with the worker settings of the staged builds:
+For each LST, one at a time:
+
+    X3 catalog --tier sublst --stages place --lsts <LST> --place-staged STAGED/catalog_<SFX> \
+       --place-control <control>/catalog_20h_B=STAGED/catalog_20h_B --cores none
+
+`--dry-run` makes the checks alone. The stage reads the staged build and writes CAT/catalog_<SFX>, CAT/collect_<SFX> and
+CAT/state_<SFX>, each only from absent. Its journal is CAT/_placing/<SFX>: the plan, the manifest (sha256 of every source and
+copy), the unit record `<LST>_B.place`, and the build's own chain log and parents check. The staged build stays as it is until
+the switch is closed. A build made by the switch commit itself needs no `--place-control`.
+
+Before it writes anything it refuses unless all of these hold:
+
+- **Code.** The nine stages were made by the switch commit's code, or by the same code, stage by stage, as the staged 20h that
+  equals the control (class `staged_rebuild`, run here again). The code is every exopipe module and exopipe_ops script that a
+  record names. Not counted: the command's entrance, the serving, archive and chain modules, the placing itself, and the lists of
+  allowance keys, because none of them can change a catalog.
+- **Inputs.** data_decisions.csv, the search results of the 36 cells and every other input the nine records name have the recorded
+  content now.
+- **Content.** The content tests of the nine stages pass on the staged build. Every detection that the deep omission keeps is in
+  exactly one of the catalog and its removal lists, and every row is at 25.0 deg or higher by its exact elevation.
+
+What it rewrites: the path columns and keys of the five files in the table below, the links into the build, and the paths of
+the products in the unit records. What a record says of the run that made it (command, notes, log names) stays, with one more
+key: `placed`, "placed from <staging path>, built at <commit>, <time>". The logs stay as they are. Any other file, link or
+record key that holds a path beside the staging directory refuses; every byte copied is searched for it.
+
+Content tests, by the stage itself, at the production path: every file and link against the manifest (class `placed_build`),
+the directory against the staged build (class `staged_rebuild`), and the nine stages' own tests again. Until its record is
+done, steps 6 and 7 refuse the directory.
+
+What reads those paths outside exopipe: exopipe_ops writes the path columns (p3s3_merge.py, sublst_fit_positions.py,
+sublst_pertie.py) and reads them again only in one-off comparison scripts of 2026-10 and 2026-11; nothing in clv15 names them
+(git grep, 2026-12-23).
+
+**When it refuses.** For a changed input or a failed test, and for a code difference without a control that is equal: build
+the LST again, in scratch on the switch commit (then place it), or in production by the fallback. Do not edit a staged build.
+
+**Fallback: the all-nights rebuild in production**, with the worker settings of the staged builds:
 
     X3 catalog --tier sublst --lsts <LST> --cores none \
        --stages preflight,merge,tier-rules,tie-pulsars,conform,fitpos,select,tie,veto \
@@ -178,7 +227,7 @@ For each LST, one at a time, with the worker settings of the staged builds:
        --set catalog_sublst.PERTIE_SHARDS=3 --set catalog_sublst.PERTIE_WORKERS=3 --set 'catalog_fitpos.NPROC[sublst]=3' \
        --set "runner.ENV_DEFAULTS={'NUMPY_MADVISE_HUGEPAGE': '0', 'P3S3_MERGE_COPY_WORKERS': '3'}"
 
-The key writes a catalog directory only from absent, or resumes one that it wrote itself.
+The key writes a catalog directory only from absent, or resumes one that it wrote itself. It never writes over a placed one.
 
 Start each LST only when MemAvailable is at least twice the peak memory of the staged 13h build, the largest of the nine
 (resident memory summed over its process tree; the report of the staged builds gives the number).
@@ -193,7 +242,7 @@ names the file and its md5 (`table_noise_frozen_from`, `table_noise_md5`). Step 
 the option, for another md5, or when that directory's conformance is not done; and in the conformance, when a (LST, band,
 Stokes) of the rebuild has no recorded value. It never falls back to recomputing.
 
-Content test, right after the veto and BEFORE step 8 writes anything else there: class `staged_rebuild`,
+Content test of the fallback, right after the veto and BEFORE step 8 writes anything else there: class `staged_rebuild`,
 
     validate.run('staged_rebuild', 'CAT/catalog_<SFX>', staged='<staged root>/catalog_<SFX>')
 
@@ -486,7 +535,7 @@ It reads every quarantined file again in the background and compares it with its
 The switch is complete when all of these hold, each quoted in the ledger:
 
 - the audit passes;
-- the nine `staged_rebuild` comparisons passed;
+- the nine placing records are done (or, for an LST built by the fallback, its `staged_rebuild` comparison passed);
 - the splice check and the new grouping record name the same table sha256, and the served version holds that table's
   below-floor list; its finished build had 0 rows below 25.0 deg;
 - the grouping record names 23h 2026-12-08 and 2026-12-10 as left out, and the gate's report names them as absent;
@@ -502,7 +551,7 @@ decision.
 ## The 15 LSTs not rebuilt
 
 The accepted design of 2026-12-19 (ledger REVIEW-20261219-V2-EXACT-ELEVATION-DESIGN-ROUTE-C-ACCEPTED) says: every LST is run
-again, `catalog --tier sublst --from tier-rules`, together with this switch. The code and this procedure rebuild only the
+again, `catalog --tier sublst --from tier-rules`, together with this switch. The code and this procedure renew only the
 nine. For the other 15 (00h to 12h, 17h, 22h) the switch does one half of the ruling, which is to take out what is below 25.0
 deg. The other half is still owed: rows that the older floor removed although their exact elevation is 25.0 deg or more.
 There are 1,805 of them among the 78,424 rows it removed there:
@@ -540,7 +589,10 @@ directories it is made of.
   run refuses and names it; move it aside and run the command again. A stop in the instant when the link of a directory
   (.<name>.switch_link) makes room for its copy: the next run renames the link back and refuses in the same way. A link left
   under a temporary name by a stop inside one link change (.<name>.switch.<process id>.tmp) is removed by the next run.
-- During steps 5 to 11: run the same command again; every stage resumes from its records. The served cumulative is untouched.
+- During step 5: run the same command again. The copy is made under the journal and the three directories are renamed into
+  place when all are complete, the catalog last. The next run reads what is there again, writes what is missing, and refuses a
+  file it did not write. Going back: CATQ holds the earlier directories.
+- During steps 6 to 11: run the same command again; every stage resumes from its records. The served cumulative is untouched.
 - Going back after step 4 is not automated. The manifests (manifest_cells.csv, manifest_catalog.csv, manifest_links.csv,
   manifest_records.csv, manifest_nights_aside.csv) hold every old and new path. A return needs the refactor chat's decision
   and a reviewed script.
@@ -566,5 +618,5 @@ source that disappears stays on disk and is no longer linked. The legacy launche
    run at that size.
 2. Whether step 13 may run before step 12. New nights then reach the per-hour pages while the cumulative is still the old one.
    Per-hour serve steps end not-allowed today in any case.
-3. Whether 13h runs with more workers in step 5. That would save about 5 h (estimate), but the settings would then differ from
-   the staged build's.
+3. Whether 13h runs with more workers if the fallback of step 5 is needed for it. That would save about 5 h (estimate), but
+   the settings would then differ from the staged build's.
