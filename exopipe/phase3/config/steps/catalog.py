@@ -561,7 +561,7 @@ class catalog_sublst(_Section):
     # pinned inputs (spec 'protected') + every [lit] key (bound to the in-place literal at preflight)
     PROTECTED_KEYS = ('TIER_RULE3_PIN', 'TIER_RULE3_PIN_MD5', 'COADD_RECORDS_FROZEN', 'MEMBERSHIP_VETO_PIN',
                       'MEMBERSHIP_VETO_PIN_MD5', 'FLUX_V1_TABLE', 'TIER_RULE4_RANGE', 'ELEV_FLOOR_DEG', 'REJECTED_SYS_ARCSEC',
-                      'REJECTED_BEAM_ARCSEC', 'PERTIE_FALLBACK_CLAMP_MIN_DEG')
+                      'REJECTED_BEAM_ARCSEC', 'PERTIE_FALLBACK_CLAMP_MIN_DEG', 'AUDIT_RULINGS', 'AUDIT_APPROVED_REMOVALS')
     # the sub-LST root is config.paths.SUBLST_ROOT (/lustre/gh/main/phase3/sublst; sublst_catalogs.sh:22)
     ARM_TREES = {'A': 'tenmin_root', 'B': 'tenmin_root_x2', 'BI': 'tenmin_root_x2_inj'}   # under paths.SUBLST_ROOT; sublst_catalogs.sh:20 [env:P3_TENMIN_ROOT]
     ARM = 'B'                                             # served arm; sublst_catalog_publish.sh:38, sublst_resume_from_catalogs.sh:21 [step]
@@ -646,7 +646,20 @@ class catalog_sublst(_Section):
     # from the grouping run to the last view): a second item waits up to this long, then REFUSES naming the holder (the
     # grouping unit's own lock refuses at once, so two hours' items would otherwise refuse each other) [step]
     NIGHT_LOCK_WAIT_S = 7200
-    RULED = {'TIER_RULE4_RANGE': 'RULING-TIER-RULE-4-FAILED-FLUX-SCALE',
+    # THE PERIODIC AUDIT PASS (catalog --tier sublst --audit, lib/catalog/audit_sublst.py; R-GREGG-20261222-ELEVEN-ANSWERS-
+    # SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answer 7). The rulings an audit may apply
+    # and the ONE rule whose removals of served detections each approves ('' = none: a routine audit). 'elevation' approves a
+    # removal by the 10-minute 25-degree floor whose exact elevation, calculated again, is below it. Any other served
+    # detection or source an audit would remove refuses its commit, unless named below. A new ruling enters here with the code
+    # that carries it out; a new rule also needs its separate calculation in audit_sublst.
+    AUDIT_RULINGS = {'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
+                     'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS': ''}
+    # (audit name, cand_id or source key '<LST> <build>_<K>/<band>:<source_id>' as the audit's compare.json lists it, the ledger ID
+    # of Gregg's approval): single removals he approved for one audit
+    AUDIT_APPROVED_REMOVALS = ()
+    RULED = {'AUDIT_RULINGS': ('R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-'
+                               'PEEL-MEASUREMENTS', 'R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS'),
+             'TIER_RULE4_RANGE': 'RULING-TIER-RULE-4-FAILED-FLUX-SCALE',
              'ELEV_FLOOR_DEG': 'IMPLEMENTED-10MIN-ELEVATION-FLOOR-25-DEG',
              'PERTIE_FALLBACK_CLAMP_MIN_DEG': ('AMEND-20261222-ELEVATION-CONVENTIONS-A4-TENMIN-PERTIE-FALLBACK-BIN-KEY-STAYS-ON-'
                                                'FORMULA-CLAMPED',

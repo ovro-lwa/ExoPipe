@@ -15,6 +15,9 @@ Use (per hour vs intermittent, DESIGN 12):
                 exopipe3 catalog --tier snapshot --incremental --epochs 12h_2024-12-21   10-s/1-min tiers: the per-cell
                 pre-chain stage (prefit loop + tie pass) of the night cell; the cross-cell association refuses (SI-G9,
                 no ruled design) - lib/catalog/incremental_snapshot.py
+  on demand     exopipe3 catalog --tier sublst --audit ID --audit-ruling LEDGER_ID --audit-reason TEXT --audit-nights ...
+                the periodic audit pass of the 10-minute tier: grouped nights judged again on the current code after a ruling
+                changed a filter (lib/catalog/audit_sublst.py; --out = <night directories>/_audit/ID)
   intermittent  exopipe3 catalog --tier deep --run P3S5                     the full deep publish pass, preflight..fork
                 exopipe3 forced --tier deep --run P3S5 ...                  forced photometry into the tier catalogues
                 exopipe3 catalog --tier deep --run P3S5 --from union        union, identity, localizations, transient list
@@ -208,6 +211,8 @@ def add_arguments(p):
     from exopipe.phase3.lib.catalog import grouping_stage
     grouping_stage.add_arguments(p.add_argument_group('grouping (item F.3): deep stage group; --tier sublst --stages group '
                                                       '(lib/catalog/grouping_stage.py)'))
+    from exopipe.phase3.lib.catalog import audit_sublst
+    audit_sublst.add_arguments(p.add_argument_group('--audit, tier sublst (lib/catalog/audit_sublst.py)'))
     inc = _incremental_module()
     if inc is not None and hasattr(inc, 'add_arguments'):
         try:
@@ -223,6 +228,9 @@ def add_arguments(p):
 
 def default_out(args):
     from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.catalog import audit_sublst
+    if audit_sublst.wants(args):
+        return audit_sublst.default_out(args)
     if getattr(args, 'incremental', False) and args.tier == 'sublst':
         from exopipe.phase3.lib.catalog import incremental_sublst      # the night's own directory (catalog_sublst.NIGHT_DIR)
         return incremental_sublst.default_out(args)
@@ -255,6 +263,9 @@ def default_out(args):
 def run(args, run):
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import cells, record
+    from exopipe.phase3.lib.catalog import audit_sublst
+    if audit_sublst.wants(args):
+        return audit_sublst.run(args, run)
     if args.incremental:
         try:
             epochs = cells.expand_epochs(args.epochs) if args.epochs else None    # items <LST>_<date> (core.cells)

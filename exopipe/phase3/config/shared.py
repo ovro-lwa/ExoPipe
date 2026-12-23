@@ -318,6 +318,9 @@ class paths(_Section):
     #   'catalog:sublst:epoch'  /data07/gh/phase3/transients/sublst_nights (the night directory, --out),
     #                           /data07/gh/phase3/transients/grouping_sublst (the 10-minute grouping and its lock),
     #                           /fast/gh/main/phase3/sublst_heavy.lock (the node's heavy-stage lock)  ENTERED 2026-12-17
+    #   'catalog:sublst:audit'  the same three (lib/catalog/audit_sublst.py, on demand, no chain step): _audit/<id>/ and
+    #                           _superseded/ beside the night directories, the links at the old nights' paths, the
+    #                           regrouping and its records in the served grouping                    enters after its check
     #   'pages:sublst:epoch'    /fast/gh/main/phase3/sublst_pages (pages.PRODUCTION_OUT['sublst'], --out) and,
     #                           in the place target's local directory /data07/gh/phase3/transients,
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and

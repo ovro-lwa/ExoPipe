@@ -2622,7 +2622,7 @@ def _build_delta(ctx, s, plan, tag):
     why = om.night_refusal(ctx.lst, ctx.night)      # a night the table predates has no verdict: refused (fail closed)
     if why:
         refuse(f'S-G28 delta build ({tag}): {why}')
-    earlier = [x for x in DB.read_indexes(night_dirs) if os.path.realpath(x[0]) != os.path.realpath(U)]
+    earlier = [x for x in DB.read_indexes(night_dirs, inside=True) if os.path.realpath(x[0]) != os.path.realpath(U)]
     s.code(script)
     for st, (table, sha) in tables.items():
         s.inp(table)
@@ -2741,7 +2741,7 @@ def st_view(ctx, s, plan):
         return
     tables, hours, night_dirs, scope, out_of_scope = _delta_inputs(ctx)
     groupings = _groupings(tables)
-    earlier = [x for x in DB.read_indexes(night_dirs) if os.path.realpath(x[0]) != os.path.realpath(U)]
+    earlier = [x for x in DB.read_indexes(night_dirs, inside=True) if os.path.realpath(x[0]) != os.path.realpath(U)]
     s.code(loc, ctx.opsc('source_localization.py'))
     for st, (table, _sha) in tables.items():
         s.inp(table)

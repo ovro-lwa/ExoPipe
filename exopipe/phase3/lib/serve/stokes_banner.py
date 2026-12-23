@@ -130,7 +130,8 @@ def html_for(page, sid, gids):
 def insert(page, path, text, by_sid, first=()):
     """text of GET ``path`` with the banners after its <body> tag when the path is a source page of an identity with a stable
     ID: first the ones of ``first`` (callables (page, sid, gids) -> HTML; the merge-conflict banner, lib/serve/label_identity.py
-    ambiguous_html), then the cross-Stokes link when the entry names its other-Stokes pages; otherwise text unchanged."""
+    ambiguous_html, and the note of a verdict an audit changed, lib/serve/audit_note.py html_for), then the cross-Stokes link
+    when the entry names its other-Stokes pages; otherwise text unchanged."""
     route = path.split('?', 1)[0]
     if not route.startswith(SOURCE_PATH):
         return text
