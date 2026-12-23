@@ -66,10 +66,13 @@ def alive(pid):
 
 
 def argv_value(argv, flag):
-    try:
-        return argv[argv.index(flag) + 1]
-    except (ValueError, IndexError):
-        return None
+    """The value of ``flag`` in an argument list, written as the next word or in one word (flag=value); None without one."""
+    for i, a in enumerate(argv):
+        if a == flag:
+            return argv[i + 1] if i + 1 < len(argv) else None
+        if a.startswith(flag + '='):
+            return a[len(flag) + 1:]
+    return None
 
 
 def is_server(info, program='classify'):

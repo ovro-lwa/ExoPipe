@@ -778,7 +778,8 @@ def same_process(path, **ctx):
 def sources_listed(path, **ctx):
     """Distinct URL-decoded /source/<id> links on the index = expected_sources (snapshot: queue length,
     snapshot_rechain_batch.sh:419-426; deep / sub-LST: the first-presentation identities of the server's own App). An index that is
-    sent in parts (procs.index_pages) is read to its last part."""
+    sent in parts (procs.index_pages) is read to its last part. The count takes only sources the index lists: one the server
+    hides on the index (no page does today) would fail here."""
     from exopipe.phase3.lib.serve import procs
     rec = _rec(path)
     if rec.get('program', 'classify') != 'classify':
@@ -1390,13 +1391,21 @@ def registered_tables(run, d=None):
     return {t: sorted(p) for t, p in out.items()}
 
 
+def _page_catalogs(run):
+    """The survivors catalogs of the tables a page reads (page_tables), as they stand in ``run``."""
+    return [c for t in page_tables() for c in glob.glob(os.path.join(run, t, '*_sources_survivors.csv'))]
+
+
 def _catalog_dirs(man, run):
     """(read, own) review_dirs of the survivors catalogs the manifest records: ``read`` those whose folder a page may open -
-    every catalog but builder_tables(), so a table nobody declared counts as read; ``own`` {review_dir: table} the per-tier
-    tables' other ones."""
+    every catalog but builder_tables(), so a table nobody declared counts as read, and any of those a page's table is a
+    symbolic link to; ``own`` {review_dir: table} the per-tier tables' other ones."""
     tables, read, own = builder_tables(), set(), {}
+    linked = {os.path.realpath(c) for c in _page_catalogs(run)}
     for c in sorted(man.get('catalogs') or {}):
         t = os.path.relpath(os.path.dirname(c), os.path.realpath(run))
+        if os.path.realpath(c) in linked:
+            t = None                                   # a page reads this file, whatever its directory is called
         for r in _rows(c):
             if r.get('review_dir') and t in tables:
                 own[r['review_dir']] = t
@@ -1477,8 +1486,7 @@ def folders_cover_catalogs(path, run=None, registry=None, **ctx):
     except Exception as e:                                     # noqa: BLE001  the registry cannot be read: which pages read what is unknown
         return False, None, f'the registered pages of the run: {type(e).__name__}: {e}'
     cats = {os.path.realpath(c) for c in man.get('catalogs') or {}}
-    unrecorded = sorted(os.path.relpath(c, run) for t in known for c in glob.glob(os.path.join(run, t, '*_sources_survivors.csv'))
-                        if os.path.realpath(c) not in cats)
+    unrecorded = sorted(os.path.relpath(c, run) for c in _page_catalogs(run) if os.path.realpath(c) not in cats)
     want, own = _catalog_dirs(man, run)
     seen, dup, notdir, absent, wrong = set(), 0, [], Counter(), []
     for _, rd, _, rec in _shard_lines(path, man):

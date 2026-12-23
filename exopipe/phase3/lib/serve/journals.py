@@ -15,12 +15,15 @@
   (the swap itself)           sublst_cumulative.sh:101-105 renames U -> U.prev_<utc> and the build -> U; here the build is
                               placed as a new version of U and U switched to it (lib/serve/versions.py, sublst_build)
   append_between              sublst_cumulative.sh:108-120 (lines journalled on the old servers between copy and swap)
+  merge_old_first             the same lines put before those the new run's pages wrote since (a catch-up made late)
+Each of the last three takes every file of serve.LABEL_FILES of a labels directory: the journal and merge_conflicts.jsonl.
 """
 import csv
 import json
 import os
 import shutil
 
+from exopipe.phase3.core import placement
 from exopipe.phase3.core.record import Refusal
 from exopipe.phase3.lib.serve import procs, scripts
 
@@ -141,16 +144,17 @@ def hold_check(old, new, reader=None):
 
 def sublst_copy_journals(src_run, B, journals=None):
     """mkdir -p B/J; cp -p src/J/judgements.jsonl B/J/ for every journal (sublst_cumulative.sh:98-100; ``journals``: the
-    journal directories, default serve.SUBLST_JOURNALS - the deep run's are versions.journal_dirs). Returns the copied paths
-    [(source, copy)]."""
+    journal directories, default serve.SUBLST_JOURNALS - the deep run's are versions.journal_dirs), and the conflicts file
+    beside it (serve.LABEL_FILES). Returns the copied journals [(source, copy)]."""
     out = []
     for J in (_S().SUBLST_JOURNALS if journals is None else journals):
         os.makedirs(os.path.join(B, J), exist_ok=True)
-        a = os.path.join(src_run, J, 'judgements.jsonl')
-        if os.path.isfile(a):
-            b = os.path.join(B, J, 'judgements.jsonl')
-            shutil.copy2(a, b)
-            out.append((a, b))
+        for f in _S().LABEL_FILES:
+            a, b = os.path.join(src_run, J, f), os.path.join(B, J, f)
+            if os.path.isfile(a):
+                shutil.copy2(a, b)
+                if f == 'judgements.jsonl':
+                    out.append((a, b))
     return out
 
 
@@ -255,20 +259,49 @@ def sublst_carry_between(P, U, marks, maps=None):
 
 def append_between(P, U, journals=None):
     """Append to U's journals the lines of P's journals they lack (exact lines, journal order; sublst_cumulative.sh:110-119;
-    ``journals`` as sublst_copy_journals). Returns {journal: n appended}."""
+    ``journals`` as sublst_copy_journals), and those of the conflicts file (serve.LABEL_FILES). Returns {journal: n appended}
+    (journal lines)."""
+    return _merge(P, U, journals, lambda old, new, lacks: new + lacks)
+
+
+def merge_old_first(P, U, journals=None):
+    """As append_between, for a catch-up made after pages of U may have written: P's lines, then U's lines that P lacks - the
+    labels in the order they were posted (a page shows a source's last one)."""
+    def order(old, new, lacks):
+        seen = set(old)
+        return old + [x for x in new if x not in seen]
+    return _merge(P, U, journals, order)
+
+
+def _merge(P, U, journals, order):
+    """Each label file of U that lacks a line of P's written anew as ``order(P's lines, U's lines, the lines U lacks)``, by
+    one rename (placement.atomic): a process killed at any moment leaves the old file or the new one, never part of a line.
+    Returns {journal: journal lines U lacked}."""
     out = {}
     for J in (_S().SUBLST_JOURNALS if journals is None else journals):
-        a, b = os.path.join(P, J, 'judgements.jsonl'), os.path.join(U, J, 'judgements.jsonl')
-        if not os.path.exists(a):
-            continue
-        have = set(open(b).read().splitlines()) if os.path.exists(b) else set()
-        add = [l for l in open(a).read().splitlines() if l.strip() and l not in have]
-        if add:
-            os.makedirs(os.path.dirname(b), exist_ok=True)
-            with open(b, 'a') as f:
-                f.write('\n'.join(add) + '\n')
-        out[J] = len(add)
+        for name in _S().LABEL_FILES:
+            a, b = os.path.join(P, J, name), os.path.join(U, J, name)
+            if not os.path.exists(a):
+                continue
+            old, new = _lines(a), _lines(b)
+            have = set(new)
+            lacks = [x for x in old if x not in have]
+            if lacks:
+                os.makedirs(os.path.dirname(b), exist_ok=True)
+                with placement.atomic(b, tag='labels') as tmp, open(tmp, 'w') as f:
+                    f.write('\n'.join(order(old, new, lacks)) + '\n')
+                    f.flush()
+                    os.fsync(f.fileno())
+            out[J] = out.get(J, 0) + (len(lacks) if name == 'judgements.jsonl' else 0)
     return out
+
+
+def _lines(path):
+    """The lines of a label file, blank ones left out; [] when there is none."""
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [x for x in f.read().splitlines() if x.strip()]
 
 
 def resolve_carry_from(plan, spec):

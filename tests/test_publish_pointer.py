@@ -57,6 +57,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -116,6 +117,38 @@ def new_version(U, tag, files=('a.txt', 'sub/b.txt')):
 
 
 # ---- 1. the pointer switch ----------------------------------------------------------------------------------------------
+def killed_at_pointer(U, sig, after, fn):
+    """fn() in a child process that sends itself ``sig`` just before (``after``: right after) the rename that moves the pointer
+    U. True when the child ended by it (SIGINT: as the KeyboardInterrupt it raises)."""
+    sys.stdout.flush()
+    pid = os.fork()
+    if pid == 0:
+        code, real = 98, os.replace
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+
+            def replace(a, b):
+                if b != U:
+                    return real(a, b)
+                if after:
+                    real(a, b)
+                os.kill(os.getpid(), sig)
+                time.sleep(30)                             # (the interrupt is raised here at once)
+            os.replace = replace
+            fn()
+            code = 97
+        except KeyboardInterrupt:
+            code = 42
+        finally:
+            os._exit(code)
+    st = os.waitpid(pid, 0)[1]
+    return (os.WIFSIGNALED(st) and os.WTERMSIG(st) == sig) if sig == signal.SIGKILL else \
+        (os.WIFEXITED(st) and os.WEXITSTATUS(st) == 42)
+
+
 def test_switch():
     d = f'{TMP}/switch'
     U = f'{d}/Run_X'
@@ -1203,6 +1236,40 @@ def test_review_round2():
               'journal once, the record removed', uc is not None and uc.status == 'done' and versions.owed_catchup(U) is None
               and read(f'{U}/{J}/judgements.jsonl').count('"c": 3') == 1, (uc and uc.status, uc and uc.reason))
         check('nothing owed: no catch-up unit', sublst_build.catchup_stage(new_run(), plan) is None)
+        # a switch killed at any moment: the labels posted on the old version since the seed copy are owed, not lost
+        for k, (sig, moved) in enumerate(((signal.SIGKILL, False), (signal.SIGINT, False), (signal.SIGKILL, True),
+                                          (signal.SIGINT, True))):
+            what = f'a switch killed ({sig.name}) {"right after" if moved else "just before"} the pointer moves'
+            build(B, f'killed {k}')
+            write(f'{B}/{J}/judgements.jsonl', read(f'{U}/{J}/judgements.jsonl'))          # the seed copy
+            old = versions.served(U)
+            with open(f'{U}/{J}/judgements.jsonl', 'a') as f:
+                f.write(f'{{"old": {k}}}\n')                                            # a label after the copy
+            state = flow.new_state()
+            state.update(version=versions.place(U, B), carry_src=U, design_b=False, marks={})
+            vk = state['version']
+            ended = killed_at_pointer(U, sig, moved, lambda: sublst_build.switch_stage(new_run(), plan, state))
+            owed, now = versions.owed_catchup(U), versions.served(U)
+            check(f'{what}: U names the {"new" if moved else "old"} version' + (', the catch-up is owed' if moved else ''),
+                  ended and now.vid == (vk if moved else old).vid
+                  and (not moved or (owed and owed['from_run'] == old.run and owed['to_version'] == vk.vid)), (ended, owed, now))
+            if moved:
+                with open(f'{U}/{J}/judgements.jsonl', 'a') as f:
+                    f.write(f'{{"new": {k}}}\n')                                        # a label on the new version since
+                check(f'{what}: no new version is begun before the owed catch-up', 'owes the catch-up' in (
+                    refuses(versions.begin, U) or ''))
+            uc = sublst_build.catchup_stage(new_run(), plan)
+            got = read(f'{U}/{J}/judgements.jsonl').splitlines()
+            check(f'{what}: the next serve ' + ('completes the owed catch-up first: both labels once, the older one first'
+                                                if moved else 'owes nothing, the label is where it was posted'),
+                  (uc is not None and uc.status == 'done' if moved else uc is None) and versions.owed_catchup(U) is None
+                  and got[-2 if moved else -1:] == [f'{{"old": {k}}}'] + ([f'{{"new": {k}}}'] if moved else [])
+                  and len(set(got)) == len(got), (uc and (uc.status, uc.reason), versions.owed_catchup(U), got))
+            if not moved:
+                left = [n for n in os.listdir(os.path.dirname(U)) if n.startswith(f'.{os.path.basename(U)}.pointer.')]
+                served, why = versions.ever_served(vk), refuses(versions.unplace, vk, B, sealed=True)
+                check(f'{what}: the version was never served - it can be moved back, whatever link the switch left', not served
+                      and len(left) == 1 and why is None and os.path.isdir(B), (left, served, why))
     finally:
         flow.build_page_index, flow._index_current = orig
     # finding 8: adoption rolls back on any failure before U points at the new version

@@ -58,10 +58,16 @@ class serve(_Section):
                                             # version the pointer or another link names, a held one, one being built and an
                                             # adopted one without its manifest; the others are retired only by `serve --stages
                                             # retire` (a dry run first, then --retire-plan)
-    RUN_VERSIONS_MUTABLE = ('judgements*/judgements.jsonl', 'incremental.log', 'page_index/*', 'page_index_build.log',
+    LABEL_FILES = ('judgements.jsonl', 'merge_conflicts.jsonl')   # what a page server appends to in a labels directory: the
+                                            # journal, and the conflicting verdicts of merged pages (label_identity
+                                            # .MERGE_CONFLICTS); every switch carries the lines of both
+    RUN_VERSIONS_MUTABLE = ('judgements*/judgements.jsonl', 'judgements*/merge_conflicts.jsonl',
+                            'judgements*/*.labels.*.tmp',   # (the temporary file of a catch-up killed while it wrote: journals)
+                            'incremental.log', 'page_index/*', 'page_index_build.log',
                             'PUBLISH_IN_PROGRESS.txt*')   # (fnmatch, relative to the run) the review state appended while a
                                             # version is served: left out of its manifest (classify_transients.py:3147 journal,
-                                            # common.inc_log, register.lift_hold) - and the page index, which serve --stages
+                                            # label_identity.append_conflict, common.inc_log, register.lift_hold) - and the
+                                            # page index, which serve --stages
                                             # page-index rebuilds in place on the served version (flow.build_page_index: its
                                             # DIRTY marker, build_detections_index.mark_run_dirty, and its repair); the seal
                                             # still requires the index current (sublst_build.index_check)
