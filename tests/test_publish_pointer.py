@@ -1738,7 +1738,8 @@ def test_fork_during_a_renewal():
     with versions._RENEW_LOCK:
         versions._RENEW.pop(path, None)
         versions._INFLIGHT.pop(path, None)
-    check(os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0, f'a child forked during a lease renewal does not wait for it (status {st})')
+    check('a child forked during a lease renewal does not wait for it', os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0,
+          f'status {st}')
 
 
 def main():
