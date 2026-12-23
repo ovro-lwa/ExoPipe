@@ -166,13 +166,13 @@ def _pm(v, k, err, fmt):
 
 def _exclusions(item, d, own, pop):
     """([the sentences on data_decisions.csv], the hour's line and the population, with each hour's exclusion as the list has it
-    now, not as it was when the hour was measured)."""
+    now, not as it was when the hour was measured, [the subbands that the fit holds and the list excludes now])."""
     from exopipe.phase3.core import exclusions
     try:
         now = exclusions.load()
     except Exception as e:      # noqa: BLE001 - without the list no hour is ranked; the hour's own values are still shown
         said = f'<b>data_decisions.csv cannot be read</b> ({_quote(e)}): the hour is not ranked.'
-        return [said], dict(own, excluded=False), None
+        return [said], dict(own, excluded=False), None, []
     lst, date = item.split('_', 1)
     own = dict(own, excluded=_excluded(item, own['subbands'], now))
     out = ['<b>This hour is excluded by data_decisions.csv</b>: measured, not ranked.'] if own['excluded'] else []
@@ -182,12 +182,13 @@ def _exclusions(item, d, own, pop):
     late = [b for b in own['subbands'] if now.is_excluded(lst, b, date)]
     back = [b for b in left_out if not now.is_excluded(lst, b, date)]
     if late:
-        out.append(f'Excluded after the fit was made, which still holds: {esc(", ".join(late))}.')
+        out.append(f'Excluded after the fit was made: {esc(", ".join(late))}. The fit still holds this data, so its values are not '
+                   'shown.')
     if back:
         out.append(f'No longer excluded, and not in the fit: {esc(", ".join(back))}.')
     if late or back:
         out.append(f'To fit the hour again: <code>exopipe3 peelqa --epochs {esc(item)}</code>.')
-    return out, own, {i: dict(e, excluded=_excluded(i, e['subbands'], now)) for i, e in pop.items()}
+    return out, own, {i: dict(e, excluded=_excluded(i, e['subbands'], now)) for i, e in pop.items()}, late
 
 
 def _span(bands):
@@ -199,7 +200,9 @@ def _values(item, rec, pop, CFG):
     from exopipe.phase1 import diffractive_scale as ds
     d = rec['diffractive_scale']
     h, refits = d['headline'], CFG.peelqa.REFITS_IN_AVERAGES_AND_PERCENTILES
-    excluded, own, pop = _exclusions(item, d, _entry(rec), pop)
+    excluded, own, pop, late = _exclusions(item, d, _entry(rec), pop)
+    if late:                                        # an excluded cell gives no number (data_decisions.csv is absolute)
+        return '<p>' + ' '.join(excluded) + '</p>\n'
     out = []
     if d['refit']:
         left = '; '.join(f'{", ".join(b)} for {n}' for n, b in h['subbands_left_out'].items() if b)

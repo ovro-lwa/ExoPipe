@@ -373,7 +373,9 @@ def test_epoch_chain_retry_classes_and_key_order():
             if key not in order.setdefault(tier, []):
                 order[tier].append(key)
     assert set(order) == set(cli.PERHOUR_TIERS), order
-    entered = {k for k in CFG.paths.PRODUCTION_WRITES_ALLOWED if k.endswith(':epoch')}
+    # a closing step of the chain (the measurements before the email) has a key without a tier and follows no other step's key
+    closing = {f'{shlex.split(line)[0]}:epoch' for line in CFG.runner.CHAIN_FINALLY['epoch']}
+    entered = {k for k in CFG.paths.PRODUCTION_WRITES_ALLOWED if k.endswith(':epoch')} - closing
     assert entered <= {k for ks in order.values() for k in ks}, entered
     for tier, ks in order.items():
         m = sum(k in entered for k in ks)
