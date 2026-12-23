@@ -22,10 +22,12 @@ production root is refused.
 
 THE GATES AT THE FIRST START (the hour is refused; nothing is submitted): a root as above; a subband not among
 instrument.ALL_SUBBANDS; front.SUBBANDS a subset of them for a cell not listed in front.ALLOW_INCOMPLETE_CELLS_FILE (a listed
-cell's Phase 2 runs with --allow_incomplete, as production's batch); front.XY_TABLE absent; front.PHASE1_SETTINGS naming a
-setting Phase 1 does not take; the night's bandpass table (night_bandpass: gsi-v5.2's night_guarded.sh rule; the hour waits
-for its date's calibration until front.CAL_WAIT_UNTIL_UTC, then is refused when neither the main nor the backup table
-passes; no earlier date's table). With --phase1-root: no Phase 1 run <root>/<LST>/<date>/Run_* (the latest is used).
+cell's Phase 2 runs with --allow_incomplete, as production's batch); no bandpass table named for the hour (`drive add
+--bp-table PATH`), or one that does not exist; front.XY_TABLE absent; front.PHASE1_SETTINGS naming a setting Phase 1 does not
+take. The bandpass table is ExoPipe V1's rule (pipeline_controller.pre_flight_audit: --bp_table and --xy_table are required
+and must exist): the operator names it; no default table, no waiting for one, no check of its quality. With --phase1-root (no
+Phase 1 runs, so no bandpass table): no Phase 1 run <root>/<LST>/<date>/Run_* (the latest is used). An hour that goes on after
+`drive retry` is checked again for its roots and, while a subband stage has not ended, for its bandpass table.
 
 THE STAGES. One per subband of front.SUBBANDS ('p1.<subband>'), then 'wb' (post_process_science.py --defer_email over the
 hour's Phase 1 run), then 'p2' (phase2_controller.py --defer_email, on /fast), then 'p2out' (the copy-out, on Phase 2's node:
@@ -70,7 +72,9 @@ start its Phase 3 chain as every hour does (booking, window). An hour that ends 
 chain record, so no closing job (the hour's email is a closing step of the chain); it finishes with its outcome and the
 reasons in its record (`drive status --all`). `drive retry` runs again every stage not done, and every later stage when a
 subband, the wideband step or Phase 2 runs again (the runner's retry rule); a copy-out not done runs Phase 2 again too (its
-/fast run may be gone).
+/fast run may be gone). `drive retry --bp-table PATH` with another table than the spec's: while no subband is done and the
+Phase 1 run holds no image, the front end starts afresh with it (a new spec and run label; the old spec and stage records are
+kept in <driver root>/front/<epoch>.superseded_<UTC>); else refused, nothing runs.
 """
 import json
 import os
@@ -247,7 +251,7 @@ def allow_incomplete(lst, date):
     return f'{lst} {date}' in lines, None
 
 
-def _config_refusal(rts, subbands, lst, date, entry):
+def _config_refusal(rts, subbands, lst, date, entry, bp_table):
     """(why a new front-end hour cannot start - a gate of the configuration - or None, the cell's allow-incomplete listing)."""
     from exopipe.common import phase_roots
     cfg = _cfg()
@@ -266,6 +270,12 @@ def _config_refusal(rts, subbands, lst, date, entry):
         return (f'front.SUBBANDS is {len(subbands)} of the {len(full)} subbands (not {sorted(set(full) - set(subbands))}) '
                 f'and the cell "{lst} {date}" is not listed in front.ALLOW_INCOMPLETE_CELLS_FILE '
                 f'({fr.ALLOW_INCOMPLETE_CELLS_FILE}' + (f'; {note})' if note else ')')), False
+    name_it = f'name one with `drive retry --epochs {lst}_{date} --bp-table PATH`'
+    if not bp_table:
+        return ('no bandpass table was named (`drive add --bp-table PATH`): Phase 1 needs --bp_table '
+                f'(pipeline_controller.pre_flight_audit); {name_it}'), False
+    if not os.path.exists(bp_table):
+        return f'the bandpass table {bp_table} (--bp-table) does not exist; {name_it}', False
     if not fr.XY_TABLE:
         return 'front.XY_TABLE is not set: Phase 1 needs --xy_table (pipeline_controller.pre_flight_audit)', False
     if not os.path.exists(fr.XY_TABLE):
@@ -274,159 +284,6 @@ def _config_refusal(rts, subbands, lst, date, entry):
     if bad:
         return f'front.PHASE1_SETTINGS: {bad} are not Phase 1 settings (phase_roots.SETTINGS_KEYS)', False
     return None, allow
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# the night's bandpass table (gsi-v5.2 deploy/nightly/night_guarded.sh)
-# ---------------------------------------------------------------------------------------------------------------------
-
-def cal_dir():
-    """<driver root>/front/calibration: the dates' decisions (<date>.json: the accepted table, so the last accepted table is
-    read here by every driver node: _cal_reference), the checks' plots and, by default, the copy of the watcher's states."""
-    return os.path.join(_drv().root(), 'front', 'calibration')
-
-
-def cal_state_dir():
-    """front.CAL_STATE_DIR, None = <cal_dir()>/watch_state: the calibration watch states every driver node reads."""
-    return _cfg().front.CAL_STATE_DIR or os.path.join(cal_dir(), 'watch_state')
-
-
-def _cal_state(date, role, dry=False):
-    """The path of the date's calibration watch state for role that the driver reads: <cal_state_dir()>/<date>_<role>.json.
-    The watcher writes it on its own node's /fast (front.CAL_WATCH_DIR); a driver pass on a node that can read that
-    directory first refreshes the shared copy from it: only a complete state (a JSON object with a status; a state being
-    written is left for the next pass), by an atomic replace, only when the bytes differ, never deleted (a copy that cannot
-    be written: OSError). A dry run writes nothing and reads the watcher's state where it can."""
-    name = f'{date}_{role}.json'
-    shared = os.path.join(cal_state_dir(), name)
-    watch = _cfg().front.CAL_WATCH_DIR
-    src = os.path.join(watch, name) if watch else None
-    if not src or os.path.realpath(src) == os.path.realpath(shared):
-        return shared
-    try:
-        with open(src, 'rb') as f:
-            data = f.read()
-        st = json.loads(data.decode())
-    except (OSError, ValueError):
-        return shared
-    if not isinstance(st, dict) or 'status' not in st:
-        return shared
-    if dry:
-        return src
-    try:
-        with open(shared, 'rb') as f:
-            if f.read() == data:
-                return shared
-    except OSError:
-        pass
-    from exopipe.phase3.core import tempnames
-    os.makedirs(os.path.dirname(shared), exist_ok=True)
-    tmp = tempnames.name(shared)
-    try:
-        with open(tmp, 'wb') as f:
-            f.write(data)
-        os.replace(tmp, shared)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
-    return shared
-
-
-def _cal_reference(date):
-    """The reference table of a date's check: the table the front end accepted for the latest earlier date, else
-    front.CAL_REFERENCE_TABLE (night_guarded.sh's REF; daily_guarded.sh passes the last good table)."""
-    d = cal_dir()
-    try:
-        names = sorted((x for x in os.listdir(d) if x.endswith('.json') and x[:-5] < date), reverse=True)
-    except OSError:
-        names = []
-    for x in names:
-        rec = _rjson(os.path.join(d, x), {}) or {}
-        if rec.get('decided') and rec.get('table'):
-            return rec['table']
-    return _cfg().front.CAL_REFERENCE_TABLE
-
-
-def _cal_check(state, ref, date, role):
-    """(the check's line 'OK <table> | ...' or 'REJECT ...', None) or (None, why it did not run): front.CAL_CHECK (night_guarded
-    .sh's embedded Python) run with front.PYTHON in the gsi deploy's environment (GSI_HOME, its src/ on PYTHONPATH)."""
-    fr = _cfg().front
-    prog = list(fr.CAL_CHECK)
-    path = prog[0] if os.path.isabs(prog[0]) else os.path.join(_drv()._runner()._pkg_root(), prog[0])
-    out_dir = os.path.join(cal_dir(), f'bpcheck_{date}_{role}')
-    ramp = os.path.join(fr.CAL_GSI_HOME, 'deploy', 'nightly', 'bp_ramp.py')
-    env = dict(os.environ, GSI_HOME=fr.CAL_GSI_HOME, PYTHONPATH=os.path.join(fr.CAL_GSI_HOME, 'src'))
-    argv = [fr.PYTHON or sys.executable, path] + prog[1:] + [state, ref, out_dir, ramp]
-    try:
-        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env,
-                           stdin=subprocess.DEVNULL, timeout=3600)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return None, f'the calibration check {" ".join(argv)} did not run: {e}'
-    lines = [x for x in r.stdout.splitlines() if x.startswith(('OK ', 'REJECT'))]
-    if r.returncode != 0 or not lines:
-        tail = ' '.join((r.stderr or r.stdout).strip().splitlines()[-3:])[:400]
-        return None, f'the calibration check of {state} ended {r.returncode} with no OK/REJECT line: {tail}'
-    return lines[-1], None
-
-
-def night_bandpass(ps, date):
-    """The bandpass table of the hour's observing date (the epoch's date: its UTC date; run_nightly_lst.night_windows keys a
-    night by the UTC date of its minutes, so an hour after 00 UTC belongs to that UTC date's night): gsi-v5.2's
-    night_guarded.sh rule. For role main, then backup: wait until <cal_state_dir()>/<date>_<role>.json (_cal_state: the copy
-    every driver node reads, refreshed from front.CAL_WATCH_DIR where readable) holds a status, at most until
-    front.CAL_WAIT_UNTIL_UTC of the date; a state then checked (_cal_check: successful, 15 bands in frequency
-    order each under 50% flagged, run_nightly_lst.check_table against _cal_reference, bp_ramp.py); the first OK is the
-    night's table. Neither: refused (no earlier date's table). Returns ('ok', table, the check's line), ('wait', why) or
-    ('refused', why). A date's decision, and each role's check, is kept in <cal_dir()>/<date>.json; a check that did not run
-    refuses the hour and is not kept (`drive retry` checks again)."""
-    fr = _cfg().front
-    path = os.path.join(cal_dir(), f'{date}.json')
-    rec = _rjson(path, {}) or {}
-    if rec.get('decided'):
-        return ('ok', rec['table'], rec['detail']) if rec.get('table') else ('refused', rec['reason'])
-    rec.update(date=date)
-    rec.setdefault('roles', {})
-    import datetime
-    deadline = datetime.datetime.strptime(f'{date} {fr.CAL_WAIT_UNTIL_UTC}', '%Y-%m-%d %H:%M').replace(
-        tzinfo=datetime.timezone.utc).timestamp()
-    ref = _cal_reference(date)
-    if not ref:
-        return 'refused', 'no reference bandpass table (front.CAL_REFERENCE_TABLE unset and no earlier date accepted)'
-    for role in ('main', 'backup'):
-        try:
-            state = _cal_state(date, role, ps.dry)
-        except OSError as e:
-            return 'refused', f'the {date} {role} calibration state could not be copied under {cal_state_dir()}: {e}'
-        st = _rjson(state)
-        if not isinstance(st, dict) or 'status' not in st:
-            if time.time() <= deadline:
-                if not ps.dry:
-                    _wjson(path, rec)
-                return 'wait', (f'the {date} {role} calibration state {state} holds no status yet (waiting until '
-                                f'{fr.CAL_WAIT_UNTIL_UTC} UTC of {date}, as night_guarded.sh)')
-            rec['roles'][role] = f'no calibration state by {fr.CAL_WAIT_UNTIL_UTC} UTC'
-            continue
-        line = rec['roles'].get(role) or ''
-        if not line.startswith(('OK ', 'REJECT')):
-            if ps.dry:
-                return 'ok', f'<the {date} {role} table, if its check passes>', 'DRY-RUN: not checked'
-            line, err = _cal_check(state, ref, date, role)
-            if err:
-                return 'refused', err
-            rec['roles'][role] = line
-        if line.startswith('OK '):
-            rec.update(decided=_now(), table=line.split()[1], role=role, reference=ref, detail=line, state=state)
-            if not ps.dry:
-                _wjson(path, rec)
-            ps.act(f'BANDPASS {date}: {role} {line}')
-            return 'ok', rec['table'], line
-    rec.update(decided=_now(), table=None, reference=ref,
-               reason=f'no good calibration for {date} (night_guarded.sh rule): '
-                      + '; '.join(f'{r}: {rec["roles"].get(r)}' for r in ('main', 'backup')))
-    if not ps.dry:
-        _wjson(path, rec)
-    return 'refused', rec['reason']
 
 
 def external_run(root, lst, date):
@@ -460,7 +317,7 @@ def new_spec(h, rts, subbands, entry, run_label, bp_table, allow):
 def start(ps, hours, h):
     """The hour's front end starts (or, after `drive retry`, goes on): its spec is written at the first start, it enters
     state 'front' (a window place of its tier) and its stages are submitted (advance). True when it started or ended (a gate
-    refused it); False when it must wait (the reason recorded: no partition, or its night's calibration not decided yet)."""
+    refused it); False when it must wait (the reason recorded: no partition)."""
     drv = _drv()
     epoch = h['epoch']
     part = ps.partition_of(h['tier'])
@@ -474,24 +331,15 @@ def start(ps, hours, h):
         lst, _, date = epoch.partition('_')
         rts = roots()
         entry = 'wideband' if h.get('phase1_root') else 'phase1'
-        run_label = bp = None
+        run_label, bp = None, h.get('bp_table') or ''
         if entry == 'wideband':
             rts.update(phase1=h['phase1_root'], jupiter=None)           # no Phase 1 runs: no Jupiter copies
             subbands = list(cfg.instrument.ALL_SUBBANDS)
         else:
             subbands = list(cfg.front.SUBBANDS or cfg.instrument.ALL_SUBBANDS)
-        why, allow = _config_refusal(rts, subbands, lst, date, entry)
+        why, allow = _config_refusal(rts, subbands, lst, date, entry, bp)
         if not why and entry == 'wideband':
             run_label, why = external_run(rts['phase1'], lst, date)
-        if not why and entry == 'phase1':
-            got = night_bandpass(ps, date)
-            if got[0] == 'wait':
-                h['waiting_reason'] = got[1]
-                return False
-            if got[0] == 'ok':
-                bp = got[1]
-            else:
-                why = f'the night\'s bandpass table: {got[1]}'
         if why:
             h['front'] = {'outcome': None, 'started': _now(), 'refused_at_start': True}
             end(ps, h, 'refused', f'front end not started: {why}')
@@ -504,6 +352,11 @@ def start(ps, hours, h):
         h['front'] = f
     else:
         why = root_refusal(spec['roots'])
+        bp = (spec.get('phase1') or {}).get('bp_table')
+        if not why and bp and not os.path.exists(bp) and any(
+                kind_of(k) == 'phase1' and stage_record(epoch, k).get('status') not in ENDED for k in stage_keys(spec)):
+            why = (f'the bandpass table {bp} of its spec does not exist; put it back, or name another with `drive retry '
+                   f'--epochs {epoch} --bp-table PATH`')
         if why:
             end(ps, h, 'refused', f'front end not resumed: {why}')
             return True
@@ -534,7 +387,8 @@ def live_jobs(ps, epoch, spec):
 
 
 def _last_submission(h, key):
-    subs = [x for x in h.get('submissions') or [] if x.get('kind') == 'front' and x.get('step') == key]
+    subs = [x for x in h.get('submissions') or [] if x.get('kind') == 'front' and x.get('step') == key
+            and not x.get('superseded')]                        # a job of a spec given up for another table (retry)
     return subs[-1] if subs else None
 
 
@@ -745,16 +599,34 @@ def end(ps, h, outcome, why):
     drv.finish(ps, h, why)
 
 
-def retry(ps, hours, h):
+def retry(ps, hours, h, bp_table=None):
     """`drive retry` of an hour that ended before its Phase 3 chain started (no runner job): every front stage not done runs
     again, and every later stage when a subband, the wideband step or Phase 2 runs again; a copy-out not done runs Phase 2
     again too (its /fast run may be gone); its failure counts are reset. An hour refused before its spec was written starts
-    afresh (its night's bandpass decision is kept: <cal_dir()>/<date>.json). Back to waiting."""
+    afresh, with bp_table (`drive retry --bp-table`) as its bandpass table when given. So does an hour whose spec names another
+    table, while Phase 1 made nothing with that one: its old records are renamed, never read again. With a subband done, or an
+    image in its Phase 1 run, it is not retried (one hour never mixes two tables). Back to waiting."""
     drv = _drv()
     epoch = h['epoch']
     f = h.get('front') or {}
     spec = _rjson(spec_path(epoch)) if f else None
     again = []
+    old = ((spec or {}).get('phase1') or {}).get('bp_table')
+    if bp_table and old and bp_table != old:
+        from exopipe.common import exclusions
+        run = phase1_run_dir(spec)
+        made = [sb for sb in spec['subbands'] if stage_record(epoch, f'p1.{sb}').get('status') == 'done'
+                or exclusions.phase1_has_images(os.path.join(run, sb))]
+        if made:
+            ps.out(f'{epoch}: not retried with --bp-table {bp_table}: {len(made)} of {len(spec["subbands"])} subbands of its '
+                   f'Phase 1 run {run} are done or hold images, made with the bandpass table {old}; `drive retry --epochs '
+                   f'{epoch}` without --bp-table goes on with that one')
+            return
+        aside = f'{hour_dir(epoch)}.superseded_{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}'
+        ps.act(f'{epoch}: Phase 1 made nothing with the bandpass table {old}; its spec and stage records are kept in {aside}')
+        if not ps.dry:
+            os.rename(hour_dir(epoch), aside)
+        spec = None
     if spec:
         keys = stage_keys(spec)
         recs = {k: stage_record(epoch, k) for k in keys}
@@ -764,9 +636,14 @@ def retry(ps, hours, h):
         elif 'p2' in again or 'p2out' in again:
             again = list(dict.fromkeys(again + ['p2', 'p2out']))
         again = [k for k in keys if k in again]
+    if bp_table and h.get('phase1_root'):
+        ps.out(f'{epoch}: --bp-table {bp_table} does not apply: it enters at the wideband step (--phase1-root)')
+    elif bp_table:
+        h['bp_table'] = bp_table
     ps.act(f'RETRY {epoch}: ended {h.get("outcome")} before its Phase 3 chain; '
            + (f'front stages {", ".join(again)} run again' if again else
-              ('its front end starts afresh' if f and f.get('outcome') != 'done' else 'its Phase 3 chain starts')))
+              ('its front end starts afresh' + (f' with the bandpass table {h["bp_table"]}' if h.get('bp_table') else '')
+               if f and f.get('outcome') != 'done' else 'its Phase 3 chain starts')))
     if ps.dry:
         return
     for k in again:
@@ -779,6 +656,9 @@ def retry(ps, hours, h):
             _wjson(stage_path(epoch, k), rec)
     if f and not spec:
         h.pop('front', None)
+        for x in h.get('submissions') or []:       # the old spec's jobs are not attempts of the new one (_last_submission)
+            if x.get('kind') == 'front':
+                x['superseded'] = True
     elif f and f.get('outcome') != 'done':
         f.update(failures={}, counted={}, given_up={}, outcome=None, reason=None)
     h.update(state='waiting', failures={}, fin_failures=0, outcome=None, booking={}, waiting_reason=None,
