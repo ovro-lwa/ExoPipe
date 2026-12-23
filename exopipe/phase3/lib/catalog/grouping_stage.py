@@ -1689,6 +1689,30 @@ def present_floor_list(grouping_dir, stokes):
     return ''
 
 
+def nights_left_out(grouping_dir):
+    """[(LST, night directory)] that the switch's regroup left out of the 10-minute grouping (switch_nights) and that no later run
+    has taken in: the latest run's meta 'nights_left_out', kept from run to run as the below-floor list is. [] without any."""
+    out = []
+    for S in ('I', 'V'):
+        try:
+            m = _latest_group_record(grouping_dir, S)[2].get('meta') or {}
+        except StageRefusal:                      # no grouping of this Stokes yet
+            continue
+        out += [(L, os.path.abspath(D)) for L, D in m.get('nights_left_out') or []]
+    return sorted(set(out))
+
+
+def switch_nights(present, cfg=None):
+    """([(LST, night directory)] the switch's regroup takes in, [(LST, night directory)] it leaves out) of the present grouping's
+    record ``present``: its night directories in their order, without those of search_sublst.SWITCH_NIGHTS_LEFT_OUT."""
+    skip = {(L, n) for L, ns in (cfg or _cfg()).search_sublst.SWITCH_NIGHTS_LEFT_OUT.items() for n in ns}
+    m = present.get('meta') or {}
+    nd = [(L, os.path.abspath(D)) for L, D in m.get('input_nights') or []]
+    before = [(L, os.path.abspath(D)) for L, D in m.get('nights_left_out') or []]
+    off = [x for x in nd if (x[0], os.path.basename(x[1])) in skip]
+    return [x for x in nd if x not in off], sorted(set(before + off))
+
+
 # ---- THE 10-MINUTE SWITCH'S REGROUP (docs/specs/tenmin_switch.md, route R1) --------------------------------------------
 # After the promotion of the re-searched cells, the all-nights rebuild of the re-searched LSTs and the re-rate (the splice,
 # lib/catalog/deep_omission.splice_tenmin), the tier-wide grouping is recomputed once in regroup mode over every LST's
@@ -1733,14 +1757,16 @@ def regroup_key_refusal(args, out, lsts, stokes, present, cfg=None):
     the switch's splice table, else the reason. ``present``: regroup_present's record.
     (1) --out is the 10-minute grouping directory (sublst_dir); every LST (no --lsts) and both Stokes are grouped;
     (2) --group-lst-dir names every LST once, each its catalog directory (lib/catalog/tier_sublst.lst_catalog_dir);
-    (3) --group-night-dir is the present record's night directories exactly, in their order;
+    (3) --group-night-dir is the present record's night directories exactly, in their order, without the nights the switch leaves
+        out (switch_nights); none of those has rows in its LST's catalog directory;
     (4) --group-omission is the splice table (<paths.TRANSIENTS_ROOT>/deep_omission.SPLICE_DIR/deep_omission.csv) as its
         splice record (deep_omission.SPLICE_RECORD) names it, the record's parent is the table the present grouping
         recorded, its content test passes (deep_omission.splice_check), and each re-rated LST's --group-lst-dir is the
         directory the splice rated, holding the finished all-nights rebuild (tier_sublst.allnights_built_refusal);
     (5) O1: no (LST, night) of a night directory has rows in that LST's catalog directory (the night would be grouped twice);
     (6) every cell of those directories holds exactly the detections the splice table's coverage record lists for it, and
-        every covered cell with detections is among them - the table rated exactly what is grouped;
+        every covered cell with detections is among them - the table rated exactly what is grouped (it keeps the verdicts of
+        the nights left out: their cells are the only ones it may hold beyond it);
     (7) the splice table's below-floor list was made for exactly those directories, from their tables as they are now
         (deep_omission.floor_refusal): no detection below the elevation floor is grouped, whichever directory it is in."""
     from exopipe.phase3.core import cells
@@ -1761,10 +1787,11 @@ def regroup_key_refusal(args, out, lsts, stokes, present, cfg=None):
                           for L, D in bad[:6]))
     ld = dict(ld)
     nd = _kv_dirs(getattr(args, 'group_night_dir', None), '--group-night-dir')
-    pn = [(L, os.path.abspath(D)) for L, D in ((present.get('meta') or {}).get('input_nights') or [])]
+    pn, left = switch_nights(present, cfg)
     if nd != pn:
-        return (f'--group-night-dir must be the present grouping\'s {len(pn)} night director(ies) exactly, in order '
-                f'(given {len(nd)}; first difference: ' + next((f'#{i + 1} {a} vs {b}' for i, (a, b) in
+        return (f'--group-night-dir must be the present grouping\'s {len(pn)} night director(ies) exactly, in order'
+                + (f', without the {len(left)} the switch leaves out ({", ".join(f"{L} {os.path.basename(D)}" for L, D in left)})'
+                   if left else '') + f' (given {len(nd)}; first difference: ' + next((f'#{i + 1} {a} vs {b}' for i, (a, b) in
                                                                  enumerate(zip(nd + [None] * len(pn), pn + [None] * len(nd)))
                                                                  if a != b), '?') + ')')
     om = omission_of(getattr(args, 'group_omission', None))
@@ -1807,7 +1834,12 @@ def regroup_key_refusal(args, out, lsts, stokes, present, cfg=None):
     if twice:
         return ('O1: night(s) of a --group-night-dir with rows in the LST\'s catalog directory (they would be grouped twice): '
                 + ', '.join(f'{L} {n}' for L, n in twice[:8]))
-    cov = {k: int(v or 0) for k, v in om.detections.items()}
+    off = {(L, os.path.basename(D)) for L, D in left}
+    kept = sorted({(k[0], k[2]) for k in have} & off)
+    if kept:
+        return ('night(s) the switch leaves out with rows in the LST\'s catalog directory: '
+                + ', '.join(f'{L} {n}' for L, n in kept))
+    cov = {k: int(v or 0) for k, v in om.detections.items() if (k[0], k[2]) not in off}
     diff = sorted(k for k in set(have) | {k for k, v in cov.items() if v} if have.get(k, 0) != cov.get(k, 0))
     if diff:
         return (f'{len(diff)} cell(s) whose detections in the grouped directories differ from the splice table\'s coverage '
@@ -1879,6 +1911,7 @@ def run(args, run):
                 u.meta['switch_regroup'] = dict(replaced=present[0], replaced_sha256=hashlib.sha256(present[1]).hexdigest(),
                                                 replaced_kept=kept, replaced_omission=present[2]['meta']['omission']['path'],
                                                 replaced_omission_sha256=present[2]['meta']['omission']['sha256'])
+                u.meta['nights_left_out'] = [list(x) for x in switch_nights(present[2])[1]]
             if not m.design_b:
                 raise NoInput("catalog_grouping.GROUPING = 'production': production groups per LST in the builder and joins "
                               "LSTs by J-name (the parity file) - no grouping stage")
@@ -1907,6 +1940,9 @@ def run(args, run):
 def _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells):
     """the body of the 10-minute group unit (run holds the unit lock)"""
     try:
+        off = [tuple(x) for x in u.meta.get('nights_left_out') or nights_left_out(out)]
+        if off:
+            u.meta['nights_left_out'] = [list(x) for x in off]      # as the list: kept in the record of a refused run too
         had = present_floor_list(out, ('I', 'V'))
         if had:
             u.meta['floor_list'] = had            # kept in the record of a refused run too
@@ -1941,6 +1977,12 @@ def _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells):
             u.meta['input'] = {L: R for L, R in runs.items()}
             if nd:
                 u.meta['input_nights'] = [[L, D] for L, D in nd]
+            left = [list(x) for x in off if x not in nd]
+            if left:                              # until a run takes them in
+                u.meta['nights_left_out'] = left
+                u.note('nights left out of the grouping since the 10-minute switch: ' + ', '.join(f'{L} {D}' for L, D in left))
+            else:
+                u.meta.pop('nights_left_out', None)
             for R in list(runs.values()) + [D for _, D in nd]:
                 u.add_input(os.path.join(R, 'master_catalog.csv'))
                 u.add_input(_pertie_of(R))

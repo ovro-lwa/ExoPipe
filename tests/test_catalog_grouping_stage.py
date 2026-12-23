@@ -1466,7 +1466,9 @@ def test_switch_regroup():
     since. A regroup whose unit refuses leaves the present record as it was (the failed record moved aside). The regroup that
     passes ends done on the splice table and keeps the record it replaced byte for byte: the OMIT cell's detections and the two
     listed ones (one of the 04h catalog directory, which nobody rebuilt, one of a night directory) leave, no other; a later
-    grouping by a table without a list refuses."""
+    grouping by a table without a list refuses. The nights the switch leaves out (search_sublst.SWITCH_NIGHTS_LEFT_OUT) are
+    refused as inputs, named in the record of this and every later run until one takes them in, and a per-hour item of one
+    refuses."""
     import argparse
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import cells, record
@@ -1701,6 +1703,59 @@ def test_switch_regroup():
     check('after the switch: a grouping by the table with the list ends done, the two detections still out',
           pre is None and [x[0] for x in st] == ['done']
           and set(ids0['I']) - {r['cand_id'] for r in rcsv(f'{gdir}/grouping_I/detections.csv')[1]} == low, (st, pre))
+    # the nights the switch leaves out (search_sublst.SWITCH_NIGHTS_LEFT_OUT): here the appended 05h night
+    check('switch regroup: no night is left out where the config names none of the present ones',
+          GS.nights_left_out(gdir) == [] and 'nights_left_out' not in json.load(open(rp))['meta'], GS.nights_left_out(gdir))
+    ids2 = {S_: {r['cand_id']: r['identity_id'] for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} for S_ in 'IV'}
+    old, night05 = open(rp, 'rb').read(), {r['cand_id'] for r in n05}
+    lo = [(CFG.search_sublst, 'SWITCH_NIGHTS_LEFT_OUT', {'05h': (NIGHT['05h'],)})]
+    p2 = {k: json.loads(old)['meta']['omission'][k] for k in ('path', 'sha256', 'cells_path', 'cells_sha256')}
+    srec2 = dict(srec, parent=p2, floor=dict(frec, directories=frec['directories'][:3]))
+    wrec(srec2)
+    refused('a night the switch leaves out is given', args('regroup', sdir),
+            f'without the 1 the switch leaves out (05h {NIGHT["05h"]})', extra=lo)
+    refused('a below-floor list made for a night left out', args('regroup', sdir, night_dirs=nds[:1]),
+            f'05h={nd[1][1]} (not grouped)', extra=lo, prep=lambda: wrec(dict(srec2, floor=frec)), undo=lambda: wrec(srec2))
+    refused('a row of a night left out in its LST\'s catalog directory', args('regroup', sdir, night_dirs=nds[:1]),
+            f'leaves out with rows in the LST\'s catalog directory: 05h {NIGHT["05h"]}', extra=lo, prep=lambda: wcsv(
+                f'{ld["05h"]}/master_catalog.csv', mcols, keep05 + n05[:1]),
+            undo=lambda: wcsv(f'{ld["05h"]}/master_catalog.csv', mcols, keep05))
+    refused('a cell of a kept night that differs from the coverage record', args('regroup', sdir, night_dirs=nds[:1]),
+            'differ from the splice table\'s coverage record', extra=lo, prep=lambda: wcsv(
+                f'{ld["05h"]}/master_catalog.csv', mcols, keep05[1:]),
+            undo=lambda: wcsv(f'{ld["05h"]}/master_catalog.csv', mcols, keep05))
+    st, pre = step(args('regroup', sdir, night_dirs=nds[:1]), key=K, extra=ok_check + lo)
+    rec, off = json.load(open(rp)), [list(nd[1])]
+    ids3 = {S_: {r['cand_id']: r['identity_id'] for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} for S_ in 'IV'}
+    check('switch regroup: it ends done without the night left out, names it in its record, and only that night\'s detections leave',
+          pre is None and [x[0] for x in st] == ['done'] and rec['meta']['input_nights'] == [list(nd[0])]
+          and rec['meta'].get('nights_left_out') == off and GS.nights_left_out(gdir) == [nd[1]] and night05
+          and all(set(ids3[S_]) == set(ids2[S_]) - night05 for S_ in 'IV') and any(set(ids2[S_]) & night05 for S_ in 'IV'),
+          (st, pre, rec['meta'].get('nights_left_out'), {S_: (len(ids2[S_]), len(ids3[S_])) for S_ in 'IV'}, len(night05)))
+    # a per-hour item of it refuses at its gate: without this it would group the night again
+    with _Patch(*base):
+        try:
+            IS.frozen_state('05h', NIGHT['05h'], arm, nd[1][1], gdir, ('noveto',))
+            m = None
+        except record.Refusal as e:
+            m = str(e)
+        try:
+            IS.frozen_state('05h', '2025-10-15', arm, f'{d}/other', gdir, ('noveto',))
+            m2 = None
+        except record.Refusal as e:
+            m2 = str(e)
+    check('a per-hour item of a night left out REFUSES (I-G11); another night of the hour passes that gate',
+          (m or '').startswith(f'I-G11 the 10-minute switch left the night {NIGHT["05h"]} of 05h out') and 'I-G11' not in (m2 or ''),
+          (m, m2))
+    # a later run keeps naming it, a refused one too, until a run takes it in
+    st, pre = step(args('regroup', sdir, night_dirs=nds[:1]))
+    st2, _p = step(args('regroup', om0, night_dirs=nds[:1]))
+    check('after the switch: a later run, and a refused one, keep the night left out in their records',
+          [x[0] for x in st + st2] == ['done', 'refused'] and GS.nights_left_out(gdir) == [nd[1]], (st, st2))
+    st, pre = step(args('regroup', sdir))
+    check('after the switch: a run that takes the night in names it no longer',
+          [x[0] for x in st] == ['done'] and GS.nights_left_out(gdir) == [] and night05 <= {
+              r['cand_id'] for S_ in 'IV' for r in rcsv(f'{gdir}/grouping_{S_}/detections.csv')[1]} | dropped | low, (st, pre))
 
 
 def _window_utc(lst, date):

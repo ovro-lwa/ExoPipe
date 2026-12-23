@@ -65,6 +65,10 @@ report and the switch's record give the rule's removed rows and sources per LST,
 THE BELOW-FLOOR LIST (describe_floor): a listed detection that is served now is a lost row, cause 'elevation', and needs its
 approval like any other; the listed ones not served now lose nothing and need none - the report names each with its cause.
 
+THE NIGHTS LEFT OUT (describe_left_out): the switch's regroup leaves the nights of search_sublst.SWITCH_NIGHTS_LEFT_OUT out of
+the grouping until the first audit judges them again; the report names each one and its detections as absent. One of them that
+is served now is a lost row like any other and needs its approval.
+
 THE APPROVALS: catalog_conform.APPROVED_SERVED_REMOVALS(_FILES) entries of the run label 'SLSTB' (Run_SLSTB), keyed by the
 SERVED cand_id or source key, as the deep gate's. An entry under a ruling of catalog_conform.APPROVALS_REASON_CHECKED_TENMIN
 ({ruling: rule}) approves a loss only when that rule made it (reason_failures): a row, when its reason is the rule; a source,
@@ -119,6 +123,7 @@ LAYOUT = SR.Layout(
 KEY_COLS = ('cand_id', 'lst', 'date', 'band', 'stokes', 'peak_ra', 'peak_dec')
 NEW = 'new:'        # a new row no served row matches keeps its own cand_id under this prefix (never a served cand_id)
 ELEVATION_FILES = ('master_catalog_elevation_floor.csv', 'master_catalog_elevation_floor_fitted.csv')
+LEFT_OUT = 'nights_left_out.csv'                 # the detections of the nights the switch left out (serve/sublst_build.LEFT_OUT)
 BELOW_FLOOR = 'deep_omission_floor.csv'          # the version's below-floor list (serve/sublst_build.FLOOR_COPY)
 DROPPED = 'deep_omission_dropped.csv'
 REJECTED = 'rejected.csv'
@@ -1097,11 +1102,12 @@ def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, 
     singles, one = one_left_by_rule(res, approved, want, by_rule, why, st, new, run, {s: n for n, s in m['map'].items()})
     every = dict(by_rule, **dict(singles, **approved))      # an entry of the lists keeps its own ruling
     below, floor = describe_floor(run, srows)
-    lines = describe_omission(om, rule) + describe_one_left(one) + below
+    absent, left = describe_left_out(run, srows)
+    lines = describe_omission(om, rule) + describe_one_left(one) + below + absent
     lines += SR.report(res, every, SR.approvals_elsewhere(entries, label), layout=LAYOUT)
     lines += describe_match(m) + describe_reasons(res, why, every)
     return {'result': res, 'approved': every, 'listed': approved, 'by_rule': rule, 'one_left': one, 'omission': om.ref(),
-            'floor': floor,
+            'floor': floor, 'left_out': left,
             'lines': lines, 'reasons': why, 'match': m, 'failures': reason_failures(res, approved, new, why, want),
             'served_run': st['run']}
 
@@ -1117,6 +1123,24 @@ def describe_floor(run, served):
              f'{len(rows) - len(rest)} served now (lost rows, reason elevation), {len(rest)} not served now (nothing to approve)']
             + [f'  not served, elevation: {_below(r)}' for r in rest],
             dict(listed=len(rows), served=len(rows) - len(rest), not_served=[r['cand_id'] for r in rest]))
+
+
+def describe_left_out(run, served):
+    """(report lines, record) of the nights the 10-minute switch left out of the version's grouping (LEFT_OUT): each by name with
+    its detections, absent from the version; those served now (``served``: catalog_rows) are lost rows, judged as such."""
+    p = os.path.join(run, LEFT_OUT)
+    if not os.path.isfile(p):
+        return [], {}
+    nights = {}
+    for r in SR._rows(p, ('lst', 'night', 'cand_id')):
+        nights.setdefault(f'{r["lst"]} {r["night"]}', []).extend([r['cand_id']] if r['cand_id'] else [])
+    lines, rec = [], {}
+    for k, ids in sorted(nights.items()):
+        now = [c for c in ids if c in served]
+        rec[k] = dict(detections=ids, served=now)
+        lines.append(f'absent: the night {k}, left out of the grouping by the 10-minute switch until the first audit: {len(ids)} '
+                     f'detection(s) ({", ".join(ids) or "none"}), {len(now)} served now (lost rows)')
+    return lines, rec
 
 
 def describe_match(m, n=10):
@@ -1178,7 +1202,7 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
                               per_lst_band_stokes={' '.join(k): v for k, v in sorted(a['by_rule']['cells'].items())})
         one = a['one_left']['passed']
         check.one_left = dict(rule=ONE_LEFT, sources=[r['key'] for r in one], per_lst_stokes=one_left_counts(one))
-        check.floor = a['floor']
+        check.floor, check.left_out = a['floor'], a['left_out']
         return True, (f'against {a["served_run"]}: {res["n_rows"]["master_catalog.csv"]} catalog rows, '
                       f'{res["n_sources"]} sources and {res["n_queued"]} queue entries served; {len(res["rows"])} rows, '
                       f'{len(res["sources"])} sources and {len(res["queues"])} queue entries no longer served, each '
@@ -1187,7 +1211,7 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
                       f'{len(a["match"]["renamed"])} rows renamed or moved (matched); {res["kept"]} sources kept '
                       f'({res["renamed"]} renamed), {len(res["unused"])} unused approvals; added {res["added_rows"]} rows, '
                       f'{res["added_sources"]} sources')
-    check.lines, check.omission, check.one_left, check.floor = [], {}, {}, {}
+    check.lines, check.omission, check.one_left, check.floor, check.left_out = [], {}, {}, {}, {}
     return check
 
 

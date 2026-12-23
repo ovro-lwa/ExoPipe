@@ -19,6 +19,7 @@ first that does not end done stops the item):
         I-G3  both Stokes were grouped from the same directories, and the grouping holds an all-nights catalog directory F of
               this hour (its --group-lst-dir);
         I-G4  this night of this hour was not appended before from another directory;
+        I-G11 the 10-minute switch did not leave the night out of the grouping (grouping_stage.nights_left_out);
         I-G5  F holds its image table v_deep_images.csv;
         I-G6  F's conformance record <LST>_<arm>.conform is done and lists conform_table_noise.csv and
               conform_pulsar_evidence.csv as they are now (tier_sublst.frozen_records_refusal: the frozen statistics the
@@ -228,6 +229,10 @@ def frozen_state(lst, night, arm, out, grouping_dir, builds, view_hours=None, cf
         if other == night:
             raise rec.Refusal(f'I-G4 the night {night} of {lst} was appended to the grouping from {D}, not from {out}: one '
                               f'night of an hour has one directory')
+    if (lst, night) in {(L, os.path.basename(D)) for L, D in GS.nights_left_out(grouping_dir)}:
+        raise rec.Refusal(f'I-G11 the 10-minute switch left the night {night} of {lst} out of the grouping {grouping_dir}: the '
+                          f'first audit after the switch judges it again (docs/specs/tenmin_switch.md); a per-hour item never '
+                          f'groups it')
     images = os.path.join(F, DB.IMAGES)
     if not os.path.isfile(images):
         raise rec.Refusal(f'I-G5 the all-nights directory {F} of {lst} holds no {DB.IMAGES} (every delta build reads it). '

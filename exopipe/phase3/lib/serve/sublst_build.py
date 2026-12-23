@@ -677,6 +677,40 @@ def listed_left(B, listed):
     return out
 
 
+LEFT_OUT = 'nights_left_out.csv'                          # in the build: the detections of the nights the switch left out
+LEFT_COLS = ('lst', 'night', 'directory', 'cand_id', 'band', 'stokes')
+
+
+def record_nights_left_out(B, u, gdir=None):
+    """G35 THE NIGHTS THE 10-MINUTE SWITCH LEFT OUT of the grouping (grouping_stage.nights_left_out) are absent from the build
+    ``B``: a row of its master_catalog.csv of such an (LST, night) REFUSES. Their detections - one row each of
+    <B>/nights_left_out.csv, or one row without a cand_id for a night without any - are what the served-removals gate names
+    as absent (tenmin_removals.describe_left_out). Nothing without such a night. Returns the number of rows written."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    nights = {(L, os.path.basename(D)): D for L, D in GS.nights_left_out(gdir or GS.sublst_dir())}
+    if not nights:
+        return 0
+    with open(os.path.join(B, 'master_catalog.csv'), newline='') as f:
+        here = sorted(r['cand_id'] for r in csv.DictReader(f) if (r['lst'], r['date'][:10]) in nights)
+    if here:
+        u.refuse(f'G35 {len(here)} detection(s) of the build are of a night the 10-minute switch left out of the grouping '
+                 f'({", ".join(f"{L} {n}" for L, n in sorted(nights))}): {", ".join(here[:6])}')
+    rows = []
+    for (L, n), D in sorted(nights.items()):
+        with open(os.path.join(D, 'master_catalog.csv'), newline='') as f:
+            mine = [dict(lst=L, night=n, directory=D, cand_id=r['cand_id'], band=r['band'], stokes=r['stokes'])
+                    for r in csv.DictReader(f)]
+        rows += sorted(mine, key=lambda r: r['cand_id']) or [dict(lst=L, night=n, directory=D, cand_id='', band='', stokes='')]
+        u.add_input(os.path.join(D, 'master_catalog.csv'))
+    with open(os.path.join(B, LEFT_OUT), 'w', newline='') as f:
+        w = csv.DictWriter(f, LEFT_COLS)
+        w.writeheader()
+        w.writerows(rows)
+    u.note('nights the 10-minute switch left out of the grouping, absent from the build: ' + ', '.join(
+        f'{L} {n} ({sum(1 for r in rows if (r["lst"], r["night"]) == (L, n) and r["cand_id"])} detections)' for L, n in sorted(nights)))
+    return len(rows)
+
+
 def elevation_floor_check(B, u):
     """G34 THE ELEVATION FLOOR OF WHAT IS SERVED, judged again at the end of the build (Gregg 2026-12-19, R-GREGG-20261219-
     ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: the exact elevation holds for served rows in every tier): when the build
@@ -786,6 +820,7 @@ def build_stage(run, plan):
                 u.refuse(f'the merge applied no deep omission: {B}/{f} not written (sublst_deep_omission_drop.finish)')
         if om is not None:
             check_merge_omission(B, om, u)
+            record_nights_left_out(B, u)                 # G35
         u.note('deep omission: ' + open(os.path.join(B, 'deep_omission_summary.txt')).readline().strip())
         u.add_output(os.path.join(B, 'deep_omission_dropped.csv'), 'omission_record', tier='sublst',
                      decisions=os.path.join(B, 'deep_omission.csv'))
@@ -1122,6 +1157,7 @@ def switch_stage(run, plan, state):
                 u.meta['served_removals_one_left'] = getattr(removals, 'one_left', {})
                 # the detections of the below-floor list: how many U serves now, and the others by name (describe_floor)
                 u.meta['served_removals_below_floor'] = getattr(removals, 'floor', {})
+                u.meta['served_removals_nights_left_out'] = getattr(removals, 'left_out', {})
             maps = journals.sublst_carry_maps(old, v.run) if design_b and old else None      # before the locks
             with versions.journal_locks(plan.U, S.SUBLST_JOURNALS):
                 if maps is not None:          # a real-type label given since the carry that reaches no page row: not switched

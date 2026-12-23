@@ -417,6 +417,16 @@ def test_below_floor_list():
     with patch((SR, 'deep_root', lambda: d)):
         g(N)
     assert g.floor == dict(listed=4, served=1, not_served=sorted([W(9)[:-4] + '0031', far, other])), g.floor
+    # the nights the switch left out: named as absent, nothing refused for them
+    assert g.left_out == {} and not any(x.startswith('absent: ') for x in g.lines)
+    write_csv(f'{N}/nights_left_out.csv', ['lst', 'night', 'directory', 'cand_id', 'band', 'stokes'],
+              [dict(lst='23h', night='2026-12-08', directory='/n', cand_id='V1_23h_2026-12-08T01_82MHz_0001', band='82MHz',
+                    stokes='V')])
+    with patch((SR, 'deep_root', lambda: d)):
+        g(N)
+    assert g.left_out == {'23h 2026-12-08': dict(detections=['V1_23h_2026-12-08T01_82MHz_0001'], served=[])}, g.left_out
+    assert any(x.startswith('absent: the night 23h 2026-12-08, left out') for x in g.lines), g.lines
+    os.remove(f'{N}/nights_left_out.csv')
     # a list without its elevation columns refuses
     write_csv(f'{N}/deep_omission_floor.csv', BF_COLS[:-1], listed)
     why, _ = run_gate(d, rest + (('SLSTB', W(9), RE),), N, checked=CHECKED, ev=ev)

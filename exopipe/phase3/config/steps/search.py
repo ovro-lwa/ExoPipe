@@ -605,6 +605,9 @@ class search_sublst(_Section):
                                             # a night pass rewrites; may differ only at the LSTs of SWITCH_ADDED_NIGHTS
     SWITCH_SELF_CONTAIN = {'23h': ('2026-12-08', '2026-12-09', '2026-12-10')}   # night directories made self-contained (6(ii))
     SWITCH_NIGHTS_ASIDE = {'23h': ('2026-12-09',)}   # night directories renamed under sublst_nights/_superseded (6(iii))
+    SWITCH_NIGHTS_LEFT_OUT = {'23h': ('2026-12-08', '2026-12-10')}   # grouped nights the switch's regroup leaves out of the
+                                            # grouping (the refactor chat, 2026-12-23): grouped from 4 of 36 cells each, by the
+                                            # older rules; the first audit after the switch judges them again
     SWITCH_CENSUS_ROOTS = ('{transients_root}', '{cat_parent}', '{sublst_root}/compare_*', '{sublst_root}/forced_*')
                                             # the census's roots (globs; {transients_root}, {sublst_root}, {cat_root}, {cat_parent});
                                             # one that matches nothing refuses. The moved trees and research cells are always read
@@ -638,7 +641,7 @@ class search_sublst(_Section):
                       'SIZE_ENVELOPE_V_MD5', 'SIZE_ENVELOPE_FRAMES',
                       'SWITCH_RESEARCH_ROOT', 'SWITCH_LSTS', 'SWITCH_RUN', 'SWITCH_CAT_QUARANTINE', 'SWITCH_STOP_FILE',
                       'SWITCH_ADDED_NIGHTS', 'SWITCH_NIGHT_PASS_INPUTS', 'SWITCH_SELF_CONTAIN', 'SWITCH_NIGHTS_ASIDE',
-                      'SWITCH_CENSUS_ROOTS', 'SWITCH_LINK_FATES', 'SWITCH_LEGACY_WRITERS', 'SWITCH_MIN_FREE_TB')
+                      'SWITCH_NIGHTS_LEFT_OUT', 'SWITCH_CENSUS_ROOTS', 'SWITCH_LINK_FATES', 'SWITCH_LEGACY_WRITERS', 'SWITCH_MIN_FREE_TB')
 
 
 class search_snapshot(_Section):

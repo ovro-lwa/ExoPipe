@@ -95,9 +95,9 @@ them.
 4. The deep refusal record is still the one the base table was rated on: 842 files, digest 80e60c2f... (equal at
    2026-12-22T15:58Z). Another digest means that the carried rows and the re-rated rows would rest on different deep
    catalogs. The re-rate refuses then, and the refactor chat decides.
-5. No night of the nine was appended to the grouping except 23h 2026-12-08 and 2026-12-10. List the night directories of the
-   present record, TR/grouping_sublst/_records/catalog/Run_SLSTB.group.json (`meta.input_nights`; 35 in the record of
-   2026-12-22T23:10Z).
+5. No night of the nine was appended to the grouping except 23h 2026-12-08 and 2026-12-10, which the regroup of step 7
+   leaves out. List the night directories of the present record, TR/grouping_sublst/_records/catalog/Run_SLSTB.group.json
+   (`meta.input_nights`; 35 in the record of 2026-12-22T23:10Z).
 6. Space: 1 TB free on /data07 after 183 GB of copies (2.6 TB free on 2026-12-22); on /fast about 38 GB for the catalogs plus
    41 GB of page staging (252 GB free); the moves on Lustre need none. MemAvailable at least 150 GiB before step 12.
 7. A ledger row states why, the outcome, "complete when" (step 14), the consequence and the code that changes.
@@ -235,12 +235,12 @@ noise values (step 5), when the refusal record's digest changed (step 0.4), or o
 **The below-floor list.** The regroup takes in the catalogs of 15 LSTs and the appended nights as they are, and they hold
 detections below 25 deg; the 15 catalogs were built with the older elevation formula. The ruling holds for every served row,
 so the switch may not carry them on. The stage computes the exact elevation of every row of every catalog directory the
-regroup will take in: the 24 LST directories and the night directories of the present grouping record. A row is listed when
-it is below 25.0 deg at its fitted position or at its peak, the two positions a rebuild judges, at the middle of its own
-window. A row without a window time or without a finite elevation refuses. A rebuilt LST must hold no such row; one that does
-refuses. No LST is named in the code, so the list stays right if one of the 15 is rebuilt first. On 2026-12-23, before the
-switch: 237 of 63,655 rows at the 15 LSTs, 28 of 7,650 rows in the 35 night directories, and 105 of 33,450 rows at the nine,
-which their rebuild removes.
+regroup will take in: the 24 LST directories and the night directories of the present grouping record, without the two 23h
+nights that step 7 leaves out. A row is listed when it is below 25.0 deg at its fitted position or at its peak, the two
+positions a rebuild judges, at the middle of its own window. A row without a window time or without a finite elevation
+refuses. A rebuilt LST must hold no such row; one that does refuses. No LST is named in the code, so the list stays right if
+one of the 15 is rebuilt first. On 2026-12-23, before the switch: 237 of 63,655 rows at the 15 LSTs, 28 of 7,650 rows in the
+35 night directories, and 105 of 33,450 rows at the nine, which their rebuild removes.
 
 Every reader of the table drops a listed detection as it drops one of a cell the table omits: the regroup, the builds of step
 8 (their per-detection record says "below the exact elevation floor"), the per-hour nights and the merge of step 12. The
@@ -260,12 +260,21 @@ cells of the re-rated table.
     X3 catalog --tier sublst --stages group --group-mode regroup \
        --group-omission TR/deep_omission_sublst_B_switch/deep_omission.csv \
        --group-lst-dir <LST>=CAT/catalog_<SFX>     (all 24 LSTs) \
-       --group-night-dir <LST>=<night directory>   (the present record's list exactly, in its order)
+       --group-night-dir <LST>=<night directory>   (the present record's list, in its order, without the two nights below)
 
-The night arguments are printed from the present record, never typed:
+The night arguments are printed from the present record with the switch commit's code, never typed:
 
-    python3 -c "import json; r = json.load(open('TR/grouping_sublst/_records/catalog/Run_SLSTB.group.json')); \
-      print(' '.join(f'--group-night-dir {L}={D}' for L, D in r['meta']['input_nights']))"
+    EXOPIPE3_SITE=/lustre/gh/main/exopipe_ops/exopipe3_site.py python3 -c "
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    take, leave = GS.switch_nights(GS.regroup_present(GS.sublst_dir())[2])
+    print(' '.join(f'--group-night-dir {L}={D}' for L, D in take)); print('left out:', leave)"
+
+**The two nights left out** (the refactor chat, 2026-12-23): 23h 2026-12-08 and 2026-12-10
+(`search_sublst.SWITCH_NIGHTS_LEFT_OUT`). Each was grouped from 4 of its 36 cells and judged by the older rules; together they
+hold 5 detections, none of them served. The first audit judges them again (see "The first audit"). The regroup refuses them as
+inputs, and names them in its record (`meta.nights_left_out`); every later grouping keeps the names until one takes them in.
+Their directories stay where they are, and the re-rate's table keeps their old verdicts, which nothing reads until then. No
+other step needs them.
 
 Content test: the classes `grouping_table`, `grouping_state` and `stokes_link`, run by the stage, and the seven checks of
 `grouping_stage.regroup_key_refusal`. The seventh is the below-floor list's: it must have been made for exactly the
@@ -325,11 +334,13 @@ runs lack the appended nights' detections. The cumulative that viewers see (Run_
 
 ### Step 11. The appended nights
 
-    X3 catalog --tier sublst --incremental --resume --epochs 23h_2026-12-10
+    X3 catalog --tier sublst --incremental --resume --epochs <LST>_<date of a grouped night>
     X3 pages --tier sublst --epochs newest
 
-The first command names one grouped night. It never searches or groups again (the resume point is `build`). It builds the owed
-night deltas of every hour and writes one index of views at the present grouping. The second places those views.
+The first command names one grouped night: the last entry of `meta.input_nights` in the new record. 23h 2026-12-08 and
+2026-12-10 are grouped no longer; an item of either refuses (gate I-G11). The command never searches or groups again (its resume
+point is `build`). It builds the owed night deltas of every hour and writes one index of views at the present grouping. The
+second places those views.
 
 Content test: the item's units end done or skipped-valid; hour_views.json names all 24 hours at the new grouping's sha1; the
 number of appended detections in the placed page runs equals the number the grouping holds for the night directories of step
@@ -361,6 +372,10 @@ the exact elevation of every row of its master_catalog.csv again. One row below 
 refuses, and nothing is placed. On the 96,263 rows served on 2026-12-23 that takes 48 s and finds 340 below; the new version
 must have none. Every hour's serve after the switch makes the same check. A build whose grouping has no list, as all before
 the switch, is not checked.
+
+The build also refuses (G35) when it holds a row of one of the two nights left out in step 7, and it keeps their detections in
+nights_left_out.csv. The removals gate names both nights and these detections in its report, as "absent". They are not served
+today, so nothing needs an approval; one that is served by then would be a lost row like any other.
 
 The dry run lists every served detection and source that the new cumulative would lose, each with its reason and approval. A
 served detection of the below-floor list is a loss for the cause "elevation" and needs its approval like any other. The
@@ -447,7 +462,8 @@ feed_backlog_e.py; restart the script that is current. In this order:
 4. Remove 21h and 23h from hold_lsts.txt.
 5. Submit 23h 2026-12-09, 12-11 and 12-12 as new jobs. The feeder takes a night with an earlier job as submitted, so it will
    not do it: `X3 run submit --chain epoch --items 23h_2026-12-11 --nodes lwacalim07:1 --code <switch commit> --name
-   epoch_23h_2026-12-11`. Never search 23h 2026-12-08 or 12-10 again; they are grouped from their night directories.
+   epoch_23h_2026-12-11`. Do not submit 23h 2026-12-08 or 12-10; they wait for the first audit, and their catalog step
+   refuses.
 6. `rm JOBS/STOP`.
 
 Content test: the first new item ends done. Its search record names the envelope rule for one of the nine, and its grouping
@@ -466,6 +482,7 @@ The switch is complete when all of these hold, each quoted in the ledger:
 - the nine `staged_rebuild` comparisons passed;
 - the splice check and the new grouping record name the same table sha256, and the served version holds that table's
   below-floor list; its finished build had 0 rows below 25.0 deg;
+- the grouping record names 23h 2026-12-08 and 2026-12-10 as left out, and the gate's report names them as absent;
 - all 24 LSTs' frozen records name that table;
 - the serve gate printed 0 unapproved losses;
 - a random sample of the 98 approved detections is absent from Run_SLSTB, and the 15 other LSTs' served detections are
@@ -491,6 +508,21 @@ They are counted at the floor itself. How many the later stages keep is not know
 that this is a separate step after the switch: `--from tier-rules` to `tablefilter` for each of the 15, about 48 h of stage
 time by the recorded times. It ends as the switch does, with a new decision table and its below-floor list, one regroup and
 the builds. For the nine, step 5 admits theirs again (597 rows of 36,757).
+
+## The first audit
+
+The first audit comes after the switch, by a separate pull request (the refactor chat, 2026-12-23). As built, the audit
+(PR #307) starts from the grouping as it was before the first audited night, and the switch rebuilds catalogs that this
+grouping was made of. The pull request lets the first audit start from a new grouping, made of the all-nights catalogs of that
+day and the nights before the first audited one. No check is relaxed. Until then:
+
+- the 31 appended nights that were judged with the formula floor keep their verdicts. What the formula removed stays removed,
+  231 rows with an exact elevation of 25.0 deg or more among it. What it kept below 25.0 deg is out already, by the
+  below-floor list;
+- 23h 2026-12-08 and 2026-12-10 are not on the pages.
+
+The below-floor list is made once at the switch and once more by that pull request, because the audit changes the night
+directories it is made of.
 
 ## Interruption and return
 

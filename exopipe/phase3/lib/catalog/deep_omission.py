@@ -3593,7 +3593,8 @@ def present_omission():
 def present_group_dirs(lst_dirs):
     """({lst: catalog directory} of every LST, [(lst, night directory)]) the switch's regroup takes in, as its check under its key
     demands them (grouping_stage.regroup_key_refusal, conditions 2 and 3): each LST's catalog directory
-    (tier_sublst.lst_catalog_dir), a re-rated one by ``lst_dirs``, and the present grouping record's night directories."""
+    (tier_sublst.lst_catalog_dir), a re-rated one by ``lst_dirs``, and the present grouping record's night directories without
+    the ones the switch leaves out (grouping_stage.switch_nights)."""
     from exopipe.phase3.core import cells
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.catalog import tier_sublst as TS
@@ -3603,7 +3604,7 @@ def present_group_dirs(lst_dirs):
         refuse(f'the night directories of the present 10-minute grouping: {e}')
     arm = _cfg().catalog_sublst.ARM
     return ({L: os.path.abspath(lst_dirs.get(L) or TS.lst_catalog_dir(L, arm)) for L in cells.LSTS},
-            [(L, os.path.abspath(D)) for L, D in (rec.get('meta') or {}).get('input_nights') or []])
+            GS.switch_nights(rec)[0])
 
 
 def present_has_floor():

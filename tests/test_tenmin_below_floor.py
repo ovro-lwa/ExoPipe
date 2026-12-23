@@ -504,6 +504,42 @@ def test_serve_wiring():
     src = inspect.getsource(SB.build_stage)
     assert src.index('check_merge_omission(B, om, u)') > src.index('merge_call(plan.lsts, table, floor=om)'), 'order'
     assert 'for p in om.files():' in inspect.getsource(SB.grouping_omission_table)
+    assert src.index('record_nights_left_out(B, u)') > src.index('check_merge_omission(B, om, u)'), 'order'
+
+
+def test_nights_left_out():
+    """The build and the removals gate name the nights that the switch left out of the grouping, with their detections, as absent;
+    a build that holds a row of one refuses."""
+    _C, Refusal, _DO, _TS, _BG = mods()
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.serve import sublst_build as SB
+    from exopipe.phase3.lib.serve import tenmin_removals as TR
+    d = fresh('left_out')
+    N1, N2 = f'{d}/23h_B/2026-12-08', f'{d}/23h_B/2026-12-10'
+    row = lambda c, L, n: dict(cand_id=c, lst=L, date=n + 'T01', band='82MHz', stokes='V')                    # noqa: E731
+    cols = ['cand_id', 'lst', 'date', 'band', 'stokes']
+    mine = [row(f'V1_23h_2026-12-08T01_82MHz_000{k}', '23h', '2026-12-08') for k in (2, 1)]
+    B = f'{d}/build'
+    for x, rows in ((N1, mine), (N2, []), (B, [row('a', '23h', '2025-12-08'), row('b', '22h', '2026-12-08')])):
+        os.makedirs(x)
+        write_csv(f'{x}/master_catalog.csv', cols, rows)
+    with patch((GS, 'nights_left_out', lambda g: [])):
+        assert SB.record_nights_left_out(B, Unit(), 'g') == 0 and not os.path.exists(f'{B}/nights_left_out.csv')
+        assert TR.describe_left_out(B, {}) == ([], {})
+    with patch((GS, 'nights_left_out', lambda g: [('23h', N1), ('23h', N2)])):
+        u, ins = Unit(), []
+        u.add_input = ins.append
+        assert SB.record_nights_left_out(B, u, 'g') == 3 and ins == [f'{x}/master_catalog.csv' for x in (N1, N2)], ins
+        got = [(r['lst'], r['night'], r['cand_id']) for r in read_csv(f'{B}/nights_left_out.csv')]
+        ids = [mine[1]['cand_id'], mine[0]['cand_id']]
+        assert got == [('23h', '2026-12-08', c) for c in ids] + [('23h', '2026-12-10', '')], got
+        lines, rec = TR.describe_left_out(B, {ids[1]: 1})
+        assert rec == {'23h 2026-12-08': dict(detections=ids, served=ids[1:]), '23h 2026-12-10': dict(detections=[], served=[])}, rec
+        assert len(lines) == 2 and all(x.startswith('absent: the night 23h 2026-12-') for x in lines) and \
+            f'2 detection(s) ({", ".join(ids)}), 1 served now' in lines[0] and '0 detection(s) (none), 0 served now' in lines[1], lines
+        write_csv(f'{B}/master_catalog.csv', cols, [row('c', '23h', '2026-12-10')])
+        m = raises(Refusal, SB.record_nights_left_out, B, Unit(), 'g')
+        assert m.startswith('G35 1 detection(s) of the build') and '23h 2026-12-08, 23h 2026-12-10): c' in m, m
 
 
 def test_content():
@@ -549,6 +585,15 @@ def test_present_dirs():
     assert list(ld) == list(cells.LSTS) and len(ld) == 24 and ld.pop('19h') == '/re/19h' and all(
         D == f'/cat/{L}_{CFG.catalog_sublst.ARM}' for L, D in ld.items()), ld
     assert nd == [tuple(x) for x in nights], nd
+
+    # the nights the switch leaves out of the grouping are not judged: by name, the ones left out before stay named
+    more = [['23h', '/n/23h_B/2026-12-10'], ['22h', '/n/22h_B/2026-12-10'], ['23h', '/n/23h_B/2026-12-08']]
+    pres = ('p', 'x', dict(meta=dict(input_nights=nights + more, nights_left_out=[['01h', '/n/01h_B/2026-01-01']])))
+    assert CFG.search_sublst.SWITCH_NIGHTS_LEFT_OUT == {'23h': ('2026-12-08', '2026-12-10')}
+    with patch((GS, 'regroup_present', lambda d: pres), (TS, 'lst_catalog_dir', lambda L, arm: f'/cat/{L}_{arm}')):
+        assert DO.present_group_dirs({})[1] == [tuple(x) for x in nights + more[1:2]]
+    assert GS.switch_nights(pres[2])[1] == [('01h', '/n/01h_B/2026-01-01'), ('23h', '/n/23h_B/2026-12-08'),
+                                            ('23h', '/n/23h_B/2026-12-10')]
 
     def none(d):
         raise GS.StageRefusal('no record')
