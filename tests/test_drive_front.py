@@ -36,11 +36,15 @@ Checked:
 11. a copy-out that cannot verify is an error, never done; given up, the hour fails; `drive retry` runs Phase 2 and the
     copy-out again;
 12. the bandpass table is the one the operator names (`drive add --bp-table`, as V1's pipeline_controller.py --bp_table): none
-    named (`drive tick --epochs` too) or one that does not exist refuses at once, with how to name it; `drive retry
-    --bp-table` names it for an hour so refused; `drive retry` of an hour with its spec keeps the spec's table; the option
-    is refused where it does not apply;
+    named (`drive tick --epochs` too) refuses the hour, with how to name it; `drive retry --bp-table` names it for an hour so
+    refused, and replaces it for an hour still waiting; a table that does not exist is refused at the command, --dry-run too;
+    the option is refused where it does not apply;
 13. the copy-out program (core/front_copyout.py): a verified copy, a copy with a byte changed (refused, the copy removed, the
-    source kept), an existing destination never overwritten, a resumed copy.
+    source kept), an existing destination never overwritten, a resumed copy;
+14. `drive retry --bp-table` with another table than the spec's: while Phase 1 made nothing, a new spec, run label and stage
+    records with the new table, the old ones renamed, the old Slurm jobs not counted as attempts (also when the pass died in
+    between); with a subband done, or an image in the run, refused; the same table: as without the option; a spec whose table
+    was removed is not resumed while a subband has to run.
 """
 import hashlib
 import json
@@ -371,6 +375,7 @@ def test_gates_refuse_at_first_start():
              ('badsb', {'SUBBANDS': ('13MHz', '18MHz')}, {}, {}, "front.SUBBANDS: ['13MHz'] not among"),
              ('subset', {}, {}, dict(allow=False), 'front.SUBBANDS is 3 of the 15 subbands'),
              ('noxy', {'XY_TABLE': '/nonexistent/xy.Xf'}, {}, {}, 'front.XY_TABLE = /nonexistent/xy.Xf does not exist'),
+             ('xyunset', {'XY_TABLE': ''}, {}, {}, 'front.XY_TABLE is not set: Phase 1 needs --xy_table'),
              ('settings', {'PHASE1_SETTINGS': dict(CFG.front.PHASE1_SETTINGS, LUSTRE_ARCHIVE_DIR='/x')}, {}, {},
               "front.PHASE1_SETTINGS: ['LUSTRE_ARCHIVE_DIR'] are not Phase 1 settings")]
     for name, fr, pa, kw, want in cases:
@@ -480,7 +485,8 @@ def test_dry_run_and_disabled():
         assert S.jobs() == {} and not os.path.exists(os.path.join(driver.root(), 'front')), S.jobs()
         assert driver.load_hours() == {}
     with Front('front_off', front={'ENABLED': False}) as S:
-        S.tick([E])
+        out = S.tick([E])
+        assert f'ADD {E} (backlog): bandpass table {S.bp} (not used while front.ENABLED is False: no Phase 1 runs)' in out, out
         h = driver.load_hours()[E]
         assert h['state'] == 'active' and 'front' not in h and h['job'], h
         assert S.names() == sorted(f'exo3_{E}.s{k}' for k in range(3)), S.names()
@@ -662,7 +668,7 @@ def test_operator_names_the_bandpass_table():
     none = 'no bandpass table was named (`drive add --bp-table PATH`): Phase 1 needs --bp_table'
     cli = lambda *a: _cli('drive', *a, '--cores', 'none', '--config', S.cfg)                      # noqa: E731
     # no table named: refused at once (no waiting), the reason says how to name one; `drive retry` without one: refused again;
-    # with one that does not exist: refused; with one that exists: the hour starts, its table in every subband's command
+    # with one that exists: the hour starts, its table in every subband's command
     with Front('front_nobp') as S:
         r = cli('add', '--epochs', E)
         assert r.returncode == 0, r.stdout + r.stderr
@@ -676,12 +682,6 @@ def test_operator_names_the_bandpass_table():
         assert any(l.startswith(f'RETRY {E}') and l.endswith('its front end starts afresh') for l in out), out
         assert any(l.startswith(refused + none) for l in out) and S.jobs() == {}, out
         S.tick()
-        gone = os.path.join(S.d, 'gone.bcal')
-        assert cli('retry', '--epochs', E, '--bp-table', gone).returncode == 0
-        out = S.tick()
-        assert any(l.startswith(refused + f'the bandpass table {gone} (--bp-table) does not exist') and l.endswith(retry_it)
-                   for l in out) and S.jobs() == {}, out
-        S.tick()
         assert not os.path.exists(front.spec_path(E))
         r = cli('retry', '--epochs', E, '--bp-table', os.path.relpath(S.bp, REPO))     # a relative path: made absolute
         assert r.returncode == 0, r.stdout + r.stderr
@@ -691,9 +691,8 @@ def test_operator_names_the_bandpass_table():
         assert S.spec()['phase1']['bp_table'] == S.bp and driver.load_hours()[E]['state'] == 'front', S.spec()
         S.run_ready()
         assert [_arg(S.calls(f'p1.{sb}')[0], '--bp_table') for sb in SBS] == [S.bp] * 3, S.calls()
-    # `drive add --bp-table`: the ADD line and the hour's record name it; a CASA table is a directory; `drive retry` keeps the
-    # table of the spec, with another --bp-table too (said in a line)
-    with Front('front_bpadd', plan={f'p1.{sb}': ['refuse', 'done'] for sb in SBS}) as S:
+    # `drive add --bp-table`: the ADD line and the hour's record name it; a CASA table is a directory
+    with Front('front_bpadd') as S:
         bp = os.path.join(S.d, 'cal.B.flagged')
         os.mkdir(bp)
         assert cli('add', '--epochs', E, '--bp-table', bp).returncode == 0
@@ -701,25 +700,49 @@ def test_operator_names_the_bandpass_table():
         assert any(l == f'ADD {E} (backlog): bandpass table {bp}' for l in out), out
         assert any(l.startswith(f'FRONT {E}') and f'(bandpass {bp})' in l for l in out), out
         assert driver.load_hours()[E]['bp_table'] == bp and S.spec()['phase1']['bp_table'] == bp
-        S.run_ready()
-        S.tick()
-        S.tick()
-        f = S.hour(E)
-        assert f['state'] == 'finished' and f['outcome'] == 'refused', f
-        assert cli('retry', '--epochs', E, '--bp-table', S.bp).returncode == 0
-        out = S.tick()
-        assert any(l == f"{E}: --bp-table {S.bp} does not apply: its front end keeps its spec's bandpass table {bp}"
-                   for l in out), out
-        assert S.spec()['phase1']['bp_table'] == bp and driver.load_hours()[E]['bp_table'] == bp
-        S.run_ready()
-        assert [_arg(c, '--bp_table') for c in S.calls('p1.18MHz')] == [bp, bp], S.calls('p1.18MHz')
-        # the option elsewhere: refused, not ignored
-        for a, want in ((('add', '--epochs', E, '--phase1-root', S.d, '--bp-table', bp), 'does not go with --phase1-root'),
+        # the option elsewhere, and a table that does not exist: refused at the command, --dry-run too; no request is written
+        gone = os.path.join(S.d, 'gone.bcal')
+        with_root = ('add', '--epochs', E, '--phase1-root', S.d, '--bp-table', bp)
+        for a, want in ((with_root, 'does not go with --phase1-root'),
+                        (with_root + ('--dry-run',), 'does not go with --phase1-root'),
                         (('tick', '--dry-run', '--bp-table', bp), '--bp-table is an option of drive add and drive retry'),
                         (('retention-skip', '--epochs', E, '--reason', 'x', '--bp-table', bp),
-                         '--bp-table is an option of drive add and drive retry')):
+                         '--bp-table is an option of drive add and drive retry'),
+                        (('add', '--epochs', E, '--bp-table', gone), f"refused: the bandpass table '{gone}' (--bp-table) does "
+                                                                     'not exist'),
+                        (('add', '--epochs', E, '--bp-table', gone, '--dry-run'), f"'{gone}' (--bp-table) does not exist"),
+                        (('retry', '--epochs', E, '--bp-table', gone), f"'{gone}' (--bp-table) does not exist"),
+                        (('add', '--epochs', E, '--bp-table', ''), "the bandpass table '' (--bp-table) does not exist")):
             r = cli(*a)
             assert r.returncode != 0 and want in r.stdout + r.stderr, (a, r.stdout, r.stderr)
+        r = cli('add', '--epochs', E, '--bp-table', bp, '--dry-run')
+        assert r.returncode == 0 and f'DRY-RUN drive add: {E}' in r.stdout, r.stdout + r.stderr
+        assert os.listdir(os.path.join(driver.root(), 'requests')) == []
+    # an hour still waiting for its first start: `drive retry --bp-table` replaces its table; no other hour's is touched
+    E6 = '06h_2026-01-03'
+    with Front('front_bpwait', WINDOW_HOURS={'night': 1, 'backlog': 1}) as S:
+        wrong = os.path.join(S.d, 'wrong.bcal')
+        os.mkdir(wrong)
+        S.tick([E])
+        assert cli('add', '--epochs', E6, '--bp-table', wrong).returncode == 0
+        S.tick()
+        h = driver.load_hours()[E6]
+        assert h['state'] == 'waiting' and h['bp_table'] == wrong and 'front' not in h, h
+        assert cli('retry', '--epochs', f'{E6},{E}', '--bp-table', S.bp).returncode == 0
+        S.tick(dry=True)
+        assert driver.load_hours()[E6]['bp_table'] == wrong                 # a dry pass writes nothing
+        out = S.tick()
+        assert f'{E6}: still waiting; its bandpass table is now {S.bp} (was {wrong})' in out, out
+        assert f'{E}: still front; retry applies to finished hours' in out, out
+        assert driver.load_hours()[E6]['bp_table'] == S.bp, driver.load_hours()[E6]
+        S.through(6)
+        assert S.spec(E6)['phase1']['bp_table'] == S.bp, S.spec(E6)
+        for more in ({'state': 'front'}, {'source': 'discovered'}, {'job': 'j'}, {'phase1_root': '/x'}, {'front': {'x': 1}},
+                     {}):
+            h = dict(driver.new_hour(E6, 'backlog', 'add'), bp_table=wrong, **more)
+            ps = driver.Pass(dry=True, out=[].append)
+            driver.retry_hour(ps, {E6: h}, E6, None, S.bp if more else None)         # {}: waiting, `drive retry` with no table
+            assert h['bp_table'] == wrong and not ps.changed, (more, h)
     # hours added by `drive tick --epochs` name no table: refused the same way (not a wait, not a default)
     with Front('front_bptick') as S:
         out = Scenario.tick(S, [E])
@@ -793,6 +816,136 @@ def test_copyout_program():
     print(' 13 the copy-out program: ok')
 
 
+def _ends(S):
+    """Run the hour E until it is finished; the printed lines."""
+    from exopipe.phase3.core import driver
+    out = []
+    for _ in range(12):
+        out += S.tick()
+        S.run_ready()
+        if E not in driver.load_hours():
+            return out
+    raise AssertionError(out)
+
+
+def test_retry_with_another_bandpass_table():
+    from exopipe.phase3.core import driver, front
+    cli = lambda *a: _cli('drive', *a, '--cores', 'none', '--config', S.cfg)                      # noqa: E731
+    tables = lambda key='p1.18MHz': [_arg(c, '--bp_table') for c in S.calls(key)]                 # noqa: E731
+    dirs = lambda: sorted(os.listdir(os.path.join(driver.root(), 'front')))                       # noqa: E731
+
+    def begin():
+        """The hour, added with the table S.d/wrong.bcal, to its end; its spec."""
+        wrong = os.path.join(S.d, 'wrong.bcal')
+        os.mkdir(wrong)
+        assert cli('add', '--epochs', E, '--bp-table', wrong).returncode == 0
+        _ends(S)
+        assert S.spec()['phase1']['bp_table'] == wrong and tables()[0] == wrong and dirs() == [E], S.spec()
+        time.sleep(1.1)                                                      # a run label has a resolution of 1 s
+        return wrong, S.spec()
+
+    def afresh(wrong, sp, out):
+        """The hour started again with S.bp: a new spec, run and records; no old job counted as an attempt."""
+        assert any(l.startswith(f'RETRY {E}') and l.endswith(f'starts afresh with the bandpass table {S.bp}') for l in out), out
+        old = [x for x in dirs() if x != E]
+        assert len(old) == 1 and old[0].startswith(f'{E}.superseded_20') and dirs() == [E] + old, dirs()
+        old = os.path.join(driver.root(), 'front', old[0])
+        assert json.load(open(os.path.join(old, 'spec.json'))) == sp, old
+        n = S.spec()
+        assert n['phase1']['bp_table'] == S.bp and n['run_label'] > sp['run_label'], (n, sp)
+        sub = [l for l in out if l.startswith(f'SUBMIT {E} front stage ')]
+        assert len(sub) == 3 and all(l.endswith('first submission') for l in sub), out
+        h = driver.load_hours()[E]
+        assert h['bp_table'] == S.bp and h['front']['failures'] == {} and h['front']['run_label'] == n['run_label'], h
+        return old
+
+    # every subband refused with the wrong table: nothing was made; the hour runs again, from Phase 1, with the right one
+    with Front('front_rebp', plan={f'p1.{sb}': ['refuse', 'done'] for sb in SBS}) as S:
+        wrong, sp = begin()
+        assert cli('retry', '--epochs', E, '--bp-table', S.bp).returncode == 0
+        out = S.tick(dry=True)
+        assert any('starts afresh with the bandpass table' in l for l in out) and dirs() == [E], out    # nothing renamed
+        old = afresh(wrong, sp, S.tick())
+        assert [json.load(open(os.path.join(old, f'p1.{sb}.json')))['status'] for sb in SBS] == ['refused'] * 3
+        S.run_ready()
+        assert all(tables(f'p1.{sb}') == [wrong, S.bp] for sb in SBS), S.calls()
+        assert S.stage('p1.18MHz')['status'] == 'done' and S.stage('p1.18MHz')['attempt'] == 1, S.stage('p1.18MHz')
+        out = S.through(4)
+        assert any(l.startswith(f'START {E}') for l in out), out
+        assert S.calls('wb')[0]['argv'][2].endswith(S.spec()['run_label']) and len(S.calls('wb')) == 1, S.calls('wb')
+    # an hour that failed; the pass dies between the renaming and the hour's record: the next pass applies the request again
+    with Front('front_rebpdie', plan={f'p1.{sb}': ['fail'] for sb in SBS}, RETRY=0) as S:
+        wrong, sp = begin()
+        assert S.hour(E)['outcome'] == 'failed', S.hour(E)
+        assert cli('retry', '--epochs', E, '--bp-table', S.bp).returncode == 0
+        real = driver._note
+
+        def die(h, text):
+            raise KeyboardInterrupt(text)
+        driver._note = die
+        try:
+            S.tick()
+            raise AssertionError('the pass did not die')
+        except KeyboardInterrupt:
+            pass
+        finally:
+            driver._note = real
+        assert E not in dirs() and len(dirs()) == 1 and E not in driver.load_hours(), dirs()
+        afresh(wrong, sp, S.tick())
+    # a subband done, or an image in the run: refused, the run directory named, nothing renamed or submitted
+    with Front('front_rebpmade', plan={'p1.18MHz': ['fail', 'done']}, RETRY=0) as S:
+        wrong, sp = begin()
+        run = os.path.join(S.p1, '07h', DATE, sp['run_label'])
+        img = {sb: os.path.join(run, sb, 'I', 'deep', 'fake.fits') for sb in SBS}
+        n = len(S.jobs())
+
+        def refused(k):
+            assert cli('retry', '--epochs', E, '--bp-table', S.bp).returncode == 0
+            out = S.tick()
+            assert any(l.startswith(f'{E}: not retried with --bp-table {S.bp}: {k} of 3 subbands of its Phase 1 run {run} are '
+                                    f'done or hold images') and wrong in l for l in out), out
+            assert E not in driver.load_hours() and S.hour(E)['outcome'] == 'failed' and dirs() == [E], S.hour(E)
+            assert S.spec() == sp and S.hour(E)['bp_table'] == wrong and len(S.jobs()) == n, S.jobs()
+        refused(2)
+        for sb in SBS[1:]:
+            os.remove(img[sb])
+        refused(2)                                                           # done by their records
+        os.makedirs(os.path.dirname(img['18MHz']))
+        open(img['18MHz'], 'w').close()
+        refused(3)                                                           # 18 MHz: an image, and no done record
+        # the same table (a relative path): as `drive retry` without it
+        assert cli('retry', '--epochs', E, '--bp-table', os.path.relpath(wrong, REPO)).returncode == 0
+        out = S.tick()
+        assert any(l.startswith(f'RETRY {E}') and l.endswith('front stages p1.18MHz, wb, p2, p2out run again')
+                   for l in out), out
+        S.run_ready()
+        assert S.spec() == sp and tables() == [wrong] * 2 and tables('p1.23MHz') == [wrong] and dirs() == [E], S.calls()
+        assert S.stage('p1.18MHz')['attempt'] == 2 and S.stage('p1.18MHz')['status'] == 'done', S.stage('p1.18MHz')
+    # a table removed after the spec was written: not resumed while a subband has to run; another table then starts it afresh
+    with Front('front_bpgone', plan={'p1.18MHz': ['refuse', 'done']}, front={'SUBBANDS': SBS[:1]}) as S:
+        wrong, sp = begin()
+        os.rmdir(wrong)
+        n = len(S.jobs())
+        assert cli('retry', '--epochs', E).returncode == 0
+        out = S.tick()
+        assert any(l.startswith(f'FRONT END {E}: refused: front end not resumed: the bandpass table {wrong} of its spec does '
+                                f'not exist; ') and f'`drive retry --epochs {E} --bp-table PATH`' in l for l in out), out
+        assert len(S.jobs()) == n and S.hour(E)['outcome'] == 'refused', S.jobs()
+        S.tick()
+        assert cli('retry', '--epochs', E, '--bp-table', S.bp).returncode == 0
+        S.tick()
+        S.run_ready()
+        assert tables() == [wrong, S.bp] and S.stage('p1.18MHz')['status'] == 'done', S.calls()
+    # with every subband ended done, only Phase 2 runs again: the removed table is not needed
+    with Front('front_bpgone2', plan={'p2': ['fail', 'done']}, RETRY=0) as S:
+        wrong, sp = begin()
+        os.rmdir(wrong)
+        assert S.hour(E)['outcome'] == 'failed' and cli('retry', '--epochs', E).returncode == 0
+        out = S.tick()
+        assert any(l.startswith(f'SUBMIT {E} front stage p2 ') for l in out), out
+    print(' 14 drive retry with another bandpass table: ok')
+
+
 def main():
     t0 = time.time()
     test_hour_end_to_end_partial_refusal()
@@ -808,6 +961,7 @@ def main():
     test_copyout_not_verified_is_an_error_then_retry()
     test_operator_names_the_bandpass_table()
     test_copyout_program()
+    test_retry_with_another_bandpass_table()
     print(f'test_drive_front: PASS ({time.time() - t0:.0f} s)')
 
 

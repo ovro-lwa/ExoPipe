@@ -26,7 +26,8 @@ cell's Phase 2 runs with --allow_incomplete, as production's batch); no bandpass
 --bp-table PATH`), or one that does not exist; front.XY_TABLE absent; front.PHASE1_SETTINGS naming a setting Phase 1 does not
 take. The bandpass table is ExoPipe V1's rule (pipeline_controller.pre_flight_audit: --bp_table and --xy_table are required
 and must exist): the operator names it; no default table, no waiting for one, no check of its quality. With --phase1-root (no
-Phase 1 runs, so no bandpass table): no Phase 1 run <root>/<LST>/<date>/Run_* (the latest is used).
+Phase 1 runs, so no bandpass table): no Phase 1 run <root>/<LST>/<date>/Run_* (the latest is used). An hour that goes on after
+`drive retry` is checked again for its roots and, while a subband stage has not ended, for its bandpass table.
 
 THE STAGES. One per subband of front.SUBBANDS ('p1.<subband>'), then 'wb' (post_process_science.py --defer_email over the
 hour's Phase 1 run), then 'p2' (phase2_controller.py --defer_email, on /fast), then 'p2out' (the copy-out, on Phase 2's node:
@@ -71,7 +72,9 @@ start its Phase 3 chain as every hour does (booking, window). An hour that ends 
 chain record, so no closing job (the hour's email is a closing step of the chain); it finishes with its outcome and the
 reasons in its record (`drive status --all`). `drive retry` runs again every stage not done, and every later stage when a
 subband, the wideband step or Phase 2 runs again (the runner's retry rule); a copy-out not done runs Phase 2 again too (its
-/fast run may be gone).
+/fast run may be gone). `drive retry --bp-table PATH` with another table than the spec's: while no subband is done and the
+Phase 1 run holds no image, the front end starts afresh with it (a new spec and run label; the old spec and stage records are
+kept in <driver root>/front/<epoch>.superseded_<UTC>); else refused, nothing runs.
 """
 import json
 import os
@@ -328,7 +331,7 @@ def start(ps, hours, h):
         lst, _, date = epoch.partition('_')
         rts = roots()
         entry = 'wideband' if h.get('phase1_root') else 'phase1'
-        run_label, bp = None, h.get('bp_table')
+        run_label, bp = None, h.get('bp_table') or ''
         if entry == 'wideband':
             rts.update(phase1=h['phase1_root'], jupiter=None)           # no Phase 1 runs: no Jupiter copies
             subbands = list(cfg.instrument.ALL_SUBBANDS)
@@ -349,6 +352,11 @@ def start(ps, hours, h):
         h['front'] = f
     else:
         why = root_refusal(spec['roots'])
+        bp = (spec.get('phase1') or {}).get('bp_table')
+        if not why and bp and not os.path.exists(bp) and any(
+                kind_of(k) == 'phase1' and stage_record(epoch, k).get('status') not in ENDED for k in stage_keys(spec)):
+            why = (f'the bandpass table {bp} of its spec does not exist; put it back, or name another with `drive retry '
+                   f'--epochs {epoch} --bp-table PATH`')
         if why:
             end(ps, h, 'refused', f'front end not resumed: {why}')
             return True
@@ -379,7 +387,8 @@ def live_jobs(ps, epoch, spec):
 
 
 def _last_submission(h, key):
-    subs = [x for x in h.get('submissions') or [] if x.get('kind') == 'front' and x.get('step') == key]
+    subs = [x for x in h.get('submissions') or [] if x.get('kind') == 'front' and x.get('step') == key
+            and not x.get('superseded')]                        # a job of a spec given up for another table (retry)
     return subs[-1] if subs else None
 
 
@@ -594,13 +603,30 @@ def retry(ps, hours, h, bp_table=None):
     """`drive retry` of an hour that ended before its Phase 3 chain started (no runner job): every front stage not done runs
     again, and every later stage when a subband, the wideband step or Phase 2 runs again; a copy-out not done runs Phase 2
     again too (its /fast run may be gone); its failure counts are reset. An hour refused before its spec was written starts
-    afresh, with bp_table (`drive retry --bp-table`) as its bandpass table when given; an hour that has its spec keeps the
-    spec's table. Back to waiting."""
+    afresh, with bp_table (`drive retry --bp-table`) as its bandpass table when given. So does an hour whose spec names another
+    table, while Phase 1 made nothing with that one: its old records are renamed, never read again. With a subband done, or an
+    image in its Phase 1 run, it is not retried (one hour never mixes two tables). Back to waiting."""
     drv = _drv()
     epoch = h['epoch']
     f = h.get('front') or {}
     spec = _rjson(spec_path(epoch)) if f else None
     again = []
+    old = ((spec or {}).get('phase1') or {}).get('bp_table')
+    if bp_table and old and bp_table != old:
+        from exopipe.common import exclusions
+        run = phase1_run_dir(spec)
+        made = [sb for sb in spec['subbands'] if stage_record(epoch, f'p1.{sb}').get('status') == 'done'
+                or exclusions.phase1_has_images(os.path.join(run, sb))]
+        if made:
+            ps.out(f'{epoch}: not retried with --bp-table {bp_table}: {len(made)} of {len(spec["subbands"])} subbands of its '
+                   f'Phase 1 run {run} are done or hold images, made with the bandpass table {old}; `drive retry --epochs '
+                   f'{epoch}` without --bp-table goes on with that one')
+            return
+        aside = f'{hour_dir(epoch)}.superseded_{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}'
+        ps.act(f'{epoch}: Phase 1 made nothing with the bandpass table {old}; its spec and stage records are kept in {aside}')
+        if not ps.dry:
+            os.rename(hour_dir(epoch), aside)
+        spec = None
     if spec:
         keys = stage_keys(spec)
         recs = {k: stage_record(epoch, k) for k in keys}
@@ -610,11 +636,8 @@ def retry(ps, hours, h, bp_table=None):
         elif 'p2' in again or 'p2out' in again:
             again = list(dict.fromkeys(again + ['p2', 'p2out']))
         again = [k for k in keys if k in again]
-    if bp_table and (spec or h.get('phase1_root')):
-        kept = ((spec or {}).get('phase1') or {}).get('bp_table')
-        ps.out(f'{epoch}: --bp-table {bp_table} does not apply: '
-               + (f'its front end keeps its spec\'s bandpass table {kept}' if kept else
-                  'it enters at the wideband step (--phase1-root)'))
+    if bp_table and h.get('phase1_root'):
+        ps.out(f'{epoch}: --bp-table {bp_table} does not apply: it enters at the wideband step (--phase1-root)')
     elif bp_table:
         h['bp_table'] = bp_table
     ps.act(f'RETRY {epoch}: ended {h.get("outcome")} before its Phase 3 chain; '
@@ -633,6 +656,9 @@ def retry(ps, hours, h, bp_table=None):
             _wjson(stage_path(epoch, k), rec)
     if f and not spec:
         h.pop('front', None)
+        for x in h.get('submissions') or []:       # the old spec's jobs are not attempts of the new one (_last_submission)
+            if x.get('kind') == 'front':
+                x['superseded'] = True
     elif f and f.get('outcome') != 'done':
         f.update(failures={}, counted={}, given_up={}, outcome=None, reason=None)
     h.update(state='waiting', failures={}, fin_failures=0, outcome=None, booking={}, waiting_reason=None,

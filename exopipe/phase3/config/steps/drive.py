@@ -172,7 +172,8 @@ class front(_Section):
     # Phase 1 runs in pipeline_config.REQUIRED_CONDA_ENV (py38_orca_nkosogor), which has casacore.
     PYTHON = None
     # The bandpass table has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as ExoPipe V1's
-    # pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start (core/front.py).
+    # pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start (core/front.py;
+    # `drive add` itself refuses a table that does not exist).
     # The XY-phase table of every night (process_subband --xy_table), as production's
     XY_TABLE = '/lustre/gh/polcal/xyphase_delay_pos_3.8643ns.Xf'
     # Phase 1 flags: the last production ORCA run's flags (/opt/devel/nkosogor/nkosogor/distributed-pipeline
