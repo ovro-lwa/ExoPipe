@@ -11,6 +11,7 @@ merged_record (no row on an excluded epoch), frame_table (keys, DATE-OBS < DATE-
 Every test reads the file's CONTENT (rows, columns, recomputed rules) and returns (passed, value, detail). Imports are
 inside the tests (core/validate imports this module to discover them).
 """
+import concurrent.futures
 import csv
 import glob
 import math
@@ -440,6 +441,12 @@ STAGED_LOGS = ('catalogs.log', 'leakveto.err', 'pertie/pertie.log')   # texts wi
 STAGED_DIRS = ('_records', '_side')                                   # unit records, and a non-production build's side files
 
 
+def _eight(fn, items):
+    """[fn(x) for x in items], eight at a time: tens of thousands of small files, each some 30 ms from a cold local disk."""
+    with concurrent.futures.ThreadPoolExecutor(8) as ex:
+        return list(ex.map(fn, items))
+
+
 def _staged_tree(root):
     """{relative path: 'link' | 'file'} of a catalog directory, STAGED_LOGS and STAGED_DIRS left out."""
     out = {}
@@ -517,7 +524,10 @@ def staged_rebuild_equal(path, **ctx):
         return False, 0, f'{path} is the staged build itself'
     a, b = _staged_tree(staged), _staged_tree(path)
     bad = [f'{r}: only in the {"staged" if r in a else "rebuilt"} directory' for r in sorted(set(a) ^ set(b))]
-    for r in sorted(set(a) & set(b)):
+    both = sorted(set(a) & set(b))
+    whys = _eight(lambda r: _staged_same(r, os.path.join(staged, r), os.path.join(path, r))
+                  if a[r] == b[r] != 'link' else None, both)
+    for r, why in zip(both, whys):
         p, q = os.path.join(staged, r), os.path.join(path, r)
         if a[r] != b[r]:
             bad.append(f'{r}: a {a[r]} in the staged build, a {b[r]} in the rebuilt one')
@@ -525,10 +535,8 @@ def staged_rebuild_equal(path, **ctx):
             s, t = (os.path.basename(os.readlink(x).rstrip('/')) for x in (p, q))
             if s != t:
                 bad.append(f'{r}: a link to {s} in the staged build, to {t} in the rebuilt one')
-        else:
-            why = _staged_same(r, p, q)
-            if why:
-                bad.append(f'{r}: {why}')
+        elif why:
+            bad.append(f'{r}: {why}')
     n = len(set(a) | set(b))
     return not bad, n, (f'{n} files and links compared with the staged build {staged}: {len(bad)} differ'
                         + (' - ' + '; '.join(bad[:6]) if bad else ''))
@@ -539,19 +547,19 @@ def placed_build_as_listed(path, **ctx):
     """A staged build at its production place (lib/catalog/place_staged) against the manifest ``path`` of its placing: every
     file listed has the recorded sha256 and every link the recorded target, and the directories ctx ``dirs`` hold no file or
     link that is not listed."""
-    from exopipe.phase3.lib.search.sublst_switch import read_csv, sha256_file, walk
+    from exopipe.phase3.lib.search.sublst_switch import read_csv, sha256_file
+    from exopipe.phase3.lib.catalog.place_staged import listing
     rows, dirs = read_csv(path), ctx.get('dirs') or ()
-    have = {os.path.join(d, rel) for d in dirs for rel, kind, _st, _t in walk(d) if kind != 'dir'}
+    have = {os.path.join(d, rel) for d in dirs for rel, kind, _t in listing(d) if kind != 'dir'}
     listed = {r['path'] for r in rows}
     bad = [f'{p}: not in the manifest' for p in sorted(have - listed)]
-    for r in rows:
+
+    def as_placed(r):
         p = r['path']
         if r['how'] == 'link':
-            ok = os.path.islink(p) and os.readlink(p) == r['target']
-        else:
-            ok = os.path.isfile(p) and not os.path.islink(p) and sha256_file(p) == r['sha256']
-        if not ok:
-            bad.append(f'{p}: not as placed')
+            return os.path.islink(p) and os.readlink(p) == r['target']
+        return os.path.isfile(p) and not os.path.islink(p) and sha256_file(p) == r['sha256']
+    bad += [f'{r["path"]}: not as placed' for r, ok in zip(rows, _eight(as_placed, rows)) if not ok]
     return bool(rows) and bool(have) and not bad, len(rows), (
         f'{len(rows)} files and links of the manifest, {len(have)} in the directories: {len(bad)} differ'
         + (' - ' + '; '.join(bad[:4]) if bad else ''))
