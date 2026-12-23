@@ -30,10 +30,12 @@ there, writes what is missing and refuses what it did not write itself. The way 
 for a rebuild; nothing here removes a finished file."""
 import ast
 import collections
+import concurrent.futures
 import csv
 import glob
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -55,6 +57,7 @@ KEY_LISTS = ('PRODUCTION_WRITES_ALLOWED', 'PRODUCTION_WRITES_ALLOWED_OPS_FILES')
 # where a detection the deep omission keeps may be at the end of the nine stages: in exactly one of these
 FINAL_LISTS = ('master_catalog.csv',) + tuple(f'master_catalog_{x}.csv' for x in (
     'removed', 'fluxscale_refused', 'elevation_floor', 'elevation_floor_fitted', 'ghost_removed', 'deepsearch_refused'))
+READERS = 8                             # files of the staged build read ahead at a time (local disk; a cold small file takes 30 ms)
 MANIFEST_COLS = ('path', 'source', 'how', 'sha256_source', 'sha256', 'bytes', 'target')
 
 
@@ -452,6 +455,23 @@ def put(dst, b, src, may_write):
     return got
 
 
+def read_ahead(entries):
+    """(entry, its bytes or None for a directory or link) in the order given, READERS files read at a time, a few ahead."""
+    def read(e):
+        if e[2] == 'file':
+            with open(e[3], 'rb') as f:
+                return f.read()
+    it, ahead = iter(entries), collections.deque()
+    with concurrent.futures.ThreadPoolExecutor(READERS) as ex:
+        for e in itertools.islice(it, 4 * READERS):
+            ahead.append((e, ex.submit(read, e)))
+        while ahead:
+            e, b = ahead.popleft()
+            for x in itertools.islice(it, 1):
+                ahead.append((x, ex.submit(read, x)))
+            yield e, b.result()
+
+
 def copy_all(cp, moved):
     """Every entry of the build at its place (the journal's tree, or production once the directory was renamed); the manifest's
     rows. What a stopped run left under a temporary name is removed; any other extra entry refuses."""
@@ -463,7 +483,7 @@ def copy_all(cp, moved):
     for k, d in base.items():
         if not moved.get(k):
             placement.make_dirs(d)
-    for kind, rel, typ, src, target in cp.entries():
+    for (kind, rel, typ, src, target), b in read_ahead(cp.entries()):
         dst, may_write = os.path.join(base[kind], rel), not moved.get(kind)
         row = dict(path=os.path.join(lay['final'].get(kind) or lay['built'], rel), source=src)
         keep[kind].add(rel)
@@ -483,8 +503,6 @@ def copy_all(cp, moved):
                 raise refusal(f'{dst} is not the link to {t} this stage places there')
             man.append(dict(row, how='link', target=t))
             continue
-        with open(src, 'rb') as f:
-            b = f.read()
         new, how = cp.content(kind, rel, src, b)
         sha = put(dst, new, src, may_write)
         if how == 'rewritten':
