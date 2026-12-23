@@ -93,7 +93,8 @@ THE SWITCH TO AN EARLIER VERSION (--switch-to VERSION, no stage: it runs alone; 
        The work directory keeps the newer state, so the next publish serves that again; the registered page entries are not
        changed (_after_switch_to).
        The same command takes the sub-LST cumulative back (serve --tier sublst; unit sublst_<run>_switch_to), under its build
-       lock too; there the labels carried are those given on the pages of every version served since (sublst_build.switch_back).
+       lock too; there the labels given on the pages of every version served since go to the page rows of the earlier version
+       that show their sources, and a real-type one that reaches none, or several, refuses (sublst_build.switch_back).
 """
 import contextlib
 import copy
@@ -737,11 +738,14 @@ def _switch_to_unit(run, plan, vid):
             except Exception as e:
                 raise Refusal(SB._owe(plan, v, cur, cur.run, False, {}, e, journal_dirs=J)) from e
         if plan.tier == 'sublst':
-            J, app, no_page = SB.switch_back(plan, v, served_now, note=_note(u), record=rec)
-            late, u.meta['labels_without_a_page'] = {}, no_page
-            if no_page:
-                u.note(f'labels whose page id version {v.vid} does not have, kept in its journals and shown on no page: '
-                       f'{no_page}')
+            J, app, u.meta['labels_placed'] = SB.switch_back(plan, v, served_now, note=_note(u), record=rec)
+            late = {}
+            for vid_, by in u.meta['labels_placed'].items():
+                for s0, x in ((s0, x) for ids in by.values() for s0, x in sorted(ids.items())):
+                    u.note(f'the label {s0} ({x["label"]}) given on version {vid_}: ' + (
+                        f'on the page row {x["rows"][0]} of version {v.vid}, which shows its source' if len(x['rows']) == 1 else
+                        f'on no page of version {v.vid} ({len(x["rows"])} page rows could be its source: {x["rows"]}), kept '
+                        + ('in this record only: its id names another source there' if x['lines'] else 'in its journal')))
         else:
             sw, J, app = _switch_journalled(U, v, versions.journal_dirs(cur.run, v.run), served_now, switch, after)
             late = _late_journals(plan, v, cur, U, [cur.run], J, sw['owed'])

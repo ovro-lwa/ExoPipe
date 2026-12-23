@@ -1329,23 +1329,26 @@ def catch_up(P, U, design_b, marks, maps=None, journal_dirs=None, late=False):
 
 def switch_back(plan, v, served_now, note, record):
     """THE WAY BACK of a cumulative publish (deep.switch_to, `serve --tier sublst --switch-to VERSION`): under the journal
-    locks the labels given on the pages of every version served since ``v`` was left (versions.served_since) are appended to
-    v's journals (journals.append_posted), then U is switched to it. Nothing is owed: no label can be given between the two.
-    A design-B grouping may name a source by another page id in each version: a label whose id is no page row of v is returned
-    by name. Returns (the journals, {journal: lines appended}, {journal: those page ids})."""
-    J = list(_CFG().serve.SUBLST_JOURNALS)
-    rows = {S: set(journals._sublst_old_members(v.run, S)) for S in sorted({journals._sublst_stokes(j) for j in J})}
-    app, no_page = {}, {}
+    locks the labels given on the pages of every version served since ``v`` was left (versions.served_since) are placed on the
+    page rows of v that show their sources (journals.place_posted) and appended to v's journals, then U is switched to it.
+    Nothing is owed: no label can be given between the two. A Refusal before anything is written when a real-type label
+    reaches no page row of v, or several. Returns (the journals, {journal: lines appended}, {version: place_posted's report})."""
+    J, app = list(_CFG().serve.SUBLST_JOURNALS), {}
     with versions.journal_locks(plan.U, J):
         served_now()
-        for w, since in versions.served_since(plan.U, v):
-            n, ids = journals.append_posted(w.run, v.run, since, J)
-            for j in n:
-                app[j] = app.get(j, 0) + n[j]
-            for j, x in ids.items():
-                no_page[j] = sorted(set(no_page.get(j, ())) | (x - rows[journals._sublst_stokes(j)]))
+        placed = [(w, *journals.place_posted(w.run, v.run, since, J)) for w, since in versions.served_since(plan.U, v)]
+        lost = [x for p in placed for x in p[3]]
+        if lost:
+            raise Refusal(f'not switched, nothing written: {len(lost)} real-type label(s) given since version {v.vid} was left '
+                          f'reach not exactly one of its page rows: {"; ".join(lost)}. The way out for each, on the reviewer\'s '
+                          f'word: append to that journal a line with action "retract", scope "source" and the id as source_id '
+                          f'(a merge conflict: to merge_conflicts.jsonl beside it a line with the id and an empty list "verdicts"), '
+                          f'run this again, and label the source on the restored pages when they show it')
+        for w, lines, _report, _lost in placed:
+            for j, n in journals.append_posted(w.run, v.run, J, lines).items():
+                app[j] = app.get(j, 0) + n
         versions.switch(plan.U, v, note=note, record=record)
-    return J, app, {j: x for j, x in no_page.items() if x}
+    return J, app, {w.vid: report for w, _lines, report, _lost in placed if report}
 
 
 def _owe(plan, v, prev, P, design_b, marks, e, journal_dirs=None):

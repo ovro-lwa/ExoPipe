@@ -498,13 +498,22 @@ def ever_served(v):
 
 def served_since(U, v):
     """[(Version, UTC of the switch to it)]: what U served since version ``v`` was last left, in order, from the pointer log.
-    Refusal when the log does not say when it was left, or when one of them is no longer on disk (its labels with it)."""
+    A switch that ended between the pointer's move and its line (killed; the line could not be written) is not in the log: the
+    version it served is the next line's 'from', or the one U names now, and it counts from the line before. Refusal when the
+    log does not say when it was left, or when one of them is no longer on disk (its labels with it)."""
     log = os.path.join(root_of(U), 'POINTER_LOG.jsonl')
     try:
         with open(log) as f:
             sw = [e for e in (json.loads(x) for x in f if x.strip()) if 'from' in e and e.get('to')]
     except (OSError, ValueError) as e:
         raise Refusal(f'{log} cannot be read ({e}): what was served since version {v.vid} is not known') from None
+    now, whole = served(U), []
+    for e in sw + ([{'from': now.vid, 'to': None}] if now is not None else []):
+        if whole and e['from'] != whole[-1]['to']:         # (an adoption's line names no version left)
+            whole.append({'from': whole[-1]['to'], 'to': e['from'] or e['to'], 'utc': whole[-1]['utc']})
+        if e['to'] and whole[-1:] != [e] and not (whole and e['from'] is None and whole[-1]['to'] == e['to']):
+            whole.append(e)
+    sw = whole
     left = [i for i, e in enumerate(sw) if e['from'] == v.vid]
     if not left:
         raise Refusal(f'{log} records no switch from version {v.vid}: what was served since is not known')

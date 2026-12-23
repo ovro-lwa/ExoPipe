@@ -1747,6 +1747,7 @@ def test_design_b_labels():
         check('the second switch', sublst_build.switch_stage(new_run(), plan, seeded(plan, B, 'b')).status == 'done')
         last = versions.served(U)
         post(U, 3, 'b', 'three', **pos)                                   # a page id the first version does not have
+        post(U, 9, 'b', 'nine', judge_confidence='real', src_ra='10.0', src_dec='0.0')        # ... and no source of it
         scans, held, real_switch = [], [], versions.switch
 
         def scan(pg, R, strict=True, tier=None):
@@ -1762,7 +1763,7 @@ def test_design_b_labels():
             return False
 
         def switch(*a, **k):
-            held.append([lock_held(), k.get('owe'), 'P3b' in shown(first.run)[0]])
+            held.append([lock_held(), k.get('owe'), shown(first.run)[0].get('P30')])
             return real_switch(*a, **k)
 
         def back(vid):
@@ -1780,23 +1781,56 @@ def test_design_b_labels():
                   u.status == 'refused' and mid.vid in u.reason and 'cannot be carried back' in u.reason
                   and versions.served(U).vid == last.vid and shown(first.run) == before and held == [], (u.status, u.reason))
             u = back(first.vid)
+            check('the way back with a real-type label that reaches no source of the earlier version: refused by its page id and '
+                  'journal, nothing switched or appended', u.status == 'refused' and 'P9b (real) of ' + last.run in u.reason
+                  and versions.served(U).vid == last.vid and shown(first.run) == before and held == [], (u.status, u.reason))
+            post(U, 9, 'b', None)                                         # the way out it names
+            u = back(first.vid)
             ok, why = content(U)
             check('the way back to the run adopted by the first switch: served again, its content as sealed, under the build '
                   'lock, its labels in it before the pointer moves, the exclusion gate asked for the sub-LST tier, nothing owed',
                   u.status == 'done' and u.name == 'sublst_Run_SLSTB_switch_to' and versions.served(U).vid == first.vid and ok
-                  and held == [[True, None, True]] and versions.owed_catchup(U) is None
+                  and held == [[True, None, 'three']] and versions.owed_catchup(U) is None
                   and set(scans) == {('V', first.run, 'sublst')}, (u.status, u.reason, why, held, scans))
             check('... with the labels given on the pages of both later versions, once each, the newest last: no carried line, '
                   'no retract of a carry, no label older than its version', shown(U) == (
-                      {'P10': 'one again', 'P20': 'two', 'P3b': 'three', 'P40': 'four'}, [],
-                      ['P10', 'P40', 'P10', 'P20', 'P3b']), shown(U))
-            check('... and the label whose page id it does not have named', u.meta['labels_without_a_page'] == {J: ['P3b']}
-                  and any('P3b' in x for x in u.notes), (u.meta.get('labels_without_a_page'), u.notes))
+                      {'P10': 'one again', 'P20': 'two', 'P30': 'three', 'P40': 'four'}, [],
+                      ['P10', 'P40', 'P10', 'P20', 'P30', 'P9b', 'P9b']), shown(U))
+            check('... a label of a page id it does not have on the page row of the same source, and both named',
+                  {k: (x['label'], x['rows']) for k, x in u.meta['labels_placed'][last.vid][J].items()} == {
+                      'P3b': ('FP', ['P30']), 'P9b': ('retracted', [])}
+                  and any('P3b' in x and 'P30' in x for x in u.notes) and any('P9b' in x and 'no page' in x for x in u.notes),
+                  (u.meta.get('labels_placed'), u.notes))
         finally:
             exclusion_gate.scan_server_page, versions.switch = saved, real_switch
         u = sublst_build.switch_stage(new_run(), plan, seeded(plan, B, 'c'))
         check('... which the next build shows on the page at its position', u.status == 'done' and shown(U)[0] == {
             'P1c': 'one again', 'P2c': 'two', 'P3c': 'three', 'P4c': 'four'}, (u.status, u.reason, shown(U)))
+        # a switch killed right after the pointer moved wrote no line in the pointer log: its version counts all the same
+        exclusion_gate.scan_server_page = lambda pg, R, strict=True, tier=None: types.SimpleNamespace(
+            hits=[], summary=lambda: 'stand-in: 0 rows')
+        try:
+            for name, before, want in (('first', 0, {'P10': 'one', 'P20': 'on the killed one'}),
+                                       ('second', 1, {'P10': 'one', 'P20': 'on the killed one', 'P30': 'on the one between'})):
+                U, _, B, plan = world(f'back_{name}')
+                post(U, 1, '0', 'one', ts='2020-01-01T00:00:00Z')
+                with versions.journal_locks(U, [J]):
+                    first = versions.adopt(U)                                 # as the serve does before its first switch
+                versions.seal_adopted(first)
+                if before:
+                    check('a switch before the killed one',
+                          sublst_build.switch_stage(new_run(), plan, seeded(plan, B, '0')).status == 'done')
+                    post(U, 3, '0', 'on the one between')
+                state = seeded(plan, B, '0')
+                ended = interrupted(U, signal.SIGKILL, True, plan, state)
+                uc = sublst_build.catchup_stage(new_run(), plan)
+                post(U, 2, '0', 'on the killed one')
+                u = back(first.vid)
+                check(f'the way back over a {name} switch that was killed right after the pointer moved: the labels given on the '
+                      'version it served are carried back', ended and uc is not None and uc.status == 'done' and u.status == 'done'
+                      and versions.served(U).vid == first.vid and shown(U)[0] == want, (ended, u.status, u.reason, shown(U)))
+        finally:
+            exclusion_gate.scan_server_page = saved
         # a parity run: its labels come from the source run, not from the version its own pointer named before
         U, src, B, plan = world('parity', parity=True)
         post(src, 1, '0', 'one')

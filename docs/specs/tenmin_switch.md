@@ -553,10 +553,12 @@ directories it is made of.
 - After step 12: `Run_SLSTB.versions` keeps the earlier cumulative version, and the way back is one command, which the third
   command prints with the version's name:
   `X3 serve --tier sublst --switch-to <version>` (first with `--dry-run`). It carries back the labels given since on the pages
-  of the later versions. The regrouping gave some sources another page id: a label whose id the earlier version does not have
-  stays in the journal, shows on none of its pages and is named in the unit's record; the next build shows it again at its
-  position. The command refuses when a version served in between is no longer on disk. After it, start no cumulative build
-  until the cause is settled: the next one serves the new state again.
+  of the later versions. The regrouping gave some sources another page id, and some ids another source, so each label goes to
+  the page row that shows its source: the row that holds the same detections, else the one at the label's position. A label
+  that reaches no row, or several, shows on none and is named in the unit's record. If it is a real-type label (real,
+  probably-real, lean-real) the command refuses before it writes anything, and names it with the way out. It also refuses when
+  a version served in between is no longer on disk. After it, start no cumulative build until the cause is settled: the next
+  one serves the new state again.
 
 ## Readers of the replaced cells
 
