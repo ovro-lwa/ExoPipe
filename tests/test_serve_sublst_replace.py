@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Data-free tests of the sub-LST cumulative serve's one-time allowance key 'serve:sublst:replace'
-(cli.PERHOUR_BACKFILLS):
-  - the key: `serve --tier sublst` over the free arguments only; never with an LST selection (the cumulative is one
-    product of every LST), another stage list, --no-hub, --pages, --epochs, --parity or an injection; the per-hour
-    chain's serve has the planned key 'serve:sublst:epoch', not entered;
+(cli.PERHOUR_BACKFILLS) and of its way back 'serve:sublst:switch-to'; neither is entered:
+  - the key: the two writing commands of the 10-minute switch's step 12 over the free arguments only (--work, --cores,
+    --workers, --dry-run); never the plain `serve --tier sublst`, an LST selection, another stage list, an override, --epochs,
+    --parity or an injection; the per-hour chain's serve has the planned key 'serve:sublst:epoch';
   - the roots: exactly the paths a production serve writes (sublst_build.planned_writes) plus its records
-    <TRANSIENTS_ROOT>/_records/serve, and production's merge log as its one OPS file - never the transients root, the
-    LST pointers, review_lists, the hub's other files, the two-port directory's other files, the grouping;
+    <TRANSIENTS_ROOT>/_records/serve - never the transients root, the LST pointers, review_lists, the hub's other files, the
+    two-port directory's other files, the grouping;
   - --out (cli._guard_out): the transients root passes for the key through serve.keyed_out_writes (the records
     opened), never for another tier, another key or no key;
   - the guards (G23) of the writes this branch guarded: the build lock, the build directory, the coalescing
@@ -110,17 +110,36 @@ def refusal(fn, *a, **kw):
 
 # ---- the key ---------------------------------------------------------------------------------------------------------
 
-def test_the_key_is_the_plain_whole_product_form():
-    base = ['serve', '--tier', 'sublst']
-    rid = 'R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED'
-    for extra in ([], ['--dry-run'], ['--cores', 'none', '--out', '/x/y'],
-                  ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for', f'search_sublst.SIZE_RULE={rid}']):
-        assert keys_of(base + extra) == (KEY, None), extra
-    for extra in (['--lsts', '10h'], ['--lsts', '00h,01h'], ['--stages', 'build'], ['--from', 'views'],
-                  ['--until', 'start'], ['--no-hub'], ['--pages', 'V'], ['--carry-from', 'none'],
-                  ['--port-offset', '3'], ['--retire-apply'], ['--epochs', ITEM], ['--parity', '--out', '/x/y'],
-                  ['--injected', '--out', '/x/y']):
-        assert keys_of(base + extra)[0] is None, extra
+BUILD, SWITCH = (['serve', '--tier', 'sublst', '--stages', s] for s in (
+    'build,views,test', 'carry,swap,page-index,start,hub,verify,retire'))
+BACK = ['serve', '--tier', 'sublst', '--switch-to', '20261223T000000Z-adopted']
+BACK_KEY = 'serve:sublst:switch-to'
+
+
+def test_the_key_is_the_two_commands_and_the_way_back_its_own():
+    """The commands of the runbook's step 12 (docs/specs/tenmin_switch.md), read from it: each writing one has the key, and
+    the plain command, which builds and switches in one go, has none."""
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'docs/specs/tenmin_switch.md')) as f:
+        step = f.read().split('### Step 12.')[1].split('### Step 13.')[0]
+    cmds = [x.split()[1:] for x in step.splitlines() if x.startswith('    X3 serve ')]
+    assert cmds == [BUILD, SWITCH + ['--dry-run'], SWITCH], cmds
+    plain = ['serve', '--tier', 'sublst']
+    for base, key in ((BUILD, KEY), (SWITCH, KEY), (BACK, BACK_KEY)):
+        for extra in ([], ['--dry-run'], ['--cores', 'none']):
+            assert keys_of(base + extra) == (key, None), (base, extra)
+        for extra in (['--lsts', '10h'], ['--stokes', 'I'], ['--from', 'views'], ['--until', 'start'], ['--no-hub'],
+                      ['--pages', 'V'], ['--carry-from', 'none'], ['--port-offset', '3'], ['--retire-apply'],
+                      ['--retire-plan', '/x/p.csv'], ['--epochs', ITEM], ['--parity', '--out', '/x/y'],
+                      ['--injected', '--out', '/x/y'], ['--out', '/x/y'], ['--resume'], ['--config', '/x/c.yaml'],
+                      ['--set', 'runner.POLL_S=5'], ['--ruling-for', 'search_sublst.SIZE_RULE=x']):
+            assert keys_of(base + extra)[0] is None, (base, extra)
+    for argv in (plain, plain + ['--dry-run'], plain + ['--stages', 'build'], plain + ['--stages', 'carry,swap,start'],
+                 plain + ['--stages', 'build,views,test,carry,swap,page-index,start,hub,verify'],
+                 SWITCH + ['--switch-to', '20261223T000000Z']):
+        assert keys_of(argv)[0] is None, argv
+    assert keys_of(BACK[:-1] + ['20261224T120000Z'])[0] == BACK_KEY
+    assert not {KEY, BACK_KEY} & (set(CFG.paths.PRODUCTION_WRITES_ALLOWED) | set(
+        CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES)), 'they enter on Gregg\'s answers'
     assert keys_of(['serve', '--tier', 'deep'])[0] is None
     chain = [[x.replace('{item}', ITEM) for x in runner._subst_vars(a)] for a in runner.chain_steps('epoch')]
     serve = [a for a in chain if a[:3] == ['serve', '--tier', 'sublst']]
@@ -154,7 +173,8 @@ def mapped(R):
 
 
 def test_the_key_opens_exactly_what_the_serve_writes():
-    """The key's roots are exactly the serve's planned writes and its records (12 paths, the merge log its OPS file) -
+    """The key's roots (config.shared._SERVE_SUBLST_ROOTS, to be entered) are exactly the serve's planned writes and its
+    records (12 paths; the merge log is its OPS file) -
     never the 24 LST runs' versions roots (the build's reader holds on them pass through no guard, versions.hold). The
     allowed and refused paths are checked under a temporary production root holding its own pointers (an LST run
     and the cumulative switched to a version): nothing depends on the live production pointers."""
@@ -165,11 +185,11 @@ def test_the_key_opens_exactly_what_the_serve_writes():
         planned = SB.planned_writes(prod_plan())               # the committed paths, as strings only
     log = os.path.join(ops, 'sublst_cumulative.log')
     want = {p for p, _ in planned if p != log} | {f'{T}/_records/serve'}
-    roots = CFG.paths.PRODUCTION_WRITES_ALLOWED[KEY]
-    assert roots == shared._SERVE_SUBLST_ROOTS and len(roots) == len(set(roots)) == len(want) == 12
+    roots = shared._SERVE_SUBLST_ROOTS
+    assert len(roots) == len(set(roots)) == len(want) == 12
     assert set(roots) == want, sorted(set(roots) ^ want)
     assert not [r for r in roots if re.search(r'Run_SLST\d\dB', r)], roots         # no LST run, no versions root
-    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES[KEY] == (log,) and log in {p for p, _ in planned}
+    assert log in {p for p, _ in planned}
     assert CFG.serve.SUBLST_SCINT_CACHE in roots
     tp = CFG.serve.TWO_PORT_DIR
     with tempfile.TemporaryDirectory(prefix='serve_sublst_replace_roots_') as R:
@@ -214,18 +234,22 @@ def test_the_key_opens_exactly_what_the_serve_writes():
 
 
 def test_out_passes_through_the_records_only():
+    from exopipe.phase3.config import shared
     S = importlib.import_module('exopipe.phase3.steps.serve')
     sub, deep = argparse.Namespace(tier='sublst'), argparse.Namespace(tier='deep')
     assert S.keyed_out_writes(sub, T) == [f'{T}/_records/serve'] and S.keyed_out_writes(deep, T) is None
-    assert CLI._guard_out(T, KEY, S, sub) is None
-    for key, mod, args in ((KEY, S, deep), (KEY, S, None), (KEY, None, sub), ('pages:sublst:replace', S, sub),
-                           (None, S, sub), ('serve', S, sub)):
-        assert CLI._guard_out(T, key, mod, args), (key, args)
-    for parts in (lambda a, o: [], lambda a, o: ['/fast/gh/main/phase3/sublst_pages'],
-                  lambda a, o: [os.path.join(o, '_records', 'serve'), os.path.join(o, 'review_lists')]):
-        assert CLI._guard_out(T, KEY, types.SimpleNamespace(keyed_out_writes=parts), sub), parts
-    with keyed(KEY, roots=[r for r in CFG.paths.PRODUCTION_WRITES_ALLOWED[KEY] if not r.endswith('_records/serve')]):
-        assert CLI._guard_out(T, KEY, S, sub)
+    for key, roots in ((KEY, shared._SERVE_SUBLST_ROOTS), (BACK_KEY, shared._SERVE_SUBLST_BACK_ROOTS)):
+        assert CLI._guard_out(T, key, S, sub), 'not entered'
+        with keyed(key, roots=roots):
+            assert CLI._guard_out(T, key, S, sub) is None
+            for k, mod, args in ((key, S, deep), (key, S, None), (key, None, sub), ('pages:sublst:replace', S, sub),
+                                 (None, S, sub), ('serve', S, sub)):
+                assert CLI._guard_out(T, k, mod, args), (k, args)
+            for parts in (lambda a, o: [], lambda a, o: ['/fast/gh/main/phase3/sublst_pages'],
+                          lambda a, o: [os.path.join(o, '_records', 'serve'), os.path.join(o, 'review_lists')]):
+                assert CLI._guard_out(T, key, types.SimpleNamespace(keyed_out_writes=parts), sub), parts
+        with keyed(key, roots=[r for r in roots if not r.endswith('_records/serve')]):
+            assert CLI._guard_out(T, key, S, sub)
 
 
 # ---- the guards ------------------------------------------------------------------------------------------------------
@@ -300,60 +324,6 @@ def test_a_keyed_run_reads_the_tess_table_without_refreshing_it():
                     why = refusal(tess.reader_args, U())
                     assert why and KEY in why and 'never writes the shared table' in why, why
 
-
-
-# ---- the overrides under the key (an allowlist), --config and --resume -----------------------------------------------
-
-def test_the_key_admits_only_the_size_rule_override():
-    """cli.main under the key: --set may name only search_sublst.SIZE_RULE and --ruling-for only that key
-    (cli.KEYED_OVERRIDE_ALLOWLIST); any other override refuses with exit 2 before the step runs - serve.SUBLST_JOURNALS
-    (no label carried), serve.HUB_REMOVE_TIERS, serve.SUBLST_SERVED_TEST_OLD_LSTS, serve.SUBLST_FILTER_TIER, a
-    catalog_grouping key, a --ruling-for of another key. --config and --resume are not the keyed form: the key is
-    dropped (the step runs without it). The step is stubbed; --out is scratch."""
-    import subprocess
-    out = tempfile.mkdtemp(prefix='serve_sublst_replace_cli_')       # removed at the end
-    rid = 'R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED'
-    led = os.path.join(out, 'fix_ledger.csv')                  # the ruling's row only (CI has no clv15)
-    with open(led, 'w', newline='') as f:
-        f.write(f'date,fix_id,files,description,authorized_by,status\r\n2026-12-14T21:00Z,{rid},,test only,,done\r\n')
-    conf = os.path.join(out, 'overrides.py')
-    with open(conf, 'w') as f:
-        f.write('runner.POLL_S = 5\n')
-    base = ['serve', '--tier', 'sublst', '--out', out, '--cores', 'none', '--dry-run']
-
-    def run(extra):
-        code = ('import sys; from exopipe.phase3 import cli; from exopipe.phase3.config import CFG\n'
-                'import exopipe.phase3.steps.serve as S\n'
-                'S.run = lambda args, run: print("RAN", repr(CFG.allow_key)) or 0\n'
-                f'CFG.paths.FIX_LEDGER = {led!r}\n'
-                f'sys.exit(cli.main({base + extra!r}))\n')
-        env = dict(os.environ, NUMPY_MADVISE_HUGEPAGE='0')
-        env.pop(ALLOW_KEY_ENV, None)
-        r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=300, env=env,
-                           cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        return r.returncode, r.stdout + r.stderr
-    size = ['--set', 'search_sublst.SIZE_RULE=production', '--ruling-for', f'search_sublst.SIZE_RULE={rid}']
-    rc, txt = run(size)
-    assert rc == 0 and f"RAN {KEY!r}" in txt, (rc, txt[-600:])
-    rc, txt = run([])
-    assert rc == 0 and f"RAN {KEY!r}" in txt, (rc, txt[-600:])
-    for extra in (['--set', 'serve.SUBLST_JOURNALS=()'], ['--set', 'serve.HUB_REMOVE_TIERS[sublst]=()'],
-                  ['--set', "serve.SUBLST_SERVED_TEST_OLD_LSTS=('19h', '20h')"],
-                  ['--set', 'serve.SUBLST_FILTER_TIER=deep'], size + ['--set', 'runner.POLL_S=5'],
-                  size + ['--ruling-for', f'catalog_grouping.GROUPING={rid}'],
-                  ['--ruling-for', f'catalog_grouping.GROUPING={rid}']):
-        rc, txt = run(extra)
-        assert rc == 2 and 'allowlist' in txt and 'RAN' not in txt, (extra, rc, txt[-600:])
-    rc, txt = run(['--set', 'catalog_grouping.GROUPING=production', '--ruling-for', f'catalog_grouping.GROUPING={rid}'])
-    assert rc == 2 and 'RAN' not in txt, (rc, txt[-600:])     # refused (a ruled key's own check, or the allowlist)
-    for extra in (['--config', conf], ['--resume']):           # not the keyed form: the key dropped, the step runs
-        assert keys_of(['serve', '--tier', 'sublst'] + extra) == (None, None), extra
-        rc, txt = run(extra)
-        assert rc == 0 and 'RAN None' in txt, (extra, rc, txt[-600:])
-    rc, txt = run(['--lsts', '10h', '--set', 'serve.SUBLST_JOURNALS=()'])      # no key: the allowlist does not apply
-    assert rc == 0 and 'RAN None' in txt and 'allowlist' not in txt, (rc, txt[-600:])
-    assert CLI.KEYED_OVERRIDE_ALLOWLIST == {KEY: ('search_sublst.SIZE_RULE',)}
-    shutil.rmtree(out, ignore_errors=True)
 
 
 def test_a_keyed_serve_writes_no_bytecode():

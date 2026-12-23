@@ -480,13 +480,13 @@ def place(U, B, note=''):
 
 
 def ever_served(v):
-    """True when R/POINTER_LOG.jsonl records a switch to ``v`` or a link names it now (a version readers may have seen). No
-    log: no switch was ever made under R (the first switch writes it), so not served by a switch. A log that exists and
+    """True when R/POINTER_LOG.jsonl records a switch to ``v`` or its adoption (the run that was served before the first
+    switch), or a link names it now (a version readers may have seen). No log: no switch was ever made under R (the first switch writes it), so not served by a switch. A log that exists and
     cannot be read or parsed: Refusal (it cannot be decided)."""
     log = os.path.join(v.root, 'POINTER_LOG.jsonl')
     try:
         with open(log) as f:
-            if any(json.loads(x).get('to') == v.vid for x in f if x.strip()):
+            if any(v.vid in (e.get('to'), e.get('adopted')) for e in (json.loads(x) for x in f if x.strip())):
                 return True
     except FileNotFoundError:
         pass
@@ -494,6 +494,27 @@ def ever_served(v):
         raise Refusal(f'{log} cannot be read ({e}): whether version {v.vid} was served is not known') from None
     U = (v.builder() or {}).get('pointer') or os.path.join(os.path.dirname(v.root), v.name)
     return v.vid in _linked_vids(U, v.root)
+
+
+def served_since(U, v):
+    """[(Version, UTC of the switch to it)]: what U served since version ``v`` was last left, in order, from the pointer log.
+    Refusal when the log does not say when it was left, or when one of them is no longer on disk (its labels with it)."""
+    log = os.path.join(root_of(U), 'POINTER_LOG.jsonl')
+    try:
+        with open(log) as f:
+            sw = [e for e in (json.loads(x) for x in f if x.strip()) if 'from' in e and e.get('to')]
+    except (OSError, ValueError) as e:
+        raise Refusal(f'{log} cannot be read ({e}): what was served since version {v.vid} is not known') from None
+    left = [i for i, e in enumerate(sw) if e['from'] == v.vid]
+    if not left:
+        raise Refusal(f'{log} records no switch from version {v.vid}: what was served since is not known')
+    have = {x.vid: x for x in all_versions(U)}
+    since = sw[left[-1]:]
+    gone = sorted({e['to'] for e in since} - set(have))
+    if gone:
+        raise Refusal(f'version(s) {", ".join(gone)}, served since version {v.vid}, are no longer on disk: the labels given '
+                      f'on their pages cannot be carried back')
+    return [(have[e['to']], e['utc']) for e in since if e['to'] != v.vid]
 
 
 def unplace(v, B, sealed=False):

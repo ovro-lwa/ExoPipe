@@ -16,12 +16,15 @@
                               placed as a new version of U and U switched to it (lib/serve/versions.py, sublst_build)
   append_between              sublst_cumulative.sh:108-120 (lines journalled on the old servers between copy and swap)
   merge_old_first             the same lines put before those the new run's pages wrote since (a catch-up made late)
-Each of the last three takes every file of serve.LABEL_FILES of a labels directory: the journal and merge_conflicts.jsonl.
+  append_posted               the way back of the cumulative: the labels given on a later version's own pages, appended
+Each of the last four takes every file of serve.LABEL_FILES of a labels directory: the journal and merge_conflicts.jsonl.
 """
+import calendar
 import csv
 import json
 import os
 import shutil
+import time
 
 from exopipe.phase3.core import placement
 from exopipe.phase3.core.record import Refusal
@@ -304,9 +307,29 @@ def merge_old_first(P, U, journals=None):
     return _merge(P, U, journals, order)
 
 
-def _merge(P, U, journals, order):
+def append_posted(P, U, since, journals):
+    """THE WAY BACK of the sub-LST cumulative: the labels GIVEN ON the pages of version P (served since UTC ``since``) that the
+    earlier version U lacks, appended to U's journals as they are, the newest last. The lines a design-B carry wrote into P
+    (carried_from_run, retract_carried_from_run) stay behind: they are U's own labels under P's page ids, and a retract among
+    them, for a conflict in P, would take a label of U away. A label of a page id U does not have shows on no page of U; it
+    stays in the journal, and the carry of the next build finds its page row by its stored position. Returns {journal: lines
+    appended}, and the page ids of those lines per journal."""
+    ids = {}
+    from_ = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(calendar.timegm(time.strptime(since, '%Y-%m-%dT%H:%M:%SZ')) - 600))
+
+    def given(J, line):
+        r = json.loads(line)
+        if 'carried_from_run' in r or 'retract_carried_from_run' in r or str(r.get('ts') or since) < from_:
+            return False                                   # (10 minutes: a label's time is its sending, not its writing)
+        ids.setdefault(J, set()).add(r.get('source_id'))
+        return True
+    return _merge(P, U, journals, lambda old, new, lacks: new + lacks, given), ids
+
+
+def _merge(P, U, journals, order, keep=None):
     """Each label file of U that lacks a line of P's written anew as ``order(P's lines, U's lines, the lines U lacks)``, by
     one rename (placement.atomic): a process killed at any moment leaves the old file or the new one, never part of a line.
+    With ``keep`` only the lines for which keep(journal, line) is true.
     Returns {journal: journal lines U lacked}."""
     out = {}
     for J in (_S().SUBLST_JOURNALS if journals is None else journals):
@@ -316,7 +339,7 @@ def _merge(P, U, journals, order):
                 continue
             old, new = _lines(a), _lines(b)
             have = set(new)
-            lacks = [x for x in old if x not in have]
+            lacks = [x for x in old if x not in have and (keep is None or keep(J, x))]
             if lacks:
                 os.makedirs(os.path.dirname(b), exist_ok=True)
                 with placement.atomic(b, tag='labels') as tmp, open(tmp, 'w') as f:

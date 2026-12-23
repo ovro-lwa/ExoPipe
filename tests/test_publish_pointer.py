@@ -1730,6 +1730,65 @@ def test_design_b_labels():
                   and {n: (r['judge_confidence'], r['carried_by_position']) for n, r in now.items()} == {
                       f'P1{tag}': ('real', 'P1x'), f'P2{tag}': ('real', 'P2x')},
                   (ended, owed, uc and (uc.status, uc.reason), seed, shown(U), now, why))
+        # THE WAY BACK, serve --tier sublst --switch-to (deep.switch_to, sublst_build.switch_back), after two switches
+        from exopipe.phase3.lib.serve import deep, exclusion_gate
+        U, _, B, plan = world('back')
+        plan.label = None
+        pos = dict(src_ra='95.0', src_dec='30.0')
+        post(U, 1, '0', 'one', ts='2020-01-01T00:00:00Z')
+        post(U, 4, '0', 'four', ts='2020-01-01T00:00:00Z')
+        check('the first switch', sublst_build.switch_stage(new_run(), plan, seeded(plan, B, '0')).status == 'done')
+        first = next(x for x in versions.all_versions(U) if x.vid.endswith('-adopted'))
+        mid = versions.served(U)
+        post(U, 1, '0', 'an earlier one', ts='2020-02-01T00:00:00Z')      # (of another time: not given on this version)
+        post(U, 1, '0', 'one again')
+        post(U, 2, '0', 'two')
+        post(U, 4, '0', None, retract_carried_from_run='Run_SLSTB')       # what a carry writes for a conflict
+        check('the second switch', sublst_build.switch_stage(new_run(), plan, seeded(plan, B, 'b')).status == 'done')
+        last = versions.served(U)
+        post(U, 3, 'b', 'three', **pos)                                   # a page id the first version does not have
+        scans, held, real_switch = [], [], versions.switch
+
+        def scan(pg, R, strict=True, tier=None):
+            scans.append((pg.key, R, tier))
+            return types.SimpleNamespace(hits=[], summary=lambda: 'stand-in: 0 rows')
+
+        def switch(*a, **k):
+            held.append([os.path.exists(sublst_build.build_lock_path(plan)), k.get('owe')])
+            return real_switch(*a, **k)
+
+        def back(vid):
+            run = new_run()
+            deep.switch_to(run, plan, vid)
+            return run.units[-1]
+        saved = exclusion_gate.scan_server_page
+        exclusion_gate.scan_server_page, versions.switch = scan, switch
+        try:
+            os.rename(mid.dir, f'{d}/aside')
+            before = shown(first.run)
+            u = back(first.vid)
+            os.rename(f'{d}/aside', mid.dir)
+            check('the way back, a version served since no longer on disk: refused by name, nothing switched or appended',
+                  u.status == 'refused' and mid.vid in u.reason and 'cannot be carried back' in u.reason
+                  and versions.served(U).vid == last.vid and shown(first.run) == before and held == [], (u.status, u.reason))
+            u = back(first.vid)
+            ok, why = content(U)
+            check('the way back to the run adopted by the first switch: served again, its content as sealed, under the build '
+                  'lock, the exclusion gate asked for the sub-LST tier, nothing owed',
+                  u.status == 'done' and u.name == 'sublst_Run_SLSTB_switch_to' and versions.served(U).vid == first.vid and ok
+                  and held == [[True, None]] and versions.owed_catchup(U) is None
+                  and set(scans) == {('V', first.run, 'sublst')}, (u.status, u.reason, why, held, scans))
+            check('... with the labels given on the pages of both later versions, once each, the newest last: no carried line, '
+                  'no retract of a carry, no label older than its version', shown(U) == (
+                      {'P10': 'one again', 'P20': 'two', 'P3b': 'three', 'P40': 'four'}, [],
+                      ['P10', 'P40', 'P10', 'P20', 'P3b']), shown(U))
+            check('... and the label whose page id it does not have named', u.meta['labels_without_a_page'] == {J: ['P3b']}
+                  and any('P3b' in x for x in u.notes), (u.meta.get('labels_without_a_page'), u.notes))
+        finally:
+            exclusion_gate.scan_server_page, versions.switch = saved, real_switch
+        u = sublst_build.switch_stage(new_run(), plan, seeded(plan, B, 'c'))
+        check('... which the next build shows on the page at its position', u.status == 'done' and shown(U)[0] == {
+            'P1c': 'one again', 'P2c': 'two', 'P3c': 'three', 'P4c': 'four'}, (u.status, u.reason, shown(U)))
         # a parity run: its labels come from the source run, not from the version its own pointer named before
         U, src, B, plan = world('parity', parity=True)
         post(src, 1, '0', 'one')

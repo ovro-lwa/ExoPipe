@@ -37,7 +37,8 @@ Stages (--stages/--from/--until; default all, in order):
             back to an earlier version that was served, the labels carried over
   sublst    build, views, test, carry, swap, start (carry+swap+start only together), hub, verify; retire (only when named:
             the retention of Run_SLSTB's versions - a dry run, or with --retire-plan the planned deletions, or with
-            --retire-apply the dry run and then its plan applied: the per-hour driver's daily job, driver.PERIODIC)
+            --retire-apply the dry run and then its plan applied: the per-hour driver's daily job, driver.PERIODIC).
+            --switch-to VERSION as the deep tier's; the labels given on every version served since are carried over
   snapshot  gate, copy, localize, gate-copy, carry, scintillation, page-context, tess, bright-filter, page-index, test, start,
             hub, verify (the five filter / page-text / TESS / index steps on the copy before any page starts, snapshot_serve.sh)
   snapshot --family comb  build stages omit, build, filtercat, localize, ready (the default): THE COMBINED SNAPSHOT VIEW, the
@@ -224,7 +225,7 @@ def add_arguments(p):
                    help='sub-LST or deep --stages retire: the dry run, then its plan applied in the same run (the scheduled '
                         'retention of the per-hour driver, driver.PERIODIC); refused with --retire-plan')
     g.add_argument('--switch-to', metavar='VERSION',
-                   help='deep: switch the served run back to this earlier version (a sealed one that was served before; a dry '
+                   help='deep, sublst: switch the served run back to this earlier version (a sealed one that was served before; a dry '
                         'run names what changes), the labels posted since carried over; runs alone - no stage, page or '
                         'selector with it (lib/serve/deep.py)')
     g.add_argument('--from', dest='from_stage', help='first stage')
@@ -320,8 +321,8 @@ def switch_to(args, run):
     from exopipe.phase3.lib.serve import deep, flow
     from exopipe.phase3.lib.serve import plan as planmod
     vid = args.switch_to
-    if args.tier != 'deep':
-        raise Refusal(f'--switch-to is the deep tier\'s (--tier deep), not --tier {args.tier}\'s')
+    if args.tier not in ('deep', 'sublst'):
+        raise Refusal(f'--switch-to is the deep and the sub-LST tier\'s, not --tier {args.tier}\'s')
     if not vid.strip():
         raise Refusal('--switch-to names no version (an empty value) - nothing done')
     extra = _alone(args)

@@ -35,8 +35,8 @@ _PAGES_SUBLST_ROOTS = (('/fast/gh/main/phase3/sublst_pages',)
 # need the step's user to own the carried files (gh) or to have read and write access to them (protected_hardlinks):
 # under another user the hour REFUSES; it never copies
 _PAGES_SUBLST_NIGHT_OUT = ('/data07/gh/phase3/transients/_sublst_pages_night',)
-# the roots the sub-LST cumulative serve writes (paths.PRODUCTION_WRITES_ALLOWED 'serve:sublst:replace'; the planned
-# per-hour key 'serve:sublst:epoch' needs the same): never the transients root itself (cli._guard_out takes --out from
+# the roots the sub-LST cumulative serve writes (the keys 'serve:sublst:replace', the 10-minute switch's, and
+# 'serve:sublst:epoch', the per-hour chain's; neither is entered): never the transients root itself (cli._guard_out takes --out from
 # serve.keyed_out_writes: the step's records), each other path exactly
 _T = '/data07/gh/phase3/transients'
 _SERVE_SUBLST_ROOTS = ((f'{_T}/_records/serve', f'{_T}/Run_SLSTB', f'{_T}/Run_SLSTB.versions', f'{_T}/Run_SLSTB.build',
@@ -47,26 +47,37 @@ _SERVE_SUBLST_ROOTS = ((f'{_T}/_records/serve', f'{_T}/Run_SLSTB', f'{_T}/Run_SL
                         '/lustre/gh/main/phase3/serve/registered_pages.json',
                         '/lustre/gh/main/phase3/serve/.registry.lock',
                         '/lustre/gh/main/phase3/scintillation_index_cache/table_index_v2.json'))
+# its way back, `serve --tier sublst --switch-to <version>`: the records, the pointer, the versions root (the labels carried
+# back, the pointer log, the coalescing slot) and the build lock
+_SERVE_SUBLST_BACK_ROOTS = (f'{_T}/_records/serve', f'{_T}/Run_SLSTB', f'{_T}/Run_SLSTB.versions',
+                            f'{_T}/.sublst_cumulative_build.lock')
 del _T
 # THE WAY BACK of a deep publish: the two commands lib/serve/retired.rollback prints (cli.PERHOUR_BACKFILLS), with the roots
 # each writes. The first names an earlier sealed version again (--out: _records/serve, the pointer; the versions' directory:
 # the labels carried over, the coalescing slot), the second registers the former entries of the retired pages (--out; the
 # two-port registry serve.TWO_PORT_DIR). They enter paths.PRODUCTION_WRITES_ALLOWED no later than the first key that
-# publishes the deep run or its pages (DEEP_PUBLISH_KEYS): check_deep_way_back refuses the configuration otherwise, at load.
+# publishes the deep run or its pages (DEEP_PUBLISH_KEYS): check_way_back refuses the configuration otherwise, at load.
 DEEP_WAY_BACK_ROOTS = {
     'serve:deep:switch-to': ('/data07/gh/phase3/transients', '/fast/gh/main/phase3/Run_P3S5.versions'),
     'serve:deep:restore-pages': ('/data07/gh/phase3/transients', '/lustre/gh/main/phase3/serve')}
 DEEP_PUBLISH_KEYS = ('serve:deep:switch', 'serve:deep:epoch', 'pages:deep:epoch')
 
 
-def check_deep_way_back(allowed):
-    """paths.PRODUCTION_WRITES_ALLOWED (VALIDATE): with a key that publishes the deep run, both commands of its way back open
-    their roots too - a publish that nobody may take back does not go out."""
-    pub = [k for k in DEEP_PUBLISH_KEYS if k in (allowed or {})]
-    bad = [k for k, roots in DEEP_WAY_BACK_ROOTS.items() if not set(roots) <= set((allowed or {}).get(k) or ())] if pub else []
-    if bad:
-        raise ValueError(f'{", ".join(pub)} is entered without its way back: {", ".join(bad)} must open '
-                         + '; '.join(f'{k}: {", ".join(DEEP_WAY_BACK_ROOTS[k])}' for k in bad) + ' in the same commit or before')
+# the same for the sub-LST cumulative (Run_SLSTB): one command
+SUBLST_WAY_BACK_ROOTS = {'serve:sublst:switch-to': _SERVE_SUBLST_BACK_ROOTS}
+SUBLST_PUBLISH_KEYS = ('serve:sublst:replace', 'serve:sublst:epoch')
+
+
+def check_way_back(allowed):
+    """paths.PRODUCTION_WRITES_ALLOWED (VALIDATE): with a key that publishes the deep run or the sub-LST cumulative, every
+    command of its way back opens its roots too - a publish that nobody may take back does not go out."""
+    allowed = allowed or {}
+    for keys, back in ((DEEP_PUBLISH_KEYS, DEEP_WAY_BACK_ROOTS), (SUBLST_PUBLISH_KEYS, SUBLST_WAY_BACK_ROOTS)):
+        pub = [k for k in keys if k in allowed]
+        bad = [k for k, roots in back.items() if not set(roots) <= set(allowed.get(k) or ())] if pub else []
+        if bad:
+            raise ValueError(f'{", ".join(pub)} is entered without its way back: {", ".join(bad)} must open '
+                             + '; '.join(f'{k}: {", ".join(back[k])}' for k in bad) + ' in the same commit or before')
 
 
 class paths(_Section):
@@ -196,25 +207,6 @@ class paths(_Section):
         # refuses); the run records and leases stay under --out. The items' lock of the grouping directory is only
         # read (an flock on a read-only descriptor at the pointer switch, incremental_sublst.night_lock_read).
         'pages:sublst:epoch': _PAGES_SUBLST_ROOTS + _PAGES_SUBLST_NIGHT_OUT,
-        # the sub-LST cumulative serve once after that re-place (2026-12-17; cli.PERHOUR_BACKFILLS
-        # 'serve:sublst:replace': `serve --tier sublst`, every LST, every default stage). Exactly what the run writes
-        # (_SERVE_SUBLST_ROOTS), each guarded where it is written (G23, register.guard): its records <T>/_records/serve
-        # (cli._guard_out admits --out = <T> = paths.TRANSIENTS_ROOT through serve.keyed_out_writes, never <T> itself);
-        # the cumulative's pointer <T>/Run_SLSTB (lib/serve/versions: the legacy run adopted before the first switch -
-        # sublst_build.repoint_stage - the temporary pointer beside it written under that guard), its versions root
-        # <T>/Run_SLSTB.versions (the versions, .lock, the journal locks, CATCHUP_OWED.json, POINTER_LOG.jsonl, holds,
-        # the coalescing slot .coalesce) and build directory <T>/Run_SLSTB.build; the build lock
-        # <T>/.sublst_cumulative_build.lock; the review hub's registry.json, index.html and .registry.lock
-        # (build_review_hub.py's .part files beside them under that guard); the two-port registry's registry.json,
-        # registered_pages.json and .registry.lock in serve.TWO_PORT_DIR (their temporary files and the loader's
-        # validation file beside them under that guard; the four pages, and the pinned FP samples p9413 / p9414
-        # re-registered at the adopted version); the scintillation index's shared cache serve.SUBLST_SCINT_CACHE (its
-        # temporary file beside it). Never the LST runs or their versions roots (the build's reader hold on each LST
-        # version, versions.hold, is a lease no guard checks: not a root), review_lists, pinned_pages.json, the grouping
-        # or the frames. The TESS orbit table is read with --no-refresh (lib/serve/tess.reader_args). The per-hour
-        # chain's serve ('serve:sublst:epoch') writes the same roots but enters only after 'pages:sublst:epoch' (the
-        # prefix rule).
-        'serve:sublst:replace': _SERVE_SUBLST_ROOTS,
         # per-hour deep admission keys, entered after their scratch first-hour check passed (RESULT-20261214-PERHOUR-DEEP-
         # ADMISSION-SCRATCH-FIRST-HOUR-CHECK-PASSED: 18 cells of 10h admitted the night 2026-12-12, one admissions.csv row
         # each, 36 products with ADMITTED cards; 10h_Blue refused, no provisional master): the cell tree (paths.COADD_SB_ROOT:
@@ -309,8 +301,6 @@ class paths(_Section):
                                         for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B']),
         'catalog:sublst:tablefilter': tuple(f'/lustre/gh/main/exopipe_ops/sublst_catalog_chain_{x}.log'
                                             for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B']),
-        # the cumulative serve's merge log (production's, lib/serve/sublst_build.build_stage guards it)
-        'serve:sublst:replace': ('/lustre/gh/main/exopipe_ops/sublst_cumulative.log',),
     }
     # PER-HOUR PUBLISH ALLOWANCE (RULED: R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; Gregg
     # 2026-12-14 "Both approved"): "the per-hour 10-minute and deep steps may write under production roots, each step only
@@ -382,7 +372,7 @@ class paths(_Section):
     #                                                                                                 enters after its check
     #                           These two are the way back of a deep publish (DEEP_WAY_BACK_ROOTS): they enter no later than
     #                           the first of 'serve:deep:switch', 'serve:deep:epoch' and 'pages:deep:epoch'
-    #                           (check_deep_way_back: the configuration does not load otherwise)
+    #                           (check_way_back: the configuration does not load otherwise)
     #   'search:deep:pulsar-cells'  the five roots of 'search:deep:epoch': the archive (a new search replaces the archived
     #                           frames of the cells' nights) and the records of the quarantine that takes those frames first
     #                           (gate G3 refuses without both)                                       enters after its check
@@ -439,14 +429,25 @@ class paths(_Section):
     #                           'pages:sublst:replace')                                          ENTERED 2026-12-17
     #                           + /data07/gh/phase3/transients/_sublst_pages_night (pages_sublst.NIGHT_OUT: the
     #                           night's page runs and staged views, Fix A)          enters after its clone check
-    #   'serve:sublst:epoch'    _SERVE_SUBLST_ROOTS, as the one-time key 'serve:sublst:replace': in
-    #                           /data07/gh/phase3/transients (--out, admitted through serve.keyed_out_writes) the
-    #                           records _records/serve, Run_SLSTB, Run_SLSTB.versions, Run_SLSTB.build, the build lock
-    #                           and review_hub's three files (not review_lists: the server writes those); the two-port
-    #                           registry's three files in /lustre/gh/main/phase3/serve; the scintillation cache file
-    #                           (12 roots) + OPS file
-    #                           /lustre/gh/main/exopipe_ops/sublst_cumulative.log (production's merge log)
-    #                           enters after 'pages:sublst:epoch', with its check
+    #   'serve:sublst:replace'  the 10-minute switch's cumulative serve in its two commands, every LST (cli.PERHOUR_BACKFILLS,
+    #                           BACKFILL_MORE_FORMS): _SERVE_SUBLST_ROOTS, exactly what the run writes, each guarded where it
+    #                           is written (G23): the records <T>/_records/serve, T = /data07/gh/phase3/transients (--out is
+    #                           <T>, admitted through serve.keyed_out_writes, never <T> itself); the pointer <T>/Run_SLSTB
+    #                           (the legacy run adopted before the first switch), <T>/Run_SLSTB.versions (versions, locks,
+    #                           the owed catch-up, the pointer log, holds, the coalescing slot), <T>/Run_SLSTB.build and the
+    #                           build lock; the review hub's registry.json, index.html and .registry.lock; the two-port
+    #                           registry's three files in /lustre/gh/main/phase3/serve (the four pages; the pinned samples
+    #                           p9413 / p9414 re-registered at the adopted version); serve.SUBLST_SCINT_CACHE. Temporary
+    #                           files lie beside each. Never the LST runs (the build's reader hold on each of their versions
+    #                           is a lease no guard checks), review_lists, pinned_pages.json, the grouping or the frames; the
+    #                           TESS orbit table is read with --no-refresh. + OPS file /lustre/gh/main/exopipe_ops/
+    #                           sublst_cumulative.log (production's merge log)
+    #                                                                     enters with 'serve:sublst:switch-to', on Gregg's answers
+    #   'serve:sublst:switch-to'  its way back, `serve --tier sublst --switch-to <version>`: _SERVE_SUBLST_BACK_ROOTS, four of
+    #                           those roots; enters no later than the first key that publishes the cumulative
+    #                           (SUBLST_PUBLISH_KEYS; check_way_back: the configuration does not load otherwise)
+    #   'serve:sublst:epoch'    the per-hour chain's cumulative serve: _SERVE_SUBLST_ROOTS and the same OPS file
+    #                           enters after 'pages:sublst:epoch', with its check and beside 'serve:sublst:switch-to'
     #   the closing step before the hour's email (runner.CHAIN_FINALLY; it has no tier)
     #   'peelqa:epoch'          /lustre/gh/main/phase3/peel_qa (paths.PEEL_QA_ROOT: --out; <LST>/<date>/ the reductions, the
     #                           hour's products and its record, _records/)                            ENTERED 2026-12-23
@@ -455,7 +456,7 @@ class paths(_Section):
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a
     # frozen master tree, a tier-rule pin). They are protected like the keys in PROTECTED (DESIGN 11.4, 11.6).
     PINNED_INPUTS = ()
-    VALIDATE = {'PRODUCTION_WRITES_ALLOWED': check_deep_way_back}   # a deep publish key only with its way back
+    VALIDATE = {'PRODUCTION_WRITES_ALLOWED': check_way_back}   # a publish key only with its way back
     # Canonical shared roots used by several steps (one name each - steps reference these, never their own copy).
     # Production roots of TODAY (no renames in the refactor window).
     COADD_SB_ROOT = '/data07/gh/phase3/coadd_sb'                 # deep working tree <LST>_<scope>/{coadd_final,subtracted,flow}

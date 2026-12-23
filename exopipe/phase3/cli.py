@@ -322,21 +322,29 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # (09h and 23h, 32 MHz, Stokes I): these cells and this Stokes only
                      'search:deep:pulsar-cells': ('search', ('--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz',
                                                              '--stokes', 'I', '--fresh')),
-                     # the one cumulative build after the re-place of the page runs (Run_SLSTB from the 24 placed page runs; notify
-                     # reads its master_catalog.csv): `serve --tier sublst`, every default stage, the hub included
-                     'serve:sublst:replace': ('serve', ('--tier', 'sublst'))}
+                     # the 10-minute switch's cumulative serve (docs/specs/tenmin_switch.md, step 12): the build of Run_SLSTB
+                     # from the 24 placed page runs, then - another command, BACKFILL_MORE_FORMS - its switch and pages
+                     'serve:sublst:replace': ('serve', ('--tier', 'sublst', '--stages', 'build,views,test')),
+                     # its way back: the switch to an earlier sealed version, whichever is named (BACKFILL_PRESENCE_ARGS)
+                     'serve:sublst:switch-to': ('serve', ('--tier', 'sublst', '--switch-to', 'VERSION'))}
+# The other commands of a key whose work is more than one command, each a whole form of its own. The cumulative serve: the
+# counts of what the build removes go to Gregg between its two commands, so `serve --tier sublst`, which builds and
+# switches in one go, is no form of the key.
+BACKFILL_MORE_FORMS = {'serve:sublst:replace': (('--tier', 'sublst', '--stages',
+                                                 'carry,swap,page-index,start,hub,verify,retire'),)}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
 # Unit-selection arguments that stay part of a backfill's form (never free for that key). A sub-LST page run placed
 # under production replaces the served run of every set whole, so `--stokes I` (the I sets only) would serve an hour
 # with no V pages (PR-3 review; the place stage refuses it too: lib/pages/tier_sublst.missing_sets); --cells does not
 # select sub-LST pages at all. The sub-LST cumulative is ONE product of every LST run, so
-# `serve --tier sublst --lsts 10h` would replace it with a part of itself; --config (overrides beyond its allowlist,
-# KEYED_OVERRIDE_ALLOWLIST, read from a file) and --resume (units skipped on earlier records) are not its form either.
-# The deep switch (DEEP_SWITCH_FIXED): no unit selection (a pass over some LSTs or one Stokes would be switched in as the
-# whole run), no override of a setting and no other --out; a changed setting is a commit.
+# `serve --tier sublst --lsts 10h` would replace it with a part of itself; --resume (units skipped on earlier records) is
+# not its form either.
+# The deep switch, and the cumulative serve with its way back (DEEP_SWITCH_FIXED): no unit selection (a pass over some LSTs
+# or one Stokes would be switched in as the whole run), no override of a setting and no other --out; a changed setting is a
+# commit.
 DEEP_SWITCH_FIXED = ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'set', 'config', 'ruling_for', 'out')
 BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
-                       'serve:sublst:replace': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'config', 'resume'),
+                       **{k: DEEP_SWITCH_FIXED + ('resume',) for k in ('serve:sublst:replace', 'serve:sublst:switch-to')},
                        # the re-rate takes its LSTs from --lsts alone (deep_omission.splice_tenmin checks them)
                        'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes'),
                        # the regroup groups every LST (no --lsts) and both Stokes (regroup_key_refusal checks them)
@@ -349,7 +357,7 @@ BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
                            'search:deep:pulsar-cells')}}
 # Arguments a form names by their presence, whatever their value: the version --switch-to goes back to is known only when
 # it is needed; lib/serve/deep refuses a name that is no complete sealed version of the run.
-BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',)}
+BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',), 'serve:sublst:switch-to': ('switch_to',)}
 # Arguments free for one backfill key only, each checked by its stage under that key (never a path the key opens: the
 # stage refuses any value but the exact production directories): the re-rate's --omit-lst-dir LST=DIR (each DIR must be
 # the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal); the regroup's
@@ -469,13 +477,14 @@ def _backfill_key(name, sp, args):
 
         def compared(ns):
             return {k: v is not None if k in shown else v for k, v in vars(ns).items() if k not in free}
-        try:
-            with contextlib.redirect_stderr(io.StringIO()):
-                t = sp.parse_args(list(form))
-        except SystemExit:
-            continue
-        if compared(t) == compared(args):
-            return key
+        for f in (form,) + BACKFILL_MORE_FORMS.get(key, ()):
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    t = sp.parse_args(list(f))
+            except SystemExit:
+                continue
+            if compared(t) == compared(args):
+                return key
     return None
 
 
@@ -579,28 +588,6 @@ def keyed_path_overrides(CFG, sources_from=0):
     return [o for o in CFG.overrides[sources_from:]
             if o[0].split('.', 1)[0] == 'paths' or o[0].split('[', 1)[0] in KEYED_LOCATION_KEYS or _names_a_path(o[1])
             or _names_a_path(o[2])]
-
-
-# THE OVERRIDES A KEY ADMITS, an allowlist (PR #265 review): under a key listed here an override (--set) may name only
-# the listed config keys, and --ruling-for only those same keys; any other refuses (keyed_free_overrides) - a denylist
-# misses the next key. The one-time cumulative serve: only the 10-minute size rule its G12 gate checks on every LST's
-# search jobs (search_sublst.SIZE_RULE, R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED);
-# never serve.* (e.g. SUBLST_JOURNALS=() carries no label, HUB_REMOVE_TIERS removes other tiers' hub buttons) or
-# catalog_grouping.* (GROUPING=production writes the omission table and the master grouping outside the roots).
-KEYED_OVERRIDE_ALLOWLIST = {'serve:sublst:replace': ('search_sublst.SIZE_RULE',)}
-
-
-def keyed_free_overrides(CFG, ruling_for=(), sources_from=0):
-    """Under a key of KEYED_OVERRIDE_ALLOWLIST: the overrides (CFG.overrides from index ``sources_from``) and the
-    --ruling-for entries (``ruling_for``, 'SECTION.KEY=LEDGER_ID') that name a config key outside the key's allowlist,
-    as text; empty under any other key or none."""
-    allow = KEYED_OVERRIDE_ALLOWLIST.get(CFG.allow_key)
-    if allow is None:
-        return []
-    bad = [f'--set {o[0]} = {o[2]!r} ({o[3]})' for o in CFG.overrides[sources_from:]
-           if o[0].split('[', 1)[0] not in allow]
-    return bad + [f'--ruling-for {r}' for r in ruling_for or ()
-                  if str(r).split('=', 1)[0].strip().split('[', 1)[0] not in allow]
 
 
 def keyed_gate_overrides(CFG, sources_from=0):
@@ -1314,12 +1301,6 @@ def main(argv=None):
                                 f'a check of the committed gates: an override may not weaken a gate or narrow what it '
                                 f'places (' + '; '.join(f'{o[0]} = {o[2]!r} ({o[3]})' for o in _weaken[:3])
                                 + ') - any other run uses a command that is not the keyed form')
-        _free = keyed_free_overrides(CFG, args.ruling_for, _n0)
-        if _free:
-            raise ConfigRefusal(f'this run holds the production allowance key {CFG.allow_key!r}, whose overrides are '
-                                f'an allowlist ({", ".join(KEYED_OVERRIDE_ALLOWLIST[CFG.allow_key])}; --ruling-for for '
-                                f'the same keys): ' + '; '.join(_free[:3]) + ' - any other run uses a command that is '
-                                f'not the keyed form')
         # a step's own flags that set config keys (e.g. hybrid --clean-region; the step's config_overrides(args)): applied
         # here with --set's checks (protected and ruled keys), so a refusal exits 2 before any record is made and the
         # run's configuration carries the value from the start

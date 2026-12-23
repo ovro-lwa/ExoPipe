@@ -1287,6 +1287,8 @@ def switch_stage(run, plan, state):
         u.meta.update(version=v.vid, previous=prev.vid if prev else None, adopted=sw['adopted'].vid if sw['adopted'] else None)
         u.note(f'switched: {plan.U} -> version {v.vid} (previous {prev.vid + " " + prev.run if prev else "none"}'
                f'{"; the legacy run adopted as that version" if sw["adopted"] else ""}); {sw["verify"]}')
+        if prev and not plan.parity:
+            print(f'serve: the way back: exopipe3 serve --tier sublst --switch-to {prev.vid}', flush=True)
         u.add_output(v.path('VERSION.json'), 'run_version', pointer=plan.U)
         if sw['adopted'] is not None:                  # outside the locks: one walk of the old run; U is switched by now, so
             try:                                       # a refusal is recorded, not raised (the version stays 'adopted')
@@ -1323,6 +1325,27 @@ def catch_up(P, U, design_b, marks, maps=None, journal_dirs=None, late=False):
     if design_b:
         return journals.sublst_carry_between(P, U, marks, maps=maps)
     return (journals.merge_old_first if late else journals.append_between)(P, U, journal_dirs)
+
+
+def switch_back(plan, v, served_now, note, record):
+    """THE WAY BACK of a cumulative publish (deep.switch_to, `serve --tier sublst --switch-to VERSION`): under the journal
+    locks the labels given on the pages of every version served since ``v`` was left (versions.served_since) are appended to
+    v's journals (journals.append_posted), then U is switched to it. Nothing is owed: no label can be given between the two.
+    A design-B grouping may name a source by another page id in each version: a label whose id is no page row of v is returned
+    by name. Returns (the journals, {journal: lines appended}, {journal: those page ids})."""
+    J = list(_CFG().serve.SUBLST_JOURNALS)
+    rows = {S: set(journals._sublst_old_members(v.run, S)) for S in sorted({journals._sublst_stokes(j) for j in J})}
+    app, no_page = {}, {}
+    with versions.journal_locks(plan.U, J):
+        served_now()
+        for w, since in versions.served_since(plan.U, v):
+            n, ids = journals.append_posted(w.run, v.run, since, J)
+            for j in n:
+                app[j] = app.get(j, 0) + n[j]
+            for j, x in ids.items():
+                no_page[j] = sorted(set(no_page.get(j, ())) | (x - rows[journals._sublst_stokes(j)]))
+        versions.switch(plan.U, v, note=note, record=record)
+    return J, app, {j: x for j, x in no_page.items() if x}
 
 
 def _owe(plan, v, prev, P, design_b, marks, e, journal_dirs=None):
