@@ -560,16 +560,20 @@ def way_back(labels, conflicts_=(), J='judgements_I'):
     d = tempfile.mkdtemp(dir=TOP)
     P, R = f'{d}/Run_NEW', f'{d}/Run_OLD'
 
-    def rows(*rr):
-        return [(n, n, '55MHz', ra, dec, 20.0, 9.0, [(f'I1_10h_2025-01-{day:02d}T0{day % 6}_55MHz_0001', ra, dec) for day in days])
-                for n, ra, dec, days in rr]
+    def rows(*rr):                                         # (a fifth field: the Dec of the detections, when not the row's)
+        return [(n, n, '55MHz', ra, dec, 20.0, 9.0, [(f'I1_10h_2025-01-{day:02d}T0{day % 6}_55MHz_0001', ra, (*at, dec)[0])
+                                                     for day in days]) for n, ra, dec, days, *at in rr]
     catalogs(f'{R}/source_catalogs_I', rows(
         ('J1000+1000', 150.0, 10.0, [1]), ('J1100+1000', 165.0, 10.0, [2]), ('J1100+1003', 165.0, 10.05, [3]),
         ('J1200+1000', 180.0, 10.0, [4]), ('J1300+1000', 195.0, 10.0, [5]), ('J1400+0959', 210.0, 9.99, [6]),
-        ('J1400+1001', 210.0, 10.01, [7]), ('J1500+1000', 225.0, 10.0, [8])), 'identity_id')
+        ('J1400+1001', 210.0, 10.01, [7]), ('J1500+1000', 225.0, 10.0, [8]), ('J1700+1000', 255.0, 10.0, [9, 10]),
+        ('J1800+1010', 270.0, 10.17, [13], 10.08), ('J1900+1000', 285.0, 10.1, [19], 10.05),
+        ('J2000+1000', 300.0, 10.08, [20], 10.04)), 'identity_id')
     catalogs(f'{P}/source_catalogs_I', rows(
         ('J1000+1000', 150.0, 10.0, [1, 11]), ('J1100+1000', 165.0, 10.05, [12]), ('J1200+1000', 180.0, 10.05, [14]),
-        ('J1300+1001', 195.0, 10.01, [5, 15]), ('J1400+1000', 210.0, 10.0, [6, 7]), ('J1600+1000', 240.0, 10.0, [16])), 'identity_id')
+        ('J1300+1001', 195.0, 10.01, [5, 15]), ('J1400+1000', 210.0, 10.0, [6, 7]), ('J1600+1000', 240.0, 10.0, [16]),
+        ('J1700+1000', 255.0, 10.005, [9]), ('J1700+0959', 255.0, 9.995, [10]), ('J1800+1000', 270.0, 10.0, [13], 10.08),
+        ('J1900+1000', 285.0, 10.0, [19], 10.05), ('J2000+1000', 300.0, 10.0, [20], 10.04)), 'identity_id')
     for run, name, recs in ((R, 'judgements', [label('J1300+1000', 'FP', 'old', ts='2026-11-01T00:00:00Z')]),
                             (P, 'judgements', labels), (P, 'merge_conflicts', conflicts_)):
         os.makedirs(f'{run}/{J}', exist_ok=True)
@@ -639,6 +643,46 @@ def test_the_way_back_ambiguous_or_nowhere():
               dict(retract('J1300+1001'), retract_carried_from_run='Run_OLD')):
         state, report, lost, got, _P, _R = way_back([x])
         assert (state, report, lost, got) == (OLD_ROW, {}, [], []), (state, report, lost, got)
+
+
+def test_the_way_back_two_pages_one_row():
+    """two page rows of P that are one row of R: different verdicts with a real-type one refuse, whichever came last and also when
+    the real one was carried to P; the way out, a retraction of one of them, leaves the other; equal ones pass"""
+    a, b, Y = 'J1700+1000', 'J1700+0959', 'J1700+1000'
+    carried = lambda s: given(s, 'real', carried_from_run='Run_OLD')                          # noqa: E731
+    for labels in ([given(a, 'real'), given(b, 'FP')], [given(b, 'FP'), given(a, 'real')], [given(a, 'FP'), given(b, 'lean-real')],
+                   [carried(a), carried(b), given(b, 'FP')], [given(a, 'real'), given(b, 'lean-real')]):
+        lost = way_back(labels)[2]
+        assert lost and all('the page row J1700+1000, with another label than J1700+' in x for x in lost), (labels, lost)
+        for s, other in ((a, b), (b, a)):
+            state, report, lost, _got, _P, _R = way_back(labels + [retract(s)])
+            want = [r['judge_confidence'] for r in labels if r['source_id'] == other][-1]
+            if any(r['source_id'] == other and 'carried_from_run' not in r for r in labels):
+                assert state[Y][0] == want and not lost, (labels, s, state, lost)
+            else:                                              # the other's label is R's own: nothing is appended
+                assert not lost and _got == [], (lost, _got)
+    c = dict(ts='2026-12-24T02:00:00Z', origin='post', source_id=a, group_identity_id='', verdicts=[
+        dict(judge_confidence='real', source='A', ts='1'), dict(judge_confidence='FP', source='B', ts='2')])
+    assert way_back([given(b, 'FP')], [c])[2]
+    for v in ('real', 'FP'):
+        state, report, lost, _got, _P, _R = way_back([given(a, v), given(b, v)])
+        assert state == {Y: (v, ''), **OLD_ROW} and not lost and report[b]['rows'] == [Y], (state, lost)
+    state, _r, lost, _got, _P, _R = way_back([given(a, 'FP', 'x'), given(b, 'FP', 'y')])          # no real-type one: the later
+    assert state[Y] == ('FP', 'y') and not lost, (state, lost)
+
+
+def test_the_way_back_far_from_its_page():
+    """a label that lands, by a detection both pages hold, on a row more than 5 arcmin from its page is carried and named with
+    both positions and that detection, also when the row has the same id; one 4.8 arcmin away is not named"""
+    a, b, c = (given(s, 'real') for s in ('J1800+1000', 'J1900+1000', 'J2000+1000'))
+    state, report, lost, got, _P, _R = way_back([a, b, c])
+    assert not lost and got[1:] == [b, c] and state == {'J1800+1010': ('real', ''), 'J1900+1000': ('real', ''),
+                                                        'J2000+1000': ('real', ''), **OLD_ROW}, (state, lost, got)
+    assert report == {
+        'J1800+1000': dict(label='real', rows=['J1800+1010'], lines=[], apart=dict(
+            label_at=[270.0, 10.0], row_at=[270.0, 10.17], arcmin=10.2, detections=['I1_10h_2025-01-13T01_55MHz_0001'])),
+        'J1900+1000': dict(label='real', rows=['J1900+1000'], lines=[], apart=dict(
+            label_at=[285.0, 10.0], row_at=[285.0, 10.1], arcmin=6.0, detections=['I1_10h_2025-01-19T01_55MHz_0001']))}, report
 
 
 def main():

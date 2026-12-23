@@ -308,6 +308,20 @@ def merge_old_first(P, U, journals=None):
     return _merge(P, U, journals, order)
 
 
+APART_ARCMIN = 5.0              # the way back names each label whose row in the earlier version is farther than this from its page
+
+
+def _page_positions(cat_dirs):
+    """{page id: (RA, Dec) in deg}: the position each page of the catalogue directories shows, its largest-S/N band row's"""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    best = {}
+    for r in (r for d in cat_dirs for r in GS._survivor_rows(d).values()):
+        snr = abs(float(r['best_snr']))
+        if snr > best.get(GS._page_id(r), (-1.0,))[0]:
+            best[GS._page_id(r)] = (snr, float(r['ra']), float(r['dec']))
+    return {k: v[1:] for k, v in best.items()}
+
+
 def place_posted(P, R, since, journals):
     """THE WAY BACK of the sub-LST cumulative, read only: where the labels GIVEN ON the pages of version P (served since UTC
     ``since``) belong in the earlier version R. The lines a design-B carry wrote into P (carried_from_run,
@@ -319,8 +333,15 @@ def place_posted(P, R, since, journals):
     line keeps its text when that row has the same id, else it takes the row's id and says where it comes from. A label that
     reaches no row of R, or several, is not placed: its line is kept in R's journal when its id is no page row of R (it shows
     on no page, and the next build's carry looks for its row by position), else only in the report, for there it would show on
-    another source. Returns ({journal: {line: the line R gets, or None}}, {journal: {page id: dict(label, rows, lines not
-    kept)} of those not simply kept}, [the real-type labels among the unplaced ones, in words])."""
+    another source. Several page rows of P can be one row of R, which shows one label: verdicts that differ, a real-type one
+    among them (carried to P or given there), are not placed for the later to replace the other, they are reported as
+    unplaced; and a retraction on one of those pages takes no label of another away.
+    Returns ({journal: {line: the line R gets, or None}}, {journal: {page id: dict(label, rows, lines not kept)} of those not
+    simply kept}, [the real-type labels among the unplaced ones, in words]). A detection both pages hold can lie far from the
+    position either page shows: a label that lands on a row more than APART_ARCMIN from its page is in the report, whatever its
+    id, with ``apart``: dict(label_at, row_at: the two positions, RA and Dec in deg; arcmin; detections: those they share, []
+    when the row was found by position)."""
+    from exopipe.phase3.core import astrometry
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from_ = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(calendar.timegm(time.strptime(since, '%Y-%m-%dT%H:%M:%SZ')) - 600))
     out, report, lost, pages = {}, {}, [], {}
@@ -335,22 +356,38 @@ def place_posted(P, R, since, journals):
         if S not in pages:
             there = _sublst_old_members(R, S)
             pages[S] = (_sublst_old_members(P, S), set(there),
-                        GS._Matcher([dict(d, page=pg) for pg, dets in there.items() for d in dets]))
-        old, there, match = pages[S]
+                        GS._Matcher([dict(d, page=pg) for pg, dets in there.items() for d in dets]),
+                        _page_positions(_sublst_old_catalogs(P, S)), _page_positions(_sublst_old_catalogs(R, S)))
+        old, there, match, at_P, at_R = pages[S]
         final = GS.read_journal(None, lines=_lines(path))
         open_ = GS._open_conflicts(path, final)
         last = {}                                          # page id -> its last label given on P that holds a position
         for r in recs.values():
             if r.get('src_ra') or r.get('source_id') not in last:
                 last[r.get('source_id')] = r
+        held = {s0: ([final[s0]] if s0 in final else []) + (open_.get(s0) or {}).get('verdicts', [])
+                for s0 in (*last, *(s for s in (*final, *open_) if s not in last))}
+        given = set(last)                                  # the other judged pages of P: what a row of R shows of them counts
+        last.update({s0: final.get(s0) or open_[s0] for s0 in held if s0 not in given})
         rows = {s0: sorted({n['page'] for d in old.get(s0, ()) for n in match(d)}) for s0 in last}
         far = {s0: r for s0, r in last.items() if not rows[s0]}
         for s0, (found, _near) in (GS.rows_at(far, _sublst_old_catalogs(R, S)) if far else {}).items():
             rows[s0] = [x['position_row'] for x in found]
+        beside = {s0: [s for s in held if s != s0 and held[s] and rows[s0][0] in rows[s]] if len(rows[s0]) == 1 else []
+                  for s0 in given}                         # the other judged pages of P that are the same row of R
+        apart = {}
+        for s0 in (s for s in given if len(rows[s]) == 1 and (held[s] or not beside[s])):
+            a = at_P.get(s0) or (float(last[s0]['src_ra']), float(last[s0]['src_dec']))
+            sep = float(astrometry.sep_arcmin(*a, *at_R[rows[s0][0]]))
+            if not sep <= APART_ARCMIN:
+                apart[s0] = dict(label_at=list(a), row_at=list(at_R[rows[s0][0]]), arcmin=round(sep, 2), detections=[
+                    d['cand_id'] for d in old.get(s0, ()) if any(n['page'] == rows[s0][0] for n in match(d))])
         out[J] = {}
         for x, r in recs.items():
             s0 = r.get('source_id')
-            if len(rows[s0]) != 1:
+            if beside[s0] and not held[s0]:                # retracted: the row keeps the label of the other page
+                out[J][x] = None
+            elif len(rows[s0]) != 1:
                 out[J][x] = None if s0 in there else x
             elif rows[s0] == [s0]:
                 out[J][x] = x
@@ -358,12 +395,17 @@ def place_posted(P, R, since, journals):
                 mark = 'retract_carried_from_run' if r.get('action') == 'retract' else 'carried_from_run'
                 out[J][x] = json.dumps(dict(r, source_id=rows[s0][0], carried_from_source=s0,
                                             **{mark: os.path.basename(P.rstrip('/'))}))
-        for s0 in sorted((s for s in rows if rows[s] != [s]), key=str):
-            held = ([final[s0]] if s0 in final else []) + (open_.get(s0) or {}).get('verdicts', [])
-            label = '|'.join(v.get('judge_confidence') or '' for v in held) or 'retracted'
+        label_of = {s0: '|'.join(v.get('judge_confidence') or '' for v in h) or 'retracted' for s0, h in held.items()}
+        for s0 in sorted((s for s in given if rows[s] != [s] or beside[s] or s in apart), key=str):
+            label = label_of[s0]
+            said = {v.get('judge_confidence') for s in (s0, *beside[s0]) for v in held[s]}
             report.setdefault(J, {})[s0] = dict(label=label, rows=rows[s0], lines=[x for x, r in recs.items()
-                                                                                  if r.get('source_id') == s0 and not out[J][x]])
-            if len(rows[s0]) != 1 and any(v.get('judge_confidence') in GS.REAL_VERDICTS for v in held):
+                                                                                  if r.get('source_id') == s0 and not out[J][x]],
+                                                 **({'apart': apart[s0]} if s0 in apart else {}))
+            if beside[s0] and held[s0] and len(said) > 1 and said & set(GS.REAL_VERDICTS):
+                lost.append(f'{s0} ({label}) of {path}: the page row {rows[s0][0]}, with another label than '
+                            + ', '.join(f'{s} ({label_of[s]})' for s in beside[s0]))
+            if len(rows[s0]) != 1 and any(v.get('judge_confidence') in GS.REAL_VERDICTS for v in held[s0]):
                 lost.append(f'{s0} ({label}) of {path}: ' + (f'{len(rows[s0])} page rows ({", ".join(rows[s0])})' if rows[s0]
                                                              else 'no page row'))
     return out, report, lost
