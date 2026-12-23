@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import types
@@ -66,6 +67,13 @@ def patched(*items):
             setattr(o, k, v)
 
 
+DECISIONS = '''lst,subband,date,verdict,reason
+20h,Red,2025-04-14,exclude,bad flow
+04h,Red,2025-04-14,exclude,bad flow
+20h,Green,2025-04-15,keep,looked at
+'''
+
+
 class World:
     """Production's catalog root and quarantine, and a staged build of 20h beside them, all under one scratch directory."""
 
@@ -79,7 +87,10 @@ class World:
         self.U = os.path.join(self.cat, f'catalog_{self.sfx}')
         self.staged = os.path.join(self.d, 'staging', 'c1', f'catalog_{self.sfx}')
         s = CFG.search_sublst
-        self.items = [(CFG.catalog_sublst, 'CAT_ROOT', self.cat), (s, 'SWITCH_CAT_QUARANTINE', os.path.join(self.fp, '_quarantine')),
+        self.decisions = write(self.d, 'clv15/data_decisions.csv', DECISIONS)
+        self.items = [(CFG.paths, 'DATA_DECISIONS', self.decisions),
+                      (CFG.paths, 'SNAPSHOT_GPU_FRAME_CELLS', write(self.d, 'gpu_cells.txt', '20h 2025-04-14\n')),
+                      (CFG.catalog_sublst, 'CAT_ROOT', self.cat), (s, 'SWITCH_CAT_QUARANTINE', os.path.join(self.fp, '_quarantine')),
                       (CFG.catalog_conform, 'REBUILD_NOISE_MD5', {f'{lst}_B': hashlib.md5(NOISE.encode()).hexdigest()}),
                       (PS, 'elevation_problems', lambda D: []), (SW, 'utc', lambda: UTC), (CFG, 'allow_key', None)]
 
@@ -209,7 +220,8 @@ def test_what_is_placed():
             u = W.run()
             assert u.status == 'done' and u.tests and all(t['passed'] for t in u.tests), (u.status, u.reason, u.tests)
             assert {t['name'] for t in u.tests} == {'placed_build.placed_build_as_listed', 'staged_rebuild.staged_rebuild_equal',
-                                                    'the_nine_stages_content_tests'}, u.tests
+                                                    'the_nine_stages_content_tests', 'the_recorded_inputs'}, u.tests
+            assert u.meta['data_decisions']['after'][0]['rows_compared'] is None, u.meta['data_decisions']     # the same file
             assert tree(W.staged) == before, 'the staged build changed'
             U, S, cid = W.U, W.staged, CAND.replace('20h', lst)
             coll, state = f'{W.cat}/collect_{W.sfx}', f'{W.cat}/state_{W.sfx}'
@@ -346,6 +358,65 @@ def test_each_condition_refuses():
         assert W.run().status == 'done'
     with World('20h') as W, patched((CFG.search_sublst, 'SWITCH_LSTS', ('19h',))):
         refuses(W, 'is not one of the LSTs of the switch')
+
+
+def test_the_exclusion_list():
+    """data_decisions.csv may change after the build in the rows of other LSTs, and in no row that can concern this one: compared
+    with the recorded version, read from the file's git history"""
+    def git(W, *a):
+        subprocess.check_call(['git', '-C', os.path.dirname(W.decisions), '-c', 'user.name=t', '-c', 'user.email=t@localhost'] + list(a),
+                              stdout=subprocess.DEVNULL)
+
+    def commit(W, text):
+        write('/', W.decisions[1:], text)
+        os.utime(W.decisions)                           # write() gives every file one time: git would see no change
+        git(W, 'add', '-A')
+        git(W, 'commit', '-q', '-m', 'x')
+    sha = lambda s: hashlib.sha1(s.encode()).hexdigest()                        # noqa: E731
+    own, other = '20h,Red,2025-04-14,exclude,bad flow\n', '04h,Red,2025-04-14,exclude,bad flow\n'
+    line = lambda s: s.strip().replace(',', ' | ')                              # noqa: E731
+    was, now = 'only in the recorded version: ', 'only in the present one: '
+    for what, new, texts in (
+            ('a row of another LST', DECISIONS + '05h,Full,2026-12-21,exclude,new\n', None),
+            ('a row of another LST gone', DECISIONS.replace(other, ''), None),
+            ('the rows in another order', DECISIONS.replace(own, '') + own, None),
+            ('a row of this LST', DECISIONS + '20h,Blue,2026-12-21,exclude,new\n', [now + '20h | Blue | 2026-12-21 | exclude | new']),
+            ('a readmission of this LST', DECISIONS + '20h,Red,2025-04-14,keep,new\n', [now + '20h | Red | 2025-04-14 | keep | new']),
+            ('a changed row', DECISIONS.replace(own, own.replace('bad flow', '[PERBAND]')), [was + line(own), now + line(own.replace('bad flow', '[PERBAND]'))]),
+            ('a row gone', DECISIONS.replace(own, ''), [was + line(own)]),
+            ('a wildcard', DECISIONS + '*,Red,2026-12-21,exclude,new\n', [now + '* | Red | 2026-12-21 | exclude | new']),
+            ('no hour name', DECISIONS + '4h,Red,2026-12-21,exclude,new\n', [now + '4h | Red']),
+            ('no such hour', DECISIONS + '24h,Red,2026-12-21,exclude,new\n', [now + '24h | Red']),
+            ('an empty LST', DECISIONS + ',Red,2026-12-21,exclude,new\n', [now + ' | Red | 2026-12-21'])):
+        with World() as W:
+            git(W, 'init', '-q')
+            for text in (DECISIONS, DECISIONS + '07h,Red,2026-12-01,exclude,x\n', new):
+                commit(W, text)
+            if texts:
+                u = refuses(W, f'{len(texts)} row(s) that can concern 20h differ: ')
+                assert all(t in u.reason for t in texts) and '07h' not in u.reason and '04h' not in u.reason, (what, u.reason)
+                continue
+            u = W.run()
+            assert u.status == 'done', (what, u.reason)
+            same = [dict(recorded_sha1=sha(DECISIONS), now_sha1=sha(new), rows_compared=2)]
+            assert u.meta['data_decisions'] == dict(before=same, after=same), (what, u.meta['data_decisions'])
+    with World() as W:                                  # the recorded version is in no commit, then there is no repository
+        write('/', W.decisions[1:], DECISIONS + other)
+        refuses(W, 'cannot be looked up')
+        git(W, 'init', '-q')
+        commit(W, DECISIONS + other)
+        refuses(W, f'holds the recorded version {sha(DECISIONS)} (1 versions read)')
+    with World() as W:                                  # the GPU frame cells keep the exact checksum
+        write('/', CFG.paths.SNAPSHOT_GPU_FRAME_CELLS[1:], '20h 2025-04-14\n04h 2026-12-21\n')
+        refuses(W, 'the exclusions are')
+    with World() as W:                                  # changed while the files were copied: placed, and not done
+        git(W, 'init', '-q')
+        commit(W, DECISIONS)
+        real = PS.copy_all
+        with patched((PS, 'copy_all', lambda *a: (real(*a), write('/', W.decisions[1:], DECISIONS.replace(own, '')))[0])):
+            u = W.run()
+        assert u.status == 'refused' and [t['name'] for t in u.tests if not t['passed']] == ['the_recorded_inputs'], (u.status, u.tests)
+        assert 'placing is not finished' in TS.allnights_built_refusal(W.U) and was + line(own) in str(u.tests), u.tests
 
 
 def test_the_elevations():
@@ -565,7 +636,7 @@ def test_the_gates_until_it_is_done():
         with patched((PS, 'elevation_problems', lambda D: ['a row too low'] if D == W.U else [])):
             u = W.run()
         assert u.status == 'refused' and [t['name'] for t in u.tests if not t['passed']] == ['the_nine_stages_content_tests'] \
-            and 'a row too low' in u.tests[-1]['detail'] and TS.allnights_built_refusal(W.U), (u.status, u.tests)
+            and 'a row too low' in str(u.tests) and TS.allnights_built_refusal(W.U), (u.status, u.tests)
         assert W.run().status == 'done' and TS.allnights_built_refusal(W.U) is None
         # the test at the production path itself: a file more, a file less, a link elsewhere
         man, dirs = f'{W.lay["J"]}/manifest.csv', list(W.lay['final'].values())

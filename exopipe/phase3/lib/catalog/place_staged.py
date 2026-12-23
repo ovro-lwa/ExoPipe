@@ -12,7 +12,9 @@ BEFORE ANY WRITE it refuses unless all of these hold:
   - CODE (code_problem): the nine stages were made by the code this process runs; or, for a build of an earlier commit, by the
     same code, stage by stage, as another staged build STAGED whose LST the present code built again whole (CONTROL) with a
     result that passes the content test 'staged_rebuild' against it here, now;
-  - INPUTS (input_problems): data_decisions.csv and every other input the nine records name have the recorded content now;
+  - INPUTS (input_problems): every input the nine records name has the recorded content now. data_decisions.csv may differ in
+    rows of other LSTs: every row that can concern this LST (core.exclusions.rows_concerning) is the same as in the recorded
+    version, which is read from the git history of the file's repository;
   - CONTENT (build_problems): the content tests of the nine stages pass on DIR.
 Then each file is copied (never linked or moved; DIR stays as it is) with the sha256 of the source and of the copy, read back;
 the three directories are complete under the journal before the first of them is renamed into its place, the catalog last.
@@ -23,7 +25,7 @@ logs (STAGED_LOGS, _records/catalog/_runs), and the build's own chain log and pa
 file, link or record key that holds the staging root's path refuses: every byte copied is searched. Each unit record says
 "placed from <DIR>, built at <commit>, <time>" (its key 'placed').
 
-AT THE PRODUCTION PATH the content tests run again (build_problems), the directory is compared with DIR ('staged_rebuild') and
+AT THE PRODUCTION PATH the content tests and the comparison of the inputs run again (build_problems, input_problems), the directory is compared with DIR ('staged_rebuild') and
 every file with the journal's manifest ('placed_build'). Until the journal's record is done, the re-rate and the regroup refuse
 the directory (tier_sublst.placed_refusal). A run stopped at any point is started again with the same command: it reads what is
 there, writes what is missing and refuses what it did not write itself. The way back is the quarantined earlier directory, as
@@ -210,15 +212,24 @@ def code_problem(recs, control, unit_of):
 # ---- condition: the inputs -------------------------------------------------------------------------------------------
 
 def input_problems(recs, own, lay):
-    """[what changed] of every input the records name outside the build itself and its code tree (judged as code), by
-    record.same_fingerprint now, and the exclusions (data_decisions.csv, the GPU frame cells). The earlier generation's noise
-    record is read where step 4 of the switch moved it (``lay['old']``)."""
-    from exopipe.phase3.core import record
+    """([what changed], [data_decisions.csv against each recorded version]) of every input the records name outside the build
+    itself and its code tree (judged as code), by record.same_fingerprint now, and the exclusions: the GPU frame cells the
+    same, data_decisions.csv the same in every row that can concern this LST (exclusions.against_recorded). The earlier
+    generation's noise record is read where step 4 of the switch moved it (``lay['old']``)."""
+    from exopipe.phase3.core import exclusions, record
     from exopipe.phase3.lib.catalog import tier_sublst as TS
-    bad, now, excl = [], {}, TS._exclusions_fp()
+
+    def but_rows(e):
+        return {k: v for k, v in e.items() if k not in ('sha1', 'n_exclude_rows')}
+    bad, now, excl, decisions = [], {}, TS._exclusions_fp(), {}
     for s, r in recs.items():
-        if (r.get('meta') or {}).get('exclusions') != excl:
-            bad.append(f'{s}: the exclusions are {str(excl)[:200]}, recorded {str((r.get("meta") or {}).get("exclusions"))[:200]}')
+        was = (r.get('meta') or {}).get('exclusions') or {}
+        if not was.get('sha1') or but_rows(was) != but_rows(excl):
+            bad.append(f'{s}: the exclusions are {str(excl)[:200]}, recorded {str(was)[:200]}')
+        elif was['sha1'] not in decisions:
+            decisions[was['sha1']], rows = exclusions.against_recorded(lay['lst'], was['sha1'], was['path'])
+            if rows:
+                bad.append(f'{s}: {was["path"]}: {len(rows)} row(s) that can concern {lay["lst"]} differ: {"; ".join(rows[:20])}')
         mod = (r.get('code_files') or {}).get('exopipe.phase3.core.record') or ''
         tree = mod[:-len('/exopipe/phase3/core/record.py')] if mod.endswith('/exopipe/phase3/core/record.py') else None
         for p, fp in (r.get('inputs') or {}).items():
@@ -229,7 +240,7 @@ def input_problems(recs, own, lay):
                 now[q] = record.fingerprint(q)
             if not record.same_fingerprint(fp, now[q]):
                 bad.append(f'{s}: {q} {"is missing" if now[q].get("missing") else "changed since the build read it"}')
-    return bad
+    return bad, list(decisions.values())
 
 
 # ---- condition: the content ------------------------------------------------------------------------------------------
@@ -557,7 +568,8 @@ def target_state(lay, D):
 
 
 def checks(lay, D, control):
-    """(records, own root, tests run) of the staged build ``D``; refuses unless every condition holds (module docstring)."""
+    """(records, own root, data_decisions.csv against its recorded versions) of the staged build ``D``; refuses unless every
+    condition holds (module docstring)."""
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.catalog import tier_sublst as TS
     if D is None or not os.path.isdir(D):
@@ -575,7 +587,7 @@ def checks(lay, D, control):
     why = code_problem(recs, control, unit_of)
     if why:
         raise refusal(why)
-    bad = input_problems(recs, own, lay)
+    bad, decisions = input_problems(recs, own, lay)
     if bad:
         raise refusal(f'{len(bad)} recorded input(s) of the staged build are not what it read - build the LST again: '
                       + '; '.join(bad[:4]))
@@ -583,7 +595,7 @@ def checks(lay, D, control):
     if bad:
         raise refusal(f'the staged build fails {len(bad)} content test(s): ' + '; '.join(bad[:4]))
     print(f'placing {lay["unit"]}: {D} passes its {n} content tests; code and inputs as recorded', flush=True)
-    return recs, own, n
+    return recs, own, decisions
 
 
 def write_refusal(run, lay):
@@ -615,7 +627,7 @@ def run(args, run):
         lock = SW.heavy_lock_nowait(lay['lock'])
         try:
             moved, plan = target_state(lay, D)
-            recs, own, _n = checks(lay, D, args.place_control)
+            recs, own, decisions = checks(lay, D, args.place_control)
             for s in nine():
                 u.add_input(os.path.join(D, '_records', 'catalog', f'{lay["unit"]}.{s}.json'))
             if plan is None:                        # the time every record names, once for every run of this journal
@@ -636,6 +648,10 @@ def run(args, run):
             bad, n = build_problems(U, lay, records(U, lay['unit']), U)
             u.check('the_nine_stages_content_tests', not bad, value=n, path=U,
                     detail=f'{n} tests of the products at {U}: {len(bad)} fail' + (' - ' + '; '.join(bad[:6]) if bad else ''))
+            bad, after = input_problems(recs, own, lay)
+            u.meta['data_decisions'] = dict(before=decisions, after=after)
+            u.check('the_recorded_inputs', not bad, value=after, path=U,
+                    detail='every recorded input, read again after the copy: ' + ('; '.join(bad[:4]) or 'as recorded'))
             how = collections.Counter(r['how'] for r in man)
             u.meta['files'] = dict(how)
             u.note(f'placed from {D}: {dict(how)}, {sum(r.get("bytes") or 0 for r in man)} bytes; {sum(moved.values())} of '

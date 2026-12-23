@@ -39,11 +39,13 @@ that has more fields than the header (an unquoted comma) or the text in another 
 and is reported with the cell ('irregular'). None of this refuses the exclusion read itself (the co-adds). Lines are the
 file's physical lines where the row starts (blank lines and multi-line quoted fields counted).
 """
+import collections
 import csv
 import datetime
 import hashlib
 import os
 import re
+import subprocess
 
 from exopipe.phase3.core.record import Refusal
 
@@ -280,6 +282,59 @@ def do_not_delete_cells(path=None):
     return ex.do_not_delete, dict(ex.fingerprint(), n_do_not_delete_cells=len(ex.do_not_delete),
                                   n_do_not_delete_irregular_rows=len({n for c in ex.do_not_delete.values()
                                                                       for n, _w in c['irregular']}))
+
+
+def rows_concerning(raw, lst):
+    """Every row of the list ``raw`` (the file's bytes), whatever its verdict and tags, that can concern the hour ``lst``: its LST
+    field, stripped as Exclusions reads it, is ``lst`` or is not the name of an hour 00h..23h. The rule above knows no wildcard
+    (it excludes by the exact LST name), so a field like '*' excludes nothing today; it cannot be told to concern another
+    hour, so it counts here. Each row as the tuple of its (column, value) pairs, fields past the header under None."""
+    def other(field):
+        m = _LST_RE.match(field)
+        return field != lst and m is not None and int(m.group(1)) < 24
+    return [tuple(r.items()) for r in csv.DictReader(raw.decode('utf-8').splitlines()) if not other((r.get('lst') or '').strip())]
+
+
+def _recorded_version(path, sha1):
+    """The bytes of the exclusion list with the content ``sha1``, from the git history of the repository that holds it, newest
+    first (read only). Refuses when no commit holds them."""
+    d, name = os.path.split(os.path.realpath(path))
+
+    def git(*a, stdin=None):
+        r = subprocess.run(['git', '-C', d] + list(a), input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+        if r.returncode:
+            raise Refusal(f'REFUSING: the recorded version {sha1} of {path} cannot be looked up: git {a[0]} in {d}: '
+                          f'{r.stderr.decode(errors="replace").strip()[:200]}')
+        return r.stdout
+    commits, seen = git('rev-list', 'HEAD').split(), set()
+    for i in range(0, len(commits), 200):
+        ask = b''.join(c + b':./' + os.fsencode(name) + b'\n' for c in commits[i:i + 200])
+        for line in git('cat-file', '--batch-check', stdin=ask).splitlines():
+            oid, kind = line.split()[:2]
+            if kind == b'blob' and oid not in seen:
+                seen.add(oid)
+                raw = git('cat-file', 'blob', oid.decode())
+                if hashlib.sha1(raw).hexdigest() == sha1:
+                    return raw
+    raise Refusal(f'REFUSING: no commit of the repository of {path} holds the recorded version {sha1} ({len(seen)} versions read)')
+
+
+def against_recorded(lst, sha1, path=None):
+    """The exclusion list now against the version a product of the hour ``lst`` recorded (fingerprint()['sha1']):
+    ({'recorded_sha1', 'now_sha1', 'rows_compared'}, [each row that can concern ``lst`` (rows_concerning) and is in one version
+    only]). rows_compared is None for the same content. Refuses when the recorded version is not found."""
+    from exopipe.phase3.config import CFG
+    path = path or CFG.paths.DATA_DECISIONS
+    with open(path, 'rb') as f:
+        raw = f.read()
+    out = dict(recorded_sha1=sha1, now_sha1=hashlib.sha1(raw).hexdigest(), rows_compared=None)
+    if out['now_sha1'] == sha1:
+        return out, []
+    was, now = (collections.Counter(rows_concerning(b, lst)) for b in (_recorded_version(path, sha1), raw))
+    out['rows_compared'] = sum(now.values())
+    return out, [f'{side}: {" | ".join(str(v)[:80] for _c, v in row)}' for side, rows in (
+        ('only in the recorded version', was - now), ('only in the present one', now - was)) for row in rows.elements()]
 
 
 def gpu_frame_cells(path=None):

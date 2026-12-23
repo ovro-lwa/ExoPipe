@@ -98,8 +98,9 @@ them.
    recorded tests passed again, the pinned noise values, no row below 25.0 deg at its position or at its peak.
    The control runs in a scratch root shown at production's paths (a private mount namespace with production read-only and
    the re-searched cells over production's), so its files name production's paths. It is also compared with the placed form of
-   the staged 20h in the same root, file for file, the five path-bearing files included. An edit of data_decisions.csv or of any other input
-   after a staged build was made voids the build: step 5 refuses it, and that LST is built again.
+   the staged 20h in the same root, file for file, the five path-bearing files included. An edit of an input after a
+   staged build was made voids the build: step 5 refuses it, and that LST is built again. For data_decisions.csv this holds only
+   for the rows that can concern that LST (step 5).
 3. The allowance entries `search:sublst:promote`, `catalog:sublst:place`, `catalog:sublst:allnights` (the fallback),
    `catalog:sublst:omit-splice` and `catalog:sublst:regroup` are in `paths.PRODUCTION_WRITES_ALLOWED` (config/shared.py). Each
    enters by its own commit, which cites its sandbox run. On 2026-12-23 none of the five is entered. These lists are not part of
@@ -198,8 +199,12 @@ Before it writes anything it refuses unless all of these hold:
   equals the control (class `staged_rebuild`, run here again). The code is every exopipe module and exopipe_ops script that a
   record names. Not counted: the command's entrance, the serving, archive and chain modules, the placing itself, and the lists of
   allowance keys, because none of them can change a catalog.
-- **Inputs.** data_decisions.csv, the search results of the 36 cells and every other input the nine records name have the recorded
-  content now.
+- **Inputs.** The search results of the 36 cells and every other input the nine records name have the recorded content now.
+  data_decisions.csv may have changed for other LSTs: the stage reads the recorded version from the git history of clv15 and
+  compares every row that can concern this LST, whatever its verdict and tags. That is each row whose LST field is this LST or is
+  not the name of an hour. (The exclusion rule itself knows no wildcard: it excludes by the exact LST name.) Equal rows go on;
+  the record of the placing gives both checksums and the number of rows compared (`meta.data_decisions`). A row that differs, or
+  a recorded version that no commit holds, refuses. All of this is read again after the copy, before the record is done.
 - **Content.** The content tests of the nine stages pass on the staged build. Every detection that the deep omission keeps is in
   exactly one of the catalog and its removal lists, and every row is at 25.0 deg or higher by its exact elevation.
 
@@ -217,7 +222,8 @@ sublst_pertie.py) and reads them again only in one-off comparison scripts of 202
 (git grep, 2026-12-23).
 
 **When it refuses.** For a changed input or a failed test, and for a code difference without a control that is equal: build
-the LST again, in scratch on the switch commit (then place it), or in production by the fallback. Do not edit a staged build.
+the LST again, in scratch on the switch commit (then place it), or in production by the fallback. Do not edit a staged build. If an
+input changed during the copy, the directories are in place without a finished record: move them into the quarantine Run first.
 
 **Fallback: the all-nights rebuild in production**, with the worker settings of the staged builds:
 
