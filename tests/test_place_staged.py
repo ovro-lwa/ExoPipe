@@ -471,6 +471,7 @@ def test_a_kill_before_every_file_operation():
                 if os.path.lexists(d):
                     moved.add((n, d))
                     assert tree(d) == {p: v for p, v in want.items() if p.startswith(d + '/')}, (n, d)
+            assert not os.path.lexists(W.U) or all(os.path.isdir(d) for d in final), n           # the catalog comes last
             done = (TS.stage_record(W.lay['J'], '20h_B.place') or {}).get('status') == 'done'
             assert done or TS.allnights_built_refusal(W.U), n
             u = W.run()
@@ -555,11 +556,16 @@ def test_the_gates_until_it_is_done():
         with patched((os, 'rename', spoil)):
             u = W.run()
         assert u.status == 'refused' and not all(t['passed'] for t in u.tests), (u.status, u.tests)
-        why = TS.allnights_built_refusal(W.U)
+        why = TS.allnights_built_refusal(W.U) or ''
         assert 'its placing is not finished' in why and '20h_B.place' in why and 'refused' in why, why
         ctx = types.SimpleNamespace(prod=True, cfg=types.SimpleNamespace(allow_key=TS.ALLNIGHTS_KEY), U=W.U)
         assert 'a staged build, placed' in TS.allnights_out_refusal(ctx)
         write(W.U, 'pertie/pertie_detections.csv', 'cand_id\n')
+        # the nine stages' tests at the production path alone: a failure there keeps the record from done
+        with patched((PS, 'elevation_problems', lambda D: ['a row too low'] if D == W.U else [])):
+            u = W.run()
+        assert u.status == 'refused' and [t['name'] for t in u.tests if not t['passed']] == ['the_nine_stages_content_tests'] \
+            and 'a row too low' in u.tests[-1]['detail'] and TS.allnights_built_refusal(W.U), (u.status, u.tests)
         assert W.run().status == 'done' and TS.allnights_built_refusal(W.U) is None
         # the test at the production path itself: a file more, a file less, a link elsewhere
         man, dirs = f'{W.lay["J"]}/manifest.csv', list(W.lay['final'].values())
