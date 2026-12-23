@@ -338,7 +338,8 @@ class search_run(_Section):
                                                             # of the launch epoch, YYYYMMDD> (production named its rounds so: P3S5_QROUND,
                                                             # p3s5_launch.sh:22, 20261004 ... 20261113); a literal names the round. A round
                                                             # production used refuses (lib/archive/quarantine.round_gate; the refactor
-                                                            # chat's decision of 2026-11-27: a NEW round, never 20261004)
+                                                            # chat's decision of 2026-11-27: a NEW round, never 20261004). A second try in
+                                                            # one launch, whose files are there already: '<round>_r2', ... (free_round)
     QUARANTINE_EPOCH = 'launch-file'                        # 'launch-file' = archive_quarantine.LAUNCH_EPOCH_FILE (the v2 fleet's launch,
                                                             # `archive quarantine --begin-launch`); 'job-created' = this run's start, a
                                                             # window or scratch run only - refused when the run writes production (two

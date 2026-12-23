@@ -194,7 +194,7 @@ def test_item1_narrow_cutover_allowance():
         os.path.join(CFG.paths.SUBLST_ROOT, 'search_B'),)                                                  # 12-14
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:deep:epoch') == (                                # 12-15
         '/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5', '/fast/gh/main/phase3/p3s5_staging/attempts',
-        CFG.paths.PHASE3_ARCHIVE_ROOT)
+        CFG.paths.PHASE3_ARCHIVE_ROOT, os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine'))         # + the quarantine
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('archive:search_deep') == (
         os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine'),)                                       # 12-15
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES.get('frames:sublst:epoch') == (
