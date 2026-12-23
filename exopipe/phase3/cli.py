@@ -43,7 +43,7 @@ STEPS = [
     ('pages', 'review pages (served queues, inspection twins, multiples), incremental or full', 'per hour'),
     ('serve', 'review servers and the hub; served-queue and exclusion content tests; exact-pid restart', 'per hour'),
     ('archive', 'manifest, checksum transfer, content audit, quarantine; retire excluded nights; rollback', 'per hour'),
-    ('peelqa', "the hour's diffractive scale and per-antenna beam response, from its sky peel solutions", 'per hour'),
+    ('peelqa', "the hour's diffractive scale and per-antenna response, from its sky peel solutions", 'per hour'),
     ('notify', "the hour's one email: the Phase 2 report plus the Phase 3 highlights (target detections, top transients)", 'per hour'),
     # survey (intermittent): many hours on disk (DESIGN 12.2)
     ('masters', 'co-add masters + LOO + QA gates; V clean; flux scale; PB maps; source catalogue (all tiers)', 'survey'),
@@ -223,8 +223,8 @@ PERHOUR_NARROWING_ARGS = {'search:deep': ('cells', 'scopes', 'exclude_cells', 's
 # One-time backfills a per-hour step needs on every production cell before its first production hour (cutover rows), each
 # an exact command form with its own key: {key: (step, its arguments)}. A run has the key when its arguments equal that
 # form apart from the free arguments and the unit selection: cells, LSTs, scopes, Stokes (BACKFILL_FREE_ARGS) - never
-# with --epochs, --fresh, another
-# stage list or tree, --parity or an injection. Like a per-hour key it opens nothing until it enters
+# with --epochs, --parity or an injection, nor with --fresh, a stage list or a tree the form does not name. Like a per-hour
+# key it opens nothing until it enters
 # paths.PRODUCTION_WRITES_ALLOWED in a pull request citing its check. 'masters:deep:build-stats': the build statistics of
 # each deep cell (<cell>/coadd_final/build_stats.json) that the per-hour admission reads (cutover row 5); without --fresh the
 # stage refuses a cell that has a record, so the backfill only adds files. 'masters:deep:provisional-identity': the identity
@@ -281,19 +281,54 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      # quarantine Run, the links into them re-pointed, the records copied; the stage alone, every unit of the
                      # switch (no --cells / --lsts / --stokes); --promote-plan (free for this key) names the read-only plan
                      # run it checks by sha256 (sublst_switch.load_plan); --out must be paths.SUBLST_ROOT itself
-                     'search:sublst:promote': ('search', ('--tier', 'sublst', '--stages', 'promote'))}
+                     'search:sublst:promote': ('search', ('--tier', 'sublst', '--stages', 'promote')),
+                     # THE DEEP SWITCH: the served deep run Run_P3S5 made a versioned run, judged again whole and
+                     # switched (R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED; answer 8 of R-GREGG-20261222-ELEVEN-
+                     # ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS), in run
+                     # order. Each form is the whole command (DEEP_SWITCH_FIXED: no unit selection, no --set / --config,
+                     # no --out), so what the switch serves is the committed configuration's judgment of the whole run.
+                     # (1) the run's directory becomes its first sealed version behind a pointer
+                     'serve:deep:convert': ('serve', ('--tier', 'deep', '--run', 'P3S5', '--stages', 'convert')),
+                     # (2) the pass over the whole run, its grouping state built new
+                     'catalog:deep:rejudge': ('catalog', ('--tier', 'deep', '--run', 'P3S5', '--group-new-state')),
+                     # (3) the catalogs' flux columns (forced.DEFAULT_STAGES['deep'])
+                     'forced:deep:rejudge': ('forced', ('--tier', 'deep', '--run', 'P3S5')),
+                     # (4) the catalog stages that read them
+                     'catalog:deep:union': ('catalog', ('--tier', 'deep', '--run', 'P3S5', '--from', 'union')),
+                     # (5) the run's pages
+                     'pages:deep:rebuild': ('pages', ('--tier', 'deep', '--run', 'P3S5')),
+                     # (6) the new version sealed and served
+                     'serve:deep:switch': ('serve', ('--tier', 'deep', '--run', 'P3S5')),
+                     # the switch back to an earlier sealed version, whichever is named (BACKFILL_PRESENCE_ARGS)
+                     'serve:deep:switch-to': ('serve', ('--tier', 'deep', '--run', 'P3S5', '--switch-to', 'VERSION')),
+                     # then the former registry entries of the pages that publish retired (lib/serve/deep.restore_stage)
+                     'serve:deep:restore-pages': ('serve', ('--tier', 'deep', '--run', 'P3S5', '--stages', 'restore-pages')),
+                     # the new search of the two cells whose adopted search holds a pulsar record of an older catalog
+                     # (09h and 23h, 32 MHz, Stokes I): these cells and this Stokes only
+                     'search:deep:pulsar-cells': ('search', ('--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz',
+                                                             '--stokes', 'I', '--fresh'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
 # Unit-selection arguments that stay part of a backfill's form (never free for that key): a sub-LST page run placed
 # under production replaces the served run of every set whole, so `--stokes I` (the I sets only) would serve an hour
 # with no V pages (PR-3 review; the place stage refuses it too: lib/pages/tier_sublst.missing_sets); --cells does not
 # select sub-LST pages at all.
+# The deep switch (DEEP_SWITCH_FIXED): no unit selection (a pass over some LSTs or one Stokes would be switched in as the
+# whole run), no override of a setting and no other --out; a changed setting is a commit.
+DEEP_SWITCH_FIXED = ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes', 'set', 'config', 'ruling_for', 'out')
 BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
                        # the re-rate takes its LSTs from --lsts alone (deep_omission.splice_tenmin checks them)
                        'catalog:sublst:omit-splice': ('cells', 'scopes', 'exclude_cells', 'stokes'),
                        # the regroup groups every LST (no --lsts) and both Stokes (regroup_key_refusal checks them)
                        'catalog:sublst:regroup': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes'),
                        # the promotion moves the 324 cells of the switch together (sublst_switch.cells), never a selection
-                       'search:sublst:promote': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')}
+                       'search:sublst:promote': ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes'),
+                       **{k: DEEP_SWITCH_FIXED for k in (
+                           'serve:deep:convert', 'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union',
+                           'pages:deep:rebuild', 'serve:deep:switch', 'serve:deep:switch-to', 'serve:deep:restore-pages',
+                           'search:deep:pulsar-cells')}}
+# Arguments a form names by their presence, whatever their value: the version --switch-to goes back to is known only when
+# it is needed; lib/serve/deep refuses a name that is no complete sealed version of the run.
+BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',)}
 # Arguments free for one backfill key only, each checked by its stage under that key (never a path the key opens: the
 # stage refuses any value but the exact production directories): the re-rate's --omit-lst-dir LST=DIR (each DIR must be
 # the LST's catalog directory holding the switch's all-nights rebuild: deep_omission.splice_key_refusal); the regroup's
@@ -409,13 +444,16 @@ def _backfill_key(name, sp, args):
             continue
         free = tuple(a for a in BACKFILL_FREE_ARGS if a not in BACKFILL_FIXED_ARGS.get(key, ())) \
             + BACKFILL_KEY_FREE_ARGS.get(key, ())
-        want = {k: v for k, v in vars(args).items() if k not in free}
+        shown = BACKFILL_PRESENCE_ARGS.get(key, ())
+
+        def compared(ns):
+            return {k: v is not None if k in shown else v for k, v in vars(ns).items() if k not in free}
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 t = sp.parse_args(list(form))
         except SystemExit:
             continue
-        if {k: v for k, v in vars(t).items() if k not in free} == want:
+        if compared(t) == compared(args):
             return key
     return None
 

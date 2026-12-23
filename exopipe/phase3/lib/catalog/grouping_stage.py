@@ -1099,6 +1099,7 @@ class _Matcher:
 
 _VERDICT_KEYS = ('judge_confidence', 'judge_fp_reason', 'judge_fp_reason_2')
 MERGE_CONFLICTS = 'merge_conflicts.jsonl'      # = lib/serve/label_identity.MERGE_CONFLICTS
+LOST_CONFLICT = 'old merge conflict reached no new detection'
 
 
 def _verdict(r):
@@ -1146,6 +1147,17 @@ def _open_conflicts(journal, J):
     return {s0: r for s0, r in last.items() if not conflict_settled(r, [J[s0]] if s0 in J else [])}
 
 
+def _placed_conflicts(old_conf, row_of):
+    """The unsettled merge-conflict records of _open_conflicts by page row: one kept under a former id goes to the row that the
+    judgements of the same id were placed on (row_of, _placed_judgements), so that a judgement never leaves its conflict. The
+    record of a row that several reach lists the verdicts of all."""
+    out = {}
+    for s0, r in sorted(old_conf.items()):
+        row = row_of.get(s0, s0)
+        out[row] = dict(r, verdicts=(out[row]['verdicts'] if row in out else []) + r.get('verdicts', []))
+    return out
+
+
 def _latest_state(path):
     """{source_id: its latest source-scope record} of a journal file (classify sets, retract clears; any writer, carried or not)
     - the state the review server shows"""
@@ -1190,6 +1202,9 @@ def _placed_judgements(raw, J, old_members, cat_dirs):
 WAYS_OUT = ('Two ways out for each, on the reviewer\'s word: RETRACT it (append to that journal a line with action "retract", scope '
             '"source" and the id above as source_id; the page itself has no such button), or MOVE it (label the page row it '
             'belongs to on the served page, then retract this one). Then run the step again')
+WAYS_OUT_CONFLICT = ('. A merge conflict is kept in %s beside that journal: to RETRACT it, append there a line with the id above as '
+                     'source_id and an empty list as "verdicts"; to MOVE it, append its line under the id of the page row it '
+                     'belongs to first' % MERGE_CONFLICTS)
 
 
 def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', carried_from_run='', on_page=None,
@@ -1210,7 +1225,9 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     reported. An UNSETTLED merge conflict of the old labels directory (<dirname(journal)>/merge_conflicts.jsonl, the newest
     record of an old page; label_identity.conflict_settled against that page's final verdict) is carried like a judgement:
     its verdicts join those of the old pages reaching the same new identity, so the new identity is a CONFLICT again, its
-    record listing every verdict - the ambiguity lasts until a reviewer judges the page, never dropped by a rebuild.
+    record listing every verdict - the ambiguity lasts until a reviewer judges the page, never dropped by a rebuild. With
+    ``old_catalogs`` (below) it follows the judgements of its id to their page row, and one that lists a real-type verdict and
+    reaches no new detection refuses as such a judgement does.
     Writes out_dir/judgements.jsonl and out_dir/carry_report.csv (production's columns + new_identity_id).
     append=False: the SEED carry - it REFUSES a non-empty journal (the carry only seeds).
     append=True (review 2026-11-04, F1): ``lines`` is the FULL old journal and ``since`` the number of its lines the seed carry
@@ -1235,9 +1252,11 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     raw = lines if lines is not None else open(journal).read().splitlines()
     J = read_journal(None, lines=raw)
     old_conf = _open_conflicts(journal, J)               # old page -> its unsettled merge-conflict record
-    J0, at, row_of, newest = J, {}, {}, {}
+    J0, at, row_of, newest, placed_conf = J, {}, {}, {}, []
     if old_catalogs is not None:
         J, at, row_of, newest = _placed_judgements(raw, J, old_members, old_catalogs)
+        placed_conf = sorted(set(old_conf) & set(row_of))
+        old_conf = _placed_conflicts(old_conf, row_of)
     touched_pages = set()
     if append:
         for ln in raw[since:]:
@@ -1304,9 +1323,14 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                 done = {r['old_sources'] for r in csv.DictReader(f) if r['outcome'].startswith('old judgement')}
         unmatched = [s0 for s0 in sorted(touched_pages) if s0 in J and not reach[s0] and s0 not in done]
     real_unmatched = [s0 for s0 in unmatched if J[s0].get('judge_confidence') in REAL_VERDICTS]
+    lost_conf = [s0 for s0 in sorted(old_conf) if not reach[s0]]
+    real_conf = [s0 for s0 in lost_conf if s0 not in real_unmatched
+                 and any(v.get('judge_confidence') in REAL_VERDICTS for v in old_conf[s0].get('verdicts', []))]
 
     def why_unmatched(s0):
         rows_, near = at.get(s0, ([], {}))
+        if s0 in real_conf:
+            return LOST_CONFLICT, [{}]
         if s0 in old_members:
             return 'old judgement reached no new detection', [{}]
         if len(rows_) > 1:
@@ -1314,21 +1338,21 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         return 'old judgement reached no new detection' + (
             ': no page row at its stored position' if near else ': no page row has its id, none lies near a stored position'
             if s0 in at else ''), [near]
-    if real_unmatched and old_catalogs is not None and (check or not append):
-        dets = {s0: [d['cand_id'] for d in old_members.get(s0, [])] for s0 in real_unmatched}
+    if (real_unmatched or real_conf) and old_catalogs is not None and (check or not append):
+        dets = {s0: [d['cand_id'] for d in old_members.get(s0, [])] for s0 in real_unmatched + real_conf}
         left = explain(sorted(set(sum(dets.values(), [])))) if explain and any(dets.values()) else {}
         raise StageRefusal('%d real-type judgement(s) of %s would be dropped, nothing written - REFUSING: %s. %s' % (
-            len(real_unmatched), journal, '; '.join('%s (%s): %s%s%s' % (
-                newest.get(s0, s0), J[s0]['judge_confidence'], why_unmatched(s0)[0], ''.join(
+            len(dets), journal, '; '.join('%s (%s): %s%s%s' % (
+                newest.get(s0, s0), '|'.join(v.get('judge_confidence') or '' for v in old_conf[s0]['verdicts'])
+                if s0 in real_conf else J[s0]['judge_confidence'], why_unmatched(s0)[0], ''.join(
                     ' [%s %s: %s arcmin, %s sigma, probability of one source %s]' % tuple(c[k] for k in (
                         'position_row', 'position_band', 'sep_arcmin', 'offset_sigma', 'p_one_source'))
                     for c in why_unmatched(s0)[1] if c),
                 ' - page row %s: %s' % (s0, ', '.join('%s %s' % (c, left.get(c, 'reason not read')) for c in dets[s0]))
-                if dets[s0] else '') for s0 in real_unmatched),
-            WAYS_OUT))
+                if dets[s0] else '') for s0 in dets),
+            WAYS_OUT + (WAYS_OUT_CONFLICT if real_conf else '')))
     if check:
         return {}
-    lost_conf = [s0 for s0 in sorted(old_conf) if not reach[s0]]
     have_conf = set()
     if append and os.path.exists(os.path.join(out_dir, MERGE_CONFLICTS)):
         with open(os.path.join(out_dir, MERGE_CONFLICTS)) as f:
@@ -1352,7 +1376,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                              verdicts='|'.join('/'.join(str(x) for x in v) for v in sorted(kinds if prior else verdicts,
                                                                                                key=str))))
             vs, seen = [], set()
-            for v in [dict({k: J[s0].get(k, '') or '' for k in _VERDICT_KEYS + ('judge_note',)}, source=s0,
+            for v in [dict({k: J[s0].get(k, '') or '' for k in _VERDICT_KEYS + ('judge_note',)}, source=newest.get(s0, s0),
                            identity=J[s0].get('group_identity_id', ''), ts=J[s0].get('ts', '')) for s0 in sorted(olds)
                       if s0 in J] + [dict(v) for v in prior]:
                 k = _vnorm(v) + (v.get('source', ''), v.get('identity', ''), str(v.get('ts', '')))
@@ -1403,9 +1427,11 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                          outcome='placed on page row %s by its position' % row_of[s0] + (
                              '' if newest[row_of[s0]] == s0 else ', not carried: the row has a newer judgement'),
                          verdicts=J0[s0].get('judge_confidence', '')))
+    for s0 in placed_conf if not append else ():
+        rows.append(dict(at[s0][0][0], new_source='', new_identity_id='', n_detections=0, old_sources=s0,
+                         outcome='old merge conflict placed on page row %s by its position' % row_of[s0], verdicts=''))
     for s0 in lost_conf:
-        rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=s0,
-                         outcome='old merge conflict reached no new detection',
+        rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=s0, outcome=LOST_CONFLICT,
                          verdicts='|'.join('/'.join(_vnorm(v)) for v in old_conf[s0].get('verdicts', []))))
     with open(jp, 'a' if append else 'w') as f:
         for r in recs:

@@ -48,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 import types
+from unittest import mock
 
 os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -169,9 +170,12 @@ def g_deep_inplace(path):                 # masters deep admit-prep / admit (lib
 def g_search_deep(path):                  # search --tier deep gate G3 (lib/search/deep_step.gate_g3), its --out alone
     from exopipe.phase3.lib.search import deep_step as DS
     c = CFG
-    keep = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT)
-    try:                                  # the search's own production roots: here the probed path, so only --out decides
-        c.search_run.PRODUCTION_WORK_ROOT = c.search_run.PRODUCTION_ATTEMPT_ROOT = c.paths.PHASE3_ARCHIVE_ROOT = path
+    keep = (c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT,
+            c.archive.SEARCH_QUARANTINE_RECORDS_DIR)
+    try:                                  # the search's own production roots: here the probed path, so only --out decides; the
+        c.search_run.PRODUCTION_WORK_ROOT = c.search_run.PRODUCTION_ATTEMPT_ROOT = path          # archive and the records of
+        c.paths.PHASE3_ARCHIVE_ROOT = os.path.join(path, 'archive')      # its quarantine beside it (an --out is never in them)
+        c.archive.SEARCH_QUARANTINE_RECORDS_DIR = os.path.join(path, 'records', 'round')
         from exopipe.phase3.core.record import Refusal
         try:
             mode = DS.gate_g3(path)
@@ -180,7 +184,8 @@ def g_search_deep(path):                  # search --tier deep gate G3 (lib/sear
         assert mode == ('scratch' if DS.production_tree(path) is None and not CFG.paths.PRODUCTION_WRITES else 'production')
         return None
     finally:
-        c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT = keep
+        c.search_run.PRODUCTION_WORK_ROOT, c.search_run.PRODUCTION_ATTEMPT_ROOT, c.paths.PHASE3_ARCHIVE_ROOT, \
+            c.archive.SEARCH_QUARANTINE_RECORDS_DIR = keep
 
 
 def g_flow_admit(path):                   # flow --tier deep --stages admit: its flow directory (lib/flow/steps_deep)
@@ -607,7 +612,8 @@ def test_as_committed_only_the_entered_keys_open():
     """The per-hour keys entered so far, each after its scratch check (2026-12-14: frames, flow and search of the 10-minute
     tier; the deep admission's masters and flow keys, with the build-statistics backfill key; the 10-minute gate-population
     backfill key; 2026-12-17: the per-hour 10-minute catalog key catalog:sublst:epoch, and the sub-LST pages' re-place
-    key, not yet their per-hour key, which follows the catalog's; the per-hour deep photometry key, checked on 2026-12-22),
+    key, not yet their per-hour key, which follows the catalog's; the per-hour deep photometry key, checked on 2026-12-22;
+    the peel measurements before the email, 2026-12-23),
     open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused
     everywhere."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
@@ -622,8 +628,9 @@ def test_as_committed_only_the_entered_keys_open():
                              os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), HEAVY_LOCK),
                        'pages:sublst:epoch': pages_roots() + (night_out(),),
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
-                                             CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT),
-                       PHOT: (PHOT_ROOT,)}, entered
+                                             CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT,
+                                             os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine')),
+                       PHOT: (PHOT_ROOT,), 'peelqa:epoch': (CFG.paths.PEEL_QA_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:provisional-identity') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages_roots()
@@ -1188,10 +1195,12 @@ def test_ops_and_clv15_never_except_the_exact_files():
 
 
 def test_the_deep_search_uses_production_roots_only_when_all_are_open():
-    """Gate G3 of the deep search: a --out opened by the key takes the production work, attempt and archive roots - every
-    one open to the key, else refused (never a production --out with scratch attempts); no key: refused as before; a
-    scratch --out: the run's own roots."""
+    """Gate G3 of the deep search: a --out opened by the key takes the production work, attempt and archive roots and the
+    records directory of the archive's frame quarantine - every one open to the key, else refused (never a production --out
+    with scratch attempts, never an archive whose frames cannot be quarantined); no key: refused as before; a scratch --out:
+    the run's own roots."""
     from exopipe.phase3.lib.search import deep_step as DS
+    from exopipe.phase3.lib.archive import quarantine as Q
     c = CFG
     out = c.search_run.COLLECT_ROOT.format(host='lwacalim07')
     k = 'search:deep:epoch'
@@ -1200,16 +1209,24 @@ def test_the_deep_search_uses_production_roots_only_when_all_are_open():
     with allowance(roots={k: roots}, key=k):                      # the archive root not open: refused
         why = refuses(DS.gate_g3, out)
         assert why and why != 'production' and c.paths.PHASE3_ARCHIVE_ROOT in why, why
-    with allowance(roots={k: roots + (c.paths.PHASE3_ARCHIVE_ROOT,)}, key=k):
+    with allowance(roots={k: roots + (c.paths.PHASE3_ARCHIVE_ROOT,)}, key=k):      # its quarantine's records not open: refused
+        why = refuses(DS.gate_g3, out)
+        assert why and Q.records_root() in why and c.paths.PHASE3_ARCHIVE_ROOT not in why, why
+        assert DS.gate_g3(out, archive=False) == 'production'          # a run that never writes the archive needs neither
+    every = roots + (c.paths.PHASE3_ARCHIVE_ROOT, Q.records_root())
+    arch = c.paths.PHASE3_ARCHIVE_ROOT                            # the one directory of every round's records and the launch file
+    assert Q.records_root() == os.path.dirname(Q.K.expand(c.archive_quarantine.LAUNCH_EPOCH_FILE)) \
+        == os.path.dirname(Q.round_records_dir(arch, 'Run_A')) == os.path.dirname(Q.round_records_dir(arch, 'Run_B'))
+    with allowance(roots={k: every}, key=k):
         assert DS.gate_g3(out) == 'production'
     for other in (None, 'search:sublst:epoch'):
-        with allowance(roots={k: roots + (c.paths.PHASE3_ARCHIVE_ROOT,)}, key=other):
+        with allowance(roots={k: every}, key=other):
             assert 'gate G3' in (refuses(DS.gate_g3, out) or ''), other
 
 
 def test_the_deep_search_keys_as_entered():
-    """The committed per-hour deep search key opens exactly the four roots gate G3 needs (collect, work, staged attempts,
-    archive), so a production --out is 'production' under it and refused under any other key; the overlays are under the
+    """The committed per-hour deep search key opens exactly the five roots gate G3 needs (collect, work, staged attempts,
+    archive, the records directory of the archive's frame quarantine), so a production --out is 'production' under it and refused under any other key; the overlays are under the
     collect root but only read. The launch key 'archive:search_deep' opens the launch file's directory alone: never
     archive.RECORDS_ROOT's other directories, the archive, or the collect root."""
     from exopipe.phase3.lib.search import deep_step as DS
@@ -1223,7 +1240,8 @@ def test_the_deep_search_keys_as_entered():
     with allowance(key=k, committed=True):
         assert DS.gate_g3(out) == 'production'
         for p in (out, c.search_run.PRODUCTION_WORK_ROOT + '/x', c.search_run.PRODUCTION_ATTEMPT_ROOT + '/x',
-                  os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, '10h', '2026-12-12')):
+                  os.path.join(c.paths.PHASE3_ARCHIVE_ROOT, '10h', '2026-12-12'),
+                  Q.round_records_dir(c.paths.PHASE3_ARCHIVE_ROOT, '20261215')):
             assert c.run_writes_allowed(p), p
         for p in (c.paths.SUBLST_ROOT, c.paths.COADD_SB_ROOT, c.masters.DEEP_GEN_ROOT, c.archive.RECORDS_ROOT,
                   '/fast/gh/main/phase3/Run_P3S5', '/fast/gh/main/phase3/p3s5_staging', os.path.join(c.paths.OPS_ROOT, 'x')):
@@ -1369,6 +1387,209 @@ def test_the_deep_rebase_key():
     for other in (None, 'search:sublst:epoch', 'search:deep:adopt'):
         with allowance(key=other, committed=True):
             assert 'gate G3' in (refuses(DS.gate_g3, out, archive=False) or ''), other
+
+
+# the deep switch's commands (cli.PERHOUR_BACKFILLS), in run order, then the switch back and the new search of two cells
+SWITCH_FORMS = {
+    'serve:deep:convert': ['serve', '--tier', 'deep', '--run', 'P3S5', '--stages', 'convert'],
+    'catalog:deep:rejudge': ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state'],
+    'forced:deep:rejudge': ['forced', '--tier', 'deep', '--run', 'P3S5'],
+    'catalog:deep:union': ['catalog', '--tier', 'deep', '--run', 'P3S5', '--from', 'union'],
+    'pages:deep:rebuild': ['pages', '--tier', 'deep', '--run', 'P3S5'],
+    'serve:deep:switch': ['serve', '--tier', 'deep', '--run', 'P3S5'],
+    'serve:deep:switch-to': ['serve', '--tier', 'deep', '--run', 'P3S5', '--switch-to', '20261222T120000Z'],
+    'serve:deep:restore-pages': ['serve', '--tier', 'deep', '--run', 'P3S5', '--stages', 'restore-pages'],
+    'search:deep:pulsar-cells': ['search', '--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz', '--stokes', 'I', '--fresh']}
+
+
+def test_the_deep_switch_keys():
+    """cli.PERHOUR_BACKFILLS, the deep switch: each command has its own key and only as the whole command - with the free
+    arguments (--work, --dry-run, --resume, the workers and cores), never with a unit selection, --set, --config, --ruling-for,
+    another --out, stage list or run, --epochs, --parity or an injection. --switch-to counts by its presence, whichever version
+    it names, and never opens the plain switch's key. The new search of the two cells with an older pulsar record: those two
+    cells, Stokes I, --fresh, nothing wider or narrower. No key is a chain step's; one not entered opens no path."""
+    assert set(SWITCH_FORMS) <= set(CLI.PERHOUR_BACKFILLS) and not set(SWITCH_FORMS) & set(WANT_KEYS)
+    assert {k: v for k, v in CLI.BACKFILL_FIXED_ARGS.items() if ':sublst:' not in k} == {
+        k: CLI.DEEP_SWITCH_FIXED for k in SWITCH_FORMS}
+    assert all(':sublst:' in k for k in CLI.BACKFILL_KEY_FREE_ARGS)
+    assert CLI.BACKFILL_PRESENCE_ARGS == {'serve:deep:switch-to': ('switch_to',)}
+    for k, form in SWITCH_FORMS.items():
+        assert backfill_key_of(form) == k, (k, backfill_key_of(form))
+        assert key_of(form) is None, k                                                    # not a per-hour chain step
+        for extra in (['--work', '/x/w'], ['--dry-run'], ['--resume'], ['--cores', 'none', '--workers', '3']):
+            assert backfill_key_of(form + extra) == k, (k, extra)
+        for extra in (['--set', 'runner.POLL_S=5'], ['--config', '/x/c.yaml'], ['--ruling-for', 'serve.PAGES=x'],
+                      ['--out', '/x/y'], ['--epochs', ITEM], ['--parity', '--out', '/x/y'], ['--injected', '--out', '/x/y']):
+            assert backfill_key_of(form + extra) is None, (k, extra)
+        if form[0] != 'search':
+            for extra in (['--run', 'P3S4'], ['--fresh'], ['--stokes', 'I'], ['--stages', 'verify'], ['--lsts', '09h']):
+                if form[0] == 'forced' and extra[0] == '--lsts':
+                    extra = ['--cells', '09h_32MHz']                                      # forced has no --lsts
+                assert backfill_key_of(form + extra) is None, (k, extra)
+        for extra in {'catalog': (['--exclude-cells', '09h_32MHz'],),                          # the steps that have these
+                      'search': (['--exclude-cells', '09h_32MHz'], ['--scopes', '32MHz'])}.get(form[0], ()):
+            assert backfill_key_of(form + extra) is None, (k, extra)
+    serve, back = SWITCH_FORMS['serve:deep:switch'], SWITCH_FORMS['serve:deep:switch-to']
+    assert backfill_key_of(serve + ['--switch-to', '20261001T000000Z-adopted']) == 'serve:deep:switch-to'
+    only = {k: v for k, v in CLI.PERHOUR_BACKFILLS.items() if k != 'serve:deep:switch'}
+    with mock.patch.object(CLI, 'PERHOUR_BACKFILLS', only):
+        assert backfill_key_of(serve) is None, 'the plain switch under the key of --switch-to'
+    for extra in (['--stages', 'publish'], ['--from', 'hub'], ['--until', 'publish'], ['--no-hub'], ['--port-offset', '1'],
+                  ['--retire-plan', '/x/p.csv']):
+        assert backfill_key_of(serve + extra) is None and backfill_key_of(back + extra) is None, extra
+    for a in (['catalog', '--tier', 'deep', '--run', 'P3S5'],                             # the grouping state not built new
+              ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state', '--from', 'union'],
+              ['catalog', '--tier', 'deep', '--run', 'P3S5', '--from', 'conform'],
+              ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state', '--omit-lst-dir', '09h=/x'],
+              ['forced', '--tier', 'deep', '--run', 'P3S5', '--stages', 'panels'],
+              ['pages', '--tier', 'deep', '--run', 'P3S5', '--sets', 'I'],
+              ['pages', '--tier', 'deep', '--run', 'P3S5', '--only-pages', 'x'],
+              ['serve', '--tier', 'sublst'], ['serve', '--tier', 'deep', '--run', 'P3S5', '--stages', 'convert,publish']):
+        assert backfill_key_of(a) is None, a
+    fresh = ['search', '--tier', 'deep', '--fresh']
+    for a in (fresh, fresh + ['--cells', '09h_32MHz,23h_32MHz'], fresh + ['--cells', '09h_32MHz', '--stokes', 'I'],
+              fresh + ['--cells', '09h_32MHz,23h_32MHz', '--stokes', 'V'], fresh + ['--cells', '09h_*,23h_*', '--stokes', 'I'],
+              fresh + ['--cells', '09h_32MHz,23h_32MHz,10h_32MHz', '--stokes', 'I'],
+              fresh + ['--cells', '09h_32MHz,23h_32MHz', '--stokes', 'I', '--lsts', '10h'],
+              ['search', '--tier', 'deep', '--cells', '09h_32MHz,23h_32MHz', '--stokes', 'I']):
+        assert backfill_key_of(a) is None, a
+    runs = ('/fast/gh/main/phase3/Run_P3S5', '/fast/gh/main/phase3/Run_P3S5.versions/work/Run_P3S5',
+            os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_P3S5'), CFG.serve.TWO_PORT_DIR, CFG.paths.PHASE3_ARCHIVE_ROOT)
+    for k in SWITCH_FORMS:
+        if k in CFG.paths.PRODUCTION_WRITES_ALLOWED:
+            continue
+        with allowance(key=k, committed=True):
+            for p in runs:
+                assert not CFG.run_writes_allowed(p), (k, p)
+
+
+def keys_for(name, sp, args):
+    """every key a parsed command has: each form of cli.PERHOUR_BACKFILLS asked alone (so an earlier one hides no later one),
+    the per-hour chain's and the audit's"""
+    out = {CLI._perhour_key(name, sp, args), CLI._audit_key(name, args)}
+    for k, v in CLI.PERHOUR_BACKFILLS.items():
+        with mock.patch.object(CLI, 'PERHOUR_BACKFILLS', {k: v}):
+            out.add(CLI._backfill_key(name, sp, args))
+    return out - {None}
+
+
+def test_a_command_has_one_key_and_never_another_tiers():
+    """Over every form of cli.PERHOUR_BACKFILLS (the 10-minute switch's and the deep switch's among them), every command of
+    the per-hour chain and the audit's form: one key, of the command's own step and tier. Every argument of a form is set to
+    another value in turn: a free one keeps the key, any other leaves no key. And no command at all can match two forms: each
+    two forms of one step differ in an argument that is free for neither."""
+    forms = CLI.PERHOUR_BACKFILLS
+    assert {'search:sublst:promote', 'catalog:sublst:allnights', 'catalog:sublst:omit-splice', 'catalog:sublst:regroup'} \
+        | set(SWITCH_FORMS) <= set(forms)
+    parsers = {n: parser_of(n) for n in {step for step, _form in forms.values()} | {a[0] for a in chain_commands()}}
+
+    def parsed(name, form):
+        a = parsers[name].parse_args(list(form))
+        a.step_argv = []
+        return a
+
+    def free_of(k):
+        return set(CLI.BACKFILL_FREE_ARGS) - set(CLI.BACKFILL_FIXED_ARGS.get(k, ())) | set(CLI.BACKFILL_KEY_FREE_ARGS.get(k, ()))
+    n_args, turned = 0, []
+    for k, (step, form) in forms.items():
+        sp, args = parsers[step], parsed(step, form)
+        assert k.split(':')[:2] == [step, args.tier] and keys_for(step, sp, args) == {k}, (k, keys_for(step, sp, args))
+        free, shown = free_of(k), CLI.BACKFILL_PRESENCE_ARGS.get(k, ())
+        for a in vars(args):
+            if a in ('epochs', 'step_argv'):
+                continue
+            other = parsed(step, form)
+            setattr(other, a, 'another value')
+            got = keys_for(step, sp, other)
+            if got != ({k} if a in free or a in shown else set()):
+                turned.append((k, a, sorted(got)))
+            n_args += 1
+        for t in {'deep', 'sublst', 'snapshot'} - {args.tier}:              # the same command of another tier
+            other = parsed(step, form)
+            other.tier = t
+            assert all(x.split(':')[1] == t for x in keys_for(step, sp, other)), (k, t, keys_for(step, sp, other))
+        other = parsed(step, form)
+        other.epochs = ITEM
+        assert not keys_for(step, sp, other) & set(forms), (k, 'with --epochs')
+    # the arguments that make a command another keyed one: --switch-to, and --audit beside --stages (an audit has stages of its
+    # own and refuses the names of another pass: audit_sublst.run)
+    assert sorted(turned) == [(f'catalog:sublst:{x}', 'audit', ['catalog:sublst:audit']) for x in (
+        'allnights', 'rebuild', 'tablefilter')] + [('serve:deep:switch', 'switch_to', ['serve:deep:switch-to'])], turned
+    assert n_args > 500, n_args
+    for k1, (step, f1) in forms.items():
+        for k2, (step2, f2) in forms.items():
+            if k1 < k2 and step == step2:
+                a1, a2 = vars(parsed(step, f1)), vars(parsed(step, f2))
+                shown = CLI.BACKFILL_PRESENCE_ARGS.get(k1, ()) + CLI.BACKFILL_PRESENCE_ARGS.get(k2, ())
+                assert any((a1[a] is not None) != (a2[a] is not None) if a in shown else a1[a] != a2[a]
+                           for a in set(a1) - free_of(k1) - free_of(k2)), (k1, k2, 'one command can match both')
+    for argv in chain_commands():
+        args = parsed(argv[0], argv[1:])
+        want = key_of(argv)
+        assert keys_for(argv[0], parsers[argv[0]], args) == ({want} if want else set()), argv
+        assert want is None or want in ('peelqa:epoch',) or want.split(':')[1] == args.tier, (want, argv)
+    assert keys_for('catalog', parsers['catalog'], parsed('catalog', ['--tier', 'sublst', '--audit', 'A1'])) == \
+        {'catalog:sublst:audit'}
+
+
+def test_a_deep_publish_key_needs_its_way_back():
+    """config.shared.check_deep_way_back, at every load of the configuration (paths.VALIDATE): a key that publishes the deep run
+    or its pages is entered only beside the two commands of its way back, --switch-to and --stages restore-pages, each with its
+    roots; and the commands a publish prints (lib/serve/retired.rollback) are exactly those two, open where they write."""
+    import shlex
+    import types
+    from exopipe.phase3.config import ConfigRefusal, shared
+    from exopipe.phase3.lib.serve import register, retired
+    from exopipe.phase3.core.record import Refusal
+    back = dict(shared.DEEP_WAY_BACK_ROOTS)
+    assert set(shared.DEEP_PUBLISH_KEYS) >= {'serve:deep:epoch', 'pages:deep:epoch', 'serve:deep:switch'}
+    assert not set(shared.DEEP_PUBLISH_KEYS) & set(back) and set(back) | {'serve:deep:switch'} <= set(CLI.PERHOUR_BACKFILLS)
+
+    def loads(entries):
+        """The refusal of the configuration with exactly these keys entered, else None (CFG.validate: every check of a load)."""
+        saved = CFG.paths.PRODUCTION_WRITES_ALLOWED
+        try:
+            CFG.paths.PRODUCTION_WRITES_ALLOWED = entries
+            CFG.validate()
+        except ConfigRefusal as e:
+            return str(e)
+        finally:
+            CFG.paths.PRODUCTION_WRITES_ALLOWED = saved
+    for k in shared.DEEP_PUBLISH_KEYS:
+        pub = {k: (CFG.paths.TRANSIENTS_ROOT,)}
+        why = loads(pub) or ''
+        assert f'paths.PRODUCTION_WRITES_ALLOWED: {k} is entered without its way back: ' + ', '.join(back) in why, (k, why)
+        for b in back:
+            rest = {x: r for x, r in back.items() if x != b}
+            for less in (rest, dict(rest, **{b: back[b][:1]}), dict(rest, **{b: ()})):           # not entered, or not every root
+                why = loads(dict(pub, **less)) or ''
+                assert f'without its way back: {b} must open {b}: {", ".join(back[b])}' in why, (k, b, why)
+        assert loads(dict(pub, **back)) is None, k
+    assert loads(back) is None and loads({'serve:deep:convert': ('/x',), 'catalog:deep:rejudge': ('/x',)}) is None
+    assert loads(CFG.paths.PRODUCTION_WRITES_ALLOWED) is None, 'the committed configuration'
+    plan, prev = types.SimpleNamespace(label='P3S5', parity=False), types.SimpleNamespace(vid='20261222T120000Z-adopted', run='/x')
+    with mock.patch.object(retired, 'applies', lambda parity: True), mock.patch.object(retired, 'fork_files', lambda R: ['x']):
+        printed = [shlex.split(c) for c in retired.rollback(plan, prev)]
+    assert [c[0] for c in printed] == ['exopipe3'] * 2 and [backfill_key_of(c[1:]) for c in printed] == list(back), printed
+    V = '/fast/gh/main/phase3/Run_P3S5.versions'       # where the pointer Run_P3S5 leads once the run is versioned (a guard resolves it)
+    writes = {'serve:deep:switch-to': (f'{V}/20261222T120000Z/Run_P3S5', f'{V}/{CFG.serve.COALESCE_SLOT_DIR}',
+                                       os.path.join(CFG.paths.TRANSIENTS_ROOT, '_records', 'serve')),
+              'serve:deep:restore-pages': (os.path.join(CFG.serve.TWO_PORT_DIR, CFG.serve.TWO_PORT_REGISTERED),
+                                           os.path.join(CFG.paths.TRANSIENTS_ROOT, '_records', 'serve'))}
+    entered = [k for k in shared.DEEP_PUBLISH_KEYS if k in CFG.paths.PRODUCTION_WRITES_ALLOWED]
+    for b, paths in writes.items():
+        for roots in [back] + ([{}] if entered else []):              # once a publish key is entered: as committed, too
+            with allowance(roots=roots, key=b, committed=True):
+                for p in paths:
+                    register.guard(p, 'the way back at')
+        with allowance(roots=back, key='serve:deep:epoch', committed=True):            # another command's key opens neither
+            for p in paths:
+                try:
+                    register.guard(p, 'the way back at')
+                except Refusal as e:
+                    assert 'G23' in str(e)
+                else:
+                    assert entered, (b, p)
 
 
 def test_the_install_lock_and_the_merge_log_under_ops():
@@ -1549,6 +1770,8 @@ TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_the_deep_search_uses_production_roots_only_when_all_are_open, test_the_deep_search_keys_as_entered,
          test_the_deep_photometry_key,
          test_the_deep_rebase_key,
+         test_the_deep_switch_keys, test_a_command_has_one_key_and_never_another_tiers,
+         test_a_deep_publish_key_needs_its_way_back,
          test_the_install_lock_and_the_merge_log_under_ops,
          test_an_injected_run_refuses, test_parity_is_unchanged_and_children_follow_the_parent,
          test_the_ten_minute_size_rule_of_the_chain, test_the_tenmin_allnights_key, test_the_tenmin_omit_splice_key,

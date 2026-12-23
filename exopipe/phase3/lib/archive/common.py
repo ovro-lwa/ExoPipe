@@ -163,9 +163,10 @@ def same_filesystem(src, dest):
     return os.stat(src).st_dev == os.stat(_existing_ancestor(dest)).st_dev
 
 
-def quarantine_move(src, dest, algo='md5', what='quarantine'):
+def quarantine_move(src, dest, algo='md5', what='quarantine', planned=None):
     """Move ``src`` to ``dest`` by rename (p3s5_quarantine_frames.py:58-67): G4 destination free, G3 same filesystem,
     checksum of the source BEFORE the move, G5 inode + size equal after it (else moved back and refused).
+    ``planned``: the plan's (bytes, checksum; '' = none taken) of the source - one that has changed since is not moved, refused.
     Returns (bytes, checksum, moved_at)."""
     if os.path.lexists(dest):
         raise Refusal(f'G4: {what} destination exists: {dest} - STOPPED')
@@ -175,6 +176,9 @@ def quarantine_move(src, dest, algo='md5', what='quarantine'):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     m = checksum(src, algo)
     s0 = os.stat(src)
+    if planned is not None and (s0.st_size != int(planned[0]) or (planned[1] and m != planned[1])):
+        raise Refusal(f'{src} changed between the plan and the move: {planned[0]} bytes, {algo} {planned[1] or "not taken"}; now '
+                      f'{s0.st_size}, {m} - not moved; STOPPED')
     os.rename(src, dest)
     s1 = os.stat(dest)
     if (s1.st_ino, s1.st_size) != (s0.st_ino, s0.st_size):
@@ -356,7 +360,7 @@ def write_csv(path, columns, rows):
 class CsvAppender:
     """Append rows to a manifest, one row per move, flushed and fsynced before the next move (a refusal mid-unit leaves
     every completed move recorded, so a rollback can undo a partial unit). Header written when the file is new; an existing
-    file must carry the same header."""
+    file must carry the same header and end with a whole line (else the next row would join a row that was cut short)."""
 
     def __init__(self, path, columns):
         self.path, self.columns = path, list(columns)
@@ -366,6 +370,10 @@ class CsvAppender:
             have, _ = read_csv(path)
             if have != self.columns:
                 raise Refusal(f'manifest {path} has columns {have}, expected {self.columns} - not appended')
+            with open(path, 'rb') as fh:
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b'\n':
+                    raise Refusal(f'manifest {path} ends in the middle of a row (its writer was stopped) - not appended')
         self.f = open(path, 'a', newline='')
         self.w = csv.DictWriter(self.f, fieldnames=self.columns, extrasaction='ignore')
         if new:

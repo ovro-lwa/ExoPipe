@@ -167,7 +167,8 @@ def test_item1_narrow_cutover_allowance():
                for st in sts}       # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (planned keys)
     backfill = set(CLI.PERHOUR_BACKFILLS)      # one-time backfills a per-hour step needs (cutover rows)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= ({'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5',
-                                                        'archive:search_deep'}      # the deep search's launch file (12-15)
+                                                        'archive:search_deep',      # the deep search's launch file (12-15)
+                                                        'peelqa:epoch'}             # the closing step before the email (12-23)
                                                        | perhour | backfill)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) <= set(CFG.paths.PRODUCTION_WRITES_ALLOWED)
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('frames:sublst:epoch') == (
@@ -187,6 +188,7 @@ def test_item1_narrow_cutover_allowance():
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), '/fast/gh/main/phase3/sublst_heavy.lock')
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('photometry:deep:epoch') == (                    # checked on 10h 2026-12-12
         os.path.join(CFG.photometry.OUT_ROOT['deep'], 'Run_P3S5'),)
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('peelqa:epoch') == (CFG.paths.PEEL_QA_ROOT,)        # the email's closing step, 12-23
     deep = (CFG.paths.COADD_SB_ROOT, CFG.masters.DEEP_GEN_ROOT)                                            # entered 12-14
     for k in ('masters:deep:epoch', 'flow:deep:epoch', 'masters:deep:build-stats', 'masters:deep:provisional-identity'):
         assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get(k) == deep, k
@@ -194,7 +196,7 @@ def test_item1_narrow_cutover_allowance():
         os.path.join(CFG.paths.SUBLST_ROOT, 'search_B'),)                                                  # 12-14
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('search:deep:epoch') == (                                # 12-15
         '/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5', '/fast/gh/main/phase3/p3s5_staging/attempts',
-        CFG.paths.PHASE3_ARCHIVE_ROOT)
+        CFG.paths.PHASE3_ARCHIVE_ROOT, os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine'))         # + the quarantine
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('archive:search_deep') == (
         os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine'),)                                       # 12-15
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES.get('frames:sublst:epoch') == (

@@ -35,11 +35,10 @@ counts the rows of the served main pages, of both samples, that stay and that le
 bands), and an old link is answered with where its source was when the page was retired (placements, registry_pages), from the
 same judgement.
 
-THE WAY BACK is two steps, printed by the publish (rollback): the Python call versions.switch names the version served
-before again (no command does; the labels posted since then stay on the version left), and `serve --tier deep --run <run>
---stages restore-pages` (deep.restore_stage) registers the former entries of the retired pages and of their main pages, which
-register._retire keeps in retired_pages.json. The first is possible while retention keeps that version
-(serve.RUN_VERSIONS_KEEP).
+THE WAY BACK is two commands, printed by the publish (rollback): `serve --tier deep --run <run> --switch-to <version id>`
+(deep.switch_to) names the version served before again, with the labels posted since then, and `--stages restore-pages`
+(deep.restore_stage) registers the former entries of the retired pages and of their main pages, which register._retire keeps
+in retired_pages.json. The first is possible while retention keeps that version (serve.RUN_VERSIONS_KEEP).
 """
 import csv
 import glob
@@ -150,12 +149,11 @@ def fork_files(U):
 
 
 def rollback(plan, prev):
-    """[the steps that take a deep publish back to ``prev``, the version it replaced] (module text): the second one only
+    """[the commands that take a deep publish back to ``prev``, the version it replaced] (module text): the second one only
     when that version holds the retired pages' products."""
-    return [f'the Python call versions.switch({plan.U!r}, versions.Version({prev.root!r}, {prev.vid!r}, {prev.name!r})) '
-            f'of exopipe.phase3.lib.serve (no command does it; the labels posted since this publish stay on the version left)'
-            ] + ([f'exopipe3 serve --tier deep --run {plan.label} --stages restore-pages'] if applies(plan.parity)
-                 and fork_files(prev.run) else [])
+    cmd = f'exopipe3 serve --tier deep --run {plan.label}'
+    return [f'{cmd} --switch-to {prev.vid}'] + ([f'{cmd} --stages restore-pages'] if applies(plan.parity)
+                                                and fork_files(prev.run) else [])
 
 
 def leftovers(R):

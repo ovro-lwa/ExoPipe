@@ -177,6 +177,21 @@ class World:
         raise AssertionError('not refused')
 
 
+def conflict(w, sid, verdicts=(dict(judge_confidence='real', source='A'), dict(judge_confidence='FP', source='B'))):
+    """a merge-conflict record of the served run w under the id sid (Stokes V)"""
+    os.makedirs(f'{w.run}/judgements_V', exist_ok=True)
+    with open(f'{w.run}/judgements_V/{GS.MERGE_CONFLICTS}', 'a') as f:
+        f.write(json.dumps(dict(ts='2026-12-01T00:00:00Z', origin='carry', source_id=sid, group_identity_id='', verdicts=[
+            dict(dict(judge_fp_reason='', judge_fp_reason_2='', judge_note='', source='', identity='', ts=''), **v)
+            for v in verdicts])) + '\n')
+
+
+def conflicts_of(w):
+    """[(page id, its verdicts)] of the conflict records of the new version"""
+    with open(f'{w.B}/judgements_V/{GS.MERGE_CONFLICTS}') as f:
+        return [(r['source_id'], sorted(v['judge_confidence'] for v in r['verdicts'])) for r in map(json.loads, f)]
+
+
 def verdicts(state):
     return {n: (r['judge_confidence'], r['judge_fp_reason'], r.get('carried_by_position')) for n, r in state.items()}
 
@@ -417,6 +432,91 @@ def test_labels_between_the_carry_and_the_switch():
     assert (w.counts['judgements_V']['real_unmatched'], w.counts['judgements_V']['unmatched']) == (1, 1), w.counts
     w.between('V', [lost])
     assert sum(o[0] == 'J1300+1000' for o in outcomes(w.report('V'))) == 1 and set(w.state('V')) == {'J0922+5039'}
+
+
+def test_conflicts_beside_placed_labels():
+    """an unsettled conflict record and labels placed by position in one labels directory: the seed carries both, also where
+    there is no journal; the switch's question writes nothing and still refuses a real label; the append writes the record
+    once"""
+    carried = conflicts_of
+    placed = {'J0922+5039': ('probably-real', 'low-significance', 'J0922+5038')}
+    both = [('J1048+3524', ['FP', 'real'])]
+    lost = label('J1300+1000', 'real', '', '195.0', '10.0')
+    w = World(V=[V1])
+    conflict(w, 'J1048+3524')
+    w.seed()
+    assert verdicts(w.state('V')) == placed and carried(w) == both, (w.state('V'), carried(w))
+    # no label since the carry: the question passes, the append repeats neither the label nor the record
+    assert w.asked('V', []) == ''
+    w.between('V', [])
+    assert verdicts(w.state('V')) == placed and carried(w) == both, (w.state('V'), carried(w))
+    # a conflict record and a real label that reaches nothing, both since the carry: the question refuses for the label
+    conflict(w, 'J1049+3540')
+    assert w.asked('V', []) == '' and 'J1300+1000 (real)' in w.asked('V', [lost])
+    w.between('V', [retract('J1300+1000')])
+    assert carried(w) == both + [(n, ['FP', 'real']) for n in ('J1047+3527', 'J1049+3545')], carried(w)
+    # a labels directory with a conflict record and no journal
+    w = World()
+    os.remove(f'{w.run}/judgements_V/judgements.jsonl')
+    conflict(w, 'J1048+3524')
+    w.seed()
+    assert carried(w) == both and w.marks['judgements_V'] == 0 and w.state('V') == {}, (carried(w), w.marks)
+    maps = journals.sublst_carry_maps(w.run, w.B)
+    assert set(maps) == {'V'} and not any(journals.sublst_carry_between(w.run, w.B, w.marks, maps=maps, check=True).values())
+
+
+def test_a_conflict_whose_row_was_renamed():
+    """a conflict record kept under a former name goes with the label of that name to its page row: none of its verdicts is
+    carried as the source's. One that lists a real-type verdict and reaches nothing refuses, as such a label does, in the
+    carry and in the switch's question; both ways out of the refusal work"""
+    of_v1 = dict(judge_confidence='probably-real', judge_fp_reason='low-significance', source='J0922+5038', ts=V1['ts'])
+    two = [of_v1, dict(judge_confidence='FP', judge_fp_reason='bilobe', source='X', ts='2026-11-20T00:00:00Z')]
+    w = World(V=[V1])
+    conflict(w, 'J0922+5038', two)
+    w.seed()
+    assert w.state('V') == {} and conflicts_of(w) == [('J0922+5039', ['FP', 'probably-real'])], (w.state('V'), conflicts_of(w))
+    assert ('J0922+5038', 'old merge conflict placed on page row J0922+5039 by its position') in outcomes(w.report('V'))
+    # the same when the label was taken back: its lines still tell the position; and two records of one row are one
+    w = World(V=[V1, retract('J0922+5038')])
+    conflict(w, 'J0922+5038', two[1:])
+    conflict(w, 'J0922+5039', two[:1])
+    w.seed()
+    assert w.state('V') == {} and conflicts_of(w) == [('J0922+5039', ['FP', 'probably-real'])], (w.state('V'), conflicts_of(w))
+    # a record that has no row: with a real-type verdict it refuses, without one it is reported
+    lost = 'old merge conflict reached no new detection'
+    for conf in ('real', 'probably-real', 'lean-real'):
+        w = World(V=[V1])
+        conflict(w, 'J1300+1000', [dict(judge_confidence=conf), dict(judge_confidence='FP')])
+        why = w.refused('V')
+        assert f'1 real-type judgement(s)' in why and f'J1300+1000 ({conf}|FP): {lost}' in why, why
+        assert GS.WAYS_OUT + GS.WAYS_OUT_CONFLICT in why, why
+    conflict(w, 'J1300+1000', [])                                               # RETRACT it
+    w.seed()
+    assert ('J1300+1000', lost) in outcomes(w.report('V')) and conflicts_of(w) == []
+    w = World(V=[V1])
+    conflict(w, 'J1300+1000')
+    assert 'J1300+1000' in w.refused('V')
+    conflict(w, 'J1048+3524')                                                   # MOVE it
+    conflict(w, 'J1300+1000', [])
+    w.seed()
+    assert conflicts_of(w) == [('J1048+3524', ['FP', 'real'])]
+    w = World(V=[V1])
+    conflict(w, 'J1300+1000', [dict(judge_confidence='FP'), dict(judge_confidence='unsure')])
+    w.seed()
+    assert ('J1300+1000', lost) in outcomes(w.report('V')) and conflicts_of(w) == []
+    assert GS.WAYS_OUT_CONFLICT not in World(V=[label('J1300+1000', 'real')]).refused('V')
+    # the detection of its page row left: the refusal says why it did
+    gone = 'V1_07h_2025-01-06T03_27MHz_0182'
+    w = World(V=[V1], drop=(gone,))
+    conflict(w, 'J1048+3524')
+    why = w.refused('V')
+    assert f'J1048+3524 (real|FP): {lost}' in why and f' - page row J1048+3524: {gone} reason not read (' in why, why
+    # written since the carry, with no label line: the switch's question refuses, the append after the switch reports
+    w = World(V=[V1]).seed()
+    conflict(w, 'J1300+1000')
+    assert f'J1300+1000 (real|FP): {lost}' in w.asked('V', [])
+    w.between('V', [])
+    assert w.counts['judgements_V']['conflicts_lost'] == 1 and ('J1300+1000', lost) in outcomes(w.report('V'))
 
 
 def test_rows_without_a_position():

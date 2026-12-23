@@ -351,10 +351,9 @@ number of appended detections in the placed page runs equals the number the grou
 Open on 2026-12-22: no key for this step is entered. PR #265 brings `serve:sublst:replace`, with guards on each write. It
 allows `--set search_sublst.SIZE_RULE` under the key, which must go now that the config key has ended.
 
-Precondition: PR #321 (branch rf/v2-deep-switch-keys) is merged and part of the switch commit. It was reviewed on 2026-12-22
-(merge after small fixes) and was not merged yet. Without it the page-index tests of the serve step, folders_cover_catalogs and
-records_current, look for the 10-minute catalogs where only the deep tier has them, so they fail on every 10-minute version.
-Content test, read-only on the served version, with the switch commit's code (all three lines must begin with "(True"):
+Precondition: the switch commit holds PR #321, which v2 has since 2026-12-23 (merge 25c1fb17). Without it the page-index tests
+of the serve step, folders_cover_catalogs and records_current, look for the 10-minute catalogs where only the deep tier has
+them, so they fail on every 10-minute version. Content test, read-only on the served version, with the switch commit's code (all three lines must begin with "(True"):
 
     EXOPIPE3_SITE=/lustre/gh/main/exopipe_ops/exopipe3_site.py python3 -c "
     from exopipe.phase3.lib.serve import tests as T
