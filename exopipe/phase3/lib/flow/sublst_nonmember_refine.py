@@ -60,7 +60,13 @@ Failure modes (exit 2 = refused; every gate is checked before anything is moved 
   N-1..N-10  as the arm-A unit; N-5 = the night IS a member of an installed window Master: the batch stage `refine` -
          checked first, the unit ends NO-INPUT (exit 3; Gregg 2026-11-13: a member night's 10-minute products stay the
          batch chain's), its record names the member windows (meta master_member).
-  N-11   a Stokes V window stack of the night without the night's Stokes I stack of the window (nothing registers it).
+  N-11   withdrawn 2026-12-24: a Stokes V window stack of the night without the night's Stokes I stack of the window (every
+         Stokes I frame of the window refused by the stack's admission, some Stokes V frames used) refused the whole
+         subband. The window is now left out, as in the batch stage, whose aligner runs over the nights with a Stokes I
+         stack only (phase3_sublst_refine.py, `todo`), and as the verdict's model owes no residual there
+         (tests.sublst_model, `expected`). A Stokes I stack that is missing although frames were used is N-4's refusal.
+         The unit's record names the window (meta 'refine' windows_left: 'i-stack', and a note); the log has no line for
+         it, as the batch stage writes none.
   N-12   the residuals the unit would write are not the ones the verdict's independent model owes, or the weighted
          nights of an installed Master's weights record differ from the model's count (a member night's stacks moved
          away, or the frozen weights changed since the Masters were installed): the verdict would refuse the residuals.
@@ -200,7 +206,8 @@ def windows_to_align(a):
     flow of the same window (the I flow registers V; refine.py:137-141). Kinds of a window that is left out:
       'no-master'  no installed window Master of this Stokes and window (the window Masters' stage wrote none);
       'i-window'   Stokes V whose Stokes I window has no installed Master (production: the V window is refused);
-      'i-stack'    Stokes V whose Stokes I window has a Master but the NIGHT has no Stokes I stack there (gate N-11)."""
+      'i-stack'    Stokes V of a window where the NIGHT has no Stokes I stack: its admission used no Stokes I frame there.
+                   Left out for this night only, as in the batch stage (it aligns the nights with a Stokes I stack)."""
     items = {(it['S'], it['k']): it for it in a['items']}
     ks = sorted(k for (S, k), it in items.items() if S == 'I' and not it['refuse'])
     left = {}
@@ -210,6 +217,16 @@ def windows_to_align(a):
         elif k not in ks:
             left[(S, k)] = 'i-window' if ('I', k) in items else 'i-stack'
     return ks, items, left
+
+
+def i_refusals(base, lst, cell, sb, k):
+    """Why the stack's admission used no Stokes I frame of window k, in words: '15 noise-outlier, 2 blank'."""
+    import csv
+    from collections import Counter
+    from exopipe.phase3.lib.masters import tier_sublst as TS
+    with open(TS.stack_products(base, lst, cell, sb, 'I')['admission'], newline='') as f:
+        why = Counter(r['refused'] or 'no reason given' for r in csv.DictReader(f) if r['window'] == str(k))
+    return ', '.join(f'{n} {w}' for w, n in why.most_common()) or 'no frame of the window in the cube'
 
 
 def window_line(sb, S, k, kind):
@@ -366,10 +383,6 @@ def assess(run, base, lst, night, sb):
     if not ks:
         return (f'N-7: {lst}_{night} {sb}: no window of the night has a Stokes I stack with an installed Stokes I window '
                 f'Master ({len(a["items"])} window stack(s))'), a
-    orphan = sorted(k for (S, k), kind in left.items() if kind == 'i-stack')
-    if orphan:
-        return (f'N-11: {lst}_{night} {sb}: Stokes V window stack(s) w{",".join(map(str, orphan))} without the night\'s '
-                f'Stokes I stack of the window: no flow registers them (the stack stage writes both Stokes of a window)'), a
     # N-12: what the verdict will judge, before the GPU work and before anything is moved - the residuals this unit
     # writes against the independent model's (the stack listing of every night and the frozen weights NOW), and the
     # LOONCOAD each residual will carry (the Master's weights record) against the model's count
@@ -443,7 +456,7 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
     timing = {}                                           # seconds per phase of this unit, in its record (meta 'refine')
     SS.drift_guard(u.note)
     # ---- every gate, before anything is moved or written: the arm-A unit's on the same stack and installed Masters,
-    #      N-11 and N-12, then the GPU, its lock, the scratch root, the aligner's interpreter, G-C5 and the log ----------
+    #      N-12, then the GPU, its lock, the scratch root, the aligner's interpreter, G-C5 and the log ----------
     member = NM.member_unless_excluded(base, lst, sb, night)
     if member:                                            # N-5 first: no-input, the batch chain's (Gregg 2026-11-13)
         u.meta['master_member'] = [list(x) for x in member]
@@ -458,6 +471,11 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
         raise Refusal(why)
     u.set_admitted([f'{night}/{sb}'])
     ks, items, left = windows_to_align(a)
+    for (S, k), kind in sorted(left.items()):
+        if kind == 'i-stack':
+            u.note(f'{S} w{k}: no residual - the night has no Stokes I stack of the window (its admission used no Stokes I '
+                   f'frame there: {i_refusals(base, lst, cell, sb, k)}), so no flow registers Stokes V; the batch stage '
+                   f'leaves such a window out too')
     why, g, lock, scratch, x2, log, _old = early_gates(args, run, lst, sb, night)
     if why:
         raise Refusal(why)
@@ -604,7 +622,8 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
                           f'e.g. {os.path.basename(failed[0]["path"])}: {failed[0]["name"]} '
                           f'({failed[0].get("detail") or failed[0].get("value")})')
         timing['verdict'] = round(time.time() - t0 - sum(timing.values()), 1)
-        window_lines = [window_line(sb, S, k, kind) for (S, k), kind in sorted(left.items())]
+        # REFUSED-WINDOW lines are about every night; a window without this night's Stokes I stack gets none (batch: none)
+        window_lines = [window_line(sb, S, k, kind) for (S, k), kind in sorted(left.items()) if kind != 'i-stack']
         final, markers = merge_log(log, lst, sb, night, window_lines + night_lines)
     except BaseException as e:
         # a unit that is refused or fails here leaves NO residual of its own behind (the wideband, tree and search stages
