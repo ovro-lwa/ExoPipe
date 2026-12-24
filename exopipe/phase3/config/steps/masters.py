@@ -554,7 +554,8 @@ class masters_sublst(_Section):
     WINDOW_SAMPLE_TEST = dict(n=3, seed='')   # sublst_reserve_test_windows.py --n / --seed defaults (its :23)
     # Per-file tolerances. Window ones are those of test (a) (sublst_reserve_test_windows.py:67-68, :98, :112-115): frame time
     # 1e-3 s, MJD-MID 1e-8 d, pixel factor vs the Master's 1e-9, FLUXDC vs the I record 1e-12; noise_rel: NOISEMED vs
-    # median(admission noise_jyb) / FLUXDC x B (the CSV keeps 6 significant digits). The LOO identity (new, pure): residual =
+    # median(admission noise_jyb) / FLUXDC x B (the CSV keeps 6 significant digits; that rounding moves the weighted MJD-MID by
+    # at most 0.38 ms = 4.3e-9 d in 708 windows, 2026-12-24). The LOO identity (new, pure): residual =
     # stack - (M W - w a) / (W - w) on pixels finite in stack and Master, within tol_rms x the residual's robust rms, on at
     # least frac_min of them (Jupiter-masked pixels differ by construction; measured on 09h 18 MHz: impl note).
     WINDOW_TEST_TOL = dict(time_s=1e-3, mjd_d=1e-8, factor=1e-9, fluxdc=1e-12, noise_rel=1e-5)
