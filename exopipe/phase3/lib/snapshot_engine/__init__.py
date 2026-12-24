@@ -78,6 +78,11 @@ The pin (PIN_COMMIT / PIN_BLOBS below)
   (a planet's position now changes per minute; the pixel cache keys on the position, so products stay identical to
   production's). No other pinned file changed between the two commits, and clv15 HEAD (b2a381b on 2026-12-18) holds the same
   blobs. photometry_cutouts.PLANET_EPHEM_QUANTUM_MIN follows (1 minute).
+  clv15 8b4139f (2026-12-24) = 0cac4e9 plus production's later commit to one pinned file, ported the same day:
+  phase3_snapshot_cube.py refuses to write, and fails to verify, a cube holding two frames of one integration (one DATE-OBS;
+  FINDING-20261224-SNAPSHOT-CUBES-33-HOLD-THE-SAME-INTEGRATIONS-TWICE: 66 cubes of 16 cells written before the frame list kept
+  one Phase 1 run's frame per integration). The hunks are production's, verbatim; no other pinned file changed between the two
+  commits. The content test snapshot_cube (lib/frames/tests_snapshot.py) makes the same check on the archived cube.
   PIN_BLOBS holds the git blob id of every ported file at the pin commit. Production keeps moving: tests/test_snapshot_engine.py
   reports every pinned file production has changed since (one explicit failure naming what to port), as tests/production_pin.py
   does for the ops ports. Moving the pin is a port round.
@@ -94,13 +99,13 @@ This module itself is import-safe and holds only the pin; nothing here is import
 """
 
 CLV15_REPO = '/lustre/gh/main/clv15'
-PIN_COMMIT = '0cac4e9832743776251f2b188dc55f914f876944'
+PIN_COMMIT = '8b4139f7d9221ce468f79db5c36e2d204ac76c81'
 PIN_BLOBS = {
     'phase3_snapshot_search.py': 'aec1a4b61cb3541c488ce5ef8e9170f0c8f313d3',
     'phase3_snapshot_group_search.py': '51675633dd061a13a10b6eb2ecfdbcc5fb7a4b48',
     'phase3_snapshot_cutouts.py': '65314d9a75d48f8c35c7dd2f4a6d37af61212b41',
     'phase3_snapshot_lightcurves.py': '8159e9eaa753ef33592df83eb5ff49d8d82a258f',
-    'phase3_snapshot_cube.py': '719edc7b41fd2a7c36c9ab832ce51e1c29375c15',
+    'phase3_snapshot_cube.py': '8a113180ac0ccd6e362b644555c306ef74e05845',
     'phase3_snapshot_frame_movie.py': '7e38901d7bbb5801576518e9c4925a23ae681c58',
     'phase3_snapshot_flow_movie.py': '0407eb749f1e2fd34329d9f41a4ad8a40873572c',
     'phase3_snapshot_flow.py': 'ff7c35eb50ce120a71a68cf4f94f4ca19b0e21be',

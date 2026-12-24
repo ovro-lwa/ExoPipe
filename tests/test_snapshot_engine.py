@@ -40,7 +40,9 @@ the same property on synthetic inputs, so CI catches a change that breaks it:
      cached per (body, minute), for both time formats, so the positions of a cube's frames do not depend on the order a process
      meets them in; two minutes of one 10-minute bucket are two entries;
  13. clv15 dcc2471: the light-curve extract of an excluded cell-band exits 3 before it reads anything or creates its output
-     directory (the light-curve module imports unported clv15 modules, so its extract is executed from source with stubs).
+     directory (the light-curve module imports unported clv15 modules, so its extract is executed from source with stubs);
+ 14. clv15 8b4139f (one frame per integration): write refuses a stage holding two frames of one DATE-OBS and leaves no cube,
+     verify fails a cube holding one twice, and so does the content test snapshot_cube.
 Run: python tests/test_snapshot_engine.py   (or under pytest). On the cluster run it ALSO under the engine's own interpreter
 (site PYTHON['py36'], numpy 1.19.2): numpy's result dtype for an all-NaN first row differs between numpy versions, and a row
 median with the wrong rule is caught only where the engine actually runs (mutation-checked 2026-11-11: results applied out
@@ -592,6 +594,74 @@ def test_cube_writer_arrays_equal_the_stacked_form():
             assert hl['FLOW'].data.shape == (n, 3, 4, 2)
 
 
+def test_cube_holds_one_frame_per_integration():
+    """Two Phase 1 runs of an hour give one integration two file-name times and one DATE-OBS (66 archived cubes held both,
+    2026-12-24). write refuses such a stage; verify and the content test snapshot_cube fail such a cube; the same stage and
+    cube with distinct DATE-OBS pass all three."""
+    import argparse
+    import contextlib
+    import io
+    from astropy.io import fits
+    from exopipe.phase3.lib.frames import tests_snapshot as TS
+    rng = np.random.RandomState(20261224)
+    cell, n = '04h_2024-12-19', 4
+
+    def stage(d, dobs):
+        os.makedirs(d)
+        for k, dob in enumerate(dobs):
+            raw = os.path.join(d, '18MHz-Clean-Snapshot-20241219_0400%02d-image.fits' % (10 * k))
+            open(raw, 'wb').write(b'raw frame')
+            h = fits.Header()
+            h['DATE-OBS'], h['FLOWREF'] = dob, 'I_deep_Taper_R0_18MHz.fits'
+            h['FLOWED'] = (True, 'registered to the master')
+            fits.writeto(raw[:-5] + '_flowed.fits', rng.normal(0, 1, (12, 16)).astype(np.float32), h)
+
+    def write(d, out):
+        return CU.write(argparse.Namespace(stage=d, cell=cell, subband='18MHz', stokes='I', flows=os.path.join(d, 'flows'),
+                                           out=out, quant=CU.QUANT))
+
+    def verify(cube, d):
+        o = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(o):
+                CU.verify(argparse.Namespace(cube=cube, stage=d))
+        except SystemExit as e:
+            return e.code, o.getvalue()
+        return None, o.getvalue()
+    good = ['2024-12-19T04:00:%02d.9' % (10 * k) for k in range(n)]
+    twice = good[:2] + [good[1]] + good[3:]
+    keep, CU.comp_hdu = CU.comp_hdu, (lambda f, cube, header, quant: f.ImageHDU(data=cube, header=header, name='FRAMES'))
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            sg, sd, out = os.path.join(d, 'good'), os.path.join(d, 'twice'), os.path.join(d, 'out')
+            stage(sg, good); stage(sd, twice)
+            try:
+                write(sd, os.path.join(d, 'out_twice'))
+            except SystemExit as e:
+                assert 'REFUSED' in str(e.code) and 'same integration' in str(e.code) and twice[2] in str(e.code), e.code
+            else:
+                raise AssertionError('write took two frames of one integration')
+            left = [f for _, _, fs in os.walk(os.path.join(d, 'out_twice')) for f in fs]
+            assert not left, f'the refused write left {left}'
+            cube = write(sg, out)
+            rc, o = verify(cube, sg)
+            assert rc == 0 and 'mismatches=0' in o, (rc, o)
+            msgs = TS._cube_checks(cube)[0]
+            assert not any('integration' in m for m in msgs), msgs
+            # the same cube holding frame 1's integration twice (its FRAME_TABLE header and the staged frame agree, so the
+            # repeat is the only fault verify can find)
+            b = open(cube, 'rb').read()
+            assert b.count(good[2].encode()) == 1, 'the DATE-OBS of frame 2 is not once in the file'
+            open(cube, 'wb').write(b.replace(good[2].encode(), good[1].encode()))
+            fits.setval(os.path.join(sg, '18MHz-Clean-Snapshot-20241219_040020-image_flowed.fits'), 'DATE-OBS', value=good[1])
+            rc, o = verify(cube, sg)
+            assert rc == 1 and 'HELD TWICE' in o and 'mismatches=1' in o, (rc, o)
+            msgs = TS._cube_checks(cube)[0]
+            assert any('1 integration(s) held more than once' in m and good[1] in m for m in msgs), msgs
+    finally:
+        CU.comp_hdu = keep
+
+
 def test_cube_dither_seed_comes_from_the_data():
     """The lossy compression of FRAMES takes the seed of its dither from the data, not from the clock (2026-11-12, ledger
     R-GREGG-20261112-CUBE-DITHER-SEED-FROM-THE-DATA), so the same frames give the same cube, byte for byte.
@@ -809,7 +879,7 @@ TESTS = [test_row_medians_equal_numpy, test_detect_is_the_serial_loop_for_every_
          test_member_cube_reader_carries_the_factor,
          test_cutouts_are_identical_for_every_thread_count,
          test_movie_frames_binned_identically_for_every_thread_count, test_cube_writer_arrays_equal_the_stacked_form,
-         test_cube_dither_seed_comes_from_the_data, test_planet_position_per_minute_independent_of_order,
+         test_cube_holds_one_frame_per_integration, test_cube_dither_seed_comes_from_the_data, test_planet_position_per_minute_independent_of_order,
          test_lightcurves_refuse_an_excluded_cell_band, test_production_pin]
 
 
