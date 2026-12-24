@@ -94,6 +94,7 @@ def library():
 
 class Tree:
     """One test's Phase 1 runs, Phase 2 logs, exclusion table and output root, with the step pointed at them."""
+    last_second = None                                        # the second in which the last run of this process ended
 
     def __init__(self, bands=(), run=RUN):
         self.d = tempfile.mkdtemp(dir=SCRATCH)
@@ -156,9 +157,14 @@ class Tree:
     def go(self, *more, item=ITEM):
         """Run the step as the chain does; returns (exit code, what it printed)."""
         self.read.clear()
+        # a run is named by its step, second, host and process: two runs of this one process within a second would share
+        # superseded/<run id>/, where nothing is moved over an earlier file (the hour's runs are separate processes)
+        while int(time.time()) == Tree.last_second:
+            time.sleep(0.02)
         text = io.StringIO()
         with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
             rc = cli.main(['peelqa', '--epochs', item, '--cores', 'none', '--out', self.out] + list(more))
+        Tree.last_second = int(time.time())                   # no run named so far can carry a later second
         self.text = text.getvalue()
         return rc
 

@@ -86,5 +86,5 @@ def run(args, run):
         rec, u = stages.measure_hour(run, item, entries, where, hour_dir)
         d = rec['diffractive_scale'] or {}
         print(f'{item}: {u.status}; {rec["n_measurements"]} of {len(entries)} subbands measured; '
-              + (d.get('status_text') or d.get('refused') or rec['reason'] or rec['status']), flush=True)
+              + (d.get('status_text') or d.get('refused') or rec.get('reason') or u.reason or rec['status']), flush=True)
     return record.EXIT_DONE if run.dry_run else run.exit_code()
