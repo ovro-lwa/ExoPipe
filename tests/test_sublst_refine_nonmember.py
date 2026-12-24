@@ -554,10 +554,10 @@ def _refuse(text):
     return f
 
 
-def _i_window_gone(t, sb, k, admitted):
+def _i_window_gone(t, sb, k, admitted, in_record=False):
     """The night's Stokes I stack of window k does not exist. admitted=False: as the stacker leaves it when its admission
     refuses every Stokes I frame of the window (no window file, used=0 rows, a stack record without the window);
-    admitted=True: the file is lost although frames were used."""
+    admitted=True: the file is lost although frames were used, and the stack record names it still (in_record) or not."""
     import csv
     w = t.window(sb, 'I', k)
     for p in (w, w[:-5] + '_nframes.fits', w[:-5] + '_pb.fits'):
@@ -574,6 +574,8 @@ def _i_window_gone(t, sb, k, admitted):
             o = csv.DictWriter(f, fieldnames=list(rows[0]))
             o.writeheader()
             o.writerows(rows)
+    if in_record:
+        return
     rp = record.record_path(t.root, 'frames', F.TS.stack_unit_name(LST, NEW, sb))
     rec = json.load(open(rp))
     rec['outputs'] = [o for o in rec['outputs'] if o['path'] != os.path.abspath(w)]
@@ -597,7 +599,8 @@ def test_a_v_window_without_the_nights_i_stack_is_left_out():
         assert sorted(o['path'] for o in u.outputs) == want and [p for p in s.on_disk() if '/18MHz/' in p] == want
         assert os.path.exists(t.window('18MHz', 'V', 0))                      # the Stokes V stack itself stays
         assert u.meta['refine']['windows_left'] == {'V w0': 'i-stack'} and u.meta['refine']['windows'] == [1, 2, 3]
-        assert [n for n in u.notes if n.startswith('V w0: no residual') and 'no Stokes I stack' in n], u.notes
+        assert [n for n in u.notes if n.startswith('V w0: no residual') and '(its admission used no Stokes I frame there: '
+                '5 noise-outlier)' in n], u.notes
         assert u.meta['verdict']['expected'] == 6 and u.meta['verdict']['missing'] == 0
         # the log: no REFUSED line (one would be read as a refusal of the window for every night, or of a flow)
         assert open(s.log('18MHz')).read().splitlines() == [
@@ -605,12 +608,14 @@ def test_a_v_window_without_the_nights_i_stack_is_left_out():
             f'SUBLST-REFINE {LST} 18MHz aligned=3 refused=0 refused_rule=0 refused_night=0']
         assert s.unit(r, '73MHz').status == 'done' and len(s.on_disk()) == 6 + 8
     # the Stokes I stack is lost although its frames were used: refused, with or without the stack record naming it
-    with stage() as s:
-        _i_window_gone(s.t, '18MHz', 0, admitted=True)
-        r = s.run(sbs=['18MHz'])
-        u = s.unit(r, '18MHz')
-        assert u.status == 'refused' and 'N-4' in u.reason and 'disagree' in u.reason, (u.status, u.reason)
-        assert not s.calls and not s.on_disk()
+    for in_record in (False, True):
+        with stage() as s:
+            _i_window_gone(s.t, '18MHz', 0, admitted=True, in_record=in_record)
+            r = s.run(sbs=['18MHz'])
+            u = s.unit(r, '18MHz')
+            assert u.status == 'refused' and 'N-4' in u.reason, (u.status, u.reason)
+            assert ('the stack record lists 4 Stokes I window(s), 3 are on disk' if in_record else 'disagree') in u.reason, u.reason
+            assert not s.calls and not s.on_disk()
 
 
 def test_a_night_in_every_subband_master_ends_no_input():

@@ -219,6 +219,16 @@ def windows_to_align(a):
     return ks, items, left
 
 
+def i_refusals(base, lst, cell, sb, k):
+    """Why the stack's admission used no Stokes I frame of window k, in words: '15 noise-outlier, 2 blank'."""
+    import csv
+    from collections import Counter
+    from exopipe.phase3.lib.masters import tier_sublst as TS
+    with open(TS.stack_products(base, lst, cell, sb, 'I')['admission'], newline='') as f:
+        why = Counter(r['refused'] or 'no reason given' for r in csv.DictReader(f) if r['window'] == str(k))
+    return ', '.join(f'{n} {w}' for w, n in why.most_common()) or 'no frame of the window in the cube'
+
+
 def window_line(sb, S, k, kind):
     """The log line of a window that is left out for EVERY night (production's REFUSED-WINDOW forms, refine.py:135-140,
     with the suffix exopipe_ops/sublst_refine_approved.py accepts: the window Masters' stage wrote no Master because the
@@ -464,7 +474,8 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
     for (S, k), kind in sorted(left.items()):
         if kind == 'i-stack':
             u.note(f'{S} w{k}: no residual - the night has no Stokes I stack of the window (its admission used no Stokes I '
-                   f'frame there), so no flow registers Stokes V; the batch stage leaves such a window out too')
+                   f'frame there: {i_refusals(base, lst, cell, sb, k)}), so no flow registers Stokes V; the batch stage '
+                   f'leaves such a window out too')
     why, g, lock, scratch, x2, log, _old = early_gates(args, run, lst, sb, night)
     if why:
         raise Refusal(why)
