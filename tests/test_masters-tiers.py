@@ -211,14 +211,14 @@ for k in range(6):
     for i in range(5):
         ts = t0 + k * 600 + i * T
         do = Time(ts, format='unix', scale='utc').isot[:21]
-        tm = float('%.3f' % (Time(do, format='isot', scale='utc').unix + T / 2))
+        tm = Time(do, format='isot', scale='utc').unix + T / 2      # the stacker averages this, the table keeps 1 ms of it
         nz = float('%.6g' % (2.0 + 0.1 * i + 0.01 * k))
         r = dict(ts='x%d%d' % (k, i), ts_int='x', date_obs=do, t_mid_unix='%.3f' % tm, lst_min='%.3f' % (k * 10 + i),
                  window=k, finite_frac='1.000', beam_area_deg2='0.2', noise_jyb='%.6g' % nz, sun_elev_deg='-50.00',
                  sun_branch='morning', used=1, refused='')
         rows.append(r)
-        sel.append(r)
-    ts_ = np.array([float(r['t_mid_unix']) for r in sel]); nz_ = np.array([float(r['noise_jyb']) for r in sel])
+        sel.append(dict(r, tm=tm))
+    ts_ = np.array([r['tm'] for r in sel]); nz_ = np.array([float(r['noise_jyb']) for r in sel])
     h = fits.Header()
     h['DATE-OBS'] = sel[0]['date_obs']
     h['DATE-END'] = Time(Time(sel[-1]['date_obs'], format='isot', scale='utc').unix + T, format='unix', scale='utc').isot
@@ -335,9 +335,31 @@ def test_stack_unit():
             man = os.path.join(run2.out_root, '_superseded', 't1', 'MANIFEST.csv')
             rows = list(csv.DictReader(open(man)))
             assert len(rows) == 39 and all(len(r['sha1']) == 40 for r in rows), len(rows)
-            # a content test catches a damaged product: NFRAMES no longer the used admission rows
             from astropy.io import fits
             w = os.path.join(run2.out_root, lst, cell, '18MHz', 'I', f'sublst_{cell}_18MHz_I_w0.fits')
+            adm = os.path.join(os.path.dirname(w), f'admission_{cell}_18MHz_I.csv')
+
+            def time_test():
+                return {r['name']: r for r in validate.run('sublst_window', w, master=mp)}['sublst_window.window_matches_admission']
+
+            def shift_mid(ms):
+                with fits.open(w, mode='update') as h:
+                    h[0].header['MJD-MID'] = mid0 + ms / 86400e3
+            # the time test: 0.4 ms (the noise column's rounding, 0.38 ms at most in 708 real windows) passes, 1 ms does not,
+            # in both directions; the 1 ms rounding of t_mid_unix does not enter
+            mid0 = float(fits.getheader(w)['MJD-MID'])
+            for ms, ok in ((-0.4, True), (0.4, True), (-1.0, False), (1.0, False), (0.0, True)):
+                shift_mid(ms)
+                assert time_test()['passed'] is ok, (ms, time_test())
+            # a t_mid_unix that is not its frame's date_obs + T/2 is refused
+            good = open(adm).read()
+            tm0 = next(r['t_mid_unix'] for r in csv.DictReader(good.splitlines()) if r['window'] == '0')
+            assert good.count(tm0) == 1
+            open(adm, 'w').write(good.replace(tm0, '%.3f' % (float(tm0) + 0.002)))
+            assert not time_test()['passed'], 'a t_mid_unix 2 ms off passed'
+            open(adm, 'w').write(good)
+            assert time_test()['passed']
+            # a content test catches a damaged product: NFRAMES no longer the used admission rows
             with fits.open(w, mode='update') as h:
                 h[0].header['NFRAMES'] = 4
             res = {r['name']: r['passed'] for r in validate.run('sublst_window', w, master=mp)}
