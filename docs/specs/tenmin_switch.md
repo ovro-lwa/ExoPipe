@@ -245,6 +245,11 @@ input changed during the copy, the directories are in place without a finished r
 
 The key writes a catalog directory only from absent, or resumes one that it wrote itself. It never writes over a placed one.
 
+Create the empty catalog directory of the LST first (`mkdir`, at the production path step 4 C moved the old one from). On
+2026-12-23 the 20h control showed that the command stops in preflight with an error when the directory does not exist
+(lib/catalog/tier_sublst.py runs the parent check with that directory as its working directory). The code is corrected after
+the switch: a change of the catalog code now would void the control of the staged builds.
+
 Start each LST only when MemAvailable is at least twice the peak memory of the staged 13h build, the largest of the nine
 (resident memory summed over its process tree; the report of the staged builds gives the number).
 

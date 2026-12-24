@@ -1662,8 +1662,9 @@ def test_killed_switch():
         ('after the owed record is removed', 1, lambda w, old, kill: [
             label(w, old), at(versions, 'settled', kill, after=True)])]
 
-    def one(w, k, what, moved, points, sig, act, target, again):
-        """Label, kill ``act`` at the moment, label again, ``again()``; the labels each time against what was posted."""
+    def one(w, k, what, moved, points, sig, act, target, again, hand=None):
+        """Label, kill ``act`` at the moment, ``hand()`` (what a person does then), label again, ``again()``; the labels each
+        time against what was posted."""
         global LATE
         name = f'{act.__name__}, killed ({sig.name}) {what}'
         old, before, LATE = os.path.realpath(w.U), versions.served(w.U), f'{{"line": "first, {k}"}}'
@@ -1673,6 +1674,8 @@ def test_killed_switch():
         ended = killed_at(lambda kill: points(w, old, kill) + [at(
             journals, 'append_between', None, do=lambda: write(f'{old}/{page_j}', during + '\n', mode='a'))], sig, act)
         w.want[page_j].append(during)
+        if hand:
+            hand()
         if moved:                                          # (it reached the switch: the late first label is on the old run)
             w.want.setdefault('judgements_S/judgements.jsonl', []).append(LATE)
         now = versions.served(w.U)
@@ -1739,14 +1742,23 @@ def test_killed_switch():
                       and run.units[-1].status == 'done' and len(versions.all_versions(w.U)) > n,
                       [(x.name, x.status, x.reason) for x in run.units])
         for k, (what, moved, points) in enumerate(moments):
-            if what == 'between the owed record and the pointer':
-                continue                                   # (the legacy run is moved by then: put back by hand)
             for sig in (signal.SIGKILL, signal.SIGINT):
                 w = world(f'convert{k}{sig.name}')
 
+                def put_back():
+                    # killed between the two renames: the run is in the work directory and U names nothing. By hand: the run moved
+                    # back to where it was, then the command again (an interrupt moves it back itself)
+                    W, dead = versions.work_path(w.U), sig == signal.SIGKILL
+                    check(f'convert, killed ({sig.name}) {what}: ' + ('the run is in the work directory, U names nothing' if dead
+                                                                       else 'the run is back, U unchanged'),
+                          os.path.isdir(W) is dead and os.path.isdir(w.real) is not dead and os.readlink(w.U) == w.real)
+                    if dead:
+                        os.rename(W, w.real)
+
                 def convert():
                     w.convert()
-                run = one(w, f'c{k}{sig.name}', what, moved, points, sig, convert, None, w.convert)
+                run = one(w, f'c{k}{sig.name}', what, moved, points, sig, convert, None, w.convert,
+                          put_back if what == 'between the owed record and the pointer' else None)
                 check(f'convert, killed ({sig.name}) {what}, run again: converted', versions.served(w.U) is not None
                       and os.path.isdir(versions.work_path(w.U)), [(x.name, x.status, x.reason) for x in run.units])
 
