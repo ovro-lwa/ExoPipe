@@ -496,7 +496,10 @@ def window_own_frequency(path, **ctx):
 @content_test('sublst_window')
 def window_matches_admission(path, **ctx):
     """NFRAMES = the used admission rows of the window; DATE-OBS = the first one's date_obs; DATE-END = the last one's + T;
-    MJD-MID = their 1/noise^2-weighted mean midpoint; NOISEMED = median(noise) / FLUXDC x pixel factor (test (a) :111-115)."""
+    MJD-MID = their 1/noise^2-weighted mean midpoint; NOISEMED = median(noise) / FLUXDC x pixel factor (test (a) :111-115).
+    A frame's midpoint is its date_obs + T/2, as the stacker computes it. The table's t_mid_unix is that number rounded to
+    1 ms, which is 0.49 ms late for every frame (T/2 = 5.01551 s): averaging it used up half of the 0.864 ms limit and
+    refused a correct stack (2026-12-24, 02h 2026-12-07 27 MHz). The column itself must agree with date_obs + T/2."""
     from astropy.time import Time
     d = _parse_window(path)
     tol = _sec().WINDOW_TEST_TOL
@@ -512,7 +515,10 @@ def window_matches_admission(path, **ctx):
     t_end = Time(sel[-1]['date_obs'], format='isot', scale='utc').unix + _T()
     if abs(Time(str(h.get('DATE-END')), format='isot', scale='utc').unix - t_end) >= tol['time_s']:
         problems.append(f'DATE-END {h.get("DATE-END")} != last frame + T')
-    ts = np.array([float(r['t_mid_unix']) for r in sel])
+    ts = Time([r['date_obs'] for r in sel], format='isot', scale='utc').unix + _T() / 2.0
+    off = np.abs(ts - np.array([float(r['t_mid_unix']) for r in sel]))
+    if not off.max() < tol['time_s']:
+        problems.append(f't_mid_unix of frame {sel[int(np.argmax(off))]["date_obs"]} is {off.max():.6f} s from date_obs + T/2')
     noise = np.array([float(r['noise_jyb']) for r in sel])
     mjd = Time(float(np.average(ts, weights=1.0 / noise ** 2)), format='unix', scale='utc').mjd
     if abs(float(h.get('MJD-MID', np.nan)) - mjd) >= tol['mjd_d']:
