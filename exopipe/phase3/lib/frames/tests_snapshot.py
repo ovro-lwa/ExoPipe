@@ -8,8 +8,9 @@ re-tests run the same checks from the path alone):
   snapshot_regrid  a regridded subband directory: every raw frame on its own Master's grid (NAXIS1/2, CRPIX, CDELT, CRVAL equal
                    the Master's); frames carrying REGRID have REGRIDN = their source NAXIS1 != the Master's
   snapshot_cube    <cell>_<sb>_<S>_flowcube.fits: PRODUCT snapshot-flowcube-v1, CELL/SUBBAND/STOKES = the name, FLOWED and
-                   not NOMASTER, NFRAMES = FRAME_TABLE rows, timestamps unique and sorted, FRAMES/MASK shaped (n, ny, nx), the
-                   FLOW extension decodes for every frame (finite field where has_flow, null elsewhere), listed in the cell's
+                   not NOMASTER, NFRAMES = FRAME_TABLE rows, timestamps unique and sorted, one frame per DATE-OBS (one
+                   frame per integration), FRAMES/MASK shaped (n, ny, nx), the FLOW extension decodes for every frame
+                   (finite field where has_flow, null elsewhere), listed in the cell's
                    MANIFEST.txt with copy-OK and '-> OK' (md5 compared when the writer passes it);
                    MANIFEST.txt: one line per cube in the directory, every one copy-OK and -> OK, last line COMPLETE with
                    cubes = 2 x subbands = the cube files present
@@ -199,6 +200,15 @@ def _cube_checks(path, md5=None):
             msgs.append(f"NFRAMES {ph.get('NFRAMES')} != {n} table rows")
         if len(set(ts)) != n or ts != sorted(ts):
             msgs.append('timestamps not unique and sorted')
+        # one frame per integration: two Phase 1 runs of an hour give one integration two file-name times, one DATE-OBS
+        held = {}
+        for tag, hd in zip(ts, t['header']):
+            d = re.search(r"^DATE-OBS= *'([^']*)'", hd if isinstance(hd, str) else hd.decode(), re.M)
+            if d and d.group(1).strip():
+                held.setdefault(d.group(1).strip(), []).append(tag)
+        twice = sorted(k for k, v in held.items() if len(v) > 1)
+        if twice:
+            msgs.append(f'{len(twice)} integration(s) held more than once, e.g. DATE-OBS {twice[0]} in frames {held[twice[0]]}')
         fh, mh = h['FRAMES'].header, h['MASK'].header
         for nm, hh in (('FRAMES', fh), ('MASK', mh)):
             shp = (hh.get('ZNAXIS3', hh.get('NAXIS3')), hh.get('ZNAXIS2', hh.get('NAXIS2')), hh.get('ZNAXIS1', hh.get('NAXIS1')))

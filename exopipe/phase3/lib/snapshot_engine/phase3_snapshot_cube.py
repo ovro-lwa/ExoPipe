@@ -662,6 +662,7 @@ def write(a):
     rows, flows = [], []
     hdr0 = None
     flowref = ""        # the first frame that names its flow reference (frame 0 is often a blank I instant without one, 2026-10-08)
+    seen_dob = {}       # DATE-OBS -> the frame that holds it (one frame per integration, below)
     for i, (ts, raw) in enumerate(raws.items()):
         fl = raw[:-5] + "_flowed.fits"
         if os.path.exists(fl):
@@ -674,6 +675,15 @@ def write(a):
         with fits.open(src, memmap=False) as h:
             d = np.asarray(h[0].data, dtype=np.float32)
             hh = h[0].header
+        # ONE FRAME PER INTEGRATION (2026-12-24, FINDING-20261224-SNAPSHOT-CUBES-33-HOLD-THE-SAME-INTEGRATIONS-TWICE: 66 cubes of 16
+        # two-run cells, written before discover_frames kept one Phase-1 run's frame per integration (2026-10-18), held each
+        # integration twice, under two file-name times): a stage holding two frames of one DATE-OBS is refused, never cubed
+        dob = str(hh.get("DATE-OBS", "") or "").strip()
+        if dob and dob in seen_dob:
+            sys.exit("REFUSED: %s and %s are frames of the same integration (DATE-OBS %s) - a cube holds one frame per "
+                     "integration" % (seen_dob[dob], os.path.basename(src), dob))
+        if dob:
+            seen_dob[dob] = os.path.basename(src)
         d = d.reshape(d.shape[-2:])
         if fs is not None:
             d = d / np.float32(fs)
@@ -846,6 +856,7 @@ def verify(a):
     raws = raw_frames(a.stage, c.primary["STOKES"])
     fsv = float(c.primary["FSAPPLD"]) if "FSAPPLD" in c.primary else None
     worst_rms, worst_pix, nbad, n = 0.0, 0.0, 0, 0
+    seen_dob = {}
     for ts in c.timestamps:
         src = raws[ts][:-5] + "_flowed.fits" if c.primary["FLOWED"] else raws[ts]
         with fits.open(src, memmap=False) as h:
@@ -854,6 +865,12 @@ def verify(a):
         if fsv is not None:
             d0 = d0 / np.float32(fsv)     # a scaled cube (FSAPPLD) against its frame-unit source frames / the factor
         d1, h1 = c.frame(ts)
+        # ONE FRAME PER INTEGRATION (2026-12-24, as write): a cube holding a DATE-OBS twice FAILS its verify, so it is never shipped
+        dob = str(h1.get("DATE-OBS", "") or "").strip()
+        if dob and dob in seen_dob:
+            nbad += 1; print("DATE-OBS %s HELD TWICE: frames %s and %s (one frame per integration)" % (dob, seen_dob[dob], ts))
+        elif dob:
+            seen_dob[dob] = ts
         m0, m1 = np.isfinite(d0), np.isfinite(d1)
         n += 1
         if (m0 != m1).any():
