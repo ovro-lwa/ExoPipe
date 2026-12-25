@@ -314,6 +314,15 @@ class catalog_conform(_Section):
     # J0428+4712; I_multi 70, the same sources in I_fsb 60 and I_fwb 10); each entry's cause 'table'. A source that also holds a detection the catalog keeps has no key: the row's
     # entry and the approval by rule judge it. Generated read-only 2026-12-25 against a simulated pass. NOT approved by any
     # entry or rule, so the switch refuses on them until Gregg rules: the rows only the two former multiples pages show.
+    # approvals/deep_multiples_rows_20261225.csv - Run_P3S5, PREPARED AND NOT ENTERED: for the question put to Gregg on 2026-12-25
+    # (deep_multiples_that_disappear_20261225.html, the 2,709 page rows with a detection or a source that nothing above approves),
+    # his answer not given. It names, for 2,708 of them, each detection that leaves the page with its cause (3,430: 'table',
+    # 'singles', 'elevation'; those approved before and those of the former multiples chain below 7 sigma need none) and the
+    # 3,006 sources, cause 'detections' (served_removals.OFF_PAGE); its column item is the part of the question. Until he answers,
+    # its column ruling says AWAITING-GREGG-ANSWER, which no list here names: entered so, it refuses every switch. Left out,
+    # because the pass keeps them: ID_21h_2025-09-09_32MHz_0424 (J0135+3814), ID_14h_2025-05-05_36MHz_0253 (J1115+3316) and
+    # ID_20h_2025-08-17_18MHz_0045 (J2252+4049), and their sources. The last page row, J1842+4256, would be an entry of its own above.
+    # Generated read-only 2026-12-25 against a simulated pass.
     # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
     # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 1,736 of Run_P3S5).
     # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
@@ -387,7 +396,8 @@ class catalog_conform(_Section):
     # rule as the removal's reason (served_removals.reason_failures: the deep
     # judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served member it
     # lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each entry of
-    # the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that.
+    # the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that; the causes that
+    # are no rule of the judge-again, 'singles' and 'detections': served_removals.OFF_PAGE.
     # None (no ruling now): a ruling that approves its entries whatever removed them, e.g. detections no rule judges.
     APPROVALS_REASON_CHECKED = {
         'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED': 'table',         # the 7 rows' cause in the record he approved from

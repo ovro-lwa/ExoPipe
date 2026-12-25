@@ -1103,6 +1103,7 @@ ITEM_1 = ('V/23MHz:J1516+0702', 'V/23MHz:J0219+6541', 'V/32MHz:J2004+3552', 'V/3
           'V1_19h_2025-08-04T00_23MHz_0011', 'V1_19h_2025-08-08T05_23MHz_0032')
 DEEP_FILES = ('approvals/elevation_exact_20261219.csv', 'approvals/deep_table_removals_20261222.csv',      # run P3S5
               'approvals/deep_v_size_limits_20261225.csv', 'approvals/deep_table_removals_20261225.csv')
+PREPARED = 'approvals/deep_multiples_rows_20261225.csv'       # run P3S5, once Gregg has answered (test_served_removals.multiples_file)
 V_LIMITS = 'approvals/tenmin_v_size_limits_20261225.csv'      # Gregg's answer 6 of 2026-12-25: 353 V rows, 41 source keys, and
 V_LIMITS_KEYS = '4d08a7c0c3b75770b4afa74d242438d4a2c71298e2e1d240fc9635b906e47467'     # the sha256 of the sorted keys, one a line
 
@@ -1172,12 +1173,16 @@ def test_both_tiers_approvals_together():
     happen for their causes. An entry of one tier with a cause of the other refuses its own gate, not the other's."""
     cc = CFG.catalog_conform
     d = fresh('both_tiers')
-    deep, tenmin = SR.causes(SR.entries(), 'P3S5', SR.reason_checked()), TR.causes(SR.entries())
+    # the entries prepared for Gregg's answer on the deep multiples, once in force, are judged by the builder's records, which
+    # these worlds do not hold (test_served_removals.test_off_page_causes)
+    listed = {e[2] for e in SR.entries() if e[3:] and e[3] in SR.OFF_PAGE}
+    every = tuple(e for e in SR.entries() if e[2] not in listed)
+    deep, tenmin = SR.causes(every, 'P3S5', SR.reason_checked()), TR.causes(SR.entries())
     assert TR.causes(SR.entries(), 'Run_SLSTB') == tenmin        # a run is named by its label or its directory
     with patch((SR, 'deep_root', lambda: d)):
         for lab in ('P3S5', 'SLSTB'):
             os.makedirs(f'{d}/Run_{lab}')
-        ad, at = SR.approvals(SR.entries(), 'P3S5'), SR.approvals(SR.entries(), 'SLSTB')
+        ad, at = SR.approvals(every, 'P3S5'), SR.approvals(SR.entries(), 'SLSTB')
         shared = {r for r in ad.values() if r in at.values()}
         assert any(r.startswith('R-GREGG-20261222-ELEVEN-ANSWERS-') for r in shared), shared
         # every entry of both tiers is approved for one cause (the seven of 2026-12-11 for the table)
@@ -1194,7 +1199,6 @@ def test_both_tiers_approvals_together():
                 except Refusal as e:
                     out.append('REFUSED ' + str(e))
             return out
-        every = SR.entries()
         # a source of the deep multiples fork has two keys, of its tier catalog and of the pages' view, and is counted once
         # (retired.split); the 10-minute multiples pages are pages of their own
         n = [(sum(':' not in k for k in a), sum(':' in k and not (deep_run and k.split('/')[0].endswith('_multi')) for k in a))
@@ -1266,7 +1270,7 @@ def test_committed():
         assert all(k.split('_')[0] in ('V1', 'I1') for k in keys if '/' not in k), rel
     # the rows approved by name (Gregg's answers 1-4 of 2026-12-22): exactly 96 detections and 30 source keys, each with its
     # item and its own cause; none of them is in the files of the rulings by rule
-    assert set(files) == set(TENMIN_FILES) | {ITEMS, V_LIMITS} | set(DEEP_FILES), files
+    assert set(files) - {PREPARED} == set(TENMIN_FILES) | {ITEMS, V_LIMITS} | set(DEEP_FILES), files
     es = SR.file_entries(((V_LIMITS, files[V_LIMITS]),))       # the Stokes V size limits: V rows of the nine LSTs, cause 'envelope'
     keys, nine = [e[1] for e in es], {L for L, r in CFG.search_sublst.SIZE_RULE_BY_LST.items() if r == 'envelope'}
     assert {(e[0], e[3]) for e in es} == {('SLSTB', 'envelope')} and {chk[e[2]] for e in es} == {SR.PER_ENTRY} \

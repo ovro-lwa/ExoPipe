@@ -887,8 +887,8 @@ def removals_describe(U, label):
         if not os.path.isdir(W):
             return [f'  served removals: not compared (no work directory {W})']
         new = SR.read_state(W, derive=True)
-        res = SR.assess(st, new, approved)
-        bad = SR.reason_failures(res, approved, new, W, rules)
+        res = SR.assess(st, new, approved, rules=rules)
+        bad = SR.reason_failures(res, approved, new, W, rules, st)
         approved, by_rule = SR.with_rules(res, approved, st, new, W)
     except Refusal as e:
         return [f'  served removals: WOULD REFUSE THE SWITCH - {e}']
