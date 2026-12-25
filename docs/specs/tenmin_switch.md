@@ -339,10 +339,20 @@ input changed during the copy, the directories are in place without a finished r
 
 The key writes a catalog directory only from absent, or resumes one that it wrote itself. It never writes over a placed one.
 
-Create the empty catalog directory of the LST first (`mkdir`, at the production path step 4 C moved the old one from). On
-2026-12-23 the 20h control showed that the command stops in preflight with an error when the directory does not exist
-(lib/catalog/tier_sublst.py runs the parent check with that directory as its working directory). The code is corrected after
-the switch: a change of the catalog code now would void the control of the staged builds.
+The command starts from an absent directory: preflight makes it (until 2026-12-25 it stopped there with an error, because the
+parent check runs in that directory).
+
+**What a commit does to staged builds.** Every build is made again after the Stokes V cells are searched under their size
+limits, so the catalog's code may change until the first of those builds starts, and not from then until step 12 is done. The
+three corrections of 2026-12-25 are of that interval:
+
+| Correction | File | Counted as the catalog's code (Code, above)? | Changes a build's content? |
+|---|---|---|---|
+| preflight makes the build's directory | lib/catalog/tier_sublst.py | yes, all nine stages' records name it: voids every staged build made before it, and the control of 2026-12-23 | no |
+| a repeated per-hour stack unit stands although the stacking script was edited since | lib/masters/tier_sublst.py | yes, eight of the nine stages' records name it (not preflight's): voids them as well | no: per-hour chain only |
+| a repeated per-hour alignment unit does not stand when a window stack is newer than its log or its residuals | lib/flow/sublst_nonmember_refine.py | no: no stage's record names it | no: per-hour chain only |
+
+"Voids" means that step 5 refuses the build until a new control, built at the new commit, is equal to its staged build.
 
 Start each LST only when MemAvailable is at least twice the peak memory of the staged 13h build, the largest of the nine
 (resident memory summed over its process tree; the report of the staged builds gives the number).
