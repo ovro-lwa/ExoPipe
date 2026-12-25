@@ -66,12 +66,16 @@ switch (unit deep_<run>_switch)  the snapshot's page index, the seal (every page
        snapshot holds every line, and the rest is recorded as OWED before the pointer moves (versions.switch ``owe``) until it
        is done, as is a catch-up that fails (versions.owe_catchup): the next publish or --switch-to completes it first. A refusal before the
        switch discards the snapshot; U unchanged.
-       The labels on their rows: a pass gives page rows new names, and a page shows a label only under its row's own id. So each
-       journal gets a carried copy of every label under the id of the row that holds its detections now (journals.moved_labels,
-       write_moved: lines are only added, each naming the id and the line it repeats). A label of real type whose row has no
-       successor refuses, by name, unless its removal is approved (APPROVED_SERVED_REMOVALS): asked at the seal (check
-       labels_on_their_rows) and again under the locks, where a label given since the seal's check refuses even so. Every
-       journal of both Stokes is asked before the first line is written.
+       The labels on their rows: a pass gives page rows new names, also names that other rows had, and a page shows what the
+       journal says of its row's id. So lines are added to each journal that make every row show what the row of the served
+       version with the most of the same detections shows, and no other label (journals.moved_labels, write_moved): a carried
+       copy under the row's present id, a carried retraction where an id no longer names that source. No line changes; each
+       added one names the id and the line it repeats or ends. A label without a page row stays under its id, or, when that
+       names another source's row now, under one that no page row has ("J1200+1000 (no page row, line 12)"); it is reported at
+       every pass, and shows again when its source has a row. A label of real type whose row has no successor refuses, by name,
+       unless its removal is approved (APPROVED_SERVED_REMOVALS): asked at the seal (check labels_on_their_rows, which also
+       tells the next pass that no label is left to be placed by position) and again under the locks, where a label given since
+       the seal's check refuses even so. Every journal of both Stokes is asked before the first line is written.
        In the snapshot the views stage also removes the band files its views no longer write (views.deep_stokes_view /
        deep_multi_view prune): a band that vanished is not served from the work directory's earlier view.
 start, hub, verify  as above, on U (the new version).
@@ -93,12 +97,13 @@ THE SWITCH TO AN EARLIER VERSION (--switch-to VERSION, no stage: it runs alone; 
        excluded today (G17 on every page: an earlier version was judged by the exclusions of its day), and one that is not
        its manifest in content
        (versions.verify, read before the journal locks are taken: labels are posted meanwhile). Then the switch and the
-       catch-up of the labels exactly as in a publish: every label of the version served until now is in the earlier one
+       catch-up of the labels as in a publish: every label given on the versions served since is in the earlier one
        (which keeps those lines when the switch then refuses: they are labels of the run, and it is not served).
        What it stops serving and serves again is counted and recorded, not gated: taking a publish back is its purpose.
-       The carried copies of the labels stay behind (journals.append_between): the earlier version holds the labels they repeat,
-       under the ids of its own rows. A label given on a row of the later version keeps the id of that row: the earlier version
-       shows it when it has a row of that id, and the next publish puts it on its row.
+       The carried lines of the later versions stay behind: each row of the earlier version shows what it showed before, but for
+       the sources that the reviewer wrote about since; their labels and retractions go to its rows with the most of the same
+       detections (journals.returned_labels). A label whose source has no row there is kept, reported, and put on its row by the
+       next publish.
        The work directory keeps the newer state, so the next publish serves that again; the registered page entries are not
        changed (_after_switch_to).
        The same command takes the sub-LST cumulative back (serve --tier sublst; unit sublst_<run>_switch_to), under its build
@@ -360,13 +365,14 @@ def _owed(plan, J):
     return {'design_b': False, 'marks': {}, 'journals': list(J), 'note': f'serve --tier {plan.tier} {plan.run_name}'}
 
 
-def _switch_journalled(U, v, J, src_of, switch, after):
+def _switch_journalled(U, v, J, src_of, switch, after, early=None):
     """THE SWITCH UNDER THE JOURNAL LOCKS: under the locks of the journal directories J, ``src_of()`` (the run labels are posted
     to now; it may refuse) is listed again; a journal directory begun on it since J was listed (a first label on a page) is
     added and the list taken again under its lock too, until none is new (JOURNAL_ROUNDS, else Refusal). Then, inside the
-    same locks, THE CATCH-UP BEFORE THE SWITCH: the lines of J that ``v`` lacks are appended to it, so that whatever ends this
-    process after the pointer has moved, no label is missing (a failure refuses, nothing switched); ``switch(J)``; and
-    ``after(sw, J)``, the same catch-up once more. Returns (sw, J, after's result: the lines both appended)."""
+    same locks, THE CATCH-UP BEFORE THE SWITCH, ``early(src, the run of v, J)`` (default append_between): the lines of J that ``v``
+    lacks are appended to it, so that whatever ends this process after the pointer has moved, no label is missing (a failure
+    refuses, nothing switched); ``switch(J)``; and ``after(sw, J)``, append_between once more. Returns (sw, J, after's result:
+    the lines both appended)."""
     J, pending = sorted(set(J)), []
     for _ in range(JOURNAL_ROUNDS):
         with versions.journal_locks(U, J + pending):
@@ -376,13 +382,13 @@ def _switch_journalled(U, v, J, src_of, switch, after):
             if pending:
                 continue                               # the locks again, with the new journals
             try:
-                early = journals.append_between(src, v.run, J)
+                brought = (early or journals.append_between)(src, v.run, J)
             except Exception as e:
                 raise Refusal(f'not switched: the labels of {src} could not be copied into version {v.vid} '
                               f'({type(e).__name__}: {str(e)[:300]}) - {U} unchanged') from e
             sw = switch(J)
             app = after(sw, J)
-            return sw, J, {k: early.get(k, 0) + app.get(k, 0) for k in sorted({**early, **app})}
+            return sw, J, {k: brought.get(k, 0) + app.get(k, 0) for k in sorted({**brought, **app})}
     raise Refusal(f'journal directories kept appearing on the served run while {U} was switched ({JOURNAL_ROUNDS} rounds; '
                   f'the last: {pending}) - not switched')
 
@@ -451,7 +457,7 @@ def _moved_labels(served, new, J, label, known=None, **k):
     moved = journals.moved_labels(served, new, J, **k)
     bad = journals.moved_refusals(moved, SR.approvals(SR.entries(_C()), label), known)
     if bad:
-        raise Refusal(f'labels_on_their_rows: {len(bad)} labels of real type of the served version would show on no page row of the next '
+        raise Refusal(f'{journals.ON_ROWS}: {len(bad)} labels of real type of the served version would show on no page row of the next '
                       f'one, without an approval (catalog_conform.APPROVED_SERVED_REMOVALS): ' + '; '.join(bad))
     return moved
 
@@ -477,7 +483,7 @@ def switch_stage(run, plan, state):
                 return True, '; '.join(journals.moved_text(asked) if cur else ()) or 'every label is under the id of its page row'
             rec = versions.seal(v, required=SB.seal_required(plan, state, v.run),
                                 checks=[('page_index_current', SB.index_check), ('served_removals_approved', removals),
-                                        ('labels_on_their_rows', labels)],
+                                        (journals.ON_ROWS, labels)],
                                 note=_note(u), forbid=[versions.work_path(plan.U)])
             u.note(f'version {v.vid} sealed: {rec["n_files"]} files, {rec["n_bytes"]} bytes (manifest walk {rec["walk_s"]} s; '
                    f'{rec["n_hashed"]} files, {rec["hashed_bytes"]} bytes hashed in {rec["hash_s"]} s); the clone is its '
@@ -498,8 +504,9 @@ def switch_stage(run, plan, state):
                 journals.write_moved(v.run, moved)
                 for line in journals.moved_text(moved):
                     u.note(line)
-                u.meta['labels_on_their_rows'] = {j: [(r['carried_from_source'], r['source_id'], r['judge_confidence']) for r in rs]
-                                                  for j, rs in moved['copies'].items()}
+                u.meta['labels_on_their_rows'] = {
+                    j: [(r['carried_from_source'], r['source_id'], r.get('judge_confidence') or r['carried_as']) for r in rs]
+                    for j, rs in moved['copies'].items()}
                 sw = versions.switch(plan.U, v, note=_note(u), record=rec, owe=_owed(plan, J))
                 state['switched'] = True                   # served now: never discarded, also when the catch-up fails
                 return sw
@@ -600,13 +607,14 @@ def restore_stage(run, plan):
     return flow.register_pages(run, p2, prepare, f'deep_{plan.run_name}_restore_pages', stage='restore-pages', holds='refuse')
 
 
-def _journal_outputs(u, U, J, old):
+def _journal_outputs(u, U, J, old, back=False):
     """Each journal of U after the catch-up: class judgement_journal, starting with every line of the old run's (its seed
-    copy, then the lines appended on it since, in order)."""
+    copy, then the lines appended on it since, in order); with ``back`` (the way back, returned_labels) holding every line that the
+    reviewer's acts wrote there."""
     for jd in J:
         j, ref = os.path.join(U, jd, 'judgements.jsonl'), os.path.join(old, jd, 'judgements.jsonl')
         if os.path.exists(j):
-            u.add_output(j, 'judgement_journal', carried_from=ref if os.path.exists(ref) else None)
+            u.add_output(j, 'judgement_journal', **{'labels_of' if back else 'carried_from': ref if os.path.exists(ref) else None})
 
 
 # ---- the switch to an earlier version (--switch-to) ------------------------------------------------------------------
@@ -785,7 +793,14 @@ def _switch_to_unit(run, plan, vid):
                         f'on no page of version {v.vid} ({len(x["rows"])} page rows could be its source: {x["rows"]}), kept '
                         + ('in this record only: its id names another source there' if x['lines'] else 'in its journal')))
         else:
-            sw, J, app = _switch_journalled(U, v, versions.journal_dirs(cur.run, v.run), served_now, switch, after)
+            def early(src, run_, J):
+                since = [w.run for w, _utc in versions.served_since(U, v)] if journals.lacking(src, run_, J) else []
+                moved = journals.returned_labels(run_, since, J)
+                journals.write_moved(run_, moved)
+                for x in journals.moved_text(moved, back=True):
+                    u.note(x)
+                return {j: len(xs) for j, xs in moved['given'].items()}
+            sw, J, app = _switch_journalled(U, v, versions.journal_dirs(cur.run, v.run), served_now, switch, after, early)
             late = _late_journals(plan, v, cur, U, [cur.run], J, sw['owed'])
         u.meta.update(version=v.vid, previous=cur.vid, caught_up=app, journals=J, late_journals=late)
         u.note(f'switched back: {U} -> version {v.vid} (previous {cur.vid}); {detail}; journal lines of {cur.vid} it lacked, '
@@ -794,7 +809,7 @@ def _switch_to_unit(run, plan, vid):
             u.note(x)
             print(f'serve: {x}', flush=True)
         u.add_output(v.path('VERSION.json'), 'run_version', pointer=U)
-        _journal_outputs(u, U, sorted(set(J) | set(late)), cur.run if plan.tier == 'deep' else '')
+        _journal_outputs(u, U, sorted(set(J) | set(late)), cur.run if plan.tier == 'deep' else '', back=True)
     return u
 
 

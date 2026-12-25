@@ -22,9 +22,11 @@ from exopipe.phase3.config.steps import catalog as CC              # noqa: E402
 from exopipe.phase3.lib.catalog import grouping as G               # noqa: E402
 from exopipe.phase3.lib.catalog import grouping_stage as GS        # noqa: E402
 from exopipe.phase3.lib.serve import journals                      # noqa: E402
+from exopipe.phase3.lib.serve import label_identity as LI          # noqa: E402
 from exopipe.phase3.lib.serve import tenmin_page_losses as PL      # noqa: E402
 from exopipe.phase3.lib.serve import tenmin_removals as TR         # noqa: E402
 from exopipe.phase3.lib.serve import tests as ST                   # noqa: E402
+from exopipe.phase3.lib.serve import versions                      # noqa: E402
 
 Refusal = journals.Refusal
 TOP = tempfile.mkdtemp(prefix='label_carry_', dir=os.environ.get('EXOPIPE3_TEST_SCRATCH'))
@@ -985,15 +987,21 @@ JV, FP_V = 'judgements_V', 'judgements_fpsample_V_20261022'
 
 def version(name, rows, labels=None, of=None, d=None):
     """a version of a deep run with the Stokes V page rows ``rows`` and the journals ``labels`` {directory: [record]}, or those of the
-    version ``of``"""
+    version ``of``: then a pass made it, and the record of its seal says that the labels were put on its rows"""
     R = f'{d or tempfile.mkdtemp(dir=TOP)}/{name}'
     catalogs(f'{R}/source_catalogs_V', rows, 'identity_id')
     for J in labels or os.listdir(of):
         if J.startswith('judgements_'):
             os.makedirs(f'{R}/{J}')
-            text = ''.join(json.dumps(r) + '\n' for r in labels[J]) if labels else open(f'{of}/{J}/judgements.jsonl').read()
-            with open(f'{R}/{J}/judgements.jsonl', 'w') as f:
-                f.write(text)
+            for name_ in ('judgements.jsonl', GS.MERGE_CONFLICTS):
+                text = ''.join(json.dumps(r) + '\n' for r in labels[J]) if labels and name_ == 'judgements.jsonl' else '\n'.join(
+                    journals._lines(f'{of}/{J}/{name_}') + ['']) if of else ''
+                if text.strip():
+                    with open(f'{R}/{J}/{name_}', 'w') as f:
+                        f.write(text)
+    if of:
+        with open(f'{os.path.dirname(R)}/VERSION.json', 'w') as f:
+            json.dump({'checks': [{'name': journals.ON_ROWS, 'passed': True}]}, f)
     return R
 
 
@@ -1003,8 +1011,8 @@ def journal(R, J=JV):
 
 
 def put(old, new, journals_=(JV,)):
-    """the labels of ``old`` put on the rows of ``new``: no line of a journal changes, each copy is that of the line it names, and a
-    second run adds nothing. Returns moved_labels' answer."""
+    """the labels of ``old`` put on the rows of ``new``: no line of a journal changes, each added one names the line it repeats or ends,
+    and a second run adds nothing. Returns moved_labels' answer."""
     before = {J: journal(new, J) for J in journals_}
     moved = journals.moved_labels(old, new, journals_)
     n = journals.write_moved(new, moved)
@@ -1017,15 +1025,54 @@ def put(old, new, journals_=(JV,)):
     return moved
 
 
+def served_first(rows, labels):
+    """the first version (version) of a deep run under a versions root with its pointer log; those that ``passed`` makes follow it"""
+    d = f'{tempfile.mkdtemp(dir=TOP)}/Run_P3SX{versions._suffix()}/20261201T000000Z'
+    os.makedirs(d)
+    return pointed(version('Run_P3SX', rows, labels, d=d))
+
+
+def pointed(R):
+    """``R``, now the served version of its run by the pointer log"""
+    vid = os.path.basename(os.path.dirname(R))
+    with open(f'{os.path.dirname(os.path.dirname(R))}/POINTER_LOG.jsonl', 'a') as f:
+        f.write(json.dumps(dict(utc=f'{vid[:4]}-{vid[4:6]}-{vid[6:8]}T01:00:00Z', to=vid)) + '\n')
+    return R
+
+
+def passed(old, rows):
+    """(the version that a pass made of ``old`` with the page rows ``rows``, moved_labels' answer)"""
+    root, d = os.path.dirname(os.path.dirname(old)), None
+    if root.endswith(versions._suffix()):
+        d = f'{root}/202612{max(int(x[6:8]) for x in os.listdir(root) if x[0] == "2") + 1:02d}T000000Z'
+        os.makedirs(d)
+    new = version('Run_P3SX', rows, of=old, d=d)
+    moved = put(old, new)
+    return pointed(new) if d else new, moved
+
+
+def judged(R, *records, J=JV):
+    """the reviewer's lines ``records`` on the pages of the version R"""
+    with open(f'{R}/{J}/judgements.jsonl', 'a') as f:
+        f.write(''.join(json.dumps(r) + '\n' for r in records))
+
+
 def on_rows(R, J=JV):
     """{id: (verdict, the id it is a copy of, its line)} as the pages read the journal"""
     return {k: (r['judge_confidence'], r.get('carried_from_source'), r.get(GS.COPIED_LINE))
             for k, r in GS._latest_state(f'{R}/{J}/judgements.jsonl').items()}
 
 
+def ambiguous(R, J=JV):
+    """{id: [verdict]} of the pages that show the banner"""
+    p = f'{R}/{J}/judgements.jsonl'
+    return {k: sorted(v['judge_confidence'] for v in r['verdicts'])
+            for k, r in GS._open_conflicts(p, GS._latest_state(p)).items() if r['verdicts']}
+
+
 def test_labels_follow_their_rows():
-    """each label shows on the row that holds most of its row's detections now, on a tie on each; one under an older name goes by its
-    position; a row that keeps its label gets no copy; the copy is the label as it was given"""
+    """each label shows on the row that holds most of its row's detections now, on a tie on each, and under no other id; one under an
+    older name goes by its position; the copy is the label as it was given"""
     given_ = [label('J1000+1000', 'real', ts='2026-11-01T00:00:00Z', note_correction_ts='2026-12-02T00:00:00Z',
                     carried_from_run='Run_P3S4'),
               label('J1059+1000', 'uncertain', ra='165.0', dec='10.0', ts='2026-11-02T00:00:00Z'),
@@ -1034,11 +1081,10 @@ def test_labels_follow_their_rows():
     new = version('Run_P3SX', NOW, of=old)
     moved = put(old, new, (JV, FP_V))
     assert on_rows(new) == {
-        'J1000+1000': ('real', None, None), 'J1000+1001': ('real', 'J1000+1000', 1),
-        'J1059+1000': ('uncertain', None, None), 'J1100+1000': ('uncertain', 'J1059+1000', 2),
-        'J1200+1000': ('FP', None, None), 'J1200+1001': ('FP', 'J1200+1000', 3), 'J1200+1002': ('FP', 'J1200+1000', 3),
-        'J1300+1000': ('lean-real', None, None), 'J1300+1001': ('lean-real', 'J1300+1000', 4)}, on_rows(new)
-    assert on_rows(new, FP_V) == {'J1000+1000': ('FP', None, None), 'J1000+1001': ('FP', 'J1000+1000', 1)}, on_rows(new, FP_V)
+        'J1000+1001': ('real', 'J1000+1000', 1), 'J1100+1000': ('uncertain', 'J1059+1000', 2),
+        'J1200+1001': ('FP', 'J1200+1000', 3), 'J1200+1002': ('FP', 'J1200+1000', 3),
+        'J1300+1001': ('lean-real', 'J1300+1000', 4)}, on_rows(new)
+    assert on_rows(new, FP_V) == {'J1000+1001': ('FP', 'J1000+1000', 1)}, on_rows(new, FP_V)
     assert not moved['lost'] and not moved['off'] and not journals.moved_refusals(moved, ())
     r = GS._latest_state(f'{new}/{JV}/judgements.jsonl')
     assert [r['J1000+1001'].get(k) for k in ('ts', 'src_ra', 'src_dec', 'shared_detections', 'carried_from_run', 'note_correction_ts')] == [
@@ -1047,29 +1093,110 @@ def test_labels_follow_their_rows():
     text = journals.moved_text(moved)
     assert text[0].startswith(f'labels of {JV}: 4 belong to a page row of another id now, 5 copies under the ids of those rows; 2 of real '
                               'type: J1000+1000 -> J1000+1001 (real), J1300+1000 -> J1300+1001 (lean-real)'), text
+    assert text[1] == f'labels of {JV}: 4 ids say nothing any more: they name no page row, or one of another source', text
     # the dry form: the same from the served version's journals and the catalogs the views will be made of
     dry = journals.moved_labels(old, f'{new}/none', (JV, FP_V), at=old, catalogs=lambda run, S: [f'{new}/source_catalogs_{S}'])
     assert journals.moved_text(dry) == text, journals.moved_text(dry)
 
 
+def test_a_name_of_another_source():
+    """names that change places, and a name that another source has now: a row shows the label of its own source or none, also in the
+    passes after, when the name goes on to a third source or comes back"""
+    X, Y, Z = 'J1000+1000', 'J1100+1000', 'J1200+1000'
+    one = version('Run_P3SX', [row(X, A), row(Z, B_)], {JV: [label(X, 'real')]})
+    two, _ = passed(one, [row(Y, A), row(X, B_)])
+    assert on_rows(two) == {Y: ('real', X, 1)}, on_rows(two)
+    three, _ = passed(two, [row(X, C1), row(Z, B_), row('J1000+1003', A)])
+    assert on_rows(three) == {'J1000+1003': ('real', X, 1)}, on_rows(three)
+    four, _ = passed(three, [row(X, A), row(Y, B_)])
+    assert on_rows(four) == {X: ('real', X, 1)}, on_rows(four)
+    one = version('Run_P3SX', [row(X, A), row(Y, B_)], {JV: [label(X, 'real'), label(Y, 'FP')]})
+    two, moved = passed(one, [row(Y, A), row(X, B_)])
+    assert on_rows(two) == {Y: ('real', X, 1), X: ('FP', Y, 2)} and not moved['conflicts'], on_rows(two)
+    three, _ = passed(two, [row(X, A), row(Y, B_)])
+    assert on_rows(three) == {X: ('real', X, 1), Y: ('FP', Y, 2)}, on_rows(three)
+
+
+def test_a_label_taken_back_stays_so():
+    """a label that was taken back on its row under a later name does not show again when the row is renamed, stays as it is, or has
+    the label's first name again; a new label counts"""
+    X, Y, Z = 'J1000+1000', 'J1100+1000', 'J1200+1000'
+    one = version('Run_P3SX', [row(X, A)], {JV: [label(X, 'real', ra='150.0', dec='10.0')]})
+    two, _ = passed(one, [row(Y, A)])
+    judged(two, retract(Y))
+    three, moved = passed(two, [row(Z, A)])
+    assert on_rows(three) == {} and [(r['source_id'], r['action'], r['carried_as']) for r in moved['copies'][JV]] == [
+        (Z, 'retract', 'retracted')], moved
+    four, _ = passed(three, [row(Z, A)])
+    five, _ = passed(four, [row(X, A)])
+    assert on_rows(four) == on_rows(five) == {}, (on_rows(four), on_rows(five))
+    judged(five, label(X, 'FP'))
+    six, _ = passed(five, [row(Y, A)])
+    assert list(on_rows(six)) == [Y] and on_rows(six)[Y][:2] == ('FP', X), on_rows(six)
+
+
+def test_an_older_label_under_the_new_name():
+    """a label of the row's earlier name that a later one replaced: it does not show when a part of the row has that name again, and
+    does not hide that rows with different verdicts became one"""
+    R, Y = 'J1200+1000', 'J1200+1004'
+    old = version('Run_P3SX', [row(R, C1, C2, D1)], {JV: [label(Y, 'real', ra='180.0', dec='10.0'), label(R, 'FP')]})
+    for now, want in (([row(R, C1), row(Y, C2)], {R: 'FP', Y: 'FP'}), ([row(R, C1, C2), row(Y, D1)], {R: 'FP'})):
+        new, _ = passed(old, now)
+        assert {k: v[0] for k, v in on_rows(new).items()} == want, on_rows(new)
+    old = version('Run_P3SX', [row(R, C1, C2), row('J1100+1000', B_)], {JV: [
+        label(Y, 'uncertain', ra='180.0', dec='10.0'), label(R, 'real'), label('J1100+1000', 'FP')]})
+    new, _ = passed(old, [row(Y, C1, C2, B_)])
+    assert ambiguous(new) == {Y: ['FP', 'real']} and on_rows(new) == {}, (ambiguous(new), on_rows(new))
+
+
 def test_the_row_of_most_detections():
-    """a row that holds the fewer of a labeled row's detections gets no copy; names that change places take their labels along, also
-    when it is run again"""
+    """a row that holds the fewer of a labeled row's detections shows nothing"""
     old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real'), label('J1300+1000', 'FP')]})
-    new = version('Run_P3SX', [row('J1100+1000', A), row('J1100+1003', B_), row('J1300+1001', D1, D2), row('J1300+1002', D3)], of=old)
-    put(old, new)
-    assert on_rows(new) == {'J1000+1000': ('real', None, None), 'J1300+1000': ('FP', None, None),
-                            'J1100+1000': ('real', 'J1000+1000', 1), 'J1300+1001': ('FP', 'J1300+1000', 2)}, on_rows(new)
+    new, _ = passed(old, [row('J1100+1000', A), row('J1100+1003', B_), row('J1300+1001', D1, D2), row('J1300+1002', D3)])
+    assert on_rows(new) == {'J1100+1000': ('real', 'J1000+1000', 1), 'J1300+1001': ('FP', 'J1300+1000', 2)}, on_rows(new)
 
 
 def test_a_row_that_comes_back():
-    """a label that no served row shows goes to a row of the new version at its position; without one there it is reported"""
-    old = version('Run_P3SX', WAS[1:], {JV: [label('J0959+1000', 'real', ra='150.0', dec='10.0'),
-                                                label('J1700+1000', 'FP', ra='255.0', dec='10.0')]})
-    new = version('Run_P3SX', NOW, of=old)
-    moved = put(old, new)
-    assert on_rows(new)['J1000+1001'] == ('real', 'J0959+1000', 1) and len(moved['copies'][JV]) == 1, on_rows(new)
+    """a label that no served row shows goes to the row of the new version at its position, if that is one and held no detection of the
+    pages before; else it keeps its line and is reported"""
+    given_ = [label('J0959+1000', 'real', ra='150.0', dec='10.0'), label('J1700+1000', 'FP', ra='255.0', dec='10.0')]
+    old = version('Run_P3SX', WAS[1:], {JV: given_})
+    new, moved = passed(old, NOW)
+    assert on_rows(new) == {'J1000+1001': ('real', 'J0959+1000', 1), 'J1700+1000': ('FP', None, None)}, on_rows(new)
     assert not moved['lost'] and [x['id'] for x in moved['off']] == ['J1700+1000'], moved
+    E2 = det(8, 150.0, night='2025-01-09')
+    for beside in (row('J1000+1002', E2), row('J1000+1000', A, B_)):     # a second row there; a row that was there under another name
+        old = version('Run_P3SX', [row('J1100+1000', B_)], {JV: given_})
+        new, moved = passed(old, [row('J1000+1001', A), beside] if beside[7] == [E2] else [beside])
+        assert set(on_rows(new)) == {'J0959+1000', 'J1700+1000'} and not moved['copies'], (on_rows(new), moved)
+        assert [x['id'] for x in moved['off']] == ['J0959+1000', 'J1700+1000'], moved
+
+
+def test_a_label_near_rows_that_could_each_be_its_source():
+    """a label put by its position alone (1.8 arcmin from a served row) is not copied when that row is several now, and a later pass
+    puts it nowhere either; with the row's own coordinate it is that row's, and goes to each. The position alone needs a chance
+    coincidence of at most serve.LABEL_CHANCE_MAX"""
+    split = [row('J1200+1001', C1), row('J1200+1002', C2)]
+    for ra, want in (('180.03', []), ('180.0', ['J1200+1001', 'J1200+1002'])):
+        old = version('Run_P3SX', WAS, {JV: [label('J1159+1000', 'real', ra=ra, dec='10.0')]})
+        new, moved = passed(old, split)
+        assert [k for k in on_rows(new) if k != 'J1159+1000'] == want and [x['id'] for x in moved['off']] == [
+            x for x in ['J1159+1000'] if not want], (on_rows(new), moved)
+        assert passed(old, [row('J1200+1001', C1, C2)])[1]['off'] == []
+    # by the detections it was given on, in the version before, which had a row of its name: to each
+    first = served_first([row('J1200+1000', C1, C2)], {JV: [label('J1200+1000', 'real', ra='180.0', dec='10.0')]})
+    d = f'{os.path.dirname(os.path.dirname(first))}/20261202T000000Z'
+    os.makedirs(d)
+    here = 'J1200+1005', 'J1200+1005', '23MHz', 180.03, 10.0, 60.0, 8.0, [C1, C2]      # (the position it shows is another now)
+    old = version('Run_P3SX', [here], {JV: [label('J1200+1000', 'real', ra='180.0', dec='10.0')]}, d=d)
+    assert set(on_rows(passed(pointed(old), split)[0])) == {'J1200+1001', 'J1200+1002'}
+    S, near = GS._cfg().serve, label('J1159+1000', 'real', ra='180.03', dec='10.0')
+    was, new = S.LABEL_CHANCE_MAX, version('Run_P3SX', [row('J1000+1000', A)], {JV: [near]})
+    try:
+        for S.LABEL_CHANCE_MAX, want in ((was, {'J1200+1001'}), (0.0, {'J1159+1000'})):      # (0: the grouping's test alone passes)
+            assert set(on_rows(passed(new, [row('J1000+1000', A), row('J1200+1001', C1)])[0])) == want, want
+    finally:
+        S.LABEL_CHANCE_MAX = was
 
 
 def test_the_later_label_of_a_row():
@@ -1077,50 +1204,106 @@ def test_the_later_label_of_a_row():
     follows it when that is the later one"""
     mine, other = label('J1000+1000', 'FP'), label('J1000+1001', 'real', ra='150.0', dec='10.0')
     for labels, want in (([mine, other], ('real', None, None)), ([other, mine], ('FP', 'J1000+1000', 2))):
-        old = version('Run_P3SX', WAS, {JV: labels})
-        new = version('Run_P3SX', NOW, of=old)
-        put(old, new)
-        assert on_rows(new)['J1000+1001'] == want, on_rows(new)
+        new, _ = passed(version('Run_P3SX', WAS, {JV: labels}), NOW)
+        assert on_rows(new) == {'J1000+1001': want}, on_rows(new)
 
 
 def test_labels_through_two_passes():
-    """a second pass: a copy goes on as the label it repeats, by its id and line; a label given on a copy's row since is the row's; a
-    row whose first name comes back shows its label without a copy"""
+    """a second pass: a copy goes on as the label it repeats, by its id and line; a label given on a copy's row since is the row's"""
     old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real'), label('J1200+1000', 'FP'), label('J1300+1000', 'lean-real')]})
-    new = version('Run_P3SX', NOW, of=old)
-    put(old, new)
-    with open(f'{new}/{JV}/judgements.jsonl', 'a') as f:
-        f.write(json.dumps(label('J1200+1001', 'probably-real')) + '\n')
-    last = version('Run_P3SX', [row('J1000+1002', A), row('J1200+1003', C1), row('J1200+1002', C2), row('J1300+1000', D1, D2),
-                                row('J1300+1003', D3)], of=new)
-    n = len(journal(last).splitlines())
-    put(new, last)
-    got = on_rows(last)
-    assert got['J1000+1002'] == ('real', 'J1000+1000', 1) and got['J1200+1003'] == ('probably-real', 'J1200+1001', n), got
-    assert got['J1200+1002'] == ('FP', 'J1200+1000', 2) and got['J1300+1000'] == ('lean-real', None, None), got
-    assert got['J1300+1003'] == ('lean-real', 'J1300+1000', 3) and len(journal(last).splitlines()) == n + 3, got
+    new, _ = passed(old, NOW)
+    judged(new, label('J1200+1001', 'probably-real'))
+    n = len(journal(new).splitlines())
+    last, _ = passed(new, [row('J1000+1002', A), row('J1200+1003', C1), row('J1200+1002', C2), row('J1300+1000', D1, D2),
+                           row('J1300+1003', D3)])
+    assert on_rows(last) == {'J1000+1002': ('real', 'J1000+1000', 1), 'J1200+1003': ('probably-real', 'J1200+1001', n),
+                             'J1200+1002': ('FP', 'J1200+1000', 2), 'J1300+1000': ('lean-real', 'J1300+1000', 3)}, on_rows(last)
 
 
-def test_a_copy_is_as_old_as_its_label():
-    """a copy counts from the line of the label it repeats: a label given after that label, which goes to the row only now, wins"""
+def test_a_label_as_old_as_it_was_given():
+    """which of two labels of one source is the later: a copy counts from the line of the label it repeats, and a label repeated with its
+    note corrected from the line it was given on; the copy of that names the line that says it now"""
     first, later = label('J1000+1000', 'FP'), label('J0959+1000', 'real', ra='150.0', dec='10.0')
-    copy = dict(first, source_id='J1000+1001', carried_from_source='J1000+1000', **{GS.COPIED_LINE: 1})
+    copy = dict(first, source_id='J1000+1001', carried_from_source='J1000+1000', carried_ts='2026-12-20T00:00:00Z', **{GS.COPIED_LINE: 1})
     old = version('Run_P3SX', NOW, {JV: [first, later, copy]})
-    new = version('Run_P3SX', [row('J1000+1002', A), row('J1100+1000', B_)], of=old)
-    put(old, new)
+    new, _ = passed(old, [row('J1000+1002', A), row('J1100+1000', B_)])
     assert on_rows(new)['J1000+1002'] == ('real', 'J0959+1000', 2), on_rows(new)
+    note = dict(first, judge_note='seen again', note_correction_ts='2026-12-02T00:00:00Z')
+    old = version('Run_P3SX', WAS, {JV: [first, later, note]})
+    new, _ = passed(old, NOW)
+    assert on_rows(new) == {'J1000+1001': ('real', 'J0959+1000', 2)}, on_rows(new)
+    old = version('Run_P3SX', WAS, {JV: [first, label('J1100+1000', 'FP'), note]})
+    new, _ = passed(old, NOW)
+    assert on_rows(new) == {'J1000+1001': ('FP', 'J1000+1000', 3), 'J1100+1000': ('FP', None, None)}, on_rows(new)
+    assert GS._latest_state(f'{new}/{JV}/judgements.jsonl')['J1000+1001']['judge_note'] == 'seen again'
 
 
-def test_a_label_taken_back_after_its_copy():
-    """a label taken back on its row's page (under the id of the copy) does not come back with the next pass"""
-    old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real', ra='150.0', dec='10.0'), label('J1300+1000', 'real')]})
-    new = version('Run_P3SX', NOW, of=old)
-    put(old, new)
-    with open(f'{new}/{JV}/judgements.jsonl', 'a') as f:
-        f.write(json.dumps(retract('J1000+1001')) + '\n')
-    last = version('Run_P3SX', [row('J1000+1002', A), row('J1300+1002', D1, D2)], of=new)
-    moved = put(new, last)
-    assert [(r['source_id'], r['carried_from_source']) for r in moved['copies'][JV]] == [('J1300+1002', 'J1300+1000')], moved
+def test_a_label_without_a_row_is_parked():
+    """a label whose row left while another source has its name now: kept under an id of its own that is made of the reviewer's id and
+    line, the same through further passes, reported by name in each; it shows again when its source returns, by the detections it was
+    given on, unless that row shows a later label, a later retraction or labels that disagree"""
+    X, Y, park = 'J1000+1000', 'J1100+1000', 'J1000+1000 (no page row, line 1)'
+    one = served_first([row(X, A), row(Y, B_)], {JV: [label(X, 'real', ra='150.0', dec='10.0'), label(Y, 'FP')]})
+    two, moved = passed(one, [row(X, B_)])
+    assert on_rows(two) == {park: ('real', X, 1), X: ('FP', Y, 2)}, on_rows(two)
+    r = moved['copies'][JV][1]
+    assert (r['source_id'], r['last_page'], r['src_ra'], r['carried_from_source'], r[GS.COPIED_LINE]) == (park, X, '150.0', X, 1), r
+    assert any(x.endswith(f'its id names another source\'s row: kept as {park}') for x in journals.moved_text(moved)), moved
+    for rows in ([row(X, B_)], [row(Y, B_)], [row(X, B_), row(Y, C1)]):
+        n = len(journal(two).splitlines())
+        two, moved = passed(two, rows)
+        assert on_rows(two)[park] == ('real', X, 1) and [x['id'] for x in moved['off']] == [park], (on_rows(two), moved)
+        assert not any(park == r['source_id'] for r in moved['copies'].get(JV, [])) and '(no page row, line 1) (no' not in journal(two), n
+    back, moved = passed(two, [row('J1000+1005', A), row(Y, B_)])
+    assert on_rows(back) == {'J1000+1005': ('real', X, 1), Y: ('FP', Y, 2)} and not moved['off'], on_rows(back)
+    judged(two, label(X, 'uncertain'))
+    back, moved = passed(two, [row('J1000+1005', A, B_)])                # that row's label is the later one
+    assert on_rows(back)[park] == ('real', X, 1) and on_rows(back)['J1000+1005'][0] == 'uncertain', on_rows(back)
+    assert [x['id'] for x in moved['off']] == [park] and not ambiguous(back), moved
+    judged(two, retract(X))
+    back, moved = passed(two, [row('J1000+1005', A, B_)])
+    assert on_rows(back) == {park: ('real', X, 1)} and [x['id'] for x in moved['off']] == [park], on_rows(back)
+    # the later of the two is the parked one: the row's label and it disagree
+    one = served_first([row(X, A), row(Y, B_)], {JV: [label(Y, 'FP'), label(X, 'real', ra='150.0', dec='10.0')]})
+    two, _ = passed(one, [row(X, B_)])
+    both, moved = passed(two, [row('J1000+1005', A, B_)])
+    assert ambiguous(both) == {'J1000+1005': ['FP', 'real']} and not moved['off'] and on_rows(both) == {}, (ambiguous(both), moved)
+    # and no parked label settles, or is added to, rows that disagree
+    one = served_first([row(X, A), row(Y, B_), row('J1200+1000', C1)], {JV: [
+        label(Y, 'FP'), label('J1200+1000', 'uncertain'), label(X, 'real', ra='150.0', dec='10.0')]})
+    two, _ = passed(one, [row(X, B_, C1)])
+    three, moved = passed(two, [row(X, A, B_, C1)])
+    assert ambiguous(three) == {X: ['FP', 'uncertain']} and [x['id'] for x in moved['off']] == ['J1000+1000 (no page row, line 3)'], moved
+
+
+def test_labels_without_a_row_that_disagree():
+    """a row that shows labels that disagree, and leaves: they are kept together, under the lines of both"""
+    one = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real', ts='2026-11-01T00:00:00Z'),
+                                         label('J1100+1000', 'FP', ts='2026-11-02T00:00:00Z')]})
+    two, _ = passed(one, [row('J1000+1000', A, B_), row('J1200+1000', C1)])
+    three, moved = passed(two, [row('J1000+1000', C1)])
+    park = 'J1100+1000 (no page row, line 1, 2)'
+    assert ambiguous(three) == {park: ['FP', 'real']} and GS.is_parked(park) and on_rows(three) == {}, (ambiguous(three), on_rows(three))
+    assert [(x['id'], x['label']) for x in moved['lost']] == [('J1000+1000', 'real|FP')], moved
+    four, moved = passed(three, [row('J1200+1000', C1)])
+    assert ambiguous(four) == {park: ['FP', 'real']} and [x['id'] for x in moved['off']] == [park], (ambiguous(four), moved)
+
+
+def test_the_gates_placing_only_at_the_first_pass():
+    """a label that no row has the id of, near a row that was on the pages before: a version that no pass has made shows it on that row,
+    by the rule of the served-removals gate; after a pass it has no row, and stays so"""
+    far = label('J1059+1000', 'uncertain', ra='165.0', dec='10.0')
+    old = version('Run_P3SX', WAS, {JV: [far]})
+    assert not journals._been_through(old)
+    new, moved = passed(old, NOW)
+    assert journals._been_through(new) and on_rows(new) == {'J1100+1000': ('uncertain', 'J1059+1000', 1)}, on_rows(new)
+    judged(new, dict(far, source_id='J1058+1000'))
+    last, moved = passed(new, NOW)
+    assert set(on_rows(last)) == {'J1100+1000', 'J1058+1000'} and [x['id'] for x in moved['off']] == ['J1058+1000'], on_rows(last)
+    # the row that the gate finds leaves: the label keeps its line, and is asked about by the name of the row
+    old = version('Run_P3SX', WAS, {JV: [dict(far, judge_confidence='real')]})
+    new, moved = passed(old, [NOW[0]])
+    assert [(x['id'], x['row']) for x in moved['lost']] == [('J1059+1000', 'J1100+1000')] and not moved['copies'], moved
 
 
 def test_rows_that_became_one():
@@ -1128,36 +1311,47 @@ def test_rows_that_became_one():
     later label"""
     one = [row('J1050+1000', A, B_)]
     old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real'), label('J1100+1000', 'FP')]})
-    new = version('Run_P3SX', one, of=old)
-    moved = put(old, new)
-    path = f'{new}/{JV}/judgements.jsonl'
-    assert not moved['copies'] and not journals.moved_refusals(moved, ()), moved
-    assert {k: sorted(v['judge_confidence'] for v in r['verdicts']) for k, r in
-            GS._open_conflicts(path, GS._latest_state(path)).items()} == {'J1050+1000': ['FP', 'real']}
+    new, moved = passed(old, one)
+    assert on_rows(new) == {} and not journals.moved_refusals(moved, ()), moved
+    assert ambiguous(new) == {'J1050+1000': ['FP', 'real']}, ambiguous(new)
     assert any('J1050+1000 is AMBIGUOUS, its labels disagree: J1000+1000 real, J1100+1000 FP' in x for x in journals.moved_text(moved))
+    # a second pass renames the row, a third splits it: its conflict goes with it, and with each half
+    last, moved = passed(new, [row('J1051+1000', A, B_)])
+    assert ambiguous(last) == {'J1051+1000': ['FP', 'real']}, ambiguous(last)
+    split, moved = passed(last, [row('J1050+1000', A), row('J1052+1000', B_)])
+    assert ambiguous(split) == {'J1050+1000': ['FP', 'real'], 'J1052+1000': ['FP', 'real']}, ambiguous(split)
+    # a label settles it; taken back in a later version, the page shows nothing: the verdicts were replaced by it
+    judged(last, label('J1051+1000', 'uncertain'))
+    after, _ = passed(last, [row('J1051+1000', A, B_)])
+    assert on_rows(after)['J1051+1000'][0] == 'uncertain' and not ambiguous(after), ambiguous(after)
+    judged(after, retract('J1051+1000'))
+    assert not ambiguous(after) and not on_rows(after)
+    # a conflict of one verdict, given twice, stays one; and a retraction does not take the label of the other row away
+    same = [dict(judge_confidence='FP', judge_fp_reason='', judge_fp_reason_2='', source=s, ts=t) for s, t in (('J1', '1'), ('J2', '2'))]
+    old = version('Run_P3SX', WAS, {JV: [label('J1100+1000', 'FP')]})
+    with open(f'{old}/{JV}/{GS.MERGE_CONFLICTS}', 'w') as f:
+        f.write(json.dumps(dict(source_id='J1000+1000', group_identity_id='', verdicts=same)) + '\n')
+    assert ambiguous(passed(old, one)[0]) == {'J1050+1000': ['FP', 'FP', 'FP']}
+    old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real'), label('J1100+1000', 'FP'), retract('J1100+1000')]})
+    assert on_rows(passed(old, one)[0]) == {'J1050+1000': ('real', 'J1000+1000', 1)}
     # also when the row shows one of them under its own id
     old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'FP'), label('J1300+1000', 'real')]})
-    kept = version('Run_P3SX', [row('J1300+1001', D1, D2), row('J1300+1000', D3, A)], of=old)
-    moved = put(old, kept)
-    assert [(r['source_id'], [v['source'] for v in r['verdicts']]) for r in moved['conflicts'][JV]] == [
-        ('J1300+1000', ['J1000+1000', 'J1300+1000'])] and [r['source_id'] for r in moved['copies'][JV]] == ['J1300+1001'], moved
-    # a second pass renames the first of these rows: its conflict goes with it
-    last = version('Run_P3SX', [row('J1051+1000', A, B_)], of=new)
-    with open(f'{last}/{JV}/{GS.MERGE_CONFLICTS}', 'w') as f:
-        f.write(open(f'{new}/{JV}/{GS.MERGE_CONFLICTS}').read())
-    assert [r['source_id'] for r in put(new, last)['conflicts'][JV]] == ['J1051+1000']
+    kept, moved = passed(old, [row('J1300+1001', D1, D2), row('J1300+1000', D3, A)])
+    assert not ambiguous(kept) and on_rows(kept) == {'J1300+1001': ('real', 'J1300+1000', 2),
+                                                     'J1300+1000': ('FP', 'J1000+1000', 1)}, on_rows(kept)
+    old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'FP'), label('J1300+1000', 'real')]})
+    kept, moved = passed(old, [row('J1300+1000', D1, D2, D3, A)])
+    assert ambiguous(kept) == {'J1300+1000': ['FP', 'real']}, (ambiguous(kept), moved)
     old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'FP'), label('J1100+1000', 'FP')]})
-    new = version('Run_P3SX', one, of=old)
-    put(old, new)
-    assert on_rows(new)['J1050+1000'] == ('FP', 'J1100+1000', 2), on_rows(new)
+    new, _ = passed(old, one)
+    assert on_rows(new) == {'J1050+1000': ('FP', 'J1100+1000', 2)}, on_rows(new)
 
 
 def test_a_real_label_without_a_row():
     """a label of real type whose row has no successor refuses, by name, unless the removal of the row is approved and the label was
     there when that was asked; one of another type, and one that had no row before, are reported"""
     old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real'), label('J1100+1000', 'FP'), label('J1700+1000', 'lean-real')]})
-    new = version('Run_P3SX', NOW[2:], of=old)
-    moved = put(old, new)
+    new, moved = passed(old, NOW[2:])
     why = journals.moved_refusals(moved, ())
     assert len(why) == 1 and why[0].startswith(f'J1000+1000 (real, {JV}): no page row'), why
     ok = {'V/23MHz:J1000+1000': 'R-TEST'}
@@ -1166,9 +1360,9 @@ def test_a_real_label_without_a_row():
     late = journals.moved_refusals(moved, ok, known=dict(moved, lost=[]))
     assert len(late) == 1 and 'approved before this label was given' in late[0], late
     text = '\n'.join(journals.moved_text(moved))
-    assert '1 of rows that leave the pages: 1 FP' in text, text
-    assert '1 had no page row before either: 1 lean-real; J1700+1000 (lean-real)' in text, text
-    os.rename(f'{new}/{JV}', f'{new}/judgements_other')
+    assert '1 of rows that leave the pages: 1 FP; J1100+1000' in text, text
+    assert '1 shown by no page row before either: 1 lean-real; J1700+1000 (lean-real)' in text, text
+    os.rename(f'{old}/{JV}', f'{old}/judgements_other')
     try:
         journals.moved_labels(old, new, ('judgements_other',))
     except Refusal as e:
@@ -1177,36 +1371,218 @@ def test_a_real_label_without_a_row():
         raise AssertionError('a journal of no known Stokes was not refused')
 
 
+def gone_back(run, served):
+    """the lines of returned_labels written to ``run``: no line changes, the reviewer's come first and as they are, a second run adds
+    nothing. Returns its answer."""
+    before = journal(run)
+    moved = journals.returned_labels(run, served, (JV,))
+    journals.write_moved(run, moved)
+    text = journal(run)
+    given = moved['given'].get(JV, [])
+    assert text.startswith(before) and text[len(before):].splitlines()[:len(given)] == given, text
+    assert ST.copies_repeat_their_line(f'{run}/{JV}/judgements.jsonl')[0]
+    again = journals.returned_labels(run, served, (JV,))
+    assert not any(again[k] for k in ('given', 'given_conflicts', 'copies', 'conflicts')), again
+    return moved
+
+
+def test_the_way_back_of_an_in_place_pass():
+    """an earlier version served again shows what it showed, but for the sources the reviewer wrote about since: their labels and
+    retractions go to its rows of the same detections; what the pass wrote stays behind"""
+    X, Y, Z = 'J1000+1000', 'J1100+1000', 'J1200+1000'
+
+    def world():
+        old = version('Run_P3SX', [row(X, A), row(Y, B_), row(Z, C1)], {JV: [label(X, 'real'), label(Y, 'FP')]})
+        return old, passed(old, [row(Y, A), row(X, B_), row(Z, C1)])[0]      # X and Y change places
+    old, new = world()
+    was, moved = journal(old), gone_back(old, [new])
+    assert journal(old) == was and moved == journals._nothing(), moved      # nothing written since: nothing to bring
+    judged(new, label(Y, 'FP', 'bilobe'))                                   # A, whose name is X in the version before
+    gone_back(old, [new])
+    assert {k: v[0] for k, v in on_rows(old).items()} == {X: 'FP', Y: 'FP'}, on_rows(old)
+    assert GS._latest_state(f'{old}/{JV}/judgements.jsonl')[Y].get('judge_fp_reason') == '', 'Y shows the label of X'
+    old, new = world()
+    judged(new, retract(X), label(Z, 'uncertain'))                          # B_'s label taken back; one on a row of the same name
+    moved = gone_back(old, [new])
+    assert {k: v[0] for k, v in on_rows(old).items()} == {X: 'real', Z: 'uncertain'}, on_rows(old)
+    assert [len(x) for x in journals._files(old, JV)[1:]] == [1] and moved['conflicts'][JV][0]['brought'] == [[3, 4], [1, 0]], moved
+    # the next pass goes on from there
+    last, _ = passed(old, [row('J1000+1007', A), row(X, B_), row(Y, C1)])
+    assert {k: v[0] for k, v in on_rows(last).items()} == {'J1000+1007': 'real', Y: 'uncertain'}, on_rows(last)
+
+
+def test_the_banner_of_labels_that_disagreed():
+    """the page of a row says AMBIGUOUS while the record of its disagreeing labels is open, not when a later pass has ended it; the record
+    of what a way back brought is no page's, also not of one whose identity is not known"""
+    X, Y = 'J1000+1000', 'J1100+1000'
+
+    def banner(run, sid, gids=('',)):
+        real = LI.conflicts_path, LI.held_verdicts
+        LI.conflicts_path = lambda page: f'{run}/{JV}/merge_conflicts.jsonl'
+        LI.held_verdicts = lambda page, s0: [r for k, r in GS._latest_state(f'{run}/{JV}/judgements.jsonl').items() if k == s0]
+        try:
+            return LI.ambiguous_html(None, sid, list(gids))
+        finally:
+            LI.conflicts_path, LI.held_verdicts = real
+    one = version('Run_P3SX', [row(X, A), row(Y, B_)], {JV: [label(X, 'real', ts='1'), label(Y, 'FP', ts='2')]})
+    two, _ = passed(one, [row(X, A, B_)])
+    text = banner(two, X)
+    assert 'AMBIGUOUS' in text and text.count('<li>') == 2 and '>real<' in text and '>FP<' in text, text
+    three, moved = passed(two, [row(Y, A, B_), row(X, C1)])
+    assert [r['verdicts'] for r in moved['conflicts'][JV] if r['source_id'] == X] == [[]], moved['conflicts']
+    assert banner(three, X) == '' and 'AMBIGUOUS' in banner(three, Y), (banner(three, X), banner(three, Y))
+    judged(three, label(X, 'uncertain', ts='3'))
+    moved = gone_back(two, [three])
+    assert [r for r in moved['conflicts'][JV] if r.get('brought')][0]['source_id'] == '', moved['conflicts']
+    assert banner(two, X) == text and banner(two, 'J1500+1000') == '', (banner(two, X), banner(two, 'J1500+1000'))
+
+
+def test_the_way_back_and_labels_that_disagreed():
+    """a row whose labels disagreed, settled by a label before the pass: the way back leaves its record. And a label without a row in the
+    earlier version that a later one's reviewer replaced on its source's row, whose labels disagreed then, does not come back"""
+    X, Y, Z = 'J1000+1000', 'J1100+1000', 'J1200+1000'
+    one = version('Run_P3SX', [row(X, A), row(Y, B_), row(Z, C1)], {JV: [label(X, 'real', ts='1'), label(Y, 'FP', ts='2')]})
+    two, _ = passed(one, [row(X, A, B_), row(Z, C1)])
+    judged(two, label(X, 'uncertain', ts='3'))
+    three, _ = passed(two, [row(X, A, B_), row(Z, C1)])
+    judged(three, label(Z, 'FP', ts='4'))
+    moved = gone_back(two, [three])
+    assert [r['source_id'] for r in moved['conflicts'][JV]] == [''] and not ambiguous(two), moved
+    judged(two, retract(X))
+    assert ambiguous(two) == {X: ['FP', 'real']}, 'the page of that version as it was before the label'
+    zero = served_first([row(X, A), row(Y, B_)], {JV: [label(Y, 'FP', ts='1'), label(X, 'real', ra='150.0', dec='10.0', ts='2')]})
+    one, _ = passed(zero, [row(X, B_)])
+    two, _ = passed(one, [row(Z, A, B_)])
+    assert set(on_rows(one)) == {X, 'J1000+1000 (no page row, line 2)'}, on_rows(one)
+    assert ambiguous(two) == {Z: ['FP', 'real']}, ambiguous(two)
+    judged(two, label(Z, 'uncertain', ts='3'))
+    three, _ = passed(two, [row(Z, A, B_)])
+    judged(three, dict(retract(Z), ts='4'))
+    gone_back(two, [three])
+    assert not on_rows(two) and not ambiguous(two), (on_rows(two), ambiguous(two))
+    pointed(two)
+    gone_back(one, [two, three, two])
+    assert not on_rows(one) and not ambiguous(one), (on_rows(one), ambiguous(one))
+
+
+def test_the_way_back_killed_between_its_two_files():
+    """a way back that is killed after the first of a journal's two label files is written ends, run again, as one that was not:
+    whether a label or only a record of disagreeing labels was given since"""
+    X, Y, HID = 'J1000+1000', 'J1100+1000', 'J1000+1001'
+
+    def told(run):
+        return on_rows(run), ambiguous(run)
+    for only_record in (True, False):
+        ends = []
+        for kill in (False, True):
+            old = served_first([row(X, A)], {JV: [label(HID, 'real', ra='150.0', dec='10.0', ts='1')]})
+            new, _ = passed(old, [row(Y, A)])
+            assert on_rows(new)[Y][:2] == ('real', HID), on_rows(new)
+            verdicts = [dict(judge_confidence=v, judge_fp_reason='', judge_fp_reason_2='', source=s, ts=t)
+                        for v, s, t in (('real', HID, '1'), ('FP', Y, '5'))]
+            with open(f'{new}/{JV}/{GS.MERGE_CONFLICTS}', 'a') as f:     # a label that met another one on the page (post)
+                f.write(json.dumps(dict(ts='5', origin='post', source_id=Y, run_id='Run_P3SX', verdicts=verdicts)) + '\n')
+            if not only_record:
+                judged(new, label(Y, 'uncertain', ts='6'))
+            if kill:
+                write, n = journals._write_lines, []
+
+                def killed(path, lines):
+                    if n:
+                        raise KeyboardInterrupt
+                    n.append(write(path, lines) or path)
+                journals._write_lines = killed
+                try:
+                    journals.write_moved(old, journals.returned_labels(old, [new], (JV,)))
+                    assert False, 'one file only was written'
+                except KeyboardInterrupt:
+                    assert journals.lacking(new, old, (JV,)), n
+                finally:
+                    journals._write_lines = write
+            gone_back(old, [new])
+            ends.append(told(old))
+        assert ends[0] == ends[1], ends
+        assert ends[0] == (({}, {X: ['FP', 'real']}) if only_record else ({X: ('uncertain', Y, 2)}, {})), ends
+
+
+def test_the_way_back_without_a_row():
+    """a label given on a row whose source the earlier version does not have: kept and reported, under an id of its own when its id
+    is another source's row there; the next pass puts it on its source's row again"""
+    X, Y = 'J1000+1000', 'J1100+1000'
+    for name, kept in ((Y, 'J1100+1000 (no page row, line 2)'), ('J1200+1000', 'J1200+1000')):
+        old = version('Run_P3SX', [row(X, A), row(Y, B_)], {JV: [label(Y, 'FP')]})
+        new, _ = passed(old, [row(X, A), row(name, C1)])
+        judged(new, label(name, 'real', ra='180.0', dec='10.0'))
+        moved = gone_back(old, [new])
+        assert on_rows(old)[Y][0] == 'FP' and on_rows(old)[kept][0] == 'real' and X not in on_rows(old), on_rows(old)
+        assert [x['id'] for x in moved['off']] == [name], moved
+        assert any(f'given since on rows that this version does not have: 1 real; {name} (real)' in x
+                   for x in journals.moved_text(moved, back=True)), journals.moved_text(moved, back=True)
+        last, moved = passed(old, [row(X, A), row(Y, B_), row('J1200+1009', C1, C2)])
+        assert {k: v[0] for k, v in on_rows(last).items()} == {Y: 'FP', 'J1200+1009': 'real'}, on_rows(last)
+
+
 def test_the_copies_stay_in_their_version():
-    """the labels given on the later version go back to the earlier one, the carried copies do not: that has the labels they repeat
-    under the ids of its own rows (append_between and merge_old_first)"""
+    """append_between and merge_old_first copy the lines given on the later version to the earlier one, not the carried ones"""
     for back in (journals.append_between, journals.merge_old_first):
         old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real')]})
-        new = version('Run_P3SX', NOW, of=old)
-        put(old, new)
-        with open(f'{new}/{JV}/judgements.jsonl', 'a') as f:
-            f.write(json.dumps(label('J1100+1000', 'FP')) + '\n')
+        new, _ = passed(old, NOW)
+        judged(new, label('J1100+1000', 'FP'))
         later = journal(new)
         assert back(new, old, [JV]) == {JV: 1} and on_rows(old) == {'J1000+1000': ('real', None, None), 'J1100+1000': ('FP', None, None)}
         assert journals.append_between(old, new, [JV]) == {JV: 0} and journal(new) == later
 
 
-def test_a_copy_of_another_label():
-    """copies_repeat_their_line fails on a copy whose line, id, verdict or time is not that of the label it names"""
+def test_a_carried_line_of_another_label():
+    """copies_repeat_their_line fails on a carried line whose line, id, verdict or time is not that of the one it names, on a parked copy
+    under an id of another line, and on a retraction for one that is none"""
     old = version('Run_P3SX', WAS, {JV: [label(sid, 'real', ts='2026-11-01T00:00:00Z') for sid in ('J1000+1000', 'J1100+1000')]})
-    new = version('Run_P3SX', NOW, of=old)
-    put(old, new)
-    lines = journal(new).splitlines()
-    copy = json.loads(lines[2])
+    new, _ = passed(old, NOW)
+    path, lines = f'{new}/{JV}/judgements.jsonl', journal(new).splitlines()
+    end, copy = map(json.loads, lines[2:])
+    assert (end['action'], end['carried_as'], copy['source_id']) == ('retract', 'moved', 'J1000+1001'), lines
     for bad in ({GS.COPIED_LINE: 2}, {GS.COPIED_LINE: 3}, {GS.COPIED_LINE: 0}, dict(judge_confidence='FP'), dict(ts='2026-11-02T00:00:00Z'),
-                dict(carried_from_source='J1100+1000')):
-        with open(f'{new}/{JV}/judgements.jsonl', 'w') as f:
+                dict(carried_from_source='J1100+1000'), dict(source_id='J1000+1000 (no page row, line 2)'),
+                dict(end, carried_as='retracted'), dict(end, carried_from_source='J1100+1000'), dict(end, carried_as='')):
+        with open(path, 'w') as f:
             f.write('\n'.join(lines[:2] + [json.dumps(dict(copy, **bad))]) + '\n')
-        ok, n, why = ST.copies_repeat_their_line(f'{new}/{JV}/judgements.jsonl')
-        assert not ok and n == 1 and 'line 3 (J1000+1001)' in why, (bad, why)
-    with open(f'{new}/{JV}/judgements.jsonl', 'w') as f:                # the line it names stands after it
+        ok, n, why = ST.copies_repeat_their_line(path)
+        assert not ok and n == 1 and 'line 3 (J1000+100' in why, (bad, why)
+    for good in ({}, dict(source_id='J1000+1000 (no page row, line 1)'), end):
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines[:2] + [json.dumps(dict(copy, **good))]) + '\n')
+        assert ST.copies_repeat_their_line(path)[0], good
+    with open(path, 'w') as f:                                          # the line it names is a carried one
+        f.write('\n'.join(lines + [json.dumps(dict(copy, source_id='J1', carried_from_source='J1000+1001',
+                                                   **{GS.COPIED_LINE: 4}))]) + '\n')
+    assert not ST.copies_repeat_their_line(path)[0]
+    with open(path, 'w') as f:                                          # the line it names stands after it
         f.write('\n'.join([lines[1], json.dumps(dict(copy, **{GS.COPIED_LINE: 3})), lines[0]]) + '\n')
-    assert not ST.copies_repeat_their_line(f'{new}/{JV}/judgements.jsonl')[0]
+    assert not ST.copies_repeat_their_line(path)[0]
+
+
+def test_readers_of_a_journal_with_a_parked_label():
+    """a parked label is no page row to those who read the journals: the served-removals gate neither places it nor lists it as a label
+    without a row, the count of judged ids leaves carried lines out, and what an id says has the retractions"""
+    from exopipe.phase3.lib.calibrate import cuts
+    from exopipe.phase3.lib.status import steps_serveddiff as SD
+    X, Y, park = 'J1000+1000', 'J1100+1000', 'J1000+1000 (no page row, line 1)'
+    old = version('Run_P3SX', [row(X, A), row(Y, B_)], {JV: [label(X, 'real', ra='150.0', dec='10.0'), label(Y, 'FP')]})
+    new, _ = passed(old, [row(X, B_), row(Y, det(9, 150.0, night='2025-01-09'))])       # Y is at the position of the parked label now
+    assert park in on_rows(new), on_rows(new)
+    on, off = PL.placed(new, 'V', [f'{new}/{JV}/judgements.jsonl'], journals.deep_catalogs, journals.deep_positions)[0]
+    assert (on, off) == ([(X, 'FP', X, True)], []), (on, off)
+    pattern = '{run}/judgements_{S}/judgements.jsonl'
+    want = {('V', park): 'real', ('V', X): 'FP'}
+    assert cuts.judgements(new, pattern, ('V',)) == cuts.judged_labels(new, pattern, ('V',)) == want, cuts.judgements(new, pattern, ('V',))
+    assert cuts.judgements(new, pattern, ('V',), carried=False) == {('V', X): 'real', ('V', Y): 'FP'}
+    assert {k: v for k, v in SD.judgements(new).items() if k[0] == 'V'} == want, SD.judgements(new)
+    for check in (ST.parses_append_only, ST.copies_repeat_their_line):
+        assert check(f'{new}/{JV}/judgements.jsonl')[0]
+    # another carry starts from it: the label goes nowhere, and nothing refuses for its id
+    _out, at, row_of, _newest = GS._placed_judgements(journals._lines(f'{new}/{JV}/judgements.jsonl'), GS._latest_state(
+        f'{new}/{JV}/judgements.jsonl'), {X, Y}, journals.deep_catalogs(new, 'V'))
+    assert park not in at and park not in row_of, (at, row_of)
 
 
 def main():

@@ -149,7 +149,9 @@ def placed(run, S, paths, catalogs=None, positions=None):
             lines = positions(run, S, lines, have) if positions else lines
             now, at, row_of, newest = GS._placed_judgements(lines, GS.read_journal(None, lines=lines), have, dirs,
                                                             journals._sublst_given_on(run, S, catalogs))
-            for name, r in now.items():
+            for name, r in now.items():                    # (one that a pass has parked has no page row)
+                if GS.is_parked(name):
+                    continue
                 v, (rows, near) = r.get('judge_confidence') or '', at.get(name, ([], {}))
                 if v and (name in have or name in newest):
                     on.append((name, v, newest.get(name, name), True))

@@ -1528,7 +1528,7 @@ def test_switch_to():
         for what, exc in (('fails', OSError(28, 'stand-in: no space left')), ('refuses', Refusal('stand-in: placement'))):
             def no_copy(*a, **k):
                 raise exc
-            with patch((journals, 'append_between', no_copy)):
+            with patch((journals, 'returned_labels', no_copy)):
                 run = back(v1.vid)
             u = run.units[-1]
             check(f'the copy of the labels before the switch {what}: refused, U unchanged, nothing owed', u.status == 'refused'
@@ -1633,7 +1633,8 @@ def test_killed_switch():
                 release_writers()
             return run
         pargs = types.SimpleNamespace(carry_from=None, no_hub=False, retire_plan=None)
-        w = types.SimpleNamespace(U=U, plan=plan, real=real, want={page_j: ['{"line": 0}']})
+        # the function that copies the labels before the switch, and which call of append_between is the copy after it
+        w = types.SimpleNamespace(U=U, plan=plan, real=real, want={page_j: ['{"line": 0}']}, first='append_between', second=2)
         w.convert = lambda: runs(lambda run: deep.run(pargs, run, plan, ['convert']))
         w.publish = lambda: runs(lambda run: deep.run(pargs, run, plan, [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]))
         w.back = lambda vid: runs(deep.switch_to, plan, vid)
@@ -1651,7 +1652,7 @@ def test_killed_switch():
     def label(w, old):                                     # a first label on a page of the old version, at the switch
         return at(versions, 'switch', None, do=lambda: write(f'{old}/judgements_S/judgements.jsonl', LATE + '\n', mode='a'))
     moments = [
-        ('before the labels are copied', 0, lambda w, old, kill: [at(journals, 'append_between', kill)]),
+        ('before the labels are copied', 0, lambda w, old, kill: [at(journals, w.first, kill)]),
         ('while a label file is written', 0, lambda w, old, kill: [
             at(placement, 'replace', kill, only=lambda tmp, dst, *a: dst.endswith('/judgements.jsonl'))]),
         ('after the copy, before the switch', 0, lambda w, old, kill: [at(versions, 'switch', kill)]),
@@ -1659,8 +1660,10 @@ def test_killed_switch():
             at(os, 'replace', kill, only=lambda a, b: b == w.U)]),
         ('right after the pointer moved', 1, lambda w, old, kill: [
             label(w, old), at(os, 'replace', kill, after=True, only=lambda a, b: b == w.U)]),
-        ('before the second copy', 1, lambda w, old, kill: [label(w, old), at(journals, 'append_between', kill, nth=2)]),
-        ('after the second copy', 1, lambda w, old, kill: [label(w, old), at(journals, 'append_between', kill, after=True, nth=2)]),
+        ('before the second copy', 1, lambda w, old, kill: [
+            label(w, old), at(journals, 'append_between', kill, nth=w.second)]),
+        ('after the second copy', 1, lambda w, old, kill: [
+            label(w, old), at(journals, 'append_between', kill, after=True, nth=w.second)]),
         ('before the owed record is removed', 1, lambda w, old, kill: [label(w, old), at(versions, 'settled', kill)]),
         ('after the owed record is removed', 1, lambda w, old, kill: [
             label(w, old), at(versions, 'settled', kill, after=True)])]
@@ -1675,7 +1678,7 @@ def test_killed_switch():
         w.post(old, conflicts, f'{{"conflict": "before {k}"}}')
         during = f'{{"line": "during {k}"}}'                # (posted while the command runs, before its first copy)
         ended = killed_at(lambda kill: points(w, old, kill) + [at(
-            journals, 'append_between', None, do=lambda: write(f'{old}/{page_j}', during + '\n', mode='a'))], sig, act)
+            journals, w.first, None, do=lambda: write(f'{old}/{page_j}', during + '\n', mode='a'))], sig, act)
         w.want[page_j].append(during)
         if hand:
             hand()
@@ -1720,7 +1723,9 @@ def test_killed_switch():
             for sig in (signal.SIGKILL, signal.SIGINT):
                 def switch_to():
                     w.back(first.vid)
+                w.first, w.second = 'returned_labels', 1
                 run = one(w, f'{k}{sig.name}', what, moved, points, sig, switch_to, first.vid, lambda: w.back(first.vid))
+                w.first, w.second = 'append_between', 2
                 got = [(x.name[len('deep_Run_P3SX_'):], x.status) for x in run.units]
                 want = ([] if not moved or what == 'after the owed record is removed' else [('catchup', 'done')]) + [
                     ('switch_to', 'refused' if moved else 'done')]
@@ -1770,8 +1775,9 @@ LATE = ''
 
 
 def test_labels_on_their_rows():
-    """A deep publish whose pass gave page rows new names: the served version shows each label under its row's present id, by a carried
-    copy; a label of real type whose row has no successor refuses, also one given after the seal; both Stokes or neither."""
+    """A deep publish whose pass gave page rows new names: the served version shows each label under its row's present id only, by a
+    carried copy; the way back (--switch-to) ends "done" and shows what the earlier version showed, with the labels given since; a label
+    of real type whose row has no successor refuses, also one given after the seal; both Stokes or neither."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.serve import deep, flow, journals
     d = f'{TMP}/on_their_rows'
@@ -1825,6 +1831,14 @@ def test_labels_on_their_rows():
     def publish():
         return run_stages([s for s in deep.STAGES if s not in deep.DEFAULT_OFF])
 
+    def switch_back(vid):
+        run = Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None)
+        try:
+            deep.switch_to(run, plan, vid)
+        finally:
+            release_writers()
+        return [u for u in run.units if u.name.endswith('_switch_to')][0]
+
     def views(run, p, state, marker=True):
         if hooks.get('views'):
             hooks.pop('views')()
@@ -1859,14 +1873,14 @@ def test_labels_on_their_rows():
         v2 = versions.served(U)
         check('a publish whose rows have new names: each label is served under its row\'s present id too, of both Stokes, also the one '
               'given during the publish; the lines before are the old version\'s', sw.status == 'done' and v2.vid != v1.vid
-              and shown(U, 'V') == {'J0100+1000': ('real', None, None), 'J0101+1000': ('real', 'J0100+1000', 1),
-                                    'J0200+1000': ('lean-real', None, None), 'J0201+1000': ('lean-real', 'J0200+1000', 2)}
-              and shown(U, 'I') == {'J0300+1000': ('FP', None, None), 'J0301+1000': ('FP', 'J0300+1000', 1)}
+              and shown(U, 'V') == {'J0101+1000': ('real', 'J0100+1000', 1), 'J0201+1000': ('lean-real', 'J0200+1000', 2)}
+              and shown(U, 'I') == {'J0301+1000': ('FP', 'J0300+1000', 1)}
               and all(read(f'{U}/judgements_{S}/judgements.jsonl').startswith(read(f'{v1.run}/judgements_{S}/judgements.jsonl'))
                       for S in 'VI'), (sw.status, sw.reason, shown(U, 'V'), shown(U, 'I')))
         check('its unit names the copies; the dry form named those due before', sw.meta.get('labels_on_their_rows') == {
-            'judgements_V': [('J0100+1000', 'J0101+1000', 'real'), ('J0200+1000', 'J0201+1000', 'lean-real')],
-            'judgements_I': [('J0300+1000', 'J0301+1000', 'FP')]}
+            'judgements_V': [('J0100+1000', 'J0100+1000', 'moved'), ('J0100+1000', 'J0101+1000', 'real'),
+                             ('J0200+1000', 'J0200+1000', 'moved'), ('J0200+1000', 'J0201+1000', 'lean-real')],
+            'judgements_I': [('J0300+1000', 'J0300+1000', 'moved'), ('J0300+1000', 'J0301+1000', 'FP')]}
             and any('J0100+1000 -> J0101+1000 (real)' in x for x in sw.notes)
             and any('J0100+1000 -> J0101+1000 (real)' in x for x in dry), (sw.meta.get('labels_on_their_rows'), sw.notes, dry))
         text = {S: read(f'{U}/judgements_{S}/judgements.jsonl') for S in 'VI'}
@@ -1874,15 +1888,38 @@ def test_labels_on_their_rows():
         check('the next publish of the same rows adds no line', sw.status == 'done' and versions.served(U).vid != v2.vid
               and text == {S: read(f'{U}/judgements_{S}/judgements.jsonl') for S in 'VI'}
               and not sw.meta.get('labels_on_their_rows'), (sw.status, sw.reason, shown(U, 'V')))
+        # the way back, first with nothing written since, then with a label of the later version's page; and the next publish
+        was = {S: read(f'{v1.run}/judgements_{S}/judgements.jsonl') for S in 'VI'}
+        back = switch_back(v1.vid)
+        check('--switch-to the version before a publish that wrote copies: done, that version served, no line added to its journals',
+              back.status == 'done' and versions.served(U).vid == v1.vid
+              and was == {S: read(f'{U}/judgements_{S}/judgements.jsonl') for S in 'VI'}, (back.status, back.reason, shown(U, 'V')))
+        sw = publish()
+        v3 = versions.served(U)
+        label(v3.run, 'V', 'J0201+1000', 'uncertain')
+        back = switch_back(v1.vid)
+        check('a label given on a page of the later version: the earlier one shows it on its row of the same detection, and nothing '
+              'under a name it does not have', sw.status == back.status == 'done' and versions.served(U).vid == v1.vid
+              and {k: x[0] for k, x in shown(U, 'V').items()} == {'J0100+1000': 'real', 'J0200+1000': 'uncertain'}
+              and read(f'{U}/judgements_V/judgements.jsonl').startswith(was['V']) and was['I'] == read(f'{U}/judgements_I/judgements.jsonl')
+              and any('1 lines written since on the pages of later versions' in x for x in back.notes),
+              (sw.reason, back.status, back.reason, shown(U, 'V'), back.notes))
+        sw = publish()
+        check('and the publish after that puts it on the row\'s present name', sw.status == 'done'
+              and {k: x[0] for k, x in shown(U, 'V').items()} == {'J0101+1000': 'real', 'J0201+1000': 'uncertain'},
+              (sw.status, sw.reason, shown(U, 'V')))
+        label(U, 'V', 'J0201+1000', 'lean-real')
         # the row of a label of real type leaves with its detection: the removal approved, the label too is approved to go; given
         # after the seal it is not, and no journal of either Stokes is written
         catalogs(W, {'V': {'J0102+1000': 1}, 'I': {'J0302+1000': 3, 'J0401+1000': 0}})
         n, cur = len(versions.all_versions(U)), versions.served(U)
         with patch((journals, 'moved_refusals', lambda *a, **k: ['J9 (stand-in)'])), approved(
                 dets['V'][2], 'V/23MHz:J0201+1000'):
+            hooks['sealed'] = lambda: None
             sw, dry = publish(), deep.labels_describe(U, plan.label)
         check('a label of real type without a row: refused at the seal, by name, U unchanged, the snapshot discarded; the dry form too',
-              sw.status == 'refused' and (sw.reason or '').startswith('labels_on_their_rows: 1 labels of real type of ')
+              hooks.pop('sealed', None) and sw.status == 'refused'
+              and (sw.reason or '').startswith('labels_on_their_rows: 1 labels of real type of ')
               and 'J9 (stand-in)' in sw.reason and versions.served(U).vid == cur.vid and len(versions.all_versions(U)) == n
               and len(dry) == 1 and 'WOULD REFUSE THE SWITCH - labels_on_their_rows' in dry[0], (sw.status, sw.reason, dry))
         label(cur.run, 'V', 'J0201+1000', 'uncertain')         # (its label of real type taken back by a later one)
