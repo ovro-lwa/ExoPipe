@@ -334,7 +334,10 @@ def test_committed():
     assert S.SUBLST_REMOVALS_REASON_CHECKED == {r: SR.PER_ENTRY for r in (PL.RULING, consistent, parent)}
     chk = TR.reason_checked()
     assert set(chk) == set(CFG.catalog_conform.APPROVALS_REASON_CHECKED_TENMIN) | set(S.SUBLST_REMOVALS_REASON_CHECKED)
-    with W.patch((S, 'SUBLST_REMOVALS_REASON_CHECKED', dict(list(CFG.catalog_conform.APPROVALS_REASON_CHECKED_TENMIN.items())[:1]))):
+    r = next(k for k, v in CFG.catalog_conform.APPROVALS_REASON_CHECKED_TENMIN.items() if v == SR.PER_ENTRY)
+    with W.patch((S, 'SUBLST_REMOVALS_REASON_CHECKED', {r: SR.PER_ENTRY})):         # in both maps by one cause: one check
+        assert TR.reason_checked() == CFG.catalog_conform.APPROVALS_REASON_CHECKED_TENMIN
+    with W.patch((S, 'SUBLST_REMOVALS_REASON_CHECKED', {r: 'envelope'})):
         assert 'one ruling, one check' in W.refuses(TR.reason_checked)
     assert set(got) <= {e[1] for e in SR.entries()} and not set(got) & {e[1] for e in SR.entries(CFG.catalog_conform)}
     # the record: the counts of 2026-12-24 (412 Stokes I and 199 Stokes V page rows disappear), 24 LSTs in both Stokes

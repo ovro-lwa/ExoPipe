@@ -815,7 +815,7 @@ def reason_failures(result, approved, new, why, want, left_off=None):
 
 def reason_checked(cc=None):
     """catalog_conform.APPROVALS_REASON_CHECKED_TENMIN and serve.SUBLST_REMOVALS_REASON_CHECKED (``cc`` given: its map alone;
-    a ruling in both refuses): {ruling ID: the one cause (of CAUSES) its 10-minute entries approve
+    a ruling that the two check by different causes refuses): {ruling ID: the one cause (of CAUSES) its 10-minute entries approve
     removals by, served_removals.PER_ENTRY: each entry's own cause, or None (no cause checked)}; Refusal for another
     value. Every ruling a 10-minute entry cites must be named (served_removals.causes)."""
     more = {}
@@ -823,9 +823,10 @@ def reason_checked(cc=None):
         from exopipe.phase3.config import CFG
         cc, more = CFG.catalog_conform, dict(getattr(CFG.serve, 'SUBLST_REMOVALS_REASON_CHECKED', {}) or {})
     out = dict(getattr(cc, 'APPROVALS_REASON_CHECKED_TENMIN', {}) or {})
-    if set(out) & set(more):
-        raise Refusal(f'serve.SUBLST_REMOVALS_REASON_CHECKED names {", ".join(sorted(set(out) & set(more)))}, which '
-                      f'catalog_conform.APPROVALS_REASON_CHECKED_TENMIN holds: one ruling, one check')
+    other = sorted(r for r in more if r in out and out[r] != more[r])
+    if other:
+        raise Refusal(f'serve.SUBLST_REMOVALS_REASON_CHECKED checks {", ".join(other)} by another cause than '
+                      f'catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: one ruling, one check')
     out.update(more)
     bad = {k: v for k, v in out.items() if v not in CAUSES + (SR.PER_ENTRY, None)}
     if bad:
