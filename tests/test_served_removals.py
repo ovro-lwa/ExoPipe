@@ -1653,6 +1653,14 @@ def test_regrouped_off_the_pages():
         ok, why, _ = gate(S, W, [x for x in every_one if x[1] != drop], checked=E)
         check(f'... {what} off the list: refused, named', ok is None and why and drop in why, why)
     ok, why, _ = gate(S, new('untested', drop_test=(B2,)))
+    W_ = new('other_side')
+    write(f'{W_}/source_catalogs_V_sb/23MHz_sigma_stack_singleton_removed.csv', 'cand_id,snr,sstack,thr\n' + ''.join(
+        f'{c},{snr},1.2,8.4\n' for c, snr in ((A1, 7.1), (A2, 9.1), (C1, 7.1))))
+    ok_, why_, _ = gate(S, W_, test(A1, A2, B1, B2, C1, D1, D2, E1, E2, F1, F2) + [pe(key(k), 'detections') for k in 'ABCDE'] + [
+        pe(key('F', c), 'detections') for c in ('I', 'I_fsb')], checked=E)
+    check('a record whose S/N is above the limit of its test: the detection is not taken as one that the test removed, refused', ok_ is None
+          and why_ and f"{A2} left not by 'singles': still in the catalog, sigma-stack singleton (S/N 9.1, limit 8.4" in why_
+          and 'whose values do not fail that test' in why_ and A1 not in why_.split('REASON NOT', 1)[1].split('\n', 1)[0], why_)
     check('a detection for which the builder names no test: the report says so', ok is None and why
           and f'{B2} no record of a test for singles (builder outcome: unaccounted)' in why, why)
     ok, why, _ = gate(S, new('gone', rows=[c for c in every if c != D1]))
@@ -1723,6 +1731,16 @@ def test_regrouped_off_the_pages():
         write(f'{S}/judgements_{page_}/judgements.jsonl', '')
     whole = served_run(f'{TMP}/rg/whole', rows=every, sources=served, queues=page(*((k, '23MHz') for k in 'ABCDE')))
     judged_again(whole, [])
+    # two rows within one beam of it: each refuses, a third one beyond it does not
+    two = '\n'.join(open(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv').read().splitlines()[:1] + [
+        f'r{i},{P[k]},{P[k]},x,23MHz,{ra},0.03,60.0,7.5,{c}' for i, (k, ra, c) in enumerate((('A', 0.3, A1), ('B', 0.52, B1), ('C', 0.7, C1)))]) + '\n'
+    keep_ = open(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv').read()
+    write(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', two)
+    write(j, line('J0300+4000', 'real', src_ra=0.41, src_dec=0.03))
+    ok, why, _ = gate(S, W, every_one, checked=E)
+    check('a real-type label of no row with two rows within one beam that disappear: refused, both named, not the third', ok is None and why
+          and why.count('stored as J0300+4000, finds no page row; ') == 2 and all(f'finds no page row; {P[k]}, ' in why for k in 'AB'), why)
+    write(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', keep_)
     onlyI = [x for x in every_one if x[1] in (F1, F2) or x[1].startswith('I')]
     write(j, line('J0300+4000', 'real') + line('J0301+4000', 'real', src_ra=0.3, src_dec=0.25))
     ok, why, _ = gate(S, new('V_stays', keep=[x for x in served if x[0] == 'source_catalogs_V']), onlyI, checked=E)

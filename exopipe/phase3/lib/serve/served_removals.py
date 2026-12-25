@@ -760,7 +760,8 @@ def reason_failures(result, approved, new, run, rules, served):
         """What took the served detection ``m`` off the pages: SINGLES, a rule of the judge-again, or why neither is known."""
         if m in kept:
             test, text, shown = tests.named(m[0], m)
-            return SINGLES if shown and test in SINGLE_TESTS else f'still in the catalog, {text}'
+            return SINGLES if shown else (f'still in the catalog, {text}'
+                                          + (', whose values do not fail that test' if test in SINGLE_TESTS else ''))
         return why.get(m) or 'not in the judge-again report'
 
     def off_page(x, rule):
@@ -939,8 +940,8 @@ class SinglesTests:
 def page_lines(result, approved, served, new, run):
     """The report's lines on the page rows (one identity of a Stokes over its bands) and on what a ruling needs: how many page rows
     disappear and how many stay with fewer detections; each of them with a real-type label of Gregg's; how many labels belong to no
-    served row, the real-type ones by name; then every lost source without an entry of ``approved``, each detection of it that no page shows any
-    more with the test for single detections that took it off (SinglesTests), or that it left the catalog."""
+    served row, the real-type ones by name; then every lost source without an entry of ``approved``, each detection of it that no page
+    shows any more with the test for single detections that took it off (SinglesTests), or that it left the catalog."""
     if not result['sources']:
         return []
     in_new, tests, pages, lost, open_ = new['rows'].get('master_catalog.csv', set()), SinglesTests(run), _pages(result, served, new), {}, []

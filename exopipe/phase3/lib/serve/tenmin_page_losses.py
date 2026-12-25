@@ -133,9 +133,10 @@ def placed(run, S, paths, catalogs=None, positions=None):
     row is that row's. One under a name that no page row has goes, as when a journal is carried to a new version, to the row
     that grouping_stage.rows_at finds by the detections it was given on or its stored position (_placed_judgements: of several
     that meet on one row the last given), with ``sure`` False on each row when it finds several; the second list holds those it
-    finds no row for (``nearest``: the fields of the nearest one, ``at`` True when the label has a position, and as ``beside`` every row within one beam, for a label
-    REAL_VERDICTS: within_a_beam; [] for any other). The deep gate (served_removals.PageRows) gives ``catalogs``, a function (run,
-    S) -> the directories of its pages (default: the 10-minute run's), and ``positions``, journals.deep_positions."""
+    finds no row for (``nearest``: the fields of the nearest one, ``at`` True when the label has a position, and as ``beside``
+    every row within one beam, for a label REAL_VERDICTS: within_a_beam; [] for any other). The deep gate
+    (served_removals.PageRows) gives ``catalogs``, a function (run, S) -> the directories of its pages (default: the 10-minute
+    run's), and ``positions``, journals.deep_positions."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.serve import journals
     catalogs = catalogs or journals._sublst_old_catalogs
