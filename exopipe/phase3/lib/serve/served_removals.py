@@ -68,8 +68,9 @@ judge-again gives that rule for the row, and for a source for each served member
 APPROVED BY RULE (singles_by_rule; Gregg 2026-12-25, "Accept"): what the one multiples rule regroups. A source, or a detection
 of one that stays, which the new catalog still holds and no page shows needs no entry when the builder's own records name a test
 for single detections (the sigma-stack test, the 7 sigma floor of a source without a promotion, the 7-8 sigma size / axis test)
-for every detection no longer shown; no page row with one of his real-type labels may disappear so. The report names each one
-with its tests.
+for every detection no longer shown. No page row may disappear so that holds one of his real-type labels, or that only the
+former multiples page showed: the question he accepted counted rows of the main pages (186 in Stokes I, 213 in Stokes V), and
+his answer 2 keeps the multiples' tables. The report names each one with its tests.
 
 The seal compares the snapshot after the publish's views stage. The dry form (deep.removals_describe) reads the work
 directory, whose main catalogs source_catalogs_{V,I}, multiples views and their queues the views stage has not rebuilt
@@ -791,13 +792,15 @@ def singles_by_rule(result, approved, served, new, run, ruling):
     ``approved`` that holds a detection of the new catalog. A row passes when the new catalog holds it and the builder's records
     of the version ``run`` name a test for single detections. A source passes when it has such a detection, each of the others
     it lost passes too, left the catalog under an entry of its own, or (the former multiples chain's) lies below 7 sigma (Gregg
-    2026-10-27), and its page row, if it holds one of Gregg's labels REAL_VERDICTS, still shows a detection on the page of
-    its Stokes. ``ruling``: catalog_conform.APPROVED_SINGLES_TESTS (None: nothing is approved by rule)."""
+    2026-10-27), and its page row still shows a detection on the page of its Stokes, or is one that may disappear: a row of the
+    MAIN page (the rows Gregg was asked about, 186 in Stokes I and 213 in Stokes V; one that only the former multiples page
+    showed was not among them) without one of his labels REAL_VERDICTS. ``ruling``: catalog_conform.APPROVED_SINGLES_TESTS (None: nothing is approved by rule)."""
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     if not ruling:
         return {}, {'passed': [], 'refused': [], 'rows': {}}
     in_new, tests, now, journals = new['rows']['master_catalog.csv'], SinglesTests(run), retired.Shown(new), {}
+    main = {(k[0], served['sources'][k]['identity'] or k[2]) for k in retired.Shown(served).sources}   # the main pages' rows
     rows = {}
     for c in sorted(result['rows']):
         w = tests.named(c[0], c) if c in in_new and c not in approved else None
@@ -838,6 +841,9 @@ def singles_by_rule(result, approved, served, new, run, ruling):
             bad.append('no detection of it left by a test for singles')
         row = s['identity'] or s['source_id']
         real, stays = label(S, row), any(now.names(S, b, sid, ms) for b, sid, ms in at[(S, row)])
+        if s['catalog'] in FORK_CATALOGS and not stays and (S, row) not in main:
+            bad.append(f'its page row {row}, shown by the former multiples page alone, would disappear: not a row of the '
+                       f'main page, which the approval is for')
         if real and not stays:
             bad.append(f'its page row {row} is labeled {", ".join(real)} and would disappear')
         (refused if bad else passed).append({'key': s['key'], 'keys': keys, 'stokes': S, 'row': row, 'label': real, 'stays': stays,

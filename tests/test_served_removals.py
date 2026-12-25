@@ -76,13 +76,17 @@ LABEL = 'P3SX'                       # the deep run the gate switches
 TABLE_SOURCES = dict(V=23, I=153, V_fsb=2, V_fwb=0, I_fsb=44, I_fwb=5, V_multi=2, I_multi=49)
 TABLE_ROWS = dict(I=184, V=23)
 SIZE_SOURCES = dict(V=22, I=0, V_fsb=1, V_fwb=0, I_fsb=0, I_fwb=0, V_multi=1, I_multi=0)     # deep_v_size_limits_20261225.csv
-SIZE_ROWS = 125
-# which detections and sources the two approvals files name, not only how many: the sha256 of the sorted keys, one a line
+SIZE_ROWS = 124
+TABLE2_SOURCES = dict(V=0, I=2, V_fsb=0, V_fwb=0, I_fsb=0, I_fwb=0, V_multi=0, I_multi=70)    # deep_table_removals_20261225.csv
+TABLE2_ROWS = dict(I=396, V=295)
+# which detections and sources the deep approvals files name, not only how many: the sha256 of the sorted keys, one a line
 KEYS_SHA256 = dict(elevation_rows='66fa4bae7383cc37fe7d3704cc4f616fd228400494818c7b6d69dd323a85dccd',
                    table_rows='638af29d9ba1230c956d057bd39f3e94a5f219256b02653d33004d567c884d86',
                    table_sources='6d5866f7cd8d1a3eaca3478babfc940db5737a50b29021f11cbf17b93ec2381f',
-                   size_rows='a496c7bf798a28a739efb81af1371e8357890a14d579910094978b23abe99240',
-                   size_sources='4460b343fd1f63f4b71abc995511ec4750d670ba82836e50cb1735c46e3cd43c')
+                   size_rows='22f80b4f2d0a2d639ed0d8d6bb3f111213681fccb5f5306d39eb12fec5f35e2a',
+                   size_sources='4460b343fd1f63f4b71abc995511ec4750d670ba82836e50cb1735c46e3cd43c',
+                   table2_rows='fb2d8c56e41934f7f6e73bf61048ea8c17061ff4a88ca478741240244bcc3db7',
+                   table2_sources='1a7cb7692a39de072116b89dde856b23c0625b56da5d6b8a48b8a15bf8ef3e1e')
 RUNS = ('P3SX', 'P3SY', 'P3S5', 'SLSTB')     # the runs of the scratch served-run root (the approvals name them: the
 #                                               committed files name Run_P3S5 and the 10-minute Run_SLSTB)
 
@@ -1555,18 +1559,19 @@ def test_singles_by_rule():
     """What the one multiples rule regroups off the pages (Gregg 2026-12-25, answer 1): a lost served source whose detections are
     still in the catalog passes only when the builder's own records name a test for single detections for every one no longer
     shown (or the row is approved, or it is the former multiples chain's below 7 sigma), and never when a page row with one of
-    Gregg's real-type labels would disappear. Each of these conditions broken alone refuses."""
+    Gregg's real-type labels, or one that only the former multiples page showed, would disappear. Each of these conditions broken alone refuses."""
     from exopipe.phase3.config import CFG
     n1, n2 = '2030-01-01', '2030-01-02'
     vd = lambda k, n=n1, b='23MHz', S='V': f'{S}D_05h_{n}_{b}_{k:04d}'                                  # noqa: E731
     A1, A2, B1, B2, C1, D1, D2, E1, E2 = (vd(k, n) for k, n in enumerate((n1, n2, n1, n2, n1, n1, n2, n1, n2), 1))
-    F1, F2, G1 = vd(11, S='I'), vd(12, n2, S='I'), vd(13, b='27MHz')
+    F1, F2, G1, G2 = vd(11, S='I'), vd(12, n2, S='I'), vd(13, b='27MHz'), vd(14, b='27MHz', S='I')
     every = [A1, A2, B1, B2, C1, D1, D2, E1, E2, F1, F2, G1]
     P = {k: f'J000{i}+000{i}' for i, k in enumerate('ABCDEFG', 1)}
     src = lambda k, m, sub='source_catalogs_V', b='23MHz': (sub, b, P[k], P[k], list(m), f'candidates/I/{P[k]}_05h')   # noqa: E731
     served = [src('A', (A1, A2)), src('B', (B1, B2)), src('C', (C1,)), src('D', (D1, D2)), src('E', (E1, E2)),
-              src('F', (F1, F2), 'source_catalogs_I_fsb')]
-    page = lambda *ks: {'queue_p3s3_V.txt': [f'{P[k]}_05h_{n1}_{b}' for k, b in ks], 'queue_p3s3_I.txt': []}      # noqa: E731
+              src('F', (F1,), 'source_catalogs_I'), src('F', (F1, F2), 'source_catalogs_I_fsb')]    # F: on both pages of Stokes I
+    page = lambda *ks, i='F': {'queue_p3s3_V.txt': [f'{P[k]}_05h_{n1}_{b}' for k, b in ks],                    # noqa: E731
+                               'queue_p3s3_I.txt': [f'{P[k]}_05h_{n1}_23MHz' for k in i]}
     vq = page(*((k, '23MHz') for k in 'ABCDE'))
     SNR[B2] = -5.4                      # (below 7 sigma on the MAIN page: no exemption from naming a test)
     S = served_run(f'{TMP}/sg/S', rows=every, sources=served, queues=vq)
@@ -1595,7 +1600,7 @@ def test_singles_by_rule():
     text = '\n'.join(lines)
     check('by rule: every lost detection has a test for single detections - passed, each source named with its detections and their '
           'tests, the counts per Stokes', ok and why is None and
-          'Stokes I: 1 whose page row disappears, 0 whose page row stays with fewer detections, Stokes V: 5 whose page row disappears'
+          'Stokes I: 2 whose page row disappears, 0 whose page row stays with fewer detections, Stokes V: 5 whose page row disappears'
           in text and f'{key("A")}: 0 of its detections stay; {A1} sigma-stack singleton (S/N 7.10, limit 8.4' in text
           and f'{key("B")}: 0 of its detections stay; {B1} source below 7 sigma, unpromoted (best S/N 6.2)' in text
           and f'{D1} 7-8 sigma size/axis (source): size 1.9 beams (best S/N 7.5)' in text, (ok, why, lines))
@@ -1655,12 +1660,23 @@ def test_singles_by_rule():
     # the former multiples chain: a member below 7 sigma needs no test (Gregg 2026-10-27), one above it does
     for snr, passes in ((6.9, True), (-6.9, True), (7.1, False)):
         SNR.update({F1: snr, F2: snr})
-        S3 = served_run(f'{TMP}/sg/S3{snr}', rows=every, sources=served[-1:])
+        S3 = served_run(f'{TMP}/sg/S3{snr}', rows=every, sources=served[-2:], queues=page())
         ok, why, lines = gate(S3, new(f'below{snr}', drop_test=(F2,)))
         check(f'by rule: a detection of the former multiples chain at {snr} sigma without a test '
               + ('passes beside one with a test' if passes else 'refuses'),
               (ok and why is None and 'below the floor of the former multiples chain' in '\n'.join(lines)) if passes
               else ok is None and why and key('F', 'I_fsb') in why, (ok, why))
+    # a page row that only the former multiples page showed: Gregg accepted rows of the main page (186 I and 213 V), not these
+    for n, what, srcs, i in ((1, 'in no catalog of the main page', served[-1:], ''), (2, 'in its catalog, not in its queue', served[-2:], '')):
+        ok, why, _ = gate(served_run(f'{TMP}/sg/S4{n}', rows=every, sources=srcs, queues=page(i=i)), f'{TMP}/sg/below6.9')
+        check(f'by rule: a page row of the former multiples page alone ({what}) would disappear - refused, its key named', ok is None
+              and why and f'source {key("F", "I_fsb")}' in why and f'its page row {P["F"]}, shown by the former multiples page alone, '
+              f'would disappear' in why and f'NOT approved by it: {key("F", "I")}' not in why, why)
+    S5 = served_run(f'{TMP}/sg/S5', rows=every + [G2], sources=[served[-1], src('F', (G2,), 'source_catalogs_I_fsb', '27MHz')], queues=page(i=''))
+    W = new('chain_stays', rows=every + [G2], keep=[src('F', (G2,), 'source_catalogs_I', '27MHz')],
+            queue={'queue_p3s3_V.txt': [], 'queue_p3s3_I.txt': [f'{P["F"]}_05h_{n1}_27MHz']})
+    ok, why, _ = gate(S5, W, [A(f'I_fsb/27MHz:{P["F"]}')])    # (the renamed source: the retired pages' check judges it)
+    check('... it loses its source of one band and the main page shows it by another: passed', ok and why is None, (ok, why))
     for c in (B2, F1, F2):
         SNR.pop(c)
 
@@ -1762,8 +1778,8 @@ def test_config():
           'SOURCE-MOTION')
     every = SR.file_entries(c.APPROVED_SERVED_REMOVALS_FILES)     # the 10-minute files' (run SLSTB): test_tenmin_removals.py
     files = {os.path.basename(p): (p, sha) for p, sha in c.APPROVED_SERVED_REMOVALS_FILES}
-    fe, fd, fv = (SR.file_entries([files[x]]) for x in ('elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv',
-                                                        'deep_v_size_limits_20261225.csv'))
+    fe, fd, fv, ft = (SR.file_entries([files[x]]) for x in ('elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv',
+                                                            'deep_v_size_limits_20261225.csv', 'deep_table_removals_20261225.csv'))
     eight = {'V/59MHz:J1010-2311', 'V/69MHz:J1417+5737', 'V/69MHz:J2215+0756', 'V/69MHz:J2319+0555', 'V/73MHz:J1130+6023',
              'V/78MHz:J0953+1011', 'V/Blue:J2319+0553', 'V/Full:J2319+0551'}
     keys = [e[1] for e in fe]
@@ -1776,7 +1792,7 @@ def test_config():
           and c.APPROVALS_REASON_CHECKED == {OPTB: 'table', EL: 'elevation', TB: SR.PER_ENTRY, LV: SR.PER_ENTRY}
           and {'APPROVED_SERVED_REMOVALS_FILES', 'APPROVALS_REASON_CHECKED'} <= set(c.PROTECTED_KEYS)
           and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(every)
-          and [e for e in every if SR.run_label(e[0]) != 'SLSTB'] == fe + fd + fv, (len(fe), keys[:10]))
+          and [e for e in every if SR.run_label(e[0]) != 'SLSTB'] == fe + fd + fv + ft, (len(fe), keys[:10]))
     kd = [e[1] for e in fd]
     by = {x: sum(k.startswith(f'{x}/') for k in kd) for x, _, _ in SR.SOURCE_DIRS}
     check('the table removals\' file (answer 8 of 2026-12-22): Run_P3S5, one ruling, each entry with its own cause '
@@ -1795,20 +1811,30 @@ def test_config():
           {e[0] for e in fv} == {'P3S5'} and {e[2] for e in fv} == {LV} and {e[3] for e in fv} == {'size'}
           and byv == SIZE_SOURCES and sum(k.startswith('VD_') for k in kv) == SIZE_ROWS and len(set(kv)) == len(kv)
           and len(kv) == sum(byv.values()) + SIZE_ROWS and not set(kv) & (set(kd) | set(keys) | set(seven)), (len(fv), byv, kv[:5]))
+    kt = [e[1] for e in ft]
+    byt = {x: sum(k.startswith(f'{x}/') for k in kt) for x, _, _ in SR.SOURCE_DIRS}
+    check('the further table removals\' file (answers 3 and 4 of 2026-12-25): Run_P3S5, one ruling, each entry with the cause table; '
+          'the rows still lost and the sources they leave without a detection; no key of the other entries',
+          {e[0] for e in ft} == {'P3S5'} and {e[2] for e in ft} == {LV} and {e[3] for e in ft} == {'table'}
+          and byt == TABLE2_SOURCES and {S: sum(k.startswith(f'{S}D_') for k in kt) for S in 'IV'} == TABLE2_ROWS and len(set(kt)) == len(kt)
+          and len(kt) == sum(byt.values()) + sum(TABLE2_ROWS.values())
+          and not set(kt) & (set(kv) | set(kd) | set(keys) | set(seven)), (len(ft), byt, kt[:5]))
     import hashlib
     named = {n: hashlib.sha256('\n'.join(sorted(k for k in ks if ('/' in k) == src)).encode()).hexdigest() for n, ks, src in
-             (('elevation_rows', keys, False), ('table_rows', kd, False), ('table_sources', kd, True), ('size_rows', kv, False), ('size_sources', kv, True))}
+             (('elevation_rows', keys, False), ('table_rows', kd, False), ('table_sources', kd, True), ('size_rows', kv, False), ('size_sources', kv, True),
+              ('table2_rows', kt, False), ('table2_sources', kt, True))}
     check('the approvals files name exactly the pinned detections and sources: a swapped entry fails here even when the '
           'file\'s own sha256 is pinned again', named == KEYS_SHA256, named)
     fi5 = [f'{cat}/{x}' for cat in ('I_fsb', 'I_multi')
               for x in ('27MHz:J1049+6547', '27MHz:J1107+3617', '41MHz:J0200+8119', '46MHz:J0807+7846')]
     check('no entry for the 8 fork and multiples sources that show 5 to 7 sigma detections Gregg was not shown (FI5_*)',
-          not set(kd) & set(fi5), sorted(set(kd) & set(fi5)))
+          not (set(kd) | set(kt)) & set(fi5), sorted((set(kd) | set(kt)) & set(fi5)))
     check('causes() of the config\'s entries: elevation for the 263, table for the table removals\' file and the 7, size for '
           'the V size limits\' file',
           SR.causes(SR.entries(), 'P3S5', SR.reason_checked()) == {**dict.fromkeys(keys, 'elevation'),
                                                                    **dict.fromkeys(kd, 'table'),
                                                                    **dict.fromkeys(kv, 'size'),
+                                                                   **dict.fromkeys(kt, 'table'),
                                                                    **dict.fromkeys(seven, 'table')})
     from exopipe.phase3.lib.serve import deep as DP
     import inspect

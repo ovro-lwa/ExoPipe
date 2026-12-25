@@ -302,12 +302,20 @@ class catalog_conform(_Section):
     # approvals/deep_v_size_limits_20261225.csv - Run_P3S5, R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-
     # MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION, answer 6 (Gregg 2026-12-25: "Yes", to switching on the
     # Stokes V size limits, told that they remove all detections of 122 deep and 349 10-minute sources, 25 and 38 of them on
-    # the pages): the 125 served deep V rows whose recorded size or axis ratio is over the limits (search_detect.
-    # SIZE_ENVELOPE_V; size_rule.judge_recorded on the gate ledgers of the 456 published V attempts), exactly the rows
-    # counted for him, and the 24 source keys every served member of which is one of them (V 22, V_fsb 1, V_multi 1); each
-    # entry's cause 'size' (the check's last rule: lost for another cause, it refuses). Generated read-only 2026-12-25.
+    # the pages): 124 of the 125 served deep V rows whose recorded size or axis ratio is over the limits (search_detect.
+    # SIZE_ENVELOPE_V; size_rule.judge_recorded on the gate ledgers of the 456 published V attempts), the rows counted
+    # for him (VD_23h_2025-08-09_69MHz_0000 leaves by the bright-source table first: next file), and the 24 source keys
+    # every served member of which is one of them (V 22, V_fsb 1, V_multi 1); each entry's cause 'size' (the check's last
+    # rule: lost for another cause, it refuses). Generated read-only 2026-12-25.
+    # approvals/deep_table_removals_20261225.csv - Run_P3S5, the same ruling, answers 3 ("Fine I guess": the 701 further rows
+    # the bright-source table removes) and 4 ("Fine": J0428+4712 with its five detections near PSR J0427+4723): the 691 of
+    # those 706 rows that are still lost with the multiples' tables in force (MULTIPLES_TABLES gives the other 15 back), and
+    # the 72 source keys every served member of which is one of them or a table row approved before (I_multi 70, I 2: both of
+    # J0428+4712); each entry's cause 'table'. A source that also holds a detection the catalog keeps has no key: the row's
+    # entry and the approval by rule judge it. Generated read-only 2026-12-25 against a simulated pass. NOT approved by any
+    # entry or rule, so the switch refuses on them until Gregg rules: the rows only the two former multiples pages show.
     # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
-    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 904 of Run_P3S5).
+    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 1,666 of Run_P3S5).
     # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
     # entry by the SERVED cand_id or source key: a searched-again detection still present under another cand_id is matched
     # and kept), generated read-only 2026-12-21 from Run_SLSTB as served since 2026-11-25 (the legacy directory the first
@@ -359,12 +367,14 @@ class catalog_conform(_Section):
         ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
         ('approvals/tenmin_elevation_exact_20261219.csv', '53b0a0909014d860564434484198d750f73f9b9a0c016c436704c5bff34150a9'),
         ('approvals/tenmin_items_20261222.csv', '1d2d105ebdd5db9ab4222913eb4331af4ef52aee3b93473e2799bda354d0d823'),
-        ('approvals/deep_v_size_limits_20261225.csv', 'f90c03ae9f7fd059bd2edaf75e008ffc7af45f5727abce0ad32f2deb0292b0da'),
+        ('approvals/deep_v_size_limits_20261225.csv', '6f6b5def90a4e1e984eddc470e112c02ab9db1f79aefe5a68d2e5d00684b4460'),
+        ('approvals/deep_table_removals_20261225.csv', '29ffdc0097f2bc45f38008230812451c601fb16ba1c1998c15d5a7b8ea9b9612'),
         ('approvals/tenmin_v_size_limits_20261225.csv', '48e67e615f4d6cc6622dbd51f03c683272fb678e64f113dfbc8e284d65093ece'))
     # what the one multiples rule regroups off the deep pages, approved BY RULE (Gregg 2026-12-25, answer 1: "Accept"): the
     # served-removals gate passes a lost served source whose detections are still in the catalog only when the builder's own
     # records name a test for single detections for every one no longer shown, and no page row with one of his real-type labels
-    # disappears (served_removals.singles_by_rule). The value is the ruling the approval cites; None: nothing passes by rule.
+    # and none that only the former multiples page showed disappears (served_removals.singles_by_rule). The value is the ruling
+    # the approval cites; None: nothing passes by rule.
     APPROVED_SINGLES_TESTS = _THIRTEEN_ANSWERS
     # every ruling an entry may cite, and the ONE rule whose removals its entries approve: {ruling ID: the rule}; an entry
     # under an ID that is not here refuses every switch of its tier (a mistyped ruling; the 10-minute tier's list is
