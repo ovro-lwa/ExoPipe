@@ -124,16 +124,23 @@ the reason of the failure; no_value_status keeps that reason ('no measurement: d
 to record schema 7).  Per source and subband above 40 MHz, D(1 km) is read from the measured structure function with its noise
 left in: noise, a contaminating signal and a solution that has not converged all add to it, so it can only be larger than the
 ionosphere's own (one exception: a constant signal as strong as the source holds the phase still, a risk for the
-weak sources).  Raised by LIMIT_SIGMAS widened jackknife errors it is an upper bound at LIMIT_CONFIDENCE; the smallest of a
-source's subbands counts, and with the steepest slope a structure function can have (LIMIT_SLOPE) it gives the smallest r_diff
-the hour allows.  Where the outer antennas are missing the longest baselines stand for 1 km in the same way (read_at_m says so).
+weak sources).  It is raised by LIMIT_SIGMAS widened jackknife errors; the smallest of a source's subbands counts, and with the
+steepest slope a structure function can have (LIMIT_SLOPE) it gives the smallest r_diff the hour allows.  LIMIT_CONFIDENCE is the
+confidence of that r_diff for THIS HOUR'S OWN scale (r_diff_of_the_hour_confidence), not of the bound on D(1 km): for the
+D(1 km) expected of the turbulence, of which an hour is one sample, the bound held less often (LIMIT_CALIBRATION).  Where
+the outer antennas are missing the longest baselines stand for 1 km in the same way (read_at_m says so).
 It is NOT a bound where the phases wrap: a subband whose D is above LIMIT_MAX_D_RAD2 is left out, which also removes solutions
-that are nothing but noise.  The hour's limit is that of the source above LIMIT_MIN_ELEVATION_DEG with the least noise of its own, and
-holds toward that source; it is kept in 'headline' under lower_limit, and in columns of its own (lower_limit_...): the columns of
+that are nothing but noise.  A subband must be solved in MIN_SOLVED_FRACTION of the HOUR's snapshots (not of its own images) and hold
+LIMIT_MIN_MINUTES of them (minutes_used): a few minutes do not bound the whole hour.  A bound above LIMIT_MAX_BOUND_RAD2 gives none.
+The hour's source is chosen FIRST, the one at or above LIMIT_MIN_ELEVATION_DEG with the least noise of its own; its limit, which holds
+toward that source, is the hour's, and where it gives none the hour has none and no_limit_reason names it: a noisier source is never
+taken because the best one shows too much phase.  A source without an XX - YY noise value cannot be compared and is named.  The
+limit is kept in 'headline' under lower_limit, and in columns of its own (lower_limit_...): the columns of
 the measured values stay empty, so a limit is never averaged or ranked as a measurement.  Like the measured value it is about the
 phase that changes within the hour.  Its test on synthetic hours is tests/calibrate_diffractive_scale_limit.py (LIMIT_CALIBRATION).
 EXTRAPOLATED: a scale longer than the array (BIN_MAX_M), measured or a limit, is a power law carried beyond the baselines;
-r_diff_60MHz_extrapolated and r_diff_150MHz_extrapolated say so.
+r_diff_60MHz_extrapolated and r_diff_150MHz_extrapolated say so in the headline, and every scale of the source and night tables
+has its own column ..._extrapolated.
 LOW-BAND EXCESS (Gregg 2026-12-22; _low_band_excess): per source, the structure function at the baseline bin nearest
 LOW_BAND_EXCESS_AT_M scaled to 60 MHz by (nu / 60 MHz)^2, its median over 18-32 MHz divided by its median over 36-50 MHz; the
 hour's is that of the first source of the headline, with the source's and Jupiter's elevation.  About 1 for turbulence alone.
@@ -220,8 +227,8 @@ REDUCE_STEP_VERSION = "diffractive_scale 1.2 (2026-12-08)"
 INSTRUMENT_TERMS = {False: 'once per hour', True: 'per 10-minute block'}
 REDUCED_SCHEMA = 2                   # 2: hour_mean_phasor added (what the 6-hour window needs)
 REDUCED_SCHEMAS_READ = (1, 2)        # schema 1 has no hour means: hourly values only, the 6-hour value is 'not available'
-RECORD_SCHEMA = 8                    # 8: per source limit_above_40MHz; in headline lower_limit, no_value_status and
-#                                      r_diff_..._extrapolated; status has a new value, 'lower limit', in the place of a 'no
+RECORD_SCHEMA = 8                    # 8: per source limit_above_40MHz; in headline lower_limit, no_limit_reason, no_value_status
+#                                      and r_diff_..._extrapolated; status has a new value, 'lower limit', in the place of a 'no
 #                                      measurement' status, which no_value_status keeps.  Every other key of schema 7 is unchanged
 #                                      (7: headline, combined_censored_above_40MHz, low_band_excess and jupiter_elevation_deg, per
 #                                      source censored_above_40MHz and low_band_excess.  TWO KEYS CHANGED MEANING: status and
@@ -319,18 +326,25 @@ CENSORED_CALIBRATION_FOUND = (
 # LOWER LIMIT (_lower_limit, _hour_limit; Gregg 2026-12-25: "nights that were judged impossible to measure were in fact lower
 # limits"): what an hour without a measured value still says.  Any error of a peel solution adds to the structure function, so
 # D(1 km) of one subband WITHOUT its noise floor taken off is an upper bound on the ionosphere's own D(1 km).
-LIMIT_CONFIDENCE = 0.95              # one-sided: the diffractive scale is at least the limit in this share of hours or more ...
+LIMIT_CONFIDENCE = 0.95              # one-sided: the hour's own diffractive scale is at least the limit in this share of hours or more ...
 LIMIT_SIGMAS = 1.645                 # ... with this many standard errors of ln D(1 km) (the widened jackknife); LIMIT_CALIBRATION
 LIMIT_SLOPE = 2.0                    # no structure function grows faster than r^2, so this slope from D(1 km) = the bound to
 #                                      1 rad^2 gives the smallest scale that the bound allows
 LIMIT_MAX_D_RAD2 = 1.0               # a subband with a larger D gives no limit: its phases wrap (a wrapped difference is smaller
 #                                      than the real one) or are noise
+LIMIT_MIN_MINUTES = 30.0             # of snapshots: the shortest part of an hour whose limit holds for the r_diff of the FULL hour in at
+#                                      least LIMIT_CONFIDENCE of the synthetic hours at every D(1 km) tested (LIMIT_CALIBRATION: 20 min 93% at
+#                                      0.3 rad^2, 30 min 99%)
+LIMIT_MAX_BOUND_RAD2 = 1.0           # a larger bound gives no limit: r_diff may then be below 1 km, where the smallest one would follow from
+#                                      the shallowest slope.  Up to here the limit on r_diff holds (tested at 0.5 and 1 rad^2)
 LIMIT_MIN_ELEVATION_DEG = 30.0       # the hour's limit comes from a source at or above this mean elevation, where the slant factor
 #                                      squared is at most 3.2: the bound is on the vertical D and rests on that factor
 LIMIT_CALIBRATION = {                # screens of known scale through _lower_limit (tests/calibrate_diffractive_scale_limit.py)
     'id': 'diffractive-scale lower limit, synthetic von Karman screens, 2026-12-25',
     'file': 'tests/fixtures/diffractive_scale_limit_calibration.json',
     'sha256': 'f8396f032f82909158db231caa116d46a65fa7a2ea9a38871eea5b0a76064d92',
+    # the share of hours with the noise of real hours in which the bound held for the D(1 km) EXPECTED of the turbulence (the email's)
+    'held_expected_D1km': {'all': 0.93, 'at_0.1_to_0.5_rad2': 0.91, 'hours_of_30_minutes': 0.86},
     'found': ('the bound on D(1 km) holds for the hour\'s own noise-free D(1 km) and for the expected D(1 km) of the screen that '
               'the hour samples in 100.0% and 98.2% of 2,172 hours with synthetic noise, and in 99.9% and 94.0% of 2,124 hours with the phases of '
               '118 real hours as the noise (91% for the screen at D(1 km) of 0.1 and 0.3 rad^2); the limit on r_diff holds in '
@@ -415,7 +429,7 @@ def _settings(fit=False):
                   'JACKKNIFE_WIDENING_RDIFF_60MHZ', 'JACKKNIFE_WIDENING_RDIFF_150MHZ', 'JACKKNIFE_CALIBRATION',
                   'WINDOW_HOURS', 'WINDOW_MAX_GAP_S', 'WINDOW_MIN_SUBBANDS', 'CENSORED_MIN_SUBBANDS', 'CENSORED_CALIBRATION',
                   'LOW_BAND_EXCESS_AT_M', 'LOW_BAND_EXCESS_LOW', 'LOW_BAND_EXCESS_REFERENCE', 'LIMIT_CONFIDENCE', 'LIMIT_SIGMAS',
-                  'LIMIT_SLOPE', 'LIMIT_MAX_D_RAD2', 'LIMIT_MIN_ELEVATION_DEG', 'LIMIT_CALIBRATION']
+                  'LIMIT_SLOPE', 'LIMIT_MAX_D_RAD2', 'LIMIT_MIN_MINUTES', 'LIMIT_MAX_BOUND_RAD2', 'LIMIT_MIN_ELEVATION_DEG', 'LIMIT_CALIBRATION']
     g = globals()
     return {n: g[n] for n in names}
 
@@ -1571,22 +1585,35 @@ def _bound_at_1km(x, m, r):
     return b['D'] * (D_AT_M / b['r_med']) ** LIMIT_SLOPE, b['r_med']
 
 
-def _lower_limit(sub, per, dphi, r, block, m2, el, used_t):
+def _lower_limit(sub, per, dphi, r, block, m2, el, used_t, grid):
     """The lower limit on the diffractive scale from one source (its entry limit_above_40MHz), whatever its fits gave.  In each
-    subband at or above SECOND_FIT_ABOVE_HZ that is solved in at least MIN_SOLVED_FRACTION of the snapshots, D(1 km) is read
+    subband at or above SECOND_FIT_ABOVE_HZ that is solved in at least MIN_SOLVED_FRACTION of the HOUR's snapshots (grid; a subband
+    with fewer images than the others is not solved in the rest) and in LIMIT_MIN_MINUTES of them, D(1 km) is read
     from the measured structure function without taking a floor off (_bound_at_1km), scaled to 60 MHz and the vertical, and
     raised by LIMIT_SIGMAS standard errors (the widened jackknife over the 10-minute blocks).  Every one of these is an upper
     bound on the ionosphere's D(1 km); the entry's is the smallest, and names its subband.  With the steepest slope there is
-    (LIMIT_SLOPE) it gives the smallest r_diff that the hour allows.  The limit is on the same quantity as the measured value:
-    the phase that changes within the hour (each antenna's hour mean is taken off in both), in the direction of this source.
-    noise_60MHz_vertical_rad2 is the source's own noise in the same units (the XX - YY phase, median over the subbands used)."""
-    out = {'subband': None, 'subbands': [], 'refused': {}, 'by_subband': {}, 'reasons': []}
+    (LIMIT_SLOPE) it gives the smallest r_diff that the hour allows; a bound above LIMIT_MAX_BOUND_RAD2 gives none.  The limit is on the
+    same quantity as the measured value: the phase that changes within the hour (each antenna's hour mean is taken off in both),
+    in the direction of this source.  noise_60MHz_vertical_rad2 is the source's own noise in the same units (the XX - YY phase,
+    median over ALL its solved subbands above 40 MHz, with a limit or not: the hour's source is chosen by it before anything is known
+    of the limits, _hour_limit); None without a value, and noise_missing_subbands names the subbands without one."""
+    out = {'subband': None, 'subbands': [], 'refused': {}, 'by_subband': {}, 'reasons': [], 'noise_60MHz_vertical_rad2': None,
+           'noise_missing_subbands': [], 'elevation_mean_deg': float(np.nanmean(el[used_t]))}
     noise = []
+    dt_min = float(np.median(np.diff(grid))) / 60.0 if len(grid) > 1 else 0.0
     for i, s in enumerate(sub):
         if s['freq_min_hz'] < SECOND_FIT_ABOVE_HZ:
             continue
-        if s['solved_fraction'] < MIN_SOLVED_FRACTION:
-            out['refused'][s['band']] = f'solved in {s["solved_fraction"]:.0%} of the snapshots'
+        n, scale = int(np.sum(s['solved'])), (s['nu'] / REFERENCE_FREQ_HZ) ** 2 / m2
+        if n:
+            noise.append(per[i].get('xy_implied_floor_rad2', float('nan')) * scale)
+            if not np.isfinite(noise[-1]):
+                out['noise_missing_subbands'].append(s['band'])
+        if n < MIN_SOLVED_FRACTION * len(grid):
+            out['refused'][s['band']] = f'solved in {n / len(grid):.0%} of the hour\'s snapshots'
+            continue
+        if n * dt_min < LIMIT_MIN_MINUTES:
+            out['refused'][s['band']] = f'{n * dt_min:.0f} minutes of snapshots, fewer than {LIMIT_MIN_MINUTES:g}'
             continue
         m = np.isfinite(dphi[i])
         d, at = _bound_at_1km(dphi[i], m & _antennas_in_use(m)[:, None], r)
@@ -1597,7 +1624,6 @@ def _lower_limit(sub, per, dphi, r, block, m2, el, used_t):
             out['refused'][s['band']] = (f'D({at:.0f} m) is {d * (at / D_AT_M) ** LIMIT_SLOPE:.2g} rad^2, above '
                                          f'{LIMIT_MAX_D_RAD2:g}: the phases wrap, or are noise')
             continue
-        scale = (s['nu'] / REFERENCE_FREQ_HZ) ** 2 / m2
         one = []
         for k in sorted(set(block[used_t])):
             mk = m & (block != k)[None]
@@ -1608,17 +1634,27 @@ def _lower_limit(sub, per, dphi, r, block, m2, el, used_t):
         if not np.isfinite(err):
             out['refused'][s['band']] = 'jackknife error undefined'
             continue
-        noise.append(per[i].get('xy_implied_floor_rad2', float('nan')) * scale)
         out['by_subband'][s['band']] = {'D1km_60MHz_vertical_with_noise_rad2': d * scale, 'read_at_m': at, 'ln_err_widened_jackknife': err,
-                                        'D1km_60MHz_vertical_upper_rad2': d * scale * math.exp(LIMIT_SIGMAS * err)}
+                                        'D1km_60MHz_vertical_upper_rad2': d * scale * math.exp(LIMIT_SIGMAS * err),
+                                        'minutes_used': n * dt_min}
     out['subbands'] = list(out['by_subband'])
+    noise = [x for x in noise if np.isfinite(x)]
+    if noise:
+        out['noise_60MHz_vertical_rad2'] = float(np.median(noise))
     if not out['subbands']:
-        out['reasons'].append(f'no subband at or above {SECOND_FIT_ABOVE_HZ / 1e6:.0f} MHz with a usable structure function')
+        why = {}
+        for b, x in out['refused'].items():
+            why.setdefault(x, []).append(b)
+        out['reasons'] = [f'{", ".join(b)}: {x}' for x, b in why.items()] or [
+            f'no subband at or above {SECOND_FIT_ABOVE_HZ / 1e6:.0f} MHz']
         return out
     best = min(out['subbands'], key=lambda b: out['by_subband'][b]['D1km_60MHz_vertical_upper_rad2'])
-    out.update(out['by_subband'][best], subband=best, elevation_mean_deg=float(np.nanmean(el[used_t])),
-               noise_60MHz_vertical_rad2=float(np.median(noise)) if np.all(np.isfinite(noise)) else float('inf'))
-    out.update(_limit_scales(out['D1km_60MHz_vertical_upper_rad2']))
+    bound = out['by_subband'][best]['D1km_60MHz_vertical_upper_rad2']
+    if bound > LIMIT_MAX_BOUND_RAD2:
+        out['reasons'].append(f'the smallest bound on D(1 km), {bound:.2g} rad^2 at {best}, is above {LIMIT_MAX_BOUND_RAD2:g} rad^2: '
+                              'the scale may be below 1 km, where there is no limit')
+        return out
+    out.update(out['by_subband'][best], subband=best, **_limit_scales(bound))
     return out
 
 
@@ -1632,17 +1668,34 @@ def _limit_scales(d1):
     return out
 
 
+def _limit_source(sources):
+    """The source that speaks for the hour's lower limit: (the entry of the one with the least noise of its own (XX - YY) at or
+    above LIMIT_MIN_ELEVATION_DEG, or None; the sources up there that are solved above 40 MHz but have no value of their noise,
+    and so cannot be compared).  Its limit plays no part in the choice (_hour_limit)."""
+    high = [(s, s['limit_above_40MHz']) for s in sources
+            if ((s.get('limit_above_40MHz') or {}).get('elevation_mean_deg') or 0.0) >= LIMIT_MIN_ELEVATION_DEG]
+    known = [(s, x['noise_60MHz_vertical_rad2']) for s, x in high if x['noise_60MHz_vertical_rad2'] is not None]
+    return (min(known, key=lambda k: k[1])[0] if known else None,
+            [s['source'] for s, x in high if x['noise_60MHz_vertical_rad2'] is None and x['noise_missing_subbands']])
+
+
 def _hour_limit(sources):
-    """The hour's lower limit: that of the source with the least noise of its own (XX - YY) among those at or above
-    LIMIT_MIN_ELEVATION_DEG that have one.  Chosen by the noise and not by the limit: the largest of several limits would
-    favor the direction, and the jackknife, that happen to come out quiet, and would hold less often than stated.  It is a
-    limit toward that source: two directions of one hour differ by a factor 2.4 in D(1 km) (median of 14 nights)."""
-    have = [s for s in sources if (s.get('limit_above_40MHz') or {}).get('r_diff_60MHz_lower_m')
-            and s['limit_above_40MHz']['elevation_mean_deg'] >= LIMIT_MIN_ELEVATION_DEG]
-    if not have:
-        return None
-    s = min(have, key=lambda s: s['limit_above_40MHz']['noise_60MHz_vertical_rad2'])
-    return dict({k: s['limit_above_40MHz'][k] for k in LIMIT_VALUES}, source=s['source'], confidence=LIMIT_CONFIDENCE)
+    """(the hour's lower limit or None, why there is none or None).  FIRST the source, the least noisy one (_limit_source), THEN its
+    limit; where it gives none the hour has none, and the reason names the source and what stood in the way.  The next
+    source would give a limit only because the least noisy one, in which a strong ionosphere shows best, was passed over
+    (LST 00h 2026-11-03: Cas A has D(1 km) of 2 rad^2, Cyg A a bound of 0.09 rad^2).  Nor is it chosen by the limit: the largest of
+    several would favor the direction, and the jackknife, that happen to come out quiet, and would hold less often than
+    stated.  It is a limit toward that source: two directions of one hour differ by a factor 2.4 in D(1 km) (median of 14 nights)."""
+    s, unknown = _limit_source(sources)
+    left = f'not compared, as they have no XX - YY noise value: {", ".join(unknown)}' if unknown else ''
+    if s is None:
+        return None, left or f'no source solved above 40 MHz at a mean elevation of {LIMIT_MIN_ELEVATION_DEG:.0f} deg or higher'
+    x = s['limit_above_40MHz']
+    if not x.get('r_diff_60MHz_lower_m'):
+        return None, (f'{s["source"]}, the least noisy source at {LIMIT_MIN_ELEVATION_DEG:.0f} deg or higher, gives none '
+                      f'({"; ".join(x["reasons"])})' + (f'; {left}' if left else ''))
+    return dict({k: x[k] for k in LIMIT_VALUES}, source=s['source'], sources_without_noise_value=unknown,
+                r_diff_of_the_hour_confidence=LIMIT_CONFIDENCE), None
 
 
 def _low_band_excess(per):
@@ -1725,7 +1778,8 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
             'subbands_not_measured': [], 'subbands_not_solved': [x['band'] for x in sub if x['freq_min_hz'] >= SECOND_FIT_ABOVE_HZ],
             'reasons': list(rec['above_40MHz']['reasons']), 'admitted': False}
         rec['limit_above_40MHz'] = {'subband': None, 'subbands': [], 'refused': {}, 'by_subband': {},
-                                    'reasons': ['never solved in this hour']}
+                                    'reasons': ['never solved in this hour'], 'noise_60MHz_vertical_rad2': None,
+                                    'noise_missing_subbands': [], 'elevation_mean_deg': None}
         return rec
     elu = el[used_t]
     rec['elevation_deg'] = {'min': float(np.nanmin(elu)), 'max': float(np.nanmax(elu)), 'mean': float(np.nanmean(elu))}
@@ -1777,7 +1831,7 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
         per.append(e)
     rec['subbands'] = per
     rec['low_band_excess'] = _low_band_excess(per)
-    rec['limit_above_40MHz'] = _lower_limit(sub, per, dphi, r, block, m2, el, used_t)
+    rec['limit_above_40MHz'] = _lower_limit(sub, per, dphi, r, block, m2, el, used_t, grid)
 
     why, alpha = _dispersive(per, range(len(sub)))
     rec['reasons'].extend(why)
@@ -2211,7 +2265,8 @@ HEADLINE_VALUES = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_r
                    'jackknife_blocks']
 # what the headline keeps of the limit (_hour_limit), and which of its scales are longer than the array
 LIMIT_VALUES = ['subband', 'elevation_mean_deg', 'read_at_m', 'D1km_60MHz_vertical_with_noise_rad2', 'ln_err_widened_jackknife',
-                'D1km_60MHz_vertical_upper_rad2', 'r_diff_60MHz_lower_m', 'r_diff_150MHz_lower_m']
+                'D1km_60MHz_vertical_upper_rad2', 'r_diff_60MHz_lower_m', 'r_diff_150MHz_lower_m', 'minutes_used',
+                'noise_60MHz_vertical_rad2']
 EXTRAPOLATED = {'r_diff_60MHz_extrapolated': ('r_diff_60MHz_m', 'r_diff_60MHz_lower_m'),
                 'r_diff_150MHz_extrapolated': ('r_diff_150MHz_m', 'r_diff_150MHz_lower_m')}
 
@@ -2220,6 +2275,14 @@ def extrapolated(r_m):
     """Whether a diffractive scale is longer than the array's longest baselines: it is then the fitted (for a limit, the
     steepest) power law carried beyond the measured separations.  None without a value."""
     return None if r_m is None or not np.isfinite(r_m) else bool(r_m > BIN_MAX_M)
+
+
+def _extrapolated_columns(columns):
+    """{the mark's column: the scale's column} for every measured diffractive scale among the columns of a table: r_diff_60MHz_m has
+    r_diff_60MHz_extrapolated, r_diff_60MHz_vertical_above40MHz_m has r_diff_60MHz_vertical_above40MHz_extrapolated.  (The
+    headline's have their marks in the record: EXTRAPOLATED.)"""
+    return {k[:-len('m')] + 'extrapolated': k for k in columns
+            if k.startswith(('r_diff_', 'limit_r_diff_')) and k.endswith('_m') and '_err_' not in k}
 
 
 EXTRAPOLATED_TEXT = f' (extrapolated: longer than the array, {BIN_MAX_M / 1e3:.1f} km)'
@@ -2259,17 +2322,19 @@ def _headline(sources, comb40, combc):
     out = {'status': status, 'fit': fit, 'sources': list(c['sources']),
            'subbands': {n: _above_40mhz_entry(by[n])['subbands'] for n in c['sources']},
            'subbands_left_out': {n: by[n]['censored_above_40MHz']['subbands_left_out'] for n in c['sources']},
-           **dict.fromkeys(HEADLINE_VALUES), **dict.fromkeys(EXTRAPOLATED), 'lower_limit': None, 'no_value_status': None,
+           **dict.fromkeys(HEADLINE_VALUES), **dict.fromkeys(EXTRAPOLATED), 'lower_limit': None, 'no_limit_reason': None,
+           'no_value_status': None,
            'data_problem_subbands': {}, 'reasons': {}}
     if c['n_sources'] and not c['reasons']:
         out.update({k: c.get(k) for k in HEADLINE_VALUES})
         out.update({k: extrapolated(out[v]) for k, (v, _) in EXTRAPOLATED.items()})
         return out
     bad = {n: s['censored_above_40MHz'] for n, s in by.items() if s['censored_above_40MHz']['case'] == DATA_PROBLEM}
-    none, limit = NO_MEASUREMENT_DATA_PROBLEM if bad and not c['n_sources'] else NO_MEASUREMENT, _hour_limit(sources)
+    none = NO_MEASUREMENT_DATA_PROBLEM if bad and not c['n_sources'] else NO_MEASUREMENT
+    limit, no_limit = _hour_limit(sources)
     if limit:
         out.update({k: extrapolated(limit[v]) for k, (_, v) in EXTRAPOLATED.items()})
-    out.update(status=LOWER_LIMIT if limit else none, no_value_status=none, lower_limit=limit, fit=None,
+    out.update(status=LOWER_LIMIT if limit else none, no_value_status=none, lower_limit=limit, no_limit_reason=no_limit, fit=None,
                data_problem_subbands={n: e['subbands_below_floor'] + e['subbands_not_measured'] + e['subbands_not_solved']
                                       for n, e in bad.items()},
                reasons={n: _reasons_above_40mhz(s) for n, s in by.items() if n not in c['sources']})
@@ -2290,8 +2355,13 @@ def headline_text(rec):
     named = '; '.join(f'{n}: {", ".join(b)}' for n, b in h['data_problem_subbands'].items() if b)
     why = (h['no_value_status'] or h['status']) + (f' (failing: {named})' if named else '')
     x = h['lower_limit']
-    return why if not x else (f'{h["status"]}: r_diff(60 MHz) at least {x["r_diff_60MHz_lower_m"]:,.0f} m toward {x["source"]}'
-                              f'{EXTRAPOLATED_TEXT if h["r_diff_60MHz_extrapolated"] else ""}; {why}')
+    if not x:
+        return why + (f'; no lower limit: {h["no_limit_reason"]}' if h.get('no_limit_reason') else '')
+    at = '' if x['read_at_m'] == D_AT_M else f', from D at {x["read_at_m"]:.0f} m carried to 1 km with slope {LIMIT_SLOPE:g}'
+    left = x['sources_without_noise_value']
+    return (f'{h["status"]}: r_diff(60 MHz) at least {x["r_diff_60MHz_lower_m"]:,.0f} m toward {x["source"]}'
+            f'{EXTRAPOLATED_TEXT if h["r_diff_60MHz_extrapolated"] else ""}{at}; {why}'
+            + (f'; not compared, no XX - YY noise value: {", ".join(left)}' if left else ''))
 
 
 def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False, block_instrument_terms=False,
@@ -3019,17 +3089,19 @@ def _cens(k):
 CENSORED_SOURCE_KEYS = ['case', 'subbands', 'subbands_left_out', 'subbands_below_floor', 'subbands_not_measured',
                         'subbands_not_solved'] + A40_SOURCE_KEYS
 LOW_BAND_KEYS = ['ratio', 'n_low_subbands', 'n_reference_subbands']
-LIMIT_SOURCE_KEYS = [k for k in LIMIT_VALUES if k != 'elevation_mean_deg'] + ['noise_60MHz_vertical_rad2']      # (it has its column)
+LIMIT_SOURCE_KEYS = [k for k in LIMIT_VALUES if k != 'elevation_mean_deg'] + ['reasons']                   # (it has its column)
 SOURCE_COLUMNS += ['headline_source'] + [_cens(k) for k in CENSORED_SOURCE_KEYS] + [
     'low_band_excess_' + k for k in LOW_BAND_KEYS] + ['elevation_mean_deg', 'jupiter_elevation_deg'] + [
     'limit_' + k for k in LIMIT_SOURCE_KEYS]
+SOURCE_EXTRAPOLATED = _extrapolated_columns(SOURCE_COLUMNS)
+SOURCE_COLUMNS += list(SOURCE_EXTRAPOLATED)
 # the headline's columns; its status and reasons are the columns 'status' and 'reasons'
 HEADLINE_COLUMNS = ['status_text', 'headline_fit', 'headline_sources', 'headline_subbands',
                     'headline_subbands_left_out'] + ['headline_' + k for k in HEADLINE_VALUES] + [
                         'headline_data_problem_subbands']
 # the lower limit of an hour without a measured value: columns of its own, empty in a measured hour
-LIMIT_COLUMNS = ['headline_' + k for k in list(EXTRAPOLATED) + ['no_value_status']] + [
-    'lower_limit_' + k for k in ['source'] + LIMIT_VALUES + ['confidence']]
+LIMIT_COLUMNS = ['headline_' + k for k in list(EXTRAPOLATED) + ['no_value_status', 'no_limit_reason']] + [
+    'lower_limit_' + k for k in ['source'] + LIMIT_VALUES + ['r_diff_of_the_hour_confidence', 'sources_without_noise_value']]
 DR_COLUMNS = ['date', 'lst', 'source', 'curve', 'freq_mean_hz', 'r_lo_m', 'r_hi_m', 'r_med_m', 'n_pairs', 'D_rad2', 'D_err_rad2',
               'D_fit_rad2', 'residual_log']
 # The columns of step 1.5 in their order, then those added with the headline (2026-12-22).  'status' and 'reasons' are the
@@ -3053,6 +3125,8 @@ NIGHT_COLUMNS = ['date', 'lst', 'status', 'utc_start', 'utc_end', 'n_subbands', 
                  'status_all_subbands', 'reasons_all_subbands', 'low_band_excess_source'] + [
                      'low_band_excess_' + k for k in LOW_BAND_KEYS] + [
                  'low_band_excess_source_elevation_deg', 'jupiter_elevation_deg'] + LIMIT_COLUMNS
+NIGHT_EXTRAPOLATED = _extrapolated_columns(NIGHT_COLUMNS)        # the fits over all subbands and above 40 MHz, and the 6-hour window
+NIGHT_COLUMNS += list(NIGHT_EXTRAPOLATED)
 
 
 def _fmt(v):
@@ -3116,6 +3190,7 @@ def source_rows(rec):
         row.update(headline_source=s['source'] in rec['headline']['sources'],
                    elevation_mean_deg=(s.get('elevation_deg') or {}).get('mean'),
                    jupiter_elevation_deg=rec['jupiter_elevation_deg'])
+        row.update({k: extrapolated(row[v]) for k, v in SOURCE_EXTRAPOLATED.items()})
         rows.append(row)
     return rows
 
@@ -3173,7 +3248,7 @@ def night_row(rec, record_name):
     row.update({'headline_' + k: h[k] for k in ['fit', 'sources'] + HEADLINE_VALUES})
     row.update({'headline_' + k: json.dumps(h[k]) if h[k] else '' for k in ('subbands', 'subbands_left_out', 'data_problem_subbands')})
     row.update({'low_band_excess_' + k: x.get(k) for k in ['source', 'source_elevation_deg'] + LOW_BAND_KEYS})
-    row.update({'headline_' + k: h[k] for k in list(EXTRAPOLATED) + ['no_value_status']})
+    row.update({'headline_' + k: h[k] for k in list(EXTRAPOLATED) + ['no_value_status', 'no_limit_reason']})
     row.update({'lower_limit_' + k: v for k, v in (h['lower_limit'] or {}).items()})
     row.update(jupiter_elevation_deg=rec['jupiter_elevation_deg'])
     return row
@@ -3253,7 +3328,8 @@ def plot_hour(rec, path):
     if h['fit']:
         title += '\n' + values(h, EXTRAPOLATED_TEXT if h['r_diff_60MHz_extrapolated'] else '')
     c = rec.get('combined', {})
-    title += f'\nall subbands: {rec["status_all_subbands"]}' + ('; ' + values(c) if c.get('n_sources') else '')
+    title += f'\nall subbands: {rec["status_all_subbands"]}' + (
+        '; ' + values(c, EXTRAPOLATED_TEXT if extrapolated(c.get('r_diff_60MHz_m')) else '') if c.get('n_sources') else '')
     fig.suptitle(title, fontsize=11, color=_INK, y=1 - 0.08 / fig.get_figheight(), va='top')
     for row, s in enumerate(srcs):
         ax0, ax1, ax2 = axes[row]
@@ -3625,6 +3701,7 @@ def write_night_table(out_dir, date, run_rows, folders, log=print, windows=None,
             rows[r['lst']] = r
     for lst, r in rows.items():
         r.update((windows or {}).get(lst) or {f'window{WINDOW_HOURS}h_status': NOT_FITTED_BY_THIS_RUN})
+        r.update({k: extrapolated(r.get(v)) for k, v in NIGHT_EXTRAPOLATED.items()})
     ordered = sorted(rows.values(), key=lambda r: (not r.get('utc_start'), r.get('utc_start') or '', r['lst']))
     name = product_name('night', None, date=date, n_hours=len(ordered), ext='.csv')
     prov = {'product': 'diffractive scale, night table', 'record_schema': RECORD_SCHEMA, 'code': _code_version(fit=True), 'created_utc': _utcnow(),

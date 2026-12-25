@@ -112,6 +112,8 @@ def record_values(path, **ctx):
         d, r60, r150 = (x.get(k) for k in ('D1km_60MHz_vertical_upper_rad2', 'r_diff_60MHz_lower_m', 'r_diff_150MHz_lower_m'))
         if any(v is None or not np.isfinite(v) or v <= 0 for v in (d, r60, r150)) or r150 <= r60 or not x.get('source'):
             bad.append(f'not a limit: {x}')
+        elif d > ds.LIMIT_MAX_BOUND_RAD2 or not (x.get('minutes_used') or 0) >= ds.LIMIT_MIN_MINUTES:
+            bad.append(f'a limit outside the range it was tested in: {x}')
     return not bad, st, '; '.join(bad) or f'{st}: {len(r["subbands"])} subbands'
 
 

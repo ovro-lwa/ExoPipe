@@ -178,14 +178,26 @@ def _scale(v, mhz, limit=None):
 
 
 def _limit_text(x, d):
-    """The sentences on an hour whose headline is a lower limit."""
-    h = d['headline']
+    """The sentences on an hour whose headline is a lower limit.  The stated confidence belongs to this hour's own scale and to
+    nothing else: of the bound on D(1 km) they say how often it held in the test."""
+    from exopipe.phase1 import diffractive_scale as ds
+    h, held, r60 = d['headline'], ds.LIMIT_CALIBRATION['held_expected_D1km'], x['r_diff_60MHz_lower_m']
     failing = '; '.join(f'{n}: {", ".join(b)}' for n, b in h['data_problem_subbands'].items() if b)
+    left = x['sources_without_noise_value']
     return (f'<b>A lower limit, not a measurement</b>: toward {esc(x["source"])} (mean elevation {x["elevation_mean_deg"]:.0f} deg) '
-            f'the diffractive scale at 60 MHz was at least {x["r_diff_60MHz_lower_m"]:,.0f} m ({x["confidence"]:.0%} confidence). It '
-            f'comes from the phase structure at {esc(x["subband"])} with its noise left in, which can only be larger than the '
-            f'ionosphere\'s own. Why there is no measured value: {_quote(h["no_value_status"])}'
-            + (f' (failing: {_quote(failing)})' if failing else '') + '.')
+            f'this hour\'s own diffractive scale at 60 MHz was at least {r60:,.0f} m ({x["r_diff_of_the_hour_confidence"]:.0%} confidence)'
+            + (f', extrapolated beyond the longest baselines ({ds.BIN_MAX_M / 1e3:.1f} km)' if ds.extrapolated(r60) else '')
+            + f'. It comes from the phase structure function D at {esc(x["subband"])}, {x["minutes_used"]:.0f} minutes of snapshots, '
+            + ('read at 1 km' if x['read_at_m'] == ds.D_AT_M else
+               f'read at {x["read_at_m"]:.0f} m, as the longer baselines are missing, and carried to 1 km with the steepest slope possible '
+               f'({ds.LIMIT_SLOPE:g})')
+            + ', with its noise left in. Noise can only make D larger than the ionosphere\'s own; the one exception is a constant '
+            'contaminating signal as strong as the source, which holds the phase still and makes D smaller. The bound on D(1 km) in the '
+            f'table does not have that confidence: in the test with the noise of real hours it held for the D(1 km) expected of the turbulence in '
+            f'{held["all"]:.0%} of the hours ({held["at_0.1_to_0.5_rad2"]:.0%} at 0.1 to 0.5 rad\u00b2'
+            + (f', {held["hours_of_30_minutes"]:.0%} with 30 minutes of an hour' if x['minutes_used'] < 50 else '') + '). '
+            + (f'Not compared, as they have no XX - YY noise value: {esc(", ".join(left))}. ' if left else '')
+            + f'Why there is no measured value: {_quote(h["no_value_status"])}' + (f' (failing: {_quote(failing)})' if failing else '') + '.')
 
 
 def _exclusions(item, d, own, pop):

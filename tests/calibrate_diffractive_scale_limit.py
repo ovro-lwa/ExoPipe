@@ -11,15 +11,21 @@ the step would take its limit from, with that hour's antennas, snapshots, gaps a
 The fit takes the dispersive part of the noise (about a tenth of its variance) out of those residuals, so they are a little too
 quiet, which makes the bound tighter and the test harder.
 
+THE TWO RULES THAT COME FROM IT, both tested with the noise of real hours and with the rules switched off (_rules_off):
+LIMIT_MIN_MINUTES: the limit from the first, or the last, SPANS_MIN minutes of an hour against the r_diff of the FULL hour, at each
+D(1 km) of SPAN_D1KM_RAD2; the shortest span at which it holds in at least LIMIT_CONFIDENCE of the cases at every one of them.
+LIMIT_MAX_BOUND_RAD2: whether the limit still holds where it rests on a bound near 1 rad^2, from screens of 0.5 and 1 rad^2.
+
 TWO TRUE VALUES.  (a) THE HOUR'S OWN: D(1 km) of the noise-free phases of that hour, and the r_diff of the step's power-law fit to
 their curve.  This is what a perfect measurement of the hour would have given.  (b) THE SCREEN'S EXPECTED D(1 km), which one
-hour samples with its six 10-minute blocks: the jackknife in the limit is for this one.
+hour samples with its six 10-minute blocks.  The stated confidence is that of the limit on r_diff for (a).
 
-Run (about 40 core-minutes for the synthetic part, 60 for 125 real hours):
+Run (about 2 core-hours for the synthetic part, 4 for 125 real hours):
     python tests/calibrate_diffractive_scale_limit.py --realizations 30 --workers 14 --raw /fast/.../every_hour.jsonl \\
         --reduced /fast/.../reduced/* --out tests/fixtures/diffractive_scale_limit_calibration.json
 diffractive_scale.LIMIT_CALIBRATION names the result file with its sha256; tests/test_diffractive_scale.py checks both."""
 import argparse
+import contextlib
 import glob
 import hashlib
 import json
@@ -41,19 +47,33 @@ import test_diffractive_scale as T                           # noqa: E402  (the 
 from exopipe.phase1 import diffractive_scale as ds           # noqa: E402
 
 INNER_RADIUS_M = 350.0                                       # the inner antennas: longest usable bin about 0.6 km
-D1KM_RAD2 = (0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 2.0)   # of the screen, at 60 MHz: 32 km to 0.7 km at slope 2
+D1KM_RAD2 = (0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 0.5, 1.0, 2.0)   # of the screen, at 60 MHz: 32 km to 0.7 km at slope 2
 CONDITIONS = [dict(noise=k, top_floor_rad2=f, antennas=a, D1km_rad2=d) for k in C.OUTER_VARIANCE for f in C.TOP_FLOORS_RAD2
               for a in ('all', 'inner') for d in D1KM_RAD2]
-REAL_D1KM_RAD2 = D1KM_RAD2[:6]
+REAL_D1KM_RAD2 = D1KM_RAD2[:8]
+SPANS_MIN, SPAN_D1KM_RAD2 = (20, 30, 40, 50), (0.01, 0.03, 0.1, 0.3)       # the short hours
+FULL_HOUR_MIN = 55.0                                         # an hour with fewer minutes of snapshots is not cut into short ones
+BOUND_EDGES_RAD2 = (0.0, 0.1, 0.2, 0.3, 0.5, 1.0)            # the limits of the full hours, by the bound they rest on
 
 
-def _limit(phases, sub, per, r, block, m2, el, used):
+def _limit(phases, sub, per, r, block, m2, el, used, grid):
     """_lower_limit for phases (subband, antenna, snapshot; NaN where invalid): wrapped, each antenna's hour mean taken off
     as analyze_source does."""
     z = np.where(np.isfinite(phases), np.exp(1j * np.nan_to_num(phases)), 0)
     mean = z.sum(axis=2, keepdims=True)
     dphi = np.where(np.isfinite(phases) & (abs(mean) > 0), np.angle(z * np.conj(mean)), np.nan)
-    return ds._lower_limit(sub, per, dphi, r, block, m2, el, used)
+    return ds._lower_limit(sub, per, dphi, r, block, m2, el, used, grid)
+
+
+@contextlib.contextmanager
+def _rules_off():
+    """Without the two rules that this test sets."""
+    old = ds.LIMIT_MIN_MINUTES, ds.LIMIT_MAX_BOUND_RAD2
+    ds.LIMIT_MIN_MINUTES, ds.LIMIT_MAX_BOUND_RAD2 = 0.0, math.inf
+    try:
+        yield
+    finally:
+        ds.LIMIT_MIN_MINUTES, ds.LIMIT_MAX_BOUND_RAD2 = old
 
 
 def _own(tec_mtecu, use, r):
@@ -78,8 +98,11 @@ def synthetic(job):
     ctr = np.median(enu[L['use']], axis=0)
     keep = np.hypot(*(enu - ctr)[:, :2].T) < (INNER_RADIUS_M if c['antennas'] == 'inner' else np.inf)
     ph = np.array([np.where((abs(s['Z']) > 0) & keep[:, None], np.angle(s['Z']), np.nan) for s in sub])
-    x = _limit(ph, sub, [{}] * len(sub), L['r'], L['block'], 1.0, np.full(len(solved), 90.0), solved)
-    return [_row(x, own, c['D1km_rad2'], r_own, kind='synthetic', ic=ic, i=i)]
+    a = ph, sub, [{}] * len(sub), L['r'], L['block'], 1.0, np.full(len(solved), 90.0), solved, L['t']
+    with _rules_off():
+        free = _limit(*a)
+    return [_row(_limit(*a), own, c['D1km_rad2'], r_own, kind='synthetic', ic=ic, i=i),
+            _row(free, own, c['D1km_rad2'], r_own, kind='synthetic, rules off', ic=ic, i=i)]
 
 
 class _Enough(Exception):
@@ -87,7 +110,7 @@ class _Enough(Exception):
 
 
 def _real_source(paths):
-    """What analyze_source hands to _lower_limit, for the source the step takes the hour's limit from; None without one."""
+    """What analyze_source hands to _lower_limit, for the source the step takes the hour's limit from (it need not give one); None without one."""
     got, orig = [], (ds.analyze_source, ds._lower_limit, ds.combine_sources)
 
     def source(name, sub, grid, block, enu, third, *a):
@@ -110,8 +133,7 @@ def _real_source(paths):
         pass
     finally:
         ds.analyze_source, ds._lower_limit, ds.combine_sources = orig
-    best = ds._hour_limit(got)
-    return next(g for g in got if g['source'] == best['source']) if best else None
+    return ds._limit_source(got)[0]
 
 
 def real(job):
@@ -120,16 +142,18 @@ def real(job):
     g = _real_source(paths)
     if g is None:
         return []
-    sub, per, dphi, r, block, m2, el, used = g['args']
+    sub, per, dphi, r, block, m2, el, used, t = g['args']
     idx = [i for i, s in enumerate(sub) if s['present'] and s['freq_min_hz'] >= ds.SECOND_FIT_ABOVE_HZ
-           and s['solved_fraction'] >= ds.MIN_SOLVED_FRACTION]
+           and s['solved'].sum() >= ds.MIN_SOLVED_FRACTION * len(t)]
     if len(idx) < 3:
         return []
     tf = ds.tec_fit(dphi[idx], np.isfinite(dphi[idx]).astype(float), *([sub[i][k] for i in idx] for k in ('x1', 'xn', 'x3')),
                     np.zeros_like(block), False)
     noise = tf['residual']
     sub, per = [sub[i] for i in idx], [per[i] for i in idx]
-    use, t, enu = ds._antennas_in_use(np.isfinite(tf['dT'])), g['grid'], g['enu']
+    use, enu = ds._antennas_in_use(np.isfinite(tf['dT'])), g['enu']
+    minutes = (t - t[0]) / 60.0
+    full = used.sum() * float(np.median(np.diff(t))) / 60.0 >= FULL_HOUR_MIN
     everywhere = np.isfinite(enu).all(axis=1)
     name = os.path.basename(paths[0])
     rows = []
@@ -144,8 +168,15 @@ def real(job):
             tec -= tec[use].mean(axis=0)
             own, r_own = _own(tec[:, used] / ds.TEC_SCALE / math.sqrt(m2), everywhere, r)
             ph = np.array([noise[k] - ds.K_RAD_HZ_PER_TECU * tec * s['x1'] for k, s in enumerate(sub)])
-            rows.append(_row(_limit(ph, sub, per, r, block, m2, el, used), own, d, r_own, kind='real', ic=ic, i=i, hour=name,
-                             source=g['source'], real_bound=g['limit_above_40MHz']['D1km_60MHz_vertical_upper_rad2']))
+            what = dict(ic=ic, i=i, hour=name, source=g['source'])
+            rows.append(_row(_limit(ph, sub, per, r, block, m2, el, used, t), own, d, r_own, kind='real', **what))
+            with _rules_off():
+                rows.append(_row(_limit(ph, sub, per, r, block, m2, el, used, t), own, d, r_own, kind='real, rules off', **what))
+                for n_min in SPANS_MIN if full and d in SPAN_D1KM_RAD2 else ():
+                    k = minutes < n_min if i % 2 == 0 else minutes >= minutes[-1] - n_min               # the first, the last minutes
+                    cut = [dict(s, solved=s['solved'][k]) for s in sub]
+                    rows.append(_row(_limit(ph[:, :, k], cut, per, r, block[k], m2, el[k], used[k], t[k]), own, d, r_own, kind='span',
+                                     minutes=n_min, **what))
     return rows
 
 
@@ -154,34 +185,51 @@ def _holds(rows):
     x = [r for r in rows if r['limit_m']]
     out = {'hours': len(rows), 'with_a_limit': len(x)}
     if x:
+        out['bound_max_rad2'] = max(r['bound'] for r in x)
         a = {k: np.array([r[k] for r in x], float) for k in ('limit_m', 'bound', 'D_own', 'D_expected', 'r_own_m')}
         fit = np.isfinite(a['r_own_m'])
         out.update(holds_D1km_of_the_hour=float(np.mean(a['D_own'] <= a['bound'])),
                    holds_D1km_of_the_screen=float(np.mean(a['D_expected'] <= a['bound'])),
                    holds_r_diff_of_the_hour=float(np.mean(a['r_own_m'][fit] >= a['limit_m'][fit])),
+                   wrong_r_diff_limits_per_hour=float(np.sum(a['r_own_m'][fit] < a['limit_m'][fit]) / len(rows)),
                    r_diff_over_limit_percentiles_5_50_95=[float(v) for v in np.percentile((a['r_own_m'] / a['limit_m'])[fit], (5, 50, 95))])
     return out
 
 
 def summarize(rows):
-    syn, real_ = [r for r in rows if r['kind'] == 'synthetic'], [r for r in rows if r['kind'] == 'real']
+    of = {k: [r for r in rows if r['kind'] == k] for k in ('synthetic', 'synthetic, rules off', 'real', 'real, rules off', 'span')}
 
     def by(rs, key):
         return {str(k): _holds([r for r in rs if key(r) == k]) for k in sorted({key(r) for r in rs}, key=str)}
-    out = {'synthetic_noise': _holds(syn), 'synthetic_noise_by_D1km': by(syn, lambda r: CONDITIONS[r['ic']]['D1km_rad2']),
+
+    def by_bound(rs):
+        return {f'{a:g}-{b:g}': _holds([r for r in rs if r['limit_m'] and a < r['bound'] <= b])
+                for a, b in zip(BOUND_EDGES_RAD2, BOUND_EDGES_RAD2[1:])}
+
+    def at(r):
+        return r['D_expected']
+    syn, free, real_, real_free = (of[k] for k in ('synthetic', 'synthetic, rules off', 'real', 'real, rules off'))
+    out = {'synthetic_noise': _holds(syn), 'synthetic_noise_by_D1km': by(syn, at),
            'synthetic_noise_by_antennas': by(syn, lambda r: CONDITIONS[r['ic']]['antennas']),
-           'synthetic_noise_by_top_floor': by(syn, lambda r: CONDITIONS[r['ic']]['top_floor_rad2'])}
+           'synthetic_noise_by_top_floor': by(syn, lambda r: CONDITIONS[r['ic']]['top_floor_rad2']),
+           'rules_off_synthetic_noise_by_D1km': by(free, at), 'rules_off_synthetic_noise_by_bound': by_bound(free)}
     if real_:
-        out.update(noise_of_real_hours=_holds(real_), noise_of_real_hours_by_D1km=by(real_, lambda r: r['D_expected']),
-                   noise_of_real_hours_read_at_1km=by(real_, lambda r: r['read_at_m'] == ds.D_AT_M),
-                   real_hours=len({r['hour'] for r in real_}))
+        spans = {str(n): dict(all=_holds([r for r in of['span'] if r['minutes'] == n]),
+                              by_D1km=by([r for r in of['span'] if r['minutes'] == n], at)) for n in SPANS_MIN}
+        good = [n for n in SPANS_MIN if min(v['holds_r_diff_of_the_hour'] for v in spans[str(n)]['by_D1km'].values()) >= ds.LIMIT_CONFIDENCE]
+        out.update(noise_of_real_hours=_holds(real_), noise_of_real_hours_by_D1km=by(real_, at),
+                   noise_of_real_hours_read_at_1km=by([r for r in real_ if r['limit_m']], lambda r: r['read_at_m'] == ds.D_AT_M),
+                   real_hours=len({r['hour'] for r in real_}), real_hours_with_a_limit=len({r['hour'] for r in real_ if r['limit_m']}),
+                   rules_off_noise_of_real_hours_by_D1km=by(real_free, at), rules_off_noise_of_real_hours_by_bound=by_bound(real_free),
+                   short_hours_by_minutes=spans, short_hours_shortest_that_holds_minutes=min(good, default=None),
+                   short_hours_real_hours=len({r['hour'] for r in of['span']}))
     return out
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--realizations', type=int, default=30, help='synthetic hours per condition')
-    ap.add_argument('--real-realizations', type=int, default=3, help='screens per real hour and D(1 km)')
+    ap.add_argument('--real-realizations', type=int, default=4, help='screens per real hour and D(1 km)')
     ap.add_argument('--reduced', nargs='*', default=(), help='folders of reduced products of real hours')
     ap.add_argument('--workers', type=int, default=1)
     ap.add_argument('--out', required=True)
@@ -216,6 +264,7 @@ def main():
     result = {'calibration': f'diffractive-scale lower limit, synthetic von Karman screens, {time.strftime("%Y-%m-%d", time.gmtime())}',
               'created_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'script': 'tests/' + os.path.basename(__file__),
               'code_commit': J._git_head(), 'hours_computed_by_commit': a.raw_commit if a.from_raw else J._git_head(), 'step_version': ds.STEP_VERSION, 'confidence': ds.LIMIT_CONFIDENCE,
+              'rules': {k: getattr(ds, k) for k in ('LIMIT_MIN_MINUTES', 'LIMIT_MAX_BOUND_RAD2', 'LIMIT_MAX_D_RAD2', 'MIN_SOLVED_FRACTION')},
               'grid': {'D1km_60MHz_rad2': D1KM_RAD2, 'top_floor_60MHz_rad2': C.TOP_FLOORS_RAD2, 'noise': C.OUTER_VARIANCE,
                        'inner_radius_m': INNER_RADIUS_M, 'screens': C.SCREENS, 'realizations': a.realizations,
                        'real_realizations': a.real_realizations}, 'results': summarize(rows)}

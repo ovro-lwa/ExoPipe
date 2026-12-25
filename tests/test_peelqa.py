@@ -855,6 +855,8 @@ def test_the_content_tests_refuse():
     assert record_with(limited)
     for change in (lambda b: limited(b, r_diff_60MHz_lower_m=None), lambda b: limited(b, r_diff_150MHz_lower_m=9e3),
                    lambda b: limited(b, D1km_60MHz_vertical_upper_rad2=float('nan')), lambda b: limited(b, source=''),
+                   lambda b: limited(b, D1km_60MHz_vertical_upper_rad2=ds.LIMIT_MAX_BOUND_RAD2 * 1.01),
+                   lambda b: limited(b, minutes_used=ds.LIMIT_MIN_MINUTES - 0.1), lambda b: limited(b, minutes_used=None),
                    lambda b: (limited(b), b['headline'].update(lower_limit=None)), lambda b: (limited(b), b['headline'].update(h))):
         assert not record_with(change)
     assert not record_with(lambda b: None, date='2024-12-23')
@@ -1015,7 +1017,8 @@ def _mail(root, chain, item=ITEM, out=None):
 # the lower limit of an hour's headline, as the tool writes it (ds._hour_limit)
 LIMIT = {'source': 'Cas A', 'subband': '46MHz', 'elevation_mean_deg': 45.0, 'read_at_m': 1000.0, 'D1km_60MHz_vertical_with_noise_rad2': 0.005,
          'ln_err_widened_jackknife': 0.24, 'D1km_60MHz_vertical_upper_rad2': 0.00738, 'r_diff_60MHz_lower_m': 11640.0,
-         'r_diff_150MHz_lower_m': 29100.0, 'confidence': 0.95}
+         'r_diff_150MHz_lower_m': 29100.0, 'minutes_used': 59.0, 'noise_60MHz_vertical_rad2': 0.001, 'r_diff_of_the_hour_confidence': 0.95,
+         'sources_without_noise_value': []}
 
 
 def _row(html, title):
@@ -1449,11 +1452,31 @@ def test_the_email_of_an_hour_with_a_lower_limit():
     d['low_band_excess'] = {'ratio': None, 'reason': 'no source is admitted in the headline fit'}
     root = tempfile.mkdtemp(dir=SCRATCH)
     os.makedirs(os.path.join(root, LST, DATE))
-    with open(stages.hour_record_path(root, ITEM), 'w') as f:
-        json.dump(rec, f)
-    html = _mail(root, _chain())
-    assert ('<b>A lower limit, not a measurement</b>: toward Cas A (mean elevation 45 deg) the diffractive scale at 60 MHz was at least 11,640 m '
-            '(95% confidence)') in html and 'no measurement: data problem (failing: Cas A: 59MHz).' in html, html
+
+    def mailed(**x):
+        d['headline']['lower_limit'] = dict(LIMIT, **x) if x.get('source', LIMIT) else None
+        with open(stages.hour_record_path(root, ITEM), 'w') as f:
+            json.dump(rec, f)
+        return _mail(root, _chain())
+    # read inside 1 km, longer and shorter than the array, a source that could not be compared
+    html = mailed(read_at_m=563.0, r_diff_60MHz_lower_m=2100.0, sources_without_noise_value=['Tau A'])
+    assert 'read at 563 m, as the longer baselines are missing, and carried to 1 km with the steepest slope possible (2)' in html, html
+    assert 'at least 2,100 m (95% confidence). It comes' in html and 'they have no XX - YY noise value: Tau A.' in html, html
+    # no limit: the reason is in the hour's status
+    d.update(status=ds.NO_MEASUREMENT, status_text='no measurement; no lower limit: Cas A, the least noisy source at 30 deg or higher, gives none')
+    html = mailed(source=None)
+    assert 'Status: no measurement; no lower limit: Cas A, the least noisy' in html and 'A lower limit, not' not in html, html
+    d.update(status=ds.LOWER_LIMIT, status_text='lower limit: ...')
+    html = mailed()
+    assert ('<b>A lower limit, not a measurement</b>: toward Cas A (mean elevation 45 deg) this hour\'s own diffractive scale at 60 MHz was at '
+            'least 11,640 m (95% confidence), extrapolated beyond the longest baselines (2.4 km). It comes from the phase structure function D at '
+            '46MHz, 59 minutes of snapshots, read at 1 km, with its noise left in.') in html, html
+    assert 'no measurement: data problem (failing: Cas A: 59MHz).' in html and 'the one exception is a constant contaminating signal' in html, html
+    # the 95% belongs to the scale of the hour alone; the bound on D(1 km) is told with how often it held
+    held = ds.LIMIT_CALIBRATION['held_expected_D1km']
+    assert html.count('95%') == 1 and 'does not have that confidence' in html and (
+        f'in {held["all"]:.0%} of the hours ({held["at_0.1_to_0.5_rad2"]:.0%} at 0.1 to 0.5 rad\u00b2)') in html, html
+    assert f'rad\u00b2, {held["hours_of_30_minutes"]:.0%} with 30 minutes of an hour)' in mailed(minutes_used=35.0)
     assert _row(html, 'subbands above 40 MHz')[1:] == [
         'Cas A', '&ge; 11,640 (extrapolated)', '&ge; 29,100 (extrapolated)', '&ndash;', '&le; 0.0074', 'not ranked: a lower limit'], html
     assert 'neither ranked nor counted' in html and '(2.4 km)' in html and 'beam' not in html.lower(), html
