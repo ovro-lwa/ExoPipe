@@ -1148,10 +1148,10 @@ def deep_world(d, causes):
 
 
 def tenmin_world(d, causes):
-    """(A source approved for a test of the builder, PL.SINGLE_TESTS: one detection of its own, S/N 6.9, which the new
-    catalog holds and the builder's record names under that test.) The same for the 10-minute run SLSTB: every row at its own position (1 deg apart in its window), and for each its
-    record: the elevation-floor file of its LST, its search job's search-tier record or gate-ledger row; no record for
-    'not_redetected'. Returns (served, new)."""
+    """The same for the 10-minute run SLSTB: every row at its own position (1 deg apart in its window), and for each its record:
+    the elevation-floor file of its LST, its search job's search-tier record or gate-ledger row; no record for 'not_redetected'.
+    A source approved for a test of the builder (PL.SINGLE_TESTS) has one detection of its own, S/N 6.9, which the new catalog
+    holds and the builder's record names under that test. Returns (served, new)."""
     subs = {cat: sub for cat, sub, _s in TR.LAYOUT.source_dirs}
     names, at, rows, floor, jobs = {k: v for k, v in causes.items() if ':' not in k}, {}, [], {}, {}
     rejected = {}
