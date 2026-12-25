@@ -231,6 +231,15 @@ SOURCES = [('source_catalogs_V', '23MHz', 'J0001+0001', 'J0001+0001', ['VD_1', '
 SNR = {'VD_3': -7.02}           # the S/N column of the member files; the other detections have none
 
 
+WHERE = 'rank,source_id,identity_id,review_dir,band,ra,dec,pos_err_arcsec,best_snr,best_cand_id\n'      # a survivors file's columns
+
+
+def position(sid):
+    """'<ra>,<dec>' (deg) that the source name gives, '0.0,0.0' for another text"""
+    h = sid[1:5] + sid[6:10]
+    return f'{15 * int(h[:2]) + int(h[2:4]) / 4},{int(h[4:6]) + int(h[6:8]) / 60}' if len(h) == 8 and h.isdigit() else '0.0,0.0'
+
+
 def served_run(d, rows=ROWS, sources=SOURCES, selected=None, queues=None, removed=('ID_99',)):
     """A run directory: the row files, each catalog's survivors and members, its page index; every page directory; the
     main catalogs' directories always (a served version holds them); ``queues`` {name: [page ids]} under judgements/;
@@ -247,8 +256,9 @@ def served_run(d, rows=ROWS, sources=SOURCES, selected=None, queues=None, remove
     for sub, band, sid, ident, members, rd in sources:
         by.setdefault((sub, band), []).append((sid, ident, members, rd))
     for (sub, band), lst in by.items():
-        write(f'{d}/{sub}/{band}_sources_survivors.csv', 'rank,source_id,identity_id,review_dir\n'
-              + ''.join(f'r{i},{sid},{ident},{rd}\n' for i, (sid, ident, _, rd) in enumerate(lst)))
+        write(f'{d}/{sub}/{band}_sources_survivors.csv', WHERE + ''.join(
+            f'r{i},{sid},{ident},{rd},{band},{position(sid)},60.0,'
+            f'{SNR.get((m or [""])[0], 7.5)},{(m or [""])[0]}\n' for i, (sid, ident, m, rd) in enumerate(lst)))
         write(f'{d}/{sub}/{band}_source_members.csv', 'source_id,band,cand_id,det_snr\n'
               + ''.join(f'{sid},{band},{c},{SNR.get(c, "")}\n' for sid, _, members, _ in lst for c in members))
         for sid, _, _, rd in lst:
@@ -1210,6 +1220,9 @@ def test_dry_form():
     CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
     try:
         passed = deep.removals_describe('U', LABEL)
+        label_refusals, SR.label_refusals = SR.label_refusals, lambda *a: ['  a label that finds no page row']
+        labeled = deep.removals_describe('U', LABEL)
+        SR.label_refusals = label_refusals
         CFG.catalog_conform.APPROVED_SERVED_REMOVALS = (A('V/23MHz:J9'),)       # J9 is served by no catalog
         stale = deep.removals_describe('U', LABEL)
         CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
@@ -1236,6 +1249,9 @@ def test_dry_form():
     finally:
         versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS, \
             CFG.catalog_conform.APPROVALS_REASON_CHECKED = old
+    check('the dry form: nothing unapproved, a real-type label without a page row beside a row that loses detections - WOULD REFUSE',
+          f'WOULD REFUSE THE SWITCH - a {SR.LABELED}' in labeled[0] and 'the switch would pass' not in labeled[0]
+          and labeled[1] == '    a label that finds no page row', labeled[:3])
     check('the dry form refuses as the gate: U exists but serves no version; a served version without '
           'master_catalog.csv (never "would pass"); U absent: not compared (a first publish)',
           'the switch would pass' not in ' '.join(broken + nomaster) and
@@ -1647,8 +1663,10 @@ def test_regrouped_off_the_pages():
     line = lambda sid, c, act='classify', **kw: json.dumps(dict(action=act, scope='source', source_id=sid, judge_confidence=c, **kw)) + '\n'   # noqa: E731
     labeled = f"REASON NOT 'detections': its page row {P['A']} is labeled "
     for what, text, page_, want in (
-            ('lean-real, after FP', line(P['A'], 'fp') + line(P['A'], 'lean-real'), 'V', 'lean-real and'),
-            ('real on the multiples page', line(P['A'], 'real'), 'V_multi', 'real and'),
+            ('lean-real, after FP', line(P['A'], 'fp') + line(P['A'], 'lean-real'), 'V', 'lean-real (judgements_V) and'),
+            ('real on the multiples page', line(P['A'], 'real'), 'V_multi', 'real (judgements_V_multi) and'),
+            ('probably-real in a false-positive sample', line(P['A'], 'probably-real'), 'fpsample_V_20261022',
+             'probably-real (judgements_fpsample_V_20261022) and'),
             ('lean-real, retracted since', line(P['A'], 'lean-real') + line(P['A'], 'lean-real', 'retract'), 'V', None),
             ('lean-real, FP since', line(P['A'], 'lean-real') + line(P['A'], 'fp'), 'V', None)):
         write(f'{S}/judgements_{page_}/judgements.jsonl', text)
@@ -1657,42 +1675,67 @@ def test_regrouped_off_the_pages():
               (ok and why is None) if want is None else ok is None and why and labeled + want in why and why.count('REASON NOT') == 1, why)
         write(f'{S}/judgements_{page_}/judgements.jsonl', '')
     # the same row under an older name: the review's case, V J1316+1326 labeled lean-real as J1316+1327. A's position 0.3 deg, 1.98 arcmin
-    where = 'rank,source_id,identity_id,review_dir,band,ra,dec,pos_err_arcsec,best_snr,best_cand_id\n'
-    write(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', where + ''.join(
+    write(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', WHERE + ''.join(
         f'r{i},{P[k]},{P[k]},candidates/I/{P[k]}_05h,23MHz,{ra},{dec},60.0,7.5,{c}\n' for i, (k, ra, dec, c) in enumerate(
             (('A', 0.30, 0.033, A1), ('B', 0.6, 0.04, B1), ('C', 0.8, 0.05, C1), ('D', 1.1, 0.07, D1), ('E', 1.3, 0.09, E1)))))
-    for what, rec in (('without a position', {}), ('with its position', dict(src_ra=0.301, src_dec=0.0335))):
+    lists = f'{S}/TRANSIENT_LIST_P3SX_20300102T0304.csv'
+    write(lists, LIST + f"J0001+0002,V,{P['A']}x,23MHz,0.301,0.0335,7.5\nJ0001+0002,V,J0001+0002,23MHz,0.301,0.0335,7.5\n")
+    for what, rec in (('its position in a published list', {}), ('with its position', dict(src_ra=0.301, src_dec=0.0335))):
         write(j, line('J0001+0002', 'lean-real', **rec))
         ok, why, _ = gate(S, W, every_one, checked=E)
         check(f'a listed row labeled lean-real under an older name, {what}: refused, both names given', ok is None and why
-              and labeled + 'lean-real (as J0001+0002) and would disappear' in why
-              and f'page row {P["A"]} (Stokes V), labeled lean-real (as J0001+0002), disappears' in why, why)
+              and labeled + 'lean-real (judgements_V, stored as J0001+0002) and would disappear' in why
+              and f'page row {P["A"]} (Stokes V), labeled lean-real (judgements_V, stored as J0001+0002), disappears' in why, why)
         ok, why, _ = gate(S, W, [x for x in every_one if x[1] not in (key('A'), A1, A2)] + [pe(key('A'), 'singles')], checked=E)
         check('... approved by an entry of its own: passed', ok and why is None, why)
         write(j, line('J0001+0002', 'fp', **rec))
         ok, why, _ = gate(S, W, every_one, checked=E)
         check('... labeled FP under the older name: passed', ok and why is None, why)
-    write(j, line('J0300+4000', 'real') + line('J0301+4000', 'fp'))
-    ok, why, lines = gate(S, W, every_one, checked=E)
-    check('a real-type label that belongs to no served row: passed, the report names it (and no FP label)', ok and why is None
-          and '  label real of J0300+4000 (Stokes V): on no served page row' in lines and 'J0301+4000' not in '\n'.join(lines), (why, lines))
-    # ... with a row within one beam (23 MHz: 13.1 arcmin): the nearest, A (13.0 arcmin from the field of J0000+0014, or from a stored
-    # position), not B (24 arcmin); beyond it none
-    for what, name, rec, near in (('by its name', 'J0000+0014', {}, True), ('by its position', 'J0300+4000', dict(src_ra=0.3, src_dec=0.25), True),
-                                  ('13.6 arcmin from it', 'J0300+4000', dict(src_ra=0.3, src_dec=0.26), False)):
+    own = [x for x in every_one if x[1] not in (key('A'), A1, A2)] + [pe(key('A'), 'singles')]
+    # a real-type label of no row: every row within one beam (23 MHz: 13.1 arcmin) that loses a detection refuses, whatever approves its
+    # source: A (13.02 arcmin from dec 0.25), not B (22 arcmin); none within a beam: named
+    for dec, near in ((0.25, True), (0.26, False)):
         for v in ('lean-real', 'probably-real', 'real', 'fp'):
-            write(j, line(name, v, **rec))
-            ok, why, lines = gate(S, W, every_one, checked=E)
-            if v == 'fp' or not near:
-                check(f'a label {v} that belongs to no row, {what}: passed', ok and why is None and 'within one beam' not in '\n'.join(lines), why)
-                continue
-            check(f'a label {v} that belongs to no row, {what}: the nearest row within one beam disappears - refused, both named', ok is None
-                  and why and f"REASON NOT 'detections': its page row {P['A']} is the nearest within one beam of the label {v} of {name}, which "
-                  'belongs to no served row' in why and why.count('REASON NOT') == 1
-                  and f'  label {v} of {name} (Stokes V): on no served page row; the nearest within one beam is {P["A"]}' in why, why)
-    write(j, line('J0000+0014', 'lean-real'))
-    ok, why, _ = gate(S, W, [x for x in every_one if x[1] not in (key('A'), A1, A2)] + [pe(key('A'), 'singles')], checked=E)
-    check('... approved by an entry of its own: passed', ok and why is None, why)
+            write(j, line('J0300+4000', v, src_ra=0.3, src_dec=dec))
+            for listed_ in (every_one, own):
+                ok, why, lines = gate(S, W, listed_, checked=E)
+                text = '\n'.join(lines)
+                if v == 'fp' or not near:
+                    check(f'a label {v} of no row, {(dec - 0.033) * 60:.1f} arcmin from the nearest: passed, counted, a real-type one named',
+                          ok and why is None and 'finds no page row' not in text and '  labels that belong to no served page row: 1 (0 of them '
+                          f'without a known position); real, probably-real or lean-real: {int(v != "fp")}' in lines
+                          and (f'    Stokes V J0300+4000, {v} (judgements_V): the nearest page row is {P["A"]}, 13.62' in text) == (v != 'fp'), (why, lines))
+                    continue
+                check(f'a label {v} of no row, a row within one beam disappears: refused, both named, also with an entry of its own', ok is None
+                      and why and 'REASON NOT' not in why and 'that a real, probably-real or lean-real label without a page row may belong to' in why
+                      and f'  Stokes V label {v} (judgements_V), stored as J0300+4000, finds no page row; {P["A"]}, 13.020 arcmin away (one beam '
+                      f'at 23MHz: 13.1 arcmin), loses {A1}, {A2}\n' in why and why.count('finds no page row') == 1, why)
+    # a label without a position that no list has either: it may be any row's of its Stokes
+    for v, page_, passes in (('real', 'V', False), ('fp', 'V', True), ('real', 'fpsample_V_1', False)):
+        write(j, '')
+        write(f'{S}/judgements_{page_}/judgements.jsonl', line('J0300+4000', v))
+        ok, why, lines = gate(S, W, every_one, checked=E)
+        check(f'a label {v} ({page_}) without a known position: ' + ('passed, counted' if passes else 'refused, named'),
+              (ok and why is None and '  labels that belong to no served page row: 1 (1 of them without a known position); real, probably-real '
+               'or lean-real: 0' in lines) if passes else ok is None and why and f'  Stokes V label {v} (judgements_{page_}), stored as J0300+4000, '
+              'finds no page row, and no record gives its position' in why and f'    Stokes V J0300+4000, {v} (judgements_{page_}): no record gives '
+              'its position' in why, (why, lines))
+        write(f'{S}/judgements_{page_}/judgements.jsonl', '')
+    whole = served_run(f'{TMP}/rg/whole', rows=every, sources=served, queues=page(*((k, '23MHz') for k in 'ABCDE')))
+    judged_again(whole, [])
+    onlyI = [x for x in every_one if x[1] in (F1, F2) or x[1].startswith('I')]
+    write(j, line('J0300+4000', 'real') + line('J0301+4000', 'real', src_ra=0.3, src_dec=0.25))
+    ok, why, _ = gate(S, new('V_stays', keep=[x for x in served if x[0] == 'source_catalogs_V']), onlyI, checked=E)
+    check('... no row of its Stokes loses a detection: passed, also one beside a row that stays whole', ok and why is None, why)
+    write(f'{S}/judgements_I/judgements.jsonl', line('J0300+4000', 'real'))
+    ok, why, _ = gate(S, new('V_stays2', keep=[x for x in served if x[0] == 'source_catalogs_V']), onlyI, checked=E)
+    check('... a Stokes I one, and a row of the former multiples pages alone loses its detections: refused', ok is None and why
+          and 'Stokes I label real (judgements_I), stored as J0300+4000, finds no page row, and no record' in why, why)
+    write(f'{S}/judgements_I/judgements.jsonl', line('J0300+4000', 'real', src_ra=1.51, src_dec=0.2))
+    ok, why, _ = gate(S, new('V_stays3', keep=[x for x in served if x[0] == 'source_catalogs_V']), onlyI, checked=E)
+    check('... with its position, beside that row: refused, the row named', ok is None and why
+          and f'stored as J0300+4000, finds no page row; {P["F"]}, ' in why and f'loses {F1}, {F2}\n' in why, why)
+    write(f'{S}/judgements_I/judgements.jsonl', '')
     write(j, line(P['A'], 'probably-real'))
     S2 = served_run(f'{TMP}/rg/S2', rows=every, sources=served + [src('A', (G1,), b='27MHz')],
                     queues=page(*([(k, '23MHz') for k in 'ABCDE'] + [('A', '27MHz')])))
@@ -1700,19 +1743,19 @@ def test_regrouped_off_the_pages():
     W2 = new('band', keep=[src('A', (G1,), b='27MHz')], queue=page(*([(k, '23MHz') for k in 'ABCDE'] + [('A', '27MHz')])))
     ok, why, lines = gate(S2, W2, every_one, checked=E)
     check('a listed row that loses its source of one band and stays by another: passed, named with its label', ok and why is None
-          and f'  page row {P["A"]} (Stokes V), labeled probably-real, stays and loses {A1}, {A2}' in lines
+          and f'  page row {P["A"]} (Stokes V), labeled probably-real (judgements_V), stays and loses {A1}, {A2}' in lines
           and 'Stokes V: 4 disappear, 1 stay with fewer detections' in lines[0], (why, lines))
     shutil.copy(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', f'{S2}/source_catalogs_V/')
-    write(f'{S2}/source_catalogs_V/27MHz_sources_survivors.csv', where + f'r1,{P["A"]},{P["A"]},candidates/I/{P["A"]}_05h,27MHz,0.3,0.03,60.0,7.5,{G1}\n')
-    write(f'{S2}/judgements_V/judgements.jsonl', line('J0000+0014', 'lean-real'))
+    write(f'{S2}/source_catalogs_V/27MHz_sources_survivors.csv', WHERE + f'r1,{P["A"]},{P["A"]},candidates/I/{P["A"]}_05h,27MHz,0.3,0.03,60.0,7.5,{G1}\n')
+    write(f'{S2}/judgements_V/judgements.jsonl', line('J0300+4000', 'lean-real', src_ra=0.3, src_dec=0.2))
     ok, why, _ = gate(S2, W2, every_one, checked=E)
     check('... with a label of no row beside it: the row stays and loses detections - refused', ok is None and why
-          and f'its page row {P["A"]} is the nearest within one beam of the label lean-real of J0000+0014' in why
+          and f'stored as J0300+4000, finds no page row; {P["A"]}, 10.020 arcmin away (one beam at 23MHz: 13.1 arcmin), loses {A1}, {A2}\n' in why
           and f'page row {P["A"]} (Stokes V), labeled' not in why, why)
     write(f'{S2}/judgements_V/judgements.jsonl', line(P['A'], 'probably-real'))
     ok, why, _ = gate(S2, new('band_unshown', keep=[src('A', (G1,), b='27MHz')]), every_one + [A(f'V/27MHz:{P["A"]}')], checked=E)
     check('... that other band\'s source in the catalog but not in the page\'s queue: the row disappears - refused', ok is None and why
-          and labeled + 'probably-real and would disappear' in why, why)
+          and labeled + 'probably-real (judgements_V) and would disappear' in why, why)
     # the former multiples chain: a member below 7 sigma needs no entry (Gregg 2026-10-27), one above it does
     for snr, passes in ((6.9, True), (-6.9, True), (7.0, False)):
         SNR.update({F1: 9.0, F2: snr})
@@ -1724,47 +1767,75 @@ def test_regrouped_off_the_pages():
         SNR.pop(c)
 
 
-def test_labels_by_position():
-    """served_removals.label_rows: the served page rows that a label under a name of no row may belong to."""
-    def rows(name, *rr):
-        d = f'{TMP}/lp/{name}'
-        write(f'{d}/23MHz_sources_survivors.csv', 'source_id,identity_id,band,ra,dec,pos_err_arcsec,best_snr,best_cand_id\n'
-              + ''.join(f'{n},{n},23MHz,{ra},{dec},{err},8.0,VD_05h_2030-01-01_23MHz_{i:04d}\n' for i, (n, ra, dec, err) in enumerate(rr)))
-        return d
-    at = lambda d, n, **j: SR.label_rows({n: j}, [d])[n]                                                  # noqa: E731
-    d = rows('one', ('J1316+1326', 199.1, 13.4485, 60.0), ('J1400+1000', 210.0, 10.0, 60.0))
-    m = 1 / 60.0
-    check('a name without a position: the row within 4 combined errors of the field of the name (here 5.7 arcmin), and no other',
-          at(d, 'J1316+1327') == ['J1316+1326'] and at(d, 'J1316+1331') == ['J1316+1326'] and at(d, 'J1316+1333') == []
-          and at(d, 'J1316+1321') == ['J1316+1326'] and at(d, 'J1316+1319') == [], [at(d, f'J1316+13{k}') for k in (27, 31, 33, 21, 19)])
-    check('... in right ascension the field is 1 min wide, from the name\'s minute on: 199.0 to 199.25 deg', [at(rows(
-        'ra', ('J1', ra, 13.455, 60.0)), 'J1316+1327') for ra in (198.92, 199.0, 199.25, 199.33, 198.88, 199.37)] == [['J1']] * 4 + [[]] * 2)
-    d = rows('south', ('J0000-0002', 359.999, -2.5 * m, 6.0), ('J0010+0002', 2.6, 2.5 * m, 6.0))
-    check('... south of the equator the field runs south from the name\'s minute; over 0 h', at(d, 'J0000-0002') == ['J0000-0002']
-          and at(d, 'J0000-0001') == ['J0000-0002'] and at(d, 'J0000+0002') == [] and at(d, 'J0000-0004') == [] and at(d, 'J0010-0002') == [],
-          [at(d, n) for n in ('J0000-0002', 'J0000-0001', 'J0000+0002', 'J0000-0004', 'J0010-0002')])
-    d = rows('two', ('J1316+1329', 199.1, 13.49, 60.0), ('J1316+1326', 199.1, 13.4485, 60.0))
-    check('... two rows in reach: both, the nearest first', at(d, 'J1316+1326x') == [] and at(d, 'J1316+1327') == ['J1316+1326', 'J1316+1329']
-          and at(d, 'J1316+1328') == ['J1316+1329', 'J1316+1326'], [at(d, n) for n in ('J1316+1327', 'J1316+1328')])
-    check('a stored position decides, not the name', at(rows('pos', ('J1316+1326', 199.1, 13.4485, 60.0), ('J1400+1000', 210.0, 10.0, 60.0)),
-                                                       'J1316+1327', src_ra=210.001, src_dec=10.001) == ['J1400+1000'])
-    many = [(f'J{i}{k}', 200.0 + 0.5 * i, 20.0 + 0.5 * k, 1600.0) for i in range(5) for k in range(5)]
-    d = rows('dense', *many)
-    from exopipe.phase3.lib.catalog import grouping_stage as GS
-    lab = dict(src_ra=201.02, src_dec=21.01)
-    check('... where no row passes the test of one source: the nearest within 4 combined errors, or none', GS.rows_at({'x': lab}, [d])['x'][0] == []
-          and at(d, 'x', **lab) == ['J22'] and at(rows('far', ('J1', 200.0, 20.0, 60.0)), 'x', src_ra=200.0, src_dec=20.2) == [],
-          (GS.rows_at({'x': lab}, [d])['x'], at(d, 'x', **lab)))
-    # nearest_row: for a label that no row takes, the nearest row within one nominal beam (23 MHz: 13.1 arcmin; a name's field has size)
-    near = lambda n, rr, **j: SR.nearest_row(n, j, [rows('n' + str(len(os.listdir(f'{TMP}/lp'))), *rr)])   # noqa: E731
-    P2 = (('J1', 200.0, 20.0, 1.0), ('J2', 200.3, 20.0, 1.0))
-    check('the nearest row within one beam, east and west of it', [near('x', rr, src_ra=ra, src_dec=20.1) for rr in (P2, P2[::-1])
-                                                                   for ra in (200.1, 200.2)] == ['J1', 'J2'] * 2)
-    check('the nearest row: none beyond one beam in either coordinate, nor for a name that is no position', [
-        near('x', P2[:1], src_ra=ra, src_dec=dec) for ra, dec in ((200.22, 20.0), (200.24, 20.0), (200.0, 20.21), (200.0, 20.23), (199.7, 20.0))]
-        == ['J1', None, 'J1', None, None] and near('x', P2) is None)
-    check('the nearest row to the field of a name', [near(n, P2) for n in ('J1320+2010', 'J1319+2013', 'J1320+2014', 'J1318+2000', 'J1321+2000')]
-          == ['J1', 'J1', None, None, 'J2'], [near(n, P2) for n in ('J1320+2010', 'J1319+2013', 'J1320+2014', 'J1318+2000', 'J1321+2000')])
+LIST = '# a deep transient list, as published\n# columns:\nsource_id,stokes,identity_id,band,ra_deg,dec_deg,best_snr\n'
+
+
+def test_labels_on_deep_rows():
+    """tenmin_page_losses.labels of a deep run: its catalogs (journals.deep_catalogs), and the positions of the published transient
+    lists for labels that store none (journals.deep_positions)."""
+    from exopipe.phase3.lib.serve import journals, tenmin_page_losses as PL
+    R = f'{TMP}/dl/Run_P3SX'
+    n = iter(range(1, 99))
+
+    def cat(sub, *rr, run=R):
+        write(f'{run}/{sub}/23MHz_sources_survivors.csv', WHERE + ''.join(
+            f'r,{name},{name},x,23MHz,{ra},{dec},60.0,8.0,VD_05h_2030-01-01_23MHz_{next(n):04d}\n' for name, ra, dec in rr))
+
+    def labels(*rr, page_='V'):
+        """{row: {label: [journal]}} and [(name, label, True with a position)] of the journal's records ``rr``"""
+        shutil.rmtree(f'{R}/judgements_{page_}', ignore_errors=True)
+        write(f'{R}/judgements_{page_}/judgements.jsonl', ''.join(json.dumps(dict(
+            action='classify', scope='source', source_id=sid, judge_confidence=c, **k)) + '\n' for sid, c, k in rr))
+        on, off = PL.labels(R, journals.deep_catalogs, journals.deep_positions)
+        shutil.rmtree(f'{R}/judgements_{page_}')
+        return {f'{S} {row}': v for (S, row), v in on.items()}, [(S, name, v, near['at']) for S, name, v, _j, near in off]
+    cat('source_catalogs_V', ('J1000+1000', 150.0, 10.0), ('J1100+1000', 165.0, 10.0))
+    cat('source_catalogs_V_fsb', ('J1200+1000', 180.0, 10.0))
+    cat('source_catalogs_V_fwb', ('J1300+1000', 195.0, 10.0))
+    cat('views/source_catalogs_V_multi', ('J1400+1000', 210.0, 10.0))
+    cat('source_catalogs_I', ('J1500+1000', 225.0, 10.0))
+    at = lambda ra, dec=10.001: dict(src_ra=str(ra), src_dec=str(dec))                                    # noqa: E731
+    for name, ra, row in (('main', 150, 'J1000+1000'), ('fork, subbands', 180, 'J1200+1000'), ('fork, wide bands', 195, 'J1300+1000'),
+                          ('multiples view', 210, 'J1400+1000')):
+        got = labels(('J0001+0001', 'real', at(ra)))
+        check(f'deep labels: one stored under an older name, at a row of the {name} catalog', got == (
+            {f'V {row}': {'real': ['judgements_V, stored as J0001+0001']}}, []), got)
+    got = labels(('J0001+0001', 'real', at(225)))
+    check('... at a row of the other Stokes: on none', got == ({}, [('V', 'J0001+0001', 'real', True)]), got)
+    # the lists: the newest that has the name in the label's Stokes, and there the band of the largest |S/N|
+    write(f'{R}/TRANSIENT_LIST_P3SX_20300101T0000.csv', LIST + 'J0001+0001,V,J0001+0001,23MHz,210.0,10.0,9.0\n'
+          'J0002+0002,V,J0002+0002,23MHz,165.0,10.0,9.0\nJ1000+1000,V,J1000+1000,23MHz,165.0,10.0,9.0\n')
+    write(f'{R}/TRANSIENT_LIST_P3SX_20300102T0000.csv', LIST + 'J0001+0001,I,J0001+0001,23MHz,165.0,10.0,99.0\n'
+          'J0001+0001,V,J0001+0001,27MHz,180.0,10.0,7.0\nJ0009+0009,V,J0001+0001,23MHz,150.0,10.0,-8.0\n'
+          'J0001+0001,V,J0009+0009,23MHz,195.0,10.0,20.0\nJ0003+0003,V,,23MHz,195.0,10.0,7.0\n')
+    write(f'{R}/TRANSIENT_LIST_P3SX_latest.csv', LIST + 'J0001+0001,V,J0001+0001,23MHz,165.0,10.0,9.0\n')
+    got = labels(('J0001+0001', 'real', {}), ('J0002+0002', 'FP', {}), ('J0003+0003', 'lean-real', dict(src_ra='', src_dec=None)))
+    check('deep labels without a position: that of their row in the newest list that names it, by its page name, its band of the largest '
+          '|S/N|, else in an older list', got == ({'V J1000+1000': {'real': ['judgements_V, stored as J0001+0001']},
+                                                   'V J1100+1000': {'FP': ['judgements_V, stored as J0002+0002']},
+                                                   'V J1300+1000': {'lean-real': ['judgements_V, stored as J0003+0003']}}, []), got)
+    got = labels(('J0004+0004', 'real', {}), ('J0001+0001', 'FP', at(210)), ('J1000+1000', 'lean-real', {}))
+    check('... in no list: on no row, without a position; a stored position stays, and so does a label under its row\'s name', got == (
+        {'V J1400+1000': {'FP': ['judgements_V, stored as J0001+0001']}, 'V J1000+1000': {'lean-real': ['judgements_V']}},
+        [('V', 'J0004+0004', 'real', False)]), got)
+    got = labels(('J1000+1000', 'FP', {}), ('J0001+0001', 'real', {})), labels(('J0001+0001', 'real', {}), ('J1000+1000', 'FP', {}))
+    check('... of two labels of one row the last given counts', [x[0] for x in got] == [
+        {'V J1000+1000': {'real': ['judgements_V, stored as J0001+0001']}}, {'V J1000+1000': {'FP': ['judgements_V']}}], got)
+    got = labels(('J0001+0001', 'probably-real', {}), page_='fpsample_V_20261022')
+    check('... of a false-positive sample too', got == (
+        {'V J1000+1000': {'probably-real': ['judgements_fpsample_V_20261022, stored as J0001+0001']}}, []), got)
+    cat('source_catalogs_V', ('J1000+1000', 150.0, 10.0), ('J1000+1001', 150.0, 10.02))
+    got = labels(('J0001+0001', 'real', at(150.0, 10.011)))
+    check('... beside two rows: it counts for both, and says so', got == ({f'V J1000+{k}': {'real': [
+        'judgements_V, stored as J0001+0001, one of several possible rows']} for k in (1000, 1001)}, []), got)
+    # an earlier version of the run says on which detections it was given: the row that holds them now, far from its position
+    cat('views/source_catalogs_V_multi', ('J0001+0001', 170.0, 12.0), run=f'{R}.prev_20291231T000000')
+    member = 'source_id,band,cand_id,det_ra,det_dec,det_date\n{},23MHz,VD_05h_2030-01-01_23MHz_0077,{},10.0,2030-01-01\n'
+    write(f'{R}.prev_20291231T000000/views/source_catalogs_V_multi/23MHz_source_members.csv', member.format('J0001+0001', 180.0))
+    write(f'{R}/source_catalogs_V_fsb/23MHz_source_members.csv', member.format('J1200+1000', 180.0))
+    got = labels(('J0001+0001', 'real', at(170.0, 12.0)))
+    check('... given on detections that an earlier version names: the row that holds them now', got == (
+        {'V J1200+1000': {'real': ['judgements_V, stored as J0001+0001']}}, []), got)
 
 
 def test_off_page_causes():
@@ -1828,7 +1899,7 @@ def test_off_page_causes():
               and f'source {key("F")} (identity {P["F"]}) approved ({RULING_PE})' in text, (ok, why, lines))
         for what, ent, words in (
                 ('no entry at all', (), f'source {key("F")}'),
-                ('the row approved by name left out: its label keeps it', F + G, f'page row {P["A"]} (Stokes V), labeled lean-real, disappears'),
+                ('the row approved by name left out: its label keeps it', F + G, f'page row {P["A"]} (Stokes V), labeled lean-real (judgements_V), disappears'),
                 ('a detection left out', F[:2] + G + [one], f"approval {key('F')} ({RULING_PE}) REASON NOT 'detections': {F2} has no entry of its own (singles)"),
                 ('a table removal left out', F[::2] + G + [one], f'{F1} has no entry of its own (table)'),
                 ('the source left out, its detections named', F[1:] + G + [one], f'source {key("F")} (identity {P["F"]}) NOT APPROVED'),
@@ -1873,7 +1944,7 @@ def test_off_page_causes():
         write(f'{S}/judgements_I_multi/judgements.jsonl', line('F', 'real'))
         ok, why, _ = g(f'{TMP}/op/all', F + G + [one])
         check('listed: a row labeled real since would disappear - refused', ok is None and why
-              and f"REASON NOT 'detections': its page row {P['F']} is labeled real and would disappear" in why, why)
+              and f"REASON NOT 'detections': its page row {P['F']} is labeled real (judgements_I_multi) and would disappear" in why, why)
         write(f'{S}/judgements_I_multi/judgements.jsonl', line('G', 'real'))
         ok, why, _ = g(f'{TMP}/op/stays', F + G[2:] + [one])
         check('... a row labeled real that keeps a detection on its page: passed', ok and why is None, why)
@@ -2299,7 +2370,7 @@ def main():
         test_reason_checked()
         test_per_entry_causes()
         test_regrouped_off_the_pages()
-        test_labels_by_position()
+        test_labels_on_deep_rows()
         test_off_page_causes()
         test_approvals_files()
         test_config()

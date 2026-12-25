@@ -1,6 +1,8 @@
 """Judgement journals: carry to a newly served run, the HOLD rule, and the sub-LST copy / swap / append.
 
-  deep_carry(old, U)          deep_carry_judgements.py OLD NEW, in place (match by night and position within half a beam)
+  deep_carry(old, U)          a deep run's labels to a run served anew, by member detections (grouping_stage.carry_judgements, the
+                              rule of deep_carry_judgements.py: same LST, band and night, within half a beam); a label under a
+                              name that no row has any more goes to its row by position first, as in sublst_carry_journals
   snapshot_carry(old, DST)    snapshot_carry_judgements.py OLD NEW, in place (match by detection key); must print 'CARRY:'
                               (snapshot_rechain_batch.sh:374-375: 'carry produced no report' holds the serve)
   hold_check(old, DST)        the HOLD rule of snapshot_rechain_batch.sh:376-407, IN PROCESS (the ssh heredoc printed
@@ -96,22 +98,72 @@ def _conflicts_nonempty(run, J):
     return journal_nonempty(os.path.join(run, J, GS.MERGE_CONFLICTS))
 
 
-def deep_carry(old, U, log_path=None, unit=None):
-    """Run deep_carry_judgements.py OLD U. Raises Refusal (G18) on its refusals; returns its CARRY lines."""
+def deep_catalogs(run, S):
+    """The catalogue directories of a deep run's Stokes ``S`` pages: the main one and those of the multiples pages, retired or not."""
+    from exopipe.phase3.lib.serve import retired, served_removals as SR
+    return [os.path.join(run, sub) for cat, sub, _ in SR.SOURCE_DIRS if retired.CATALOGS.get(cat, cat) == S]
+
+
+def deep_positions(run, S, lines, have):
+    """The ``lines`` of a journal of the deep run ``run`` with a position for the judgements that store none (made before the page
+    wrote it, or carried from an earlier run) under an id that is no page row (``have``): that of the row's band of the largest
+    |S/N|, which is what the page writes, in the newest of the run's dated transient lists (catalog_incremental.
+    TRANSIENT_LIST_NAME) that has a row of this name and Stokes. The other lines are unchanged."""
+    from exopipe.phase3.config import CFG
+    recs = [json.loads(x) for x in lines]
+    want = {r.get('source_id') for r in recs if r.get('action') == 'classify' and {r.get('src_ra'), r.get('src_dec')} & {None, ''}}
+    want, at = want - set(have), {}
+    name = CFG.catalog_incremental.TRANSIENT_LIST_NAME.format(label='*', utc='[0-9]*T[0-9]*')
+    for p in sorted(glob.glob(os.path.join(glob.escape(run), name)), key=lambda p: p.rsplit('_', 1)[1], reverse=True):
+        best = {}
+        if want - set(at):
+            with open(p, newline='') as f:
+                for r in csv.DictReader(x for x in f if not x.startswith('#')):
+                    k = r['identity_id'] or r['source_id']
+                    if r['stokes'] == S and k in want - set(at) and abs(float(r['best_snr'])) > best.get(k, (-1.0,))[0]:
+                        best[k] = abs(float(r['best_snr'])), r['ra_deg'], r['dec_deg']
+        at.update({k: dict(src_ra=v[1], src_dec=v[2]) for k, v in best.items()})
+    return [json.dumps(dict(r, **at[r['source_id']])) if r.get('source_id') in at and r.get('action') == 'classify' and
+            {r.get('src_ra'), r.get('src_dec')} & {None, ''} else x for x, r in zip(lines, recs)]
+
+
+def deep_carry(old, U):
+    """Carry the labels of the main pages of the deep run ``old`` to the run ``U`` (module text). Refusal (G18), nothing written, on
+    a journal of U that is not empty, without the new catalogs, and when a label of real type would be dropped (GS.carry_judgements).
+    Returns the report's lines, one per Stokes; the labels one by one are in carry_report.csv beside each journal."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
     for S_ in ('V', 'I'):
         nj = os.path.join(U, f'judgements_{S_}', 'judgements.jsonl')
         if journal_nonempty(nj):
-            raise Refusal(f'G18 carry preconditions: {nj} exists and is not empty - carry-over only seeds a run that has '
-                          f'no journal (deep_carry_judgements.py:66-67)')
+            raise Refusal(f'G18 carry preconditions: {nj} exists and is not empty - carry-over only seeds a run that has no journal')
     if not os.path.isdir(old):
         raise Refusal(f'G18 carry preconditions: no served run to carry from at {old}')
-    res = scripts.run('deep_carry', [old, U], log=log_path, unit=unit)
-    if not res.ok:
-        raise Refusal(f'G18 deep carry refused (rc {res.rc}): {scripts.last_line(res.tail)}')
-    lines = [l for l in res.tail.splitlines() if l.startswith('CARRY') or 'nothing to carry' in l]
-    if not lines:
-        raise Refusal('G18 deep carry printed no report - servers untouched')
-    return lines
+    out, todo = [], []
+    for S_ in ('V', 'I'):
+        J = os.path.join(old, f'judgements_{S_}', 'judgements.jsonl')
+        lines = _lines(J)
+        if not lines and not _conflicts_nonempty(old, f'judgements_{S_}'):
+            out.append(f'{S_}: no label at {J} - nothing to carry')
+            continue
+        dirs, new = deep_catalogs(old, S_), _sublst_new_identities(U, S_)
+        if not new:
+            raise Refusal(f'G18 deep carry: no source catalogs of Stokes {S_} under {U} - run the pass first')
+        members = GS.page_members(dirs)
+        todo.append((S_, (J, members, new, os.path.join(U, f'judgements_{S_}'), os.path.basename(U.rstrip('/'))), dict(
+            carried_from_run=os.path.basename(old.rstrip('/')), lines=deep_positions(old, S_, lines, members), old_catalogs=dirs,
+            given_on=_sublst_given_on(old, S_, deep_catalogs))))
+    for check in (True, False):                     # both Stokes pass before one is written
+        for S_, args, kw in todo:
+            try:
+                n = GS.carry_judgements(*args, check=check, **kw)
+            except GS.StageRefusal as e:
+                raise Refusal(f'G18 deep carry, Stokes {S_}: {e}') from None
+            if not check:
+                out.append(f'CARRY {S_}: {n["judged_old"]} judged old sources ({n["placed_by_position"]} of them under a name that no '
+                           f'row has any more, placed on one); {n["carried"]} new sources carried a judgement; {n["conflicts"]} '
+                           f'conflicts left unjudged; {n["unmatched"]} old judgements reached no new detection; '
+                           f'{n["real_replaced"]} labels of real type replaced by a newer one of the same row')
+    return out
 
 
 def snapshot_carry(old, DST, log_path=None, unit=None):
@@ -188,14 +240,14 @@ def _sublst_old_members(src, S):
 
 
 @functools.lru_cache(maxsize=16)
-def _version_rows(run, S, stamp):
+def _version_rows(run, S, stamp, catalogs=_sublst_old_catalogs):
     """({page id: {(RA, Dec) in deg of its band rows}}, {page id: [detection]}) of a served version (``stamp``: the times of
     its catalogue directories, so that a replaced directory is read again)"""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     at = collections.defaultdict(set)
-    for r in (r for d in _sublst_old_catalogs(run, S) for r in GS._survivor_rows(d).values()):
+    for r in (r for d in catalogs(run, S) for r in GS._survivor_rows(d).values()):
         at[GS._page_id(r)].add((float(r['ra']), float(r['dec'])))
-    return dict(at), GS.page_members(_sublst_old_catalogs(run, S))
+    return dict(at), GS.page_members(catalogs(run, S))
 
 
 def _sublst_earlier(run):
@@ -212,11 +264,11 @@ def _sublst_earlier(run):
     return out[::-1] + sorted((p for p in glob.glob(glob.escape(U) + '.prev_*') if os.path.isdir(p)), reverse=True)
 
 
-def _sublst_given_on(run, S):
+def _sublst_given_on(run, S, catalogs=_sublst_old_catalogs):
     """``given_on`` of a carry from the version ``run`` (grouping_stage._placed_judgements): a function {id: label} -> {id: the
     detections of the page row the label was given on}. That row is known when an earlier version still on disk has a page row
     of the label's name with a band row at exactly the label's stored position, which the page copied from it; the newest such
-    version counts."""
+    version counts. ``catalogs``: the function that gives a version's catalogue directories (a deep run's: deep_catalogs)."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
 
     def given(labels):
@@ -225,8 +277,7 @@ def _sublst_given_on(run, S):
             if not {r.get('src_ra'), r.get('src_dec')} & {None, ''}:
                 want[s0] = float(r['src_ra']), float(r['src_dec'])
         for v in _sublst_earlier(run) if want else ():
-            at, members = _version_rows(v, S, tuple(os.stat(d).st_mtime_ns for d in _sublst_old_catalogs(v, S)
-                                                    if os.path.isdir(d)))
+            at, members = _version_rows(v, S, tuple(os.stat(d).st_mtime_ns for d in catalogs(v, S) if os.path.isdir(d)), catalogs)
             for s0 in sorted(set(want) & set(at)):
                 if any(max(abs(ra - want[s0][0]), abs(de - want[s0][1])) <= GS.SAME_DEG for ra, de in at[s0]):
                     out[s0] = members.get(s0, [])

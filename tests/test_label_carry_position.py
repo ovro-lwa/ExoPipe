@@ -823,6 +823,121 @@ def test_the_way_back_far_from_its_page():
             label_at=[285.0, 10.0], row_at=[285.0, 10.1], arcmin=6.0, detections=['I1_10h_2025-01-19T01_55MHz_0001']))}, report
 
 
+# ---- a deep run -----------------------------------------------------------------------------------------------------
+DEEP_ROWS = [('J1000+1000', 'J1000+1000', '23MHz', 150.0, 10.0, 60.0, 8.0, [('VD_05h_2025-01-01_23MHz_0001', 150.0, 10.0)]),
+             ('J1100+1000', 'J1100+1000', '23MHz', 165.0, 10.0, 60.0, 8.0, [('VD_06h_2025-01-01_23MHz_0002', 165.0, 10.0)])]
+DEEP_FORK = [('J1200+1000', 'J1200+1000', '23MHz', 180.0, 10.0, 60.0, 8.0, [('VD_07h_2025-01-01_23MHz_0003', 180.0, 10.0),
+                                                                            ('VD_08h_2025-01-02_23MHz_0004', 180.0, 10.0)])]
+
+
+def deep_world(labels, new=DEEP_ROWS + DEEP_FORK):
+    """(old run, new run) of a deep run in both Stokes: the old one with DEEP_ROWS on its main pages, DEEP_FORK on its multiples
+    pages alone, its transient list and the journals ``labels`` {Stokes: [record]}; the new one with the rows ``new``, each under a
+    name of its own (N + the old one)."""
+    d = tempfile.mkdtemp(dir=TOP)
+    old, U = f'{d}/Run_P3S4', f'{d}/Run_P3SX'
+    for S in 'VI':
+        catalogs(f'{old}/source_catalogs_{S}', DEEP_ROWS, 'identity_id')
+        catalogs(f'{old}/views/source_catalogs_{S}_multi', DEEP_FORK, 'identity_id')
+        catalogs(f'{U}/source_catalogs_{S}_wb', [('GDP-' + r[0], 'N' + r[1], *r[2:]) for r in new], 'group_identity_id')
+        if S in labels:
+            os.makedirs(f'{old}/judgements_{S}')
+            with open(f'{old}/judgements_{S}/judgements.jsonl', 'w') as f:
+                f.write(''.join(json.dumps(r) + '\n' for r in labels[S]))
+    table(f'{old}/TRANSIENT_LIST_P3S4_20250201T0000.csv', [
+        dict(source_id=n, identity_id=n, stokes=S, band='23MHz', ra_deg=ra, dec_deg=10.0, best_snr=8.0)
+        for S, n, ra in (('V', 'J1059+1000', 165.0), ('V', 'J1700+1000', 255.0), ('I', 'J1701+1000', 255.0))])
+    return old, U
+
+
+def carried(U, S):
+    """{new row: (verdict, the name it was given under)} of the new journal, None without one"""
+    p = f'{U}/judgements_{S}/judgements.jsonl'
+    return {n: (r['judge_confidence'], r.get('carried_by_position')) for n, r in GS._latest_state(p).items()} if os.path.exists(p) else None
+
+
+def test_a_deep_carry():
+    """journals.deep_carry: by the detections, of the multiples pages too; a label under an older name first goes to its row, by its
+    stored position or by that of the published list; what is dropped is in the report"""
+    old, U = deep_world(dict(V=[label('J1000+1000', 'real'), label('J1059+1000', 'lean-real'),
+                                label('J1159+1000', 'probably-real', ra='180.0', dec='10.001'), label('J1700+1000', 'FP')]))
+    got = journals.deep_carry(old, U)
+    assert carried(U, 'V') == {'NJ1000+1000': ('real', None), 'NJ1100+1000': ('lean-real', 'J1059+1000'),
+                               'NJ1200+1000': ('probably-real', 'J1159+1000')} and carried(U, 'I') is None, carried(U, 'V')
+    assert sorted(got) == ['CARRY V: 4 judged old sources (2 of them under a name that no row has any more, placed on one); 3 new sources '
+                   'carried a judgement; 0 conflicts left unjudged; 1 old judgements reached no new detection; 0 labels of real type '
+                   'replaced by a newer one of the same row',
+                   f'I: no label at {old}/judgements_I/judgements.jsonl - nothing to carry'], got
+    with open(f'{U}/judgements_V/carry_report.csv', newline='') as f:
+        rows = {r['old_sources']: r['outcome'] for r in csv.DictReader(f)}
+    assert rows['J1700+1000'].startswith('old judgement reached no new detection'), rows
+    r = GS._latest_state(f'{U}/judgements_V/judgements.jsonl')['NJ1200+1000']
+    assert (r['carried_from_run'], r['run_id'], r['carried_from_source'], r['shared_detections']) == (
+        'Run_P3S4', 'Run_P3SX', 'J1200+1000', 'J1200+1000:2/2'), r
+
+
+def test_a_deep_carry_drops_no_real_label():
+    """a real-type label that reaches no new detection refuses, and then neither Stokes is written: under an older name without a
+    row, without a position, and on a row whose detections all left"""
+    fine = [label('J1000+1000', 'real')]
+    for rec, new, words in ((label('J1701+1000', 'lean-real'), DEEP_ROWS, 'J1701+1000 (lean-real)'),
+                            (label('J1702+1000', 'real'), DEEP_ROWS, 'none lies near a stored position'),
+                            (label('J1200+1000', 'real'), DEEP_ROWS, 'page row J1200+1000')):
+        old, U = deep_world(dict(V=fine, I=[rec]), new)
+        try:
+            journals.deep_carry(old, U)
+        except Refusal as e:
+            assert 'G18 deep carry, Stokes I: 1 real-type judgement(s)' in str(e) and words in str(e), e
+        else:
+            raise AssertionError(f'not refused: {rec}')
+        assert carried(U, 'V') is None and carried(U, 'I') is None, (carried(U, 'V'), carried(U, 'I'))
+
+
+def test_a_deep_carry_by_an_earlier_version():
+    """a label whose name an earlier version of the old run shows goes to the row that holds its detections now"""
+    old, U = deep_world(dict(V=[label('J1130+1200', 'real', ra='172.5', dec='12.0')]))
+    catalogs(f'{old}.prev_20241231T000000/views/source_catalogs_V_multi',
+             [('J1130+1200', 'J1130+1200', '23MHz', 172.5, 12.0, 60.0, 8.0, DEEP_FORK[0][7])], 'identity_id')
+    journals.deep_carry(old, U)
+    assert carried(U, 'V') == {'NJ1200+1000': ('real', 'J1130+1200')}, carried(U, 'V')
+
+
+def test_a_deep_carry_seeds_only():
+    """refused, nothing written: a journal of the new run that is not empty (either Stokes), no old run, no new catalogs"""
+    for S in 'VI':
+        old, U = deep_world(dict(V=[label('J1000+1000', 'real')], I=[label('J1000+1000', 'real')]))
+        os.makedirs(f'{U}/judgements_{S}')
+        with open(f'{U}/judgements_{S}/judgements.jsonl', 'w') as f:
+            f.write(json.dumps(label('X', 'FP')) + '\n')
+        why = deep_refused(old, U)
+        assert 'exists and is not empty' in why and carried(U, 'I' if S == 'V' else 'V') is None, why
+    old, U = deep_world(dict(V=[label('J1000+1000', 'real')], I=[label('J1000+1000', 'real')]))
+    assert 'no served run to carry from' in deep_refused(f'{old}x', U)
+    for f in os.listdir(f'{U}/source_catalogs_I_wb'):
+        os.unlink(f'{U}/source_catalogs_I_wb/{f}')
+    assert 'no source catalogs of Stokes I' in deep_refused(old, U) and carried(U, 'V') is None
+
+
+def deep_refused(old, U):
+    try:
+        return f'NOT REFUSED: {journals.deep_carry(old, U)}'
+    except Refusal as e:
+        return str(e)
+
+
+def test_a_deep_conflict_goes_on():
+    """a merge conflict of the old run without a label beside it is carried"""
+    old, U = deep_world({})
+    os.makedirs(f'{old}/judgements_V')
+    with open(f'{old}/judgements_V/{GS.MERGE_CONFLICTS}', 'w') as f:
+        f.write(json.dumps(dict(ts='2026-12-01T00:00:00Z', origin='carry', source_id='J1000+1000', group_identity_id='', verdicts=[
+            dict(judge_confidence=c, judge_fp_reason='', judge_fp_reason_2='', judge_note='', source=s, identity='', ts='')
+            for c, s in (('real', 'A'), ('FP', 'B'))])) + '\n')
+    assert journals.deep_carry(old, U)[1].startswith('CARRY V: 0 judged old sources')
+    with open(f'{U}/judgements_V/{GS.MERGE_CONFLICTS}') as f:
+        assert [r['source_id'] for r in map(json.loads, f)] == ['NJ1000+1000']
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_') and callable(f)]
     for n, f in tests:
