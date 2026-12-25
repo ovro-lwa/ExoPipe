@@ -92,16 +92,6 @@ def nights_of(cd):
     return ok[:2]
 
 
-def served_base(st):
-    """The run directory of the served attempt whose rows and frames are the base each run appends to: under the size rule an
-    append applies the base's own product (size_rule.append_product: Stokes V's superseded one until its cell is searched
-    again)."""
-    srv = CFG.calibrate.SERVED_RUN['deep']
-    with open(os.path.join(srv, 'merge_provenance.csv'), newline='') as f:
-        at, = {r['attempt_dir'] for r in csv.DictReader(f) if (r['cell'], r['stokes']) == (CELL, st)}
-    return os.path.join(at, 'transients', os.path.basename(srv))
-
-
 def run(name, st, nights, rule, wt, work):
     """One engine run (one Stokes, the given nights) under ``rule``, in a fresh attempt <T>/<name>; returns (result, log,
     attempt, run dir)."""
@@ -116,7 +106,7 @@ def run(name, st, nights, rule, wt, work):
             os.environ[SZ.RULE_ENV] = 'production'
         else:                                       # what the search step hands its engine child (deep_step.size_rule_env)
             from exopipe.phase3.lib.search import deep_step
-            os.environ.update(SZ.step_env_for('deep', deep_step.size_rule_frames(), stokes=st, base_run=served_base(st)))
+            os.environ.update(SZ.step_env_for('deep', deep_step.size_rule_frames(), stokes=st, base_run=SA.served_base(st)))
         t1 = time.time()
         res, log = SA.engine(wt, work, att, 'admitted', nights, stokes=st)
         cnt = [ln.strip() for ln in log.splitlines() if 'gate-ledger rows' in ln]
@@ -164,7 +154,7 @@ def frame_checks(rows, att, st, cd):
     c = dict(n=0, unstable=0, stable=0, near=0, differ=0)
     dsize = []
     rng = np.random.default_rng(20261103)
-    path, md5 = SZ.append_product('deep', st, served_base(st))
+    path, md5 = SZ.append_product('deep', st, SA.served_base(st))
     env = SZ.Envelope.load(SZ.resolve(path), md5).require(st)
     by = {}
     for r in rows:
@@ -229,7 +219,7 @@ def main():
             rec = SZ.read_run_record(rde)
             check(f"{st}: the run records its rule (size-rule-2, its base's product), production none",
                   rec['rule'] == 'envelope' and rec['version'] == SZ.RECORD_VERSION
-                  and rec['md5'] == SZ.append_product('deep', st, served_base(st))[1] and not os.path.exists(os.path.join(rdp, SZ.RUN_RECORD)),
+                  and rec['md5'] == SZ.append_product('deep', st, SA.served_base(st))[1] and not os.path.exists(os.path.join(rdp, SZ.RUN_RECORD)),
                   (rec, os.listdir(rdp)))
             ce, re = ledger(rde)
             cp, rp = ledger(rdp)
