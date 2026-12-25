@@ -512,6 +512,7 @@ def approvals_elsewhere(entries, label):
 
 
 SINGLES, DETECTIONS = OFF_PAGE = ('singles', 'detections')     # causes of what no page shows any more (module text)
+SINGLE_TESTS = ('sigma-stack singleton', '7-8 sigma size/axis (source)', 'source below 7 sigma, unpromoted')   # the builder's
 PER_ENTRY = 'per entry'         # APPROVALS_REASON_CHECKED(_TENMIN): the ruling's entries each record their own cause
 TENMIN = 'SLSTB'                # tenmin_removals.LABEL: the run whose approvals the 10-minute switch's gate checks
 
@@ -609,12 +610,15 @@ def file_entries(files, base=None):
 
 def entries(cc=None):
     """Every approval entry: catalog_conform.APPROVED_SERVED_REMOVALS and the rows of catalog_conform.
-    APPROVED_SERVED_REMOVALS_FILES (file_entries). ``cc``: the catalog_conform section (default: the config's). Refusal
-    when a (run, key) repeats anywhere among them (approvals' check, run here too so that every reader refuses)."""
+    APPROVED_SERVED_REMOVALS_FILES and of serve.SUBLST_REMOVALS_FILES (file_entries; the latter: the 10-minute entries made
+    after the staged LST builds, whose control judges the catalog step's configuration). ``cc``: the catalog_conform section
+    (default: the config's; given, the serve section's files are not read). Refusal when a (run, key) repeats anywhere among them (approvals' check, run here too so that every reader refuses)."""
+    more = ()
     if cc is None:
         from exopipe.phase3.config import CFG
-        cc = CFG.catalog_conform
-    out = tuple(cc.APPROVED_SERVED_REMOVALS) + tuple(file_entries(getattr(cc, 'APPROVED_SERVED_REMOVALS_FILES', ())))
+        cc, more = CFG.catalog_conform, tuple(getattr(CFG.serve, 'SUBLST_REMOVALS_FILES', ()))
+    out = tuple(cc.APPROVED_SERVED_REMOVALS) + tuple(file_entries(tuple(getattr(cc, 'APPROVED_SERVED_REMOVALS_FILES', ()))
+                                                                  + more))
     seen = {}
     for i, e in enumerate(out):
         if _is_entry(e):
@@ -806,7 +810,8 @@ def reason_failures(result, approved, new, run, rules, served):
     def made(m):
         """What took the served detection ``m`` off the pages: SINGLES, a rule of the judge-again, or why neither is known."""
         if m in kept:
-            return SINGLES if tests.named(m[0], m) else f'still in the catalog, {tests.why(m[0], m)}'
+            test, text, shown = tests.named(m[0], m)
+            return SINGLES if shown and test in SINGLE_TESTS else f'still in the catalog, {text}'
         return why.get(m) or 'not in the judge-again report'
 
     def off_page(x, rule):
@@ -925,13 +930,9 @@ class SinglesTests:
     def __init__(self, run):
         self.run, self.got, self.files = run, {}, {}
 
-    def named(self, S, cand):
-        """The words of why when the version's records name a test for single detections, else None."""
-        w = self.why(S, cand)
-        return None if w.startswith('no record of a test for singles') else w
-
-    def why(self, S, cand):
-        """'<test> (<its values>)' for the cand_id of the version, or that no record names a test."""
+    def _test(self, S, cand):
+        """(the builder's outcome of the cand_id of the version, the record of its test {column: value}); the outcome is a text
+        that names no test when the records cannot be read or name none."""
         from exopipe.phase3.lib.catalog import grouping_stage as GS
         dirs, selected = ([os.path.join(self.run, name.format(S, t)) for t in ('sb', 'wb')]
                           for name in ('source_catalogs_{}_{}', 'selected_{}_{}.csv'))
@@ -941,26 +942,51 @@ class SinglesTests:
             except (OSError, KeyError, ValueError) as e:
                 self.got[S] = f'{type(e).__name__}: {e}'
         if isinstance(self.got[S], str):
-            return f'no record of a test for singles ({self.got[S]})'
+            return f'no record of a test for singles ({self.got[S]})', {}
         what, key, _promotion = self.got[S].get(cand, ('unaccounted', None, ''))
         band = key[1] if key else cand.split('_')[3]
-        if what == 'sigma-stack singleton':
-            r = self._record(dirs, f'{band}_sigma_stack_singleton_removed.csv', cand_id=cand)
-            return f'{what} (S/N {r.get("snr")}, limit {r.get("thr")} = 7 x the local noise ratio {r.get("sstack")})'
-        if what.startswith('7-8 sigma'):
-            r = self._record(dirs, f'{band}_sources_removed_gate78.csv', source_id=key[0], band=band)
-            return f'{what}: {r.get("gate_7_8")} (best S/N {r.get("best_snr")})'
-        if what.startswith('source below'):
-            r = self._record(dirs, f'{band}_sources_master.csv', source_id=key[0], band=band)
-            return f'{what} (best S/N {r.get("best_snr")})'
-        return f'no record of a test for singles (builder outcome: {what})'
+        if what == SINGLE_TESTS[0]:
+            return what, self._record(dirs, f'{band}_sigma_stack_singleton_removed.csv', cand_id=cand)
+        if what in SINGLE_TESTS:         # one row per LST run of the source: that of the detection's own LST
+            name = 'sources_removed_gate78' if what == SINGLE_TESTS[1] else 'sources_master'
+            return what, self._record(dirs, f'{band}_{name}.csv', key[2], source_id=key[0], band=band)
+        return f'no record of a test for singles (builder outcome: {what})', {}
 
-    def _record(self, dirs, name, **want):
+    def why(self, S, cand):
+        """'<test> (<its values>)' for the cand_id of the version, or that no record names a test."""
+        what, r = self._test(S, cand)
+        if what == SINGLE_TESTS[0]:
+            return f'{what} (S/N {r.get("snr")}, limit {r.get("thr")} = 7 x the local noise ratio {r.get("sstack")})'
+        if what == SINGLE_TESTS[1]:
+            return f'{what}: {r.get("gate_7_8")} (best S/N {r.get("best_snr")})'
+        return f'{what} (best S/N {r.get("best_snr")})' if what in SINGLE_TESTS else what
+
+    def named(self, S, cand):
+        """(the builder's test or the text that none is named, why's text, True when the test's record holds values on the side
+        of the test that removes: |S/N| not above the limit 7 x the local noise ratio (the record rounds both); a size or axis
+        text at 7 <= |best S/N| < 8; |best S/N| < 7)."""
+        what, r = self._test(S, cand)
+        try:
+            if what == SINGLE_TESTS[0]:
+                ok = abs(float(r['snr'])) <= float(r['thr']) and abs(float(r['thr']) - 7 * float(r['sstack'])) < 0.05
+            elif what == SINGLE_TESTS[1]:
+                ok = bool(r['gate_7_8']) and 7 <= abs(float(r['best_snr'])) < 8
+            else:
+                ok = what == SINGLE_TESTS[2] and abs(float(r['best_snr'])) < 7
+        except (KeyError, TypeError, ValueError):
+            ok = False
+        return what, self.why(S, cand), ok
+
+    def _record(self, dirs, name, lst=None, **want):
+        """The first row of the files ``name`` of ``dirs`` with the values ``want``, and of the LST ``lst`` (lst_cells), or {}."""
+        cols = tuple(want)
         for p in (os.path.join(d, name) for d in dirs):
-            if p not in self.files:
-                self.files[p] = _rows(p, tuple(want)) if os.path.isfile(p) else ()
-            for r in self.files[p]:
-                if all(r[k] == v for k, v in want.items()):
+            if (p, cols) not in self.files:
+                at = self.files[(p, cols)] = collections.defaultdict(list)
+                for r in _rows(p, cols) if os.path.isfile(p) else ():
+                    at[tuple(r[c] for c in cols)].append(r)
+            for r in self.files[(p, cols)].get(tuple(want.values()), ()):
+                if lst is None or 'lst_cells' not in r or lst in {x[:3] for x in r['lst_cells'].split('+')}:
                     return r
         return {}
 

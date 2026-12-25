@@ -2096,7 +2096,8 @@ def test_config():
           and c.APPROVALS_REASON_CHECKED == {OPTB: 'table', EL: 'elevation', TB: SR.PER_ENTRY, LV: SR.PER_ENTRY,
                                              **{e[2]: SR.PER_ENTRY for e in fm + one}}
           and {'APPROVED_SERVED_REMOVALS_FILES', 'APPROVALS_REASON_CHECKED'} <= set(c.PROTECTED_KEYS)
-          and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(every)
+          and SR.entries(c) == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(every)      # the deep switch's; the 10-minute's:
+          and SR.entries() == SR.entries(c) + tuple(SR.file_entries(CFG.serve.SUBLST_REMOVALS_FILES))   # the serve section's too
           and [e for e in every if SR.run_label(e[0]) != 'SLSTB'] == fe + fd + fv + ft + fa + fm, (len(fe), keys[:10]))
     kd = [e[1] for e in fd]
     by = {x: sum(k.startswith(f'{x}/') for k in kd) for x, _, _ in SR.SOURCE_DIRS}

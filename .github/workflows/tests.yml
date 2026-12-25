@@ -266,6 +266,10 @@ jobs:
         run: python -m pytest -q tests/test_served_removals.py tests/test_publish_versions_deep_lst.py tests/test_retired_multiples.py
       - name: the 10-minute switch's served-removals gate (rows matched within half the band's beam, renames kept; each loss approved with its reason checked, or the switch refuses; the dry form) and the cumulative merge's per-LST re-judging gate (the runner, its census of production's drop and merge)
         run: python tests/test_tenmin_removals.py
+      - name: 10-minute swap's page losses by rule (each detection's named test or limit, real-type labels, the pinned record of the versions compared, the multiples pages' kinds, the counts; the committed entries of 2026-12-25)
+        run: python tests/test_tenmin_page_losses.py
+      - name: the 10-minute multiples page holds every multiple of the one multiples rule (the counts of a source merged from several LSTs, the queue's first section by the flag, their content tests, the build and views stages; a parity build as production)
+        run: python tests/test_tenmin_multiples.py
       - name: the below-floor list of the 10-minute decision table (detections below the exact 25 deg elevation in catalogs the switch does not rebuild) - made from both positions at the window's own mid-time, read, dropped by the grouping, the builders and the merge, refused when missing, changed or not the grouping's; every row of the finished cumulative judged again
         run: python tests/test_tenmin_below_floor.py
       - name: a label whose id is no page row of the served 10-minute version is carried by its stored position (the four real cases; the grouping's criterion; the later of two labels of one row; two page rows or none listed, a real-type label then refuses the carry; labels given between the carry and the switch)

@@ -96,6 +96,34 @@ steps 4, 6 and 7 come on top. The heavy-stage lock
 (/fast/gh/main/phase3/sublst_heavy.lock) is held for each rebuild, so no two of them overlap and no night pass runs beside
 them.
 
+### What remains, in order (2026-12-25)
+
+Nothing below has run in production, and no key of this procedure is entered. "Scratch" is the private mount namespace of step
+0.2: production read-only, and the re-searched cells and staged builds shown at production's paths.
+
+| # | What | Command | Time | Content test |
+|---|---|---|---|---|
+| 1 | The Stokes V size limits for the 10-minute tier (Gregg 2026-12-25, answer 6: "Yes"), with approvals of their own | done: pull request 333, merged on 2026-12-25 | - | its own |
+| 1b | The 162 Stokes V cells of the nine searched again under those limits (step V). Every present staged build and its control end with it | step V | by step V's estimate: 27 h with 2 cells at a time, 18 h with 3, 14 h with 4 | class `v_limits_search` on each cell |
+| 2 | This gate's rule and entries (answers 5 and 7), merged into v2 | the pull request | - | tests/test_tenmin_page_losses.py |
+| 3 | Decisions still open: the sources that leave the multiples pages (step 12, "Not approved"), and question 6 (step 12, "What answer 5 does not cover"), put to Gregg on 2026-12-25, waits for the answer | the ID of his ruling in the record's `waits`, with its new sha256 | - | the gate refuses each until then |
+| 4 | The switch commit is chosen. From here to step 12 no commit may change code or configuration that step 5 counts as the catalog's (the lists of keys and the serving, config/steps/serve.py and lib/serve, are not counted: rows 7 and 9 to 14 are later commits) | `git worktree add --detach <switch tree> <commit>` | minutes | step 0 |
+| 5 | All nine staged builds, built again in scratch at the switch commit from the new cells. A build made by the switch commit needs no control | the fallback command of step 5, per LST, with production's paths shown over the scratch root | 31.4 h one after the other (production records); about 22 h two at a time (2026-12-22 to 12-23) | the nine stages' tests |
+| 5b | Only if a commit after row 5 changes code that step 5 counts: the 20h built again as the control of row 5's builds. The control of 2026-12-23 (commit 741df4cb) is VOID at v2 0d0db188 already: config/steps/masters.py, lib/masters/tests_sublst.py, lib/frames/tests_snapshot.py and lib/snapshot_engine.py changed since, the first in a comment only, and step 5 refuses | the same command, `--lsts 20h` | 3.1 h beside one other build (2026-12-23) | equal to the staged 20h, class `staged_rebuild` |
+| 6 | The counts made again in scratch: placings, steps 6, 7 and 8, the merge of step 12 | `p19/count_run.sh place <LST>...`, then `rest` (the refactor chat's scratch tool) | 10.5 h (2026-12-23 to 12-24: 6.8 h, 12 min, 3 h 28 min) | the gate's report on that version |
+| 7 | The new record of the counts, its differences from the committed one read row by row, then committed with its sha256 in `serve.SUBLST_REMOVALS_RECORD` | `python3 -m exopipe.phase3.lib.serve.tenmin_page_losses <version> <out.json>` | 2.4 min with the files in memory, 7.8 min without | the gate's report then says "the same rows, each by the same cause" |
+| 8 | Steps 1, 2 and 3 | there | step 3 160 min | there |
+| 9 | Key commit `search:sublst:promote` with its sandbox run; step 4 | there | not measured (183 GB of copies, 72 min of reading again) | there |
+| 10 | Key commit `catalog:sublst:place`; step 5 for each of the nine. `catalog:sublst:allnights` only if the fallback is needed | there | 3 min to 2 h per LST (scratch, 2026-12-23: 6.8 h for the nine); each dry form 264 to 429 s | there |
+| 11 | Key commit `catalog:sublst:omit-splice`; step 6 | there | 5 min (scratch) | there |
+| 12 | Key commit `catalog:sublst:regroup`; step 7 | there | 7 min (scratch) | there |
+| 13 | Steps 8, 9, 10 and 11 (keys entered) | there | 2.9 h, 31 min, 14.4 h, 128 min | there |
+| 14 | Key commit `serve:sublst:replace` with `serve:sublst:switch-to`; step 12: build, dry run, switch | there | not measured in v2 (old script 5.4 h to 18.6 h) | there |
+| 15 | Steps 13 and 14, then the closing commit | there | minutes; 90 min | there |
+
+Each key enters by its own commit, on the refactor chat's word, after its sandbox run on the switch commit. A key changes only
+the lists of keys in config/shared.py, which step 5 does not count as a change of the code.
+
 ### Step V. The Stokes V cells of the nine searched again
 
 A verdict recomputed from the recorded sizes is not enough at this tier. It gives the removals: in 8 cells searched again as a
@@ -166,6 +194,7 @@ new cells, on the switch commit, before step 0; 31.4 h by the times of the fallb
    the staged 20h in the same root, file for file, the five path-bearing files included. An edit of an input after a
    staged build was made voids the build: step 5 refuses it, and that LST is built again. For data_decisions.csv this holds only
    for the rows that can concern that LST (step 5).
+   On 2026-12-25 the control of 2026-12-23 no longer holds at v2 (above, row 5b).
 3. The allowance entries `search:sublst:promote`, `catalog:sublst:place`, `catalog:sublst:allnights` (the fallback),
    `catalog:sublst:omit-splice` and `catalog:sublst:regroup` are in `paths.PRODUCTION_WRITES_ALLOWED` (config/shared.py). Each
    enters by its own commit, which cites its sandbox run. On 2026-12-23 none of the five is entered. These lists are not part of
@@ -311,16 +340,18 @@ input changed during the copy, the directories are in place without a finished r
 The key writes a catalog directory only from absent, or resumes one that it wrote itself. It never writes over a placed one.
 
 The command starts from an absent directory: preflight makes it (until 2026-12-25 it stopped there with an error, because the
-parent check runs in that directory).
+parent check runs in that directory). When preflight refuses, it takes the directory away again if it is still empty: step 5
+places a staged build only where the production path is absent.
 
 **What a commit does to staged builds.** Every build is made again after the Stokes V cells are searched under their size
 limits, so the catalog's code may change until the first of those builds starts, and not from then until step 12 is done. The
-three corrections of 2026-12-25 are of that interval:
+corrections of 2026-12-25 are of that interval:
 
 | Correction | File | Counted as the catalog's code (Code, above)? | Changes a build's content? |
 |---|---|---|---|
-| preflight makes the build's directory | lib/catalog/tier_sublst.py | yes, all nine stages' records name it: voids every staged build made before it, and the control of 2026-12-23 | no |
-| a repeated per-hour stack unit stands although the stacking script was edited since | lib/masters/tier_sublst.py | yes, eight of the nine stages' records name it (not preflight's): voids them as well | no: per-hour chain only |
+| preflight makes the build's directory, and removes it when it refuses and it is still empty | lib/catalog/tier_sublst.py | yes, all nine stages' records name it: voids every staged build made before it, and the control of 2026-12-23 | no |
+| a repeated per-hour stack unit stands although the stacking script was edited since; the message names it | lib/masters/tier_sublst.py | yes, eight of the nine stages' records name it (not preflight's): voids them as well | no: per-hour chain only |
+| a label is placed by its detections, else by the chance of a coincidence at its position | lib/catalog/grouping_stage.py | yes, all nine stages' records name it: voids them as well | no: the serving's label carry only |
 | a repeated per-hour alignment unit does not stand when a window stack is newer than its log or its residuals | lib/flow/sublst_nonmember_refine.py | no: no stage's record names it | no: per-hour chain only |
 
 "Voids" means that step 5 refuses the build until a new control, built at the new commit, is equal to its staged build.
@@ -555,17 +586,164 @@ its lost detections, the one left, its row on the main page and its label:
    of them removes it, that is a new loss: the gate refuses and names the detection, the test and its values;
 4. if Gregg labeled the source real, probably-real or lean-real, the main page's row holds such a label. The gate reads the
    journals of the main and the multiples pages (judgements_I, judgements_V and their _multi). It does not read the two
-   journals of the false-positive samples (judgements_fpsample_*).
+   journals of the false-positive samples (judgements_fpsample_*); the rule for page losses, below, does. A label is stored
+   under the name the row had when he gave it. If no row has that name now, it counts for the row that the carry below finds, by
+   its detections or by its position: for each of them when several served rows are possible, for none when several new ones are.
 
 The new version groups its detections by the design-B rule, which the served version does not. Served sources whose
-detections meet the tests for singles under that rule disappear or keep fewer detections. No rule or approval covers them:
-the gate refuses each by name until Gregg has decided (asked on 2026-12-22). Step 7 groups all detections at once, while the
-served nights were grouped one after the other, so a detection can gain or lose its partners at an LST that was not rebuilt too.
-Take the names for his decision from the builds of step 8, not from the catalogs that exist before the switch.
+detections meet the tests for singles under that rule disappear or keep fewer detections. Gregg accepted the rows removed so on
+2026-12-25 (answer 5: "Fine. Again, I don't know why this is changing from our very carefully designed prior version"; asked
+about 299 Stokes I and 167 Stokes V rows of the main pages beyond those already approved). Step 7 groups all detections at once,
+while the served nights were grouped one after the other, so a detection can gain or lose its partners at an LST that was not
+rebuilt too.
 
-A detection can also stay in the new catalog and still leave the page: the new search measures its S/N again, and a single below
-7 sigma is not shown. The gate counts it as lost. On 2026-12-22 these are J1906+1835 (14h, 55 MHz, S/N 7.13 to 6.77), J0400+7151
-(19h, 59 MHz, 7.19 to 6.96) and J1434-2358 (15h, 78 MHz, 7.08 to 6.94), all Stokes V and without an approval.
+**The rule for page losses** (lib/serve/tenmin_page_losses.py). The gate approves a lost source and its queue entry, without an
+entry of its own, when all of these hold:
+
+1. every detection it lost has a named cause. Either the builder's own record names the test for single detections that removed
+   it, with values on that test's side: S/N below 7 x the local noise ratio; size or fitted axis above 1.7 beams at S/N 7 to 8;
+   S/N below 7 without promotion. Or it left the catalog by the exact 25 deg elevation, the envelope size limit, the row line, or
+   the new search's refusal of that night and band. A detection approved by name for its own cause counts too (on the main pages
+   needed for one source, J1950+1537, Stokes V, 41 MHz). The lost catalog row itself still needs its own approval;
+2. no page row with a label real, probably-real or lean-real disappears, on the main or the multiples page. All journals are
+   read, the false-positive samples' too. A label under an older name of a row counts for the row that the carry below finds, and
+   for each when several are possible. The report names the real-type labels that find no row;
+3. the loss is on the list Gregg accepted, the committed record (config/approvals/tenmin_page_losses_20261224.json, pinned in
+   `serve.SUBLST_REMOVALS_RECORD`): the 412 Stokes I and 199 Stokes V page rows that disappear, each with its cause, and every
+   detection that any page row loses, with its cause. A lost source of a multiples page must be named in the record too, with
+   what becomes of it (the table below): it lists the 1,554 Stokes I and 269 Stokes V ones that met these conditions on that
+   version (the refactor chat's rule, not part of his 611 rows). The sha256 of what is served must equal the record's, or the rule
+   approves nothing.
+
+**What is not on the list refuses**, whatever is approved source by source, and is named with its detections and causes. That
+is a page row that disappears though the list has it stay, a page row that loses a detection the list does not have (the 1,215
+and 122 rows that stay with fewer detections are recorded with each lost detection), one lost by another cause, and a source
+that the record has on the new multiples page with all that is left of it and that is no longer there so. The builds made after
+the Stokes V searches will differ from the version counted. The report then names each LST and Stokes whose rows differ, the
+listed losses still pass, and the lines under BEYOND THE LIST are the question for Gregg. Only his word makes the list longer.
+A loss approved by an entry or another rule is not counted. The list is of the version served on 2026-12-24: at each later
+switch, a night's too, it no longer applies. Every lost catalog row and every lost source then needs its own approval. A page
+row that stays with fewer detections is only named, but none of its losses passes so: a detection that left the catalog is a
+lost catalog row, and one that a test took off the page makes its source a lost source. (On the version of 2026-12-24 the 3,135
+detections that leave the main pages are 473 of the first kind and 2,662 of the second.) A real, probably-real or lean-real
+label that finds no page row refuses the switch as well when any page row within one beam (of that row's band) disappears or
+loses a detection, on the main or the multiples pages: the label may be that row's.
+
+**What answer 5 does not cover.** The question named the page rows that disappear. These losses are in the record too, but are
+not approved: put to Gregg on 2026-12-25 (question 6), waits for the answer.
+
+- The rows of the main pages that stay with fewer detections: on the version of 2026-12-24, 1,215 Stokes I and 122 Stokes V rows,
+  which lose 1,831 and 136 detections.
+- The sources of the multiples pages of which nothing is left while their row of the main page stays: the classes "band gone"
+  (80 and 1) and "others in the band" (2 and 0) of the table below.
+
+The record says so under `waits`, with the ruling AWAITING-GREGG-ANSWER. Until the ID of his ruling (R-GREGG-...) stands there
+instead, with the file's new sha256 in `serve.SUBLST_REMOVALS_RECORD`, the gate refuses every source and queue entry of these two
+kinds that no entry and no earlier rule approves. On the version of 2026-12-24 these are 1,315 and 107 sources of the main pages (a
+source here is a name in one band), on 1,107 and 105 of the rows, with 1,590 and 116 of the detections, and the 82 and 1 of the
+multiples pages; the other 108 and 17 rows lose only what entries and earlier rules approve. A record made anew waits again.
+
+The report gives the counts per Stokes and cause, and names each page row that disappears now but not in the record, or the
+reverse, or by another cause.
+It also names every labeled row that loses a detection. On the version of 2026-12-24 there are 71, all but 7 of which stay; 9 are
+real, probably-real or lean-real, and all 9 stay: J0205+6449, J0409+4640, J0953+0755, J1315+1930, J1810+1743, J1937-0016,
+J1942+1027, J2000+2049 and J2215+5135, all Stokes I.
+
+Counts of the version of 2026-12-24: 412 Stokes I and 199 Stokes V rows of the main pages disappear. Named entries and earlier
+rules approve 113 and 35, this rule 299 and 164. 1,215 and 122 rows stay with fewer detections (question 6, not approved); 2,616
+and 519 detections leave the main pages.
+
+**The counted version of 2026-12-24 can no longer be checked cleanly.** The gate reads the reason of each removal from the
+present ledgers of the search, and the Stokes V cells of the nine LSTs are being searched again under the new size limits (step
+V). As their ledgers are replaced, entries that name a cause fail on that version: on 2026-12-25 the failed entry checks rose
+from 46 to 81 (the further ones concern 34 detections, all Stokes V), and at 16:22 UTC to 88 (74 detections and 14 sources).
+This says nothing about the new builds. The gate is run again on them (rows 6 and 7 of "What remains"), and the Stokes V entries
+whose reason changed are derived again then.
+
+**Entries of 2026-12-25** (config/approvals/tenmin_answers_20261225.csv, pinned in `serve.SUBLST_REMOVALS_FILES`: a pin in the
+catalog section would change what step 5 calls the same code). A detection can stay in the new catalog and still leave the page:
+the new search measures its S/N again, and a single below 7 sigma is not shown. Three Stokes V sources leave so, approved by name
+for that test alone (answer 7, "Yes"): J1906+1835 (14h, 55 MHz, S/N 7.13 to 6.77), J0400+7151 (19h, 59 MHz, 7.19 to 6.96) and
+J1434-2358 (15h, 78 MHz, 7.08 to 6.94). If the builds made again remove one by another cause, its entry refuses and names it.
+Three Stokes I detections near two pulsars leave by the pulsar rulings of 2026-09-28: J1303+3824 (15h Red, 2025-04-12, S/N 11.20,
+and 2025-04-14, S/N 10.55) and J0857+3354 (14h 27 MHz, 2025-05-05, S/N 11.18). So do five Stokes I detections of the catalog
+that no main page shows: J1304+3832 (15h 23 MHz, 2025-05-07, S/N 8.13), J0056+5104 (23h Red, 2025-08-26, 10.51), J0057+5102
+(23h 27 MHz, 2025-09-01, 9.19), J1342+2821 (16h 23 MHz, 2025-04-12, 7.05) and J1752+2348 (21h Red, 2025-09-03, 7.30). Each was
+checked against both rulings. The configuration gives the measured values.
+
+**What the multiples pages hold.** Until now the serving put a source in the multiples section when its catalog row counted two
+or more detections. That row comes from one LST run: the merge keeps, for each source and band, the row with the largest S/N,
+with the count of that run alone. A source seen once in each of two LSTs was therefore missing. 19 Stokes I names are missing so
+on the page served today, and none in Stokes V. The build now counts again after the merge, over the members of all LSTs
+(`sublst_build.recount`), and its content test compares the two. It also follows the one multiples rule (Gregg 2026-10-26, a
+probability of at least 0.85; 2026-10-27, "include the full list of multiples that went through the second chain (no
+sigma-stack)"): the section holds every source that the grouping flags as a multiple, as on the deep pages, also when its
+detections are in different bands or under different names of one group, and of whose group at least two 10-minute windows are
+still on the main page. The second condition is a decision of the refactor chat (2026-12-25): the grouping sets its flag before
+the tests that act on the grouped catalog, and of a group with one window left there is nothing to compare. Such a source stays
+on the main page only. Two fits in one image are one window, so they are no multiple either. On the version of 2026-12-24 the
+multiples pages hold 10,884 Stokes I and 515 Stokes V names; 6,680 and 545 are served today. Left out are 330 and 8 flagged names
+with one window left, and 13 and 16 names with two fits in one image.
+
+**Not approved: the gate refuses these until they are decided.**
+
+- The multiples pages. Gregg's question named the rows of the main pages only. On the version of 2026-12-24 the gate refuses 607
+  Stokes I and 85 Stokes V sources of the served multiples pages (a source here is a name in one band; 515 and 79 page rows). For
+  every one, each detection that left was removed by a named test, and the main page shows the others:
+  - 575 and 79 are grouping losses, which the refactor chat ruled refused (2026-12-22): two or more detections are on the main
+    page in different sources, and the new multiples page lacks at least one of them. The new grouping does not join them, by
+    the rule approved on 2026-10-26. For no pair does the test between the two groups pass: the probability is below 0.85 (214 and
+    23), or the groups lie more than 4 combined position errors apart (289 and 21), or both hold a detection of the same
+    10-minute window, of which the grouping allows one per source (72 and 35).
+  - 32 and 6 had one detection in their band and lost none. They were on the page because their name had two or more in
+    another band.
+
+  One more Stokes V source is refused, by its entry and not by this rule: J0854+5926 at 69 MHz, two fits of one image that are
+  now two sources. Gregg's page of the sources that split (tenmin_multiples_that_split_20261225.html) has it: 693 sources, 607
+  and 86. Its entry of 2026-12-25 is for the size limits (config/approvals/tenmin_v_size_limits_20261225.csv), and on the counted
+  version both its detections (V1_14h_2025-05-03T05_69MHz_0068 and _0069) are still in the catalog, so the gate reports "REASON
+  NOT 'envelope': no served member lost". The entry can pass only if the new Stokes V search removes both by the size limit.
+
+  A source that lost detections to a test passes by the rule when the new multiples page shows every one of the others, also
+  under several names (277 and 12; the refactor chat 2026-12-25). So does a source of which only fits of one image are left, in one
+  source of the main page (10 and 14). Gregg's definition of 2026-09-05 (R-ASSOCIATION-RADIUS-QUADRATURE): "multi-epoch just means
+  multiple detections along the time axis"; two fits of one image are one time. For these 24 the served name had detections of one
+  10-minute window only, and none is lost. 12 of the grouping losses (3 and 9) also had one image only, but their two fits are now two
+  sources of the main page; they stay refused.
+
+  What becomes of the 1,554 and 269 sources that meet the rule's conditions (`Losses.leaves_as`; the record gives each its
+  class). The rule approves them, except the two classes marked "question 6": put to Gregg on 2026-12-25 (question 6), waits for
+  the answer. A page row can be in several lines, with different bands. Gregg's question was about the rows of the main pages;
+  the list for him is
+  /lustre/gh/main/phase3/refactor_analysis/grouping_20261026/lost_sources_20261222/tenmin_multiples_that_leave_by_accepted_removals_20261225.html
+
+  | Class in the record | What becomes of the source | Stokes I sources (page rows) | Stokes V sources (page rows) |
+  |---|---|---|---|
+  | row gone | every detection was removed; its row of the main page, one of the 412 and 199, is gone too | 290 (275) | 156 (155) |
+  | band gone (question 6) | every detection was removed; its row of the main page stays in other bands | 80 (75) | 1 (1) |
+  | one window left | one 10-minute window is left on the main page, tests or limits removed the others | 251 (243) | 69 (69) |
+  | other name | the new multiples page shows all that is left, under one other name | 614 (549) | 17 (15) |
+  | several names | the same, under several names | 277 (237) | 12 (12) |
+  | same name | the same, under the same name | 30 (24) | 0 |
+  | one image | it lost nothing: two fits of one image, one source of the main page | 10 (10) | 14 (14) |
+  | others in the band (question 6) | every detection was removed; the main page's row keeps another one in this band | 2 (2) | 0 |
+  | all | | 1,554 (1,347) | 269 (266) |
+
+  20 of them, in 8 page rows, all Stokes I, belong to a row labeled real, probably-real or lean-real: J0205+6449, J0409+4640,
+  J0953+0755, J1315+1930, J1810+1743, J1937-0016, J1942+1027 and J2215+5135. The new multiples page shows all that is left of
+  each. When the list has a source on the new multiples page (other name, several names, same name) and it is not there, the gate
+  refuses it.
+
+**A new record** is needed when a build was made again, and when the served version changed. After the first command of this step
+(or in scratch, before the promotion: "What remains", row 7):
+
+    EXOPIPE3_SITE=/lustre/gh/main/exopipe_ops/exopipe3_site.py python3 -m exopipe.phase3.lib.serve.tenmin_page_losses \
+       TR/Run_SLSTB.build <out.json>
+
+It prints the report with every difference from the committed record and writes the new one; it changes nothing else. Explain each
+row that differs, commit the file with its sha256, then do the dry run.
+
+Why the three Stokes V sources fell below 7 sigma:
 
 Two of them moved because the noise in their denominator did, one because its peak did. The S/N is the fitted peak over the
 local noise. J1906+1835 has the same fitted peak (1.037 Jy/beam) and a noise of 145 and then 153 mJy/beam; J1434-2358 the
@@ -582,12 +760,24 @@ identical residual frames. The new search found 3,106 Stokes V rows of these 66 
 have the same S/N, and so have all 5,585 rows of the other 96 cells, which were searched with the present mask.
 
 Gregg's labels are carried to the new rows when the build is placed, before the gate runs. A label is stored under the name the
-row had when he gave it. If the served page has no row of that name any more, the label is placed on the page row at its
-stored position: one band row of that page row has a probability of at least 0.97 of being the same source and lies within
-4 standard deviations, the grouping's own criterion. The record holds no position error, so the label takes that of the row it
-is compared with. The nearest page row always counts as a candidate. Of two labels of one row the later one is carried.
-carry_report.csv beside each journal gives for each such label the row, the separation, the percentile, the probability of
-one source and that of a chance coincidence. A label that fits no page row, or more than one, is listed there and not carried.
+row had when he gave it. If the served page has no row of that name any more, the label is placed in this order:
+
+1. **By its detections.** An earlier served version, still on disk, has a page row of the label's name at exactly its stored
+   position: the label was given on the detections of that row. It goes to the page row that holds most of them; two rows that
+   hold equally many make it ambiguous.
+2. **By its position**, when no earlier version has that row or no page row holds any of its detections. The stored position is a
+   copy of the row's own coordinate, not a second measurement. So a page row at exactly that position is the label's row.
+   Otherwise it is a page row with a band row within 4 standard deviations (the grouping's own limit) that passes one of two
+   tests (the refactor chat's decision of 2026-12-25): an unrelated row would lie at its offset by chance with a probability of
+   at most 0.003 (`serve.LABEL_CHANCE_MAX`), or the probability of being one source is at least 0.97. The second was the only
+   test before; where catalog rows are dense, as at 23 MHz, even a label at zero offset did not reach it. The label takes the
+   position error of the row it is compared with. The nearest page row always counts as a candidate when any row passes, and
+   two rows make it ambiguous.
+
+Of two labels of one row the later one is carried. carry_report.csv beside each journal gives for each such label the row, how
+many of its detections the row holds, the separation, the percentile, the probability of one source and that of a chance
+coincidence. For one placed by its position the outcome says by what: "same coordinate", "chance", "one source", or "chance and
+one source". A label that finds no page row, or more than one, is listed there and not carried.
 
 The step refuses before anything is placed when a real, probably-real or lean-real label reaches no row of the new version or
 is ambiguous. The refusal names the label's row, each detection of that row with the reason it left (its night is excluded, an
@@ -643,7 +833,7 @@ The switch is complete when all of these hold, each quoted in the ledger:
   unchanged except for the losses the gate listed.
 
 Then one commit removes the applied Run_SLSTB entries from the approvals files. They name detections that are no longer
-served, and the gate refuses such entries at the next serve. The quarantine Run is kept; removing it later is a separate
+served, and the gate refuses such entries at the next serve. The same commit sets `serve.SUBLST_REMOVALS_RECORD` to None. The quarantine Run is kept; removing it later is a separate
 decision.
 
 ## The 15 LSTs not rebuilt

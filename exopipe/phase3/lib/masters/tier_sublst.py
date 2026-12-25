@@ -384,11 +384,16 @@ def perhour_done(run, opts, name, on_disk, admitted, now):
     if {os.path.abspath(p) for p in inputs} != {os.path.abspath(p) for p in recorded}:
         return None
     dd = os.path.abspath(cfg().paths.DATA_DECISIONS)
+    aside = {dd: 'its rows for this unit are read again by the gates, which pass',
+             SCRIPTS['stack'][1]: 'the stacking script, which is code and not data'}
+    changed = []
     for p, fp in recorded.items():
-        if p == dd or os.path.basename(p) == SCRIPTS['stack'][1]:
+        if record.same_fingerprint(fp, record.fingerprint(p)):
             continue
-        if not record.same_fingerprint(fp, record.fingerprint(p)):
+        why = aside.get(p) or aside.get(os.path.basename(p))
+        if why is None:
             return None
+        changed.append(f'{p} ({why})')
     if sorted(admitted) != (rec.get('admitted') or []):
         return None
     outs = {os.path.abspath(o['path']) for o in rec.get('outputs') or []}
@@ -398,8 +403,9 @@ def perhour_done(run, opts, name, on_disk, admitted, now):
         if any(not r['passed'] for r in validate.run(o['class'], o['path'], **(o.get('ctx') or {}))):
             return None
     return (f"done by the hour's own {run.step} run {rec.get('run_id')}: its {len(outs)} product(s) are on disk exactly as "
-            f"recorded, its inputs are unchanged and its products pass their content tests - a rerun of the hour's chain "
-            f"step does not make them again")
+            f"recorded and pass their content tests; its inputs are unchanged"
+            + (f", except {' and '.join(sorted(changed))}, edited since and not compared" if changed else '')
+            + " - a rerun of the hour's chain step does not make them again")
 
 
 def perhour_stand(run, opts, name, on_disk, admitted, now, **meta):
