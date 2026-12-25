@@ -184,6 +184,20 @@ def test_perhour_done_rules():
             os.unlink(os.path.join(root, '_records', 'masters', f'{name}.json'))
             _touch(cube, 'changed')
             assert done() is None, 'an input changed'
+            _touch(cube)
+            code = _touch(os.path.join(root, 'clv15', 'phase3_sublst_stack.py'), 'v1')     # the stack unit's own script
+            other = _touch(os.path.join(root, 'clv15', 'phase3_sublst_stack.py.csv'), 'v1')
+            _record(root, name, outputs=prods, inputs=[cube, dd, code, other])
+            assert done(now=lambda: (None, [cube, dd, code, other])) == why
+            _touch(code, 'edited between the hour and its retry')
+            assert done(now=lambda: (None, [cube, dd, code, other])) == why, 'code identity is not compared'
+            assert done(now=lambda: (None, [cube, dd, other])) is None, 'the input set still is'
+            _touch(cube, 'changed')
+            assert done(now=lambda: (None, [cube, dd, code, other])) is None, 'an input changed beside the edited script'
+            _touch(cube)
+            _touch(other, 'changed')
+            assert done(now=lambda: (None, [cube, dd, code, other])) is None, 'only the script itself is code'
+            _touch(cube, 'changed')
             _record(root, name, outputs=prods, inputs=[cube, dd])
             assert done() == why
             for status in ('refused', 'error', 'running'):
