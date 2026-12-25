@@ -87,14 +87,21 @@ class search_detect(_Section):
                                                             # sources injected on the sky into 240 Run_P3S5 residual frames, 2026-10-22
                                                             # (refactor_analysis/bright_source_contamination_20261020/deep/size_cal_v2.json)
     SIZE_ENVELOPE_MD5 = 'e184ac13f6eb2606ac966311cf3394a2'  # md5 of SIZE_ENVELOPE; gate G2 refuses another file
-    SIZE_ENVELOPE_V = 'exopipe/common/size_envelope_deep.json'   # the product that judges Stokes V (size_rule.product); the same file as
-                                                            # SIZE_ENVELOPE = one product for both Stokes, as before. The limits from pulsars
-                                                            # measured in Stokes I (R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
-                                                            # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS (5)) are in
-                                                            # 'exopipe/common/size_limits_v_deep.json', md5 e8d85cd0708f42cb3f3b4cb814a1fa1f:
-                                                            # set both keys to switch them on. Stokes V attempts searched before then refuse
-                                                            # appends and the catalogue until they are searched again
-    SIZE_ENVELOPE_V_MD5 = 'e184ac13f6eb2606ac966311cf3394a2'   # md5 of SIZE_ENVELOPE_V; gate G2 refuses another file
+    SIZE_ENVELOPE_V = 'exopipe/common/size_limits_v_deep.json'   # the product that judges Stokes V (size_rule.product): a detection is
+                                                            # removed when larger than 99% of the verified isolated pulsars measured in Stokes I
+                                                            # at its S/N, never below 1.5 beams (Gregg 2026-12-22, answer 5: "you measure the
+                                                            # transient in Stokes V, but it's size is placed in the context of statistical data
+                                                            # on Stokes I sources"; switched on by his answer 6 of 2026-12-25, "Yes": RULED).
+                                                            # The same file as SIZE_ENVELOPE = one product for both Stokes, as before 2026-12-25
+    SIZE_ENVELOPE_V_MD5 = 'e8d85cd0708f42cb3f3b4cb814a1fa1f'   # md5 of SIZE_ENVELOPE_V; gate G2 refuses another file
+    SIZE_ENVELOPE_V_JUDGED_AGAIN = (('exopipe/common/size_envelope_deep.json', 'e184ac13f6eb2606ac966311cf3394a2'),)
+                                                            # (path, md5) of the superseded products of Stokes V: an attempt searched under one
+                                                            # is not refused. The deep check (conform_check, catalog_conform.MODE 'check') judges
+                                                            # its finals again by SIZE_ENVELOPE_V, from the size, S/N and limits its gate ledger
+                                                            # records, and removes the ones over the limits (rule 'size'); an append to it runs
+                                                            # under its own product, and its new rows are judged again with the rest. It only
+                                                            # removes: a detection the old product removed and this one would keep (fitted S/N
+                                                            # below 5) returns with the cell's next full search. () = refuse those attempts
     SIZE_ENVELOPE_FRAMES = {'MASTER_GEN': 'ivw-mean-v3', 'REFINE_X2': True}   # the imaging configuration of the frames SIZE_ENVELOPE was
                                                             # calibrated on (Run_P3S5: masters COADDOP ivw-mean-v3, per-epoch x2 flow
                                                             # refinement on); a search of another (search_inputs.MASTER_GEN,
@@ -219,6 +226,9 @@ class search_detect(_Section):
                                                             # EXOPIPE3_MASTER_HELD_18MHZ (deep_step.engine_env, frames deep_engine.child_env)
     RULED = {'EPHEMERIS_TIME': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'SIZE_RULE': 'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS',
+             'SIZE_ENVELOPE_V': (
+                 'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION',
+                 'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS'),
              'FULL_BAND_SIZE': 'R-REFACTOR-20261104-AXIS-RULE-ALONE-FULLBAND-SIZE-OFF-FROM-PULSARS',
              'MASTER_HELD_18MHZ': ('R-GREGG-20261017-18MHZ-CARVEOUT-MEANS-RED-FROM-4', 'IMPL-R-GREGG-20261017-18MHZ-ENFORCE-GOING-FORWARD',
                                    'CORRECTION-12H-RED-18MHZ-IS-THE-CARVE-OUT-NOT-A-DEEP-ISSUE-20261023'),
@@ -239,7 +249,7 @@ class search_detect(_Section):
                       'MOON_VETO_DEG', 'ATEAM_VETO_DEG', 'ROWLINE_MIN', 'MAX_V_PER_EPOCH', 'REPEAT_MATCH_ARCMIN', 'C50_TABLE',
                       'MSTRUCT_WINDOW_BEAMS', 'GARBAGE_PIXEL_JY', 'EMPIRICAL_BEAM_FALLBACK_PX', 'DURATION_FALLBACK_S',
                       'CENTRAL_RMS_HALF_PX', 'PB_FLOOR', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_V',
-                      'SIZE_ENVELOPE_V_MD5', 'SIZE_ENVELOPE_FRAMES')
+                      'SIZE_ENVELOPE_V_MD5', 'SIZE_ENVELOPE_V_JUDGED_AGAIN', 'SIZE_ENVELOPE_FRAMES')
 
 
 class search_tables(_Section):
@@ -512,11 +522,13 @@ class search_sublst(_Section):
                                             # own residual pixel for pixel: no bin master in set B), 2026-10-22
                                             # (refactor_analysis/bright_source_contamination_20261020/tenmin/size_cal_v2.json)
     SIZE_ENVELOPE_MD5 = '7e7da6dfcda065d8379e104d74d064fb'   # gate G2 refuses another file
-    SIZE_ENVELOPE_V = 'exopipe/common/size_envelope_sublst.json'   # the product that judges Stokes V, as search_detect.SIZE_ENVELOPE_V:
-                                            # the same file as SIZE_ENVELOPE = one product for both. The limits from pulsars measured
-                                            # in Stokes I: 'exopipe/common/size_limits_v_sublst.json', md5
-                                            # cc050e30e44a4d568a41195813f030ab (acts at the LSTs whose SIZE_RULE_BY_LST is 'envelope')
-    SIZE_ENVELOPE_V_MD5 = '7e7da6dfcda065d8379e104d74d064fb'   # gate G2 refuses another file
+    SIZE_ENVELOPE_V = 'exopipe/common/size_limits_v_sublst.json'   # the product that judges Stokes V, as search_detect.SIZE_ENVELOPE_V:
+                                            # the limits from pulsars measured in Stokes I, switched on by Gregg's answer 6 of 2026-12-25
+                                            # (RULED). It acts at the LSTs whose SIZE_RULE_BY_LST is 'envelope'. Their Stokes V cells
+                                            # searched under SIZE_ENVELOPE refuse appends and the catalog until they are searched again
+                                            # ("10-minute V searches repeated first"): the values a search records do not show the
+                                            # detections these limits add (docs/specs/tenmin_switch.md, step V)
+    SIZE_ENVELOPE_V_MD5 = 'cc050e30e44a4d568a41195813f030ab'   # gate G2 refuses another file
     SIZE_ENVELOPE_FRAMES = {'ARM': ('B', 'BI'), 'REFINE_X2': False, 'MASTER_GEN': 'ivw-mean-v3'}   # the imaging configuration of
                                             # the product's frames (set B: no bin master, no per-window x2 refinement - the
                                             # residual is frames.csv sub_path; BI = set B with injected sources, the same frames);
@@ -628,6 +640,9 @@ class search_sublst(_Section):
              'SIZE_RULE_BY_LST': ('R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE',
                                   'R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED',
                                   'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS'),
+             'SIZE_ENVELOPE_V': (
+                 'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION',
+                 'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS'),
              'SANITY_I_X': 'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT',
              'SEARCH_TIER_RATIO': 'R-GREGG-20261030-SEARCH-TIER-GATE-2X-CELL-MEDIAN-FASTER-OPTION',
              'BEAM_GATE_RATIO': 'R-BEAM-REFUSALS-STAND-1P5',

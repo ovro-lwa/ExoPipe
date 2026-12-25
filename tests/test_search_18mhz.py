@@ -127,7 +127,7 @@ def test_wiring():
     from exopipe.phase3.lib.frames import deep_engine as DE
     os.makedirs(T, exist_ok=True)
     CFG.reset()
-    e0 = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp')
+    e0 = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp', stokes='I')
 
     def spec():
         return DE.UnitSpec(tier='deep', lst='12h', scope='Red', stokes='I', label='X', attempt=os.path.join(T, 'att'),
@@ -137,7 +137,7 @@ def test_wiring():
     CFG.authorize([], out=T)
     CFG.set('search_detect.MASTER_HELD_18MHZ', 'refuse')
     try:
-        e1 = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp')
+        e1 = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp', stokes='I')
         c1 = DE.child_env(spec())
     finally:
         CFG.reset()
@@ -186,7 +186,7 @@ def test_inherited_variable():
         try:
             with _Env(inh):
                 r = []
-                for fn in (lambda: DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp'), lambda: DE.child_env(spec())):
+                for fn in (lambda: DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp', stokes='I'), lambda: DE.child_env(spec())):
                     try:
                         r.append(fn()[ADS.MASTER_18_ENV])
                     except Refusal as e:

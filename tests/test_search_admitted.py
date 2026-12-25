@@ -589,6 +589,10 @@ from exopipe.phase3.core import env
 env.legacy()
 from exopipe.phase3.lib.search import deep_search as E
 from exopipe.phase3.lib.search import removal_rules as _RR
+if not os.environ.get('TEST_STOKES'):   # both Stokes in one run, as no step runs the engine: one product judges both (the engine
+    from exopipe.phase3.config import CFG as _CF   # refuses such a run where each has its own; the pairs run one Stokes each)
+    _sd = _CF.search_detect
+    _sd.SIZE_ENVELOPE_V, _sd.SIZE_ENVELOPE_V_MD5 = _sd.SIZE_ENVELOPE, _sd.SIZE_ENVELOPE_MD5
 _b02 = json.loads(os.environ.get('TEST_B02') or 'null')
 _calls = {'daytime_frames': [], 'jupiter_track': []}
 if _b02 is not None:             # B-02 step 3a: the frames the daytime gate refuses and the track points, given (deterministic);
@@ -741,10 +745,14 @@ def seed_base_noise(label_root, exclude, stokes=None):
     lp = os.path.join(rd, 'v_deep_ledger.csv')
     if not os.path.exists(lp):                    # the base's gate-ledger rows (its table noise's rows)
         from exopipe.phase3.lib.search import deep_search as DSE, size_rule as SZ
-        szr = SZ.engine_rule('deep')
+        szr = SZ.engine_rule('deep', stokes=stokes or 'I')   # both Stokes in one run: the driver judges both by I's product
         # the base was searched under the rule the append applies: its size-rule record goes beside its ledger, written by the
         # engine's own writer before the ledger exists (a ledger without a record reads as production's: one rule per run)
-        SZ.write_run_record(rd, szr)
+        if getattr(szr, 'append_only', False):    # a superseded product extends an attempt of that product and starts none
+            with open(os.path.join(rd, SZ.RUN_RECORD), 'w') as fh:
+                json.dump(SZ.run_record(szr), fh, indent=1, sort_keys=True)
+        else:
+            SZ.write_run_record(rd, szr)
         cols = DSE.GLED_COLS + (list(SZ.GLED_COLS_SIZE) if szr is not None else [])
         srv = CFG.calibrate.SERVED_RUN['deep']
         prov = {(r['cell'], r['stokes']): r['attempt_dir'] for r in csv.DictReader(open(os.path.join(srv, 'merge_provenance.csv')))}

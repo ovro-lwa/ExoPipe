@@ -973,7 +973,7 @@ def test_an_hour_searched_under_another_size_rule_is_refused():
             for argv in (('--lsts', f'{H1},{H2}'), ('--audit-nights', f'{H2}_{D1}')):
                 refused(w, *argv, says=f'{H2} cannot be judged again yet')
             text = refused(w, '--lsts', H1, says=f'the view of {H2} cannot be made again')
-            assert f'{H2} cannot be judged' not in text and f'the {H2} 10-minute searches were searched' in text, text
+            assert f'{H2} cannot be judged' not in text and f'the {H2} 10-minute searches, Stokes I, were searched' in text, text
         with Patch((size_rule, 'configured_record', lambda c, L=None, S='IV': want(c, H2, S))):
             text = refused(w, '--lsts', H1, says=f'the view of {H2} cannot be made again')
             assert f'{H1} cannot be judged again yet' in text, text

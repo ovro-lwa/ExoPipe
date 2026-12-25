@@ -698,7 +698,7 @@ def tenmin_world(name='tenmin', seed=11):
     return root, rdir, sl, tr, os.path.join(root, 'page_context_frames.csv')
 
 
-_ENV_REC = []
+_ENV_REC = {}
 
 
 def by_lst(rule, lsts=None):
@@ -708,15 +708,15 @@ def by_lst(rule, lsts=None):
     return m
 
 
-def _envelope_record():
-    """The configured 10-minute envelope's run record (lib/search/size_rule.configured_record of an LST under 'envelope';
+def _envelope_record(S):
+    """The configured 10-minute envelope's run record of Stokes ``S`` (lib/search/size_rule.configured_record of an LST under 'envelope';
     loaded once)."""
-    if not _ENV_REC:
+    if S not in _ENV_REC:
         from exopipe.phase3.lib.search import size_rule as SZ
         C = _cfg()
         with Patch((C.search_sublst, 'SIZE_RULE_BY_LST', by_lst('envelope'))):
-            _ENV_REC.append(SZ.configured_record('10min', '05h'))
-    return dict(_ENV_REC[0])
+            _ENV_REC[S] = SZ.configured_record('10min', '05h', S)
+    return dict(_ENV_REC[S])
 
 
 def set_job_rule(sl, rule, lsts=None):
@@ -725,10 +725,10 @@ def set_job_rule(sl, rule, lsts=None):
     'configured' the rule its LST has in the configuration (search_sublst.SIZE_RULE_BY_LST, as it stands when called)."""
     from exopipe.phase3.lib.search import size_rule as SZ
     for d in glob.glob(os.path.join(sl, 'search_B', '*_*_[IV]', 'transients', 'Run_SLST*B')):
-        lst = os.path.basename(os.path.dirname(os.path.dirname(d))).split('_')[0]
+        lst, _band, S = os.path.basename(os.path.dirname(os.path.dirname(d))).split('_')
         if lsts and lst not in lsts:
             continue
-        rec = _envelope_record() if (SZ.lst_rule(lst) if rule == 'configured' else rule) == 'envelope' else None
+        rec = _envelope_record(S) if (SZ.lst_rule(lst) if rule == 'configured' else rule) == 'envelope' else None
         p = os.path.join(d, SZ.RUN_RECORD)
         if rec is None:
             if os.path.exists(p):

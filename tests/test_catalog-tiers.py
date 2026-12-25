@@ -1101,13 +1101,13 @@ def test_e2e_sublst(site):
     # ONE rule and it must be the CONFIGURED one of the LST (search_sublst.SIZE_RULE_BY_LST[14h], 'envelope' as committed) -
     # checked at the preflight on real job directories
     from exopipe.phase3.lib.search import size_rule as SZ, deep_search as DS
-    srec = SZ.configured_record('10min', '14h')
+    srec = {S: SZ.configured_record('10min', '14h', S) for S in 'IV'}      # each Stokes under its own product
     jobs = {}
     for job in ('14h_18MHz_I', '14h_18MHz_V'):
         jobs[job] = rd = f'{sl}/search_B/{job}/transients/Run_SLST14B'
         os.makedirs(rd, exist_ok=True)
         open(f'{rd}/v_deep_ledger.csv', 'w').write(','.join(DS.GLED_COLS + DS.GLED_COLS_SIZE) + '\n')
-        json.dump(srec, open(f'{rd}/{SZ.RUN_RECORD}', 'w'))
+        json.dump(srec[job[-1]], open(f'{rd}/{SZ.RUN_RECORD}', 'w'))
     rc, out = cli(common + ['--stages', 'preflight'], site)
     rec = json.load(open(f'{U}/_records/catalog/14h_B.preflight.json'))
     g7 = [t for t in rec['tests'] if t['name'].endswith('S-G7.size-rule')]
@@ -1116,8 +1116,8 @@ def test_e2e_sublst(site):
     os.remove(f"{jobs['14h_18MHz_V']}/{SZ.RUN_RECORD}")              # one job of production's: two rules among the jobs
     open(f"{jobs['14h_18MHz_V']}/v_deep_ledger.csv", 'w').write(','.join(DS.GLED_COLS) + '\n')
     rc, out = cli(common + ['--stages', 'preflight'], site)
-    ok('S-G7: search jobs of two size rules refuse the preflight (exit 2)', rc == 2 and 'S-G7' in out and 'size rules' in out,
-       out[-400:])
+    ok('S-G7: search jobs of two size rules refuse the preflight (exit 2)', rc == 2 and 'S-G7' in out
+       and 'Stokes V, were searched under the size rule production' in out, out[-400:])
     os.remove(f"{jobs['14h_18MHz_I']}/{SZ.RUN_RECORD}")              # every job production's, the configuration the rule's
     open(f"{jobs['14h_18MHz_I']}/v_deep_ledger.csv", 'w').write(','.join(DS.GLED_COLS) + '\n')
     rc, out = cli(common + ['--stages', 'preflight'], site)
@@ -1131,9 +1131,9 @@ def test_e2e_sublst(site):
     g7 = [t for t in rec['tests'] if t['name'].endswith('S-G7.size-rule')]
     ok("S-G7: the same jobs with 14h's entry set to production (the parity file's value): the preflight passes",
        rc == 0 and g7 and g7[0]['passed'] and g7[0].get('value') == 'production', (rc, g7, out[-400:]))
-    for rd in jobs.values():                                         # back to the configured rule for the stages below
+    for job, rd in jobs.items():                                     # back to the configured rule for the stages below
         open(f'{rd}/v_deep_ledger.csv', 'w').write(','.join(DS.GLED_COLS + DS.GLED_COLS_SIZE) + '\n')
-        json.dump(srec, open(f'{rd}/{SZ.RUN_RECORD}', 'w'))
+        json.dump(srec[job[-1]], open(f'{rd}/{SZ.RUN_RECORD}', 'w'))
     rc, out = cli(common + ['--stages', 'preflight'], site)
     ok('S-G7: the jobs back under the configured rule: the preflight passes again', rc == 0, out[-400:])
     merge_qa_percentiles(site, common, U)
@@ -1202,6 +1202,9 @@ STUB_MERGE = r'''
 import os, shutil, sys
 here = os.path.dirname(os.path.abspath(__file__))
 atts = [1]
+def _size_rule_of(a):
+    return ('production', '', '', '')
+_rules = {_size_rule_of(a) for a in atts}
 from p3s3_stale_exclusions import stale_attempts, refuse_and_unmark
 _stale = stale_attempts(atts)
 if _stale:

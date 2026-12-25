@@ -1502,3 +1502,62 @@ def attempt_links(path, base=None, **ctx):
     the attempt's image subtrees (attempt_files.links_test; ``base``: the attempt the append extended)."""
     from exopipe.phase3.lib.search import attempt_files
     return attempt_files.links_test(path, base=base)
+
+
+# ---- a 10-minute Stokes V cell searched again under the limits measured on pulsars (docs/specs/tenmin_switch.md, step V) ------
+V_LIMITS_SAME = ('ra', 'dec', 'size_beams', 'size_err_beams', 'axis_norm', 'size_snr')   # what the size product does not touch
+
+
+@content_test('v_limits_search')
+def the_limits_alone(path, before=None, **ctx):
+    """``path``: a published <LST>_<band>_V cell of the 10-minute search; ``before``: the cell it replaced (the search moved it to
+    _superseded/). The new search differs from it by Stokes V's size product alone: both searched under the envelope rule, the
+    old one by a superseded product (Stokes I's), the new one by the present one; the same detections (window, pixel, S/N) with
+    the same recorded measurements; every final the recorded values put over the present limits (size_rule.judge_recorded) is
+    removed for that reason and no other final is lost, but a row whose recorded decimals leave the verdict open; every new
+    final is a row the old product's size or axis test had removed. Value: the counts."""
+    from exopipe.phase3.lib.search import size_rule as SZ
+    lst = os.path.basename(os.path.normpath(path)).split('_')[0]
+    side = []
+    for d in (before, path):
+        rd = glob.glob(os.path.join(d or '', 'transients', 'Run_*', 'v_deep_ledger.csv')) if d else []
+        if len(rd) != 1:
+            return False, None, f'{d}: {len(rd)} gate ledgers under transients/Run_*, one expected'
+        cols, rows = _rows(rd[0])
+        got = {(r['date'], r['pix_x'], r['pix_y'], r['snr']): r for r in rows}
+        if len(got) != len(rows) or {r['stokes'] for r in rows} - {'V'} or [c for c in GLED_COLS_SIZE if c not in cols]:
+            return False, len(rows), f'{rd[0]}: not one Stokes V row per window, pixel and S/N with the size rule\'s columns'
+        side.append((SZ.read_run_record(os.path.dirname(rd[0])), got))
+    (r0, old), (r1, new) = side
+    env, probs = SZ.product_envelope('10min', 'V'), []
+    want = SZ.configured_record('10min', lst, 'V')
+    if not SZ.same_rule(r1, want):
+        probs.append(f'the new search\'s product is {r1["md5"][:12] or r1["rule"]}, not the present one of Stokes V {want["md5"][:12]}')
+    if r0['rule'] != 'envelope' or r0['md5'] != SZ.product('10min', 'I')[1]:
+        probs.append(f'the search before is under {r0["md5"][:12] or r0["rule"]}, not under Stokes I\'s product')
+    probs += [f'{k}: a detection of one search only' for k in sorted(set(old) ^ set(new))]
+    n = dict(rows=len(new), finals_before=0, finals=0, removed=0, entered=0, open=0)
+    for k in sorted(set(old) & set(new)):
+        a, b = old[k], new[k]
+        fa, fb = a['final'] == '1', b['final'] == '1'
+        n['finals_before'] += fa
+        n['finals'] += fb
+        diff = [c for c in V_LIMITS_SAME if a.get(c) != b.get(c)]
+        if diff:
+            probs.append(f'{k}: {diff[0]} {a.get(diff[0])!r} before, {b.get(diff[0])!r} now')
+        if fa:
+            j = SZ.judge_recorded(env, a)
+            n['removed'] += not fb
+            if fb != (not j['verdict']) or (not fb and b['veto_reason'] != j['verdict']):
+                n['open'] += j['edge']
+                if not j['edge']:
+                    probs.append(f'{k}: final before, {j["verdict"] or "within the limits"} by its recorded values, now '
+                                 f'{"final" if fb else b["veto_reason"]}')
+        elif fb:
+            n['entered'] += 1
+            if a['veto_reason'] not in ('gaussfit-size', 'axis-ratio'):
+                probs.append(f'{k}: final now, removed before by {a["veto_reason"]}, not by the size product')
+    if probs:
+        return _fail(probs, n)
+    return True, n, (f'{n["rows"]} rows in both; finals {n["finals_before"]} -> {n["finals"]}: {n["removed"]} removed by the '
+                     f'limits, {n["entered"]} entered; {n["open"]} within the recorded decimals of a limit')
