@@ -28,9 +28,9 @@ Run_SLST<hh>B, and the cumulative build merges those runs into Run_SLSTB. Each o
       kind 'deep': the run's master_catalog.csv is a copy of the source run's, so the source run's own record is read in
       the order the reader reads a served deep run (deep_floor): its floor.json (sha256 of its master_catalog.csv, which
       must be the copied file byte for byte), else the deep chain's conform stage record (stage_conform/stage.json) of the
-      label whose stage_conform or stage_fitpos copy has the copied file's content, every such record alike. The served
-      deep run of the chain itself is the chain's own run directory: it carries those stage records and writes no
-      floor.json.
+      label whose stage_conform, stage_fitpos or stage_multiples copy has the copied file's content, every such record
+      alike. The served deep run of the chain itself is the chain's own run directory: it carries those stage records and
+      writes no floor.json.
 
 Anything else - inputs without records, records that disagree, a file that is not the record's - is written as
 UNRECORDED in both fields, with the reason: a method is written only when it is derived. The cumulative build is never
@@ -55,9 +55,9 @@ TENMIN_KINDS = ('per-lst', 'cumulative')   # the records of the served 10-minute
 DEEP_KINDS = ('deep',)                     # the record of a deep run copied by pages --tier deep --from-run
 KINDS = TENMIN_KINDS + DEEP_KINDS
 # The deep chain's record of its floor: the conform stage's stage.json (deep_chain write_stage_json) beside its copy of
-# master_catalog.csv, the catalog the conform or the fit-positions stage copied (stage_conform, stage_fitpos)
+# master_catalog.csv, the catalog the conform, the fit-positions or the multiples stage copied (DEEP_COPIES)
 DEEP_RECORDS = ('stage_conform',)
-DEEP_COPIES = ('stage_conform', 'stage_fitpos')
+DEEP_COPIES = ('stage_conform', 'stage_fitpos', 'stage_multiples')
 DEEP_WHAT = 'deep-chain conform stage record'
 
 

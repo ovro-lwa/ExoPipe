@@ -172,7 +172,9 @@ print(f'conform: {len(raw)} raw -> {len(out)} conformant | removed: {len(rem)}')
     'deep_fit_positions.py': r'''
 import json, os, sys
 from _stubcat import rcsv, wcsv
-U = sys.argv[1]; cols, rows = rcsv(f'{U}/master_catalog.csv')
+U = sys.argv[1]
+arg = lambda k: sys.argv[sys.argv.index(k) + 1] if k in sys.argv else f'{U}/master_catalog.csv'
+cols, rows = rcsv(arg('--in'))
 if 'pos_kind' in cols:
     sys.exit('REFUSED: already carries pos_kind')
 DET = ['pos_kind', 'pos_ra', 'pos_dec', 'pos_err_maj_arcsec', 'pos_err_min_arcsec', 'pos_err_pa_deg', 'pos_stat_maj_arcsec',
@@ -183,10 +185,11 @@ for r in rows:
              pos_stat_maj_arcsec='30.0', pos_stat_min_arcsec='25.0', pos_sys_arcsec='52.0', pos_snr=r['snr'],
              pos_offset_arcmin='0.08', pos_reason='', peak_ra=r['ra'], peak_dec=r['dec'])
     r.update(o); r['ra'], r['dec'] = o['pos_ra'], o['pos_dec']
-wcsv(f'{U}/master_catalog.csv', cols + DET, rows)
-wcsv(f'{U}/fit_positions_cache.csv', ['key'], [dict(key=r['cand_id']) for r in rows])
+wcsv(arg('--out'), cols + DET, rows)
+old = rcsv(arg('--cache'))[1] if '--cache' in sys.argv and os.path.exists(arg('--cache')) else []
+wcsv(f'{U}/fit_positions_cache.csv', ['key'], old + [dict(key=r['cand_id']) for r in rows])
 json.dump(dict(rows=len(rows), fitted_rows=len(rows), fitted_on_pixel_centre=0, refused=[], seconds=0.1),
-          open(f'{U}/fit_positions_summary.json', 'w'))
+          open(arg('--out') + '.summary.json' if '--out' in sys.argv else f'{U}/fit_positions_summary.json', 'w'))
 print(f'FIT-POSITIONS-OK {len(rows)} rows')
 ''',
     'build_source_catalogs_v3.py': r'''
@@ -444,6 +447,7 @@ _SAVED = {}
 _PATCH = (('site', 'LEGACY_CODE_ROOTS'), ('site', 'PYTHON'), ('catalog', 'COLLECT_ROOTS'), ('catalog', 'BINDING_CHECK'),
           ('paths', 'COADD_SB_ROOT'), ('paths', 'OPS_ROOT'), ('catalog_conform', 'MODE'), ('catalog_conform', 'DEEP_ELEV_EPOCH'),
           ('catalog_grouping', 'GROUPING'), ('catalog_grouping', 'MULTIPLES_RULE'), ('catalog_grouping', 'BUILDER_SHA1'),
+          ('catalog_grouping', 'MULTIPLES_TABLES'),
           ('search_run', 'COLLECT_ROOT'), ('search_run', 'REGISTER'), ('search_run', 'COLLECT_LABEL'),
           ('search_run', 'COLLECT_ROOTS'), ('paths', 'TRANSIENTS_ROOT'))
 
@@ -476,6 +480,8 @@ def patch_cfg():
     # grouping runner's patch points; design B in the chain: test_grouping_design_b_in_the_chain)
     CFG.catalog_grouping.GROUPING = getattr(sys.modules[__name__], '_GROUPING', 'production')
     CFG.catalog_grouping.MULTIPLES_RULE = getattr(sys.modules[__name__], '_MRULE', 'production')
+    # the multiples' own bright-source tables need the conform check's pool: test_multiples_tables_in_the_chain
+    CFG.catalog_grouping.MULTIPLES_TABLES = getattr(sys.modules[__name__], '_MTABLES', ())
     # the grouping runner's builder pin (review 2026-11-04 F7) also accepts the stub builder carrying the patch points
     CFG.catalog_grouping.BUILDER_SHA1 = tuple(_SAVED[('catalog_grouping', 'BUILDER_SHA1')]) + (_stub_builder_sha1(),)
     return CFG
@@ -1096,6 +1102,99 @@ def test_b02_check_mode_in_the_chain():
         assert r['status'] == 'refused' and 'run the pulsars stage first' in r['reason'], (r['status'], r['reason'][:300])
     finally:
         mod._MODE, mod._EPOCH = 'remove', 'mid-hour'
+
+
+def test_multiples_tables_in_the_chain():
+    """The stage 'multiples' (Gregg 2026-12-25: the bright-source tables of sources detected more than once stay) in the chain:
+    without the conform check there is no pool, and it refuses; after a passing check (its child replaced, writing the pool)
+    the detection of a source seen on another night joins the fitted catalog, with its own fitted position and the name of its
+    table, a detection with no partner stays out, and selection, grouping and the builder read that catalog; a catalog holding
+    a row whose group lost its repeat is refused by the group stage."""
+    import json as _json
+    from exopipe.phase3.lib.catalog import conform_check as CC
+    from exopipe.phase3.lib.catalog import deep_chain as D
+    from exopipe.phase3.lib.catalog import multiples_tables as MT
+    from exopipe.phase3.lib.search import removal_rules as RR, size_rule as SZ
+    m = sys.modules[__name__]
+    make_world()
+    open(f'{T}/exopipe_ops/build_source_catalogs_v3.py', 'w').write(PATCHABLE_BUILDER.lstrip())
+    open(f'{T}/exopipe_ops/astrom_frame.py', 'w').write(
+        f"import sys as _s\n_s.path.append({REAL_OPS!r})\n_R = {REAL_OPS + '/astrom_frame.py'!r}\n"
+        f"exec(compile(open(_R).read(), _R, 'exec'), globals())\n")
+    stub_conform('patched')
+    for d in sorted(glob.glob(f'{T}/collect/*/attempts/*')):
+        with open(os.path.join(d, RR.RULES_RECORD), 'w') as f:
+            _json.dump(RR.rules_record('once-in-search'), f)
+        rd = os.path.join(d, 'transients', f'Run_{LABEL}')
+        if os.path.isdir(rd) and SZ.configured_record('deep', stokes=attempt_stokes(rd))['rule'] == 'envelope':
+            with open(os.path.join(rd, SZ.RUN_RECORD), 'w') as f:
+                _json.dump(SZ.configured_record('deep', stokes=attempt_stokes(rd)), f)
+    call = D.DeepRun.call
+    pool = {'joins': ('VT_05h_2030-01-02_Full_3_4', SRC['B'], '6.40'), 'alone': ('VT_05h_2030-01-02_Full_9_9', (100.0, 60.0), '6.40')}
+
+    def fake(self, u, script, args, env, log, **k):
+        if args[:1] != ['check']:
+            return call(self, u, script, args, env, log, **k)
+        cat = rows(f'{U}/master_catalog.csv')
+        keep, gone, seen = [], [], set()
+        for r in cat:                             # as the conform stub: B's row to remove, C's duplicate and B's unmatched row leave
+            key = (r['stokes'], r['date'], r['band'], r['ra'], r['dec'])
+            if 'RMV' not in r['cand_id'] and key not in seen and r['snr'] != '6.50':
+                seen.add(key)
+                keep.append(dict(r, fp_prediction='not-FP' if r['stokes'] == 'V' else ''))
+            else:
+                gone.append(dict(r, removal_reason='row-line: >= 5 finals of this epoch on one pixel row (Gregg 2026-09-05)'))
+        cols = list(dict.fromkeys(list(cat[0]) + ['fp_prediction', 'conform_note']))
+        write_csv(f'{U}/master_catalog.csv', cols, [dict(r, conform_note='') for r in keep])
+        write_csv(f'{U}/master_catalog_asrun.csv', list(cat[0]), cat)
+        write_csv(f'{U}/master_catalog_removed.csv', list(cat[0]) + ['removal_reason'], gone)
+        write_csv(f'{U}/frame_beam_ratio.csv', ['stokes', 'lst', 'band', 'date', 'ratio'],
+                  [dict(stokes=S, lst='05h', band=b, date=x, ratio='1.2') for S in 'IV' for b in ('Full', '23MHz') for x in DATES])
+        write_csv(f'{U}/frame_beam_bmaj.csv', ['stokes', 'lst', 'band', 'date', 'bmaj_deg'],
+                  [dict(stokes=S, lst='05h', band=b, date=x, bmaj_deg='0.21') for S in 'IV' for b in ('Full', '23MHz') for x in DATES])
+        base = next(r for r in keep if r['stokes'] == 'V' and r['band'] == 'Full')
+        write_csv(f'{U}/{MT.POOL}', cols + MT.POOL_COLS, [dict(base, cand_id=c, date='2030-01-02', ra=f'{p[0]:.5f}', dec=f'{p[1]:.5f}', snr=s,
+                  conform_note='x', singles_note='table: x', multiples_table='deep_V-multi_Full', pool_source='search', pix_x='3',
+                  pix_y='4') for c, p, s in pool.values()])
+        sv = args[7]
+        write_csv(f'{U}/{CC.JUDGE_AGAIN_REPORT}', CC.JUDGE_AGAIN_COLS, [dict(level='frame', rule='excluded', cand_id='',
+                  served_run=f'none ({sv[len("none: "):]})' if sv.startswith('none: ') else sv)])
+        return 0, ['conform check: replaced'], ['conform check: replaced']
+    try:
+        m._GROUPING, m._MRULE, m._MTABLES = 'design-b', 'one-rule', ('deep',)
+        commit_stub_code('the builder with the grouping patch points; astrom_frame in place')
+        cli('--until', 'multiples', '--group-new-state', expect=2)
+        r = rec(f'{LABEL}.multiples')
+        assert r['status'] == 'refused' and 'only the conform check writes' in r['reason'], (r['status'], r['reason'])
+        shutil.rmtree(U)
+        m._MODE = 'check'                         # the hour's middle: 2030 lies outside the Earth-orientation table
+        D.DeepRun.call = fake
+        rc, err = cli('--until', 'associate', '--group-new-state', expect=0)
+        r = rec(f'{LABEL}.multiples')
+        assert r['status'] == 'done' and r['meta']['counts']['V'] == dict(pool=2, no_partner=1, no_repeat=0, readmitted=1, rounds=1), \
+            (r['status'], r['reason'], r['meta'].get('counts'))
+        t = [x for x in r['tests'] if 'multiples_catalog' in x['name']]
+        assert t and all(x['passed'] for x in t), t
+        cat = {x['cand_id']: x for x in rows(f'{U}/master_catalog.csv')}
+        got = cat[pool['joins'][0]]
+        assert pool['alone'][0] not in cat and got[MT.TABLE_COL] == 'deep_V-multi_Full' and got['pos_kind'] == 'template' \
+            and {x[MT.TABLE_COL] for c, x in cat.items() if c != got['cand_id']} == {MT.SINGLES}, got
+        assert {x['cand_id']: x['outcome'] for x in rows(f'{U}/{MT.RECORD}')} == {pool['joins'][0]: MT.READMITTED,
+                                                                                pool['alone'][0]: MT.NO_PARTNER}
+        det = {x['cand_id']: x for x in rows(f'{U}/grouping_V/detections.csv')}
+        mates = {c for c, x in det.items() if x['multiples_id'] == det[pool['joins'][0]]['multiples_id']}
+        assert len(mates) == 2 and det[pool['joins'][0]]['multiple'] == '1', det[pool['joins'][0]]
+        mem = [x for p in glob.glob(f'{U}/source_catalogs_V_wb/*_source_members.csv') for x in rows(p)]
+        assert {x['cand_id'] for x in mem} >= mates, (mates, mem)
+        # the group stage's guard: a row of the multiples' table without its repeat
+        assert not MT.failures(f'{U}/grouping_V/detections.csv', f'{U}/master_catalog.csv', 'V')
+        bad = [x for x in rows(f'{U}/grouping_V/detections.csv') if x['cand_id'] not in mates - {pool['joins'][0]}]
+        write_csv(f'{T}/bad_detections.csv', list(bad[0]), bad)
+        assert MT.failures(f'{T}/bad_detections.csv', f'{U}/master_catalog.csv', 'V')
+    finally:
+        D.DeepRun.call = call
+        m._MODE = 'remove'
+        m._GROUPING, m._MRULE, m._MTABLES = 'production', 'production', ()
 
 
 def test_b02_check_chain_to_conform():
@@ -1838,6 +1937,7 @@ ORDER = ['test_help_and_dry_run', 'test_b30_code_identity_gate_refuses_a_stub_ro
          'test_size_rule_in_the_chain', 'test_size_products_per_stokes_in_the_chain', 'test_full_band_in_the_chain', 'test_b30_identity_pre_check',
          'test_b30_ephem_pre_check', 'test_b02_check_mode_in_the_chain', 'test_b02_check_chain_to_conform',
          'test_binding_against_production_and_a_mismatch', 'test_grouping_design_b_in_the_chain',
+         'test_multiples_tables_in_the_chain',
          'test_ported_heredocs_match_production_bytes', 'test_content_tests_catch_defects', 'test_compileall']
 
 

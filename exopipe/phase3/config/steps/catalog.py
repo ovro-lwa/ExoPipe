@@ -77,7 +77,7 @@ class catalog(_Section):
     BAND_CLASS = {'Red': ('18MHz', '23MHz', '27MHz', '32MHz', '36MHz'), 'Green': ('41MHz', '46MHz', '50MHz', '55MHz', '59MHz'),
                   'Blue': ('64MHz', '69MHz', '73MHz', '78MHz', '82MHz')}   # ops/p3s2_conform.py:25-26, select_v3.py:21-24, p3s2_ephem_filter.py:13-14 [lit] (Gregg 2026-10-07 Q14)
     # ---- deep chain orchestration (the step's own code; no product value)
-    DEEP_STAGES = ('preflight', 'harvest', 'merge', 'pulsars', 'conform', 'fitpos', 'select', 'group', 'associate', 'fork',
+    DEEP_STAGES = ('preflight', 'harvest', 'merge', 'pulsars', 'conform', 'fitpos', 'multiples', 'select', 'group', 'associate', 'fork',
                    'union', 'identity', 'localize', 'list')   # pipeline order (spec 1.2); ops/p3s3_pass.sh:38-136 + fork_serve_p3s5_20261008.sh:20-30 [step];
                                                           # 'pulsars' = B-02 step 4 (catalog_conform.MODE 'check' only; no-input under 'remove');
                                                           # 'group' = item F.3, design B before the builder (no-input under catalog_grouping.GROUPING
@@ -112,6 +112,10 @@ class catalog_merge(_Section):
     RULED = {'BACKING_CAP_DEG': 'R-APPROVALS-20260904-2000UT',
              'STALENESS_GATE': 'CORRECTION-ITEM6-IS-EXCLUDED-CLAIM-WAS-WRONG-STALE-ATTEMPTS-AFTER-EXCLUSION-EDITS',
              'UNHARVESTED': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32'}
+
+
+_THIRTEEN_ANSWERS = ('R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-'
+                     'SOURCE-MOTION')
 
 
 class catalog_conform(_Section):
@@ -298,12 +302,43 @@ class catalog_conform(_Section):
     # approvals/deep_v_size_limits_20261225.csv - Run_P3S5, R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-
     # MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION, answer 6 (Gregg 2026-12-25: "Yes", to switching on the
     # Stokes V size limits, told that they remove all detections of 122 deep and 349 10-minute sources, 25 and 38 of them on
-    # the pages): the 125 served deep V rows whose recorded size or axis ratio is over the limits (search_detect.
-    # SIZE_ENVELOPE_V; size_rule.judge_recorded on the gate ledgers of the 456 published V attempts), exactly the rows
-    # counted for him, and the 24 source keys every served member of which is one of them (V 22, V_fsb 1, V_multi 1); each
-    # entry's cause 'size' (the check's last rule: lost for another cause, it refuses). Generated read-only 2026-12-25.
+    # the pages): 124 of the 125 served deep V rows whose recorded size or axis ratio is over the limits (search_detect.
+    # SIZE_ENVELOPE_V; size_rule.judge_recorded on the gate ledgers of the 456 published V attempts), the rows counted
+    # for him (VD_23h_2025-08-09_69MHz_0000 leaves by the bright-source table first: next file), and the 24 source keys
+    # every served member of which is one of them (V 22, V_fsb 1, V_multi 1); each entry's cause 'size' (the check's last
+    # rule: lost for another cause, it refuses). Generated read-only 2026-12-25.
+    # approvals/deep_table_removals_20261225.csv - Run_P3S5, the same ruling, answers 3 ("Fine I guess": the 701 further rows
+    # the bright-source table removes) and 4 ("Fine": J0428+4712 with its five detections near PSR J0427+4723): the 691 of
+    # those 706 rows that are still lost with the multiples' tables in force (MULTIPLES_TABLES gives the other 15 back), and
+    # the 142 keys of the 72 sources every served member of which is one of them or a table row approved before (I 2: both of
+    # J0428+4712; I_multi 70, the same sources in I_fsb 60 and I_fwb 10); each entry's cause 'table'. A source that also holds a
+    # detection the catalog keeps has no key there: the lists below hold it. Generated read-only 2026-12-25 against a simulated pass.
+    # approvals/deep_singles_accepted_20261225.csv - Run_P3S5, the same ruling, answer 1 ("Accept"): what the one multiples rule
+    # takes off the main pages AS HIS PAGE OF 2026-12-22 SHOWED IT (deep_sources_and_new_grouping_20261222.html: 397 Stokes I and
+    # 255 Stokes V page rows, 186 and 213 of them marked as going, with each detection that goes). 1,012 detections the catalog
+    # keeps and a test for single detections takes off the page (cause 'singles'), on 133 Stokes I and 211 Stokes V rows that
+    # disappear and 194 and 35 that stay with fewer detections, and the 738 sources whose lost detections are all among them
+    # ('detections'); the column item says which of the two the row was on his page. NOT in it: what he was not shown, whatever test
+    # takes it off (the next file); what counting two LST hours of a night as two detections, and the multiples' tables, keep on the
+    # page now; a detection that a row of the multiples pages alone holds too; and two rows with a label of his of lean-real,
+    # V J1842+4256 and V J1316+1326 (its label, given as J1316+1327, was not on that page): an entry of their own above, if he
+    # approves them.
+    # The list is closed: what a later pass takes off besides it, a detection of a new night included, refuses the switch and is
+    # named with its test (served_removals.page_lines).
+    # approvals/deep_multiples_rows_20261225.csv - Run_P3S5, PREPARED AND NOT ENTERED: for the question put to Gregg on 2026-12-25
+    # (deep_multiples_that_disappear_20261225.html, the page rows with a detection or a source that nothing above approves), his
+    # answer not given. It names each detection that leaves the page with its cause (3,682: 'table', 'singles', 'elevation'; those
+    # approved before and those of the former multiples chain below 7 sigma need none) and the 3,251 sources, cause 'detections'
+    # (served_removals.OFF_PAGE); its column item is the part of the question: 1 to 3, the rows that only the multiples pages show
+    # and that disappear (by the noise test, by a bright-source table, by both); 5, the 38 rows of the main pages that disappear and
+    # that his page of 2026-12-22 did not show as disappearing; 4, every other detection he was not shown. Until he answers, its
+    # column ruling says AWAITING-GREGG-ANSWER, which no list here names: entered so, it refuses every switch. Generated read-only
+    # 2026-12-25 against a simulated pass. That pass lacks three detections which the real pass should keep on the page, so the file
+    # does not name them: ID_21h_2025-09-09_32MHz_0424 (J0135+3814), ID_14h_2025-05-05_36MHz_0253 (J1115+3316) and
+    # ID_20h_2025-08-17_18MHz_0045 (J2252+4049); if the real pass loses one of them after all, the switch refuses and names it.
     # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
-    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 904 of Run_P3S5).
+    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 3,486 of Run_P3S5, and those
+    # of the prepared file).
     # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
     # entry by the SERVED cand_id or source key: a searched-again detection still present under another cand_id is matched
     # and kept), generated read-only 2026-12-21 from Run_SLSTB as served since 2026-11-25 (the legacy directory the first
@@ -360,15 +395,18 @@ class catalog_conform(_Section):
         ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
         ('approvals/tenmin_elevation_exact_20261219.csv', '53b0a0909014d860564434484198d750f73f9b9a0c016c436704c5bff34150a9'),
         ('approvals/tenmin_items_20261222.csv', '1d2d105ebdd5db9ab4222913eb4331af4ef52aee3b93473e2799bda354d0d823'),
-        ('approvals/deep_v_size_limits_20261225.csv', 'f90c03ae9f7fd059bd2edaf75e008ffc7af45f5727abce0ad32f2deb0292b0da'),
-        ('approvals/tenmin_v_size_limits_20261225.csv', '48e67e615f4d6cc6622dbd51f03c683272fb678e64f113dfbc8e284d65093ece'))
+        ('approvals/deep_v_size_limits_20261225.csv', '6f6b5def90a4e1e984eddc470e112c02ab9db1f79aefe5a68d2e5d00684b4460'),
+        ('approvals/deep_table_removals_20261225.csv', 'bcce8a72031f2db1964cf646f8805bbc3715034b97a32e7fda1c7c3ae85ad3f7'),
+        ('approvals/tenmin_v_size_limits_20261225.csv', '48e67e615f4d6cc6622dbd51f03c683272fb678e64f113dfbc8e284d65093ece'),
+        ('approvals/deep_singles_accepted_20261225.csv', '4327ee2780bfe938103f2d4a2323586a40efa7a7f7750fd90abdba15e03f2965'))
     # every ruling an entry may cite, and the ONE rule whose removals its entries approve: {ruling ID: the rule}; an entry
     # under an ID that is not here refuses every switch of its tier (a mistyped ruling; the 10-minute tier's list is
     # APPROVALS_REASON_CHECKED_TENMIN). An entry under a rule passes the gate only when the new version's record gives that
     # rule as the removal's reason (served_removals.reason_failures: the deep
     # judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served member it
     # lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each entry of
-    # the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that.
+    # the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that; the causes that
+    # are no rule of the judge-again, 'singles' and 'detections': served_removals.OFF_PAGE.
     # None (no ruling now): a ruling that approves its entries whatever removed them, e.g. detections no rule judges.
     APPROVALS_REASON_CHECKED = {
         'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED': 'table',         # the 7 rows' cause in the record he approved from
@@ -1114,18 +1152,31 @@ class catalog_grouping(_Section):
                                                           # grouping: the builder's per-band association (build_source_catalogs_v3.py
                                                           # assoc_groups) + its cross-band identity merge, per LST on the 10-minute tier
                                                           # and joined across LSTs by J-name string (sublst_cumulative.py) - the parity file
-    MULTIPLES_RULE = 'one-rule'                           # 'one-rule' (RULED 10-27 with the 10-26 design; NO multiples tables on any tier,
-                                                          # R-REFACTOR-20261104-NO-MULTIPLES-TABLES-ANY-TIER): ONE multiples rule on every
+    MULTIPLES_RULE = 'one-rule'                           # 'one-rule' (RULED 10-27 with the 10-26 design): ONE multiples rule on every
                                                           # tier - a detection is a MULTIPLE when its multiples-level group holds
-                                                          # MULTIPLE_MIN windows (10-minute) / nights (deep); its members skip the three
+                                                          # MULTIPLE_MIN windows (10-minute) / cells (deep); its members skip the three
                                                           # multiplicity gates of the builder (the sigma-stack singleton gate, the 7-8
                                                           # sigma size gate of unpromoted singles, the 7-sigma floor of unpromoted
                                                           # sources), singles keep every gate; production's deep multiples fork
-                                                          # (multiples_fork.py: its own multiples tables, the Stokes I 5-7 sigma members)
-                                                          # is not run ("e.g. dropping <7-sigma is fine"). 'production' = production's
+                                                          # (multiples_fork.py: a second chain; the Stokes I 5-7 sigma members)
+                                                          # is not run ("e.g. dropping <7-sigma is fine"); its bright-source tables
+                                                          # stay in force on the deep tier (MULTIPLES_TABLES). 'production' = production's
                                                           # two chains: the 10-minute builder's inline exemption (a band's source with
                                                           # detections in two or more (LST, date) frames skips the sigma-stack gate) and
                                                           # the deep fork - the parity file
+    MULTIPLES_TABLES = ('deep',)                          # RULED: the tiers whose multiples are judged by their own bright-source tables
+                                                          # (parent_curve_tables.json 'deep_<S>-multi_<band>[_el..]', installed 2026-10-08;
+                                                          # Gregg 2026-09-06, 2026-10-08 and 2026-12-25: "I don't want them overturned
+                                                          # without clear well defined rationale"; withdraws, for the deep tier,
+                                                          # R-REFACTOR-20261104-NO-MULTIPLES-TABLES-ANY-TIER). A detection that only the
+                                                          # singles' table removes stays in the catalog when its group (the grouping's
+                                                          # multiples level) holds MULTIPLE_MIN (LST, night) cells in its own band and the multiples'
+                                                          # table of its band, Stokes and elevation band keeps it; a detection the
+                                                          # singles' table keeps stays (stage 'multiples', lib/catalog/multiples_tables.py;
+                                                          # read under MULTIPLES_RULE 'one-rule' only). A night pass finds the other cell only
+                                                          # among detections that a catalog holds; a pair that the singles' table removed on
+                                                          # both nights waits for the next all-nights pass (the night's log counts them). The 10-minute tier never had such
+                                                          # tables. () = no multiples tables
     REPEAT_RUNGS = 'multiples-level'                      # DECIDED by the refactor chat under Gregg's 2026-10-16 delegation
                                                           # (R-REFACTOR-20261104-REPEAT-RUNGS-MULTIPLES-LEVEL; R-GREGG-20261016-REFACTOR-
                                                           # DECIDES-BY-GOALS): under the one rule, the builder's REPEAT promotion rungs
@@ -1171,9 +1222,13 @@ class catalog_grouping(_Section):
     P_MULTIPLES = {('10min', 'I'): 0.85, ('10min', 'V'): 0.85, ('deep', 'I'): 0.85,
                    ('deep', 'V'): None}                   # merge-only multiples level per (tier, Stokes); None = identity level only
                                                           # (deep V until the 3+ group acceptance is calibrated on scrambled skies); B:619
-    MULTIPLE_MIN = {'10min': ('windows', 2), 'deep': ('nights', 2)}   # a multiples-level group is a MULTIPLE with >= 2 distinct
+    MULTIPLE_MIN = {'10min': ('windows', 2), 'deep': ('cells', 2)}   # a multiples-level group is a MULTIPLE with >= 2 distinct
                                                           # 10-minute windows (Gregg 2026-09-12 "two or more distinct frames") or, deep,
-                                                          # >= 2 nights (brief task B item 3)
+                                                          # >= 2 (LST hour, night) cells: two nights in any bands, or two LST hours of one
+                                                          # night in the same band (Gregg 2026-12-25 "Accept"; his words of 2026-09-05:
+                                                          # "multi-epoch just means multiple detections along the time axis - adjacent LST
+                                                          # blocks or different nights and everything in between"). The bands of one cell are
+                                                          # one image each of the same hour: they never count twice
     # ---- the algorithm (design B round 4; measured constants)
     STAGE_A_PRIOR_N0 = 1.0                                # Laplace weight n_k + N0 of a component in stage A (one window); B:506 n0
     STAGE_A_RADIUS_DEG = 2.0                              # deg, same-window candidate radius (performance only); B:46 RNB_A
@@ -1243,11 +1298,12 @@ class catalog_grouping(_Section):
         'SEED_PRIOR_PAIR_DEG', 'SEED_PRIOR_R_CLIP', 'OUTLIER_TAIL', 'TAIL_SNR', 'TAIL_BEYOND3', 'TAIL_SCALE', 'TAIL_PROFILE_BEYOND3',
         'POOLED_PRIOR', 'GROUP_SEEDING', 'GROUP_U_LINK', 'GROUP_MAX_K', 'MERGE_RADIUS_DEG', 'MULTIPLES_MAX_ROUNDS', 'FRAME_DEC_DEG',
         'CDELT_DEG', 'ELEVATION_GAMMA', 'ELEVATION_FLOOR_DEG', 'DEEP_STAT_SCALE', 'DEEP_SYS_SCALE')}
-    RULED['MULTIPLE_MIN'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING)
+    RULED['MULTIPLE_MIN'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING,
+                             _THIRTEEN_ANSWERS)           # deep: the (LST, night) cell (its answer 1)
     RULED['GROUPING'] = _GROUPING_RULING
-    RULED['MULTIPLES_RULE'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING,
-                               'R-REFACTOR-20261104-NO-MULTIPLES-TABLES-ANY-TIER')   # the one rule as no multiples tables (refactor
-                                                                                     # chat, 2026-10-16 delegation)
+    RULED['MULTIPLES_RULE'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING)
+    RULED['MULTIPLES_TABLES'] = ('R-FORKED-CHAIN-V1-ON-TODAYS-DATA-CUSTOM-MULTIPLES-TABLES',
+                                 'R-MULTIPLES-FORK-INTO-PRODUCTION-PREAMBLE-APPROVED', _THIRTEEN_ANSWERS)   # its answer 2
     RULED['REPEAT_RUNGS'] = 'R-REFACTOR-20261104-REPEAT-RUNGS-MULTIPLES-LEVEL'       # the refactor chat, 2026-10-16 delegation
     PROTECTED_KEYS = ('STATE_SUBDIR',                     # where the stable IDs live: moving it would restart every ID
                       'BUILDER_SHA1',                     # a pin: changes only by a commit, with the patches re-checked

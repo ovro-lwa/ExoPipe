@@ -626,6 +626,22 @@ def fitted_positions(path, **ctx):
     return _fail(msgs, len(rows), f'{len(rows)} rows: ' + ', '.join(f'{k} {v}' for k, v in nk.items()) + report)
 
 
+@content_test('multiples_catalog')
+def multiples_rows(path, **ctx):
+    """The deep stage 'multiples' (lib/catalog/multiples_tables.py) on content: the fitted catalog's rows unchanged and in
+    their order, marked as judged by the singles' bright-source table; every other row one of the conform check's pool, at its
+    fitted position, judged by the multiples' table of its Stokes and band, at or above the multiples' S/N minimum; the record
+    beside it gives every pool row one outcome and names exactly the rows that joined."""
+    from exopipe.phase3.lib.catalog import multiples_tables as MT
+    info = _stage_info(path)
+    src, pool = ctx.get('input') or info.get('input'), ctx.get('pool') or info.get('pool')
+    if not (src and pool and os.path.exists(src) and os.path.exists(pool)):
+        return False, None, f'the stage\'s inputs {src}, {pool} are not there'
+    _cols, rows = _rows(path)
+    msgs = MT.record_failures(path, src, pool)
+    return _fail(msgs, len(rows), f"{len(rows)} rows, {sum(r[MT.TABLE_COL] != MT.SINGLES for r in rows)} by the multiples' tables")
+
+
 def _tier_of(band):
     return 'sb' if 'MHz' in band else 'wb'
 

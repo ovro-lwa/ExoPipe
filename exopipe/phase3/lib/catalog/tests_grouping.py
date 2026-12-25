@@ -7,7 +7,8 @@
     T3 every identity's members: identities.csv = the identities of the table, each with its count, windows, nights, LSTs,
        bands, best detection and name; one multiples-level group per identity (nesting)
     T4 the multiples links: multiples.csv = the groups of the table, each with exactly the identities that link to it, its
-       counts, its multiplicity (10-minute windows / deep nights - catalog_grouping.MULTIPLE_MIN) and the multiple flag
+       counts, its multiplicity (10-minute windows / deep (LST hour, night) images of one band, or nights -
+       catalog_grouping.MULTIPLE_MIN) and the multiple flag
        (multiplicity >= MULTIPLE_MIN) on the group and on every member detection; a tier and Stokes without a multiples level
        (deep V, catalog_grouping.P_MULTIPLES None) holds one identity per group
     T5 IDs and names: every ID of its level's format for the tier and Stokes (catalog_grouping.ID_FORMAT), identity names unique,
@@ -149,7 +150,7 @@ def table_failures(path, tier, stokes, input=None):
     if set(mb) != set(mm):
         bad.append(f'T4 multiples.csv holds {len(mb)} groups, the table {len(mm)} (e.g. {sorted(set(mb) ^ set(mm))[:3]})')
     what, nmin = _cfg().catalog_grouping.MULTIPLE_MIN[tier]
-    col = {'windows': 'key', 'nights': 'night'}[what]
+    count = {'windows': _windows, 'cells': _cells}[what]
     level_off = G.operating_point(tier, stokes)[1] is None
     lbad = []
     for m, ms in mm.items():
@@ -157,7 +158,7 @@ def table_failures(path, tier, stokes, input=None):
         if e is None:
             continue
         ids = sorted({r['identity_id'] for r in ms}, key=_seq)
-        mult = len({r[col] for r in ms})
+        mult = count(ms)
         flag = int(mult >= int(nmin))
         want = dict(identity_ids=';'.join(ids), n_identities=str(len(ids)), n_det=str(len(ms)),
                     n_windows=str(len({r['key'] for r in ms})), n_nights=str(len({r['night'] for r in ms})),
@@ -182,6 +183,17 @@ def table_failures(path, tier, stokes, input=None):
     if os.path.exists(prev):
         bad += carried_failures(prev, rows, os.path.join(d, GS.EVENTS))
     return bad
+
+
+def _windows(rows):
+    """the unit 'windows' of catalog_grouping.MULTIPLE_MIN: the distinct windows of a group's rows"""
+    return len({r['key'] for r in rows})
+
+
+def _cells(rows):
+    """the unit 'cells': the most (LST hour, night) images any one band detected the group in, or its nights if they are more"""
+    return max([len({r['night'] for r in rows})] + [len({(r['lst'][:3], r['night']) for r in rows if r['band'] == b})
+                                                    for b in {r['band'] for r in rows}])
 
 
 def carried_failures(prev_path, rows, events_path):

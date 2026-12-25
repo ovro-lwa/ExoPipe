@@ -979,72 +979,7 @@ def describe_omission(om, rule):
 ONE_LEFT = 'BY RULE: a multiples source left with one detection, which the main page shows (the refactor chat 2026-12-22)'
 
 
-class SinglesTests:
-    """Why the builder left a detection of the version ``run`` off its main pages: grouping_stage.builder_outcomes of the
-    version's own builder records, read once per Stokes, with the test's values."""
-
-    def __init__(self, run):
-        self.run, self.got, self.files = run, {}, {}
-
-    def _test(self, S, cand):
-        """(the builder's outcome of the cand_id of the version, the record of its test {column: value}); the outcome is a text
-        that names no test when the records cannot be read or name none."""
-        from exopipe.phase3.lib.catalog import grouping_stage as GS
-        dirs, selected = ([os.path.join(self.run, name.format(S, t)) for t in ('sb', 'wb')]
-                          for name in ('source_catalogs_{}_{}', 'selected_{}_{}.csv'))
-        if S not in self.got:
-            try:
-                self.got[S] = GS.builder_outcomes(dirs, selected)
-            except (OSError, KeyError, ValueError) as e:
-                self.got[S] = f'{type(e).__name__}: {e}'
-        if isinstance(self.got[S], str):
-            return f'no record of a test for singles ({self.got[S]})', {}
-        what, key, _promotion = self.got[S].get(cand, ('unaccounted', None, ''))
-        band = key[1] if key else cand.split('_')[3]
-        if what == PL.SINGLE_TESTS[0]:
-            return what, self._record(dirs, f'{band}_sigma_stack_singleton_removed.csv', cand_id=cand)
-        if what in PL.SINGLE_TESTS:         # one row per LST run of the source: that of the detection's own LST
-            name = 'sources_removed_gate78' if what == PL.SINGLE_TESTS[1] else 'sources_master'
-            return what, self._record(dirs, f'{band}_{name}.csv', key[2], source_id=key[0], band=band)
-        return f'no record of a test for singles (builder outcome: {what})', {}
-
-    def why(self, S, cand):
-        """'<test> (<its values>)' for the cand_id of the version, or that no record names a test."""
-        what, r = self._test(S, cand)
-        if what == PL.SINGLE_TESTS[0]:
-            return f'{what} (S/N {r.get("snr")}, limit {r.get("thr")} = 7 x the local noise ratio {r.get("sstack")})'
-        if what == PL.SINGLE_TESTS[1]:
-            return f'{what}: {r.get("gate_7_8")} (best S/N {r.get("best_snr")})'
-        return f'{what} (best S/N {r.get("best_snr")})' if what in PL.SINGLE_TESTS else what
-
-    def named(self, S, cand):
-        """(the builder's test or the text that none is named, why's text, True when the test's record holds values on the side
-        of the test that removes: |S/N| not above the limit 7 x the local noise ratio (the record rounds both); a size or axis
-        text at 7 <= |best S/N| < 8; |best S/N| < 7)."""
-        what, r = self._test(S, cand)
-        try:
-            if what == PL.SINGLE_TESTS[0]:
-                ok = abs(float(r['snr'])) <= float(r['thr']) and abs(float(r['thr']) - 7 * float(r['sstack'])) < 0.05
-            elif what == PL.SINGLE_TESTS[1]:
-                ok = bool(r['gate_7_8']) and 7 <= abs(float(r['best_snr'])) < 8
-            else:
-                ok = what == PL.SINGLE_TESTS[2] and abs(float(r['best_snr'])) < 7
-        except (KeyError, TypeError, ValueError):
-            ok = False
-        return what, self.why(S, cand), ok
-
-    def _record(self, dirs, name, lst=None, **want):
-        """The first row of the files ``name`` of ``dirs`` with the values ``want``, and of the LST ``lst`` (lst_cells), or {}."""
-        cols = tuple(want)
-        for p in (os.path.join(d, name) for d in dirs):
-            if (p, cols) not in self.files:
-                at = self.files[(p, cols)] = collections.defaultdict(list)
-                for r in SR._rows(p, cols) if os.path.isfile(p) else ():
-                    at[tuple(r[c] for c in cols)].append(r)
-            for r in self.files[(p, cols)].get(tuple(want.values()), ()):
-                if lst is None or 'lst_cells' not in r or lst in {x[:3] for x in r['lst_cells'].split('+')}:
-                    return r
-        return {}
+SinglesTests = SR.SinglesTests       # why the builder left a detection off the version's main pages
 
 
 def one_left_by_rule(result, approved, want, by_rule, why, served, new, run, cand_of):

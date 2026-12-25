@@ -55,7 +55,7 @@ WHERE IT RUNS
              tables (report: what remains).
 PRODUCTS (per Stokes S, directory grouping_<S>/ of the stage's output)
   detections.csv   one row per detection of the input (DET_COLS): its catalog fingerprint, identity and multiples-level IDs and
-                   display names, the multiples group's multiplicity (10-minute windows / deep nights) and multiple flag
+                   display names, the multiples group's multiplicity (10-minute windows / deep images) and multiple flag
   identities.csv   one row per identity (IDENT_COLS): its multiples-level link, counts, bands, best detection, name position
   multiples.csv    one row per multiples-level group (MULT_COLS): its identities, counts, multiplicity, multiple flag
   summary.json     the module's run summary + the inputs and the mode;   events.jsonl  this run's events (grouping.append_events)
@@ -1210,12 +1210,17 @@ def _placed_judgements(raw, J, old_members, cat_dirs, given_on=None):
     page row it belongs to (rows_at; ``given_on``: a function {id: record} -> {id: the detections of the row it was given on},
     where they are known): (J, at, row_of, newest) - ``at`` rows_at's answer for each such id, ``row_of``
     {id: its one page row} (also for an id whose judgement was retracted), ``newest`` {page row: the id whose judgement it now
-    holds}: of the row's own and the moved ones the last given (the journal's lines are in order of time)."""
+    holds}: of the row's own and the moved ones the last given (the journal's lines are in order of time; a line with
+    ``note_correction_ts`` repeats a label that the journal holds, with its note corrected, and does not give it anew - unless the
+    label was retracted in between)."""
     line_no, given = {}, {}
     for i, ln in enumerate(raw):
         r = json.loads(ln) if ln.strip() else {}
-        if r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
-            line_no[r['source_id']] = i
+        if r.get('action') == 'retract':
+            line_no.pop(r.get('source_id'), None)
+        elif r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
+            if not (r.get('note_correction_ts') and r['source_id'] in line_no):
+                line_no[r['source_id']] = i
             if r['source_id'] not in old_members:
                 given[r['source_id']] = r
     at = rows_at(given, cat_dirs, given=given_on(given) if given_on else None) if given else {}

@@ -77,7 +77,7 @@ from exopipe.phase3.lib.serve.queues import window_of
 
 RULING = 'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION'
 PAGE_LOSS = f'BY RULE: every detection it lost was removed by a named test or limit ({RULING}, answer 5)'
-SINGLE_TESTS = ('sigma-stack singleton', '7-8 sigma size/axis (source)', 'source below 7 sigma, unpromoted')   # the builder's
+SINGLE_TESTS = SR.SINGLE_TESTS                                              # the builder's
 REASONS = ('elevation', 'envelope', 'row_line', 'search_tier')              # of tenmin_removals.RULES
 MANY = 'more than one cause'
 JOURNALS = ('judgements_{S}', 'judgements_{S}_multi', 'judgements_fpsample_{S}_*')      # directories holding judgements.jsonl
@@ -127,32 +127,36 @@ def page_rows(state, multiples=False):
     return out
 
 
-def placed(run, S, paths):
+def placed(run, S, paths, catalogs=None, positions=None):
     """The present labels of the journal files ``paths`` of ``run``'s Stokes ``S`` pages, each on the page row it belongs to NOW:
     for each file ([(page row, label, stored name, sure)], [(stored name, label, nearest)]). A label under the name of a page
     row is that row's. One under a name that no page row has goes, as when a journal is carried to a new version, to the row
     that grouping_stage.rows_at finds by the detections it was given on or its stored position (_placed_judgements: of several
     that meet on one row the last given), with ``sure`` False on each row when it finds several; the second list holds those it
-    finds no row for (``nearest``: the fields of the nearest one, and as ``beside`` every row within one beam, for a label
-    REAL_VERDICTS: within_a_beam; [] for any other)."""
+    finds no row for (``nearest``: the fields of the nearest one, ``at`` True when the label has a position, and as ``beside``
+    every row within one beam, for a label REAL_VERDICTS: within_a_beam; [] for any other). The deep gate
+    (served_removals.PageRows) gives ``catalogs``, a function (run, S) -> the directories of its pages (default: the 10-minute
+    run's), and ``positions``, journals.deep_positions."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.serve import journals
-    dirs, have, out = journals._sublst_old_catalogs(run, S), None, []
+    catalogs = catalogs or journals._sublst_old_catalogs
+    dirs, have, out = catalogs(run, S), None, []
     for p in paths:
-        J, on, off = GS._latest_state(p), [], []
-        if J:
+        lines, on, off = journals._lines(p), [], []
+        if GS.read_journal(None, lines=lines):
             if have is None:
                 have = {GS._page_id(r) for d in dirs for r in GS._survivor_rows(d).values()}
-            with open(p) as f:
-                now, at, row_of, newest = GS._placed_judgements(f.readlines(), J, have, dirs,
-                                                                journals._sublst_given_on(run, S))
+            lines = positions(run, S, lines, have) if positions else lines
+            now, at, row_of, newest = GS._placed_judgements(lines, GS.read_journal(None, lines=lines), have, dirs,
+                                                            journals._sublst_given_on(run, S, catalogs))
             for name, r in now.items():
                 v, (rows, near) = r.get('judge_confidence') or '', at.get(name, ([], {}))
                 if v and (name in have or name in newest):
                     on.append((name, v, newest.get(name, name), True))
                 elif v:
                     on += [(x['position_row'], v, name, False) for x in rows]
-                    off += [] if rows else [(name, v, dict(near, beside=within_a_beam(dirs, r) if v in REAL_VERDICTS else []))]
+                    off += [] if rows else [(name, v, dict(near, at=not {r.get('src_ra'), r.get('src_dec')} & {None, ''},
+                                                           beside=within_a_beam(dirs, r) if v in REAL_VERDICTS else []))]
         out.append((on, off))
     return out
 
@@ -174,13 +178,13 @@ def within_a_beam(dirs, r):
     return sorted(out.values())
 
 
-def labels(run):
+def labels(run, catalogs=None, positions=None):
     """({(Stokes, page row): {label: [journal]}}, [(Stokes, stored name, label, journal, nearest)]): the present labels of every
-    journal of ``run`` (JOURNALS) on their page rows, and those without one (placed)."""
+    journal of ``run`` (JOURNALS) on their page rows, and those without one (placed, also for the other arguments)."""
     out, off = collections.defaultdict(dict), []
     for S in 'IV':
         paths = [p for name in JOURNALS for p in sorted(glob.glob(os.path.join(run, name.format(S=S), 'judgements.jsonl')))]
-        for p, (on, without) in zip(paths, placed(run, S, paths)):
+        for p, (on, without) in zip(paths, placed(run, S, paths, catalogs, positions)):
             j = os.path.basename(os.path.dirname(p))
             for row, v, name, sure in on:
                 out[(S, row)].setdefault(v, []).append(j + stored_as(row, name, sure))
@@ -191,6 +195,14 @@ def labels(run):
 def stored_as(row, name, sure):
     """Text: under which name the label of the page row is stored, when it is not the row's own."""
     return '' if name == row else f', stored as {name}' + ('' if sure else ', one of several possible rows')
+
+
+def beside(unplaced, loses):
+    """[line]: the real-type labels of ``unplaced`` (labels) that find no page row, once for every page row within one beam that
+    disappears or loses detections: ``loses``, a function (Stokes, page row) -> what the row loses, in words, or ''."""
+    return [f'  Stokes {S} label {v} ({j}), stored as {name}, finds no page row; {row}, {sep:.3f} arcmin away '
+            f'(one beam at {band}: {beam:.1f} arcmin), loses {loses((S, row))}'
+            for S, name, v, j, near in unplaced for sep, beam, band, row in near['beside'] if loses((S, row))]
 
 
 # ---- (c) the versions compared, and the pinned record ------------------------------------------------------------------
@@ -417,15 +429,8 @@ class Losses:
     def beside_labels(self):
         """[line]: the real-type labels that find no page row, once for every page row within one beam that disappears or loses
         detections, on the main or the multiples pages."""
-        out = []
-        for S, name, v, j, near in self.unplaced:
-            for sep, beam, band, row in near['beside']:
-                k = (S, row)
-                if k in self.rows or k in self.fewer_multiples:
-                    out.append(f'  Stokes {S} label {v} ({j}), stored as {name}, finds no page row; {row}, {sep:.3f} arcmin away '
-                               f'(one beam at {band}: {beam:.1f} arcmin), '
-                               + (f'loses {self.text(k)}' if k in self.rows else 'loses detections or leaves the multiples page'))
-        return out
+        return beside(self.unplaced, lambda k: self.text(k) if k in self.rows else 'detections or leaves the multiples page'
+                      if k in self.fewer_multiples else '')
 
     def counts(self):
         """{Stokes: {'disappear', 'fewer' (page rows that stay with fewer detections), 'detections' (that left the page),

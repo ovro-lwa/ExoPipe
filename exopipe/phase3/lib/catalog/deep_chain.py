@@ -2,7 +2,8 @@
 
 Stages, in order (CFG.catalog.DEEP_STAGES): preflight (per-pass parent-catalogue snapshot), harvest, merge (merge gate +
 staleness gate), pulsars (B-02 step 4: the cross-cell pulsar groups, under catalog_conform.MODE 'check' only), conform
-('check': lib/catalog/conform_check.check; 'remove': ops/p3s2_conform.py), fitpos (fitted detection positions), select (selection, ephemeris filter, split), associate
+('check': lib/catalog/conform_check.check; 'remove': ops/p3s2_conform.py), fitpos (fitted detection positions), multiples
+(the detections the bright-source tables of multiples keep, lib/catalog/multiples_tables.py), select (selection, ephemeris filter, split), associate
 (one unit per catalogue key: association, identity merge, E statistic, promotion, unique J-names), fork (multiples, one
 unit per Stokes), union, identity, localize, list (the deep transient list). `exopipe3 forced` runs between fork and
 union (it writes forced_* columns into the tier survivors in place), so a plain run stops after the fork
@@ -98,6 +99,7 @@ SCRIPTS = {
     'pulsars': ('gate_inputs.py', 'p3s3_astrom.py', 'source_localization.py'),      # imported by lib/catalog/conform_check
     'conform': ('p3s2_conform.py', 'gate_inputs.py', 'p3s3_astrom.py', 'source_localization.py'),
     'fitpos': ('deep_fit_positions.py', 'deep_forced_radio.py'),
+    'multiples': ('deep_fit_positions.py', 'deep_forced_radio.py'),   # its own rows' fitted positions
     'select': ('select_v3.py', 'p3s2_ephem_filter.py'),
     'group': (),                    # lib/catalog/grouping_stage.py (design B; no in-place module but astrom_frame's mapping)
     'associate': ('build_source_catalogs_v3.py', 'p3s3_astrom.py', 'select_v3.py'),
@@ -262,13 +264,19 @@ class DeepRun:
             raise Refusal(str(e)) from None
         self.design_b = self.grouping_mode.design_b
         keys_all = list(c.catalog.DEEP_ASSOC_KEYS)
-        self.sel_pred = u('fitpos') if self.deep_label else u('conform')
+        from exopipe.phase3.lib.catalog import multiples_tables as MT
+        try:                                           # the multiples' own bright-source tables: the stage 'multiples' writes the
+            self.multiples_on = self.deep_label and self.design_b and MT.active(c)       # catalog the selection reads
+        except MT.TablesRefused as e:
+            raise Refusal(str(e)) from None
+        self.sel_pred = u('multiples') if self.multiples_on else u('fitpos') if self.deep_label else u('conform')
         forks = [u('fork', S) for S in c.catalog_fork.STOKES] if self.fork_on else []
         check = c.catalog_conform.MODE == 'check'      # B-02 steps 2 and 4: the check reads the pulsar stage's catalogue
         self.preds = {u('preflight'): [], u('harvest'): [], u('merge'): [u('harvest')],
                       u('pulsars'): [u('merge'), u('preflight'), u('harvest')],
                       u('conform'): ([u('pulsars'), u('merge'), u('preflight'), u('harvest')] if check
                                      else [u('merge'), u('preflight')]), u('fitpos'): [u('conform')],
+                      u('multiples'): [u('fitpos'), u('conform')],
                       u('select'): [self.sel_pred],
                       u('union'): [u('associate', K) for K in c.catalog_identity.UNION_TIERS],
                       u('identity'): [u('union')] + [u('associate', K) for K in keys_all] + forks,
@@ -284,7 +292,7 @@ class DeepRun:
         self.units = list(self.preds)
         self.chain = deep_records.Chain(self.U, self.label, self.units, self.preds,
                                         may_be_noinput=[u('associate', K) for K in keys_all]
-                                        + [u('fork', S) for S in c.catalog_fork.STOKES] + [u('fitpos'), u('pulsars')]
+                                        + [u('fork', S) for S in c.catalog_fork.STOKES] + [u('fitpos'), u('pulsars'), u('multiples')]
                                         + [u('group', S) for S in c.catalog_fork.STOKES],
                                         forced_step=c.catalog.FORCED_STEP)
 
@@ -672,6 +680,8 @@ class DeepRun:
             return False
         if (rec.get('meta') or {}).get('scripts') != self.scripts_sha1(stage):
             return False
+        if stage == 'multiples' and rec['meta'].get('earlier') != [list(x) for x in self.earlier()]:
+            return False                          # a night pass: another night was appended since
         from exopipe.phase3.core import record, validate
         ok, _why = record.code_current(rec)      # the branch's modules and the in-place children's code, as now (2026-10-15)
         if not ok:
@@ -1222,6 +1232,9 @@ class DeepRun:
                 if other:
                     u.refuse(f'{other} - REFUSING')
                 u.meta['judged_again'] = self.copy(u, jp, d)
+                from exopipe.phase3.lib.catalog import multiples_tables as MT
+                if MT.active(c):             # the detections the multiples' own table keeps, for the stage 'multiples'
+                    self.copy(u, os.path.join(self.U, MT.POOL), d)
             self.write_stage_json(d, merge_copy=merge_copy, parent_dir=par, mode=mode,
                                   elev_epoch=c.catalog_conform.DEEP_ELEV_EPOCH if mode == 'check' else 'mid-hour',
                                   elev_function=c.catalog_conform.DEEP_ELEV_FUNCTION if mode == 'check' else 'formula')
@@ -1266,6 +1279,73 @@ class DeepRun:
             self.write_stage_json(d, input=src)
             self.out(u, os.path.join(d, 'master_catalog.csv'), 'fitted_catalog')
             u.note((hits or tail or [''])[-1])
+        return u
+
+    def earlier(self):
+        """A night pass's [(catalog, frame beams)] of the all-nights pass and the nights appended before (args.deep_earlier)."""
+        return [tuple(x) for x in getattr(self.args, 'deep_earlier', None) or ()]
+
+    def st_multiples(self):
+        """The multiples' own bright-source tables (lib/catalog/multiples_tables.py): the pool of the conform check - what only
+        the singles' table removes and the multiples' table keeps - joins the fitted catalog where its group holds the
+        repeat. The partner first, then the fitted position, then the group, until every row that joined belongs. A night pass
+        judges its own night's rows against the all-nights catalog and the nights appended before (args.deep_earlier); the
+        rows of those nights take no verdict (ruling (1) of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS), and the detections those
+        passes left out are no partners: such pairs wait for the next all-nights pass, and the log counts them."""
+        from exopipe.phase3.lib.catalog import grouping_stage as GS, multiples_tables as MT
+        c = self.cfg
+        u = self.new_unit('multiples')
+        with u:
+            self.first_unit_gates(u)
+            if not self.multiples_on:
+                raise NoInput('no bright-source tables of their own for the multiples here (a deep run under '
+                              "catalog_grouping.MULTIPLES_RULE 'one-rule' whose MULTIPLES_TABLES names 'deep')")
+            if c.catalog_conform.MODE != 'check':
+                u.refuse("catalog_grouping.MULTIPLES_TABLES names 'deep', whose pool only the conform check writes "
+                         "(catalog_conform.MODE 'check'): set MULTIPLES_TABLES=() with MODE 'remove' - REFUSING")
+            self.preds_current(u, u.name)
+            src = self.chain.meta(self.u('fitpos'), 'copies')['master_catalog.csv']
+            pool = self.chain.meta(self.u('conform'), 'copies').get(MT.POOL)
+            if not pool:
+                u.refuse(f'the conform record holds no {MT.POOL}: it was written without the multiples\' tables - re-run from '
+                         f'stage conform')
+            beam = os.path.join(self.U, 'frame_beam_bmaj.csv')
+            earlier = self.earlier()
+            for p in [src, pool, beam] + [p for x in earlier for p in x]:
+                if not os.path.exists(p):
+                    u.refuse(f'the multiples stage\'s input {p} is missing')
+                u.add_input(p)
+            u.meta['earlier'] = [list(x) for x in earlier]
+            self.ensure_master(u, src, 'multiples')
+            d = self.stage_dir(u, 'multiples')
+            state = os.path.join(self.frozen_from, c.catalog_grouping.STATE_SUBDIR) if self.night else self.grouping_state_dir()
+
+            def fit(inp, out):
+                rc, tail, hits = self.call(u, 'deep_fit_positions.py', [self.U, '--in', inp, '--out', out, '--cache',
+                                           os.path.join(self.U, 'fit_positions_cache.csv'), '--nproc',
+                                           str(c.catalog_fitpos.NPROC['deep'])], self.env({'PYTHONUNBUFFERED': '1'}), self.log,
+                                           keep=('FIT-POSITIONS', 'REFUSED'))
+                if rc != 0:
+                    u.refuse(f'the fitted positions of what the multiples\' tables keep: exit code {rc}: {(hits or tail or [""])[-1]}')
+            try:
+                counts = MT.run_stage(src, pool, beam, d, state, fit, earlier=earlier, run_label=u.name,
+                                      group_mode='incremental' if self.night else getattr(self.args, 'group_mode', None),
+                                      new_state=bool(getattr(self.args, 'group_new_state', False)) and not self.night, cfg=c)
+            except (MT.TablesRefused, GS.StageRefusal) as e:
+                u.refuse(f'the multiples\' bright-source tables: {e}')
+            for name in ('master_catalog.csv', MT.RECORD):
+                with placement.atomic(os.path.join(self.U, name)) as tmp:
+                    shutil.copy2(os.path.join(d, name), tmp)
+                u.meta.setdefault('copies', {})[name] = os.path.join(d, name)
+                self.out(u, os.path.join(self.U, name))
+            if os.path.exists(os.path.join(self.U, 'fit_positions_cache.csv')):
+                self.out(u, os.path.join(self.U, 'fit_positions_cache.csv'), cache=True)
+            self.write_stage_json(d, input=src, pool=pool, earlier=u.meta['earlier'], counts=counts)
+            self.out(u, os.path.join(d, MT.RECORD))
+            self.out(u, os.path.join(d, 'master_catalog.csv'), 'multiples_catalog', input=src, pool=pool)
+            u.meta['counts'] = counts
+            u.note(MT.stage_words(counts))
+            self.say(f'multiples: {MT.stage_words(counts)}')
         return u
 
     def st_select(self):
@@ -1320,7 +1400,7 @@ class DeepRun:
         return os.path.join(self.U, f'grouping_{S}', 'detections.csv')
 
     def _group_one(self, S, reserved=None):
-        from exopipe.phase3.lib.catalog import grouping_stage as GS, tests_grouping as TG
+        from exopipe.phase3.lib.catalog import grouping_stage as GS, multiples_tables as MT, tests_grouping as TG
         u = self.new_unit('group', S)
         with u:
             self.first_unit_gates(u)
@@ -1343,7 +1423,8 @@ class DeepRun:
                 paths, summ, _res = GS.run_group(
                     det, 'deep', S, self.U, state, u.name, dict(master_catalog=src, frame_beam=beam),
                     group_mode=getattr(self.args, 'group_mode', None), new_state=bool(getattr(self.args, 'group_new_state', False)),
-                    check=lambda pp: TG.failures(pp, tier='deep', stokes=S, input=src), reserved_names=reserved)
+                    check=lambda pp: TG.failures(pp, tier='deep', stokes=S, input=src) + MT.failures(pp['detections'], src, S),
+                    reserved_names=reserved)
             except GS.StageRefusal as e:
                 u.refuse(f'D-G24 grouping {S}: {e}')
             self.grouped_det[S] = det               # the very detections grouped: the link's (st_identity, have=)
@@ -1781,7 +1862,7 @@ class DeepRun:
                     units = [fn()]
                 bad = [x for x in units if x.status not in ('done', 'no-input', 'skipped-valid')]
                 stop_noinput = [x for x in units if x.status == 'no-input'
-                                and stage not in ('associate', 'fork', 'fitpos', 'pulsars', 'group')]
+                                and stage not in ('associate', 'fork', 'fitpos', 'pulsars', 'group', 'multiples')]
                 if bad or stop_noinput:
                     x = (bad or stop_noinput)[0]
                     print(f'catalog deep: chain stopped at stage {stage} ({x.name} {x.status}: {x.reason})', file=sys.stderr)
@@ -1953,6 +2034,18 @@ class DeepRun:
                      str(c.catalog_fitpos.NPROC['deep'])], self.env({'PYTHONUNBUFFERED': '1'})[1], self.log)
                 p('    writes: master_catalog.csv (fitted), fit_positions_summary.json, fit_positions_cache.csv; class fitted_catalog')
                 p('    gates: D-G17 (input fitted already, frame missing, cand_id set, kind, > 1 per cent on pixel centres)')
+            elif stage == 'multiples':
+                if not self.multiples_on:
+                    p('    no-input: the multiples have no bright-source tables of their own here (catalog_grouping.MULTIPLES_TABLES)')
+                    continue
+                preds(self.u('multiples'))
+                p('    reads: the fitted catalog, the conform check\'s multiples_table_pool.csv, frame_beam_bmaj.csv, the grouping state')
+                cmd([self.py, self.script('deep_fit_positions.py'), self.U, '--in', '<stage dir>/candidates.csv', '--out',
+                     '<stage dir>/candidates_fitted.csv', '--cache', os.path.join(self.U, 'fit_positions_cache.csv'), '--nproc',
+                     str(c.catalog_fitpos.NPROC['deep'])], self.env({'PYTHONUNBUFFERED': '1'})[1], self.log)
+                p('    writes: master_catalog.csv (the column bright_table names the table that judged each row), '
+                  'multiples_table_record.csv; class multiples_catalog')
+                p('    gates: a detection joins only when its group holds two (LST hour, night) cells in its own band')
             elif stage == 'select':
                 preds(self.u('select'))
                 extra = {} if c.catalog_select.PARENT_EXCLUSION else {'P3_NO_PARENT_EXCL': '1'}
