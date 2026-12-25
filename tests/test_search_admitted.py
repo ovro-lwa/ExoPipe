@@ -748,11 +748,7 @@ def seed_base_noise(label_root, exclude, stokes=None):
         szr = SZ.engine_rule('deep', stokes=stokes or 'I')   # both Stokes in one run: the driver judges both by I's product
         # the base was searched under the rule the append applies: its size-rule record goes beside its ledger, written by the
         # engine's own writer before the ledger exists (a ledger without a record reads as production's: one rule per run)
-        if getattr(szr, 'append_only', False):    # a superseded product extends an attempt of that product and starts none
-            with open(os.path.join(rd, SZ.RUN_RECORD), 'w') as fh:
-                json.dump(SZ.run_record(szr), fh, indent=1, sort_keys=True)
-        else:
-            SZ.write_run_record(rd, szr)
+        SZ.write_run_record(rd, szr)
         cols = DSE.GLED_COLS + (list(SZ.GLED_COLS_SIZE) if szr is not None else [])
         srv = CFG.calibrate.SERVED_RUN['deep']
         prov = {(r['cell'], r['stokes']): r['attempt_dir'] for r in csv.DictReader(open(os.path.join(srv, 'merge_provenance.csv')))}
@@ -817,8 +813,37 @@ def seed_base_beam(label_root, exclude=()):
                           'applied' if ok else 'below-minimum', 'search', 'served-base')])
 
 
+def served_base(st):
+    """The run directory of the served attempt whose rows and frames seed_base_noise makes the base an append extends."""
+    srv = CFG.calibrate.SERVED_RUN['deep']
+    with open(os.path.join(srv, 'merge_provenance.csv'), newline='') as f:
+        at, = {r['attempt_dir'] for r in csv.DictReader(f) if (r['cell'], r['stokes']) == (CELL, st)}
+    return os.path.join(at, 'transients', os.path.basename(srv))
+
+
 def engine(root, work, label_root, policy, dates, fail_i=None, rules=None, b02=None, stokes=None, open_jupiter=False,
            seed=True, exclude=None, noflow=None):
+    """_engine under the size rule the search step hands an append: its base's own product (size_rule.append_product: Stokes V's
+    superseded one until its cell is searched again). A caller that set the rule, and a run of both Stokes, keep theirs."""
+    from exopipe.phase3.lib.search import deep_step, size_rule as SZ
+    a = (root, work, label_root, policy, dates, fail_i, rules, b02, stokes, open_jupiter, seed, exclude, noflow)
+    if not stokes or SZ.RULE_ENV in os.environ:
+        return _engine(*a)
+    new = SZ.step_env_for('deep', deep_step.size_rule_frames(), stokes=stokes, base_run=served_base(stokes))
+    os.environ.update(new)
+    try:
+        return _engine(*a)
+    finally:
+        for k in new:
+            os.environ.pop(k)
+
+
+def _engine(root, work, label_root, policy, dates, fail_i, rules, b02, stokes, open_jupiter, seed, exclude, noflow):
+    from exopipe.phase3.lib.search import size_rule as SZ
+    rec = os.path.join(label_root, 'transients', 'Run_ADMITTEST', SZ.RUN_RECORD)
+    if stokes and os.environ.get(SZ.ENVELOPE_MD5_ENV) in SZ.judged_again('deep', stokes) and not os.path.exists(rec):
+        os.makedirs(os.path.dirname(rec), exist_ok=True)   # a superseded product extends an attempt of that product and starts
+        shutil.copy2(os.path.join(served_base(stokes), SZ.RUN_RECORD), rec)   # none: the base's own record, under either rules
     if seed and dates and (rules or CFG.search_detect.REMOVAL_RULES) == 'once-in-search' and not os.path.exists(
             os.path.join(label_root, 'transients', 'Run_ADMITTEST', 'frame_noise.csv')):
         seed_base_noise(label_root, set(dates), stokes)   # B-02 step 3b: the base an incremental search appends to
