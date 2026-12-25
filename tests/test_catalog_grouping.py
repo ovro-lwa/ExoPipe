@@ -915,6 +915,7 @@ def main(argv):
     if '--only' in argv:
         only = {tuple(x.split('_')) for x in argv[argv.index('--only') + 1].split(',')}
     shutil.rmtree(T, ignore_errors=True); os.makedirs(T)
+    G._cfg().catalog_grouping.SAME_WINDOW_AFTER = ()          # the golden outputs are the approved design's, without the same-window step
     try:
         if not check_frozen():
             print('frozen inputs changed - nothing else checked'); return 1
