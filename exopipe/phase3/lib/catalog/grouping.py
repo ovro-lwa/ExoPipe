@@ -1614,7 +1614,7 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
         raise GroupingRefused(f"grouping: a partition is given and the mode is {mode!r}: only 'audit' takes one - REFUSING")
     step = same_window_after(tier, stokes)
     for what, x in (('the state', old if mode == 'incremental' and old.assign else None), ('the partition given', partition)):
-        if x is not None and (x.approved is not None) != step:
+        if x is not None and (x.tier, x.stokes) == (tier, stokes) and (x.approved is not None) != step:
             raise GroupingRefused(f"grouping: {what} was made {'without' if step else 'with'} the same-window step, and config "
                                   f"catalog_grouping.SAME_WINDOW_AFTER {'has' if step else 'does not have'} ({tier!r}, {stokes!r}): "
                                   f"run mode 'regroup' first - REFUSING")
