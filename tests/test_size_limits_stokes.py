@@ -852,7 +852,7 @@ def test_judge_recorded():
 
 def test_the_search_again():
     """Content test 'v_limits_search' (docs/specs/tenmin_switch.md, step V): a 10-minute Stokes V cell searched again differs
-    from the search before by the limits alone."""
+    from the search before by the limits alone, and stands on its own record: its windows, its rows' limits, its catalog."""
     from exopipe.phase3.core import validate
     from exopipe.phase3.lib.search import tests as ST
     was, env = (SZ.Envelope.load(SZ.resolve(p), m).require('V') for p, m in (OLD['10min'], NEW['10min']))
@@ -861,7 +861,7 @@ def test_the_search_again():
     def row(i, snr, eff, axis, by, veto='', final=None):
         x = dict(dict.fromkeys(cols, ''), lst='13h', scope='46MHz', stokes='V', date='2025-04-05T00', ra='10.5', dec='30.5', pix_x=i,
                  pix_y=7, snr=snr, size_beams=round(eff + 0.1, 2), size_err_beams=0.1, axis_norm=round(axis, 2))
-        x.update(SZ.judge(by, 'V', '46MHz', dict(ok=True, snr=snr, eff=eff, axis=axis)))
+        x.update(SZ.judge(by, 'V', '46MHz', dict(ok=True, snr=snr, eff=eff, axis=axis)), size_rule=by.label(), size_role='gate')
         x['veto_reason'] = (x['size_verdict'] if x['size_verdict'] != 'point-like' else '') or veto
         x['final'] = int(not x['veto_reason'])
         return {k: str(v) for k, v in x.items() if k in cols}
@@ -871,30 +871,97 @@ def test_the_search_again():
     assert why == [['', '', '', 'axis-ratio', 'gaussfit-size', 'mstruct'],
                    ['', 'axis-ratio', 'gaussfit-size', '', 'gaussfit-size', 'mstruct']], why
     d = _scratch()
+    WINS = {'2025-04-05T00': '6', '2025-04-05T01': '0', '2025-04-05T02': '0'}   # detections counted; T02 refused by its V noise
 
-    def judged(name, new=None, old=None, rn=NEW['10min'], ro=OLD['10min'], drop=()):
+    def judged(name, new=None, old=None, rn=NEW['10min'], ro=OLD['10min'], drop=(), empty=(), counted=None, wins=None, frames=None,
+               cat=None, rec=None):
+        """``drop``: rows of the new ledger left out; ``empty``: the sides without a detection; of the new side: ``counted`` and
+        ``wins``, the image list's counts and windows, ``frames`` the windows its record holds, ``cat`` changes its catalog's rows
+        (None: the finals), ``rec`` its record's fields."""
         c = []
         for side, rows, change, prod in (('before', before, old, ro), ('now', after, new, rn)):
-            rd = _run(d, f'{name}/{side}/13h_46MHz_V', prod and _record('10min', prod), 'SLST13B')
-            rows = [dict(r, **(change or {}).get(i, {})) for i, r in enumerate(rows) if side != 'now' or i not in drop]
-            with open(os.path.join(rd, 'v_deep_ledger.csv'), 'w', newline='') as f:
-                w = csv.DictWriter(f, cols)
-                w.writeheader()
-                w.writerows(rows)
-            c.append(os.path.join(d, name, side, '13h_46MHz_V'))
+            cell = f'{name}/{side}/search_B/13h_46MHz_V'
+            c.append(os.path.join(d, cell))
+            rd = _run(d, cell, prod and _record('10min', prod), 'SLST13B')
+            rows = [] if side in empty else [dict(r, **(change or {}).get(i, {})) for i, r in enumerate(rows)]
+            left = [r for i, r in enumerate(rows) if side != 'now' or i not in drop]
+            img = dict(WINS, **({'2025-04-05T00': '0'} if not rows else {}))
+            fin, img = [r for r in left if r['final'] == '1'], list(img.items())
+            if side == 'now':
+                img = [(w, dict(img, **(counted or {})).get(w, '0')) for w in wins or WINS]
+                fin = cat(fin) if cat else fin
+            for f_, cs, rs in (('v_deep_ledger.csv', cols, left), ('master_catalog.csv', ST.CAT_FIELDS, fin),
+                               ('v_deep_images.csv', ST.GIMG_COLS,
+                                [dict(dict.fromkeys(ST.GIMG_COLS, '0'), lst='13h', scope='46MHz', stokes='V', date=w, n_ident5=n,
+                                      n_raw_floor=n) for w, n in img])):
+                if f_ == 'master_catalog.csv' and not rs:
+                    continue                    # the search writes no catalog without a final
+                with open(os.path.join(rd, f_), 'w', newline='') as f:
+                    w = csv.DictWriter(f, cs, extrasaction='ignore')
+                    w.writeheader()
+                    w.writerows(rs)
+            os.makedirs(os.path.join(rd, 'refusals'))
+            with open(os.path.join(rd, 'refusals', '13h_46MHz_sanity_V_excluded.csv'), 'w') as f:
+                f.write('13h,46MHz,2025-04-05T02,900.0,200.0,20251225T000000\n')
+            p = os.path.join(d, name, side, '_records', 'search', 'sublst-B_13h_46MHz_V.json')
+            os.makedirs(os.path.dirname(p))
+            with open(p, 'w') as f:
+                json.dump(dict(dict(status='done', admitted=['2025-04-05'],
+                                    inputs={f'/t/subtracted/{w}_{s}_sub_46MHz.fits': {} for w in (frames or WINS) for s in 'IV'},
+                                    meta=dict(tree='/t', published=dict(dir=c[-1]))), **(rec or {} if side == 'now' else {})), f)
         t, = validate.run('v_limits_search', c[1], before=c[0])
         return t
     try:
         t = judged('as_searched')
         assert t['passed'] and t['value'] == dict(rows=6, finals_before=3, finals=2, removed=2, entered=1, open=0), t
+        assert t['detail'].startswith('2 windows, 6 rows in both'), t
+        t = judged('without_a_detection', empty=('before', 'now'))      # 0 rows: every window searched counted 0
+        assert t['passed'] and t['value']['rows'] == 0, t
         lim = env.thresholds('V', 'high', 9.5)[0]                # a value within the recorded decimals of its limit: either way
         at = {2: dict(size_excess=repr((lim + 2e-5) / float(before[2]['size_thr'])))}
-        for name, new in (('open_kept', {2: dict(final='1', veto_reason='')}), ('open_removed', None)):
+        kept = dict(final='1', veto_reason='', size_verdict='point-like')
+        for name, new in (('open_kept', {2: dict(kept, size_excess='0.99999')}), ('open_removed', None)):
             t = judged(name, new=new, old=at)
             assert t['passed'] and t['value']['open'] == (name == 'open_kept'), (name, t)
-        kept, gone = dict(final='1', veto_reason=''), dict(final='0', veto_reason='mstruct')
+        gone, small = dict(final='0', veto_reason='mstruct', size_role='record'), dict(kept, size_excess='0.9', axis_excess='0.9')
+        label = after[0]['size_rule']
         for name, words, kw in (
-                ('a final over the limits still there', 'gaussfit-size by its recorded values, now final', dict(new={2: kept})),
+                ('a final over the limits still there', 'gaussfit-size by its recorded values, now final', dict(new={2: small})),
+                ('a new final over the limits', "final now, gaussfit-size by its recorded values: 3.00 beams, the limit is",
+                 dict(new={4: small})),
+                ('a row under the old label', f'not under {label!r}', dict(new={4: dict(size_rule=before[4]['size_rule'])})),
+                ('a size limit of the old product', f"size_thr {before[4]['size_thr']} at S/N 9.0, the present limit is",
+                 dict(new={4: dict(size_thr=before[4]['size_thr'])})),
+                ('an axis limit of the old product', f"axis_thr {before[4]['axis_thr']} at S/N 9.0, the present limit is",
+                 dict(new={4: dict(axis_thr=before[4]['axis_thr'])})),
+                ('a removed row whose verdict is not its values\'', "size_verdict 'point-like', its recorded values say gaussfit-size",
+                 dict(new={4: dict(size_verdict='point-like', veto_reason='mstruct')})),
+                ('a final with a removing verdict', 'size rule: a final row the rule removes', dict(new={0: dict(size_verdict='axis-ratio')})),
+                ('a ledger cut to nothing', "the search counted '6' detections (n_ident5), its ledger holds 0",
+                 dict(drop=range(6), empty=('before',))),
+                ('... whose window has no image row', 'admitted window(s) without an image row',
+                 dict(empty=('before', 'now'), wins=('2025-04-05T01', '2025-04-05T02'))),
+                ('a window listed twice', 'v_deep_images.csv is not one Stokes V row of this cell per window',
+                 dict(wins=(*WINS, '2025-04-05T01'))),
+                ('... whose record admits no window', 'the search record admits no window',
+                 dict(empty=('before', 'now'), rec=dict(admitted=[]))),
+                ('a detection lost of a window', "the search counted '7' detections (n_ident5), its ledger holds 6",
+                 dict(counted={'2025-04-05T00': '7'})),
+                ('a window never searched', "1 admitted window(s) without an image row, never searched: ['2025-04-05T01']",
+                 dict(wins=('2025-04-05T00', '2025-04-05T02'))),
+                ('a window the record does not hold', "image rows of windows the search did not admit: ['2025-04-05T01']",
+                 dict(frames=('2025-04-05T00', '2025-04-05T02'))),
+                ('a detection counted in a refused window', '2025-04-05T02: detections in a window the search did not admit',
+                 dict(counted=dict(WINS, **{'2025-04-05T02': '1'}))),
+                ('a window more than before', "now and not before ['2025-04-05T03']",
+                 dict(wins=(*WINS, '2025-04-05T03'), frames=(*WINS, '2025-04-05T03'))),
+                ('the record of a search that did not end', "is 'failed' for", dict(rec=dict(status='failed'))),
+                ('the record of another cell', "is 'done' for /elsewhere",
+                 dict(rec=dict(meta=dict(tree='/t', published=dict(dir='/elsewhere'))))),
+                ('a final not in the catalog', '1 final(s) of the ledger not in master_catalog.csv', dict(cat=lambda f: f[1:])),
+                ('no catalog', '2 final(s) of the ledger not in master_catalog.csv', dict(cat=lambda f: [])),
+                ('a catalog row that is no final', '1 row(s) of master_catalog.csv are no final',
+                 dict(cat=lambda f: f + [dict(f[0], snr='5.5')])),
                 ('... removed for another reason', 'axis-ratio by its recorded values, now mstruct', dict(new={1: gone})),
                 ('a final within the limits lost', 'within the limits by its recorded values, now mstruct', dict(new={0: gone})),
                 ('a new final another test had removed', 'removed before by mstruct', dict(new={5: kept})),

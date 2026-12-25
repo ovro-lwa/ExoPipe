@@ -1626,7 +1626,8 @@ def test_v_size_limits():
     """The Stokes V size limits judged again (Gregg 2026-12-25, answer 6): in an attempt searched under the superseded product a
     final over the configured limits by its recorded values is removed in the declared words, on adopted, appended and
     once-in-search nights, a restored pulsar row as well; a row within the limits, Stokes I with the same values and an attempt
-    searched under the configured product are left alone; a row another rule removes keeps that rule's words; a value not
+    searched under the configured product are left alone; a detection the superseded limits removed and the configured ones
+    keep is counted as waiting, never added; a row another rule removes keeps that rule's words; a value not
     recorded refuses; without the configuration's list the attempt is refused before any row."""
     from exopipe.phase3.lib.catalog import tests as CT, tests_per_instant as TPI
     import source_localization as LOC
@@ -1642,6 +1643,14 @@ def test_v_size_limits():
         _over(z[2], axis=2.6)
         _over(z[3], eff=1.6)
         return {(NIGHTS[k], int(z[k]['pix_x']), int(z[k]['pix_y'])) for k in (1, 2)}
+
+    def removed_before(a):
+        """Three detections the search's own size product removed: two within the configured limits (axis ratio at S/N 4, size at
+        S/N 7.4), one over them."""
+        for y, rule, k in ((3, 'axis-ratio', dict(axis=wide, snr=4.0)), (5, 'gaussfit-size', dict(eff=1.6)),
+                           (7, 'gaussfit-size', dict(eff=9.0))):
+            _over(a.led(NIGHTS[2], 3, y, veto=rule, size_verdict=rule), **k)
+    wide = env.thresholds('V', SZ.band_class(SC), 4.0)[1] - 0.01
 
     def run_(r):
         lines = []
@@ -1660,6 +1669,8 @@ def test_v_size_limits():
         r = fresh(f'vlim_{how}', stokes=('V', 'I'))
         _superseded(r.att['V'])
         px = widen(r.att['V'])
+        for a in r.att.values():
+            removed_before(a)
         widen(r.att['I'])                       # Stokes I, the same values under its own product: within its limits
         r.write()
         if how == 'adopted':
@@ -1674,7 +1685,8 @@ def test_v_size_limits():
         check(f'the Stokes V limits on an attempt of the superseded product ({how}): the two finals over them removed in the '
               'declared words, the one within them and the same three of Stokes I kept, each decision listed, the counts '
               'printed; the conformant_catalog and per-instant tests pass',
-              ok and res['judged_again'] == 2 and res['v_size_limits'] == dict(rows=12, over=2, edge=0)
+              ok and res['judged_again'] == 2 and res['v_size_limits'] == dict(rows=12, over=2, edge=0, waiting=2)
+              and any('WAITING: 2 detection(s) the superseded limits removed' in x for x in lines)
               and {(x['date'], float(x['ra']), float(x['dec'])) for x in rem} == pos and {x['stokes'] for x in rem} == {'V'}
               and {x['date']: x['removal_reason'] for x in rem} == words and len(kept) + 2 == len(r.cat)
               and sorted((x['level'], x['rule'], x['date'], x['cand_id']) for x in rep)
@@ -1686,6 +1698,7 @@ def test_v_size_limits():
         shutil.rmtree(ADOPT, ignore_errors=True)
     r = fresh('vlim_new')
     px = widen(r.att['V'])
+    removed_before(r.att['V'])
     r.write()
     ok, f, res, lines = run_(r)
     check('the same values in an attempt searched under the configured product: its own verdict stands, nothing judged again',
@@ -1698,7 +1711,7 @@ def test_v_size_limits():
     r.write()
     ok, f, res, lines = run_(r)
     check("a final within the recorded values' rounding of the limit: judged as recorded (kept) and counted",
-          ok and res['v_size_limits'] == dict(rows=12, over=0, edge=1) and not _ja_outputs(r)[1]
+          ok and res['v_size_limits'] == dict(rows=12, over=0, edge=1, waiting=0) and not _ja_outputs(r)[1]
           and any('0 over the limits; 1 within' in x for x in lines), (ok, sorted(f), res, lines))
 
     r = fresh('vlim_table')                     # the table cuts the row too: production's rule comes first
@@ -1726,6 +1739,15 @@ def test_v_size_limits():
         check(f'a final without its recorded {k}: refused with it, nothing published',
               not ok and f == {('a', 'size', NIGHTS[1])} and not os.path.exists(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)),
               (ok, sorted(f), res))
+
+    r = fresh('vlim_waiting_no_value')
+    _superseded(r.att['V'])
+    removed_before(r.att['V'])
+    r.att['V'].ledger[-1]['size_thr'] = ''
+    r.write()
+    ok, f, res, lines = run_(r)
+    check('a detection the superseded limits removed, without its recorded limit: refused, not left out of the count',
+          not ok and f == {('record', 'size', NIGHTS[2])}, (ok, sorted(f), res))
 
     r = fresh('vlim_not_listed')
     _superseded(r.att['V'])

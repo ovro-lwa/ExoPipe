@@ -69,9 +69,10 @@ R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-S
 Stokes V attempt searched under a superseded product (search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN) is not searched again. Every
 detection of it that passes the other rules - each night, adopted or appended, and the pulsar stage's restored and kept rows -
 is judged by the configured product from the size, axis ratio and S/N its ledger row records (size_rule.judge_recorded), and one
-over the limits is REMOVED the same way; one without those values refuses. Not seen, as the ledger does not hold it: a
-detection the old product removed and the configured one would keep (it was never measured by the search's later gates), and a
-row line or pulsar group that counted a row removed here. Both take the cell's next full search.
+over the limits is REMOVED the same way; one without those values refuses. Not judged here: a detection the old product
+removed and the configured one would keep, since the search's later gates never measured it, and a row line or pulsar group that
+counted a row removed here. Both wait for a FULL search of the cell (`search --tier deep --cells <cell> --fresh`); the per-hour
+chain's append does not bring them in (docs/specs/deep_size_limits.md). The first are counted: v_size_limits 'waiting', printed.
 Any finding: CHECK_REPORT written, REFUSED
 (nothing published; an earlier pass's JUDGE_AGAIN_REPORT removed). Else production's outputs with nothing removed
 but the judge-again's and the second gate's rows - master_catalog_asrun.csv (a copy of ``merged``, the merge's
@@ -1190,7 +1191,8 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
     quar = RR.solar_quarantine(CFG.catalog.SOLAR_AUDIT)
     find = []
     vlim = SZ.product_envelope('deep', 'V') if SZ.record_of(szr, 'V').get('judged_again') else None     # the configured limits,
-    n_vlim = collections.Counter()          # judged by the values the search recorded: {'rows', 'over', 'edge'}
+    n_vlim = collections.Counter()          # judged by the values the search recorded: {'rows', 'over', 'edge'}; 'waiting':
+                                            # removed by the superseded limits, within the configured ones
     at_restored = {}                        # a restored row's place in the catalog: its ledger row is no final
     for i, r in enumerate(raw) if vlim else ():
         at_restored[(r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5))] = i
@@ -1307,7 +1309,15 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         day_ref = day_refused(a)
         xref = {r[2] for r in _headerless(os.path.join(ref, f'{l}_{b}_extraction_{st}_excluded.csv')) if len(r) > 2}
         searched = [r for r in fn if r['admitted'] == '1' and r['date'] not in xref]   # extraction refused: not searched
-        ledger = [r for r in _ledger(a) if r['final'] == '1' or _veto(r) or r.get('veto_reason') == 'v110:marginal']
+        every = _ledger(a)
+        ledger = [r for r in every if r['final'] == '1' or _veto(r) or r.get('veto_reason') == 'v110:marginal']
+        n_vlim.update(waiting=0) if again else None
+        for r in every if again else ():
+            if r.get('veto_reason') in SZ.REMOVING:
+                try:
+                    n_vlim['waiting'] += not SZ.judge_recorded(vlim, r)['verdict']
+                except SZ.RuleRefusal as e:
+                    record('size', l, b, st, f'a detection the size product removed: {e}', r['date'])
         n_ledger += len(ledger)
         frames.prefetch({(st, l, b, r['date']) for r in searched} | {(st, l, b, d) for d in day_ref}
                         | {(st, l, b, r['date']) for r in ledger})
@@ -1599,7 +1609,10 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         out(f'conform check: the Stokes V size limits ({vlim.label()}) judged {n_vlim["rows"]} detection(s) of '
             f'{sum(old.values())} attempt(s) searched under a superseded product ({", ".join(m[:12] for m in old)}) from their '
             f'recorded values: {n_vlim["over"]} over the limits; {n_vlim["edge"]} within the recorded values\' rounding of a limit '
-            f'(judged at the recorded S/N)', flush=True)
+            f'(judged at the recorded S/N). WAITING: {n_vlim["waiting"]} detection(s) the superseded limits removed are within '
+            f'the present ones and are not in this catalog: the later gates never measured them. Each enters, or is removed by '
+            f'those gates, with a full search of its cell (search --tier deep --cells <cell> --fresh), not with an appended night '
+            f'(docs/specs/deep_size_limits.md)', flush=True)
     if n_clamped:
         out(f'conform check: {n_clamped} ledger row(s) the exact elevation floor keeps have a formula elevation below the lowest '
             f'band of the bright-source table: judged by that band (catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG '
