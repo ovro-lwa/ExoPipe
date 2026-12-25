@@ -79,6 +79,10 @@ output), master_catalog.csv with the conform columns, master_catalog_removed.csv
 judge-again's, then the second gate's), JUDGE_AGAIN_REPORT (a header alone when it removed nothing) - and the frame
 caches, as p3s2_conform.py writes them; so conformant + removed = as-run + the restored rows, as production's
 conformant + removed = as-run + the re-admitted VM_ rows.
+Under catalog_grouping.MULTIPLES_TABLES the pass also writes the POOL (multiples_tables.Pool, multiples_table_pool.csv): the
+detections the singles' bright-source table alone removes and the table of sources detected more than once keeps, for the
+stage 'multiples'. They stay removed here: the pool changes none of the outputs above. The Stokes V size limits judged again
+hold for the pool's rows as for the finals.
 Not seen: a lifted exclusion of a night the search never had - one the masters build left out as excluded, so the cell
 has no residual of it (at most 2,272 of today's excluded cell-nights, in 435 cells: the 2,355 without a residual less 83
 with no Phase 2 image of the cell at all; the record covers the 145 with a residual). The master then lacks a night
@@ -109,6 +113,7 @@ import numpy as np
 
 from exopipe.phase3.config import CFG
 from exopipe.phase3.core import placement
+from exopipe.phase3.lib.catalog import multiples_tables as MT
 from exopipe.phase3.lib.search import removal_rules as RR
 from exopipe.phase3.lib.search import size_rule as SZ
 
@@ -864,12 +869,13 @@ def i_noise_refused(base, scope, x=None, min_n=None):
     return {d: (v, med) for d, v in wr.items() if v > x * med}
 
 
-def table_decisions(rows, frames, noise, pos, el, G, PCT, key=None):
+def table_decisions(rows, frames, noise, pos, el, G, PCT, key=None, multiples=False):
     """{id(row): (cut, note)} of the bright-source table for ledger rows, one call per frame: the search's inputs - TBLNOISE
     from the attempt's frame_noise.csv (``noise`` {(Stokes, lst, scope, date): Jy}), the frame's BMAJ, the pixel's sky
     position (``pos``), its frame-mid elevation (``el``) and the elevation that chooses its band (``key``, {id(row): deg} of
-    removal_rules.deep_table_key; None: ``el``) - against today's tables and parents. Rows whose frame or noise is missing are
-    left out (the caller reports them)."""
+    removal_rules.deep_table_key; None: ``el``) - against today's tables and parents; ``multiples``: against the tables of
+    sources detected more than once (multiples_tables), the inputs the same. Rows whose frame or noise is missing are left
+    out (the caller reports them)."""
     groups = collections.defaultdict(list)
     for r in rows:
         groups[(r['stokes'], r['lst'], r['scope'], r['date'])].append(r)
@@ -879,7 +885,7 @@ def table_decisions(rows, frames, noise, pos, el, G, PCT, key=None):
         nz = noise.get((st, l, b, d))
         if 'error' in fr or nz is None:
             continue
-        cuts, notes = PCT.removals(st, b, G.parents(l, b), nz, fr['bmaj'], [pos[id(r)][0] for r in rs],
+        cuts, notes = PCT.removals(MT.stokes_key(st) if multiples else st, b, G.parents(l, b), nz, fr['bmaj'], [pos[id(r)][0] for r in rs],
                                    [pos[id(r)][1] for r in rs], elev=[el[id(r)] for r in rs], phase_centre=G.phase_centre(l, b),
                                    band_elev=None if key is None else [key[id(r)] for r in rs])
         for r, x, n in zip(rs, cuts, notes):
@@ -903,14 +909,15 @@ def _ledger(a):
 # the pulsar stage (step 4)
 # ---------------------------------------------------------------------------------------------------------------------
 
-def restored_row(cols, led, tpd):
+def restored_row(cols, led, tpd, tag=RESTORED_TAG):
     """A catalog row for a table-cut detection the pulsar stage gives back, in the merged catalogue's columns: those its ledger
     row holds (as the v110 re-admission builds one) and the position the search judged it at (the pixel's); its ID
     <S>R_<lst>_<date>_<band>_<pix_x:04d><pix_y:04d> - field 2 the LST, as every catalog ID (downstream parses it), and the
-    pixel as its number, so a detection keeps its ID from pass to pass (one detection per pixel and frame)."""
+    pixel as its number, so a detection keeps its ID from pass to pass (one detection per pixel and frame). ``tag`` the ID's
+    letter: 'R', or multiples_tables.TAG for a detection the multiples' table may keep."""
     r = dict.fromkeys(cols, '')
     n = f"{int(float(tpd['pix_x'])):04d}{int(float(tpd['pix_y'])):04d}"
-    r.update(cand_id=f"{tpd['stokes']}{RESTORED_TAG}_{tpd['lst']}_{tpd['date']}_{tpd['scope']}_{n}", lst=tpd['lst'],
+    r.update(cand_id=f"{tpd['stokes']}{tag}_{tpd['lst']}_{tpd['date']}_{tpd['scope']}_{n}", lst=tpd['lst'],
              date=tpd['date'], band=tpd['scope'], stokes=tpd['stokes'], cadence='deep', ra=tpd['ra'], dec=tpd['dec'])
     for k in ('peak_jy', 'snr', 'mstruct', 'mstruct_raw', 'sstack', 'jupiter_deg', 'n_v_epoch', 'global_snr', 'size_beams',
               'size_flag', 'nearest_ateam', 'moon_deg', 'axis_norm', 'fp_prediction'):
@@ -1213,6 +1220,10 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
             finding('a', 'size', r, why, pos, judge=None if target is None else (a, level, target, why))
 
     finals, notes, n_ledger, bases, inoise, tracks = collections.defaultdict(list), {}, 0, {}, {}, {}
+    try:                                    # the multiples' own bright-source tables (multiples_tables): the pool of
+        pool = MT.Pool() if MT.active(CFG) else None     # detections they keep and the singles' table alone removes
+    except MT.TablesRefused as e:
+        raise Refused(f'conform check: {e}')
     n_clamped = 0                           # the rows whose table band is the lowest by the clamp (deep_table_key)
 
     def cell_of(a):                         # the attempt's coadd root and its I noise verdicts, once per cell
@@ -1302,6 +1313,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                         | {(st, l, b, r['date']) for r in ledger})
         ft = frame_times(a, frames, {r['date'] for r in searched} | set(day_ref))
         day = RR.daytime_verdicts(ft, quar)
+        n_find = len(find)
         noise = {}
         for r in fn:
             if r['tblnoise_jy'] != '':
@@ -1324,6 +1336,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                 finding('a', 'noise', row, f'searched I frame: qa3 rms {v:.1f} mJy > {sd.SANITY_X:g} x the cell '
                                            f'median {m:.1f}',
                         judge=_judged(a, r['date'], 'frame', fk, RR.noise_reason('I')))
+        frames_out = {x['date'] for x in find[n_find:]}        # the frames a frame-level rule removes today
         judge_refusals(a, fn, day_ref, ft, day, base)
         # ---- candidate level: each ledger row through the search's rules in its order
         today, P, E = {}, {}, {}
@@ -1438,6 +1451,16 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                                f'DEEP_ELEV_FUNCTION {CFG.catalog_conform.DEEP_ELEV_FUNCTION} (a night searched under '
                                f'another function: its chain is rebased, search --tier deep --rebase-adopted)'
                                if _veto(r) == 'elevation' else clamped.get(id(r), '') if _veto(r) == 'table' else ''), pos)
+        if pool is not None:                # the detections the singles' table alone removes, against the multiples' table
+            cand = [r for r in tab_rows if today[id(r)][0] == 'table' and id(r) not in online and r['date'] not in frames_out
+                    and (r['final'] == '1' or _veto(r) == 'table')
+                    and not any((l, b, st, r['date']) + P[id(r)] in s for s in (p_removed, p_restored, p_kept))]
+            try:
+                pool.judge(cand, tab, lambda rs: table_decisions(rs, frames, noise, P, E, G, PCT, multiples=True,
+                                                                 key={id(r): k for r, k in zip(tab_rows, keys)}),
+                           {id(r): k for r, k in zip(tab_rows, keys)}, P, PCT, szr, vlim=vlim if again else None)
+            except MT.TablesRefused as e:
+                raise Refused(f'conform check: {e}')
 
     for a in left:                          # a night pass's left-out attempts: their refusal rows of the night, judged
         base = cell_of(a)                   # as a viewed attempt's (the frames of those rows from their own directory)
@@ -1485,6 +1508,9 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
 
     vlab = RR.v110_labels(U)
     fkeys = {(r['stokes'], r['lst'], r['band'], r['date']) for r in raw}
+    back = [] if pool is None else pool.rows(raw, backs, judged_rep, cols,
+                                             lambda led, pos: restored_row(cols, led, dict(led, ra=pos[0], dec=pos[1]), MT.TAG))
+    fkeys |= {(r['stokes'], r['lst'], r['band'], r['date']) for r in back}
     RR.frame_times(U, fkeys)
     BR, BM = RR.frame_beam_ratios(U), RR.frame_bmaj(U)
     kept, second, judged = [], [], []
@@ -1507,6 +1533,15 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         if why:
             finding('a', 'size' if why.startswith('gaussfit') else 'axis', r, why)
         kept.append(r)
+    pooled = []                                 # the pool's rows as conformed rows: the same columns, the same second gate
+    for r in back:
+        fk = (r['stokes'], r['lst'], r['band'], r['date'])
+        cols_, why = RR.size_axis(r, BM.get(fk), BR.get(fk), rule=SZ.record_of(szr, r['stokes'])['rule'])
+        if why:
+            pool.n['size or axis rule'] += 1
+            continue
+        pooled.append({**r, **cols_, 'fp_prediction': r.get('fp_prediction') or ('in-chain pass (verdict file not found)'
+                                                                                if r['stokes'] == 'V' else '')})
 
     jp = os.path.join(CD, JUDGE_AGAIN_REPORT)
     if find:
@@ -1539,6 +1574,11 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
     _write(src, ocols, kept)
     _write(os.path.join(CD, 'master_catalog_removed.csv'), ocols + ['removal_reason'], removed + judged + second)
     _write(jp, JUDGE_AGAIN_COLS, judged_rep)  # every pass (a header alone: nothing judged again removed)
+    if pool is not None:                      # every pass: what the stage 'multiples' may give back (a header alone: nothing)
+        _write(os.path.join(CD, MT.POOL), ocols + MT.POOL_COLS, pooled)
+        out(f'conform check: {pool.words(pooled)}', flush=True)
+    elif os.path.exists(os.path.join(CD, MT.POOL)):
+        os.remove(os.path.join(CD, MT.POOL))  # no pool of an earlier pass under other settings
     if os.path.exists(os.path.join(CD, CHECK_REPORT)):
         os.remove(os.path.join(CD, CHECK_REPORT))       # a passing check leaves no report of an earlier refusal
     sg = (f'; the size / axis rule\'s attempts: production\'s axis step (2.0 x beam above 8 sigma; production\'s behavior, '
@@ -1565,7 +1605,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
             f'band of the bright-source table: judged by that band (catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG '
             f'{c.DEEP_TABLE_CLAMP_MIN_DEG:g} deg)', flush=True)
     return dict(raw=len(raw), kept=len(kept), ledger=n_ledger, attempts=len(atts), second_gate=len(second),
-                judged_again=len(judged), left_out=len(left), v_size_limits=dict(n_vlim),
+                judged_again=len(judged), left_out=len(left), v_size_limits=dict(n_vlim), multiples_pool=len(pooled),
                 served_run=served if served is not None else f'none ({served_why})')
 
 

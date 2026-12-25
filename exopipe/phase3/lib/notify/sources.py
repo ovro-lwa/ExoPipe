@@ -318,7 +318,7 @@ def floored_as(tier, run, CFG, lst=None):
     deep: the email's elevation is catalog_conform's (DEEP_ELEV_EPOCH, DEEP_ELEV_FUNCTION). The record is, in this order
     (lib/catalog/floor_record.py deep_floor): the served run's own floor record (<run>/_records/floor.json, written by
     pages --tier deep --from-run; its sha256 must be the served master_catalog.csv's), else the deep chain's conform stage
-    record that belongs to the served catalog (a stage_conform or stage_fitpos copy has its content, byte for byte); a
+    record that belongs to the served catalog (one of its stage copies, floor_record.DEEP_COPIES, has its content); a
     floor record that is not usable, chain records none of which belongs to the catalog, one missing, or records that
     disagree, are no record. Only a run with neither a floor record nor chain records is judged by the time its
     master_catalog.csv was written: before the exact deep floor entered the code (DEEP_EXACT_SINCE_UTC) it is production's

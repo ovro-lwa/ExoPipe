@@ -10,7 +10,8 @@ RULINGS
   calibrated on scrambled skies (config catalog_grouping.P_MULTIPLES).
   Gregg 2026-10-27, R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER ("Which ever approach is taken (e.g.
   dropping <7-sigma is fine), let's be consistent."): this module's multiples level is the ONE multiples-chain rule of every
-  tier - a multiples-level group holding >= 2 distinct 10-minute windows (deep: >= 2 nights) is a multiple (multiplicity()).
+  tier - a multiples-level group holding >= 2 distinct 10-minute windows (deep: >= 2 (LST hour, night) images of one
+  band, or >= 2 nights) is a multiple (multiplicity()).
 
 THE PORT. The algorithm is the approved research code - agent B's round-4 group_B.py (/lustre/gh/main/phase3/refactor_analysis/
 grouping_20261026/agent_B/group_B.py, md5 c0b652978ed7b7427946062858e4e8ad), its geometry (geom.py) and its error model
@@ -101,7 +102,7 @@ API
   GroupingState                     every ID issued so far (never reused), the assignments with each detection's fingerprint;
                                     save(dir) - one file, atomic; load(dir, tier, stokes, new=False) - no state REFUSES unless new
   fingerprints(det)                 (window key, band, catalog ra, dec, S/N) per detection
-  multiplicity(det, labels, tier)   distinct windows (10-minute) or nights (deep) of each detection's group
+  multiplicity(det, labels, tier)   distinct windows (10-minute) or (LST hour, night) images (deep) of each detection's group
   geometry and error model          frame_center, cdelt, lm, radec, shift_pixels, elevation_pa, detection_sigma, covariance,
                                     offset_en, mahalanobis
 det is a dict of equal-length numpy arrays (lib/catalog/grouping_inputs.py builds it from a run's tables): ra, dec (deg, the
@@ -1021,19 +1022,36 @@ def operating_point(tier, stokes):
 
 
 def multiplicity(det, labels, tier):
-    """per detection, the number of distinct windows (10-minute: key) or nights (deep) its group holds; a multiples-level
-    group with at least config catalog_grouping.MULTIPLE_MIN of them is a MULTIPLE"""
+    """per detection, how often its group was detected along the time axis; a multiples-level group with at least config
+    catalog_grouping.MULTIPLE_MIN of its unit is a MULTIPLE. The unit 'windows' (10-minute): the distinct windows (key) of the
+    group. The unit 'cells' (deep; Gregg 2026-09-05: "multi-epoch just means multiple detections along the time axis - adjacent
+    LST blocks or different nights and everything in between"; 2026-12-25): the distinct (LST hour, night) images of the band
+    that has the most of them, or the group's distinct nights over all its bands where they are more. Two hours of one night
+    in one band are two detections; two bands of one (LST hour, night) are one, and so are one band of one hour and another
+    band of the next hour of that night (each band was detected once)."""
     what, _ = _cfg().catalog_grouping.MULTIPLE_MIN[tier]
-    col = {'windows': 'key', 'nights': 'night'}[what]
-    labels = np.asarray(labels)
-    ul, li = np.unique(labels, return_inverse=True)
-    pairs = np.unique(np.c_[li, np.unique(np.asarray(det[col]), return_inverse=True)[1]], axis=0)
-    cnt = np.bincount(pairs[:, 0], minlength=len(ul))
+    ul, li = np.unique(np.asarray(labels), return_inverse=True)
+
+    def distinct(owner, n, *cols):
+        """of each of the ``n`` owners, how many different values of ``cols`` its detections have"""
+        codes = [np.unique(np.asarray(c), return_inverse=True)[1] for c in cols]
+        pairs = np.unique(np.column_stack([owner] + codes), axis=0)
+        return np.bincount(pairs[:, 0], minlength=n)
+    if what == 'windows':
+        return distinct(li, len(ul), det['key'])[li]
+    if what != 'cells':
+        raise GroupingRefused(f'grouping: catalog_grouping.MULTIPLE_MIN[{tier!r}] counts {what!r}, neither windows nor cells '
+                              f'- REFUSING')
+    cnt = distinct(li, len(ul), det['night'])
+    gb, bi = np.unique(np.column_stack([li, np.unique(np.asarray(det['band']), return_inverse=True)[1]]), axis=0,
+                       return_inverse=True)
+    bi = np.ravel(bi)
+    np.maximum.at(cnt, gb[:, 0], distinct(bi, len(gb), [str(x)[:3] for x in det['lst']], det['night']))
     return cnt[li]
 
 
 def is_multiple(det, labels, tier):
-    """per detection: True when its (multiples-level) group is a multiple (MULTIPLE_MIN windows / nights)"""
+    """per detection: True when its (multiples-level) group is a multiple (MULTIPLE_MIN of the tier's unit)"""
     _, nmin = _cfg().catalog_grouping.MULTIPLE_MIN[tier]
     return multiplicity(det, labels, tier) >= int(nmin)
 

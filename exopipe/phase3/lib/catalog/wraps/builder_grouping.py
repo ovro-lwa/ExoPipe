@@ -17,7 +17,7 @@ WHAT THE PATCHES CHANGE (EXOPIPE3_GROUPING_MODE=design-b; the hook object __GROU
   P1 association     the builder's per-band union-find (assoc_groups) -> the (identity, band) groups of the grouping, in the
                      builder's order (groups by first member, members in input order)
   P2 sigma-stack     the singleton gate's exemption "two or more (LST, date) instants" -> the member of a MULTIPLE (its
-                     multiples-level group holds MULTIPLE_MIN windows / nights): the one rule
+                     multiples-level group holds MULTIPLE_MIN windows, on the deep tier (LST hour, night) cells): the one rule
   P3, P4 names       source_id (and the members file's) -> the identity's display name (unique per Stokes: one page per
                      identity; a 10-minute identity's rows of several LSTs share it, and the cumulative joins them by name)
   P5 multi-integration -> the one rule's flag (multi_integration = the multiple flag; the instant / cell / span attributes of

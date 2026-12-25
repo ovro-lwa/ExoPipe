@@ -951,45 +951,7 @@ def describe_omission(om, rule):
 ONE_LEFT = 'BY RULE: a multiples source left with one detection, which the main page shows (the refactor chat 2026-12-22)'
 
 
-class SinglesTests:
-    """Why the builder left a detection of the version ``run`` off its main pages: grouping_stage.builder_outcomes of the
-    version's own builder records, read once per Stokes, with the test's values."""
-
-    def __init__(self, run):
-        self.run, self.got = run, {}
-
-    def why(self, S, cand):
-        """'<test> (<its values>)' for the cand_id of the version, or that no record names a test."""
-        from exopipe.phase3.lib.catalog import grouping_stage as GS
-        dirs, selected = ([os.path.join(self.run, name.format(S, t)) for t in ('sb', 'wb')]
-                          for name in ('source_catalogs_{}_{}', 'selected_{}_{}.csv'))
-        if S not in self.got:
-            try:
-                self.got[S] = GS.builder_outcomes(dirs, selected)
-            except (OSError, KeyError, ValueError) as e:
-                self.got[S] = f'{type(e).__name__}: {e}'
-        if isinstance(self.got[S], str):
-            return f'no record of a test for singles ({self.got[S]})'
-        what, key, _promotion = self.got[S].get(cand, ('unaccounted', None, ''))
-        band = key[1] if key else cand.split('_')[3]
-        if what == 'sigma-stack singleton':
-            r = self._record(dirs, f'{band}_sigma_stack_singleton_removed.csv', cand_id=cand)
-            return f'{what} (S/N {r.get("snr")}, limit {r.get("thr")} = 7 x the local noise ratio {r.get("sstack")})'
-        if what.startswith('7-8 sigma'):
-            r = self._record(dirs, f'{band}_sources_removed_gate78.csv', source_id=key[0], band=band)
-            return f'{what}: {r.get("gate_7_8")} (best S/N {r.get("best_snr")})'
-        if what.startswith('source below'):
-            r = self._record(dirs, f'{band}_sources_master.csv', source_id=key[0], band=band)
-            return f'{what} (best S/N {r.get("best_snr")})'
-        return f'no record of a test for singles (builder outcome: {what})'
-
-    @staticmethod
-    def _record(dirs, name, **want):
-        for p in (os.path.join(d, name) for d in dirs):
-            for r in SR._rows(p, tuple(want)) if os.path.isfile(p) else ():
-                if all(r[k] == v for k, v in want.items()):
-                    return r
-        return {}
+SinglesTests = SR.SinglesTests       # why the builder left a detection off the version's main pages
 
 
 def one_left_by_rule(result, approved, want, by_rule, why, served, new, run, cand_of):

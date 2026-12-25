@@ -156,11 +156,11 @@ def test_mode():
     check('mode: the ruled defaults (design-b, one-rule, multiples-level)', (m.grouping, m.rule, m.rungs, m.design_b) ==
           ('design-b', 'one-rule', 'multiples-level', True), m)
     check('mode: GROUPING, MULTIPLES_RULE and REPEAT_RUNGS are RULED (10-26 design; 10-27 one chain; the refactor chat\'s 11-04 '
-          'decisions under the 10-16 delegation: no multiples tables on any tier, repeat rungs at the multiples level)',
+          'decision under the 10-16 delegation: repeat rungs at the multiples level); MULTIPLES_TABLES the deep tier only (12-25)',
           'R-GREGG-20261026-GROUPING-DESIGN-B-APPROVED-IDENTITY-097-MULTIPLES-085-DEEPV-IDENTITY-ONLY-PREVIEW-THEN-REFACTOR'
           in str(CFG.ruled('catalog_grouping.GROUPING'))
           and 'R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER' in str(CFG.ruled('catalog_grouping.MULTIPLES_RULE'))
-          and 'R-REFACTOR-20261104-NO-MULTIPLES-TABLES-ANY-TIER' in str(CFG.ruled('catalog_grouping.MULTIPLES_RULE'))
+          and 'R-GREGG-20261225-THIRTEEN-ANSWERS' in str(CFG.ruled('catalog_grouping.MULTIPLES_TABLES')) and g.MULTIPLES_TABLES == ('deep',)
           and CFG.ruled('catalog_grouping.REPEAT_RUNGS') == ('R-REFACTOR-20261104-REPEAT-RUNGS-MULTIPLES-LEVEL',),
           [CFG.ruled(f'catalog_grouping.{k}') for k in ('GROUPING', 'MULTIPLES_RULE', 'REPEAT_RUNGS')])
     keep = (g.GROUPING, g.MULTIPLES_RULE, g.REPEAT_RUNGS)

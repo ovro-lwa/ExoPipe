@@ -180,7 +180,7 @@ def all_nights(F, night_rows=0):
     par = os.path.join(F, '_parents')
     os.makedirs(par, exist_ok=True)
     meta = dict(preflight=dict(parent_dir=par), fitpos=dict(copies={'master_catalog.csv': cat}),
-                merge=dict(size_rule=dict(rule='size-axis')))
+                multiples=dict(copies={'master_catalog.csv': cat}), merge=dict(size_rule=dict(rule='size-axis')))
     for s in INC.NIGHT_STAGES:
         write_rec(F, f'{LABEL}.{s}', **meta.get(s, {}))
     for K in CFG.catalog.DEEP_ASSOC_KEYS:
@@ -292,6 +292,21 @@ def test_the_gate_checks_each_part_of_the_frozen_state():
         # a night of the all-nights pass: the gate names its image rows (the view unit ends no-input when the view holds no
         # other row, and refuses a partial overlap: test_the_view_...)
         assert gate(fresh('g1n', night_rows=1), out)['in_frozen'] == [[LST, '46MHz', 'V', NIGHT]]
+        # D-I2: the stage `multiples` as the configuration has it: done with the multiples' own tables, no-input without
+        g = CFG.catalog_grouping
+        F = fresh('g1m')
+        write_rec(F, f'{LABEL}.multiples', status='no-input')
+        assert f'{LABEL}.multiples no-input' in raises(record.Refusal, gate, F, out)
+        with Patch((g, 'MULTIPLES_TABLES', ())):
+            gate(F, out)
+            assert f'{LABEL}.multiples done' in raises(record.Refusal, gate, fresh('g1n'), out)
+        # ... the grouping's input: the catalog of `multiples`, not that of fitpos
+        F = fresh('g1c')
+        more = os.path.join(F, '_copies', 'with_the_multiples.csv')
+        wcsv(more, CAT_HDR, [[f'VD_{LST}_{OTHER}_46MHz_0000', LST, '46MHz', 'V', OTHER, '60.0', '40.0', '9.0'],
+                             [f'VT_{LST}_{OTHER}_46MHz_00030004', LST, '46MHz', 'V', OTHER, '61.0', '40.0', '6.0']])
+        write_rec(F, f'{LABEL}.multiples', copies={'master_catalog.csv': more})
+        assert gate(F, out)['selection'] == more
         # D-I2: a unit of the pass not done
         F = fresh('g2')
         write_rec(F, f'{LABEL}.conform', status='refused')
@@ -1083,16 +1098,20 @@ class _FakeNight:
 
     def __init__(self, run, out, rows):
         self.run, self.out, self.rows, self.ran = run, out, rows, 0
+        self.stages = tuple(s for s in INC.NIGHT_STAGES if s not in INC.LOCKED_STAGES)
+        self.args, self.refuse = argparse.Namespace(), None
         self.chain = type('C', (), {'reload': lambda self_: None})()
 
     def execute(self):
-        self.ran += 1
+        self.ran += self.stages != INC.LOCKED_STAGES
         cat = os.path.join(self.out, '_copies', 'master_catalog.csv')
         wcsv(cat, CAT_HDR, self.rows)
         wcsv(os.path.join(self.out, 'frame_beam_bmaj.csv'), BEAM_HDR, sorted({('V', r[1], r[2], r[4], '0.5') for r in self.rows}))
-        for s in INC.NIGHT_STAGES:
+        for s in self.stages:
             with self.run.unit(f'{LABEL}.{s}') as u:
-                if s == 'fitpos':
+                if s == self.refuse:
+                    u.refuse(f'{s} refused (the test)')
+                if s in ('fitpos', 'multiples'):
                     u.meta['copies'] = {'master_catalog.csv': cat}
                 u.add_output(cat, 'night_catalog', test=False)
 
@@ -1104,7 +1123,7 @@ class _Item:
     fail: the Stokes whose grouping refuses. deltas: [(night, nights, before)] of every delta build of V_sb."""
 
     def __init__(self, F):
-        self.F, self.fail, self.deltas, self.removed = F, (), [], {}
+        self.F, self.fail, self.deltas, self.removed, self.refuse = F, (), [], {}, None
 
     def group(self, det, tier, S, out, state, label, inputs, group_mode=None, new_state=False, check=None,
               reserved_names=None):
@@ -1146,6 +1165,7 @@ class _Item:
 
         def night_run(args, run, st, view):
             self.night = _FakeNight(run, out, rows)
+            self.night.refuse = self.refuse
             return self.night
         from exopipe.phase3.core import validate
         real = validate.run
@@ -1183,6 +1203,18 @@ def test_the_item_commits_both_stokes_with_the_registry_row_holds_earlier_remova
     assert INC.nights_registered(F, tie) == [(LST, N, os.path.realpath(o))]
     assert it.deltas == [(N, [os.path.realpath(o)], [], [])], it.deltas
     S0, R0 = _files(state), open(os.path.join(F, INC.PER_HOUR, INC.NIGHTS), 'rb').read()
+    # the stage `multiples` looks for the repeat among the all-nights pass's detections and those of the nights appended before,
+    # under the items' lock; refused, nothing is grouped
+    cat_of = lambda d: INC.stage_catalog(d, LABEL)                                                          # noqa: E731
+    beam_of = lambda d: os.path.join(d, 'frame_beam_bmaj.csv')                                              # noqa: E731
+    assert it.night.args.deep_earlier == [(cat_of(F), beam_of(F))] and cat_of(F) == INC.selection_catalog(F, LABEL)
+    it.refuse = 'multiples'
+    r = it.run(o1, N1, rows[N1])
+    assert it.night.args.deep_earlier == [(cat_of(F), beam_of(F)), (cat_of(os.path.realpath(o)), beam_of(os.path.realpath(o)))]
+    assert ('multiples', 'refused') in _units(r) and not [x for x in _units(r) if x[0].startswith('night.group')] \
+        and r.exit_code() == 2 and _files(state) == S0, _units(r)
+    it.refuse = None
+    shutil.rmtree(o1)
     # night N+1, its grouping of V refusing after I's succeeded: F's state and the registry byte-identical to before
     it.fail = ('V',)
     r = it.run(o1, N1, rows[N1])

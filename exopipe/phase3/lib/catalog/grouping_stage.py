@@ -55,7 +55,7 @@ WHERE IT RUNS
              tables (report: what remains).
 PRODUCTS (per Stokes S, directory grouping_<S>/ of the stage's output)
   detections.csv   one row per detection of the input (DET_COLS): its catalog fingerprint, identity and multiples-level IDs and
-                   display names, the multiples group's multiplicity (10-minute windows / deep nights) and multiple flag
+                   display names, the multiples group's multiplicity (10-minute windows / deep images) and multiple flag
   identities.csv   one row per identity (IDENT_COLS): its multiples-level link, counts, bands, best detection, name position
   multiples.csv    one row per multiples-level group (MULT_COLS): its identities, counts, multiplicity, multiple flag
   summary.json     the module's run summary + the inputs and the mode;   events.jsonl  this run's events (grouping.append_events)

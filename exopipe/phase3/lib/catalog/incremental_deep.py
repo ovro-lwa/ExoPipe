@@ -24,7 +24,8 @@ One invocation takes ONE item; --out is the night's own directory (default catal
         D-I1  catalog_grouping.GROUPING is design B and catalog_conform.MODE is 'check' (the frozen records exist only under
               design B; the pulsar evidence only under 'check');
         D-I2  the all-nights pass finished: its records preflight .. select, group I and V and associate of every key are
-              done (associate: or no-input);
+              done (associate: or no-input), its stage `multiples` done when the multiples have bright-source tables of their
+              own (catalog_grouping.MULTIPLES_TABLES) and no-input when not;
         D-I3  its grouping tables are unchanged (the sha1 its group records recorded) and its grouping state exists;
         D-I4  a frozen record of every key with selected rows, built on that grouping table (sha1), tier deep, at the
               runner's record version (FROZEN_VERSION 5: the record holds every detection the build did not serve, which the
@@ -62,9 +63,13 @@ One invocation takes ONE item; --out is the night's own directory (default catal
   <label>.preflight .. <label>.select   THE NIGHT PASS (deep_chain.DeepRun night mode: --deep-night, --deep-frozen-from,
         --deep-view): the full chain's stages on the night's rows only, read through the view, with the all-nights pass's
         parent snapshot; the pulsar stage adds the frozen evidence (no verdict for it). A merge with no row ends no-input.
+        Its last two stages (LOCKED_STAGES) run under the items' lock: `multiples` (the multiples' own bright-source tables,
+        lib/catalog/multiples_tables.py) finds the repeat of this night's detections among the all-nights pass's, those of
+        every night appended before and its own. A detection of an earlier night that has its repeat only in this one stays
+        removed until the next all-nights pass (ruling (1)).
   <label>.night.group.I, .group.V   the INCREMENTAL grouping (grouping_stage.run_group, mode incremental) of every
-        detection: the all-nights pass's fitted catalog, every night appended before (the registry, in its order) and this
-        night's, I first (THE NAMING RULE), into a copy of the all-nights pass's state (both Stokes' state files and event
+        detection: the all-nights pass's catalog (the select stage's input), every night appended before (the registry, in its
+        order) and this night's, I first (THE NAMING RULE), into a copy of the all-nights pass's state (both Stokes' state files and event
         logs, <night directory>/_side/group_state). The tables go to the night directory (grouping_<S>/), never F's (D-I3
         stays true). Only when both units end done are I, V and the registry row committed together under the lock
         (commit_grouping: a commit record F/_per_hour/commit_pending.json, rolled forward by the next holder of the lock
@@ -83,7 +88,7 @@ One invocation takes ONE item; --out is the night's own directory (default catal
         the grouping tables, per key the catalog directory, its builder_delta.json (sha1) and its content-test counts, the
         keys refused (D-I7) and the inputs (delta_inputs) - what the pages read. A rerun whose inputs and delta records are
         unchanged ends skipped-valid without building.
-The grouping, the delta builds and the record of one item hold F/_per_hour/<NIGHT_LOCK> (an item of another hour waits up to
+LOCKED_STAGES, the grouping, the delta builds and the record of one item hold F/_per_hour/<NIGHT_LOCK> (an item of another hour waits up to
 catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S, then refuses).
 AN ITEM RUN AGAIN: without --resume the gate REFUSES a night directory holding done units of an earlier attempt and a night
 the registry already holds from this directory. With --resume (the chain line passes it): a night the registry holds from this
@@ -106,7 +111,8 @@ STAGE_VIEW = 'night.view'
 STAGE_GROUP = 'night.group'
 STAGE_DELTA = 'night.delta'
 STAGE_RECORD = 'night.record'
-NIGHT_STAGES = ('preflight', 'harvest', 'merge', 'pulsars', 'conform', 'fitpos', 'select')   # the night pass (DeepRun)
+NIGHT_STAGES = ('preflight', 'harvest', 'merge', 'pulsars', 'conform', 'fitpos', 'multiples', 'select')   # the night pass (DeepRun)
+LOCKED_STAGES = ('multiples', 'select')  # of them, those run under the items' lock: they stand on the nights appended before
 GATE_RECORD = 'frozen_state.json'        # in the night directory: the frozen state the night stood on
 VIEW_DIR = os.path.join('_side', 'night_view')
 VIEW_REFUSED = os.path.join('_side', 'night_view_cells_refused.json')   # the view's D-I11 cell refusals [[cell, reason]]
@@ -294,9 +300,18 @@ def view_image_keys(view, label):
                                                                                            DB.IMAGES))}
 
 
+def stage_catalog(d, label):
+    """The catalog the selection and the grouping of the deep pass in ``d`` read (deep_chain sel_pred): the copy the stage
+    `multiples` recorded when it is done, else the fitpos stage's; None when neither names one."""
+    for stage in ('multiples', 'fitpos'):
+        r = _load(d, f'{label}.{stage}')
+        if stage == 'fitpos' or r.get('status') == 'done':
+            return ((r.get('meta') or {}).get('copies') or {}).get('master_catalog.csv')
+
+
 def selection_catalog(F, label):
-    """The all-nights pass's fitted catalog (the grouping's input: the fitpos record's copy, deep_chain._group_one)."""
-    src = ((_load(F, f'{label}.fitpos').get('meta') or {}).get('copies') or {}).get('master_catalog.csv')
+    """The all-nights pass's catalog the grouping read (stage_catalog); REFUSES without one."""
+    src = stage_catalog(F, label)
     if not src:
         raise _rec().Refusal(f'D-I2 the fitpos record of {F} names no fitted catalog copy. {FIRST_RUN}')
     return src
@@ -310,6 +325,7 @@ def frozen_state(lst, night, label, F, out, cfg=None):
     from exopipe.phase3.lib.catalog import conform_check as CC
     from exopipe.phase3.lib.catalog import delta_build as DB
     from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import multiples_tables as MT
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
     try:
         m = GS.mode(cfg)
@@ -323,12 +339,15 @@ def frozen_state(lst, night, label, F, out, cfg=None):
     if not os.path.isdir(F):
         raise rec.Refusal(f'D-I2 no all-nights deep pass at {F}. {FIRST_RUN}')
     keys = list(cfg.catalog.DEEP_ASSOC_KEYS)
+    tables_on = MT.active(cfg)
     want = ([f'{label}.{s}' for s in NIGHT_STAGES] + [f'{label}.group.{S}' for S in ('I', 'V')]
             + [f'{label}.associate.{K}' for K in keys])
     bad = []
     for name in want:
         st = _load(F, name).get('status')
         ok = st == 'done' or (st == 'no-input' and name.startswith(f'{label}.associate.'))
+        if name == f'{label}.multiples':
+            ok = st == ('done' if tables_on else 'no-input')
         if not ok:
             bad.append(f'{name} {st or "unrecorded"}')
     if bad:
@@ -400,12 +419,13 @@ def frozen_state(lst, night, label, F, out, cfg=None):
     tie = grouping_tie(tables)
     regd = nights_registered(F, tie)
     # D-I8, read now (data_decisions.csv): the all-nights pass's fitted catalog and image table, and every registered night
-    # (this one included, and this night's own directory when not registered yet): its fitted catalog (the grouping input)
-    # and its selected rows of each key (the delta builds' input)
+    # (this one included, and this night's own directory when not registered yet): its catalog (the grouping input), the
+    # detections the multiples' tables may add to it and its selected rows of each key (the delta builds' input)
     nds = [d for _L, _n, d in regd] + ([_real(out)] if _real(out) not in {d for _L, _n, d in regd} else [])
     files = [src]
     for d in nds:
-        files.append(((_load(d, f'{label}.fitpos').get('meta') or {}).get('copies') or {}).get('master_catalog.csv'))
+        files.append(stage_catalog(d, label))
+        files.append(((_load(d, f'{label}.conform').get('meta') or {}).get('copies') or {}).get(MT.POOL))
         files += [os.path.join(d, DB.SELECTED.format(key=K)) for K in keys]
     excl = {(r['lst'], r['band'], (r['date'] or '')[:10]) for p in dict.fromkeys(files) if p for r in _rows(p)
             if EX.is_excluded(r['lst'], r['band'], (r['date'] or '')[:10])}
@@ -580,9 +600,18 @@ def _night_args(args, st, view):
 
 
 def night_run(args, run, st, view):
-    """The DeepRun of the night pass (night mode), its stages NIGHT_STAGES."""
+    """The DeepRun of the night pass (night mode), its stages those before the items' lock (locked_run: the others)."""
     from exopipe.phase3.lib.catalog import deep_chain as DC
-    return DC.DeepRun(_night_args(args, st, view), run, NIGHT_STAGES)
+    return DC.DeepRun(_night_args(args, st, view), run, tuple(s for s in NIGHT_STAGES if s not in LOCKED_STAGES))
+
+
+def locked_run(d, run, label, earlier):
+    """The night pass's LOCKED_STAGES on the [(dir, catalog, beams)] ``earlier`` read under the items' lock; True when each
+    ended done (or no-input: no multiples' tables here)."""
+    d.args.deep_earlier = [x[1:] for x in earlier]
+    d.stages = LOCKED_STAGES
+    d.execute()
+    return all(_status(run, f'{label}.{s}')[0] in ('done', 'no-input', 'skipped-valid') for s in LOCKED_STAGES)
 
 
 def _status(run, name):
@@ -598,24 +627,26 @@ def nights_lock(F, wait_s, what):
     return GS._Lock(os.path.join(F, PER_HOUR, NIGHT_LOCK), f'per-hour deep item {what}', wait_s=wait_s)
 
 
-def night_inputs(st, out, label):
-    """[(dir, fitted catalog, beams)] of the frozen pass, every night appended before and this night, in that order."""
+def earlier_inputs(st, out, label):
+    """[(dir, catalog, beams)] of the frozen pass and every night appended before this one, in that order."""
     F = st['frozen_from']
     out_ = [(F, st['selection'], os.path.join(F, 'frame_beam_bmaj.csv'))]
     for _L, _n, d in st['nights_before']:
         if d == _real(out):
             continue
-        r = _rec().load_record(d, 'catalog', f'{label}.fitpos') or {}
-        src = ((r.get('meta') or {}).get('copies') or {}).get('master_catalog.csv')
-        if r.get('status') not in ('done', 'no-input') or not src:
+        src = stage_catalog(d, label)
+        if _load(d, f'{label}.fitpos').get('status') not in ('done', 'no-input') or not src:
             raise _rec().Refusal(f'the night appended before from {d} holds no done fitpos record with its catalog copy')
         out_.append((d, src, os.path.join(d, 'frame_beam_bmaj.csv')))
-    src = ((_rec().load_record(out, 'catalog', f'{label}.fitpos') or {}).get('meta') or {}).get('copies', {}).get(
-        'master_catalog.csv')
+    return out_
+
+
+def own_input(out, label):
+    """(dir, catalog, beams) of this night (its stages `multiples` and `select` have run)."""
+    src = stage_catalog(out, label)
     if not src:
         raise _rec().Refusal(f'the night pass in {out} recorded no fitted catalog copy (fitpos)')
-    out_.append((_real(out), src, os.path.join(out, 'frame_beam_bmaj.csv')))
-    return out_
+    return _real(out), src, os.path.join(out, 'frame_beam_bmaj.csv')
 
 
 def state_names():
@@ -713,6 +744,7 @@ def _group(run, st, out, label, ins, state):
     frozen state (copy_state; commit_grouping places it). Returns {S: (table, sha1)} or None (a unit did not end done)."""
     from exopipe.phase3.lib.catalog import delta_build as DB
     from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import multiples_tables as MT
     from exopipe.phase3.lib.catalog import tests_grouping as TG
     side = os.path.join(out, '_side', 'group_input')
     os.makedirs(side, exist_ok=True)
@@ -737,7 +769,8 @@ def _group(run, st, out, label, ins, state):
                 paths, summ, _res = GS.run_group(
                     det, 'deep', S, out, state, u.name, dict(master_catalog=det_csv, frame_beam=beam_csv),
                     group_mode='incremental', new_state=False,
-                    check=lambda pp, S=S: TG.failures(pp, tier='deep', stokes=S, input=det_csv),
+                    check=lambda pp, S=S: TG.failures(pp, tier='deep', stokes=S, input=det_csv) + MT.failures(
+                        pp['detections'], ins[-1][1], S),      # this night's own rows: an earlier night's verdict stands
                     reserved_names=reserved.get(S))
             except GS.StageRefusal as e:
                 u.refuse(f'incremental grouping {S}: {e}')
@@ -971,7 +1004,7 @@ def run(args, run, epochs):
         if s == 'no-input':
             print(f'catalog --tier deep --incremental {lst}_{night}: no row of the night ({why})', file=sys.stderr)
             return rec.EXIT_NO_INPUT
-        if any(_status(run, f'{label}.{x}')[0] not in ('done', 'no-input', 'skipped-valid') for x in NIGHT_STAGES):
+        if any(_status(run, f'{label}.{x}')[0] not in ('done', 'no-input', 'skipped-valid') for x in d.stages):
             return None
     # 4. THE GROUPING and 5. THE DELTA BUILDS, one item at a time
     with contextlib.ExitStack() as held:
@@ -988,7 +1021,7 @@ def run(args, run, epochs):
                 print(f'catalog --tier deep --incremental {lst}_{night}: the unfinished grouping commit of {rolled} rolled '
                       f'forward', file=sys.stderr)
             st = frozen_state(lst, night, label, F, out, cfg)   # D-I8 and the rest again, in both paths, after any wait
-            ins = None if st['grouped'] else night_inputs(st, out, label)
+            earlier = None if st['grouped'] else earlier_inputs(st, out, label)
         except (rec.Refusal, rec.NoInput, GS.StageRefusal) as e:
             with run.unit(f'{label}.{STAGE_GROUP}.I', tier='deep', stage=STAGE_GROUP) as u:
                 u.refuse(f'the frozen state read again under the items\' lock: {e}')
@@ -998,9 +1031,12 @@ def run(args, run, epochs):
                 u.refuse(f'D-I9 the registry took the night {night} of {lst} from this directory while the item ran')
             return None
         if not st['grouped']:
+            if not locked_run(d, run, label, earlier):
+                return None
             # the night is grouped on a copy of F's state; I, V and the registry row are committed together, only when
             # both Stokes ended done (any other exit leaves F as it was)
             try:
+                ins = earlier + [own_input(out, label)]
                 copy_, before = copy_state(st['grouping_state'], out)
             except (rec.Refusal, OSError) as e:
                 with run.unit(f'{label}.{STAGE_GROUP}.I', tier='deep', stage=STAGE_GROUP) as u:

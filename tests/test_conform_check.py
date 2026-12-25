@@ -266,6 +266,8 @@ class Run:
             os.makedirs(d, exist_ok=True)
         self.W = WCS(frame_header(NIGHTS[0], 0)).celestial
         self.cutset, self.notes, self.excluded = set(), {}, set()
+        self.multi, self.multi_notes, self.asked = set(), {}, []        # the multiples' tables: their cuts, notes and calls
+        self.tables = {f'deep_{S}-multi_{SC}' for S in 'IV'} | {f'deep_V-multi_{SC}_el30-90'}
         self.qa3 = {d: 500 + k for k, d in enumerate(NIGHTS)}
         self.weights()
         self.track = RR.jupiter_track(LST, os.path.join(self.base, 'coadd_final', 'weights.csv'))
@@ -355,10 +357,21 @@ def deps(run, beam=0.2, LOC=None):
         def removals(st, b, parents, noise, beam_, ra, dec, elev=None, phase_centre=None, band_elev=None):
             assert band_elev is not None and len(band_elev) == len(ra)
             assert noise is not None and noise > 0 and beam_ == 0.2 and elev is not None and len(elev) == len(ra)
-            cuts = {(round(c[0], 9),) + c[1:] for c in run.cutset}
+            multi = st.endswith('-multi')       # the tables of sources detected more than once: what they cut, run.multi
+            run.asked.append((st, b, len(ra)))
+            cuts = {(round(c[0], 9),) + c[1:] for c in (run.multi if multi else run.cutset)}
             keys = [(round(float(noise), 9), round(float(a), 5), round(float(d), 5)) for a, d in zip(ra, dec)]
             cut = np.array([k in cuts for k in keys])
-            return cut, [run.notes.get(k[1:], 'table: synthetic cut' if c else '') for k, c in zip(keys, cut)]
+            notes = run.multi_notes if multi else run.notes
+            return cut, [notes.get(k[1:], 'table: synthetic cut' if c else '') for k, c in zip(keys, cut)]
+
+        @staticmethod
+        def tables():
+            return run.tables
+
+        @staticmethod
+        def _bands(el, n):
+            return ['el30-90' if e >= 30 else 'el0-30' for e in el[:n]]
     return lambda: dict(G=FakeG(beam), LOC=LOC, PCT=PCT, excluded=lambda l, b, d: d in run.excluded)
 
 
@@ -1744,6 +1757,142 @@ def test_v_size_limits():
               and sum(CC.is_restored(x['cand_id']) for x in kept) == 1 - want and cr[0], (res, okc, sorted(f), cres, rem, rep, cr))
 
 
+def test_multiples_pool():
+    """The detections the singles' bright-source table ALONE removes, judged by the table of sources detected more than once
+    (multiples_tables.Pool): those it keeps are written to multiples_table_pool.csv as catalog rows - a row the search's table
+    removed (<S>T_ ID) and one the judge-again's removes (its own ID) - with the table that judged them; the catalog, the removed
+    rows and the judge-again's report are what they are without the pool. Left out: |S/N| below catalog_fork.SNR_MIN, a row
+    the multiples' table cuts or keeps by its pulsar exemption, one another rule removes too, a frame removed today, the size /
+    axis rule, a row on a row line and one the pulsar stage has judged. Switched off, nothing is written; a band
+    without a table refuses."""
+    import source_localization as LOC
+    from exopipe.phase3.lib.catalog import multiples_tables as MT
+    tabs = lambda r: [z for z in r.att['V'].ledger if z['veto_reason'] == 'table']                      # noqa: E731
+    at = lambda r, z: r.sky(int(z['pix_x']), int(z['pix_y']))                                           # noqa: E731
+
+    def build(name):
+        r = fresh(name)
+        t = tabs(r)
+        t[0]['snr'] = 4.99                                              # night 0: below the V minimum of 5
+        r.multi.add((tblnoise(1),) + at(r, t[1]))                       # night 1: the multiples' table cuts it too
+        r.multi_notes[at(r, t[2])] = 'table-exempt: pulsar'             # night 2: kept only as a pulsar's
+        f3 = [z for z in r.att['V'].ledger if z['final'] == 1 and z['date'] == NIGHTS[3]]
+        r.cutset.add((tblnoise(3),) + at(r, f3[0]))                     # night 3: a served row the table cuts today
+        r.excluded = {NIGHTS[4]}                                        # night 4: its frame excluded since
+        t[5].update(axis_excess=1.3, size_verdict='axis-ratio')         # night 5: longer than the size / axis rule allows
+        r.write()
+        adopt(r)
+        return r, t, f3
+
+    r, t, f3 = build('pool_on')
+    ok, f, res = run_check(r)
+    rows = CC._rows(os.path.join(r.U, MT.POOL)) if ok else []
+    kept, rem, rep = _ja_outputs(r) if ok else ([], [], [])
+    served = next(c['cand_id'] for c in r.cat if (float(c['ra']), float(c['dec'])) == at(r, f3[0]))
+    new = f'VT_{LST}_{NIGHTS[3]}_{SC}_' + f"{int(t[3]['pix_x']):04d}{int(t[3]['pix_y']):04d}"
+    check("the pool: of the rows only the singles' table removes, the two the multiples' table keeps - a search's row as VT_, a "
+          "served row under its own ID - with the table of their elevation band; the others left out, each for its reason",
+          ok and {x['cand_id']: x['pool_source'] for x in rows} == {served: 'judge-again', new: 'search'}
+          and {x['multiples_table'] for x in rows} == {f'deep_V-multi_{SC}_el30-90'} and res['multiples_pool'] == 2
+          and all(x['singles_note'] and 'detected more than once' in x['conform_note'] for x in rows),
+          (ok, sorted(f), res, rows))
+    x = next((x for x in rows if x['cand_id'] == new), {})
+    check('the pool: a row of the search carries its ledger row (S/N, peak, position of its pixel) in the catalog\'s columns',
+          x and (float(x['ra']), float(x['dec'])) == at(r, t[3]) and float(x['snr']) == 7.5 and x['date'] == NIGHTS[3]
+          and x['fp_prediction'] and set(kept[0]) <= set(x), x)
+    check("the pool judges with the multiples' table of the Stokes only what may join: the rows of nights 0, 4 and 5 never "
+          "asked", sum(n for st, _b, n in r.asked if st == 'V-multi') == 4
+          and not any(st == 'I-multi' for st, _b, _n in r.asked), r.asked)
+    keep = CFG.catalog_grouping.MULTIPLES_TABLES
+    try:
+        CFG.catalog_grouping.MULTIPLES_TABLES = ()
+        r2, _t, _f = build('pool_off')
+        ok2, f2, res2 = run_check(r2)
+        k2, m2, j2 = _ja_outputs(r2) if ok2 else ([], [], [])
+        body = lambda q: [[v for k, v in x.items() if k != 'attempt'] for x in q]                       # noqa: E731
+        check("the pool changes nothing of the check's own outputs: the catalog, the removed rows and the judge-again's report "
+              'as without it, the served row still removed by the table',
+              ok2 and (body(k2), body(m2), body(j2)) == (body(kept), body(rem), body(rep)) and served in {x['cand_id'] for x in rem}
+              and not os.path.exists(os.path.join(r2.U, MT.POOL)) and res2['multiples_pool'] == 0, (ok2, sorted(f2), res2))
+        open(os.path.join(r2.U, MT.POOL), 'w').write('of an earlier pass\n')
+        shutil.copy(r2.merged, os.path.join(r2.U, 'master_catalog.csv'))
+        ok2 = run_check(r2)[0]
+        check('switched off, the pool of an earlier pass is removed', ok2 and not os.path.exists(os.path.join(r2.U, MT.POOL)), ok2)
+    finally:
+        CFG.catalog_grouping.MULTIPLES_TABLES = keep
+    r, _t, _f = build('pool_missing')
+    r.tables.clear()
+    CC._deps, CC.cell_base = deps(r), lambda cell, roots_csv=None: r.base
+    stage_record(r)
+    try:
+        why = CC.check(r.U, r.man, LABEL, merged=r.merged, **QUIET)
+    except CC.Refused as e:
+        why = e.reason
+    check("a band without a table for sources detected more than once refuses (it would keep every detection)",
+          f'no bright-source table deep_V-multi_{SC}' in str(why) and not os.path.exists(os.path.join(r.U, MT.POOL)), why)
+
+    def limits(name, old, f=lambda t: None):
+        """The pool of an attempt of the superseded Stokes V product (``old``) or the configured one: a row of the search over the
+        limits by its size (night 0), one by its axis ratio (night 1), one within them (night 2); a served row the table cuts
+        today over them (night 3) and one within (night 4)."""
+        r = fresh(name)
+        if old:
+            _superseded(r.att['V'])
+        t = tabs(r)
+        _over(t[0], eff=1.9); _over(t[1], axis=2.6); _over(t[2], eff=1.6)                               # noqa: E702
+        for k, eff in ((3, 1.9), (4, 1.6)):
+            z = first(r.att['V'], lambda x: x['final'] == 1 and x['date'] == NIGHTS[k])
+            _over(z, eff=eff)
+            r.cutset.add((tblnoise(k),) + at(r, z))
+        f(t)
+        r.write()
+        adopt(r)
+        return r
+    got = {}
+    for old in (True, False):
+        r = limits(f'pool_vlim_{old}', old)
+        ok, f, res = run_check(r)
+        rows = CC._rows(os.path.join(r.U, MT.POOL)) if ok else []
+        got[old] = (ok, sorted(f), collections.Counter((x['date'], x['pool_source']) for x in rows))
+    every = collections.Counter({**{(d, 'search'): 1 for d in NIGHTS}, (NIGHTS[3], 'judge-again'): 1, (NIGHTS[4], 'judge-again'): 1})
+    over = collections.Counter({(NIGHTS[0], 'search'): 1, (NIGHTS[1], 'search'): 1, (NIGHTS[3], 'judge-again'): 1})
+    check('the pool of an attempt searched under the superseded Stokes V product: the three rows over the limits of 2026-12-25 by '
+          'their recorded values are not in it, those within them are; under the configured product its own verdicts stand',
+          got[True] == (True, [], every - over) and got[False] == (True, [], every), got)
+    r = limits('pool_vlim_no_value', True, lambda t: t[2].update(size_thr=''))
+    CC._deps, CC.cell_base = deps(r), lambda cell, roots_csv=None: r.base
+    stage_record(r)
+    try:
+        why = CC.check(r.U, r.man, LABEL, merged=r.merged, **QUIET)
+    except CC.Refused as e:
+        why = e.reason
+    check('a row of the pool without its recorded values refuses, named: the limits cannot judge it',
+          'cannot be judged again' in str(why) and f'{LST} {SC} {NIGHTS[2]}' in str(why), why)
+
+    r = _ja_build('pool_line', NIGHTS[0], next(c for c in _ja_cases() if c[0] == 'rowline')[2], True)
+    line = [z for z in r.att['V'].ledger if z['date'] == NIGHTS[0] and z['final'] == 1][2:]     # after night 0's two finals
+    for z in line:
+        r.cutset.add((tblnoise(0),) + at(r, z))                         # the line's finals, under the table too
+    ok, f, res = run_check(r)
+    rows = CC._rows(os.path.join(r.U, MT.POOL)) if ok else []
+    check('the pool: the five served rows of a row line are not in it (the line removes them before the table), the six table rows are',
+          ok and res['judged_again'] == len(line) == 5 and len(rows) == len(NIGHTS) and {x['pool_source'] for x in rows} == {'search'},
+          (ok, sorted(f), res, [(x['cand_id'], x['pool_source']) for x in rows]))
+
+    r, _px = psr_run('pool_psr', 0.0)       # the pulsar stage gives a table row back: its verdict stands
+    r.write()
+    st = _stage(r, LOC)
+    ok, f, res = _check(r)
+    rows = CC._rows(os.path.join(r.U, MT.POOL)) if ok else []
+    back = [x for x in CC._rows(os.path.join(r.U, 'master_catalog.csv')) if CC.is_restored(x['cand_id'])] if ok else []
+    check('the pool: a table row the pulsar stage restored is in the catalog, not in the pool, and is not judged again',
+          ok and st['restored'] == 1 and len(back) == 1 and rows
+          and sum(n for st_, _b, n in r.asked if st_ == 'V-multi') == len(rows)
+          and not {(x['date'], x['ra'], x['dec']) for x in back} & {(x['date'], x['ra'], x['dec']) for x in rows},
+          (st, ok, sorted(f), back, len(rows)))
+    shutil.rmtree(ADOPT, ignore_errors=True)
+
+
 def _served_dir(d, cat=(), removed=(), selected=None, sources=(), drop=()):
     """A served deep run at ``d``: master_catalog.csv (the cand_ids ``cat``), master_catalog_removed.csv (``removed``:
     (cand_id, removal_reason)), selected_<key>.csv ({key: cand_ids}) and the members / survivors files of ``sources``
@@ -2496,6 +2645,7 @@ def main():
         test_left_out()
         test_judge_again()
         test_v_size_limits()
+        test_multiples_pool()
         test_served_state()
         test_judge_again_served()
         test_pulsar_stage_adopted_in_place()
