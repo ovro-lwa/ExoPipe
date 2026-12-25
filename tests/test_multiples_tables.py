@@ -227,7 +227,11 @@ def world(name):
                                                       dict(det('i2', 10.1, N2, stokes='I', snr='8'), **more('deep_I-multi_46MHz'))])
     bc = ['stokes', 'lst', 'band', 'date', 'bmaj_deg']
     beams = wcsv(f'{d}/beams.csv', bc, [dict(stokes=S, lst='05h', band='46MHz', date=n, bmaj_deg='0.5') for S in 'IV' for n in (N1, N2)])
-    before = (wcsv(f'{d}/before.csv', COLS + POS, fitted([det('old', 90.1, N3, lst='07h')])),
+    os.makedirs(f'{d}/before')                              # an earlier pass: its catalog, and what became of its pool beside it
+    wcsv(f'{d}/before/{MT.RECORD}', MT.RECORD_COLS, [dict(det(c, ra, n, lst='07h', stokes=S), outcome=o) for c, ra, n, S, o in (
+        ('V_z', 80.1, N3, 'V', MT.NO_PARTNER), ('V_c', 30.0, N3, 'V', MT.NO_REPEAT), ('V_in', 30.1, N3, 'V', MT.READMITTED),
+        ('V_e', 90.2, N1, 'V', MT.NO_PARTNER), ('V_o1', 120.0, N3, 'V', MT.NO_PARTNER), ('V_o2', 120.1, N1, 'V', MT.NO_PARTNER), ('I_a', 10.1, N3, 'I', MT.NO_PARTNER))])
+    before = (wcsv(f'{d}/before/master_catalog.csv', COLS + POS, fitted([det('old', 90.1, N3, lst='07h')])),
               wcsv(f'{d}/before_beams.csv', bc, [dict(stokes='V', lst='07h', band='46MHz', date=N3, bmaj_deg='0.5')]))
     return d, src, pool, beams, before
 
@@ -253,8 +257,8 @@ def test_the_stage_writes_the_catalog_and_its_record():
     d, src, pool, beams, before = w
     seen = {}
     n = stage(w, seen=seen)
-    assert n == dict(I=dict(pool=1, no_partner=0, no_repeat=0, readmitted=1, rounds=1),
-                     V=dict(pool=4, no_partner=1, no_repeat=1, readmitted=2, rounds=2)), n
+    assert n == dict(I=dict(pool=1, no_partner=0, no_repeat=0, readmitted=1, rounds=1, waiting=0, waiting_earlier=1),
+                     V=dict(pool=4, no_partner=1, no_repeat=1, readmitted=2, rounds=2, waiting=2, waiting_earlier=3)), n
     assert '07h' in seen['V'][0] and seen['V'][1:] == ('incremental', False), seen
     out = f'{d}/master_catalog.csv'
     cols, rows = MT._read(out)
@@ -303,6 +307,36 @@ def test_the_stage_writes_the_catalog_and_its_record():
     assert not MT.failures(t, src, 'V'), 'a catalog without the column has no such row'
 
 
+def test_a_night_pass_counts_the_detections_that_wait_for_the_next_all_nights_pass():
+    """Review of #336: the singles' table removes a source on two nights appended one after the other; neither night pass finds the
+    other detection in a catalog. Counted: z of this night, b (its partner V_c), V_z, V_c and V_e (its partner e joined with this
+    night) of the earlier one; not a detection whose partner the earlier pass took back (V_in), nor two of the earlier passes near
+    each other (they have been counted)."""
+    w = world('wait')
+    d, src, pool, beams, before = w
+    n = stage(w)
+    words = MT.stage_words(n)
+    assert ("2 of this night's detections left out and 3 left out before lie within a beam of each other or of this night's catalog "
+            "and wait for the next all-nights pass") in words.split('; Stokes V')[1], words
+    left, rows = [det('z', 80.0, N2), det('b', 30.1, N2)], [det('c1', 10.0, N1)]
+    got = MT.waiting(left, rows, [before], {('V', '46MHz'): 0.5, ('I', '46MHz'): 0.5}, 1.0)
+    assert got == ({'V': 2}, {'V': 2}), got                  # (I_a has no partner among these rows)
+    cols, rec = MT._read(f'{d}/before/{MT.RECORD}')
+    wcsv(f'{d}/before/{MT.RECORD}', cols, [r for r in rec if r['cand_id'] not in ('V_c', 'V_z')])
+    n = stage(w)
+    assert (n['V']['waiting'], n['V']['waiting_earlier']) == (0, 1), n
+    # two hours of one night are two detections; the same image is not
+    wcsv(f'{d}/before/{MT.RECORD}', cols, [dict(det('V_h', 80.1, N2, lst=L), outcome=MT.NO_PARTNER) for L in ('05h',)])
+    assert stage(w)['V']['waiting'] == 0
+    wcsv(f'{d}/before/{MT.RECORD}', cols, [dict(det('V_h', 80.1, N2, lst=L), outcome=MT.NO_PARTNER) for L in ('06h',)])
+    assert stage(w)['V']['waiting'] == 1
+    os.remove(f'{d}/before/{MT.RECORD}')
+    n = stage(w)
+    assert n['V']['waiting'] is None and 'is not known (a catalog before has no multiples_table_record.csv)' in MT.stage_words(n), n
+    n = stage(w, earlier=False)                              # an all-nights pass judges every pair: nothing to count
+    assert 'waiting' not in n['V'] and 'wait' not in MT.stage_words(n), n
+
+
 def test_the_stage_refuses_inputs_that_do_not_belong():
     w = world('refuse')
     d, src, pool, beams, before = w
@@ -316,7 +350,7 @@ def test_the_stage_refuses_inputs_that_do_not_belong():
     wcsv(pool, [c for c in cols if c != 'singles_note'], rows)
     assert 'other columns' in refused(stage, w)
     wcsv(pool, cols, [])
-    assert stage(w)['V'] == dict(pool=0, no_partner=0, no_repeat=0, readmitted=0, rounds=0)
+    assert stage(w)['V'] == dict(pool=0, no_partner=0, no_repeat=0, readmitted=0, rounds=0, waiting=0, waiting_earlier=1)
     assert not MT.record_failures(f'{d}/master_catalog.csv', src, pool)
     scols, srows = MT._read(src)
     wcsv(src, scols + [MT.TABLE_COL], srows)

@@ -1287,10 +1287,11 @@ class DeepRun:
 
     def st_multiples(self):
         """The multiples' own bright-source tables (lib/catalog/multiples_tables.py): the pool of the conform check - what only
-        the singles' table removes and the multiples' table keeps - joins the fitted catalog where its design-B group holds the
+        the singles' table removes and the multiples' table keeps - joins the fitted catalog where its group holds the
         repeat. The partner first, then the fitted position, then the group, until every row that joined belongs. A night pass
         judges its own night's rows against the all-nights catalog and the nights appended before (args.deep_earlier); the
-        rows of those nights take no verdict (ruling (1) of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS)."""
+        rows of those nights take no verdict (ruling (1) of R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS), and the detections those
+        passes left out are no partners: such pairs wait for the next all-nights pass, and the log counts them."""
         from exopipe.phase3.lib.catalog import grouping_stage as GS, multiples_tables as MT
         c = self.cfg
         u = self.new_unit('multiples')
@@ -1325,7 +1326,7 @@ class DeepRun:
                                            str(c.catalog_fitpos.NPROC['deep'])], self.env({'PYTHONUNBUFFERED': '1'}), self.log,
                                            keep=('FIT-POSITIONS', 'REFUSED'))
                 if rc != 0:
-                    u.refuse(f'D-G17 fitted positions of the multiples\' pool exit {rc}: {(hits or tail or [""])[-1]}')
+                    u.refuse(f'the fitted positions of what the multiples\' tables keep: exit code {rc}: {(hits or tail or [""])[-1]}')
             try:
                 counts = MT.run_stage(src, pool, beam, d, state, fit, earlier=earlier, run_label=u.name,
                                       group_mode='incremental' if self.night else getattr(self.args, 'group_mode', None),
@@ -2044,7 +2045,7 @@ class DeepRun:
                      str(c.catalog_fitpos.NPROC['deep'])], self.env({'PYTHONUNBUFFERED': '1'})[1], self.log)
                 p('    writes: master_catalog.csv (the column bright_table names the table that judged each row), '
                   'multiples_table_record.csv; class multiples_catalog')
-                p('    gates: a detection joins only when its design-B group holds two (LST hour, night) cells in its own band')
+                p('    gates: a detection joins only when its group holds two (LST hour, night) cells in its own band')
             elif stage == 'select':
                 preds(self.u('select'))
                 extra = {} if c.catalog_select.PARENT_EXCLUSION else {'P3_NO_PARENT_EXCL': '1'}

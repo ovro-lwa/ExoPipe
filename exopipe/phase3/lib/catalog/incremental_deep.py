@@ -66,9 +66,10 @@ One invocation takes ONE item; --out is the night's own directory (default catal
         --deep-view): the full chain's stages on the night's rows only, read through the view, with the all-nights pass's
         parent snapshot; the pulsar stage adds the frozen evidence (no verdict for it). A merge with no row ends no-input.
         Its last two stages (LOCKED_STAGES) run under the items' lock: `multiples` (the multiples' own bright-source tables,
-        lib/catalog/multiples_tables.py) finds the repeat of this night's detections among the all-nights pass's, those of
-        every night appended before and its own. A detection of an earlier night that has its repeat only in this one stays
-        removed until the next all-nights pass (ruling (1)).
+        lib/catalog/multiples_tables.py) finds the repeat of this night's detections among those that the catalogs of the
+        all-nights pass and of every night appended before hold, and its own - not among the detections those passes left out.
+        A detection whose repeat was left out before, and a detection left out before whose repeat comes with this night (ruling
+        (1): no verdict on an earlier night), wait for the next all-nights pass; the night's log prints how many.
   <label>.night.group.I, .group.V   the INCREMENTAL grouping (grouping_stage.run_group, mode incremental) of every
         detection: the all-nights pass's catalog (the select stage's input), every night appended before (the registry, in its
         order) and this night's, I first (THE NAMING RULE), into a copy of the all-nights pass's state (both Stokes' state files and event

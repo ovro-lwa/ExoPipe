@@ -6,13 +6,14 @@ don't want them overturned without clear well defined rationale"). One catalog, 
 
   a detection the singles' table keeps stays;
   a detection the singles' table ALONE removes stays when (1) the multiples' table of its band, Stokes and elevation band keeps
-  it and (2) its design-B multiples-level group holds MULTIPLE_MIN (LST hour, night) cells in ITS OWN band - the kind of
+  it and (2) its group of the grouping's multiples level holds MULTIPLE_MIN (LST hour, night) cells in ITS OWN band - the kind of
   repeat the tables were measured on; every other detection the singles' table removes stays removed.
 
 Every other gate holds for such a detection: |S/N| >= catalog_fork.SNR_MIN (the Stokes I members at 5-7 sigma stay dropped,
 Gregg 2026-10-27), the frame-level gates, the elevation floor, Jupiter's track, the row line (it comes first), the size / axis
-rule (in Stokes V the limits of 2026-12-25, on an attempt searched before them as well), the pulsar stage's verdicts. A detection the multiples' table keeps only by its pulsar exemption is not taken back: the
-pulsar stage has judged the detections near pulsars, by groups, and left it removed.
+rule (in Stokes V the limits of 2026-12-25, on an attempt searched before them as well), the pulsar stage's
+verdicts. A detection the multiples' table keeps only by its pulsar exemption is not taken back: the pulsar stage has judged the
+detections near pulsars, by groups, and left it removed.
 
 Two steps, because the verdict needs the frames and the group needs the whole catalog:
   Pool     in the conform check (conform_check.check), where the frames, noise, parents and elevations of every detection are
@@ -21,6 +22,10 @@ Two steps, because the verdict needs the frames and the group needs the whole ca
   settle   in the deep stage 'multiples' (deep_chain.st_multiples): the pool's rows with a partner in the same band, in
            another (LST hour, night) cell, within catalog_fork.MATCH_BEAMS beams (production's order: the partner first), are
            fitted, grouped with the catalog, and those whose group does not hold the repeat leave, until none leaves.
+A night pass (one LST hour of one night) looks for the partner among its own detections and those that the catalogs of the
+all-nights pass and of the nights appended before HOLD. It does not look among the detections those passes left out: two
+detections of one source that the singles' table both removes, on two nights appended one after the other, find no partner and
+WAIT for the next all-nights pass, which has both in its pool. The stage counts them (waiting) and the night's log prints it.
 The catalog's column TABLE_COL names the table that judged each row, and RECORD lists every pool row with what became of it."""
 import collections
 import csv
@@ -206,10 +211,10 @@ def band_beams(paths):
     return {k: float(np.median(v)) for k, v in d.items()}
 
 
-def partnered(pool, catalog, beams, match_beams):
-    """The IDs of the ``pool`` rows with another detection (of ``catalog`` or the pool) of the same Stokes and band, in another
-    (LST hour, night) cell, within ``match_beams`` x the band's beam ``beams`` {(Stokes, band): deg} - peak positions, either
-    sign of Stokes V. REFUSES a band without a beam."""
+def partnered(pool, catalog, beams, match_beams, own=True):
+    """The IDs of the ``pool`` rows with another detection (of ``catalog`` or, with ``own``, the pool) of the same Stokes and
+    band, in another (LST hour, night) cell, within ``match_beams`` x the band's beam ``beams`` {(Stokes, band): deg} - peak
+    positions, either sign of Stokes V. REFUSES a band without a beam."""
     from scipy.spatial import cKDTree
     by = collections.defaultdict(list)
     for r in catalog:
@@ -221,13 +226,28 @@ def partnered(pool, catalog, beams, match_beams):
     for k, rs in mine.items():
         if k not in beams:
             raise TablesRefused(f'no beam of {k} in frame_beam_bmaj.csv - REFUSING')
-        every = by[k] + rs
+        every = by[k] + (rs if own else [])
+        if not every:
+            continue
         tree = cKDTree(_unit(*zip(*[_peak(r) for r in every])))
         chord = 2 * math.sin(math.radians(match_beams * beams[k]) / 2)
         for r, near in zip(rs, tree.query_ball_point(_unit(*zip(*[_peak(r) for r in rs])), chord)):
             if any(cell(every[j]) != cell(r) for j in near):
                 out.add(r['cand_id'])
     return out
+
+
+def waiting(left, rows, earlier, beams, match_beams):
+    """What a night pass cannot settle, as counts {Stokes: detections}: (of ``left``, this night's pool rows that stay out, those
+    with a partner among the rows that the passes before left out; of those earlier rows, the ones with a partner in this
+    night's rows ``rows`` or ``left``), or None when a catalog of ``earlier`` [(catalog, frame beams)] has no RECORD beside it.
+    Only an all-nights pass judges the two together."""
+    paths = [os.path.join(os.path.dirname(c), RECORD) for c, _b in earlier]
+    if not all(os.path.exists(p) for p in paths):
+        return None
+    out = [r for p in paths for r in _read(p)[1] if r['outcome'] != READMITTED]
+    ids = partnered(left, out, beams, match_beams, own=False), partnered(out, rows + left, beams, match_beams, own=False)
+    return tuple(collections.Counter(r['stokes'] for r in rs if r['cand_id'] in x) for rs, x in zip((left, out), ids))
 
 
 def repeats(table_rows, ids, minimum):
@@ -304,7 +324,8 @@ def run_stage(src, pool_csv, beams_csv, out_dir, state_dir, fit, earlier=(), run
     """The stage: the fitted catalog ``src`` and the pool's rows that belong -> <out_dir>/master_catalog.csv (the rows of
     ``src`` as they are, then those of the pool by ID; TABLE_COL names each row's table) and RECORD. ``fit``(in, out) writes
     the fitted positions of a table of rows; ``earlier`` [(catalog, frame beams)]: a night pass's all-nights catalog and the
-    nights appended before (partners and group members; none of their rows is judged). Returns the counts."""
+    nights appended before (partners and group members; none of their rows is judged, and what they left out is only counted:
+    waiting). Returns the counts."""
     cfg = cfg or _cfg()
     minimum = table_minimum(cfg)
     cols, rows = _read(src)
@@ -367,6 +388,11 @@ def run_stage(src, pool_csv, beams_csv, out_dir, state_dir, fit, earlier=(), run
         x = collections.Counter(outcome[r['cand_id']][0] for r in pool if r['stokes'] == S)
         n[S] = dict(pool=sum(x.values()), no_partner=x[NO_PARTNER], no_repeat=x[NO_REPEAT], readmitted=x[READMITTED],
                     rounds=rounds.get(S, 0))
+    if earlier:
+        w = waiting([r for r in pool if outcome[r['cand_id']][0] != READMITTED], rows + keep, earlier, beams,
+                    cfg.catalog_fork.MATCH_BEAMS)
+        for S in n:
+            n[S]['waiting'], n[S]['waiting_earlier'] = (None, None) if w is None else (x[S] for x in w)
     return n
 
 
@@ -374,6 +400,11 @@ def stage_words(n):
     """The printed line of the stage's counts."""
     return '; '.join(f"Stokes {S}: of {x['pool']} detections the multiples' tables keep, {x['readmitted']} joined the catalog, "
                      f"{x['no_partner']} have no partner, {x['no_repeat']} no repeat in their group ({x['rounds']} grouping(s))"
+                     + ('' if 'waiting' not in x else
+                        f'; how many wait for the next all-nights pass is not known (a catalog before has no {RECORD})'
+                        if x['waiting'] is None else
+                        f"; {x['waiting']} of this night's detections left out and {x['waiting_earlier']} left out before lie within a "
+                        f"beam of each other or of this night's catalog and wait for the next all-nights pass")
                      for S, x in sorted(n.items()))
 
 
