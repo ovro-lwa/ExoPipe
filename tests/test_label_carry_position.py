@@ -911,6 +911,8 @@ def test_a_deep_carry_seeds_only():
             f.write(json.dumps(label('X', 'FP')) + '\n')
         why = deep_refused(old, U)
         assert 'exists and is not empty' in why and carried(U, 'I' if S == 'V' else 'V') is None, why
+        os.unlink(f'{old}/judgements_{S}/judgements.jsonl')                     # nothing to carry in that Stokes: refused all the same
+        assert 'exists and is not empty' in deep_refused(old, U) and carried(U, 'I' if S == 'V' else 'V') is None
     old, U = deep_world(dict(V=[label('J1000+1000', 'real')], I=[label('J1000+1000', 'real')]))
     assert 'no served run to carry from' in deep_refused(f'{old}x', U)
     for f in os.listdir(f'{U}/source_catalogs_I_wb'):

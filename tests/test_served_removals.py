@@ -1832,6 +1832,11 @@ def test_labels_on_deep_rows():
           '|S/N|, else in an older list', got == ({'V J1000+1000': {'real': ['judgements_V, stored as J0001+0001']},
                                                    'V J1100+1000': {'FP': ['judgements_V, stored as J0002+0002']},
                                                    'V J1300+1000': {'lean-real': ['judgements_V, stored as J0003+0003']}}, []), got)
+    recs = [json.dumps(dict(action=a, source_id=sid, **k)) for a, sid, k in (('classify', 'J1000+1000', {}), ('classify', 'J0001+0001', at(210)),
+                                                                             ('retract', 'J0001+0001', {}), ('classify', 'J0001+0001', {}))]
+    got = journals.deep_positions(R, 'V', recs, {'J1000+1000'})
+    check('... one under its row\'s name, one with a position and a retraction are left as they are', got[:3] == recs[:3]
+          and json.loads(got[3]) == dict(json.loads(recs[3]), src_ra='150.0', src_dec='10.0'), got)
     got = labels(('J0004+0004', 'real', {}), ('J0001+0001', 'FP', at(210)), ('J1000+1000', 'lean-real', {}))
     check('... in no list: on no row, without a position; a stored position stays, and so does a label under its row\'s name', got == (
         {'V J1400+1000': {'FP': ['judgements_V, stored as J0001+0001']}, 'V J1000+1000': {'lean-real': ['judgements_V']}},
