@@ -585,12 +585,15 @@ def file_entries(files, base=None):
 
 def entries(cc=None):
     """Every approval entry: catalog_conform.APPROVED_SERVED_REMOVALS and the rows of catalog_conform.
-    APPROVED_SERVED_REMOVALS_FILES (file_entries). ``cc``: the catalog_conform section (default: the config's). Refusal
-    when a (run, key) repeats anywhere among them (approvals' check, run here too so that every reader refuses)."""
+    APPROVED_SERVED_REMOVALS_FILES and of serve.SUBLST_REMOVALS_FILES (file_entries; the latter: the 10-minute entries made
+    after the staged LST builds, whose control judges the catalog step's configuration). ``cc``: the catalog_conform section
+    (default: the config's; given, the serve section's files are not read). Refusal when a (run, key) repeats anywhere among them (approvals' check, run here too so that every reader refuses)."""
+    more = ()
     if cc is None:
         from exopipe.phase3.config import CFG
-        cc = CFG.catalog_conform
-    out = tuple(cc.APPROVED_SERVED_REMOVALS) + tuple(file_entries(getattr(cc, 'APPROVED_SERVED_REMOVALS_FILES', ())))
+        cc, more = CFG.catalog_conform, tuple(getattr(CFG.serve, 'SUBLST_REMOVALS_FILES', ()))
+    out = tuple(cc.APPROVED_SERVED_REMOVALS) + tuple(file_entries(tuple(getattr(cc, 'APPROVED_SERVED_REMOVALS_FILES', ()))
+                                                                  + more))
     seen = {}
     for i, e in enumerate(out):
         if _is_entry(e):

@@ -37,7 +37,10 @@ class serve(_Section):
                       'SNAPVIEW_FP_ALIGN', 'SNAPVIEW_FP_FLOOD',   # the view's default hides: the snapshot chat's ruled content
                       'RUN_VERSIONS_SUFFIX',                                        # the pointer form (lib/serve/versions.py)
                       'SUBLST_REMOVALS_MATCH_ARCMIN', 'SUBLST_REMOVALS_MATCH_PIXELS',   # the 10-minute served-removals
-                      'SUBLST_REMOVALS_GRID_FILE')                                      # gate's match (tenmin_removals)
+                      'SUBLST_REMOVALS_GRID_FILE',                                      # gate's match (tenmin_removals),
+                      'SUBLST_REMOVALS_FILES', 'SUBLST_REMOVALS_REASON_CHECKED',        # its approvals since 2026-12-25 and
+                      'SUBLST_REMOVALS_RECORD',                                         # the losses its rule was accepted for
+                      'LABEL_CHANCE_MAX')                           # how a label of a renamed page row finds its row
 
     # ---- served runs (production product roots, from config.paths; PROTECTED) ----------------------------------------
     RUN_ROOT_KEY = {'deep': 'TRANSIENTS_ROOT',        # /data07/gh/phase3/transients; p3s3_serve_stokes.sh:9
@@ -69,6 +72,62 @@ class serve(_Section):
     # PR 295, 2026-12-22)
     SUBLST_REMOVALS_MATCH_PIXELS = 2.0
     SUBLST_REMOVALS_GRID_FILE = '{lst}_{band}/coadd_final/I_deep_Taper_R0_{band}.fits'
+    # its approvals made since 2026-12-25, in the form of catalog_conform.APPROVED_SERVED_REMOVALS_FILES and beside them
+    # (served_removals.entries). They are pinned here and not in the catalog section: the staged LST builds' control judges the
+    # catalog step's configuration (lib/catalog/place_staged.not_current), so a pin there would void it.
+    # tenmin_answers_20261225.csv -
+    #   answer 7 of Gregg 2026-12-25 ("Yes": J1906+1835, J1434-2358 and J0400+7151 leave the 10-minute pages): three Stokes V
+    #     sources of one detection each, whose S/N in the search again is below 7 (55 MHz 14h 2025-05-08 7.13 -> 6.77; 78 MHz 15h
+    #     2025-04-12 7.08 -> 6.94; 59 MHz 19h 2025-05-08 7.19 -> 6.96). Their detections stay in the catalog, so the entry is
+    #     the source's, for the builder's test that leaves it off the page;
+    #   J1303+3824 (Red, 15h, 2025-04-12 S/N 11.20 and 2025-04-14 S/N 10.55), under Gregg 2026-09-28, "the multi-integration
+    #     sources that ar einconsistent with the pulsar position are likely to be background and can be removed": a Master source
+    #     of 32 Jy lies at 0.60 and 0.53 beam widths, inside the table's 0.75, and is not the pulsar. They were served because the
+    #     3 detections grouped around PSR J1303+3815 had a combined position 899 arcsec from it, inside the 99 percent radius
+    #     of 997. The search again adds two detections of 2025-05-03 (23 MHz S/N 8.38, 27 MHz S/N 10.81): the 5 lie 1083
+    #     arcsec from the pulsar, outside their 944;
+    #   J0857+3354 (27 MHz, 14h, 2025-05-05, S/N 11.18), under Gregg 2026-09-28, "Makes sense" (the pulsar must be the source
+    #     that removes the detection): a Master source of 8 Jy at 0.99 beam widths, inside the table's 1.00, is not the pulsar
+    #     (2.2 times the match radius away). It was served as one of a pair around PSR J0857+3349 (837 arcsec, 99 percent radius
+    #     1110). The other of the pair (Red, 2025-05-05, S/N 8.0) is removed by the envelope size limit, so no pair is left;
+    #   five Stokes I detections of the served catalog that no main page shows, each checked against the same two rulings:
+    #     by the first (the group of the pulsar, searched again, is not the pulsar) -
+    #       J1304+3832 (23 MHz, 15h, 2025-05-07, S/N 8.13): of the group of 5 around PSR J1303+3815 above (1083 arcsec, outside
+    #         944); the Master source of 16 Jy at 0.06 beam widths that removes it is 4.1 times the match radius from the pulsar;
+    #       J0056+5104 (Red, 23h, 2025-08-26, S/N 10.51) and J0057+5102 (27 MHz, 23h, 2025-09-01, S/N 9.19): served as a pair
+    #         1054 arcsec from PSR J0055+5117, inside their 99 percent radius of 1103; with the two detections the search again
+    #         adds (23 MHz 2025-09-01 S/N 9.88, Red 2025-09-02 S/N 9.12) the 4 lie 1061 arcsec from it, outside 1006, and the two
+    #         of 2025-09-01 1367, outside 1178. Master sources of 46 Jy at 0.51 and 28 Jy at 0.10 beam widths, each 4.1 times the
+    #         match radius from the pulsar;
+    #     by the second (one detection is left, and the source that removes it is not the pulsar) -
+    #       J1342+2821 (23 MHz, 16h, 2025-04-12, S/N 7.05): a Master source of 10 Jy at 0.43 beam widths, inside the table's 0.75,
+    #         2.9 times the match radius from PSR J1342+2822B. It was served as one of a pair (818 arcsec, 99 percent radius
+    #         1223); its partners (Red, 2025-04-12, S/N 7.84 and 7.91) are removed by the envelope size limit;
+    #       J1752+2348 (Red, 21h, 2025-09-03, S/N 7.30): a Master source of 16 Jy at 0.41 beam widths, inside the table's 1.00, 2.5
+    #         times the match radius from PSR J1752+2359. It was served as one of a pair (649 arcsec, 99 percent radius 1036);
+    #         its partner (27 MHz, 2025-08-05, S/N 8.72) is removed by the search-tier image limit.
+    SUBLST_REMOVALS_FILES = (
+        ('approvals/tenmin_answers_20261225.csv', '59a609b421c438a3c5cb0cf140cf4f6a6ad055e617ea9cfd02baddea869a0acc'),)
+    # {ruling: cause}, as catalog_conform.APPROVALS_REASON_CHECKED_TENMIN and beside it: each entry for its own cause
+    SUBLST_REMOVALS_REASON_CHECKED = {
+        'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-'
+        'MOTION': 'per entry',
+        'R-PULSAR-SOURCE-CONSISTENCY-KEEP-REAL-REMOVE-BACKGROUND': 'per entry',
+        'R-PULSAR-TABLE-EXEMPTION-PULSAR-MUST-BE-THE-PARENT': 'per entry'}
+    # the record of the counts Gregg accepted with answer 5 of 2026-12-25 (lib/serve/tenmin_page_losses): what is served, the new
+    # catalogs by LST and Stokes (24 LSTs; 13h 14h 15h 16h 18h 19h 20h 21h 23h searched again), the counts, the page rows that
+    # disappear, the detections that every row loses with their causes, and the sources that leave the multiples pages and meet
+    # the rule's conditions. The rows that stay with fewer detections and two classes of these sources were not in his question: put
+    # to Gregg on 2026-12-25 (question 6), waits for the answer; the gate refuses them until the record's 'waits' has the ID of his
+    # ruling. The gate refuses every loss that is not in this list, also of builds made again. A longer list is Gregg's decision:
+    # then a record of the new version, made by that module, is committed here with its sha256
+    SUBLST_REMOVALS_RECORD = ('approvals/tenmin_page_losses_20261224.json',
+                              '9dcc40b6c6c909d53614be920a51973b03b965bcdbf77e7aff3f2f9b5aa7670d')
+    # Gregg's label under a name that no page row has now (grouping_stage.rows_at) goes to the row that holds the detections it
+    # was given on; where those are not known, to the row at its stored position within the grouping's 4 sigma, when an unrelated
+    # row lies as near with at most this probability, or the grouping's test of one source passes (its probability at least 0.97);
+    # the carry report says which (the refactor chat 2026-12-25)
+    LABEL_CHANCE_MAX = 0.003
     # ---- run versions and the pointer (lib/serve/versions.py; plan/CUTOVER_REMAINING_20261124.md row 8, CUTOVER_READINESS.md:
     # 333-344): a served run U is a symbolic link to <dir>/<name><RUN_VERSIONS_SUFFIX>/<vid>/<name>, switched by one atomic rename
     # once the new version is sealed; the sub-LST swap places its build as a new version (production instead renames U to
@@ -630,6 +689,9 @@ class serve(_Section):
                        '# tiers: {counts} (one page per Stokes, Gregg 2026-09-06)'),   # p3s3_serve_multiples.sh:64-65,77
         # the deep main page's multiples chain (lib/serve/retired.py chain_queue; its first line is deep_multi's)
         'deep_chain': '# selection: MULTIPLES CHAIN - every multiple of the one multiples rule on this page, in queue order',
+        # the 10-minute tier's first section when the grouping's flag decides what a multiple is (lib/serve/queues.sublst_multiples)
+        'sublst_multiples': '# selection: MULTI-INTEGRATION - every source that the grouping joined from two or more detections, '
+                            'with two different 10-minute windows of its group on the main page (SNR-sorted)',
         'sublst_multi_marker': '# selection: MULTI-INTEGRATION'}   # sublst_cumulative.sh:79
     # The review_dir merge into the union survivors belongs to `pages` (decision 6, group 12): deep views READ the merged
     # union and refuse when the merge is absent or older than a page index (views.deep_merge_current); the sub-LST cumulative

@@ -776,8 +776,32 @@ def test_an_all_nights_build_starts_from_an_absent_directory():
             assert False, 'the parents check was not launched'
         except Launched as e:
             assert os.path.realpath(U) == str(e) and seen == [('pcheck', U, True)], (str(e), seen)
-        assert os.listdir(U) == [] and TS.allnights_out_refusal(ctx) is None, 'a rerun after it still starts'
-        os.rmdir(U)
+        assert not os.path.exists(U) and TS.allnights_out_refusal(ctx) is None, 'a rerun after it still starts'
+        # the parents check refuses: the directory this run made does not stay, or the placing would refuse the production path
+        def stale(ctx, s, *a, cwd=None, **k):
+            assert os.path.isdir(cwd)
+            if left:
+                open(os.path.join(cwd, left), 'w').close()
+            return types.SimpleNamespace(ok=False, tail='PARENT-CHECK 2 stale')
+        TS.call, lay = stale, dict(J=os.path.join(top, 'journal'), final={k: U for k in PS.KINDS},
+                                   temp={k: U + '.placing' for k in PS.KINDS})
+        for there, left, stays in ((False, '', False), (False, 'a.log', True), (True, '', True)):
+            shutil.rmtree(U, ignore_errors=True)
+            if there:
+                os.makedirs(U)
+            try:
+                TS.st_preflight(ctx, s, [])
+                assert False, 'stale parents pass'
+            except record.Refusal as e:
+                assert 'S-G2: PARENT-CHECK 2 stale' in str(e), e
+            assert os.path.isdir(U) == stays, 'only an empty directory that this run made goes'
+            try:
+                PS.target_state(lay, 'staged')
+                assert not stays, 'a directory that this run did not make, or that holds a file, is not placed over'
+            except record.Refusal as e:
+                assert stays and 'this stage did not place it' in str(e), e
+        shutil.rmtree(U)
+        TS.call = call
         ctx.dry = True
         try:
             TS.st_preflight(ctx, s, [])
