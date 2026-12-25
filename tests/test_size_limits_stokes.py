@@ -2,16 +2,17 @@
 """STANDING TEST - the size / axis rule's product PER STOKES (search_detect / search_sublst SIZE_ENVELOPE_V, SIZE_ENVELOPE_V_MD5;
 data-free).
 
-Ruling: R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS (5):
+Rulings: R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS (5):
 "the cut in size should be data driven! you measure the transient in Stokes V, but it's size is placed in the context of
-statistical data on Stokes I sources."
+statistical data on Stokes I sources."; switched on in both tiers by R-GREGG-20261225-THIRTEEN-ANSWERS-... (6), "Yes".
 Checks:
-  1. the two pulsar products: the bytes pinned in the config's comments, Stokes V only, both band classes the same limits,
+  1. the two pulsar products: the bytes the config pins, Stokes V only, both band classes the same limits,
      non-increasing with S/N, where they come from; their script on a small table (which rows count, bins joined, the running
-     maximum, the same bytes twice);
-  2. AS COMMITTED Stokes V names Stokes I's product: the environment, the record, the refusals and the catalog's record are
+     maximum, the same bytes twice); AS COMMITTED Stokes V names them, Stokes I its own, and the deep tier alone judges the
+     attempts of the injections' product again;
+  2. ONE PRODUCT FOR BOTH (before the switch): the environment, the record, the refusals and the catalog's record are
      the ones of one product, for either Stokes or both;
-  3. SWITCHED ON, the search: Stokes I unchanged; a Stokes V child gets the new product, its step pins and lists it; a Stokes V
+  3. SWITCHED ON, the search (nothing judged again): Stokes I unchanged; a Stokes V child gets the new product, its step pins and lists it; a Stokes V
      attempt of the old product refuses an append (both products named) and its run directory another product; both Stokes in one
      run refuse; the 15 LSTs of production's rule are untouched; no step asks for both: every call under exopipe/ names one
      Stokes, and an hour's search and catalog steps, walked, ask for one at a time;
@@ -20,7 +21,11 @@ Checks:
      pinned to its own Stokes' product; production's merge gate runs under wraps/merge_size_rule.py, which lets the md5 differ
      between the Stokes and by nothing else, and only then (its copy here is production's function, compared on the host);
   5. a missing product, another md5, one without Stokes V, a non-finite or non-positive limit refuse;
-  6. no --set reaches the four keys, with an allowance key or without.
+  6. no --set reaches the keys, with an allowance key or without;
+  7. JUDGED AGAIN (as committed, deep Stokes V): an attempt of the superseded product takes an append under its own product and
+     no fresh search does; the catalog counts it with the configured product and says so, its merge gate lets it pass, and
+     production's conformance or fork, which would not judge it, refuses the merge; the verdict from the recorded values is the
+     search's own, a value lacking refuses (the check itself: tests/test_conform_check.py).
 Run:  python tests/test_size_limits_stokes.py [test_name ...]
 """
 import ast
@@ -51,6 +56,7 @@ FULL = {'deep': 'off', '10min': 'rule'}                       # the size test of
 LST = {'deep': None, '10min': '13h'}                          # 13h: the envelope rule at 10 minutes
 FRAMES = {'deep': {'MASTER_GEN': 'ivw-mean-v3', 'REFINE_X2': True},
           '10min': {'ARM': 'B', 'REFINE_X2': False, 'MASTER_GEN': 'ivw-mean-v3'}}
+AGAIN = (OLD['deep'],)                                        # search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN
 PRODUCTION = ['%02dh' % h for h in range(24) if h not in (13, 14, 15, 16, 18, 19, 20, 21, 23)]
 
 
@@ -83,10 +89,17 @@ def _patched(*triples):
             setattr(o, a, v)
 
 
-def _switched(v=None):
-    """Stokes V judged by the products from pulsars (or by ``v`` = {cadence: (path, md5)}), as a commit to the config would."""
+def _switched(v=None, again=()):
+    """Stokes V judged by the products from pulsars (or by ``v`` = {cadence: (path, md5)}), as a commit to the config would, and
+    the attempts of the superseded products ``again`` judged again by the deep catalog."""
     v = dict(NEW, **(v or {}))
-    return _patched(*[(getattr(CFG, SEC[c]), k, x) for c in SEC for k, x in zip(('SIZE_ENVELOPE_V', 'SIZE_ENVELOPE_V_MD5'), v[c])])
+    return _patched((CFG.search_detect, 'SIZE_ENVELOPE_V_JUDGED_AGAIN', again),
+                    *[(getattr(CFG, SEC[c]), k, x) for c in SEC for k, x in zip(('SIZE_ENVELOPE_V', 'SIZE_ENVELOPE_V_MD5'), v[c])])
+
+
+def _one_product():
+    """One product for both Stokes: the configuration before the switch."""
+    return _switched(OLD)
 
 
 @contextlib.contextmanager
@@ -188,9 +201,25 @@ def test_the_script():
         shutil.rmtree(d, ignore_errors=True)
 
 
-# ---- 2. as committed: one product ---------------------------------------------------------------------------------------------
+def test_committed():
+    for c, sec in SEC.items():
+        s = getattr(CFG, sec)
+        assert (s.SIZE_ENVELOPE, s.SIZE_ENVELOPE_MD5) == OLD[c] and (s.SIZE_ENVELOPE_V, s.SIZE_ENVELOPE_V_MD5) == NEW[c], sec
+        assert 'R-GREGG-20261225-THIRTEEN-ANSWERS' in s.RULED['SIZE_ENVELOPE_V'][0], s.RULED['SIZE_ENVELOPE_V']
+        assert SZ.two_products(c) and SZ.product_envelope(c, 'V').md5 == NEW[c][1], sec
+        assert SZ.judged_again(c, 'I') == SZ.judged_again(c, 'IV') == {}, sec
+    assert CFG.search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN == AGAIN and SZ.judged_again('deep', 'V') == {AGAIN[0][1]: AGAIN[0][0]}
+    assert SZ.judged_again('10min', 'V') == {}, 'the 10-minute cells are searched again'
 
-def test_committed_one_product():
+
+# ---- 2. one product for both, as before the switch ----------------------------------------------------------------------------
+
+def test_one_product():
+    with _one_product():
+        _one_product_checks()
+
+
+def _one_product_checks():
     from exopipe.phase3.lib.search import deep_step
     d = _scratch()
     try:
@@ -234,7 +263,8 @@ def test_switched_the_search():
     from exopipe.phase3.lib.search import deep_step, tier_sublst as TS
     d = _scratch()
     try:
-        before = {c: SZ.step_env_for(c, FRAMES[c], lst=LST[c], stokes='I') for c in SEC}
+        with _one_product():
+            before = {c: SZ.step_env_for(c, FRAMES[c], lst=LST[c], stokes='I') for c in SEC}
         with _switched(), _patched((legacy, 'interpreter', lambda name: name)):     # CI has no site file
             for c in SEC:
                 assert SZ.two_products(c)
@@ -297,11 +327,11 @@ def test_switched_the_search():
 
 
 # The functions that ask for ONE product and refuse both Stokes once each has its own, and the functions that hand them a Stokes.
-ASKS = {'search/size_rule.py': ('product', 'covered', 'configured', 'step_env_for', 'engine_rule', 'configured_record'),
+ASKS = {'search/size_rule.py': ('product', 'product_envelope', 'append_product', 'covered', 'configured', 'step_env_for', 'engine_rule', 'configured_record'),
         'search/deep_step.py': ('size_rule_env', 'pinned_inputs', 'base_size_refusal', 'engine_env'),
         'search/deep_search.py': ('run_deep_cell',)}
 # What their callers pass: the Stokes of one unit, or a parameter that carries it
-ONE = {'stokes', 'item.stokes', 'st', "plan.get('stokes', 'IV')", "spec['stokes']", "a['stokes']"}
+ONE = {'stokes', 'item.stokes', 'st', 'S', "'I'", "'V'", "plan.get('stokes', 'IV')", "spec['stokes']", "a['stokes']"}
 LIB = os.path.join(REPO, 'exopipe', 'phase3', 'lib')
 
 
@@ -347,7 +377,7 @@ def test_no_step_asks_for_both_stokes():
     bad = [x for x in found if x[2] not in ONE]
     assert not bad, f'calls that do not name their one Stokes: {bad}'
     n = {k: sum(x[1] == k for x in found) for k in position}
-    least = dict(product=5, step_env_for=3, engine_rule=1, configured_record=2, size_rule_env=2, pinned_inputs=1,
+    least = dict(product=3, append_product=3, product_envelope=1, step_env_for=3, engine_rule=1, configured_record=2, size_rule_env=2, pinned_inputs=1,
                  base_size_refusal=2, engine_env=1, run_deep_cell=4)
     assert all(n[k] >= v for k, v in least.items()), f'calls not found by this test: {n}'
 
@@ -464,8 +494,9 @@ def test_switched_the_10_minute_catalog_and_omission():
                 assert DO.tenmin_rule_check(['10h']) == {'10h': 'production'}
             with _switched({'10min': (NEW['10min'][0], '0' * 32)}):
                 _refuses(lambda: DO.tenmin_rule_check(['13h']), 'G12: the Stokes V product unreadable', 'G12', 'cannot be read')
-        assert CS.Ctx.size_rule(ctx('old', '13h')) == _record('10min', OLD['10min'])        # as committed: the reverse
-        _refuses(lambda: CS.Ctx.size_rule(ctx('new', '13h')), 'S-G7', 'S-G7', exc=Refusal)
+        with _one_product():                                                                 # before the switch: the reverse
+            assert CS.Ctx.size_rule(ctx('old', '13h')) == _record('10min', OLD['10min'])
+            _refuses(lambda: CS.Ctx.size_rule(ctx('new', '13h')), 'S-G7', 'S-G7', exc=Refusal)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -490,7 +521,9 @@ def test_switched_the_deep_catalog():
             assert 'master_catalog.csv has no rows' in check('i', 'v')                    # past the rule: the next refusal
             w = check('i', 'vo')
             assert 'Stokes V' in w and OLD['deep'][1][:12] in w and NEW['deep'][1][:12] in w, w
-        assert 'size rules' in check('i', 'v') and 'has no rows' in check('i', 'vo')      # as committed: the reverse
+        with _one_product():                                                              # before the switch: the reverse
+            assert 'size rules' in check('i', 'v') and 'has no rows' in check('i', 'vo')
+        assert 'has no rows' in check('i', 'v') and 'has no rows' in check('i', 'vo')     # as committed: judged again, by the rows
         table = os.path.join(d, 't.csv')
         open(table, 'w').close()
         m = types.SimpleNamespace(rungs='x')
@@ -673,9 +706,11 @@ def test_no_override_reaches_the_products():
             keep, CFG.allow_key = CFG.allow_key, key
             try:
                 for c, sec in SEC.items():
-                    for k, v in zip(('SIZE_ENVELOPE_V', 'SIZE_ENVELOPE_V_MD5'), NEW[c]):
+                    for k, v in zip(('SIZE_ENVELOPE_V', 'SIZE_ENVELOPE_V_MD5'), OLD[c]):
                         _refuses(lambda: CFG.set(f'{sec}.{k}', v, source='test'), f'{sec}.{k}', 'PROTECTED', exc=ConfigRefusal)
-                assert not CFG.overrides and not SZ.two_products('deep') and not SZ.two_products('10min')
+                _refuses(lambda: CFG.set('search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN', (), source='test'), 'the superseded products',
+                         'PROTECTED', exc=ConfigRefusal)
+                assert not CFG.overrides and SZ.two_products('deep') and SZ.two_products('10min')
             finally:
                 CFG.allow_key = keep
                 CFG.reset()
@@ -684,9 +719,268 @@ def test_no_override_reaches_the_products():
         shutil.rmtree(d, ignore_errors=True)
 
 
-TESTS = [test_the_products, test_the_script, test_committed_one_product, test_switched_the_search,
+# ---- 7. judged again: deep Stokes V attempts of the superseded product ----------------------------------------------------------
+
+def test_judged_again_the_append():
+    from exopipe.phase3.core import legacy
+    from exopipe.phase3.lib.search import deep_step
+    d = _scratch()
+    try:
+        old, new = _record('deep', OLD['deep']), _record('deep', NEW['deep'])
+        rd = {n: _run(d, n, r) for n, r in (('old', old), ('new', new), ('third', dict(new, md5='0' * 32)), ('none', None),
+                                            ('v2', dict(old, version='size-rule-2')))}
+        empty = os.path.join(d, 'empty', 'transients', 'Run_X')
+        os.makedirs(empty)
+
+        def refusal(n, st='V'):
+            return deep_step.base_size_refusal(os.path.join(d, n), 'X', stokes=st)
+        with _patched((legacy, 'interpreter', lambda name: name)):                  # CI has no site file
+            assert refusal('old') is None and refusal('new') is None and refusal('old', 'I') is None
+            for n, st in (('third', 'V'), ('none', 'V'), ('v2', 'V'), ('new', 'I')):
+                assert refusal(n, st), f'an append of Stokes {st} onto {n}'
+            for base, prod in (('old', OLD['deep']), ('new', NEW['deep']), (None, NEW['deep'])):
+                b = rd[base] if base else None
+                assert SZ.append_product('deep', 'V', b) == prod, base
+                e = deep_step.engine_env(d, d, d, 'X', d, d, stokes='V', base_run=b)
+                assert (e[SZ.ENVELOPE_ENV], e[SZ.ENVELOPE_MD5_ENV]) == (SZ.resolve(prod[0]), prod[1]), (base, e)
+                pin = [x for x in deep_step.pinned_inputs('V', b) if x[0].startswith('size envelope')]
+                assert len(pin) == 1 and pin[0][1] == SZ.resolve(prod[0]) and pin[0][2], (base, pin)
+                with _environ({k: e[k] for k in e if k.startswith('EXOPIPE3_')}):
+                    env = SZ.engine_rule('deep', None, 'V')
+                # the engine: into its base's copy, never the other product's, and a fresh search takes the configured one only
+                assert SZ.write_run_record(b or rd['new'], env) == _record('deep', prod), base
+                _refuses(lambda: SZ.write_run_record(rd['new' if base == 'old' else 'old'], env), f'{base}: the other product',
+                         OLD['deep'][1][:12], NEW['deep'][1][:12], exc=SZ.RuleRefusal)
+                if base == 'old':
+                    _refuses(lambda: SZ.write_run_record(empty, env), 'a fresh search under the superseded product',
+                             'holds no search yet', OLD['deep'][1], exc=SZ.RuleRefusal)
+                    assert not os.listdir(empty)
+            assert SZ.write_run_record(empty, SZ.product_envelope('deep', 'V')) == new
+            assert SZ.append_product('deep', 'I', rd['old']) == OLD['deep']
+            assert SZ.append_product('10min', 'V', rd['old']) == NEW['10min'], 'the 10-minute tier judges nothing again'
+        src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'search', 'deep_step.py')).read()
+        for call in ("engine_env(os.path.dirname(f['base']), attempt", 'pinned_inputs(item.stokes, ', 'size_rule_env(item.stokes, ',
+                     'SZ.append_product("deep", item.stokes, ', "SZ.append_product('deep', item.stokes, "):
+            i = src.index(call)
+            assert 'f.get(\'base_run\')' in src[i:i + 400].replace('"', "'"), f'{call}: the append\'s base is not handed on'
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_judged_again_the_catalog():
+    from exopipe.phase3.lib.catalog import deep_chain
+    d = _scratch()
+    try:
+        old, new = _record('deep', OLD['deep']), _record('deep', NEW['deep'])
+        i, v, vo, vo2 = _run(d, 'i', old), _run(d, 'v', new), _run(d, 'vo', old), _run(d, 'vo2', old)
+        v2 = _run(d, 'v2', dict(old, version='size-rule-2'))
+        want = dict(new, judged_again={OLD['deep'][1]: 2})
+        script = '/ops/p3s3_merge.py'
+        for check in (True, False):
+            def of(*runs):
+                return SZ.one_rule_of('deep', list(runs), check=check, what='w')
+            r = of(('I', i), ('V', v), ('V', vo), ('V', vo2))
+            assert r == dict(old, V=want), r
+            assert '2 attempt(s) searched under ' + OLD['deep'][1][:12] in SZ._words(r), SZ._words(r)
+            json.dumps(r)
+            assert of(('I', i), ('V', v)) == dict(old, V=new) and of(('V', vo), ('V', vo2)) == want
+            _refuses(lambda: of(('I', i), ('V', v), ('V', v2)), 'an older record version', 'size-rule-2', exc=SZ.RuleRefusal)
+            _refuses(lambda: of(('I', i), ('I', v)), 'the products exchanged', 'Stokes I', exc=SZ.RuleRefusal)
+            # the merge gate: Stokes V under either product, Stokes I under its own alone
+            both = ','.join((NEW['deep'][1], OLD['deep'][1]))
+            for rec in (r, of(('V', vo), ('V', vo2))):
+                assert SZ.merge_command(rec, script, ['/U'])[1] == [script, OLD['deep'][1], both, '/U'], rec
+        gate = os.path.join(d, 'p3s3_merge.py')
+        with open(gate, 'w') as f:
+            f.write(GATE_HEAD + GATE + GATE_TAIL)
+        for st, name, rc in (('V', 'vo', 0), ('V', 'v', 0), ('I', 'v', 1)):
+            atts = [dict(cell='05h_Full', stokes=s, dir=os.path.join(d, n), harvested=True) for s, n in (('I', 'i'), ('V', 'v'), (st, name))]
+            with open(os.path.join(d, 'atts.json'), 'w') as f:
+                json.dump(atts, f)
+            cmd, args = SZ.merge_command(dict(old, V=want), gate, ['/U'])
+            p = subprocess.run([sys.executable, cmd] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
+                               universal_newlines=True, env=dict(os.environ, ATTS=os.path.join(d, 'atts.json')))
+            assert p.returncode == rc and ('merged 3 under 1 rule(s)' in p.stdout) == (not rc), (st, name, p.stdout)
+        # the merge stage: production's conformance and its multiples fork judge no size, so either refuses such a merge
+        for again, mode, fork, rule, refused in (
+                (want, 'check', True, 'one-rule', False), (want, 'check', False, 'production', False),
+                (want, 'check', True, 'production', True), (want, 'remove', False, 'one-rule', True), (new, 'remove', True, 'production',
+                                                                                                   False)):
+            why = deep_chain.judged_again_refusal(dict(old, V=again), mode, fork, rule)
+            assert bool(why) == refused, (mode, fork, rule, why)
+            assert not refused or ('2 Stokes V attempt(s)' in why and OLD['deep'][1][:12] in why), why
+        src = open(deep_chain.__file__).read()
+        assert src.count('judged_again_refusal(u.meta[\'size_rule\'], _CC.conform_mode(), self.fork_on, self.grouping_mode.rule)') == 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_judge_recorded():
+    """The verdict of the configured limits from a ledger row is the search's own verdict on the fit it was written from."""
+    env, was = SZ.product_envelope('deep', 'V'), SZ.Envelope.load(SZ.resolve(OLD['deep'][0]), OLD['deep'][1], full_band='off')
+    n = {}
+    for band in ('46MHz', '18MHz', 'Full'):
+        for snr in (4.0, -5.3, 7.4, 9.0, -14.0, 30.0):
+            for eff in [0.8 + 0.173 * i for i in range(22)]:
+                for axis in [1.0 + 0.231 * i for i in range(20)]:
+                    fit = dict(ok=True, snr=snr, eff=eff, axis=axis)
+                    row = dict(SZ.judge(was, 'V', band, fit), stokes='V', scope=band, final='1')
+                    if row['size_verdict'] != 'point-like':
+                        continue
+                    row = {k: str(x) for k, x in row.items()}                       # as the CSV gives it back
+                    got, want = SZ.judge_recorded(env, row), SZ.size_verdict(env, 'V', band, fit)[0]
+                    assert got['verdict'] == want and not got['edge'], (band, fit, got, want)
+                    if want:
+                        lim = env.thresholds('V', SZ.band_class(band), abs(snr))[want == 'axis-ratio']
+                        assert abs(got['value'] - (axis if want == 'axis-ratio' else eff)) < 1e-3 and got['snr'] == abs(snr)
+                        assert abs(got['limit'] - lim) < 1e-9 < got['value'] - got['limit'], (got, lim)
+                    n[band, want] = n.get((band, want), 0) + 1
+    assert n['46MHz', 'gaussfit-size'] > 5 and n['46MHz', 'axis-ratio'] > 5 and n['46MHz', ''] > 5, n
+    assert n['Full', 'axis-ratio'] > 5 and ('Full', 'gaussfit-size') not in n, f'the Full band has no size test: {n}'
+    lim = env.thresholds('V', 'high', 7.4)[0]
+    row = dict(stokes='V', scope='46MHz', size_verdict='point-like', size_snr='7.4', size_thr='2.0', axis_thr='2.0', axis_excess='0.5')
+    for ds, edge, verdict in ((-1e-2, False, ''), (-2e-5, True, ''), (2e-5, True, 'gaussfit-size'), (1e-2, False, 'gaussfit-size')):
+        got = SZ.judge_recorded(env, dict(row, size_excess=repr((lim + ds) / 2.0)))
+        assert (got['verdict'], got['edge']) == (verdict, edge), (ds, got)
+    for v in ('fit-failed', 'no-snr'):
+        assert SZ.judge_recorded(env, dict(stokes='V', scope='46MHz', size_verdict=v, size_snr=''))['verdict'] == ''
+    for k in ('size_snr', 'size_excess', 'axis_excess', 'size_thr', 'axis_thr'):
+        for x in ('', 'nan', None):
+            _refuses(lambda: SZ.judge_recorded(env, dict(row, **{'size_excess': '0.5', k: x})), f'{k} = {x!r}',
+                     'without its recorded size values', exc=SZ.RuleRefusal)
+
+
+def test_the_search_again():
+    """Content test 'v_limits_search' (docs/specs/tenmin_switch.md, step V): a 10-minute Stokes V cell searched again differs
+    from the search before by the limits alone, and stands on its own record: its windows, its rows' limits, its catalog."""
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.search import tests as ST
+    was, env = (SZ.Envelope.load(SZ.resolve(p), m).require('V') for p, m in (OLD['10min'], NEW['10min']))
+    cols = ST.GLED_COLS + ST.GLED_COLS_SIZE
+
+    def row(i, snr, eff, axis, by, veto='', final=None):
+        x = dict(dict.fromkeys(cols, ''), lst='13h', scope='46MHz', stokes='V', date='2025-04-05T00', ra='10.5', dec='30.5', pix_x=i,
+                 pix_y=7, snr=snr, size_beams=round(eff + 0.1, 2), size_err_beams=0.1, axis_norm=round(axis, 2))
+        x.update(SZ.judge(by, 'V', '46MHz', dict(ok=True, snr=snr, eff=eff, axis=axis)), size_rule=by.label(), size_role='gate')
+        x['veto_reason'] = (x['size_verdict'] if x['size_verdict'] != 'point-like' else '') or veto
+        x['final'] = int(not x['veto_reason'])
+        return {k: str(v) for k, v in x.items() if k in cols}
+    fits = [(5.0, 1.2, 1.2), (9.0, 1.2, 1.6), (9.5, 1.53, 1.2), (3.6, 1.2, 5.0), (9.0, 3.0, 1.2), (6.0, 1.2, 1.3)]
+    before, after = ([row(i, *f, by, veto='mstruct' if i == 5 else '') for i, f in enumerate(fits)] for by in (was, env))
+    why = [[r['veto_reason'] for r in rows] for rows in (before, after)]
+    assert why == [['', '', '', 'axis-ratio', 'gaussfit-size', 'mstruct'],
+                   ['', 'axis-ratio', 'gaussfit-size', '', 'gaussfit-size', 'mstruct']], why
+    d = _scratch()
+    WINS = {'2025-04-05T00': '6', '2025-04-05T01': '0', '2025-04-05T02': '0'}   # detections counted; T02 refused by its V noise
+
+    def judged(name, new=None, old=None, rn=NEW['10min'], ro=OLD['10min'], drop=(), empty=(), counted=None, wins=None, frames=None,
+               cat=None, rec=None):
+        """``drop``: rows of the new ledger left out; ``empty``: the sides without a detection; of the new side: ``counted`` and
+        ``wins``, the image list's counts and windows, ``frames`` the windows its record holds, ``cat`` changes its catalog's rows
+        (None: the finals), ``rec`` its record's fields."""
+        c = []
+        for side, rows, change, prod in (('before', before, old, ro), ('now', after, new, rn)):
+            cell = f'{name}/{side}/search_B/13h_46MHz_V'
+            c.append(os.path.join(d, cell))
+            rd = _run(d, cell, prod and _record('10min', prod), 'SLST13B')
+            rows = [] if side in empty else [dict(r, **(change or {}).get(i, {})) for i, r in enumerate(rows)]
+            left = [r for i, r in enumerate(rows) if side != 'now' or i not in drop]
+            img = dict(WINS, **({'2025-04-05T00': '0'} if not rows else {}))
+            fin, img = [r for r in left if r['final'] == '1'], list(img.items())
+            if side == 'now':
+                img = [(w, dict(img, **(counted or {})).get(w, '0')) for w in wins or WINS]
+                fin = cat(fin) if cat else fin
+            for f_, cs, rs in (('v_deep_ledger.csv', cols, left), ('master_catalog.csv', ST.CAT_FIELDS, fin),
+                               ('v_deep_images.csv', ST.GIMG_COLS,
+                                [dict(dict.fromkeys(ST.GIMG_COLS, '0'), lst='13h', scope='46MHz', stokes='V', date=w, n_ident5=n,
+                                      n_raw_floor=n) for w, n in img])):
+                if f_ == 'master_catalog.csv' and not rs:
+                    continue                    # the search writes no catalog without a final
+                with open(os.path.join(rd, f_), 'w', newline='') as f:
+                    w = csv.DictWriter(f, cs, extrasaction='ignore')
+                    w.writeheader()
+                    w.writerows(rs)
+            os.makedirs(os.path.join(rd, 'refusals'))
+            with open(os.path.join(rd, 'refusals', '13h_46MHz_sanity_V_excluded.csv'), 'w') as f:
+                f.write('13h,46MHz,2025-04-05T02,900.0,200.0,20251225T000000\n')
+            p = os.path.join(d, name, side, '_records', 'search', 'sublst-B_13h_46MHz_V.json')
+            os.makedirs(os.path.dirname(p))
+            with open(p, 'w') as f:
+                json.dump(dict(dict(status='done', admitted=['2025-04-05'],
+                                    inputs={f'/t/subtracted/{w}_{s}_sub_46MHz.fits': {} for w in (frames or WINS) for s in 'IV'},
+                                    meta=dict(tree='/t', published=dict(dir=c[-1]))), **(rec or {} if side == 'now' else {})), f)
+        t, = validate.run('v_limits_search', c[1], before=c[0])
+        return t
+    try:
+        t = judged('as_searched')
+        assert t['passed'] and t['value'] == dict(rows=6, finals_before=3, finals=2, removed=2, entered=1, open=0), t
+        assert t['detail'].startswith('2 windows, 6 rows in both'), t
+        t = judged('without_a_detection', empty=('before', 'now'))      # 0 rows: every window searched counted 0
+        assert t['passed'] and t['value']['rows'] == 0, t
+        lim = env.thresholds('V', 'high', 9.5)[0]                # a value within the recorded decimals of its limit: either way
+        at = {2: dict(size_excess=repr((lim + 2e-5) / float(before[2]['size_thr'])))}
+        kept = dict(final='1', veto_reason='', size_verdict='point-like')
+        for name, new in (('open_kept', {2: dict(kept, size_excess='0.99999')}), ('open_removed', None)):
+            t = judged(name, new=new, old=at)
+            assert t['passed'] and t['value']['open'] == (name == 'open_kept'), (name, t)
+        gone, small = dict(final='0', veto_reason='mstruct', size_role='record'), dict(kept, size_excess='0.9', axis_excess='0.9')
+        label = after[0]['size_rule']
+        for name, words, kw in (
+                ('a final over the limits still there', 'gaussfit-size by its recorded values, now final', dict(new={2: small})),
+                ('a new final over the limits', "final now, gaussfit-size by its recorded values: 3.00 beams, the limit is",
+                 dict(new={4: small})),
+                ('a row under the old label', f'not under {label!r}', dict(new={4: dict(size_rule=before[4]['size_rule'])})),
+                ('a size limit of the old product', f"size_thr {before[4]['size_thr']} at S/N 9.0, the present limit is",
+                 dict(new={4: dict(size_thr=before[4]['size_thr'])})),
+                ('an axis limit of the old product', f"axis_thr {before[4]['axis_thr']} at S/N 9.0, the present limit is",
+                 dict(new={4: dict(axis_thr=before[4]['axis_thr'])})),
+                ('a removed row whose verdict is not its values\'', "size_verdict 'point-like', its recorded values say gaussfit-size",
+                 dict(new={4: dict(size_verdict='point-like', veto_reason='mstruct')})),
+                ('a final with a removing verdict', 'size rule: a final row the rule removes', dict(new={0: dict(size_verdict='axis-ratio')})),
+                ('a ledger cut to nothing', "the search counted '6' detections (n_ident5), its ledger holds 0",
+                 dict(drop=range(6), empty=('before',))),
+                ('... whose window has no image row', 'admitted window(s) without an image row',
+                 dict(empty=('before', 'now'), wins=('2025-04-05T01', '2025-04-05T02'))),
+                ('a window listed twice', 'v_deep_images.csv is not one Stokes V row of this cell per window',
+                 dict(wins=(*WINS, '2025-04-05T01'))),
+                ('... whose record admits no window', 'the search record admits no window',
+                 dict(empty=('before', 'now'), rec=dict(admitted=[]))),
+                ('a detection lost of a window', "the search counted '7' detections (n_ident5), its ledger holds 6",
+                 dict(counted={'2025-04-05T00': '7'})),
+                ('a window never searched', "1 admitted window(s) without an image row, never searched: ['2025-04-05T01']",
+                 dict(wins=('2025-04-05T00', '2025-04-05T02'))),
+                ('a window the record does not hold', "image rows of windows the search did not admit: ['2025-04-05T01']",
+                 dict(frames=('2025-04-05T00', '2025-04-05T02'))),
+                ('a detection counted in a refused window', '2025-04-05T02: detections in a window the search did not admit',
+                 dict(counted=dict(WINS, **{'2025-04-05T02': '1'}))),
+                ('a window more than before', "now and not before ['2025-04-05T03']",
+                 dict(wins=(*WINS, '2025-04-05T03'), frames=(*WINS, '2025-04-05T03'))),
+                ('the record of a search that did not end', "is 'failed' for", dict(rec=dict(status='failed'))),
+                ('the record of another cell', "is 'done' for /elsewhere",
+                 dict(rec=dict(meta=dict(tree='/t', published=dict(dir='/elsewhere'))))),
+                ('a final not in the catalog', '1 final(s) of the ledger not in master_catalog.csv', dict(cat=lambda f: f[1:])),
+                ('no catalog', '2 final(s) of the ledger not in master_catalog.csv', dict(cat=lambda f: [])),
+                ('a catalog row that is no final', '1 row(s) of master_catalog.csv are no final',
+                 dict(cat=lambda f: f + [dict(f[0], snr='5.5')])),
+                ('... removed for another reason', 'axis-ratio by its recorded values, now mstruct', dict(new={1: gone})),
+                ('a final within the limits lost', 'within the limits by its recorded values, now mstruct', dict(new={0: gone})),
+                ('a new final another test had removed', 'removed before by mstruct', dict(new={5: kept})),
+                ('a detection missing', 'a detection of one search only', dict(drop=(4,))),
+                ('a measurement that moved', "size_beams '3.1' before, '3.2' now", dict(new={4: dict(size_beams='3.2')})),
+                ('searched under the old product again', 'not the present one of Stokes V', dict(rn=OLD['10min'])),
+                ('the search before under another rule', "not under Stokes I's product", dict(ro=NEW['10min']))):
+            t = judged(name.replace(' ', '_'), **kw)
+            assert not t['passed'] and words in t['detail'], (name, t)
+        t, = validate.run('v_limits_search', os.path.join(d, 'as_searched', 'now', '13h_46MHz_V'))
+        assert not t['passed'] and '0 gate ledgers' in t['detail'], t
+    finally:
+        shutil.rmtree(d)
+
+
+TESTS = [test_the_products, test_the_script, test_committed, test_one_product, test_switched_the_search,
          test_no_step_asks_for_both_stokes, test_switched_the_catalog_rule, test_switched_the_10_minute_catalog_and_omission,
-         test_switched_the_deep_catalog, test_switched_the_merge_gate, test_refused_products, test_no_override_reaches_the_products]
+         test_switched_the_deep_catalog, test_switched_the_merge_gate, test_refused_products, test_no_override_reaches_the_products,
+         test_judged_again_the_append, test_judged_again_the_catalog, test_judge_recorded, test_the_search_again]
 
 
 def main(argv):

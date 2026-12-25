@@ -85,6 +85,7 @@ the association radius - what it needs and the choices it leaves open are in its
 snapshot tiers (their size gate is clv15 phase3_snapshot_fit.fit_verdict, in place, and no calibration of the 10-s / 1-minute
 frames exists) and the forced-photometry flag thresholds.
 """
+import collections
 import hashlib
 import json
 import math
@@ -731,6 +732,45 @@ def two_products(cadence):
     return product(cadence, 'I') != product(cadence, 'V')
 
 
+def product_envelope(cadence, stokes):
+    """The configured product of ``stokes``, loaded (md5-checked) with the tier's Full-band size test."""
+    path, md5 = product(cadence, stokes)
+    return Envelope.load(resolve(path), md5, full_band=full_band_size(cadence)).require(covered(cadence, stokes))
+
+
+def judged_again(cadence, stokes):
+    """{md5: path} of the superseded products of ``stokes`` whose attempts the catalog judges again by the configured product
+    instead of refusing them (search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN: Stokes V of the deep tier only; the configured product
+    itself is never one of them). {} for Stokes I, both Stokes together and the 10-minute tier, whose cells are searched again."""
+    if cadence != 'deep' or stokes != 'V':
+        return {}
+    now = product(cadence, stokes)[1]
+    return {md5: path for path, md5 in _section(cadence).SIZE_ENVELOPE_V_JUDGED_AGAIN if md5 != now}
+
+
+def superseded(cadence, stokes, rec):
+    """The md5 of the superseded product the run record ``rec`` names, when the catalog judges its attempt again
+    (``judged_again``), else ''."""
+    return rec['md5'] if rec['rule'] == 'envelope' and rec['md5'] in judged_again(cadence, stokes) else ''
+
+
+def as_judged(cadence, stokes, rec):
+    """The run record ``rec`` as the catalog judges its attempt: under the configured product where the catalog judges it again
+    (``superseded``) - the rule, the record version and the Full band's size test stay the attempt's own - else as it is."""
+    if not superseded(cadence, stokes, rec):
+        return rec
+    path, md5 = product(cadence, stokes)
+    return dict(rec, envelope=os.path.basename(path), md5=md5)
+
+
+def append_product(cadence, stokes, base_run=None):
+    """(path, md5) of the product an append of ``stokes`` applies: the one the run directory ``base_run`` it extends was searched
+    under when that is a superseded one the catalog judges again (one attempt, one product: its new rows are judged again with
+    its old ones), else the configured one (``product``), which the append's own gate holds the base to (base_size_refusal)."""
+    old = superseded(cadence, stokes, read_run_record(base_run)) if base_run else ''
+    return (judged_again(cadence, stokes)[old], old) if old else product(cadence, stokes)
+
+
 def covered(cadence, stokes=STOKES):
     """The Stokes that the product judging ``stokes`` must hold limits for (Envelope.require): that Stokes where Stokes V has a
     product of its own, both while one product serves both."""
@@ -768,14 +808,15 @@ def step_env(rule, path, md5, what='SIZE_RULE', floors=None, frames=None, need=S
     return {RULE_ENV: rule, ENVELOPE_ENV: path, ENVELOPE_MD5_ENV: md5}
 
 
-def step_env_for(cadence, run_frames, what=None, lst=None, stokes=STOKES):
+def step_env_for(cadence, run_frames, what=None, lst=None, stokes=STOKES, base_run=None):
     """step_env with every check, from the cadence's config section: search_detect (deep) or search_sublst (10min: the rule
     of the LST ``lst``, lst_rule - required), for a run of ``stokes`` (its product: ``product``); ``run_frames`` this search's
     imaging configuration (the keys of the section's SIZE_ENVELOPE_FRAMES). Under 'envelope' the deep engine child also gets
-    the fork's member window (MEMBER_ENV) and the Full band's size test (FULL_BAND_ENV: search_detect.FULL_BAND_SIZE, checked)."""
+    the fork's member window (MEMBER_ENV) and the Full band's size test (FULL_BAND_ENV: search_detect.FULL_BAND_SIZE, checked).
+    ``base_run``: the run directory an append extends (append_product)."""
     sec = _section(cadence)
     rule = configured(cadence, lst, stokes)[0]
-    path, md5 = product(cadence, 'I' if rule == 'production' else stokes)
+    path, md5 = product(cadence, 'I') if rule == 'production' else append_product(cadence, stokes, base_run)
     what = what or ('search_detect.SIZE_RULE' if cadence == 'deep' else lst_key(lst))
     env = step_env(rule, path, md5, what, floors=(sec.SIZE_FLOOR_BEAMS, sec.AXIS_REMOVE),
                    frames=(sec.SIZE_ENVELOPE_FRAMES, run_frames), need=covered(cadence, stokes))
@@ -793,7 +834,9 @@ def engine_rule(cadence, lst=None, stokes=STOKES):
     of ``lst``). REFUSED: an unknown rule, a product missing, without its pinned md5 or with another, or without its Stokes or a
     band class, an unknown FULL_BAND_SIZE, a 10-minute process with neither the step's environment nor its LST, both Stokes in
     one run where each has its own product (every step runs one Stokes per child), and an environment that names another product
-    than the config's for that Stokes (a driver outside the steps that hands one product to both)."""
+    than the config's for that Stokes (a driver outside the steps that hands one product to both) - but a superseded product the
+    catalog judges again (``judged_again``), which an append takes from its base and write_run_record holds to it: a search that
+    extends no attempt of that product is refused there."""
     rule = os.environ.get(RULE_ENV)
     if rule is None:
         rule, path, md5 = configured(cadence, lst, stokes)
@@ -805,10 +848,13 @@ def engine_rule(cadence, lst=None, stokes=STOKES):
     want = product(cadence, stokes)      # both Stokes in one run, where each has its own product: refused here, step or not
     if not md5:
         _refuse(f'size rule {rule!r}: no md5 pinned for the envelope {path!r}')
-    if md5 != want[1]:
+    old = judged_again(cadence, stokes)
+    if md5 != want[1] and md5 not in old:
         _refuse(f'size rule: this process was handed the envelope {path} (md5 {md5}), and the config judges Stokes '
                 f'{" and ".join(stokes)} at the {cadence} cadence by {want[0]} (md5 {want[1]})')
-    return Envelope.load(path, md5, full_band=full_band_size(cadence)).require(covered(cadence, stokes))
+    env = Envelope.load(path, md5, full_band=full_band_size(cadence)).require(covered(cadence, stokes))
+    env.append_only = md5 != want[1]
+    return env
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -861,13 +907,17 @@ def write_run_record(run_dir, env, ledger='v_deep_ledger.csv'):
     """Under 'envelope', write RUN_RECORD in the engine's run directory. A run directory searched before under another rule or
     product - its record, or a ledger without one (production) - REFUSES: one rule per run (an append would mix two rules in
     one ledger). Under production nothing is written (production's outputs unchanged); a run directory recorded under the
-    envelope refuses it the same way. Returns the record."""
+    envelope refuses it the same way. A superseded product (engine_rule: env.append_only) extends an attempt of that product
+    and never starts one. Returns the record."""
     want = run_record(env)
     p = os.path.join(run_dir, RUN_RECORD)
     have = read_run_record(run_dir)
     if (os.path.exists(p) or os.path.exists(os.path.join(run_dir, ledger))) and not same_rule(have, want):
         _refuse(f'{run_dir} was searched under the size rule {_words(have)}; this search applies {_words(want)} - one rule per '
                 f'run: search the cell afresh')
+    if getattr(env, 'append_only', False) and not os.path.exists(p):
+        _refuse(f'{run_dir} holds no search yet, and this process was handed the superseded size product {want["envelope"]} (md5 '
+                f'{want["md5"]}): only an append to an attempt searched under it may apply it')
     if env is not None and not os.path.exists(p):
         os.makedirs(run_dir, exist_ok=True)
         tmp = f'{p}.part{os.getpid()}'
@@ -877,12 +927,14 @@ def write_run_record(run_dir, env, ledger='v_deep_ledger.csv'):
     return want
 
 
-def one_rule(run_dirs, want=None, what='the merged attempts'):
+def one_rule(run_dirs, want=None, what='the merged attempts', judged=None):
     """The one record the run directories share (attempts merged into one catalogue). Two rules or two products among them
-    REFUSE; with ``want`` (a record, e.g. run_record of the configured product) a run under another rule refuses too."""
+    REFUSE; with ``want`` (a record, e.g. run_record of the configured product) a run under another rule refuses too.
+    ``judged``: the record each run counts with (as_judged; default its own)."""
     by = {}
     for d in run_dirs:
         r = read_run_record(d)
+        r = judged(r) if judged else r
         by.setdefault(_rule_key(r), (r, []))[1].append(d)
     if len(by) > 1:
         parts = [f'{_words(v[0])} ({len(v[1])}, e.g. {v[1][0]})' for k, v in sorted(by.items())]
@@ -900,20 +952,26 @@ def one_rule_of(cadence, runs, lst=None, check=True, what='the merged attempts')
     and product (configured_record). Where the config names a product of its own for Stokes V, the attempts of each Stokes share
     one product, and the two Stokes the rest of the rule (its name, its version, the Full band's size test) - two products
     within a Stokes, or two rules, REFUSE. The record is then Stokes I's with Stokes V's under 'V' (``record_of`` takes a Stokes'
-    own out of it); while both share a product it is the one record it always was."""
+    own out of it); while both share a product it is the one record it always was. Deep Stokes V attempts of a superseded product
+    the catalog judges again (judged_again) count with the configured product, and the Stokes V record says how many attempts of
+    which product they are ('judged_again': {md5: attempts})."""
     if not two_products(cadence):
         return one_rule([d for _, d in runs], want=configured_record(cadence, lst) if check else None, what=what)
     have = {t for t, _ in runs} or set(STOKES if check else ())
     if have - set(STOKES):
         _refuse(f'{what}: run directories of Stokes {sorted(have - set(STOKES), key=str)}, neither I nor V')
     by = {s: one_rule([d for t, d in runs if t == s], want=configured_record(cadence, lst, s) if check else None,
-                      what=f'{what}, Stokes {s},') for s in STOKES if s in have}
+                      what=f'{what}, Stokes {s},', judged=lambda r, s=s: as_judged(cadence, s, r)) for s in STOKES if s in have}
+    old = collections.Counter(superseded(cadence, 'V', read_run_record(d)) for t, d in runs if t == 'V')
+    del old['']
+    if old:
+        by['V'] = dict(by['V'], judged_again=dict(sorted(old.items())))
     if len(by) < 2:
         return next(iter(by.values())) if by else run_record(None)
     if _rule_key(dict(by['V'], md5='')) != _rule_key(dict(by['I'], md5='')):
         _refuse(f'{what} were searched under two size rules: Stokes I {_words(by["I"])}, Stokes V {_words(by["V"])} - one rule '
                 f'per catalogue: re-search the cells')
-    return by['I'] if same_rule(by['I'], by['V']) else dict(by['I'], V=by['V'])
+    return by['I'] if same_rule(by['I'], by['V']) and 'judged_again' not in by['V'] else dict(by['I'], V=by['V'])
 
 
 def record_of(rec, stokes):
@@ -926,11 +984,14 @@ def record_of(rec, stokes):
 def merge_command(rec, script, args):
     """(script to run, its arguments) of production's merge gate p3s3_merge.py for a catalog whose attempts' record is ``rec``
     (one_rule_of): the script itself, or, where each Stokes has a product of its own, the runner that lets the two md5s differ
-    between the Stokes and by nothing else (lib/catalog/wraps/merge_size_rule.py)."""
-    if not rec.get('V'):
+    between the Stokes and by nothing else (lib/catalog/wraps/merge_size_rule.py); Stokes V's md5s are the configured one and
+    those of the superseded products the catalog judges again (record_of(rec, 'V')['judged_again'])."""
+    v = rec if rec.get('judged_again') else rec.get('V')        # a catalog of Stokes V attempts alone is Stokes V's record itself
+    if not v:
         return script, list(args)
+    i5 = product('deep', 'I')[1] if v is rec else rec['md5']
     return (os.path.join(PKG_ROOT, 'exopipe', 'phase3', 'lib', 'catalog', 'wraps', 'merge_size_rule.py'),
-            [script, rec['md5'], rec['V']['md5']] + list(args))
+            [script, i5, ','.join([v['md5']] + sorted(v.get('judged_again') or ()))] + list(args))
 
 
 FULL_BAND_WORDS = {'off': 'Full band: no size test', 'rule': 'Full band: size tested'}
@@ -942,6 +1003,7 @@ def _words(r):
         return 'production'
     fb = FULL_BAND_WORDS.get(r.get('full_band_size') or '')
     return (f'{r["rule"]} {r["md5"][:12]} ({r["version"]}' + (f', {fb})' if fb else ')')
+            + ''.join(f', {n} attempt(s) searched under {m[:12]} judged again' for m, n in (r.get('judged_again') or {}).items())
             + (f', Stokes V {_words(r["V"])}' if r.get('V') else ''))
 
 
@@ -1103,6 +1165,40 @@ def conform_removals(paths, rule, what='the conformance'):
     axis = [(f, r) for f, r in removed_rows(paths) if str(r.get('removal_reason') or '').startswith(AXIS_STEP_REASON)]
     return None, dict(mode=conform_axis_mode(), basis=AXIS_STEP_BASIS[conform_axis_mode()], rows=len(axis),
                       examples=[f'{f} {r.get("cand_id", "")}: {str(r.get("removal_reason", ""))[:100]}' for f, r in axis[:3]])
+
+
+RECORDED_SNR = 0.005        # half the last decimal of a ledger row's size_snr (judge: 2 decimals), and of its limits (4 decimals)
+RECORDED_THR = 0.5e-4       # its excesses have 6: a recorded size or axis ratio (excess x limit) is good to about RECORDED_THR beams
+
+
+def judge_recorded(env, r):
+    """The verdict of the product ``env`` on a gate-ledger FINAL searched under another one, from the values the search recorded
+    on the row (``judge``: S/N, and size less its error and axis ratio as excess x limit), never a fit: dict(verdict, value,
+    limit, snr, edge) - verdict as size_verdict's, value and limit of the test that removes (beams), edge True when the recorded
+    decimals leave the verdict open (the row is then judged at the recorded S/N). A final the fit gave no S/N stays kept
+    ('fit-failed', 'no-snr'), as in the search. A judged final without its values REFUSES (RuleRefusal): it cannot be judged."""
+    none = dict(verdict='', value=None, limit=None, snr=None, edge=False)
+    if r.get('size_verdict') in ('fit-failed', 'no-snr'):
+        return none
+    try:
+        snr, ts0, ta0, sx, ax = (float(r[k]) for k in ('size_snr', 'size_thr', 'axis_thr', 'size_excess', 'axis_excess'))
+    except (KeyError, TypeError, ValueError):
+        snr = float('nan')
+    if not np.isfinite(snr) or not np.isfinite([ts0, ta0, sx, ax]).all():
+        _refuse(f'size rule: a final row without its recorded size values (S/N {r.get("size_snr")!r}, size excess '
+                f'{r.get("size_excess")!r} of {r.get("size_thr")!r}, axis excess {r.get("axis_excess")!r} of {r.get("axis_thr")!r}, '
+                f'verdict {r.get("size_verdict")!r}): it cannot be judged again without a new search')
+    cls = band_class(r['scope'])
+    at = [env.thresholds(r['stokes'], cls, abs(snr) + d) for d in (0.0, -RECORDED_SNR, RECORDED_SNR)]
+    out, edge = none, False
+    for verdict, value, lims, on in (('gaussfit-size', sx * ts0, [t[0] for t in at], size_tested(env, r['scope'])),
+                                     ('axis-ratio', ax * ta0, [t[1] for t in at], True)):
+        if not on:
+            continue
+        edge = edge or min(lims) - RECORDED_THR < value <= max(lims) + RECORDED_THR
+        if value > lims[0] and not out['verdict']:
+            out = dict(verdict=verdict, value=value, limit=lims[0], snr=abs(snr))
+    return dict(out, edge=edge)
 
 
 def final_findings(rows, full_band=None):

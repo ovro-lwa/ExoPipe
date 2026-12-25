@@ -194,7 +194,7 @@ class DeepWorld:
         keep = CFG.allow_key
         with patched((exclusions, 'load', lambda *a, **k: ex), (membership, 'verify_products', lambda b: []),
                      (admitted, 'verify_master', lambda *a, **k: ([], [])),
-                     (admitted, 'step_held_18', lambda v: v), (DS, 'pinned_inputs', lambda s: []),
+                     (admitted, 'step_held_18', lambda v: v), (DS, 'pinned_inputs', lambda s, b=None: []),
                      (DS, 'adopt_overlay', later),
                      (DS, '_last_register_row', lambda p, c: orig(p, c) if p.startswith(self.d + os.sep) else None)):
             CFG.allow_key = key

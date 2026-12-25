@@ -776,6 +776,16 @@ def size_axis(r, bmaj_deg=None, beam_ratio=None, size_step=None, rule='productio
     return cols, ''
 
 
+SIZE_LIMIT_OVER = ('size less its error', 'axis ratio')        # what a Stokes V size limit found too large
+
+
+def size_limit_reason(verdict, value, limit, snr):
+    """The removal words of the Stokes V size limits judged on a searched attempt (size_rule.judge_recorded): the verdict
+    'gaussfit-size' or 'axis-ratio', the value and its limit in beams, and the fitted S/N the limit was read at."""
+    over = SIZE_LIMIT_OVER[0] if verdict == 'gaussfit-size' else SIZE_LIMIT_OVER[1]
+    return f'size limit (Stokes V): {over} {value:.3f} x beam > {limit:.3f} at fitted S/N {snr:.2f} (Gregg 2026-12-25)'
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # bright-source table (p3s2_conform.py:191-276; Gregg 2026-09-05/06, 2026-09-23/24, 2026-10-01, 2026-10-04)
 # ---------------------------------------------------------------------------------------------------------------------

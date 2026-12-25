@@ -299,7 +299,7 @@ def test_readers_and_wiring():
     CFG.set('search_sublst.SEARCH_TIER_RATIO', '3.0')
     try:
         from exopipe.phase3.lib.search import deep_step as DST
-        env = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp')
+        env = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp', stokes='I')
         env10 = TS.engine_env({'label': 'SLST09B', 'arm': 'B', 'lst': '09h'}, f'{T}/att')
         from exopipe.phase3.lib.frames import deep_engine as DE
         vals = DE.engine_values('deep')

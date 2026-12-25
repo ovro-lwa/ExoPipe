@@ -163,7 +163,7 @@ class Attempt:
         self.ledger, self.fnoise, self.tpd = [], [], []
         self.day_ref, self.sanity_v, self.sanity_i, self.xref, self.ddrop = [], [], [], [], []
         self.rules = RR.rules_record('once-in-search')
-        self.size = SZ.configured_record('deep')        # the size / axis rule the attempt was searched under (the config's)
+        self.size = SZ.configured_record('deep', stokes=stokes)   # the size / axis rule the attempt was searched under (the config's)
 
     def led(self, night, x, y, veto='', final=0, **kw):
         r = dict.fromkeys(ST.GLED_COLS + ST.GLED_COLS_SIZE, '')
@@ -1466,7 +1466,7 @@ def test_judge_again():
     from exopipe.phase3.lib.catalog import tests as CT, tests_per_instant as TPI
     import source_localization as LOC
     check("judge-again: the rule order is production's conformance's (p3s2_conform.py:570-616)",
-          CC.JUDGE_AGAIN_ORDER == PROD_ORDER, CC.JUDGE_AGAIN_ORDER)
+          CC.JUDGE_AGAIN_ORDER == PROD_ORDER + ('size',), CC.JUDGE_AGAIN_ORDER)    # then the Stokes V size limits, not production's
     for name, night, edit, rules, n, st in _ja_cases():
         r = _ja_build(f'ja_{name}', night, edit, True, st)
         lines = []
@@ -1590,6 +1590,181 @@ def test_judge_again():
           res['restored'] == 1 and okc and len(restored_rem) == 1 and restored_rem[0]['date'] == NIGHTS[2]
           and not any(CC.is_restored(x['cand_id']) for x in kept) and cr[0], (res, okc, sorted(f), cres, cr))
     shutil.rmtree(ADOPT)                     # no overlay left for a later test's attempt of the same name
+
+def _superseded(a):
+    """The attempt ``a`` as searched under the size product Stokes V had before Gregg 2026-12-25 (the injections'), which the
+    configuration judges again; its rows' recorded thresholds stay led()'s."""
+    path, md5 = CFG.search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN[0]
+    a.size = dict(a.size, envelope=os.path.basename(path), md5=md5)
+    for z in a.ledger:
+        z['size_rule'] = f'envelope:{a.size["envelope"]}:{md5[:12]}'
+
+
+def _over(z, eff=None, axis=None, snr=7.4):
+    """The ledger row ``z`` given a fit: its size less the error and axis ratio in beams, at the fitted S/N, as recorded."""
+    z.update(size_snr=snr)
+    if eff is not None:
+        z.update(size_excess=round(eff / z['size_thr'], 6))
+    if axis is not None:
+        z.update(axis_excess=round(axis / z['axis_thr'], 6))
+
+
+def test_v_size_limits():
+    """The Stokes V size limits judged again (Gregg 2026-12-25, answer 6): in an attempt searched under the superseded product a
+    final over the configured limits by its recorded values is removed in the declared words, on adopted, appended and
+    once-in-search nights, a restored pulsar row as well; a row within the limits, Stokes I with the same values and an attempt
+    searched under the configured product are left alone; a detection the superseded limits removed and the configured ones
+    keep is counted as waiting, never added; a row another rule removes keeps that rule's words; a value not
+    recorded refuses; without the configuration's list the attempt is refused before any row."""
+    from exopipe.phase3.lib.catalog import tests as CT, tests_per_instant as TPI
+    import source_localization as LOC
+    env = SZ.product_envelope('deep', 'V')
+    lim, alim = env.thresholds('V', SZ.band_class(SC), 7.4)
+    check('the test values: 1.9 beams and an axis ratio of 2.6 at S/N 7.4 are over the Stokes V limits and within the old ones, '
+          '1.6 beams within both', 1.6 < lim < 1.9 < 2.99 and alim < 2.6 < 4.11, (lim, alim))
+
+    def widen(a):
+        """Night 2's first final too large, night 3's too elongated, night 4's within the limits -> the first two's pixels."""
+        z = {k: first(a, lambda x: x['final'] == 1 and x['date'] == NIGHTS[k]) for k in (1, 2, 3)}
+        _over(z[1], eff=1.9)
+        _over(z[2], axis=2.6)
+        _over(z[3], eff=1.6)
+        return {(NIGHTS[k], int(z[k]['pix_x']), int(z[k]['pix_y'])) for k in (1, 2)}
+
+    def removed_before(a):
+        """Three detections the search's own size product removed: two within the configured limits (axis ratio at S/N 4, size at
+        S/N 7.4), one over them."""
+        for y, rule, k in ((3, 'axis-ratio', dict(axis=wide, snr=4.0)), (5, 'gaussfit-size', dict(eff=1.6)),
+                           (7, 'gaussfit-size', dict(eff=9.0))):
+            _over(a.led(NIGHTS[2], 3, y, veto=rule, size_verdict=rule), **k)
+    wide = env.thresholds('V', SZ.band_class(SC), 4.0)[1] - 0.01
+
+    def run_(r):
+        lines = []
+        CC._deps, CC.cell_base = deps(r), (lambda cell, roots_csv=None, _b=r.base: _b)
+        stage_record(r)
+        try:
+            res = CC.check(r.U, r.man, LABEL, merged=r.merged, out=lambda *a, **k: lines.append(a[0]))
+            return True, set(), res, lines
+        except SystemExit as e:
+            p = os.path.join(r.U, CC.CHECK_REPORT)
+            f = {(x['direction'], x['rule'], x['date']) for x in CC._rows(p)} if os.path.exists(p) else set()
+            return False, f, str(getattr(e, 'reason', '') or e), lines
+    words = {NIGHTS[1]: f'size limit (Stokes V): size less its error 1.900 x beam > {lim:.3f} at fitted S/N 7.40 (Gregg 2026-12-25)',
+             NIGHTS[2]: f'size limit (Stokes V): axis ratio 2.600 x beam > {alim:.3f} at fitted S/N 7.40 (Gregg 2026-12-25)'}
+    for how in ('searched', 'adopted', 'appended'):
+        r = fresh(f'vlim_{how}', stokes=('V', 'I'))
+        _superseded(r.att['V'])
+        px = widen(r.att['V'])
+        for a in r.att.values():
+            removed_before(a)
+        widen(r.att['I'])                       # Stokes I, the same values under its own product: within its limits
+        r.write()
+        if how == 'adopted':
+            adopt(r)
+        elif how == 'appended':
+            appended_adopted(r, 'V', [d for d in NIGHTS if d != NIGHTS[1]])
+        ok, f, res, lines = run_(r)
+        kept, rem, rep = _ja_outputs(r) if ok else ([], [], [])
+        pos = {(d,) + r.sky(x, y) for d, x, y in px}
+        cr = CT.conformance_record(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged) if ok else (False,)
+        pi = (TPI.conform_per_instant(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged, tier='deep') if ok else (False,))
+        check(f'the Stokes V limits on an attempt of the superseded product ({how}): the two finals over them removed in the '
+              'declared words, the one within them and the same three of Stokes I kept, each decision listed, the counts '
+              'printed; the conformant_catalog and per-instant tests pass',
+              ok and res['judged_again'] == 2 and res['v_size_limits'] == dict(rows=12, over=2, edge=0, waiting=2)
+              and any('WAITING: 2 detection(s) the superseded limits removed' in x for x in lines)
+              and {(x['date'], float(x['ra']), float(x['dec'])) for x in rem} == pos and {x['stokes'] for x in rem} == {'V'}
+              and {x['date']: x['removal_reason'] for x in rem} == words and len(kept) + 2 == len(r.cat)
+              and sorted((x['level'], x['rule'], x['date'], x['cand_id']) for x in rep)
+              == sorted(('final', 'size', x['date'], x['cand_id']) for x in rem)
+              and {TPI.reason_kind(x['removal_reason'])[0] for x in rem} == {'size limit'}
+              and any('judged 12 detection(s) of 1 attempt(s)' in x and '2 over the limits' in x for x in lines)
+              and any('and by the Stokes V size limits' in x for x in lines) and cr[0] and pi[0],
+              (ok, sorted(f), res, [(x['cand_id'], x['removal_reason']) for x in rem], rep[:4], lines, cr, pi))
+        shutil.rmtree(ADOPT, ignore_errors=True)
+    r = fresh('vlim_new')
+    px = widen(r.att['V'])
+    removed_before(r.att['V'])
+    r.write()
+    ok, f, res, lines = run_(r)
+    check('the same values in an attempt searched under the configured product: its own verdict stands, nothing judged again',
+          ok and res['judged_again'] == 0 and res['v_size_limits'] == {} and not _ja_outputs(r)[1]
+          and not any('size limits' in x for x in lines), (ok, sorted(f), res, lines))
+
+    r = fresh('vlim_edge')                      # within the recorded values' rounding of the limit
+    _superseded(r.att['V'])
+    _over(first(r.att['V'], lambda x: x['final'] == 1 and x['date'] == NIGHTS[1]), eff=lim - 1e-5)
+    r.write()
+    ok, f, res, lines = run_(r)
+    check("a final within the recorded values' rounding of the limit: judged as recorded (kept) and counted",
+          ok and res['v_size_limits'] == dict(rows=12, over=0, edge=1, waiting=0) and not _ja_outputs(r)[1]
+          and any('0 over the limits; 1 within' in x for x in lines), (ok, sorted(f), res, lines))
+
+    r = fresh('vlim_table')                     # the table cuts the row too: production's rule comes first
+    _superseded(r.att['V'])
+    z = first(r.att['V'], lambda x: x['final'] == 1 and x['date'] == NIGHTS[3])
+    _over(z, eff=1.9)
+    p = r.sky(int(z['pix_x']), int(z['pix_y']))
+    r.cutset.add((tblnoise(3),) + p)
+    r.notes[p] = PROD_TABLE_NOTE
+    r.write()
+    adopt(r)
+    ok, f, res, lines = run_(r)
+    kept, rem, rep = _ja_outputs(r) if ok else ([], [], [])
+    check("a final over the limits that the bright-source table removes: removed by the table, in the table's words",
+          ok and [x['removal_reason'] for x in rem] == [RR.table_reason(PROD_TABLE_NOTE)] and [x['rule'] for x in rep] == ['table'],
+          (ok, sorted(f), res, rem, rep))
+    shutil.rmtree(ADOPT, ignore_errors=True)
+
+    for k in ('size_snr', 'size_thr', 'axis_thr'):
+        r = fresh(f'vlim_no_{k}')
+        _superseded(r.att['V'])
+        first(r.att['V'], lambda x: x['final'] == 1 and x['date'] == NIGHTS[1])[k] = ''
+        r.write()
+        ok, f, res, lines = run_(r)
+        check(f'a final without its recorded {k}: refused with it, nothing published',
+              not ok and f == {('a', 'size', NIGHTS[1])} and not os.path.exists(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)),
+              (ok, sorted(f), res))
+
+    r = fresh('vlim_waiting_no_value')
+    _superseded(r.att['V'])
+    removed_before(r.att['V'])
+    r.att['V'].ledger[-1]['size_thr'] = ''
+    r.write()
+    ok, f, res, lines = run_(r)
+    check('a detection the superseded limits removed, without its recorded limit: refused, not left out of the count',
+          not ok and f == {('record', 'size', NIGHTS[2])}, (ok, sorted(f), res))
+
+    r = fresh('vlim_not_listed')
+    _superseded(r.att['V'])
+    widen(r.att['V'])
+    r.write()
+    keep = CFG.search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN
+    try:
+        CFG.search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN = ()
+        ok, f, res, lines = run_(r)
+    finally:
+        CFG.search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN = keep
+    check('an attempt of a product the configuration does not judge again: refused before any row (no report)', not ok and not f,
+          (ok, sorted(f), res))
+
+    for eff, want in ((1.9, 1), (1.2, 0)):      # the pulsar stage's restored row (S/N 20 in the catalog; its fit's as given)
+        r, px = psr_run(f'vlim_psr_{want}', 0.0)
+        a = r.att['V']
+        _superseded(a)
+        _over(first(a, lambda x: x['date'] == NIGHTS[2] and (int(x['pix_x']), int(x['pix_y'])) == px), eff=eff)
+        r.write()
+        res = _stage(r, LOC)
+        okc, f, cres = _check(r)
+        kept, rem, rep = _ja_outputs(r) if okc else ([], [], [])
+        cr = CT.conformance_record(os.path.join(r.U, 'master_catalog.csv'), merge_copy=r.merged) if okc else (False,)
+        check("the pulsar stage's restored row " + ('over the limits: removed' if want else 'within the limits: kept')
+              + '; the conformant_catalog test passes',
+              res['restored'] == 1 and okc and [CC.is_restored(x['cand_id']) for x in rem] == [True] * want
+              and [(x['level'], x['rule']) for x in rep] == [('catalog', 'size')] * want
+              and sum(CC.is_restored(x['cand_id']) for x in kept) == 1 - want and cr[0], (res, okc, sorted(f), cres, rem, rep, cr))
+
 
 def _served_dir(d, cat=(), removed=(), selected=None, sources=(), drop=()):
     """A served deep run at ``d``: master_catalog.csv (the cand_ids ``cat``), master_catalog_removed.csv (``removed``:
@@ -2342,6 +2517,7 @@ def main():
         test_adopted()
         test_left_out()
         test_judge_again()
+        test_v_size_limits()
         test_served_state()
         test_judge_again_served()
         test_pulsar_stage_adopted_in_place()

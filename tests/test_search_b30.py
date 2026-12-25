@@ -156,7 +156,7 @@ def main():
         check('frame-mid without a readable frame under fallback: its DATE-OBS, counted', r == '2025-08-17T05:00:00'
               and st[1] == {k: 1}, (r, st))
         os.environ.pop('EXOPIPE3_EPHEMERIS_TIME', None)
-        env = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp')
+        env = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp', stokes='I')
         plan = {'label': 'SLST09B', 'arm': 'B', 'lst': '09h'}
         env10 = TS.engine_env(plan, f'{T}/att')
         check('engine_env (deep and 10-minute) passes the ruled frame-mid to the engine child',
@@ -165,7 +165,7 @@ def main():
         CFG.authorize([], out=T)
         CFG.parity_replay = True              # as a --parity run into a non-production --out (the file holds protected lines)
         CFG.apply_override_file(PARITY)
-        env = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp')
+        env = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp', stokes='I')
         env10 = TS.engine_env(plan, f'{T}/att')
         CFG.reset()
         CFG.parity_replay = False
@@ -174,7 +174,7 @@ def main():
         CFG.authorize([], out=T)
         CFG.set('search_detect.EPHEMERIS_TIME', 'frame_mid')
         CFG.set('search_sublst.EPHEMERIS_TIME', 'mid')
-        e1 = raises(lambda: DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp'), Refusal)
+        e1 = raises(lambda: DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp', stokes='I'), Refusal)
         e2 = raises(lambda: TS.engine_env(plan, f'{T}/att'), Refusal)
         CFG.reset()
         check('an unknown EPHEMERIS_TIME refuses in either tier before any child starts', e1 and 'search_detect' in e1
@@ -405,7 +405,7 @@ def main():
         CFG.authorize([], out=T)
         CFG.set('search_detect.SANITY_MIN_NIGHTS', '7')
         CFG.set('search_sublst.SEARCH_TIER_MIN', '6')
-        env = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp')
+        env = DST.engine_env(f'{T}/c', f'{T}/a', f'{T}/f', 'X', f'{T}/ar', f'{T}/tmp', stokes='I')
         env10 = TS.engine_env({'label': 'SLST09B', 'arm': 'B', 'lst': '09h'}, f'{T}/att')
         CFG.reset()
         check('the minimum counts reach both engines from config (deep and 10-minute)',

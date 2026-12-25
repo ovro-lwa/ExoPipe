@@ -1502,3 +1502,169 @@ def attempt_links(path, base=None, **ctx):
     the attempt's image subtrees (attempt_files.links_test; ``base``: the attempt the append extended)."""
     from exopipe.phase3.lib.search import attempt_files
     return attempt_files.links_test(path, base=base)
+
+
+# ---- a 10-minute Stokes V cell searched again under the limits measured on pulsars (docs/specs/tenmin_switch.md, step V) ------
+V_LIMITS_SAME = ('ra', 'dec', 'size_beams', 'size_err_beams', 'axis_norm', 'size_snr')   # what the size product does not touch
+_V_WINDOW = re.compile(r'(\d{4}-\d\d-\d\dT\d\d)_V_sub_')
+
+
+def _own_windows(cell_dir, run_dir, rows):
+    """([problem], the windows searched) of one Stokes V cell of the 10-minute search by its OWN record and files, no other
+    search needed. The windows it had to search: the Stokes V window frames its record lists as inputs, on the nights it admitted,
+    less those its refusal files name. v_deep_images.csv holds exactly one row for each of them (a refused window's row, where
+    there is one, is all zeros), and in every window n_ident5 - the detections the search counted there, written apart from the
+    ledger - is the ledger's number of rows past the local S/N test. So a ledger of 0 rows is an empty result only when the
+    search counted 0 detections in every window it had to search; one cut short, or a window never searched, is a problem."""
+    from exopipe.phase3.core import record as R
+    cell_dir = os.path.normpath(cell_dir)
+    root, name = os.path.dirname(os.path.dirname(cell_dir)), os.path.basename(cell_dir)
+    unit = f'sublst-{os.path.basename(os.path.dirname(cell_dir)).rsplit("_", 1)[-1]}_{name}'
+    try:
+        rec = R.load_record(root, 'search', unit)
+        band, m = name.split('_')[1], rec['meta']
+        if rec['status'] != 'done' or os.path.realpath(m['published']['dir']) != os.path.realpath(cell_dir):
+            return [f'the search record {unit} is {rec["status"]!r} for {m["published"]["dir"]}, not the done one of {cell_dir}'], set()
+        sub = os.path.join(m['tree'], 'subtracted')
+        wins = {_V_WINDOW.match(os.path.basename(p)).group(1) for p in rec['inputs']
+                if os.path.dirname(p) == sub and p.endswith(f'_V_sub_{band}.fits')}
+        nights = set(rec['admitted'])
+        cols, img = _rows(os.path.join(run_dir, 'v_deep_images.csv'))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return [f'the search\'s own record {unit} or its v_deep_images.csv cannot be read ({type(e).__name__}: {e})'], set()
+    refused = refused_dates(run_dir, 'V')[0]
+    want = {w for w in wins if w[:10] in nights} - refused
+    counts = [c for c in GIMG_COLS if c.startswith('n_')]
+    got = {r['date']: r for r in img}
+    probs = []
+    if cols != GIMG_COLS or len(got) != len(img) or {(r['lst'], r['scope'], r['stokes']) for r in img} - {tuple(name.split('_'))}:
+        probs.append('v_deep_images.csv is not one Stokes V row of this cell per window')
+    if not want:
+        probs.append(f'the search record admits no window ({len(wins)} window frames, {len(refused)} refused)')
+    if want - set(got):
+        probs.append(f'{len(want - set(got))} admitted window(s) without an image row, never searched: {sorted(want - set(got))[:3]}')
+    if set(got) - want - (refused & wins):
+        probs.append(f'image rows of windows the search did not admit: {sorted(set(got) - want - (refused & wins))[:3]}')
+    n = {}
+    for r in rows:
+        n.setdefault(r['date'], []).append(r['veto_reason'])
+    for w in sorted(set(got) | set(n)):
+        if w not in want:
+            if n.get(w) or any(got[w][c] not in ('0', '') for c in counts if w in got):
+                probs.append(f'{w}: detections in a window the search did not admit')
+            continue
+        have = sum(not v.startswith('reject_') for v in n.get(w, ()))
+        if w in got and got[w]['n_ident5'] != str(have):
+            probs.append(f'{w}: the search counted {got[w]["n_ident5"]!r} detections (n_ident5), its ledger holds {have}')
+    return probs, want
+
+
+def _own_catalog(run_dir, rows):
+    """[problem]: master_catalog.csv holds exactly the ledger's finals (window, S/N, global S/N, size and axis ratio as
+    written; the positions are the fitted ones). Without a final the search writes no catalog."""
+    same = ('date', 'snr', 'global_snr', 'size_beams', 'axis_norm')
+    count = lambda rs: collections.Counter(tuple(r[c] for c in same) for r in rs)
+    p = os.path.join(run_dir, 'master_catalog.csv')
+    fin = count(r for r in rows if r['final'] == '1')
+    try:
+        cat = count(_rows(p)[1]) if os.path.exists(p) else collections.Counter()
+    except (KeyError, TypeError) as e:
+        return [f'{p}: no column {e}']
+    lost, more = fin - cat, cat - fin
+    return ([f'{sum(lost.values())} final(s) of the ledger not in master_catalog.csv: {sorted(lost)[:2]}'] if lost else []) + \
+           ([f'{sum(more.values())} row(s) of master_catalog.csv are no final of the ledger: {sorted(more)[:2]}'] if more else [])
+
+
+def _own_limits(env, r):
+    """'' when the ledger row names the product ``env``, carries its limits at the row's recorded S/N and the verdict they give
+    (within the recorded decimals), else the words."""
+    from exopipe.phase3.lib.search import size_rule as SZ
+    if r['size_rule'] != env.label():
+        return f'judged under {r["size_rule"]!r}, not under {env.label()!r}'
+    if r['size_verdict'] in ('fit-failed', 'no-snr'):
+        return ''                               # no S/N to look the limits up at: kept, as the rule says
+    j = SZ.judge_recorded(env, r)               # refuses a row without its values
+    s, cls = abs(_f(r['size_snr'])), SZ.band_class(r['scope'])
+    at = [s - SZ.RECORDED_SNR, s + SZ.RECORDED_SNR]          # what the recorded decimals allow, a grid point between them too
+    at += [x for x, _v in env.points('V', cls, SZ.QUANTILE_KEYS[0]) if at[0] < x < at[1]]
+    for i, c in enumerate(('size_thr', 'axis_thr')):
+        lims = [env.thresholds('V', cls, x)[i] for x in at]
+        if not min(lims) - SZ.RECORDED_THR <= _f(r[c]) <= max(lims) + SZ.RECORDED_THR:
+            return f'{c} {r[c]} at S/N {r["size_snr"]}, the present limit is {env.thresholds("V", cls, s)[i]:.4f}'
+    if (r['size_verdict'] if r['size_verdict'] in SZ.REMOVING else '') != j['verdict'] and not j['edge']:
+        return f'size_verdict {r["size_verdict"]!r}, its recorded values say {j["verdict"] or "within the limits"}'
+    return ''
+
+
+@content_test('v_limits_search')
+def the_limits_alone(path, before=None, **ctx):
+    """``path``: a published <LST>_<band>_V cell of the 10-minute search; ``before``: the cell it replaced (the search moved it to
+    _superseded/). The new search differs from it by Stokes V's size product alone: both searched under the envelope rule, the
+    old one by a superseded product (Stokes I's), the new one by the present one; the same detections (window, pixel, S/N) with
+    the same recorded measurements; every final the recorded values put over the present limits (size_rule.judge_recorded) is
+    removed for that reason and no other final is lost, but a row whose recorded decimals leave the verdict open; every new
+    final is a row the old product's size or axis test had removed and whose recorded values are within the present limits.
+    The new cell also stands on its own: every row carries the present product's label and limits and the verdict they give,
+    no final a removing one (_own_limits, size_rule_rows); the windows searched are the ones its search record admitted, each
+    with the ledger rows the search counted there, 0 rows included (_own_windows), and they are the windows of the search
+    before; master_catalog.csv holds exactly its finals (_own_catalog). Value: the counts."""
+    from exopipe.phase3.lib.search import size_rule as SZ
+    lst = os.path.basename(os.path.normpath(path)).split('_')[0]
+    side = []
+    for d in (before, path):
+        rd = glob.glob(os.path.join(d or '', 'transients', 'Run_*', 'v_deep_ledger.csv')) if d else []
+        if len(rd) != 1:
+            return False, None, f'{d}: {len(rd)} gate ledgers under transients/Run_*, one expected'
+        cols, rows = _rows(rd[0])
+        got = {(r['date'], r['pix_x'], r['pix_y'], r['snr']): r for r in rows}
+        if len(got) != len(rows) or {r['stokes'] for r in rows} - {'V'} or [c for c in GLED_COLS_SIZE if c not in cols]:
+            return False, len(rows), f'{rd[0]}: not one Stokes V row per window, pixel and S/N with the size rule\'s columns'
+        side.append((SZ.read_run_record(os.path.dirname(rd[0])), got))
+    (r0, old), (r1, new) = side
+    env, probs = SZ.product_envelope('10min', 'V'), []
+    want = SZ.configured_record('10min', lst, 'V')
+    if not SZ.same_rule(r1, want):
+        probs.append(f'the new search\'s product is {r1["md5"][:12] or r1["rule"]}, not the present one of Stokes V {want["md5"][:12]}')
+    if r0['rule'] != 'envelope' or r0['md5'] != SZ.product('10min', 'I')[1]:
+        probs.append(f'the search before is under {r0["md5"][:12] or r0["rule"]}, not under Stokes I\'s product')
+    more, wins = _own_windows(path, os.path.dirname(rd[0]), rows)       # rd, cols, rows: the new cell's, the loop's last
+    probs += more + _own_catalog(os.path.dirname(rd[0]), rows) + size_rule_rows(rd[0], cols, rows, tier='sublst')
+    probs += [f'{k}: {w}' for k, w in ((k, _own_limits(env, r)) for k, r in sorted(new.items())) if w]
+    try:
+        b4 = glob.glob(os.path.join(before, 'transients', 'Run_*'))[0]
+        was = {r['date'] for r in _rows(os.path.join(b4, 'v_deep_images.csv'))[1]} - refused_dates(b4, 'V')[0]
+    except (OSError, KeyError) as e:
+        return False, len(new), f'the image list of the search before cannot be read ({type(e).__name__}: {e})'
+    if was != wins:
+        probs.append(f'windows searched before and not now {sorted(was - wins)[:3]}, now and not before {sorted(wins - was)[:3]}')
+    probs += [f'{k}: a detection of one search only' for k in sorted(set(old) ^ set(new))]
+    n = dict(rows=len(new), finals_before=0, finals=0, removed=0, entered=0, open=0)
+    for k in sorted(set(old) & set(new)):
+        a, b = old[k], new[k]
+        fa, fb = a['final'] == '1', b['final'] == '1'
+        n['finals_before'] += fa
+        n['finals'] += fb
+        diff = [c for c in V_LIMITS_SAME if a.get(c) != b.get(c)]
+        if diff:
+            probs.append(f'{k}: {diff[0]} {a.get(diff[0])!r} before, {b.get(diff[0])!r} now')
+        if fa:
+            j = SZ.judge_recorded(env, a)
+            n['removed'] += not fb
+            if fb != (not j['verdict']) or (not fb and b['veto_reason'] != j['verdict']):
+                n['open'] += j['edge']
+                if not j['edge']:
+                    probs.append(f'{k}: final before, {j["verdict"] or "within the limits"} by its recorded values, now '
+                                 f'{"final" if fb else b["veto_reason"]}')
+        elif fb:
+            j = SZ.judge_recorded(env, a)
+            n['entered'] += 1
+            if a['veto_reason'] not in SZ.REMOVING:
+                probs.append(f'{k}: final now, removed before by {a["veto_reason"]}, not by the size product')
+            n['open'] += j['edge']
+            if j['verdict'] and not j['edge']:
+                probs.append(f'{k}: final now, {j["verdict"]} by its recorded values: {j["value"]:.2f} beams, the limit is '
+                             f'{j["limit"]:.2f}')
+    if probs:
+        return _fail(probs, n)
+    return True, n, (f'{len(wins)} windows, {n["rows"]} rows in both; finals {n["finals_before"]} -> {n["finals"]}: {n["removed"]} removed by the '
+                     f'limits, {n["entered"]} entered; {n["open"]} within the recorded decimals of a limit')

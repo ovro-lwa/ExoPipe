@@ -169,7 +169,7 @@ def test_b02_rules_record():
     small_p = DS.input_paths(DS.Item(CELL, 'I', 'bulk'), fake)[0]
     CFG.set('search_detect.REMOVAL_RULES', 'Production')
     try:
-        DS.engine_env('/x', '/x', '/x', 'P3S5', '/x', '/x')
+        DS.engine_env('/x', '/x', '/x', 'P3S5', '/x', '/x', stokes='I')
         bad = None
     except Refusal as e:
         bad = str(e)
@@ -196,7 +196,7 @@ def test_b02_rules_record():
 
 
 def test_env_and_items():
-    env = DS.engine_env('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp')
+    env = DS.engine_env('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp', stokes='I')
     check('engine env: elevation floor', env['P3_DEEP_MIN_ELEVATION'] == '25.0')
     check('engine env: table elevation bands', env['P3_TABLE_ELEV_BANDS'] == '25-35,35-50,50-90')
     check('engine env: deep min epochs 1, sigma-stack min 3', (env['P3_DEEP_MIN_EPOCHS'], env['P3_MIN_EPOCHS']) == ('1', '3'))
@@ -218,7 +218,7 @@ def test_env_and_items():
     CFG.set('search_detect.BEAM_GATE_ON', 'false')
     CFG.set('search_detect.SEARCH_THREADS', '1')
     CFG.set('search_detect.IDENT_PROCS', '1')
-    env2 = DS.engine_env('/x', '/x', '/x', 'P3S5', '/x', '/x')
+    env2 = DS.engine_env('/x', '/x', '/x', 'P3S5', '/x', '/x', stokes='I')
     check('comparison key BEAM_GATE_ON False -> P3_BEAM_GATE_OFF=1', env2.get('P3_BEAM_GATE_OFF') == '1')
     check('comparison deviation reported', DS.comparison_deviations() == [('search_detect.BEAM_GATE_ON', False)])
     check('speed settings set to 1 / 1 for a run reach the engine child (the serial code; no comparison deviation)',
@@ -757,11 +757,11 @@ def test_b02_detect_frame_noise():
             out['production, no record'] = ('ok',)
         except Refusal as e:
             out['production, no record'] = ('refused', str(e))
-        env = DS.engine_env('/x', '/x', '/x', 'P3S5', '/x', '/x')
+        env = DS.engine_env('/x', '/x', '/x', 'P3S5', '/x', '/x', stokes='I')
         CFG.set('search_detect.REMOVAL_RULES', 'once-in-search')
         CFG.set('search_detect.ELEVATION_FLOOR_DEG', 30.0)
         try:
-            DS.engine_env('/x', '/x', '/x', 'P3S5', '/x', '/x')
+            DS.engine_env('/x', '/x', '/x', 'P3S5', '/x', '/x', stokes='I')
             two = None
         except Refusal as e:
             two = str(e)

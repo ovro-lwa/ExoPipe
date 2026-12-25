@@ -296,6 +296,7 @@ def make_ops():
     os.makedirs(f'{T}/clv15', exist_ok=True)
     for name in REAL:
         open(f'{ops}/{name}', 'w').write(WRAP.format(real=REAL_OPS, name=name))
+    shutil.copyfile(f'{REAL_OPS}/p3s3_merge.py', f'{ops}/p3s3_merge.py')     # itself: wraps/merge_size_rule.py reads its source
     for name, text in STUBS.items():
         open(f'{ops}/{name}', 'w').write(text.lstrip())
     open(f'{ops}/_stubcat.py', 'w').write(STUBCAT)
@@ -1121,9 +1122,9 @@ def test_b02_check_chain_to_conform():
         with open(os.path.join(d, RR.RULES_RECORD), 'w') as f:
             _json.dump(RR.rules_record('once-in-search'), f)
         rd = os.path.join(d, 'transients', f'Run_{LABEL}')       # ... and searched under the configured size / axis rule
-        if os.path.isdir(rd) and SZ.configured_record('deep')['rule'] == 'envelope':
+        if os.path.isdir(rd) and SZ.configured_record('deep', stokes=attempt_stokes(rd))['rule'] == 'envelope':
             with open(os.path.join(rd, SZ.RUN_RECORD), 'w') as f:
-                _json.dump(SZ.configured_record('deep'), f)
+                _json.dump(SZ.configured_record('deep', stokes=attempt_stokes(rd)), f)
     try:
         mod._MODE, mod._EPOCH = 'check', 'frame-mid'
         cli('--stages', 'preflight,harvest,merge,pulsars,conform', expect=2)
@@ -1300,6 +1301,19 @@ def stub_conform(kind):
     commit_stub_code(f'conform stub: axis switch {kind!r}')
 
 
+def attempt_stokes(rd):
+    """The Stokes of a run directory .../attempts/<cell>_<S>_<stamp>/transients/Run_<label> of the world."""
+    S = rd.split('/attempts/')[1].split('/')[0].rsplit('_', 2)[1]
+    assert S in ('I', 'V'), rd
+    return S
+
+
+def configured_records():
+    """What the merge records of attempts searched under the configured products: Stokes I's record, Stokes V's under 'V'."""
+    from exopipe.phase3.lib.search import size_rule as SZ
+    return dict(SZ.configured_record('deep', stokes='I'), V=SZ.configured_record('deep', stokes='V'))
+
+
 def size_world(records=True):
     """make_world, every attempt searched under the configured size / axis rule (its record), and source A's Stokes I Full
     detection of the first night (S/N 9) given an axis ratio of 2.4 x beam: the rule keeps it (deep I high band at S/N 9:
@@ -1310,7 +1324,7 @@ def size_world(records=True):
     if records:
         for rd in sorted(glob.glob(f'{T}/collect/*/attempts/*/transients/Run_{LABEL}')):
             with open(os.path.join(rd, SZ.RUN_RECORD), 'w') as f:
-                _json.dump(SZ.configured_record('deep'), f)
+                _json.dump(SZ.configured_record('deep', stokes=attempt_stokes(rd)), f)
     p = glob.glob(f'{T}/collect/*/attempts/05h_Full_I_*/transients/Run_{LABEL}/master_catalog.csv')[0]
     rr = rows(p)
     hit = [r for r in rr if r['date'] == DATES[0] and r['ra'] == f'{SRC["A"][0]:.5f}' and r['snr'] == '9.00']
@@ -1333,13 +1347,13 @@ def test_size_rule_in_the_chain():
     fork, each recorded once in its unit, the pass completing."""
     import json as _json
     from exopipe.phase3.lib.search import size_rule as SZ
-    rec_ = SZ.configured_record('deep')
+    rec_ = configured_records()
     assert rec_['full_band_size'] == 'off' and rec_['version'] == SZ.RECORD_VERSION, rec_
     make_world()
     rds = sorted(glob.glob(f'{T}/collect/*/attempts/*/transients/Run_{LABEL}'))
     assert len(rds) >= 2, rds
     with open(os.path.join(rds[0], SZ.RUN_RECORD), 'w') as f:
-        _json.dump(rec_, f)
+        _json.dump(SZ.configured_record('deep', stokes=attempt_stokes(rds[0])), f)
     cli('--stages', 'preflight,harvest,merge', expect=2)
     r = rec(f'{LABEL}.merge')
     assert r['status'] == 'refused' and 'size rules' in r['reason'] and 'REFUSING' in r['reason'], (r['status'], r['reason'][:300])
@@ -1407,24 +1421,27 @@ def test_size_rule_in_the_chain():
 
 def test_size_products_per_stokes_in_the_chain():
     """A size product of its own for Stokes V (search_detect.SIZE_ENVELOPE_V) through the merge stage, with production's
-    p3s3_merge.py itself in the stub root. Limits as committed: both Stokes under one product, the script run directly. Switched
-    on: Stokes V's attempts under their product merge into the same catalog, byte for byte, through wraps/merge_size_rule.py -
-    the script alone refuses them; one Stokes V attempt under Stokes I's product, or one Stokes I attempt under Stokes V's, is
-    refused."""
+    p3s3_merge.py itself in the stub root. One product for both Stokes (before R-GREGG-20261225-THIRTEEN-ANSWERS-...): the script
+    run directly. Each its own, as committed: Stokes V's attempts under their product merge into the same catalog, byte for byte,
+    through wraps/merge_size_rule.py - the script alone refuses them; one Stokes I attempt under Stokes V's product is refused, and
+    one Stokes V attempt under Stokes I's where the configuration names no superseded product. As committed it names that one
+    (SIZE_ENVELOPE_V_JUDGED_AGAIN): the attempt is merged and counted (judged_again) where the check judges it again, and refused
+    under production's conformance, which would serve its detections over the present limits."""
     import json as _json
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.search import size_rule as SZ
-    keys = ('SIZE_ENVELOPE_V', 'SIZE_ENVELOPE_V_MD5')
+    mod = sys.modules[__name__]
+    keys = ('SIZE_ENVELOPE_V', 'SIZE_ENVELOPE_V_MD5', 'SIZE_ENVELOPE_V_JUDGED_AGAIN')
     kept = [getattr(CFG.search_detect, k) for k in keys]
     prod = 'exopipe/common/size_limits_v_deep.json'
     pin = (prod, hashlib.md5(open(os.path.join(REPO, prod), 'rb').read()).hexdigest())
+    assert kept == [*pin, ((CFG.search_detect.SIZE_ENVELOPE, CFG.search_detect.SIZE_ENVELOPE_MD5),)], kept
     old = SZ.configured_record('deep', stokes='I')
     new = dict(old, envelope=os.path.basename(prod), md5=pin[1])
 
     def world(v, but=()):
-        """make_world with production's merge script; Stokes V's records ``v``, the attempts ``but`` {cell_Stokes: record}."""
+        """make_world; Stokes V's records ``v``, the attempts ``but`` {cell_Stokes: record}."""
         make_world()
-        shutil.copyfile(f'{REAL_OPS}/p3s3_merge.py', f'{T}/exopipe_ops/p3s3_merge.py')
         stub_conform('patched')
         for rd in sorted(glob.glob(f'{T}/collect/*/attempts/*/transients/Run_{LABEL}')):
             job = rd.split('/')[-3].rsplit('_', 1)[0]
@@ -1435,14 +1452,18 @@ def test_size_products_per_stokes_in_the_chain():
         cli('--stages', 'preflight,harvest,merge', expect=expect)
         r = rec(f'{LABEL}.merge')
         return r, [' '.join(c['argv']) for c in r['meta'].get('commands') or []]
+
+    def config(*values):
+        for k, v in zip(keys, values):
+            setattr(CFG.search_detect, k, v)
     try:
+        config(CFG.search_detect.SIZE_ENVELOPE, CFG.search_detect.SIZE_ENVELOPE_MD5, ())
         world(old)
         r, cmds = merge(0)
         assert r['meta']['size_rule'] == old and len(cmds) == 1 and 'merge_size_rule' not in cmds[0], (r['meta'], cmds)
         catalog = open(f'{U}/master_catalog.csv', 'rb').read()
         assert catalog.count(b'\n') > 10
-        for k, v in zip(keys, pin):
-            setattr(CFG.search_detect, k, v)
+        config(*pin, ())
         world(new)
         env = dict(os.environ, P3S_LABEL=LABEL, P3S3_STATE_DIR=f'{T}/ops_state/{LABEL.lower()}_state',
                    P3S3_COLLECT_ROOTS=f'{T}/collect')
@@ -1459,9 +1480,22 @@ def test_size_products_per_stokes_in_the_chain():
             r, cmds = merge(2)
             assert r['status'] == 'refused' and not cmds and old['md5'][:12] in r['reason'] and new['md5'][:12] in r['reason'] \
                 and f'Stokes {job[-1]}' in r['reason'], (job, r['reason'])
+        config(*kept)
+        world(new, but={'05h_Full_V': old})
+        r, cmds = merge(2)
+        assert r['status'] == 'refused' and not cmds and "MODE 'remove'" in r['reason'] and '1 Stokes V attempt(s)' in r['reason'], \
+            r['reason']
+        mod._MODE, mod._EPOCH, mod._GROUPING, mod._MRULE = 'check', 'frame-mid', 'design-b', 'one-rule'
+        r, cmds = merge(0)
+        assert r['meta']['size_rule'] == dict(old, V=dict(new, judged_again={old['md5']: 1})), r['meta']['size_rule']
+        assert len(cmds) == 1 and f"p3s3_merge.py {old['md5']} {new['md5']},{old['md5']} {U}" in cmds[0], cmds
+        assert open(f'{U}/master_catalog.csv', 'rb').read() == catalog, 'the merged catalog differs from the one-product one'
+        world(new, but={'05h_23MHz_I': new})
+        r, cmds = merge(2)
+        assert r['status'] == 'refused' and not cmds and 'Stokes I' in r['reason'], r['reason']
     finally:
-        for k, v in zip(keys, kept):
-            setattr(CFG.search_detect, k, v)
+        config(*kept)
+        mod._MODE, mod._EPOCH, mod._GROUPING, mod._MRULE = 'remove', 'mid-hour', 'production', 'production'
 
 
 def _engine_frame(seed, amp, smaj, smin, n=300):
@@ -1493,7 +1527,7 @@ def test_full_band_in_the_chain():
     import json as _json
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.search import size_rule as SZ
-    rec_ = SZ.configured_record('deep')
+    rec_ = configured_records()
     env = SZ.Envelope.load(SZ.resolve(CFG.search_detect.SIZE_ENVELOPE), CFG.search_detect.SIZE_ENVELOPE_MD5,
                            full_band=SZ.full_band_size('deep', from_env=False)).require()
     assert env.full_band == 'off' == rec_['full_band_size']
@@ -1520,7 +1554,7 @@ def test_full_band_in_the_chain():
     cols = LED_COLS + SZ.GLED_COLS_SIZE
     for rd in sorted(glob.glob(f'{T}/collect/*/attempts/*/transients/Run_{LABEL}')):
         with open(os.path.join(rd, SZ.RUN_RECORD), 'w') as f:
-            _json.dump(rec_, f)
+            _json.dump(SZ.configured_record('deep', stokes=attempt_stokes(rd)), f)
         led = rows(f'{rd}/v_deep_ledger.csv')
         for x in led:
             x.update(size_rule=env.label(), size_snr=x['snr'], size_thr='2.4664', axis_thr='2.764', size_excess='0.4',

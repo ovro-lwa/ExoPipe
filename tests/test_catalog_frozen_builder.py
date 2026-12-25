@@ -642,6 +642,10 @@ def test_refusals():
         json.dump(r_, open(f'{d}/rec_pin_{k}.json', 'w'))
         refuses(f'a delta build under another {k} than its record\'s', f'gate input {k}: the record holds',
                 record=f'{d}/rec_pin_{k}.json')
+        if k == 'size_rule':
+            refuses('... and its refusal names the order of the builds',
+                    'an all-nights build under the present size limits comes before any single-night build',
+                    record=f'{d}/rec_pin_{k}.json')
     r_ = json.load(open(rec))
     r_['pins']['modules']['p3s2_frames'] = '0' * 40
     json.dump(r_, open(f'{d}/rec_pin_mod.json', 'w'))

@@ -64,6 +64,15 @@ A row removed so leaves its 'unbacked' finding too (production's backing test co
 finding stays one and refuses: direction (b) (a lifted exclusion among them), 'record', the size / axis rule's and
 production's fixed steps (the adopted nights' search applied the rule itself), 'frame', 'unbacked', 'unpublished',
 and any finding on an appended night or of an attempt searched under 'once-in-search'.
+The Stokes V size limits judged again (rule 'size', the last of JUDGE_AGAIN_ORDER; Gregg 2026-12-25, answer 6:
+R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION): a
+Stokes V attempt searched under a superseded product (search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN) is not searched again. Every
+detection of it that passes the other rules - each night, adopted or appended, and the pulsar stage's restored and kept rows -
+is judged by the configured product from the size, axis ratio and S/N its ledger row records (size_rule.judge_recorded), and one
+over the limits is REMOVED the same way; one without those values refuses. Not judged here: a detection the old product
+removed and the configured one would keep, since the search's later gates never measured it, and a row line or pulsar group that
+counted a row removed here. Both wait for a FULL search of the cell (`search --tier deep --cells <cell> --fresh`); the per-hour
+chain's append does not bring them in (docs/specs/deep_size_limits.md). The first are counted: v_size_limits 'waiting', printed.
 Any finding: CHECK_REPORT written, REFUSED
 (nothing published; an earlier pass's JUDGE_AGAIN_REPORT removed). Else production's outputs with nothing removed
 but the judge-again's and the second gate's rows - master_catalog_asrun.csv (a copy of ``merged``, the merge's
@@ -604,7 +613,8 @@ def _final_reason(rule, words, pos, band, track):
 
 # production's conformance's order of its removal rules (ops/p3s2_conform.py:570-616): a row two rules remove carries
 # the first one's words; its backing test comes after them all (a row a rule removes never reaches it)
-JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', 'jupiter-track', 'table', 'noise', 'row-line')
+# ('size', last: the Stokes V size limits, no rule of production's - judged on the rows every other rule keeps)
+JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', 'jupiter-track', 'table', 'noise', 'row-line', 'size')
 
 
 def _judge_again(find, raw, backs):
@@ -1173,6 +1183,12 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
               p['words'] for p in prec if p['action'] == 'kept'}
     quar = RR.solar_quarantine(CFG.catalog.SOLAR_AUDIT)
     find = []
+    vlim = SZ.product_envelope('deep', 'V') if SZ.record_of(szr, 'V').get('judged_again') else None     # the configured limits,
+    n_vlim = collections.Counter()          # judged by the values the search recorded: {'rows', 'over', 'edge'}; 'waiting':
+                                            # removed by the superseded limits, within the configured ones
+    at_restored = {}                        # a restored row's place in the catalog: its ledger row is no final
+    for i, r in enumerate(raw) if vlim else ():
+        at_restored[(r['lst'], r['band'], r['stokes'], r['date'], round(RR.f(r['ra']), 5), round(RR.f(r['dec']), 5))] = i
 
     def finding(direction, rule, r, words, pos=None, judge=None):
         """A finding; ``judge`` (_judged: a rule's direction-'a' finding on an adopted night) makes it the judge-again's
@@ -1185,6 +1201,18 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
     def record(rule, l, b, st, words, date=''):
         find.append(dict(dict.fromkeys(CHECK_COLS, ''), direction='record', rule=rule, lst=l, scope=b, stokes=st, date=date,
                          words=words))
+
+    def v_size_limits(a, r, pos, level, target):
+        """The configured Stokes V size limits on a detection of an attempt searched under a superseded product: the
+        judge-again's removal when it is over them (module docstring). A row without its recorded values is a finding."""
+        try:
+            j = SZ.judge_recorded(vlim, r)
+        except SZ.RuleRefusal as e:
+            return finding('a', 'size', r, str(e), pos)
+        n_vlim.update(rows=1, over=bool(j['verdict']), edge=j['edge'])
+        if j['verdict']:
+            why = RR.size_limit_reason(j['verdict'], j['value'], j['limit'], j['snr'])
+            finding('a', 'size', r, why, pos, judge=None if target is None else (a, level, target, why))
 
     finals, notes, n_ledger, bases, inoise, tracks = collections.defaultdict(list), {}, 0, {}, {}, {}
     n_clamped = 0                           # the rows whose table band is the lowest by the clamp (deep_table_key)
@@ -1251,6 +1279,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
 
     for a in atts:                          # one attempt at a time: its frames, then its ledger rows
         l, b, st = a['lst'], a['scope'], a['stokes']
+        again = vlim is not None and bool(SZ.superseded('deep', st, SZ.read_run_record(a['rd'])))
         frames = Frames([a], label)
         base = cell_of(a)
         if (l, b) not in tracks:
@@ -1269,7 +1298,15 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         day_ref = day_refused(a)
         xref = {r[2] for r in _headerless(os.path.join(ref, f'{l}_{b}_extraction_{st}_excluded.csv')) if len(r) > 2}
         searched = [r for r in fn if r['admitted'] == '1' and r['date'] not in xref]   # extraction refused: not searched
-        ledger = [r for r in _ledger(a) if r['final'] == '1' or _veto(r) or r.get('veto_reason') == 'v110:marginal']
+        every = _ledger(a)
+        ledger = [r for r in every if r['final'] == '1' or _veto(r) or r.get('veto_reason') == 'v110:marginal']
+        n_vlim.update(waiting=0) if again else None
+        for r in every if again else ():
+            if r.get('veto_reason') in SZ.REMOVING:
+                try:
+                    n_vlim['waiting'] += not SZ.judge_recorded(vlim, r)['verdict']
+                except SZ.RuleRefusal as e:
+                    record('size', l, b, st, f'a detection the size product removed: {e}', r['date'])
         n_ledger += len(ledger)
         frames.prefetch({(st, l, b, r['date']) for r in searched} | {(st, l, b, d) for d in day_ref}
                         | {(st, l, b, r['date']) for r in ledger})
@@ -1385,8 +1422,11 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                     continue
                 notes[key6 + pos] = p_kept[key6 + pos] if kept_psr else tab.get(id(r), (False, ''))[1]
                 if szr['rule'] == 'envelope':   # the size / axis rule: the final passes by its own recorded verdict
-                    for _r, rule_, words in SZ.final_findings([r], full_band=szr['full_band_size']):
+                    own_ = SZ.final_findings([r], full_band=szr['full_band_size'])
+                    for _r, rule_, words in own_:
                         finding('a', rule_, r, words, pos)
+                    if again and not own_:
+                        v_size_limits(a, r, pos, 'final', r)
                     continue
                 an = RR.f(r.get('axis_norm'))   # the search's axis limit (rounded recorded values cannot exceed it when kept)
                 if abs(RR.f(r['snr'])) > sd.SIZE_SNR_GATE and np.isfinite(an) and an > sd.AXIS_REMOVE:
@@ -1398,6 +1438,8 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                     elif id(r) in online:   # production's order: the line removed it before the table and the pulsar stage
                         finding('a', 'row-line', r, 'restored by the pulsar stage as a table cut, on a row line: production\'s '
                                                     'order removes it by the line before the table', pos)
+                    elif again:
+                        v_size_limits(a, r, pos, 'catalog', at_restored.get(key6 + pos))
                     continue
                 if not rule:
                     finding('b', _veto(r), r, f'removed by {r["veto_reason"]!r}; today that rule and the ones before it keep '
@@ -1485,7 +1527,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
         raise Refused(f'conform check: {len(find)} finding(s) - ' + ', '.join(f'{d}:{r} {v}' for (d, r), v in sorted(n.items()))
                       + f' (direction a: a published row or searched frame a rule removes; b: a removal no rule makes today) '
                       f'- {CHECK_REPORT} written, nothing published (the judge-again would have removed {len(judged)} '
-                      f'row(s) on adopted nights); an archived attempt is adopted by '
+                      f'row(s)); an archived attempt is adopted by '
                       f'{_adopt_stage()}, a cell re-searched (--fresh) when its adoption refuses')
 
     # ---- passed: production's outputs, nothing removed
@@ -1512,7 +1554,8 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
     sg = (f'; the size / axis rule\'s attempts: production\'s axis step (2.0 x beam above 8 sigma; production\'s behavior, '
           f'CONFORM_AXIS_UNDER_RULE=second_gate) as the second gate removed {len(second)}'
           if szr['rule'] == 'envelope' and SZ.conform_axis_step(szr) else '')
-    ja = (f'; the judge-again removed {len(judged)} on adopted nights ({len(judged_rep)} decisions in '
+    ja = (f'; the judge-again removed {len(judged)} on adopted nights'
+          + (' and by the Stokes V size limits' if n_vlim['over'] else '') + f' ({len(judged_rep)} decisions in '
           f'{JUDGE_AGAIN_REPORT}, their served state from {judged_rep[0]["served_run"]})' if judged_rep else '')
     by = [w for w, n in (('the judge-again', judged_rep), ('the second gate', second)) if n]
     out(f'conform check: {len(raw)} rows, every removal rule re-evaluated in both directions ({n_ledger} ledger rows, '
@@ -1521,12 +1564,21 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                    'nothing removed, nothing missed')
         + f' -> {len(kept)} conformant (the pulsar stage restored {len(p_restored)}, removed {len(p_removed)}{sg}{ja})',
         flush=True)
+    if vlim is not None:
+        old = SZ.record_of(szr, 'V')['judged_again']
+        out(f'conform check: the Stokes V size limits ({vlim.label()}) judged {n_vlim["rows"]} detection(s) of '
+            f'{sum(old.values())} attempt(s) searched under a superseded product ({", ".join(m[:12] for m in old)}) from their '
+            f'recorded values: {n_vlim["over"]} over the limits; {n_vlim["edge"]} within the recorded values\' rounding of a limit '
+            f'(judged at the recorded S/N). WAITING: {n_vlim["waiting"]} detection(s) the superseded limits removed are within '
+            f'the present ones and are not in this catalog: the later gates never measured them. Each enters, or is removed by '
+            f'those gates, with a full search of its cell (search --tier deep --cells <cell> --fresh), not with an appended night '
+            f'(docs/specs/deep_size_limits.md)', flush=True)
     if n_clamped:
         out(f'conform check: {n_clamped} ledger row(s) the exact elevation floor keeps have a formula elevation below the lowest '
             f'band of the bright-source table: judged by that band (catalog_conform.DEEP_TABLE_CLAMP_MIN_DEG '
             f'{c.DEEP_TABLE_CLAMP_MIN_DEG:g} deg)', flush=True)
     return dict(raw=len(raw), kept=len(kept), ledger=n_ledger, attempts=len(atts), second_gate=len(second),
-                judged_again=len(judged), left_out=len(left),
+                judged_again=len(judged), left_out=len(left), v_size_limits=dict(n_vlim),
                 served_run=served if served is not None else f'none ({served_why})')
 
 

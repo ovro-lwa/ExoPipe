@@ -525,9 +525,9 @@ def test_a_rebase_never_writes_the_archive():
     real, interp = S['real_engine_env'], legacy.interpreter
     legacy.interpreter = lambda name: f'/x/python_{name}'     # the site file's interpreters (none in CI)
     try:
-        env = real('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp', archive_write=False)
+        env = real('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp', archive_write=False, stokes='I')
         assert env.get('P3_ARCHIVE_WRITE') == '0' and 'P3_ARCHIVE_RECORD' not in env, env.get('P3_ARCHIVE_WRITE')
-        env = real('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp')
+        env = real('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp', stokes='I')
         assert 'P3_ARCHIVE_WRITE' not in env, env.get('P3_ARCHIVE_WRITE')
     finally:
         legacy.interpreter = interp
@@ -543,7 +543,7 @@ def test_a_rebase_never_writes_the_archive():
         S.pop('env_ignores_archive_write')
     assert k == 'Refusal' and 'P3_ARCHIVE_WRITE' in why and S['calls'] == calls, (k, why)
     src = inspect.getsource(DS.stage_detect)
-    assert 'aw = archive_write(ctx)' in src and 'archive_write=aw)' in src
+    assert 'aw = archive_write(ctx)' in src and 'archive_write=aw,' in src
     assert 'gate_g3(out, archive=not rebase)' in inspect.getsource(DS.run)
 
 

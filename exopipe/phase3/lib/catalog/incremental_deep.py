@@ -26,6 +26,8 @@ One invocation takes ONE item; --out is the night's own directory (default catal
         D-I2  the all-nights pass finished: its records preflight .. select, group I and V and associate of every key are
               done (associate: or no-input);
         D-I3  its grouping tables are unchanged (the sha1 its group records recorded) and its grouping state exists;
+        D-I13 it was made under the size limits configured now, each Stokes its own (its merge record's size_rule): after a
+              change of the limits the all-nights pass comes before any single-night build;
         D-I4  a frozen record of every key with selected rows, built on that grouping table (sha1), tier deep, at the
               runner's record version (FROZEN_VERSION 5: the record holds every detection the build did not serve, which the
               delta builds keep out, ruling (1), and the gate inputs they must share);
@@ -351,6 +353,15 @@ def frozen_state(lst, night, label, F, out, cfg=None):
     state = os.path.join(F, cfg.catalog_grouping.STATE_SUBDIR)
     if not os.path.isdir(state):
         raise rec.Refusal(f'D-I3 the all-nights pass {F} holds no grouping state {state}. {FIRST_RUN}')
+    from exopipe.phase3.lib.search import size_rule as SZ
+    rule = (_load(F, f'{label}.merge').get('meta') or {}).get('size_rule')
+    for S in ('I', 'V'):
+        have, now = SZ.record_of(rule or {}, S), SZ.configured_record('deep', stokes=S)
+        if not have or not SZ.same_rule(have, now):
+            raise rec.Refusal(f'D-I13 the all-nights pass {F} was made under the Stokes {S} size limits '
+                              f'{have.get("md5") or have.get("rule") or "(none recorded)"}, the configured ones are '
+                              f'{now["md5"] or now["rule"]}. THE ORDER: the all-nights deep pass under the present limits comes '
+                              f'before any single-night build (docs/specs/deep_size_limits.md). {FIRST_RUN}')
     pinned = [x for x in cfg.catalog_grouping.FROZEN_BUILDER_SHA1 if x]
     frozen, missing, masters_changed = {}, [], {}
     for K in keys:
@@ -425,7 +436,7 @@ def frozen_state(lst, night, label, F, out, cfg=None):
         raise rec.Refusal(f'D-I2 the preflight record of {F} names no parent snapshot ({par}). {FIRST_RUN}')
     return dict(version=1, lst=lst, night=night, label=label, frozen_from=_real(F), night_dir=_real(out),
                 grouping=tables, grouping_state=state, frozen_records=frozen, evidence=dict(path=ev, rows=n_ev),
-                selection=src, parent_dir=par, size_rule=(_load(F, f'{label}.merge').get('meta') or {}).get('size_rule'),
+                selection=src, parent_dir=par, size_rule=rule,
                 nights_before=[list(x) for x in regd], grouped=any(L == lst and n_ == night for L, n_, _d in regd),
                 tie=tie, in_frozen=[list(k) for k in in_frozen], masters_changed=masters_changed)
 

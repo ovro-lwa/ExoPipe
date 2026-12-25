@@ -295,8 +295,15 @@ class catalog_conform(_Section):
     # that was not shown, and the fork's sources 27MHz:J1049+6547, 27MHz:J1107+3617, 41MHz:J0200+8119 and
     # 46MHz:J0807+7846 (each shows detections of 5 to 7 sigma of other nights, FI5_*, that he was not shown) get no entry:
     # the switch refuses on them until they are ruled on.
+    # approvals/deep_v_size_limits_20261225.csv - Run_P3S5, R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-
+    # MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION, answer 6 (Gregg 2026-12-25: "Yes", to switching on the
+    # Stokes V size limits, told that they remove all detections of 122 deep and 349 10-minute sources, 25 and 38 of them on
+    # the pages): the 125 served deep V rows whose recorded size or axis ratio is over the limits (search_detect.
+    # SIZE_ENVELOPE_V; size_rule.judge_recorded on the gate ledgers of the 456 published V attempts), exactly the rows
+    # counted for him, and the 24 source keys every served member of which is one of them (V 22, V_fsb 1, V_multi 1); each
+    # entry's cause 'size' (the check's last rule: lost for another cause, it refuses). Generated read-only 2026-12-25.
     # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
-    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 755 of Run_P3S5).
+    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 904 of Run_P3S5).
     # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
     # entry by the SERVED cand_id or source key: a searched-again detection still present under another cand_id is matched
     # and kept), generated read-only 2026-12-21 from Run_SLSTB as served since 2026-11-25 (the legacy directory the first
@@ -333,6 +340,17 @@ class catalog_conform(_Section):
     #     the RESULT never read, and 35 below 25 deg only at the search (peak) position (2 in both) - with their 21 source
     #     keys, and 4 source keys not among the RESULT's sources (I and I_multi 36MHz:J1218-0705, Red:J1143-0022; their
     #     rows are in the elevation file).
+    # tenmin_v_size_limits_20261225.csv - R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-
+    #   STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION, answer 6 ("Yes", above): the 353 served V rows of the nine LSTs over the
+    #   limits of search_sublst.SIZE_ENVELOPE_V by the sizes recorded in the search of 2026-12-17, exactly the rows counted
+    #   for him, and 41 source keys (V 33, V_multi 8; the lost members of 6 of them that are not among the 353 have their own
+    #   entries above); each entry's cause 'envelope'. Matched to the staged builds as above. The search the limits need
+    #   (docs/specs/tenmin_switch.md, step V) measures every row again: one lost for another cause then refuses.
+    #   Six sources of the pages shown to him lose only some of their detections there, and a page's key is entered only when
+    #   its source loses all: 10-minute 32MHz:J1027+4812, 46MHz:J1347+2412, 78MHz:J0328+1157 and Red:J1050+2838 keep 1 of 2
+    #   (V and V_multi: no key), deep 23MHz:J2215+5134 keeps 3 of 4 (V, V_fsb, V_multi: no key). Deep 32MHz:J0548+4402 has 2
+    #   detections on the multiples pages and 1 is within the limits; its V_fsb and V_multi keys are entered, since that one
+    #   had left the served catalog before, by the bright-source table.
     # Removals by the DEEP-OMISSION RULE get no entry: the gate approves them by rule (tenmin_removals.omission_by_rule).
     APPROVED_SERVED_REMOVALS_FILES = (
         ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
@@ -341,7 +359,9 @@ class catalog_conform(_Section):
         ('approvals/tenmin_search_tier_20261219.csv', 'ae36b2cdea937524b77ab9c6d7b01c3e86a89c2854969efd30d308c0dd05adf1'),
         ('approvals/tenmin_row_line_20261219.csv', '2021499fb0c613bc9b8045ae9784febeb77db0ad19ccbc7b6ad3d119469f12c1'),
         ('approvals/tenmin_elevation_exact_20261219.csv', '53b0a0909014d860564434484198d750f73f9b9a0c016c436704c5bff34150a9'),
-        ('approvals/tenmin_items_20261222.csv', '1d2d105ebdd5db9ab4222913eb4331af4ef52aee3b93473e2799bda354d0d823'))
+        ('approvals/tenmin_items_20261222.csv', '1d2d105ebdd5db9ab4222913eb4331af4ef52aee3b93473e2799bda354d0d823'),
+        ('approvals/deep_v_size_limits_20261225.csv', 'f90c03ae9f7fd059bd2edaf75e008ffc7af45f5727abce0ad32f2deb0292b0da'),
+        ('approvals/tenmin_v_size_limits_20261225.csv', '48e67e615f4d6cc6622dbd51f03c683272fb678e64f113dfbc8e284d65093ece'))
     # every ruling an entry may cite, and the ONE rule whose removals its entries approve: {ruling ID: the rule}; an entry
     # under an ID that is not here refuses every switch of its tier (a mistyped ruling; the 10-minute tier's list is
     # APPROVALS_REASON_CHECKED_TENMIN). An entry under a rule passes the gate only when the new version's record gives that
@@ -354,6 +374,8 @@ class catalog_conform(_Section):
         'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED': 'table',         # the 7 rows' cause in the record he approved from
         'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
         'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
+            'per entry',
+        'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION':
             'per entry'}
     # the same for the 10-minute switch's entries (run SLSTB): {ruling ID: a cause of lib/serve/tenmin_removals.CAUSES} -
     # an entry under it passes only when the removal's record (tenmin_removals.removal_reasons: the version's and its inputs'
@@ -365,6 +387,8 @@ class catalog_conform(_Section):
         'R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS': 'search_tier',
         'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT': 'row_line',
         'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
+            'per entry',
+        'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION':
             'per entry'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
