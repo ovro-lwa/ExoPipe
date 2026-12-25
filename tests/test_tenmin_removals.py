@@ -1102,7 +1102,8 @@ ITEM_1 = ('V/23MHz:J1516+0702', 'V/23MHz:J0219+6541', 'V/32MHz:J2004+3552', 'V/3
           'V1_14h_2025-04-09T03_32MHz_0009', 'V1_14h_2025-05-06T00_32MHz_0036',
           'V1_19h_2025-08-04T00_23MHz_0011', 'V1_19h_2025-08-08T05_23MHz_0032')
 DEEP_FILES = ('approvals/elevation_exact_20261219.csv', 'approvals/deep_table_removals_20261222.csv',      # run P3S5
-              'approvals/deep_v_size_limits_20261225.csv', 'approvals/deep_table_removals_20261225.csv')
+              'approvals/deep_v_size_limits_20261225.csv', 'approvals/deep_table_removals_20261225.csv',
+              'approvals/deep_singles_accepted_20261225.csv')
 PREPARED = 'approvals/deep_multiples_rows_20261225.csv'       # run P3S5, once Gregg has answered (test_served_removals.multiples_file)
 V_LIMITS = 'approvals/tenmin_v_size_limits_20261225.csv'      # Gregg's answer 6 of 2026-12-25: 353 V rows, 41 source keys, and
 V_LIMITS_KEYS = '4d08a7c0c3b75770b4afa74d242438d4a2c71298e2e1d240fc9635b906e47467'     # the sha256 of the sorted keys, one a line
@@ -1173,10 +1174,9 @@ def test_both_tiers_approvals_together():
     happen for their causes. An entry of one tier with a cause of the other refuses its own gate, not the other's."""
     cc = CFG.catalog_conform
     d = fresh('both_tiers')
-    # the entries prepared for Gregg's answer on the deep multiples, once in force, are judged by the builder's records, which
-    # these worlds do not hold (test_served_removals.test_off_page_causes)
-    listed = {e[2] for e in SR.entries() if e[3:] and e[3] in SR.OFF_PAGE}
-    every = tuple(e for e in SR.entries() if e[2] not in listed)
+    # the deep entries for detections that the catalog keeps (the lists of 2026-12-25: 'singles', 'detections') are judged by the
+    # builder's records, which these worlds do not hold (test_served_removals.test_off_page_causes)
+    every = tuple(e for e in SR.entries() if e[3:4] not in [(c,) for c in SR.OFF_PAGE])
     deep, tenmin = SR.causes(every, 'P3S5', SR.reason_checked()), TR.causes(SR.entries())
     assert TR.causes(SR.entries(), 'Run_SLSTB') == tenmin        # a run is named by its label or its directory
     with patch((SR, 'deep_root', lambda: d)):

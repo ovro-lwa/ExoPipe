@@ -65,19 +65,18 @@ one) refuses at every run's switch. A ruling approves the removals of one rule o
 (causes); or its value is None: no cause is checked. A loss approved under a rule passes only when the new version's
 judge-again gives that rule for the row, and for a source for each served member it lost (reason_failures).
 Two causes are no rule of the judge-again (OFF_PAGE; the deep tier's): they are for what no page shows any more, whether or not
-the catalog holds it. SINGLES: the builder's own records name a test for single detections (APPROVED BY RULE, below) for the
-detection; of a source key, for every detection of it that no page shows any more. DETECTIONS, of a source key in a list of
+the catalog holds it. SINGLES: the builder's own records name a test for single detections (the sigma-stack test, the 7 sigma
+floor of a source without a promotion, the 7-8 sigma size / axis test: SinglesTests) for the detection; of a source key, for
+every detection of it that no page shows any more. DETECTIONS, of a source key in a list of
 rows he was shown: every detection of it that no page shows any more has an entry of its own and left by the cause that entry
-records, or needs none (approved BY RULE, below; the former multiples chain's below 7 sigma, Gregg 2026-10-27); and its page row
-does not disappear with one of his real-type labels, given after the list was made. AN ENTRY REMOVES NOTHING: a listed detection that the new version still shows is
+records, or needs none (the former multiples chain's below 7 sigma, Gregg 2026-10-27); and its page row does not disappear with
+one of his real-type labels (Labels: also one given under an older name of the row, which such a list must not hide). AN ENTRY REMOVES NOTHING: a listed detection that the new version still shows is
 a note (unused), its source passes by the others, and a detection of the source that the list leaves out refuses when it is lost.
 
-APPROVED BY RULE (singles_by_rule; Gregg 2026-12-25, "Accept"): what the one multiples rule regroups. A source, or a detection
-of one that stays, which the new catalog still holds and no page shows needs no entry when the builder's own records name a test
-for single detections (the sigma-stack test, the 7 sigma floor of a source without a promotion, the 7-8 sigma size / axis test)
-for every detection no longer shown. No page row may disappear so that holds one of his real-type labels, or that only the
-former multiples page showed: the question he accepted counted rows of the main pages (186 in Stokes I, 213 in Stokes V), and
-his answer 2 keeps the multiples' tables. The report names each one with its tests.
+NOTHING PASSES BY RULE (review of #336, 2026-12-25). What the one multiples rule regroups off the pages is approved by the pinned
+list of the rows and detections Gregg was shown when he answered "Accept" (approvals/deep_singles_accepted_20261225.csv). Any
+other loss refuses, one of a new night included, and the report gives what he needs to rule on it (page_lines): each detection
+that no page shows any more with the test that took it off, and each page row that disappears or stays with his label.
 
 The seal compares the snapshot after the publish's views stage. The dry form (deep.removals_describe) reads the work
 directory, whose main catalogs source_catalogs_{V,I}, multiples views and their queues the views stage has not rebuilt
@@ -99,6 +98,7 @@ names every renamed source and every lost detection. The seal also refuses a ver
 import collections
 import csv
 import os
+import re
 import socket
 
 from exopipe.phase3.core.record import Refusal
@@ -121,6 +121,7 @@ QUEUES = (('queue_p3s3_V.txt', 'V'), ('queue_p3s3_I.txt', 'I'), ('queue_p3s3_V_m
 SAMPLE_QUEUES = ('queue_strat_V.txt', 'queue_strat_I.txt')      # a fixed sample of page ids, not the page of a catalog
 QUEUE_DIR = 'judgements'
 UNION_DIR = 'source_catalogs'           # the pages' index of every page set: <band>_pages_index_<set>.csv
+NAME = re.compile(r'J(\d\d)(\d\d)([+-])(\d\d)(\d\d)$')      # a source's name: its position cut to 1 min of time and 1 arcmin
 SURVIVORS, MEMBERS, INDEX = '_sources_survivors.csv', '_source_members.csv', '_pages_index_{K}.csv'
 
 
@@ -651,33 +652,86 @@ def removal_reasons(run):
     return out
 
 
+def label_rows(labels, cat_dirs):
+    """{id: [page row, the nearest first]} for judgements ``labels`` {id: record} whose id is no page row of the catalog directories
+    any more: every page row that such a label may belong to. One with a stored position (src_ra, src_dec): grouping_stage.rows_at, as
+    the label carries place it; when none of the rows there passes its test, the nearest row within catalog_grouping.U_CAP combined
+    errors. One without: its id is the position it had, cut to 1 min of right ascension and 1 arcmin, and a row belongs whose band row
+    lies within U_CAP combined errors of that field (the label's error taken as the row's, as in rows_at)."""
+    from exopipe.phase3.core import astrometry as A
+    from exopipe.phase3.lib.catalog import grouping as G
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    cap, out = G.Params().u_cap, {}
+    stored = {n: j for n, j in labels.items() if not {j.get('src_ra'), j.get('src_dec')} & {None, ''}}
+    for n, (rows, near) in (GS.rows_at(stored, cat_dirs) if stored else {}).items():
+        rows = rows or ([near] if near and float(near['offset_sigma']) <= cap else [])
+        out[n] = [r['position_row'] for r in sorted(rows, key=lambda r: float(r['sep_arcmin']))]
+    band_rows = [r for d in cat_dirs for r in GS._survivor_rows(d).values()] if len(stored) < len(labels) else ()
+    for n in set(labels) - set(stored):
+        m, best = NAME.match(n), {}
+        if m:
+            ra0, dec0 = 15.0 * (int(m[1]) + int(m[2]) / 60.0), int(m[4]) + int(m[5]) / 60.0
+            low, high = (dec0, dec0 + 1 / 60.0) if m[3] == '+' else (-dec0 - 1 / 60.0, -dec0)
+            for r in band_rows:
+                ra, dec = float(r['ra']), float(r['dec'])
+                reach = cap * 2 ** 0.5 * float(r['pos_err_arcsec']) / 60.0
+                if low - reach / 60.0 <= dec <= high + reach / 60.0:
+                    east = min(max((ra - ra0 + 180.0) % 360.0 - 180.0, 0.0), 0.25)
+                    sep = A.sep_arcmin(ra, dec, ra0 + east, min(max(dec, low), high))
+                    if sep <= min(reach, best.get(GS._page_id(r), reach)):
+                        best[GS._page_id(r)] = sep
+        out[n] = sorted(best, key=best.get)
+    return out
+
+
+class Labels:
+    """Gregg's labels of the served page rows of one Stokes (the journals of the main and of the multiples page). A journal keeps a
+    label under the name its row had when he gave it; a later catalog can name that row otherwise (its mean position moved), and the
+    label is then on no row of its name. Such a label counts for every row it may belong to (label_rows), so that a row he labeled
+    never passes as unlabeled. ``of`` {page row: [(verdict, the name it was given under)]}; ``nowhere`` [(name, verdict, page)]: the
+    labels that belong to no served row."""
+
+    def __init__(self, run, S, names):
+        from exopipe.phase3.lib.catalog import grouping_stage as GS
+        dirs = [os.path.join(run, sub) for cat, sub, _ in SOURCE_DIRS if retired.CATALOGS.get(cat, cat) == S]
+        self.of, self.nowhere = {}, []
+        for page in (S, f'{S}_multi'):
+            J = GS._latest_state(os.path.join(run, f'judgements_{page}', 'judgements.jsonl'))
+            moved = {n: j for n, j in J.items() if n not in names}
+            where = label_rows(moved, dirs) if moved else {}
+            for n, j in J.items():
+                verdict = j.get('judge_confidence', '')
+                for row in where.get(n, [n]):
+                    self.of.setdefault(row, []).append((verdict, n))
+                if not where.get(n, [n]):
+                    self.nowhere.append((n, verdict, page))
+
+    def real(self, row):
+        """The words of a row's real-type labels, each with the name it was given under when that is not the row's."""
+        from exopipe.phase3.lib.catalog import grouping_stage as GS
+        return sorted({v if n == row else f'{v} (as {n})' for v, n in self.of.get(row, ()) if v in GS.REAL_VERDICTS})
+
+
 class PageRows:
     """The rows of the served deep pages, a row one identity of a Stokes over its bands: which the pages of ``new`` (read_state)
-    still show, which the main pages served, and Gregg's labels of them."""
+    still show, and Gregg's labels of them."""
 
     def __init__(self, served, new):
-        self.run, self.now, self.journals, self.at = served['run'], retired.Shown(new), {}, {}
-        self.main = {(k[0], served['sources'][k]['identity'] or k[2]) for k in retired.Shown(served).sources}
+        self.run, self.now, self._labels, self.at = served['run'], retired.Shown(new), {}, {}
         for (cat, band, sid), s in served['sources'].items():
             self.at.setdefault((retired.CATALOGS.get(cat, cat), s['identity'] or sid), []).append((band, sid, s['members']))
 
     def stays(self, S, row):
         return any(self.now.names(S, b, sid, ms) for b, sid, ms in self.at[(S, row)])
 
-    def only_multiples(self, x):
-        """True when the page row of the lost source ``x`` disappears and only the former multiples page showed it: the approval
-        by rule is not for it (the rows Gregg was asked about, 186 in Stokes I and 213 in Stokes V, were the main pages')."""
-        S, row = retired.CATALOGS.get(x['catalog'], x['catalog']), x['identity'] or x['source_id']
-        return x['catalog'] in FORK_CATALOGS and not self.stays(S, row) and (S, row) not in self.main
+    def labels(self, S):
+        if S not in self._labels:
+            self._labels[S] = Labels(self.run, S, {row for s, row in self.at if s == S})
+        return self._labels[S]
 
     def label(self, S, row):
-        """The real-type labels of a served page row (the journals of the main and of the multiples page)."""
-        from exopipe.phase3.lib.catalog import grouping_stage as GS
-        for page in (S, f'{S}_multi'):
-            if page not in self.journals:
-                self.journals[page] = GS._latest_state(os.path.join(self.run, f'judgements_{page}', 'judgements.jsonl'))
-        got = {(self.journals[p].get(row) or {}).get('judge_confidence', '') for p in (S, f'{S}_multi')}
-        return sorted(got & set(GS.REAL_VERDICTS))
+        """The real-type labels of a served page row (Labels.real)."""
+        return self.labels(S).real(row)
 
 
 def _snr(served, x):
@@ -703,8 +757,6 @@ def reason_failures(result, approved, new, run, rules, served):
     name no test for single detections; a source with such a detection that no page shows any more (SINGLES), or with one that
     has no entry of its own, or left by another cause than its entry's (DETECTIONS). Empty
     when no loss is approved by such an entry (the report is then not read)."""
-    from exopipe.phase3.config import CFG
-
     def under(k):
         return k in approved and k in rules
     losses = [('row', c, None) for c in result['rows'] if under(c)] + \
@@ -727,10 +779,9 @@ def reason_failures(result, approved, new, run, rules, served):
         """Why the lost source ``x`` does not pass under ``rule``, one of OFF_PAGE."""
         S, row, snr = retired.CATALOGS.get(x['catalog'], x['catalog']), x['identity'] or x['source_id'], _snr(served, x)
         gone, bad = [m for m in x['members'] if (S, x['band'], m) not in pages.now.by], []
-        ruled = CFG.catalog_conform.APPROVED_SINGLES_TESTS and not pages.only_multiples(x)
         for m in gone:
             if rule == DETECTIONS and m not in approved:
-                if not (_below_floor(x, snr.get(m)) or (ruled and made(m) == SINGLES)):
+                if not _below_floor(x, snr.get(m)):
                     bad.append(f'{m} has no entry of its own ({made(m)})')
                 continue
             want = rules.get(m) if rule == DETECTIONS else rule         # None: its ruling checks no cause
@@ -829,9 +880,6 @@ def assess(served, new, approved, layout=None, rules=None):
     return res
 
 
-BY_RULE = 'BY RULE: a test for single detections took it off the page'
-
-
 class SinglesTests:
     """Why the builder left a detection of the version ``run`` off its main pages: grouping_stage.builder_outcomes of the
     version's own builder records, read once per Stokes, with the test's values."""
@@ -879,81 +927,32 @@ class SinglesTests:
         return {}
 
 
-def singles_by_rule(result, approved, served, new, run, ruling):
-    """THE APPROVAL BY RULE of what the regrouping stops showing (module text): ({key: BY_RULE words} of the rows and sources,
-    {'passed': [record], 'refused': [record], 'rows': {cand_id: test}}), a record for every lost source without an entry in
-    ``approved`` that holds a detection of the new catalog. A row passes when the new catalog holds it and the builder's records
-    of the version ``run`` name a test for single detections. A source passes when it has such a detection, each of the others
-    it lost passes too, left the catalog under an entry of its own, or (the former multiples chain's) lies below 7 sigma (Gregg
-    2026-10-27), and its page row still shows a detection on the page of its Stokes, or is one that may disappear: a row of the
-    MAIN page (the rows Gregg was asked about, 186 in Stokes I and 213 in Stokes V; one that only the former multiples page
-    showed was not among them) without one of his labels REAL_VERDICTS. ``ruling``: catalog_conform.APPROVED_SINGLES_TESTS (None: nothing is approved by rule)."""
-    if not ruling:
-        return {}, {'passed': [], 'refused': [], 'rows': {}}
-    in_new, tests, pages = new['rows']['master_catalog.csv'], SinglesTests(run), PageRows(served, new)
-    rows = {}
-    for c in sorted(result['rows']):
-        w = tests.named(c[0], c) if c in in_new and c not in approved else None
-        if w:
-            rows[c] = w
-    passed, refused = [], []
-    for s in result['sources']:
-        S, band, keys = retired.CATALOGS.get(s['catalog'], s['catalog']), s['band'], _keys(s)
-        gone = [m for m in s['members'] if (S, band, m) not in pages.now.by]
-        if any(k in approved for k in keys) or not any(m in in_new for m in gone):
-            continue
-        snr, bad, how = _snr(served, s), [], {}
-        for m in gone:
-            w = tests.named(S, m) if m in in_new else None
-            if w:
-                how[m] = w
-            elif m in approved and m not in in_new:
-                how[m] = f'its row is approved ({approved[m]})'
-            elif _below_floor(s, snr.get(m)):
-                how[m] = f'{retired._sigma(snr.get(m))}: below the floor of the former multiples chain'
-            else:
-                bad.append(f'{m}: ' + (tests.why(S, m) if m in in_new else 'no longer in the catalog, its row not approved'))
-        if not any(m in in_new for m in how):
-            bad.append('no detection of it left by a test for singles')
-        row = s['identity'] or s['source_id']
-        real, stays = pages.label(S, row), pages.stays(S, row)
-        if pages.only_multiples(s):
-            bad.append(f'its page row {row}, shown by the former multiples page alone, would disappear: not a row of the '
-                       f'main page, which the approval is for')
-        if real and not stays:
-            bad.append(f'its page row {row} is labeled {", ".join(real)} and would disappear')
-        (refused if bad else passed).append({'key': s['key'], 'keys': keys, 'stokes': S, 'row': row, 'label': real, 'stays': stays,
-                                             'gone': how, 'left': len(s['members']) - len(gone), 'why': bad})
-    out = {c: f'{BY_RULE}, {ruling}' for c in rows}
-    out.update({k: f'{BY_RULE}, {ruling}' for r in passed for k in r['keys']})
-    return out, {'passed': passed, 'refused': refused, 'rows': rows}
-
-
-def describe_singles(rule):
-    """Report lines of singles_by_rule: the counts per Stokes, the rows with a real-type label that lose detections, then every
-    source it approves with its detections and their tests, and every one it does not, with the reasons."""
-    ps, rs = rule['passed'], rule['refused']
-    if not (ps or rs or rule['rows']):
+def page_lines(result, approved, served, new, run):
+    """The report's lines on the page rows (one identity of a Stokes over its bands) and on what a ruling needs: how many page rows
+    disappear and how many stay with fewer detections; each of them with a real-type label of Gregg's, and the real-type labels that
+    belong to no served row; then every lost source without an entry of ``approved``, each detection of it that no page shows any
+    more with the test for single detections that took it off (SinglesTests), or that it left the catalog."""
+    if not result['sources']:
         return []
-    n = collections.Counter((r['stokes'], bool(r['stays'])) for r in ps)
-    out = [f'approved {BY_RULE}: {len(ps)} served sources; ' + ', '.join(
-        f'Stokes {S}: {n[(S, False)]} whose page row disappears, {n[(S, True)]} whose page row stays with fewer detections'
-        for S in ('I', 'V')) + f'; {len(rule["rows"])} detections as rows; not approved by it: {len(rs)} sources']
-    out += [f'  page row {r["row"]} ({r["key"]}), labeled {", ".join(r["label"])}, stays and loses {", ".join(r["gone"])}'
-            for r in ps if r['label']]
-    out += [f'  {r["key"]}: {r["left"]} of its detections stay; ' + '; '.join(f'{m} {w}' for m, w in sorted(r['gone'].items()))
-            for r in ps]
-    return out + [f'  NOT approved by it: {r["key"]}: {"; ".join(r["why"])}' for r in rs]
-
-
-def with_rules(result, approved, served, new, run, ruling=None):
-    """(the approvals ``approved`` with those by rule, report lines of the rule) for a comparison ``result`` (assess) of a deep
-    run; an entry keeps its own ruling. ``ruling``: default catalog_conform.APPROVED_SINGLES_TESTS."""
-    if ruling is None:
-        from exopipe.phase3.config import CFG
-        ruling = CFG.catalog_conform.APPROVED_SINGLES_TESTS
-    by_rule, rule = singles_by_rule(result, approved, served, new, run, ruling)
-    return dict(by_rule, **approved), describe_singles(rule)
+    in_new, tests, pages, lost, open_ = new['rows'].get('master_catalog.csv', set()), SinglesTests(run), PageRows(served, new), {}, []
+    for s in result['sources']:
+        S = retired.CATALOGS.get(s['catalog'], s['catalog'])
+        gone = [m for m in sorted(s['members']) if (S, s['band'], m) not in pages.now.by]
+        lost.setdefault((S, s['identity'] or s['source_id']), set()).update(gone)
+        if not any(k in approved for k in _keys(s)):
+            open_.append(f'  not approved: {s["key"]} (page row {s["identity"] or s["source_id"]}): '
+                         + '; '.join(f'{m} {tests.why(S, m) if m in in_new else "left the catalog"}' for m in gone))
+    n = collections.Counter((S, pages.stays(S, row)) for S, row in lost)
+    out = ['page rows of these sources: ' + ', '.join(f'Stokes {S}: {n[(S, False)]} disappear, {n[(S, True)]} stay with fewer detections'
+                                                     for S in ('I', 'V'))]
+    for (S, row), gone in sorted(lost.items()):
+        if pages.label(S, row):
+            out.append(f'  page row {row} (Stokes {S}), labeled {", ".join(pages.label(S, row))}, '
+                       + (f'stays and loses {", ".join(sorted(gone)) or "none of its detections"}' if pages.stays(S, row) else 'disappears'))
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    out += [f'  label {v} of {name} (Stokes {page[0]}): on no served page row' for S in ('I', 'V')
+            for name, v, page in sorted(pages.labels(S).nowhere) if v in GS.REAL_VERDICTS]
+    return out + open_
 
 
 def unapproved(result, approved):
@@ -1097,15 +1096,14 @@ def gate(U, served_run, entries, label, checked=None):
                               f'(catalog_grouping.MULTIPLES_RULE): not sealed, not switched')
         new = read_state(run)
         res = assess(st, new, approved, rules=rules)
-        every, lines = with_rules(res, approved, st, new, run)
-        lines += report(res, every, approvals_elsewhere(entries, label))
+        lines = page_lines(res, approved, st, new, run) + report(res, approved, approvals_elsewhere(entries, label))
         bad = reason_failures(res, approved, new, run, rules, st)
         if bad:
             raise Refusal(f'served_removals_approved: the version {run} loses what {served_run} serves under an '
                           f'approval whose ruling holds for one rule\'s removals only (catalog_conform.'
                           f'APPROVALS_REASON_CHECKED), and that rule did not make the loss - not sealed, not switched:\n'
                           + '\n'.join(bad + lines))
-        if refuses(res, every):
+        if refuses(res, approved):
             raise Refusal(f'served_removals_approved: the version {run} stops serving what {served_run} serves '
                           f'without an approved entry, or an approval names nothing served - a stale or mistyped '
                           f'approval (catalog_conform.APPROVED_SERVED_REMOVALS of run {run_label(label)}: deep run '

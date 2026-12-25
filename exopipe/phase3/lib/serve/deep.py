@@ -889,13 +889,13 @@ def removals_describe(U, label):
         new = SR.read_state(W, derive=True)
         res = SR.assess(st, new, approved, rules=rules)
         bad = SR.reason_failures(res, approved, new, W, rules, st)
-        approved, by_rule = SR.with_rules(res, approved, st, new, W)
+        lines = SR.page_lines(res, approved, st, new, W)
     except Refusal as e:
         return [f'  served removals: WOULD REFUSE THE SWITCH - {e}']
     if bad:
         return [f'  served removals of the work directory {W}: WOULD REFUSE THE SWITCH - {len(bad)} approvals under a '
                 f'reason-checked ruling (catalog_conform.APPROVALS_REASON_CHECKED) whose loss that rule did not make'] + \
-            ['  ' + x for x in bad + by_rule + SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
+            ['  ' + x for x in bad + lines + SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
     rows, srcs, qs = SR.unapproved(res, approved)
     stale = res['stale']
     head = (f'  served removals of the work directory {W} (its main catalogs, multiples views and their queues as the '
@@ -904,7 +904,7 @@ def removals_describe(U, label):
                f'without an approved entry, {len(stale)} stale or mistyped approvals '
                f'(catalog_conform.APPROVED_SERVED_REMOVALS of run {SR.run_label(label)})'
                if SR.refuses(res, approved) else 'the switch would pass'))
-    return [head] + ['  ' + x for x in by_rule + SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
+    return [head] + ['  ' + x for x in lines + SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
 
 
 def describe(plan, stages, args):

@@ -311,20 +311,33 @@ class catalog_conform(_Section):
     # the bright-source table removes) and 4 ("Fine": J0428+4712 with its five detections near PSR J0427+4723): the 691 of
     # those 706 rows that are still lost with the multiples' tables in force (MULTIPLES_TABLES gives the other 15 back), and
     # the 142 keys of the 72 sources every served member of which is one of them or a table row approved before (I 2: both of
-    # J0428+4712; I_multi 70, the same sources in I_fsb 60 and I_fwb 10); each entry's cause 'table'. A source that also holds a detection the catalog keeps has no key: the row's
-    # entry and the approval by rule judge it. Generated read-only 2026-12-25 against a simulated pass. NOT approved by any
-    # entry or rule, so the switch refuses on them until Gregg rules: the rows only the two former multiples pages show.
+    # J0428+4712; I_multi 70, the same sources in I_fsb 60 and I_fwb 10); each entry's cause 'table'. A source that also holds a
+    # detection the catalog keeps has no key there: the lists below hold it. Generated read-only 2026-12-25 against a simulated pass.
+    # approvals/deep_singles_accepted_20261225.csv - Run_P3S5, the same ruling, answer 1 ("Accept"): what the one multiples rule
+    # takes off the main pages AS HIS PAGE OF 2026-12-22 SHOWED IT (deep_sources_and_new_grouping_20261222.html: 397 Stokes I and
+    # 255 Stokes V page rows, 186 and 213 of them marked as going, with each detection that goes). 1,012 detections the catalog
+    # keeps and a test for single detections takes off the page (cause 'singles'), on 133 Stokes I and 211 Stokes V rows that
+    # disappear and 194 and 35 that stay with fewer detections, and the 738 sources whose lost detections are all among them
+    # ('detections'); the column item says which of the two the row was on his page. NOT in it: what he was not shown, whatever test
+    # takes it off (the next file); what counting two LST hours of a night as two detections, and the multiples' tables, keep on the
+    # page now; a detection that a row of the multiples pages alone holds too; and two rows whose label of his the page did not
+    # show, V J1842+4256 and V J1316+1326 (lean-real, given as J1316+1327): an entry of their own above, if he approves them.
+    # The list is closed: what a later pass takes off besides it, a detection of a new night included, refuses the switch and is
+    # named with its test (served_removals.page_lines).
     # approvals/deep_multiples_rows_20261225.csv - Run_P3S5, PREPARED AND NOT ENTERED: for the question put to Gregg on 2026-12-25
-    # (deep_multiples_that_disappear_20261225.html, the 2,709 page rows with a detection or a source that nothing above approves),
-    # his answer not given. It names, for 2,708 of them, each detection that leaves the page with its cause (3,430: 'table',
-    # 'singles', 'elevation'; those approved before and those of the former multiples chain below 7 sigma need none) and the
-    # 3,006 sources, cause 'detections' (served_removals.OFF_PAGE); its column item is the part of the question. Until he answers,
-    # its column ruling says AWAITING-GREGG-ANSWER, which no list here names: entered so, it refuses every switch. Left out,
-    # because the pass keeps them: ID_21h_2025-09-09_32MHz_0424 (J0135+3814), ID_14h_2025-05-05_36MHz_0253 (J1115+3316) and
-    # ID_20h_2025-08-17_18MHz_0045 (J2252+4049), and their sources. The last page row, J1842+4256, would be an entry of its own above.
-    # Generated read-only 2026-12-25 against a simulated pass.
+    # (deep_multiples_that_disappear_20261225.html, the page rows with a detection or a source that nothing above approves), his
+    # answer not given. It names each detection that leaves the page with its cause (3,682: 'table', 'singles', 'elevation'; those
+    # approved before and those of the former multiples chain below 7 sigma need none) and the 3,251 sources, cause 'detections'
+    # (served_removals.OFF_PAGE); its column item is the part of the question: 1 to 3, the rows that only the multiples pages show
+    # and that disappear (by the noise test, by a bright-source table, by both); 5, the 38 rows of the main pages that disappear and
+    # that his page of 2026-12-22 did not show as disappearing; 4, every other detection he was not shown. Until he answers, its
+    # column ruling says AWAITING-GREGG-ANSWER, which no list here names: entered so, it refuses every switch. Generated read-only
+    # 2026-12-25 against a simulated pass. That pass lacks three detections which the real pass should keep on the page, so the file
+    # does not name them: ID_21h_2025-09-09_32MHz_0424 (J0135+3814), ID_14h_2025-05-05_36MHz_0253 (J1115+3316) and
+    # ID_20h_2025-08-17_18MHz_0045 (J2252+4049); if the real pass loses one of them after all, the switch refuses and names it.
     # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
-    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 1,736 of Run_P3S5).
+    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 3,486 of Run_P3S5, and those
+    # of the prepared file).
     # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
     # entry by the SERVED cand_id or source key: a searched-again detection still present under another cand_id is matched
     # and kept), generated read-only 2026-12-21 from Run_SLSTB as served since 2026-11-25 (the legacy directory the first
@@ -383,13 +396,8 @@ class catalog_conform(_Section):
         ('approvals/tenmin_items_20261222.csv', '1d2d105ebdd5db9ab4222913eb4331af4ef52aee3b93473e2799bda354d0d823'),
         ('approvals/deep_v_size_limits_20261225.csv', '6f6b5def90a4e1e984eddc470e112c02ab9db1f79aefe5a68d2e5d00684b4460'),
         ('approvals/deep_table_removals_20261225.csv', 'bcce8a72031f2db1964cf646f8805bbc3715034b97a32e7fda1c7c3ae85ad3f7'),
-        ('approvals/tenmin_v_size_limits_20261225.csv', '48e67e615f4d6cc6622dbd51f03c683272fb678e64f113dfbc8e284d65093ece'))
-    # what the one multiples rule regroups off the deep pages, approved BY RULE (Gregg 2026-12-25, answer 1: "Accept"): the
-    # served-removals gate passes a lost served source whose detections are still in the catalog only when the builder's own
-    # records name a test for single detections for every one no longer shown, and no page row with one of his real-type labels
-    # and none that only the former multiples page showed disappears (served_removals.singles_by_rule). The value is the ruling
-    # the approval cites; None: nothing passes by rule.
-    APPROVED_SINGLES_TESTS = _THIRTEEN_ANSWERS
+        ('approvals/tenmin_v_size_limits_20261225.csv', '48e67e615f4d6cc6622dbd51f03c683272fb678e64f113dfbc8e284d65093ece'),
+        ('approvals/deep_singles_accepted_20261225.csv', '4327ee2780bfe938103f2d4a2323586a40efa7a7f7750fd90abdba15e03f2965'))
     # every ruling an entry may cite, and the ONE rule whose removals its entries approve: {ruling ID: the rule}; an entry
     # under an ID that is not here refuses every switch of its tier (a mistyped ruling; the 10-minute tier's list is
     # APPROVALS_REASON_CHECKED_TENMIN). An entry under a rule passes the gate only when the new version's record gives that
@@ -419,7 +427,7 @@ class catalog_conform(_Section):
             'per entry',
         'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION':
             'per entry'}
-    RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32', 'APPROVED_SINGLES_TESTS': _THIRTEEN_ANSWERS,
+    RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',
              'DAYTIME_SAMPLES': 'R-DAYTIME-GATE-DEEP-CONFORM', 'READMIT_V110_MARGINAL': 'R-V110-MARGINAL-RETAIN-AND-LABEL',
@@ -1160,11 +1168,13 @@ class catalog_grouping(_Section):
                                                           # Gregg 2026-09-06, 2026-10-08 and 2026-12-25: "I don't want them overturned
                                                           # without clear well defined rationale"; withdraws, for the deep tier,
                                                           # R-REFACTOR-20261104-NO-MULTIPLES-TABLES-ANY-TIER). A detection that only the
-                                                          # singles' table removes stays in the catalog when its design-B multiples-level
-                                                          # group holds MULTIPLE_MIN (LST, night) cells in its own band and the multiples'
+                                                          # singles' table removes stays in the catalog when its group (the grouping's
+                                                          # multiples level) holds MULTIPLE_MIN (LST, night) cells in its own band and the multiples'
                                                           # table of its band, Stokes and elevation band keeps it; a detection the
                                                           # singles' table keeps stays (stage 'multiples', lib/catalog/multiples_tables.py;
-                                                          # read under MULTIPLES_RULE 'one-rule' only). The 10-minute tier never had such
+                                                          # read under MULTIPLES_RULE 'one-rule' only). A night pass finds the other cell only
+                                                          # among detections that a catalog holds; a pair that the singles' table removed on
+                                                          # both nights waits for the next all-nights pass (the night's log counts them). The 10-minute tier never had such
                                                           # tables. () = no multiples tables
     REPEAT_RUNGS = 'multiples-level'                      # DECIDED by the refactor chat under Gregg's 2026-10-16 delegation
                                                           # (R-REFACTOR-20261104-REPEAT-RUNGS-MULTIPLES-LEVEL; R-GREGG-20261016-REFACTOR-
