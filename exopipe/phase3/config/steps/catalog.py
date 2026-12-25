@@ -346,6 +346,11 @@ class catalog_conform(_Section):
     #   for him, and 41 source keys (V 33, V_multi 8; the lost members of 6 of them that are not among the 353 have their own
     #   entries above); each entry's cause 'envelope'. Matched to the staged builds as above. The search the limits need
     #   (docs/specs/tenmin_switch.md, step V) measures every row again: one lost for another cause then refuses.
+    #   Six sources of the pages shown to him lose only some of their detections there, and a page's key is entered only when
+    #   its source loses all: 10-minute 32MHz:J1027+4812, 46MHz:J1347+2412, 78MHz:J0328+1157 and Red:J1050+2838 keep 1 of 2
+    #   (V and V_multi: no key), deep 23MHz:J2215+5134 keeps 3 of 4 (V, V_fsb, V_multi: no key). Deep 32MHz:J0548+4402 has 2
+    #   detections on the multiples pages and 1 is within the limits; its V_fsb and V_multi keys are entered, since that one
+    #   had left the served catalog before, by the bright-source table.
     # Removals by the DEEP-OMISSION RULE get no entry: the gate approves them by rule (tenmin_removals.omission_by_rule).
     APPROVED_SERVED_REMOVALS_FILES = (
         ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),

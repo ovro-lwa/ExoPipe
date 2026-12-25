@@ -1501,6 +1501,8 @@ class Frozen:
             bad.append(f'{img} is not the all-nights build\'s image table (sha1)')
         pins = self.pins()                               # the gate inputs: the record's (the threshold, floor, rule, modules)
         bad += [f'gate input {k}: the record holds {rec["pins"].get(k)!r}, this build {pins[k]!r}'
+                + (': an all-nights build under the present size limits comes before any single-night build'
+                   if k == 'size_rule' else '')
                 for k in sorted(pins) if k != 'modules' and rec['pins'].get(k) != pins[k]]
         mbad, resolved = module_pins_differ(rec['pins'].get('modules'), pins['modules'])
         bad += mbad

@@ -12,7 +12,8 @@ Asserts:
       Master changed in content (not a
       byte-identical copy) is named per key and that key's delta refuses (D-I7); an exclusion added since refuses for the
       fitted catalog, the image table, a registered night and this night itself, registered or not (D-I8); a registry row of
-      another frozen pass refuses (D-I9);
+      another frozen pass refuses (D-I9); a pass made under other size limits than the configured ones refuses with the order
+      of the passes (D-I13);
   (c) the item: ONE item, its own stages, a night directory never inside the all-nights pass other than its _nights/; a dry
       run prints the gate's verdict and writes nothing; the gate unit records its refusal; --inc-parents must name the
       all-nights pass's own parent snapshot (D-I12); a night directory of an earlier attempt needs --resume;
@@ -83,6 +84,7 @@ try:
     from exopipe.phase3.lib.catalog import night_view as NV
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
     from exopipe.phase3.lib.search import removal_rules as RR
+    from exopipe.phase3.lib.search import size_rule as SZ
 except Exception as e:  # noqa: BLE001
     _IMPORT_ERROR = e
     if __name__ != '__main__':
@@ -161,6 +163,12 @@ CAT_HDR = ['cand_id', 'lst', 'band', 'stokes', 'date', 'ra', 'dec', 'snr']
 BEAM_HDR = ['stokes', 'lst', 'band', 'date', 'bmaj_deg']
 
 
+def size_rule(**k):
+    """The merge record's size limits of a pass made under the configured ones, each Stokes its own; ``k`` changes fields of
+    Stokes V's."""
+    return dict(SZ.configured_record('deep', stokes='I'), V=dict(SZ.configured_record('deep', stokes='V'), **k))
+
+
 def all_nights(F, night_rows=0):
     """A synthetic all-nights deep pass under design B: the records of a finished pass, its fitted catalog, image table,
     grouping tables and state, the selection and frozen record of one key (V_sb; the others select nothing), a Master, the
@@ -180,7 +188,7 @@ def all_nights(F, night_rows=0):
     par = os.path.join(F, '_parents')
     os.makedirs(par, exist_ok=True)
     meta = dict(preflight=dict(parent_dir=par), fitpos=dict(copies={'master_catalog.csv': cat}),
-                merge=dict(size_rule=dict(rule='size-axis')))
+                merge=dict(size_rule=size_rule()))
     for s in INC.NIGHT_STAGES:
         write_rec(F, f'{LABEL}.{s}', **meta.get(s, {}))
     for K in CFG.catalog.DEEP_ASSOC_KEYS:
@@ -288,7 +296,7 @@ def test_the_gate_checks_each_part_of_the_frozen_state():
         F = fresh('g1')
         st = gate(F, out)
         assert set(st['frozen_records']) == {'V_sb'} and st['evidence']['rows'] == 0 and not st['grouped'], st
-        assert st['parent_dir'] == os.path.join(F, '_parents') and st['size_rule'] == dict(rule='size-axis')
+        assert st['parent_dir'] == os.path.join(F, '_parents') and st['size_rule'] == size_rule()
         # a night of the all-nights pass: the gate names its image rows (the view unit ends no-input when the view holds no
         # other row, and refuses a partial overlap: test_the_view_...)
         assert gate(fresh('g1n', night_rows=1), out)['in_frozen'] == [[LST, '46MHz', 'V', NIGHT]]
@@ -308,6 +316,21 @@ def test_the_gate_checks_each_part_of_the_frozen_state():
         F = fresh('g3b')
         os.rmdir(os.path.join(F, CFG.catalog_grouping.STATE_SUBDIR))
         assert raises(record.Refusal, gate, F, out).startswith('D-I3')
+        # D-I13: a pass made under other size limits than the configured ones, in either Stokes, or that recorded none: the
+        # all-nights pass comes first. Attempts judged again by the present Stokes V limits are no other limits
+        old = CFG.search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN[0][1]
+        F = fresh('g13')
+        write_rec(F, f'{LABEL}.merge', size_rule=size_rule(judged_again={old: 456}))
+        gate(F, out)
+        for what, rule, words in (('V', size_rule(md5=old), f'under the Stokes V size limits {old}'),
+                                  ('one', SZ.configured_record('deep', stokes='I'), f'under the Stokes V size limits {old}'),
+                                  ('I', dict(size_rule(), md5='0' * 32), f'under the Stokes I size limits {"0" * 32}'),
+                                  ('none', None, 'under the Stokes I size limits (none recorded)')):
+            F = fresh(f'g13_{what}')
+            write_rec(F, f'{LABEL}.merge', size_rule=rule)
+            msg = raises(record.Refusal, gate, F, out)
+            assert msg.startswith('D-I13') and words in msg and INC.FIRST_RUN in msg and (
+                'the all-nights deep pass under the present limits comes before any single-night build' in msg), (what, msg)
         # D-I4 / D-I5: the frozen record missing, at another version or tier, of another table, of an unpinned builder
         p_rec = os.path.join('source_catalogs_V_sb', DB.FROZEN_RECORD)
         for what, change, words in (('missing', None, 'FileNotFoundError'),

@@ -130,9 +130,19 @@ Content test, for each of the 162 cells: class `v_limits_search`,
 
     validate.run('v_limits_search', '<root>/search_B/<cell>', before='<root>/_superseded/sublst-B_<cell>_<UTC>')
 
-The two searches hold the same detections with the same measurements; every detection the recorded values put over the limits is
-removed for that reason and no other is lost; and each one that enters had been removed by the old size limits. The step is
-complete when all 162 pass and the list above is empty. Then `promote-plan` (step 3) is run again in full: it refuses a Stokes V
+It compares the two searches: they hold the same detections with the same measurements in the same windows; every detection the
+recorded values put over the present limits is removed for that reason and no other is lost; and each one that enters had been
+removed by the old size limits and is within the present ones. It also tests the new cell on its own:
+
+- every row names the present limits and carries their values at its S/N and the verdict they give, and no kept detection has a
+  removing verdict;
+- the windows searched are the ones the search's own record admitted, less those it refused;
+- in every window the number of detections the search counted (`n_ident5` of `v_deep_images.csv`, a file apart from the ledger)
+  is the ledger's. So a ledger without a row passes only when each admitted window is listed there with a count of 0: that tells
+  a cell with no detection from a search that was cut short;
+- `master_catalog.csv` holds exactly the kept detections of the ledger.
+
+The step is complete when all 162 pass and the list above is empty. Then `promote-plan` (step 3) is run again in full: it refuses a Stokes V
 cell searched under any other limits.
 
 207 served Stokes V detections whose removal was approved on 2026-12-19 pass the new limits by their recorded sizes (fitted S/N

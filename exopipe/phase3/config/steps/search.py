@@ -100,8 +100,11 @@ class search_detect(_Section):
                                                             # its finals again by SIZE_ENVELOPE_V, from the size, S/N and limits its gate ledger
                                                             # records, and removes the ones over the limits (rule 'size'); an append to it runs
                                                             # under its own product, and its new rows are judged again with the rest. It only
-                                                            # removes: a detection the old product removed and this one would keep (fitted S/N
-                                                            # below 5) returns with the cell's next full search. () = refuse those attempts
+                                                            # removes. Where the present limits are the wider ones (below a fitted S/N of about 5
+                                                            # by up to 0.9 beam in size and 1.6 in axis ratio; at S/N 8-19 the axis limit by up to
+                                                            # 0.24 beam, the size limit by up to 0.07 at S/N 9-11) a detection the old product removed
+                                                            # waits for a full search of its cell (docs/specs/deep_size_limits.md): 24,119 in the 456
+                                                            # attempts of 2026-12-25, 12,363 of them at S/N >= 5. () = refuse those attempts
     SIZE_ENVELOPE_FRAMES = {'MASTER_GEN': 'ivw-mean-v3', 'REFINE_X2': True}   # the imaging configuration of the frames SIZE_ENVELOPE was
                                                             # calibrated on (Run_P3S5: masters COADDOP ivw-mean-v3, per-epoch x2 flow
                                                             # refinement on); a search of another (search_inputs.MASTER_GEN,
