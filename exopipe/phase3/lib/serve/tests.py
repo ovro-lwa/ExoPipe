@@ -227,8 +227,9 @@ def _section_of(line):
 def sections(path, **ctx):
     """Ids of a multi section have n_det >= MULTI_MIN_NDET in the pages input, ids of a single section fewer (missing row
     = 1, as the launchers' nd.get(i, 1)); marginal ids (label 'marginal') only in the marginal section, which is last.
-    A 10-minute queue of the one multiples rule (queues.one_rule): a multiple of that rule is in the multi section too, never
-    in a single one, and every multiple of the catalogs is in the queue."""
+    A 10-minute queue of the one multiples rule (queues.one_rule): the multi section holds the multiples of that rule with two
+    windows on the main page (queues.sublst_multiples) and no other id, and every one of them is in the queue; two windows in one band
+    (n_det of the pages input, sublst_build.recount) and no multiple contradict each other."""
     S = _S()
     U, kind, S_, K = _queue_kind(path)
     files = [p for p in _pages_input_files(U, kind, S_, K) if os.path.exists(p)]
@@ -244,8 +245,9 @@ def sections(path, **ctx):
             nd[pid] = int(float(r.get('n_det') or 1))
             lab[pid] = r.get('label') or ''
     cur, order, bad = 'single', [], []
-    flagged = set()
+    flagged = None
     if not deep and kind in ('tier', 'stokes', 'multi') and queues.one_rule(U, S_):
+        flagged = set()
         for x in ([K] if K else [f'{S_}_{t}' for t in S.SUBLST_TIERS]):
             flagged |= queues.sublst_multiples(U, x)
         have = {(i.rsplit('_', 3)[0], i.rsplit('_', 3)[-1]) for k, l in _parse(path) if k == 'id' for i in l.split()[:1]}
@@ -263,11 +265,12 @@ def sections(path, **ctx):
         first = False
         i = l.split()[0]
         n = nd.get(i, 1)
-        mult = (i.rsplit('_', 3)[0], i.rsplit('_', 3)[-1]) in flagged
-        if cur == 'multi' and n < S.MULTI_MIN_NDET and not mult:
-            bad.append(f'{i} in a multi section with n_det {n}')
-        elif cur == 'single' and (n >= S.MULTI_MIN_NDET or mult):
-            bad.append(f'{i} in a single section with n_det {n}' + (', a multiple of the one multiples rule' if mult else ''))
+        mult = n >= S.MULTI_MIN_NDET if flagged is None else (i.rsplit('_', 3)[0], i.rsplit('_', 3)[-1]) in flagged
+        why = f'n_det {n}' + ('' if flagged is None else f', {"a" if mult else "no"} multiple of the one multiples rule')
+        if cur == 'multi' and not mult:
+            bad.append(f'{i} in a multi section with {why}')
+        elif cur == 'single' and (mult or n >= S.MULTI_MIN_NDET):
+            bad.append(f'{i} in a single section with {why}')
         if deep and lab.get(i) == S.MARGINAL_LABEL and cur != 'marginal' and kind in ('tier', 'stokes'):
             bad.append(f'{i} is labelled marginal but sits in the {cur} section')
         if cur == 'marginal' and lab.get(i) != S.MARGINAL_LABEL:

@@ -24,11 +24,11 @@ THE RULE (by_rule) approves a lost source, and its queue entry, that no entry an
       record: the rule approves nothing, and says which.
 A source of a MULTIPLES page that left it is approved when (a) and (b) hold and what is left of it is no longer a multiple: at
 least one detection left the pages, and the main page shows at most one of the others, or the new multiples page still names the
-one source that holds them. Otherwise the detections are all still on the main page, joined differently: no test removed
-anything, which is a loss made by the grouping (the refactor chat 2026-12-22: "Two or more detections left are a grouping loss,
-refused"). Those are refused by kind (KINDS) and named. A kind of its own ('apart') is the source that lost detections to a test
-while the new multiples page shows all the others, under several names. (Without a test's removal such a source is not lost at
-all: served_removals follows its detections.)
+one source that holds them, or it shows every one of the others in the source's band, under several names (the refactor chat
+2026-12-25: "passes by rule, under the condition you name: every remaining detection of the served multiple is on the new
+multiples pages"; without a test's removal such a source is not lost at all: served_removals follows its detections).
+Otherwise detections that no test removed are no longer joined, which is a loss made by the grouping (the refactor chat
+2026-12-22: "Two or more detections left are a grouping loss, refused"). Those are refused by kind (KINDS) and named.
 
 THE COUNTS (describe): page rows that disappear and page rows that stay with fewer detections, per Stokes and cause, compared
 with the record's list row by row: each row that differs is named with its cause or with where it is shown now. Every labeled
@@ -58,7 +58,6 @@ JOURNALS = ('judgements_{S}', 'judgements_{S}_multi', 'judgements_fpsample_{S}_*
 KINDS = {'cause': 'a detection whose cause the rule does not cover',
          'label': 'a page row with a real-type label would disappear',
          'split': 'GROUPING LOSS: two or more of its detections are on the main page in different sources, no longer joined',
-         'apart': 'a test removed some of its detections, and the new multiples page shows all the others, in different sources',
          'count': 'one source of the main page holds two or more of its detections, and the multiples page does not name it',
          'follows': 'it lost no detection: the main page shows its one detection, whose name is on the multiples page no more'}
 
@@ -217,8 +216,8 @@ class Losses:
         named = any((x, band) in self.new['queues'].get(queue, {}) for x in srcs)
         if len(srcs) > 1:
             multi = self.main[(cat, band)]
-            bad.append(('apart' if all(multi.get(m) for m in still) else 'split',
-                        '; '.join(f'{x} ({", ".join(m for m in still if x in on[m])})' for x in sorted(srcs))))
+            if not all(multi.get(m) for m in still):                      # else: judged under their several names
+                bad.append(('split', '; '.join(f'{x} ({", ".join(m for m in still if x in on[m])})' for x in sorted(srcs))))
         elif len(still) > 1 and not named:
             bad.append(('count', f'{next(iter(srcs))} ({", ".join(still)})'))
         elif not off:

@@ -681,8 +681,8 @@ class serve(_Section):
         # the deep main page's multiples chain (lib/serve/retired.py chain_queue; its first line is deep_multi's)
         'deep_chain': '# selection: MULTIPLES CHAIN - every multiple of the one multiples rule on this page, in queue order',
         # the 10-minute tier's first section under the one multiples rule (lib/serve/queues.sublst_multiples)
-        'sublst_multiples': '# selection: MULTI-INTEGRATION - every multiple of the one multiples rule, and n_det >= 2 '
-                            '(SNR-sorted)',
+        'sublst_multiples': '# selection: MULTI-INTEGRATION - every multiple of the one multiples rule with detections in '
+                            'two 10-minute windows on the main page (SNR-sorted)',
         'sublst_multi_marker': '# selection: MULTI-INTEGRATION'}   # sublst_cumulative.sh:79
     # The review_dir merge into the union survivors belongs to `pages` (decision 6, group 12): deep views READ the merged
     # union and refuse when the merge is absent or older than a page index (views.deep_merge_current); the sub-LST cumulative

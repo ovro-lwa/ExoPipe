@@ -250,11 +250,14 @@ def test_multiples():
     assert one('m3', C[:3], {a: C[1:3]}, stack=three[:1]) == (['count'], True)                 # two left, the page drops it
     assert one('m4', C[:3], {a: C[:1], 'J0802+1000': C[1:3]}) == (['split'], True)             # all three shown, apart
     assert one('m5', C[:3], {a: C[1:2], 'J0802+1000': C[2:3]}, stack=three[:1]) == (['split'], True)
-    # ... two of the three on the new multiples page, under two names; all three (not lost); the two that a test left
+    # ... two of the three on the new multiples page; all three, under two names (not lost); the two that a test left, under two
+    # names; one of these two on the main page only; both, and a third whose removal has no record
     b = 'J0802+1000'
     assert one('m9', C[:3], {a: C[:1], b: C[1:3]}, new_multi={b: C[1:3]}) == (['split'], True)
     assert one('m10', C[:3], {a: C[:1], b: C[1:3]}, new_multi={a: C[:1], b: C[1:3]}) == ([], False)
-    assert one('m11', C[:3], {a: C[1:2], b: C[2:3]}, new_multi={a: C[1:2], b: C[2:3]}, stack=three[:1]) == (['apart'], True)
+    assert one('m11', C[:3], {a: C[1:2], b: C[2:3]}, new_multi={a: C[1:2], b: C[2:3]}, stack=three[:1]) == ([], False)
+    assert one('m12', C[:3], {a: C[1:2], b: C[2:3]}, new_multi={a: C[1:2]}, stack=three[:1]) == (['split'], True)
+    assert one('m13', C[:3], {a: C[1:2], b: C[2:3]}, new_multi={a: C[1:2], b: C[2:3]}) == (['cause'], True)
     assert one('m6', C[:3], {a: C[2:3]}, stack=three[:1]) == (['cause'], True)                 # one without a record
     d, N = world('m7', {SRC: C[:1]}, C[:1], {a: C[:1]}, multi=(SRC,))                          # shown, no longer a multiple
     r = assess(d, N)

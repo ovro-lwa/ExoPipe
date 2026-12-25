@@ -560,24 +560,30 @@ with the count of that run alone. A source seen once in each of two LSTs was the
 on the page served today, and none in Stokes V. The build now counts again after the merge, over the members of all LSTs
 (`sublst_build.recount`), and its content test compares the two. It also follows the one multiples rule (Gregg 2026-10-26, a
 probability of at least 0.85; 2026-10-27, "include the full list of multiples that went through the second chain (no
-sigma-stack)"): every source that the grouping flags as a multiple is in the section, as on the deep pages, also when its
-detections are in different bands or under different names of one group. On the version of 2026-12-24 the multiples pages hold
-11,227 Stokes I and 539 Stokes V names. With the new count but without the flag they would hold 3,383 and 157, and 6,680 and 545
-are served today. 330 and 8 of the names are flagged although a test removed the rest of their group from the main page.
+sigma-stack)"): the section holds every source that the grouping flags as a multiple, as on the deep pages, also when its
+detections are in different bands or under different names of one group, and of whose group at least two 10-minute windows are
+still on the main page. The second condition is a decision of the refactor chat (2026-12-25): the grouping sets its flag before
+the tests that act on the grouped catalog, and of a group with one window left there is nothing to compare. Such a source stays
+on the main page only. Two fits in one image are one window, so they are no multiple either. On the version of 2026-12-24 the
+multiples pages hold 10,884 Stokes I and 515 Stokes V names; 6,680 and 545 are served today. Left out are 330 and 8 flagged names
+with one window left, and 13 and 16 names with two fits in one image.
 
 **Not approved: the gate refuses these until they are decided.**
 
-- The multiples pages. Gregg's question named the rows of the main pages only. On the version of 2026-12-24 the gate refuses 852
-  Stokes I and 97 Stokes V sources of the served multiples pages (a source here is a name in one band; 824 and 97 names). For
+- The multiples pages. Gregg's question named the rows of the main pages only. On the version of 2026-12-24 the gate refuses 617
+  Stokes I and 101 Stokes V sources of the served multiples pages (a source here is a name in one band; 524 and 95 page rows). For
   every one, each detection that left was removed by a named test, and the main page shows the others:
-  - 541 and 79 are grouping losses, which the refactor chat ruled refused (2026-12-22): two or more detections are on the main
+  - 575 and 80 are grouping losses, which the refactor chat ruled refused (2026-12-22): two or more detections are on the main
     page in different sources, and the new multiples page lacks at least one of them. The new grouping does not join them, by
-    the rule approved on 2026-10-26. For no pair does the test between the two groups pass: the probability is below 0.85 (204 and
-    23), or the groups lie more than 4 combined position errors apart (268 and 21), or both hold a detection of the same
-    10-minute window and so cannot be one source (69 and 35).
-  - 281 and 12 lost detections to a test, and the new multiples page shows all the others, under two or more names.
-  - 30 and 6 had one detection in their band and lost none. They were on the page because their name had two or more in
+    the rule approved on 2026-10-26. For no pair does the test between the two groups pass: the probability is below 0.85 (214 and
+    23), or the groups lie more than 4 combined position errors apart (289 and 21), or both hold a detection of the same
+    10-minute window, of which the grouping allows one per source (72 and 36).
+  - 10 and 15 have two detections left, which are two fits in one image.
+  - 32 and 6 had one detection in their band and lost none. They were on the page because their name had two or more in
     another band.
+
+  A source that lost detections to a test passes by the rule when the new multiples page shows every one of the others, also
+  under several names (277 and 12; the refactor chat 2026-12-25).
 
 **A new record** is needed when a build was made again, and when the served version changed. After the first command of this step
 (or in scratch, before the promotion: "What remains", row 7):

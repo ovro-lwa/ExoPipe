@@ -674,9 +674,11 @@ def recount(B, u):
     detection. A source with detections in several LSTs so carried one LST's count: with one detection there it was sectioned
     as a single and left off the multiples page (19 Stokes I names of the version served on 2026-12-25). Gregg 2026-09-05:
     "multi-epoch just means multiple detections along the time axis - adjacent LST blocks or different nights and everything
-    in between". Here n_det and lst_cells of the survivors rows, and n_det of the pages_input rows, become those of the merged
-    members (one per cand_id); a file without a difference is not written. The row's other values stay that LST's. Refuses a
-    survivor without a member. Not in a parity build (production's merge as it is). Returns {file: rows changed}."""
+    in between". Here n_det and lst_cells of the survivors rows become those of the merged members (one per cand_id); n_det of
+    the pages_input rows, which decides the section (production's test D4 of the served pages reads it too), becomes the number
+    of their 10-minute windows: two fits in one image are two detections and one window. A file without a difference is not
+    written. The row's other values stay that LST's. Refuses a survivor without a member. Not in a parity build (production's
+    merge as it is). Returns {file: rows changed}."""
     done = {}
     for K in _CFG().serve.SUBLST_INDEX_TIERS:
         d, mem = f'{B}/source_catalogs_{K}', collections.defaultdict(set)
@@ -695,7 +697,7 @@ def recount(B, u):
                 m = mem.get((r[name], r['band']))
                 if not m:
                     u.refuse(f'recount: {r[name]} ({r["band"]}) of {os.path.relpath(p, B)} has no member detection')
-                new = {'n_det': str(len(m))}
+                new = {'n_det': str(len(m if cells else {queues.window_of(c) for c in m}))}
                 if cells:
                     new['lst_cells'] = '+'.join(sorted({c.split('_')[1] for c in m}))
                 if any(r[k] != v for k, v in new.items()):
@@ -1009,7 +1011,8 @@ def views_stage(run, plan, state):
                 K = f'{ST}_{t}'
                 if t == 'wb' and not os.path.isfile(queues.tier_queue_path(B, K)):
                     continue
-                # the one multiples rule's sources in the first section, as the deep main page's chain; a parity build and
+                # the first section: the one multiples rule's sources, as the deep main page's chain, of which the main page
+                # holds two 10-minute windows (one served detection cannot be judged as a multiple); a parity build and
                 # production's grouping: n_det alone
                 mult = queues.sublst_multiples(B, K) if retired.applies(plan.parity) else None
                 sec = queues.section_tier_queue(B, K, 'sublst', lsts_text=plan.lsts_text, multiples=mult)
