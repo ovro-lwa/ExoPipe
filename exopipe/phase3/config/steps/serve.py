@@ -120,10 +120,11 @@ class serve(_Section):
     # rule. The gate refuses every loss that is not in this list, also of builds made again. A longer list is Gregg's decision:
     # then a record of the new version, made by that module, is committed here with its sha256
     SUBLST_REMOVALS_RECORD = ('approvals/tenmin_page_losses_20261224.json',
-                              'd18316448115eb1bfafaa3b8836a594066134318bb015514af7a999459ab892f')
+                              'e748256127ec023a95dd71a21938e2a30417bedc606a4d73a841c8cbf1d29025')
     # Gregg's label under a name that no page row has now (grouping_stage.rows_at) goes to the row that holds the detections it
     # was given on; where those are not known, to the row at its stored position within the grouping's 4 sigma, when an unrelated
-    # row lies as near with at most this probability (the refactor chat 2026-12-25)
+    # row lies as near with at most this probability, or the grouping's test of one source passes (its probability at least 0.97);
+    # the carry report says which (the refactor chat 2026-12-25)
     LABEL_CHANCE_MAX = 0.003
     # ---- run versions and the pointer (lib/serve/versions.py; plan/CUTOVER_REMAINING_20261124.md row 8, CUTOVER_READINESS.md:
     # 333-344): a served run U is a symbolic link to <dir>/<name><RUN_VERSIONS_SUFFIX>/<vid>/<name>, switched by one atomic rename

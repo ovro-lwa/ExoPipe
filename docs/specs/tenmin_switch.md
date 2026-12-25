@@ -610,20 +610,24 @@ entry of its own, when all of these hold:
    for each when several are possible. The report names the real-type labels that find no row;
 3. the loss is on the list Gregg accepted, the committed record (config/approvals/tenmin_page_losses_20261224.json, pinned in
    `serve.SUBLST_REMOVALS_RECORD`): the 412 Stokes I and 199 Stokes V page rows that disappear, each with its cause, and every
-   detection that any page row loses, with its cause. A source that leaves a multiples page must be named in the record too: it
-   lists the 1,554 Stokes I and 269 Stokes V ones that this rule passed on that version (the refactor chat's rule, not part of
-   his 611 rows). The sha256 of what is served must equal the record's, or the rule approves nothing.
+   detection that any page row loses, with its cause. A lost source of a multiples page must be named in the record too, with
+   what becomes of it (the table below): it lists the 1,554 Stokes I and 269 Stokes V ones that this rule passed on that version
+   (the refactor chat's rule, not part of his 611 rows). The sha256 of what is served must equal the record's, or the rule
+   approves nothing.
 
-**What is not on the list refuses**, whatever is approved source by source, and is named with its detections and causes. That is
-a page row that disappears though the list has it stay, a page row that loses a detection the list does not have (the 1,215 and
-122 rows that stay with fewer detections are recorded with each lost detection), and one lost by another cause. The builds made
-after the Stokes V searches will differ from the version counted. The report then names each LST and Stokes whose rows differ,
-the listed losses still pass, and the lines under BEYOND THE LIST are the question for Gregg. Only his word makes the list
-longer. A loss approved by an entry or another rule is not counted. The list is of the version served on 2026-12-24: at each later
-switch, a night's too, it no longer applies; a lost source then needs its own approval, and a page row that stays with fewer
-detections is named in the report and does not refuse. A real, probably-real or lean-real label that finds no page
-row refuses the switch as well when the nearest page row, within one beam of that row's band, loses a detection or leaves the
-multiples page: the label may be that row's.
+**What is not on the list refuses**, whatever is approved source by source, and is named with its detections and causes. That
+is a page row that disappears though the list has it stay, a page row that loses a detection the list does not have (the 1,215
+and 122 rows that stay with fewer detections are recorded with each lost detection), one lost by another cause, and a source
+that the record has on the new multiples page with all that is left of it and that is no longer there so. The builds made after
+the Stokes V searches will differ from the version counted. The report then names each LST and Stokes whose rows differ, the
+listed losses still pass, and the lines under BEYOND THE LIST are the question for Gregg. Only his word makes the list longer.
+A loss approved by an entry or another rule is not counted. The list is of the version served on 2026-12-24: at each later
+switch, a night's too, it no longer applies. Every lost catalog row and every lost source then needs its own approval. A page
+row that stays with fewer detections is only named, but none of its losses passes so: a detection that left the catalog is a
+lost catalog row, and one that a test took off the page makes its source a lost source. (On the version of 2026-12-24 the 3,135
+detections that leave the main pages are 473 of the first kind and 2,662 of the second.) A real, probably-real or lean-real
+label that finds no page row refuses the switch as well when the nearest page row, within one beam of that row's band, loses a
+detection or leaves the multiples page: the label may be that row's.
 
 The report gives the counts per Stokes and cause, and names each page row that disappears now but not in the record, or the
 reverse, or by another cause.
@@ -663,22 +667,45 @@ with one window left, and 13 and 16 names with two fits in one image.
 **Not approved: the gate refuses these until they are decided.**
 
 - The multiples pages. Gregg's question named the rows of the main pages only. On the version of 2026-12-24 the gate refuses 607
-  Stokes I and 86 Stokes V sources of the served multiples pages (a source here is a name in one band; 515 and 80 page rows). For
+  Stokes I and 85 Stokes V sources of the served multiples pages (a source here is a name in one band; 515 and 79 page rows). For
   every one, each detection that left was removed by a named test, and the main page shows the others:
-  - 575 and 80 are grouping losses, which the refactor chat ruled refused (2026-12-22): two or more detections are on the main
+  - 575 and 79 are grouping losses, which the refactor chat ruled refused (2026-12-22): two or more detections are on the main
     page in different sources, and the new multiples page lacks at least one of them. The new grouping does not join them, by
     the rule approved on 2026-10-26. For no pair does the test between the two groups pass: the probability is below 0.85 (214 and
     23), or the groups lie more than 4 combined position errors apart (289 and 21), or both hold a detection of the same
-    10-minute window, of which the grouping allows one per source (72 and 36).
+    10-minute window, of which the grouping allows one per source (72 and 35). One more, Stokes V J0854+5926 at 69 MHz, is two
+    fits of one image that are now two sources; it lost nothing, and passes by its own entry of 2026-12-25 for the size limits
+    (config/approvals/tenmin_v_size_limits_20261225.csv).
   - 32 and 6 had one detection in their band and lost none. They were on the page because their name had two or more in
     another band.
 
   A source that lost detections to a test passes by the rule when the new multiples page shows every one of the others, also
   under several names (277 and 12; the refactor chat 2026-12-25). So does a source of which only fits of one image are left, in one
-  source of the main page (10 and 15). Gregg's definition of 2026-09-05 (R-ASSOCIATION-RADIUS-QUADRATURE): "multi-epoch just means
-  multiple detections along the time axis"; two fits of one image are one time. For these 25 the served name had detections of one
-  10-minute window only, and none is lost. 13 of the grouping losses (3 and 10) also had one image only, but their two fits are now two
+  source of the main page (10 and 14). Gregg's definition of 2026-09-05 (R-ASSOCIATION-RADIUS-QUADRATURE): "multi-epoch just means
+  multiple detections along the time axis"; two fits of one image are one time. For these 24 the served name had detections of one
+  10-minute window only, and none is lost. 12 of the grouping losses (3 and 9) also had one image only, but their two fits are now two
   sources of the main page; they stay refused.
+
+  What becomes of the 1,554 and 269 sources that pass by the rule (`Losses.leaves_as`; the record gives each its class). A page
+  row can be in several lines, with different bands. Gregg's question was about the rows of the main pages; the list for him is
+  /lustre/gh/main/phase3/refactor_analysis/grouping_20261026/lost_sources_20261222/tenmin_multiples_that_leave_by_accepted_removals_20261225.html
+
+  | Class in the record | What becomes of the source | Stokes I sources (page rows) | Stokes V sources (page rows) |
+  |---|---|---|---|
+  | row gone | every detection was removed; its row of the main page, one of the 412 and 199, is gone too | 290 (275) | 156 (155) |
+  | band gone | every detection was removed; its row of the main page stays in other bands | 80 (75) | 1 (1) |
+  | one window left | one 10-minute window is left on the main page, tests or limits removed the others | 251 (243) | 69 (69) |
+  | other name | the new multiples page shows all that is left, under one other name | 614 (549) | 17 (15) |
+  | several names | the same, under several names | 277 (237) | 12 (12) |
+  | same name | the same, under the same name | 30 (24) | 0 |
+  | one image | it lost nothing: two fits of one image, one source of the main page | 10 (10) | 14 (14) |
+  | others in the band | every detection was removed; the main page's row keeps another one in this band | 2 (2) | 0 |
+  | all | | 1,554 (1,347) | 269 (266) |
+
+  20 of them, in 8 page rows, all Stokes I, belong to a row labeled real, probably-real or lean-real: J0205+6449, J0409+4640,
+  J0953+0755, J1315+1930, J1810+1743, J1937-0016, J1942+1027 and J2215+5135. The new multiples page shows all that is left of
+  each. When the list has a source on the new multiples page (other name, several names, same name) and it is not there, the gate
+  refuses it.
 
 **A new record** is needed when a build was made again, and when the served version changed. After the first command of this step
 (or in scratch, before the promotion: "What remains", row 7):
@@ -713,15 +740,17 @@ row had when he gave it. If the served page has no row of that name any more, th
    hold equally many make it ambiguous.
 2. **By its position**, when no earlier version has that row or no page row holds any of its detections. The stored position is a
    copy of the row's own coordinate, not a second measurement. So a page row at exactly that position is the label's row.
-   Otherwise it is a page row with a band row within 4 standard deviations (the grouping's own limit) at whose offset an
-   unrelated row would lie by chance with a probability of at most 0.003 (`serve.LABEL_CHANCE_MAX`, the refactor chat's
-   decision of 2026-12-25). Until then a probability of at least 0.97 of being one source was asked for; where catalog rows are
-   dense, as at 23 MHz, even a label at zero offset did not reach it. The label takes the position error of the row it is
-   compared with. The nearest page row always counts as a candidate when any row passes, and two rows make it ambiguous.
+   Otherwise it is a page row with a band row within 4 standard deviations (the grouping's own limit) that passes one of two
+   tests (the refactor chat's decision of 2026-12-25): an unrelated row would lie at its offset by chance with a probability of
+   at most 0.003 (`serve.LABEL_CHANCE_MAX`), or the probability of being one source is at least 0.97. The second was the only
+   test before; where catalog rows are dense, as at 23 MHz, even a label at zero offset did not reach it. The label takes the
+   position error of the row it is compared with. The nearest page row always counts as a candidate when any row passes, and
+   two rows make it ambiguous.
 
 Of two labels of one row the later one is carried. carry_report.csv beside each journal gives for each such label the row, how
 many of its detections the row holds, the separation, the percentile, the probability of one source and that of a chance
-coincidence. A label that finds no page row, or more than one, is listed there and not carried.
+coincidence. For one placed by its position the outcome says by what: "same coordinate", "chance", "one source", or "chance and
+one source". A label that finds no page row, or more than one, is listed there and not carried.
 
 The step refuses before anything is placed when a real, probably-real or lean-real label reaches no row of the new version or
 is ambiguous. The refusal names the label's row, each detection of that row with the reason it left (its night is excluded, an

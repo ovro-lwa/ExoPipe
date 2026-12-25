@@ -101,7 +101,8 @@ SOURCE_COLS = ('group_identity_id', 'multiples_id', 'multiples_name', 'multiple'
                'multiples_n_identities', 'multiples_identities')
 # production's carry report (deep_carry_judgements.py) + the stable identity ID + how a judgement was placed (rows_at)
 CARRY_COLS = ('new_source', 'new_identity_id', 'n_detections', 'old_sources', 'outcome', 'verdicts', 'position_row',
-              'position_band', 'sep_arcmin', 'offset_sigma', 'offset_percentile', 'p_one_source', 'p_chance', 'row_detections')
+              'position_band', 'sep_arcmin', 'offset_sigma', 'offset_percentile', 'p_one_source', 'p_chance', 'row_detections',
+              'position_test')
 REAL_VERDICTS = ('real', 'probably-real', 'lean-real')         # Gregg's labels that a rebuild must not drop
 SAME_DEG = 1.5e-5              # two stored coordinates (5 decimals of a degree) this near are one and the same
 TIER_OF = {'deep': 'deep', 'sublst': '10min', '10min': '10min'}
@@ -989,11 +990,14 @@ def rows_at(labels, cat_dirs, P=None, given=None):
     on (dicts as page_members')}: the page row that holds the most of them now (_Matcher; ``row_detections`` 'held/all'); a tie
     is ambiguous. (2) BY POSITION, for any other id and for one whose detections no page row holds. The stored position is a
     copy of the coordinate of ONE band row of the page (its largest S/N), not a measurement of its own, so the grouping's test
-    of one source, which weighs two measurements against the density of rows, does not apply: at zero offset it fails where
-    rows are dense. A page row, compared band row by band row, belongs to the label when the probability that an unrelated page
-    row lies as near (core/astrometry.p_chance_ellipse, against the density of the other page rows there,
-    stokes_link.background) is at most serve.LABEL_CHANCE_MAX and the offset at most the grouping's U_CAP (4 sigma: in a sparse
-    field a chance row is improbable also where the offset says that it is another source). The record holds no position error:
+    of one source, which weighs two measurements against the density of rows, is not enough: at zero offset it fails where rows
+    are dense. A page row, compared band row by band row, belongs to the label when the offset is at most the grouping's U_CAP (4
+    sigma: in a sparse field a chance row is improbable also where the offset says that it is another source) and one of two
+    tests passes: the probability that an unrelated page row lies as near (core/astrometry.p_chance_ellipse, against the density
+    of the other page rows there, stokes_link.background) is at most serve.LABEL_CHANCE_MAX, or the grouping's own test of one
+    source does (its probability at least P_IDENTITY, 0.97: the rule before 2026-12-25). ``position_test`` says which: 'same
+    coordinate', 'chance', 'one source', 'chance and one source'; '' for the nearest row that passes neither and for a row
+    found by its detections. The record holds no position error:
     the label takes the error of the band row it is compared with. The page row whose band row lies nearest is always among
     the candidates; a row whose coordinate IS the stored one (to SAME_DEG, the digits stored) is the only one.
     Each row carries the offset, the probability of one source and that of a chance coincidence, whichever way it was found.
@@ -1044,10 +1048,12 @@ def rows_at(labels, cat_dirs, P=None, given=None):
             return dict(position_row=str(pages[k[i]]), position_band=str(band[k[i]]),
                         sep_arcmin='%.3f' % (a['offset_arcsec'][i] / 60.0), offset_sigma='%.3f' % a['u'][i],
                         offset_percentile='%.2f' % A.offset_pct_profile(a['u'][i], P.prof_ws), p_one_source='%.6f' % a['p'][i],
-                        p_chance='%.3g' % chance[i], row_detections=n)
-        order = np.lexsort((a['offset_arcsec'], chance))
-        best = {}                                        # page row -> its band row: the one least likely there by chance
-        for i in order:
+                        p_chance='%.3g' % chance[i], row_detections=n, position_test='')
+        own, near_ = a['offset_arcsec'] <= SAME_DEG * 3600.0, a['u'] <= P.u_cap
+        by_chance, by_one = near_ & (chance <= limit), near_ & (a['p'] >= P.p_thr)
+        order = np.lexsort((a['offset_arcsec'], chance, ~(by_chance | by_one)))
+        best = {}                                        # page row -> its band row: of those that pass, else of all, the one
+        for i in order:                                  # least likely there by chance
             best.setdefault(str(pages[k[i]]), i)
         near = int(np.argmin(a['offset_arcsec']))
         rows = held.get(s0)
@@ -1055,11 +1061,11 @@ def rows_at(labels, cat_dirs, P=None, given=None):
             out[s0] = ([fields(best[pg], rows[pg]) if pg in best else x for x in out[s0][0] for pg in [x['position_row']]],
                        fields(near))
             continue
-        own = a['offset_arcsec'] <= SAME_DEG * 3600.0
-        some = {str(pages[k[i]]) for i in np.flatnonzero(own if own.any() else (chance <= limit) & (a['u'] <= P.u_cap))}
+        some = {str(pages[k[i]]) for i in np.flatnonzero(own if own.any() else by_chance | by_one)}
         if some:
             some.add(str(pages[k[near]]))
-        out[s0] = ([fields(best[pg]) for pg in sorted(some)], fields(near))
+        out[s0] = ([dict(fields(best[pg]), position_test='same coordinate' if own[best[pg]] else ' and '.join(
+            t for t, ok in (('chance', by_chance), ('one source', by_one)) if ok[best[pg]])) for pg in sorted(some)], fields(near))
     return out
 
 
@@ -1451,7 +1457,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
 
     def placed_by(s0):
         n = at[s0][0][0]['row_detections']
-        return f'its detections ({n})' if n else 'its position'
+        return f'its detections ({n})' if n else f'its position ({at[s0][0][0]["position_test"]})'
 
     def newer(s0, row):               # why the judgement s0 of page row ``row`` is not carried; a real-type one is named
         won, was = newest[row], J0[s0].get('judge_confidence', '')

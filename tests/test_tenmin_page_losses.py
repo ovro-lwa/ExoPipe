@@ -7,8 +7,9 @@
   3. only what the pinned record lists is approved: another name or cause refuses; a page row that disappears or loses more than
      listed refuses the switch, also where no source is lost; another served version, or no record, and the rule approves
      nothing; a new catalog that differs is named; nights appended since change nothing; a changed record file refuses;
-  4. the multiples pages: what the rule approves, and the losses made by the grouping, refused by kind; the main page's queue
-     must name what is left;
+     at a later switch the list does not apply: every lost catalog row and source needs its own approval;
+  4. the multiples pages: what the rule approves, how each of these leaves (its class in the record), and the losses made by
+     the grouping, refused by kind; the main page's queue must name what is left;
   5. the counts per Stokes and cause, and each page row that differs from the record named with its cause or where it is shown;
   6. a source's entry for the builder's test: approved for that test alone;
   7. the committed entries, rulings and record.
@@ -307,7 +308,7 @@ def test_the_list():
     d, N = world('list', served, C[:6], build[0]['shown'], stack=build[0]['stack'])
     a = assess(d, N)
     rec = json.load(open(f'{d}/record.json'))
-    assert rec['rows'] == {'I': {SRC: STACK}, 'V': {}} and rec['multiples'] == [], rec
+    assert rec['rows'] == {'I': {SRC: STACK}, 'V': {}} and rec['multiples'] == {}, rec
     assert rec['lost'] == {'I': {SRC: {STACK: C[:2]}, a_: {STACK: C[2:3]}}, 'V': {}}, rec['lost']
     assert left(a) == ({}, set()) and a['page_losses']['beyond'] == [], a['page_losses']['beyond']
     ka, kb = f'I/23MHz:{a_}', f'I/23MHz:{b_}'
@@ -354,11 +355,87 @@ def test_the_list():
     d, N = world('list', {SRC: C[:2]}, C[:2], {SRC: C[1:2]})
     a = assess(d, N)
     assert len(a['page_losses']['beyond']) == 1 and C[0] in a['page_losses']['beyond'][0], a['page_losses']['beyond']
-    # a source of the multiples page: on the list by its name
+    # a source of the multiples page: on the list by its name and class
     d, N = world('list', {SRC: C[:3]}, C[:3], {a_: C[2:3]}, multi=(SRC,), stack=stack[:2])
     a, rec = assess(d, N), json.load(open(f'{d}/record.json'))
-    assert left(a) == ({}, set()) and rec['multiples'] == [MKEY], (left(a), rec['multiples'])
-    assert left(assess(d, N, rec={**rec, 'multiples': []})) == ({MKEY: ['list']}, {MKEY})
+    assert left(a) == ({}, set()) and rec['multiples'] == {MKEY: 'one window left'}, (left(a), rec['multiples'])
+    assert left(assess(d, N, rec={**rec, 'multiples': {}})) == ({MKEY: ['list']}, {MKEY})
+    # ... one that the list has shown on the new multiples page refuses when it is not; the other way round it passes
+    for was in PL.LEAVES:
+        a = assess(d, N, rec={**rec, 'multiples': {MKEY: was}})
+        want = ({MKEY: ['list']}, {MKEY}) if was in ('other name', 'several names', 'same name') else ({}, set())
+        assert left(a) == want, (was, left(a))
+    d, N = world('list', {SRC: C[:3]}, C[:3], {a_: C[1:3]}, multi=(SRC,), new_multi={a_: C[1:3]}, stack=stack[:1])
+    a = assess(d, N, rec={**(assess(d, N) and json.load(open(f'{d}/record.json'))), 'multiples': {MKEY: 'one window left'}})
+    assert left(a) == ({}, set()), left(a)
+
+
+def test_a_later_switch():
+    """the list is of one served version: at a later switch every lost catalog row and every lost source needs its own approval;
+    a page row that stays with fewer detections is named, and it is the approval of the row or the source that it waits for"""
+    a_ = 'J0810+1000'
+    d, N = world('later', {SRC: C[:1], a_: C[1:3]}, C[2:3], {a_: C[2:3]})                 # C[0] and C[1] leave the catalog
+    ledger(d, [(C[0], 120.0, 10.0, 'gaussfit-size', 'gate:envelope'), (C[1], 120.5, 10.0, 'gaussfit-size', 'gate:envelope')])
+    assess(d, N, entries(C[0], C[1]))
+    rec = json.load(open(f'{d}/record.json'))
+    later = {**rec, 'served': {**rec['served'], 'V': 'x'}}
+    U = f'{d}/Run_SLSTB'
+    for r, own in ((later, {KEY}), (rec, set())):                                          # rec: this switch, by its list
+        for ent in ((), (C[0],), (C[1],), (C[0], C[1]), (C[0], C[1], KEY)):
+            a = assess(d, N, entries(*ent), rec=r)
+            need = ({C[0], C[1]} | own) - set(ent)
+            assert left(a)[1] == need, (ent, left(a)[1], need)
+            assert a['page_losses']['beyond'] == [] and (own or not a['page_losses']['unlisted']), a['page_losses']['unlisted']
+            assert not own or C[1] in ent or any(f'Stokes I {a_}: stays, 1 of its 2' in x for x in a['page_losses']['unlisted'])
+            with W.patch((SR, 'deep_root', lambda: d), (SR, '_config_dir', lambda: d), (CFG.serve, 'SUBLST_REMOVALS_RECORD', (
+                    'record.json', hashlib.sha256(open(f'{d}/record.json', 'rb').read()).hexdigest()))):
+                out = W.refuses(TR.gate(U, U, entries(*ent), checked=CHK, radius=W.RAD, evidence=W.evidence(d)), N)
+            assert (out is None) == (not need) and all(c in out for c in need & {C[0], C[1]}), (ent, out)
+    # a detection that a test took off the page is still in the catalog: the source that showed it is lost, and needs its approval
+    d, N = world('later', {SRC: C[:1], a_: C[1:3]}, C[1:3], {a_: C[2:3]}, stack=[(C[1], '7.1', 1.1)])
+    ledger(d, [(C[0], 120.0, 10.0, 'gaussfit-size', 'gate:envelope')])
+    ka = f'I/23MHz:{a_}'
+    for ent, need in (((C[0], KEY), {ka}), ((C[0], KEY, ka), set())):
+        a = assess(d, N, entries(*ent), rec=None)
+        named = a['page_losses']['unlisted']
+        assert left(a)[1] == need and a['page_losses']['beyond'] == [] and len(named) == len(need) and all(
+            f'Stokes I {a_}: stays, 1 of its 2' in x for x in named), (left(a), named)
+
+
+def test_how_a_source_leaves_the_multiples_page():
+    """the class that the record gives each source of a multiples page that the rule approves, and the report's count"""
+    a_, b_, two = 'J0801+1000', 'J0803+1000', [C[0], TWIN]
+    three = [(c, '7.1', 1.1) for c in C[:3]]
+    for name, had, shown, new_multi, k in (
+            ('row gone', C[:3], {}, {}, dict(stack=three)),
+            ('band gone', C[:3], {}, {}, dict(stack=three, other=[C32])),
+            ('one window left', C[:3], {a_: C[2:3]}, {}, dict(stack=three[:2])),
+            ('one window left', C[:3], {SRC: C[2:3]}, {}, dict(stack=three[:2])),
+            ('other name', C[:3], {a_: C[1:3]}, {a_: C[1:3]}, dict(stack=three[:1])),
+            ('other name', C[:3], {a_: C[2:3]}, {a_: C[2:3]}, dict(stack=three[:2])),
+            ('several names', C[:3], {SRC: C[1:2], b_: C[2:3]}, {SRC: C[1:2], b_: C[2:3]}, dict(stack=three[:1])),
+            ('same name', C[:3], {SRC: C[1:3]}, {SRC: C[1:3]}, dict(stack=three[:1])),
+            ('one image', two, {a_: two}, {}, {})):
+        d, N = world('leaves', {SRC: had}, had, shown, multi=(SRC,), new_multi=new_multi, **k)
+        a = assess(d, N)
+        got = json.load(open(f'{d}/record.json'))['multiples']
+        assert got == {MKEY: name} and left(a)[0].get(MKEY) is None, (name, got, left(a))
+        assert any('sources of the multiples pages that leave them' in x and x.endswith(f': {PL.LEAVES[name]}: 1, 0')
+                   for x in a['lines']), a['lines']
+    # a detection of the main page's row that the multiples page did not have stays: neither the row nor the band is gone
+    d, N = world('leaves', {SRC: C[:3]}, C[:3], {SRC: C[2:3]}, multi=(SRC,), stack=three[:2])
+    p = f'{d}/Run_SLSTB/{IM}/23MHz_source_members.csv'
+    rows = [r for r in csv.DictReader(open(p)) if r['cand_id'] != C[2]]
+    W.write_csv(p, list(rows[0]), rows)
+    assess(d, N)
+    assert json.load(open(f'{d}/record.json'))['multiples'] == {MKEY: 'others in the band'}
+    # ... nor when one of its detections was on a row of another name, which stays
+    d, N = world('leaves', {SRC: C[:2], b_: C[2:4]}, C[:4], {b_: C[3:4]}, multi=(SRC,), stack=three)
+    p = f'{d}/Run_SLSTB/{IM}/23MHz_source_members.csv'
+    rows = list(csv.DictReader(open(p)))
+    W.write_csv(p, list(rows[0]), rows + [dict(rows[0], cand_id=C[2])])
+    assess(d, N)
+    assert json.load(open(f'{d}/record.json'))['multiples'] == {MKEY: 'others in the band'}
 
 
 def test_no_cause():
@@ -545,10 +622,19 @@ def test_committed():
         assert n == c['detection_causes'] and sum(n.values()) == dets and 'unexplained' not in n, (s, n)
         assert len(PL.listed(rec, s)) == dets, s
         assert sum(k.startswith(f'{s}_multi/') for k in rec['multiples']) == multi, s
+    # ... and what becomes of each: of 1,554, 633 have no detection or one 10-minute window left or lost none, of 269 240
+    n = {(k[0], c): 0 for k, c in rec['multiples'].items()}
+    for k, c in rec['multiples'].items():
+        n[(k[0], c)] += 1
+    assert n == {('I', 'row gone'): 290, ('I', 'band gone'): 80, ('I', 'one window left'): 251, ('I', 'other name'): 614,
+                 ('I', 'several names'): 277, ('I', 'same name'): 30, ('I', 'one image'): 10, ('I', 'others in the band'): 2,
+                 ('V', 'row gone'): 156, ('V', 'band gone'): 1, ('V', 'one window left'): 69, ('V', 'other name'): 17,
+                 ('V', 'several names'): 12, ('V', 'one image'): 14}, n
 
 
 def main():
-    tests = [test_causes, test_every_detection, test_labels, test_record, test_the_list, test_no_cause,
+    tests = [test_causes, test_every_detection, test_labels, test_record, test_the_list, test_a_later_switch,
+             test_how_a_source_leaves_the_multiples_page, test_no_cause,
              test_the_queue_names_what_is_left, test_multiples, test_counts, test_source_entry_for_a_test, test_gate, test_committed]
     assert {t.__name__ for t in tests} == {n for n in globals() if n.startswith('test_')}, 'a test is not listed'
     tests = [t for t in tests if not sys.argv[1:] or t.__name__ in sys.argv[1:]]
