@@ -1759,8 +1759,8 @@ def test_a_limit_needs_enough_of_the_hour():
     against 357 elsewhere), and by the minutes it has: LIMIT_MIN_MINUTES, the shortest span that the calibration found to hold."""
     two = dict(noise=[0.05, 0.001], bands=('69MHz', '73MHz'))
     assert _limit_by_hand(**two)['subband'] == '73MHz'
-    x = _limit_by_hand(solved=(60, 14), **two)                                   # 73 MHz has 14 of the hour's 60 images, all solved
-    assert x['subbands'] == ['69MHz'] and x['refused'] == {'73MHz': "solved in 23% of the hour's snapshots"}, x
+    x = _limit_by_hand(solved=(60, 40), **two)                     # 73 MHz has 40 of the hour's 60 images (40 minutes), all solved
+    assert x['subbands'] == ['69MHz'] and x['refused'] == {'73MHz': "solved in 67% of the hour's snapshots"}, x
     assert _limit_by_hand([0.01], solved=54)['subbands'] and not _limit_by_hand([0.01], solved=53)['subbands']           # 90%, 88%
     n = ds.LIMIT_MIN_MINUTES
     x = _limit_by_hand([0.01], step_s=n + 0.01)                                  # 60 snapshots: that many minutes

@@ -342,14 +342,15 @@ LIMIT_MIN_ELEVATION_DEG = 30.0       # the hour's limit comes from a source at o
 LIMIT_CALIBRATION = {                # screens of known scale through _lower_limit (tests/calibrate_diffractive_scale_limit.py)
     'id': 'diffractive-scale lower limit, synthetic von Karman screens, 2026-12-25',
     'file': 'tests/fixtures/diffractive_scale_limit_calibration.json',
-    'sha256': 'f8396f032f82909158db231caa116d46a65fa7a2ea9a38871eea5b0a76064d92',
+    'sha256': 'b681239d23b2cfa9d65748d97f78295db7370d675c4f7a7d1589c9f9eef87c68',
     # the share of hours with the noise of real hours in which the bound held for the D(1 km) EXPECTED of the turbulence (the email's)
-    'held_expected_D1km': {'all': 0.93, 'at_0.1_to_0.5_rad2': 0.91, 'hours_of_30_minutes': 0.86},
-    'found': ('the bound on D(1 km) holds for the hour\'s own noise-free D(1 km) and for the expected D(1 km) of the screen that '
-              'the hour samples in 100.0% and 98.2% of 2,172 hours with synthetic noise, and in 99.9% and 94.0% of 2,124 hours with the phases of '
-              '118 real hours as the noise (91% for the screen at D(1 km) of 0.1 and 0.3 rad^2); the limit on r_diff holds in '
-              'all of them for the hour\'s own r_diff, which is larger than it by a factor 1.6 with the noise of real hours '
-              '(median; 5-95%: 1.2-3.4)')}
+    'held_expected_D1km': {'all': 0.93, 'at_0.1_to_0.5_rad2': 0.92, 'hours_of_30_minutes': 0.86},
+    'found': ('the limit on r_diff holds for the hour\'s own r_diff in every hour that got one, which is larger than it by a factor '
+              '1.5 with the noise of real hours (median; 5-95%: 1.1-3.3).  The bound on D(1 km) holds for the hour\'s own noise-free D(1 km) '
+              'and for the expected D(1 km) of the screen that the hour samples in 100.0% and 97.8% of 2,521 hours with synthetic noise, '
+              'and in 100.0% and 93.3% of 3,250 hours with the phases of 118 real hours as the noise (92% for screens of 0.1 to 0.5 rad^2; '
+              'at 1 rad^2 only 36 of 472 hours get a limit, and the expected D(1 km) is above the bound in all of them).  From 20 / 30 / 40 / 50 '
+              'minutes of an hour the limit holds for the r_diff of the full hour in 93.1 / 98.8 / 100 / 100% at 0.3 rad^2, the worst case')}
 # LOW-BAND EXCESS (_low_band_excess): a diagnostic, it removes nothing and has no threshold
 LOW_BAND_EXCESS_AT_M = 100.0         # the baseline bin whose median length is nearest this
 LOW_BAND_EXCESS_LOW = ('18MHz', '23MHz', '27MHz', '32MHz')           # the median over these subbands ...
