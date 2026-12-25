@@ -864,7 +864,8 @@ def check_config_and_refusals(det10):
           G.operating_point('10min', 'I') == (0.97, 0.85, 4.0) and G.operating_point('10min', 'V') == (0.97, 0.85, 4.0)
           and G.operating_point('deep', 'I') == (0.97, 0.85, 4.0) and G.operating_point('deep', 'V') == (0.97, None, 4.0))
     layout = ('SUBLST_DIR', 'STATE_SUBDIR', 'BUILDER_SHA1',   # where the stage writes and the builder pin (item F.3): not rulings
-              'FROZEN_BUILDER_SHA1')                          # the builders whose population-wide quantities the frozen statistics name: a pin
+              'FROZEN_BUILDER_SHA1',                          # the builders whose population-wide quantities the frozen statistics name: a pin
+              'SAME_WINDOW_AFTER')                            # proposed 2026-12-25, not approved, off: no ruling exists
     check('config: every key of catalog_grouping is ruled', all(CFG.ruled(f'catalog_grouping.{k}') for k, _ in CFG.catalog_grouping.items()
                                                              if not k.startswith('ID_') and k not in layout))
     try:

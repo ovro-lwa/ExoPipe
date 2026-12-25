@@ -1168,6 +1168,14 @@ class catalog_grouping(_Section):
     # ---- operating points (ruled 2026-10-26)
     P_IDENTITY = 0.97                                     # posterior an assignment / merge needs at the identity level; B:506, :611
     U_CAP = 4.0                                           # sigma, uniform Mahalanobis cap against the leave-one-out mean (both levels); B:506
+    SAME_WINDOW_AFTER = ()                                # PROPOSED 2026-12-25, NOT APPROVED (Gregg's question of that day): the (tier,
+                                                          # Stokes) pairs whose multiples level ends with the same-window step, proposed
+                                                          # as (('10min', 'I'), ('deep', 'I')). () = the approved design alone. With the
+                                                          # step, after the approved level has ended, two of its groups that hold one
+                                                          # window may join by the same test (P_MULTIPLES, U_CAP), unless they hold two
+                                                          # detections of one image more than half a beam apart (lib/catalog/grouping.py,
+                                                          # THE SAME-WINDOW STEP). A change needs a regroup: an incremental run REFUSES a
+                                                          # state made with another setting
     P_MULTIPLES = {('10min', 'I'): 0.85, ('10min', 'V'): 0.85, ('deep', 'I'): 0.85,
                    ('deep', 'V'): None}                   # merge-only multiples level per (tier, Stokes); None = identity level only
                                                           # (deep V until the 3+ group acceptance is calibrated on scrambled skies); B:619

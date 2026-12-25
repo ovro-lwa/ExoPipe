@@ -85,6 +85,17 @@ KNOWN LIMITS (review 2026-11-02)
     use - its mappings are serialized by a lock, but another thread calling astrom_frame meanwhile could see the flag.
   - Fewer than 1000 nights per tier and Stokes (the (LST hour, night) code L x 1000 + N); more refuses.
 
+THE SAME-WINDOW STEP (config catalog_grouping.SAME_WINDOW_AFTER; PROPOSED 2026-12-25, NOT APPROVED, off by default: without it
+every label, state and summary is byte for byte what it was). In the approved design a multiples-level group holds one
+window-source per window, so a source whose bands of ONE window came apart in stage A (probability below P_IDENTITY) stays apart.
+With the step, for the (tier, Stokes) pairs the key lists, the approved multiples level runs to its end first; then the same merge
+test (P_MULTIPLES, U_CAP) runs on its groups again, and two groups that hold one window may join too, unless they hold two
+detections of one image (window and band) more than half a beam apart - stage A's own limit (_SameWindow). It only joins whole
+groups of the approved level. Identities never change. Incremental: the state keeps the approved-level groups beside the final ones
+(GroupingState.approved), so the approved level of an appended night is exactly what it is without the step; an earlier final group
+is joined again first, and a further join needs a new unit (INCREMENTAL_RULE). Measured: grouping_20261026/same_window_rule_20261225.*
+and same_window_append_20261225.* under /lustre/gh/main/phase3/refactor_analysis.
+
 GROUPING ERRORS ARE NOT LOCALIZATION ERRORS. The inverse-covariance mean of a component's members (independent errors) is used
 here only to NAME it (display J-names). Combined positions and their errors stay the catalog's localization step (the preview:
 the independent-error mean gives 2.4" for PSR J2215+5135's 986 detections, production's correlated-error localization 93").
@@ -125,6 +136,7 @@ TIERS = ('10min', 'deep')
 LEVELS = ('identity', 'multiples')
 WIDEBAND = ('Red', 'Green', 'Blue', 'Full')
 RESEARCH_MD5 = 'c0b652978ed7b7427946062858e4e8ad'   # the approved group_B.py (round 4) whose batch mode this module reproduces
+SAME_WINDOW_RULE = 'same-window-after-20261225'     # the same-window step's rule (module docstring), in a state and a summary made with it
 INCREMENTAL_RULE = 'touched-only-20261114'          # the incremental mode's rule (module docstring): a merge or a seeded group needs
 #                                                     a new unit; recorded in every run summary (absent: a run under the research rule)
 
@@ -767,12 +779,13 @@ def _group_seed(M, order, nbrs, prof, rho, p_thr, u_cap, u_link, max_k, movable=
     return formed
 
 
-def _merge_pass(M, prof, p_thr, u_cap, rho, radius_deg, movable=None):
+def _merge_pass(M, prof, p_thr, u_cap, rho, radius_deg, movable=None, may_share=None):
     """UNIT-LEVEL merge test: component l joins k when EVERY unit of l, taken alone, would be admitted to k (u <= U_CAP against k's
     mean with its covariance, odds >= P) and the two share no window. (A mean-against-mean test with independent errors is too
     strict: systematics correlated within a night or LST hour leave well-sampled pieces of one source many 'mean sigmas' apart
     while every member sits within 2 sigma of the other piece's mean - J0034-0721.) movable (the incremental mode: the new
-    units): only a pair of which one component holds a new unit may merge."""
+    units): only a pair of which one component holds a new unit may merge. may_share (the same-window step, _SameWindow): whether
+    two components that DO share a window may merge; None: never."""
     live = np.nonzero(M.cnt > 0)[0]
     if len(live) < 2:
         return 0
@@ -806,7 +819,7 @@ def _merge_pass(M, prof, p_thr, u_cap, rho, radius_deg, movable=None):
         k, l = int(kb[o]), int(ksm[o])
         if k in done or l in done:
             continue
-        if set(M.slots[k]) & set(M.slots[l]):
+        if set(M.slots[k]) & set(M.slots[l]) and not (may_share is not None and may_share(M, k, l)):
             continue
         ok = True
         for j in M.mem[l]:
@@ -819,6 +832,50 @@ def _merge_pass(M, prof, p_thr, u_cap, rho, radius_deg, movable=None):
             M.remove(j); M.add(j, k)
         done.add(k); done.add(l); merged += 1
     return merged
+
+
+class _SameWindow:
+    """May two components that hold the same window join (the same-window step)? Yes, unless they hold two detections of one image
+    (window and band) more than half a beam apart: a fitted source is one place in one image (stage A's limit, _Mixture.admissible).
+    inv = the unit (window-source) of each detection, img = its image code."""
+
+    def __init__(self, det, inv, img):
+        self.V = _unit(det['ra'], det['dec']); self.beam = np.asarray(det['beam'], float); self.img = img
+        self.order = np.argsort(inv, kind='stable'); self.bounds = np.r_[0, np.cumsum(np.bincount(inv))]
+
+    def detections(self, units):
+        return np.concatenate([self.order[self.bounds[u]:self.bounds[u + 1]] for u in units])
+
+    def __call__(self, M, k, l):
+        for w in set(M.slots[k]) & set(M.slots[l]):
+            i, j = self.detections(M.slots[k][w]), self.detections(M.slots[l][w])
+            lim = np.cos(np.radians(0.5 * np.minimum(self.beam[i][:, None], self.beam[j][None]) / 60.0))
+            if ((self.img[i][:, None] == self.img[j][None]) & (self.V[i] @ self.V[j].T < lim)).any():
+                return False
+        return True
+
+
+def _join_earlier(MB, unit_label, may_share=None):
+    """the incremental mode: join the components that hold earlier units of one earlier group (unit_label: the earlier group of
+    each unit, -1 = a new one), the largest first, unless they share a window (may_share as in _merge_pass). The components are
+    those before the first join; for the same-window step those of the moment, so that a component joined for one earlier group
+    still joins for the next. Returns the joins."""
+    joined = 0; by = {}
+    comp = MB.lab.copy() if may_share is None else MB.lab
+    for u_ in np.nonzero(unit_label >= 0)[0]:
+        by.setdefault(unit_label[u_], []).append(u_)
+    for units in by.values():
+        comps = sorted({comp[u_] for u_ in units}, key=lambda c: -MB.cnt[c])
+        k = comps[0]
+        for l in comps[1:]:
+            if MB.cnt[l] == 0 or MB.lab[next(iter(MB.mem[l]))] == k:
+                continue
+            if set(MB.slots[k]) & set(MB.slots[l]) and not (may_share is not None and may_share(MB, k, l)):
+                continue
+            for j in list(MB.mem[l]):
+                MB.remove(j); MB.add(j, k)
+            joined += 1
+    return joined
 
 
 def _check_det(det):
@@ -940,7 +997,7 @@ def _run(det, P, frozen=None):
     lab = MB.lab[inv]
     info = dict(labA=labA, inv=inv, n_windowsources=nu, passes=hist, w0_table=w0_table, rhoA=rhoA, rhoB=rhoB, groups_seeded=seeded,
                 Ura=Ura, Ude=Ude, UC=UC, Uw=Uw, labU=MB.lab.copy())
-    return lab, info, dict(MB=MB, inv=inv, rhoB=rhoB, nu=nu, order=order, nbrs=nbrs, movable=movable)
+    return lab, info, dict(MB=MB, inv=inv, rhoB=rhoB, nu=nu, order=order, nbrs=nbrs, movable=movable, img=img)
 
 
 def group(det, p_thr=None, u_cap=None, frozen=None, return_info=False, P=None, **over):
@@ -953,7 +1010,7 @@ def group(det, p_thr=None, u_cap=None, frozen=None, return_info=False, P=None, *
 
 
 def group_fork(det, p_thr=None, p_fork='config', u_cap=None, frozen=None, frozen_fork=None, tier=None, stokes=None, return_info=False,
-               P=None, **over):
+               P=None, same_window=False, frozen_same_window=None, **over):
     """NESTED MULTIPLES LEVEL: (identity labels, multiples labels). The identities are group(det, p_thr, u_cap) exactly; the
     multiples level continues from them with MERGE-ONLY passes at the looser p_fork (group seeding among single-unit identities,
     then the unit-level merge test: every unit of the smaller component admitted to the larger at p_fork, u <= u_cap against its
@@ -962,7 +1019,10 @@ def group_fork(det, p_thr=None, p_fork='config', u_cap=None, frozen=None, frozen
     (config catalog_grouping.P_MULTIPLES[(tier, stokes)]; tier and stokes required).
     Incremental: frozen = the identity labels of the earlier detections (-1 = new; as group()); frozen_fork = their earlier
     MULTIPLES labels: identity components holding earlier detections of one earlier multiples group are joined first (unless
-    they share a window), so neither level splits a group seen before (a shared window is the one exception: see group_catalog)."""
+    they share a window), so neither level splits a group seen before (a shared window is the one exception: see group_catalog).
+    same_window (group_catalog gives config SAME_WINDOW_AFTER's word): the same-window step (module docstring) after the level's
+    own end; the multiples labels returned are then the step's, and info['approved'] holds the labels it started from. In the
+    incremental mode frozen_fork is then the earlier APPROVED-level labels and frozen_same_window the earlier labels of the step."""
     P = _resolve(P, p_thr, u_cap, **over)
     if isinstance(p_fork, str):
         if p_fork != 'config' or tier is None or stokes is None:
@@ -976,23 +1036,10 @@ def group_fork(det, p_thr=None, p_fork='config', u_cap=None, frozen=None, frozen
     p_fork = float(p_fork)
     MB, inv, rhoB = st['MB'], st['inv'], st['rhoB']
     MB.rebuild()
-    forced = 0
-    if frozen_fork is not None:
-        ff = np.asarray(frozen_fork); uff = np.full(st['nu'], -1); uff[inv] = ff
-        by = {}
-        for u_ in np.nonzero(uff >= 0)[0]:
-            by.setdefault(uff[u_], set()).add(MB.lab[u_])
-        for comps in by.values():
-            comps = sorted(comps, key=lambda c: -MB.cnt[c])
-            k = comps[0]
-            for l in comps[1:]:
-                if MB.cnt[l] == 0 or MB.lab[next(iter(MB.mem[l]))] == k:
-                    continue
-                if set(MB.slots[k]) & set(MB.slots[l]):
-                    continue
-                for j in list(MB.mem[l]):
-                    MB.remove(j); MB.add(j, k)
-                forced += 1
+    def of_units(labels):
+        uff = np.full(st['nu'], -1); uff[inv] = np.asarray(labels)
+        return uff
+    forced = 0 if frozen_fork is None else _join_earlier(MB, of_units(frozen_fork))
     seeded = 0
     if P.groups:                                          # group evidence at the multiples level, among single-unit identities only
         MB.rebuild(); seeded = _group_seed(MB, st['order'], st['nbrs'], P.prof_ws, rhoB, p_fork, P.u_cap, P.u_link, P.max_k,
@@ -1006,6 +1053,19 @@ def group_fork(det, p_thr=None, p_fork='config', u_cap=None, frozen=None, frozen
         MB.rebuild()
     fork = MB.lab[inv]
     info.update(forced_joins=forced, fork_seeded=seeded, fork_rounds=rounds)
+    if same_window:                                       # the approved level is complete: now groups that hold one window may join
+        may = _SameWindow(det, inv, st['img'])
+        MB.rebuild()
+        info.update(approved=fork.copy(), same_window_forced=0, same_window_rounds=[])
+        if frozen_same_window is not None:
+            info['same_window_forced'] = _join_earlier(MB, of_units(frozen_same_window), may); MB.rebuild()
+        for r in range(P.max_rounds):
+            mg = _merge_pass(MB, P.prof_ws, p_fork, P.u_cap, rhoB, P.merge_radius, st['movable'], may)
+            info['same_window_rounds'].append(mg)
+            if mg == 0:
+                break
+            MB.rebuild()
+        fork = MB.lab[inv]
     return (lab, fork, info) if return_info else (lab, fork)
 
 
@@ -1018,6 +1078,16 @@ def operating_point(tier, stokes):
     if pm == 'missing':
         raise GroupingRefused(f'grouping: config catalog_grouping.P_MULTIPLES has no entry ({tier!r}, {stokes!r}) - REFUSING')
     return float(g.P_IDENTITY), (None if pm is None else float(pm)), float(g.U_CAP)
+
+
+def same_window_after(tier, stokes):
+    """does config run the same-window step for this tier and Stokes (SAME_WINDOW_AFTER; not without a multiples level)"""
+    pairs = _cfg().catalog_grouping.SAME_WINDOW_AFTER
+    bad = [p for p in pairs if tuple(p) not in _cfg().catalog_grouping.P_MULTIPLES or operating_point(*p)[1] is None]
+    if bad:
+        raise GroupingRefused(f'grouping: config catalog_grouping.SAME_WINDOW_AFTER names {bad}: no tier and Stokes with a multiples '
+                              f'level - REFUSING')
+    return (tier, stokes) in {tuple(p) for p in pairs}
 
 
 def multiplicity(det, labels, tier):
@@ -1145,6 +1215,8 @@ def _seq_of(i):
 FP_FIELDS = ('key', 'band', 'ra', 'dec', 'snr')
 MATCH_FIELDS = ('err_arcsec', 'fwhm_arcmin')          # stored with each assignment for the tolerance match
 STATE_FORMAT = 'exopipe3-grouping-state-2'
+STATE_FORMAT_SAME_WINDOW = 'exopipe3-grouping-state-3'   # a state made with the same-window step: it also holds the approved-level
+#                                                          groups. Its own name, so that code without the step refuses it
 
 
 def fingerprints(det):
@@ -1174,6 +1246,8 @@ class GroupingState:
                  (fingerprints()); err (arcsec) and fwhm (arcmin) as strings (match_errors()) for the tolerance match
       next_seq[level] = the next sequence number of that level
       runs = the summary of every run
+      approved = None, or (a state made with the same-window step) {cand_id: number of its group at the approved multiples level,
+                 before the step}: what the approved level of an incremental run starts from
     Persisted in ONE file, grouping_<tier>_<S>_state.json, replaced atomically (temporary file, fsync, rename): save(dir).
     load(dir, tier, stokes) refuses a directory without that file unless new=True (the first run), and new=True where one
     exists: IDs never restart at 1 silently."""
@@ -1186,6 +1260,7 @@ class GroupingState:
         self.assign = dict(assign or {})
         self.next_seq = dict(next_seq or {lv: 1 for lv in LEVELS})
         self.runs = list(runs or [])
+        self.approved = None
 
     def issue(self, level, run_label):
         i = format_id(level, self.tier, self.stokes, self.next_seq[level])
@@ -1214,6 +1289,8 @@ class GroupingState:
         doc = dict(format=STATE_FORMAT, tier=self.tier, stokes=self.stokes, next_seq=self.next_seq, runs=self.runs, ids=self.ids,
                    fingerprint_fields=list(FP_FIELDS), match_fields=list(MATCH_FIELDS),
                    assign={c: [i, m] + list(fp) + [e, w] for c, (i, m, fp, e, w) in self.assign.items()})
+        if self.approved is not None:
+            doc.update(format=STATE_FORMAT_SAME_WINDOW, same_window_rule=SAME_WINDOW_RULE, approved=self.approved)
         tmp = f'{p}.tmp.{os.getpid()}'
         with open(tmp, 'w') as f:
             json.dump(doc, f, sort_keys=True, separators=(',', ':'), default=str)
@@ -1237,7 +1314,8 @@ class GroupingState:
             raise GroupingRefused(f'grouping: new=True but {p} exists - a new state would restart the IDs at 1 - REFUSING')
         with open(p) as f:
             d = json.load(f)
-        if d.get('format') != STATE_FORMAT or d.get('tier') != tier or d.get('stokes') != stokes:
+        stepped = d.get('format') == STATE_FORMAT_SAME_WINDOW and d.get('same_window_rule') == SAME_WINDOW_RULE
+        if not (stepped or d.get('format') == STATE_FORMAT) or d.get('tier') != tier or d.get('stokes') != stokes:
             raise GroupingRefused(f'grouping: {p} is not a {STATE_FORMAT} state of {tier} {stokes} (format {d.get("format")!r}, '
                                   f'{d.get("tier")} {d.get("stokes")}) - REFUSING')
         if tuple(d.get('fingerprint_fields') or ()) != FP_FIELDS or tuple(d.get('match_fields') or ()) != MATCH_FIELDS:
@@ -1258,7 +1336,22 @@ class GroupingState:
             top = max((_seq_of(i) for i, e in st.ids.items() if e.get('level') == lv), default=0)
             if int(st.next_seq.get(lv, 0)) <= top:
                 raise GroupingRefused(f'grouping: {p}: next_seq[{lv}] {st.next_seq.get(lv)} would re-issue ID {top} - REFUSING')
+        if stepped:
+            st.approved = d.get('approved')
+            bad = st.approved_failures()
+            if bad:
+                raise GroupingRefused(f'grouping: {p}: {bad} - REFUSING')
         return st
+
+    def approved_failures(self):
+        """what is wrong with the approved-level groups of a state made with the same-window step ('' = nothing): one for every
+        assigned detection, each within one multiples-level group, no identity in two of them"""
+        if not isinstance(self.approved, dict) or set(self.approved) != set(self.assign):
+            return 'the approved-level groups do not name the assigned detections'
+        up = {(self.approved[c], a[1]) for c, a in self.assign.items()}; down = {(a[0], self.approved[c]) for c, a in self.assign.items()}
+        if len({x for x, _m in up}) != len(up):
+            return 'an approved-level group lies in two multiples-level groups'
+        return '' if len({i for i, _x in down}) == len(down) else 'an identity lies in two approved-level groups'
 
 
 class GroupingResult:
@@ -1467,8 +1560,12 @@ def _partition_of(partition, tier, stokes, cand_id, fp):
     ident = np.array([code[0][partition.assign[c][0]] for c in ids], int)
     fork = np.array([code[1][partition.assign[c][1]] for c in ids], int)
     last = partition.runs[-1] if partition.runs else {}
-    return ident, fork, dict(n_windowsources=last.get('window_sources', 0), groups_seeded=last.get('groups_seeded', 0),
-                             forced_joins=last.get('forced_joins', 0))
+    info = dict(n_windowsources=last.get('window_sources', 0), groups_seeded=last.get('groups_seeded', 0),
+                forced_joins=last.get('forced_joins', 0))
+    if partition.approved is not None:
+        info.update(approved=np.array([partition.approved[c] for c in ids], int), same_window_forced=last.get('same_window_forced', 0),
+                    same_window_rounds=last.get('same_window_rounds', []))
+    return ident, fork, info
 
 
 def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None, match_tolerance=None, reserved_names=(),
@@ -1515,6 +1612,12 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
         raise GroupingRefused(f'grouping: mode {mode!r} is not batch, incremental, regroup or audit - REFUSING')
     if partition is not None and mode != 'audit':
         raise GroupingRefused(f"grouping: a partition is given and the mode is {mode!r}: only 'audit' takes one - REFUSING")
+    step = same_window_after(tier, stokes)
+    for what, x in (('the state', old if mode == 'incremental' and old.assign else None), ('the partition given', partition)):
+        if x is not None and (x.approved is not None) != step:
+            raise GroupingRefused(f"grouping: {what} was made {'without' if step else 'with'} the same-window step, and config "
+                                  f"catalog_grouping.SAME_WINDOW_AFTER {'has' if step else 'does not have'} ({tier!r}, {stokes!r}): "
+                                  f"run mode 'regroup' first - REFUSING")
     if mode == 'batch' and old.ids:
         raise GroupingRefused('grouping: a batch run would re-issue every ID although the state holds IDs - use mode '
                               "'incremental' or 'regroup' (IDs are never reused) - REFUSING")
@@ -1522,7 +1625,7 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
     fp = mt.fp
     prev_i = [x[0] if x else '' for x in mt.prev]; prev_m = [x[1] if x else '' for x in mt.prev]
     reused = mt.reused
-    frozen = frozen_fork = None
+    frozen = frozen_fork = frozen_same_window = None
     if mode == 'incremental':
         is_old = np.array([bool(x) for x in prev_i], bool)
         keys = np.asarray(det['key'])
@@ -1540,10 +1643,15 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
         codes_m = {x: k for k, x in enumerate(sorted({x for x in prev_m if x}))}
         frozen = np.array([codes_i[x] if x else -1 for x in prev_i], int)
         frozen_fork = np.array([codes_m[x] if x else -1 for x in prev_m], int)
+        if step:                                          # each level continues from its own earlier groups
+            frozen_same_window = frozen_fork
+            was = [mt.matched.get(c) for c in cand_id.tolist()]
+            frozen_fork = np.array([-1 if m is None else old.approved[m[0]] for m in was], int)
     if mode == 'audit':
         ident, fork, info = _partition_of(partition, tier, stokes, cand_id, fp)
     else:
-        ident, fork, info = group_fork(det, p_fork=p_fork, frozen=frozen, frozen_fork=frozen_fork, return_info=True, P=P)
+        ident, fork, info = group_fork(det, p_fork=p_fork, frozen=frozen, frozen_fork=frozen_fork, return_info=True, P=P,
+                                       same_window=step, frozen_same_window=frozen_same_window)
     ident = np.asarray(ident); fork = np.asarray(fork)
     # nesting: the multiples level never splits an identity (by construction; checked)
     pairs = set(zip(ident.tolist(), fork.tolist()))
@@ -1597,6 +1705,14 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
         names[m] = names[max(ids_, key=lambda i: (best[i], -_seq_of(i)))]
     for j, c in enumerate(cand_id.tolist()):
         st.assign[c] = (identity_id[j], multiples_id[j], fp[j], repr(float(mt.err[j])), repr(float(mt.fwhm[j])))
+    if step:                                              # numbered in the order of their smallest cand_id
+        num = {}
+        for j in np.argsort(cand_id):
+            num.setdefault(int(info['approved'][j]), len(num))
+        st.approved = {c: num[a] for c, a in zip(cand_id.tolist(), np.asarray(info['approved']).tolist())}
+        bad = st.approved_failures()
+        if bad:
+            raise GroupingRefused(f'grouping: {bad} after the same-window step - REFUSING')
     ndet = collections.Counter(identity_id.tolist()); ndet.update(multiples_id.tolist())
     for i in present:
         st.ids[i].update(last_run=run_label, n_det=int(ndet[i]))
@@ -1627,6 +1743,9 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
                    forced_joins=int(info['forced_joins']), frame_generation=gen,
                    frame_generation_changed=(None if gen is None or gen_prev is None else gen != gen_prev), research_md5=RESEARCH_MD5,
                    incremental_rule=INCREMENTAL_RULE if mode == 'incremental' else None)
+    if step:
+        summary.update(same_window_rule=SAME_WINDOW_RULE, approved_groups=len(set(st.approved.values())),
+                       same_window_forced=int(info['same_window_forced']), same_window_rounds=list(info['same_window_rounds']))
     st.runs.append(summary)
     return GroupingResult(cand_id=cand_id, identity=ident, multiples=fork, identity_id=identity_id, multiples_id=multiples_id,
                           names=names, multiplicity=mult, multiple=is_mult, events=events, summary=summary, state=st, info=info,
