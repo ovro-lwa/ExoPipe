@@ -1210,12 +1210,17 @@ def _placed_judgements(raw, J, old_members, cat_dirs, given_on=None):
     page row it belongs to (rows_at; ``given_on``: a function {id: record} -> {id: the detections of the row it was given on},
     where they are known): (J, at, row_of, newest) - ``at`` rows_at's answer for each such id, ``row_of``
     {id: its one page row} (also for an id whose judgement was retracted), ``newest`` {page row: the id whose judgement it now
-    holds}: of the row's own and the moved ones the last given (the journal's lines are in order of time)."""
+    holds}: of the row's own and the moved ones the last given (the journal's lines are in order of time; a line with
+    ``note_correction_ts`` repeats a label that the journal holds, with its note corrected, and does not give it anew - unless the
+    label was retracted in between)."""
     line_no, given = {}, {}
     for i, ln in enumerate(raw):
         r = json.loads(ln) if ln.strip() else {}
-        if r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
-            line_no[r['source_id']] = i
+        if r.get('action') == 'retract':
+            line_no.pop(r.get('source_id'), None)
+        elif r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
+            if not (r.get('note_correction_ts') and r['source_id'] in line_no):
+                line_no[r['source_id']] = i
             if r['source_id'] not in old_members:
                 given[r['source_id']] = r
     at = rows_at(given, cat_dirs, given=given_on(given) if given_on else None) if given else {}

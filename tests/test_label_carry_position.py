@@ -22,6 +22,7 @@ from exopipe.phase3.config.steps import catalog as CC              # noqa: E402
 from exopipe.phase3.lib.catalog import grouping as G               # noqa: E402
 from exopipe.phase3.lib.catalog import grouping_stage as GS        # noqa: E402
 from exopipe.phase3.lib.serve import journals                      # noqa: E402
+from exopipe.phase3.lib.serve import tenmin_page_losses as PL      # noqa: E402
 from exopipe.phase3.lib.serve import tenmin_removals as TR         # noqa: E402
 from exopipe.phase3.lib.serve import tests as ST                   # noqa: E402
 
@@ -267,6 +268,31 @@ def test_the_last_given_wins():
     # a retracted label is not carried; the row's own one stands although it is older
     w = World(I=[own_fp, I2, retract('J2215+5134')]).seed()
     assert verdicts(w.state('I')) == {'J2215+5135': ('FP', 'sidelobe', None)} and not outcomes(w.report('I'))
+
+
+def test_a_repeated_line_gives_no_label():
+    """a line with note_correction_ts (a label written again with its note corrected) keeps the label's place in the order of the
+    journal; after a retract it gives the label anew. The 10-minute seed carry, the deep one and the labels of the gates"""
+    own, old = dict(I2_OWN, ts='2026-11-20T00:00:00Z'), dict(I2, judge_confidence='FP', ts='2026-10-08T02:46:07Z')
+    again = lambda r: dict(r, note_correction='', note_correction_ts='2026-12-02T00:00:00Z')                          # noqa: E731
+    fp = ('FP', '', 'J2215+5134')
+    for what, labels, want in (('an older FP repeated after the real label', [old, own, again(old)], ('real', '', None)),
+                               ('the row\'s own label repeated', [own, old, again(own)], fp),
+                               ('the only line of an id has the field', [own, again(old)], fp),
+                               ('a label changed since, without the field', [old, own, dict(old, judge_note='x')], fp),
+                               ('retracted, then repeated', [old, own, retract('J2215+5134'), again(old)], fp),
+                               ('the row\'s own retracted, then repeated', [own, old, retract('J2215+5135'), again(own)], ('real', '', None)),
+                               ('repeated, then retracted', [own, old, again(old), retract('J2215+5134')], ('real', '', None))):
+        w = World(I=labels).seed()
+        assert verdicts(w.state('I')) == {'J2215+5135': want}, (what, w.state('I'))
+    # the review's case for a deep row: its own real label of 2026-11-20, and under an older name an FP of 2026-10-08 written again on
+    # 2026-12-02 (the served journals hold 55 such lines; this pair of labels is constructed)
+    own, old = label('J1000+1000', 'real', ts='2026-11-20T00:00:00Z'), label('J0959+1000', 'FP', ra='150.0', dec='10.001')
+    run, U = deep_world(dict(V=[old, own, again(old)]))
+    on, off = PL.labels(run, journals.deep_catalogs, journals.deep_positions)
+    assert on == {('V', 'J1000+1000'): {'real': ['judgements_V']}} and off == [], (on, off)
+    assert '0 labels of real type replaced' in journals.deep_carry(run, U)[-1] and carried(U, 'V') == {
+        'NJ1000+1000': ('real', None)}, carried(U, 'V')
 
 
 def test_two_page_rows():

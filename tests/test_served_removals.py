@@ -1699,6 +1699,10 @@ def test_regrouped_off_the_pages():
         write(j, line('J0001+0002', 'fp', **rec))
         ok, why, _ = gate(S, W, every_one, checked=E)
         check('... labeled FP under the older name: passed', ok and why is None, why)
+        write(j, line('J0001+0002', 'fp', **rec) + line(P['A'], 'real') + line('J0001+0002', 'fp', note_correction_ts='2026-12-02', **rec))
+        ok, why, _ = gate(S, W, every_one, checked=E)
+        check('... labeled real under its own name since, and the older FP written again with a corrected note: refused, the label named',
+              ok is None and why and labeled + 'real (judgements_V) and would disappear' in why, why)
     own = [x for x in every_one if x[1] not in (key('A'), A1, A2)] + [pe(key('A'), 'singles')]
     # a real-type label of no row: every row within one beam (23 MHz: 13.1 arcmin) that loses a detection refuses, whatever approves its
     # source: A (13.02 arcmin from dec 0.25), not B (22 arcmin); none within a beam: named
