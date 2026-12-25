@@ -123,7 +123,8 @@ _hour_limit).  An hour without a measured value has the status 'lower limit' whe
 the reason of the failure; no_value_status keeps that reason ('no measurement: data problem' or 'no measurement', the status up
 to record schema 7).  Per source and subband above 40 MHz, D(1 km) is read from the measured structure function with its noise
 left in: noise, a contaminating signal and a solution that has not converged all add to it, so it can only be larger than the
-ionosphere's own.  Raised by LIMIT_SIGMAS widened jackknife errors it is an upper bound at LIMIT_CONFIDENCE; the smallest of a
+ionosphere's own (one exception: a constant signal as strong as the source holds the phase still, a risk for the
+weak sources).  Raised by LIMIT_SIGMAS widened jackknife errors it is an upper bound at LIMIT_CONFIDENCE; the smallest of a
 source's subbands counts, and with the steepest slope a structure function can have (LIMIT_SLOPE) it gives the smallest r_diff
 the hour allows.  Where the outer antennas are missing the longest baselines stand for 1 km in the same way (read_at_m says so).
 It is NOT a bound where the phases wrap: a subband whose D is above LIMIT_MAX_D_RAD2 is left out, which also removes solutions
@@ -318,14 +319,23 @@ CENSORED_CALIBRATION_FOUND = (
 # LOWER LIMIT (_lower_limit, _hour_limit; Gregg 2026-12-25: "nights that were judged impossible to measure were in fact lower
 # limits"): what an hour without a measured value still says.  Any error of a peel solution adds to the structure function, so
 # D(1 km) of one subband WITHOUT its noise floor taken off is an upper bound on the ionosphere's own D(1 km).
-LIMIT_CONFIDENCE = 0.95              # one-sided: the share of hours in which the diffractive scale is at least the limit ...
-LIMIT_SIGMAS = 1.645                 # ... as this many standard errors of ln D(1 km) (the widened jackknife)
+LIMIT_CONFIDENCE = 0.95              # one-sided: the diffractive scale is at least the limit in this share of hours or more ...
+LIMIT_SIGMAS = 1.645                 # ... with this many standard errors of ln D(1 km) (the widened jackknife); LIMIT_CALIBRATION
 LIMIT_SLOPE = 2.0                    # no structure function grows faster than r^2, so this slope from D(1 km) = the bound to
 #                                      1 rad^2 gives the smallest scale that the bound allows
 LIMIT_MAX_D_RAD2 = 1.0               # a subband with a larger D gives no limit: its phases wrap (a wrapped difference is smaller
 #                                      than the real one) or are noise
 LIMIT_MIN_ELEVATION_DEG = 30.0       # the hour's limit comes from a source at or above this mean elevation, where the slant factor
 #                                      squared is at most 3.2: the bound is on the vertical D and rests on that factor
+LIMIT_CALIBRATION = {                # screens of known scale through _lower_limit (tests/calibrate_diffractive_scale_limit.py)
+    'id': 'diffractive-scale lower limit, synthetic von Karman screens, 2026-12-25',
+    'file': 'tests/fixtures/diffractive_scale_limit_calibration.json',
+    'sha256': 'f8396f032f82909158db231caa116d46a65fa7a2ea9a38871eea5b0a76064d92',
+    'found': ('the bound on D(1 km) holds for the hour\'s own noise-free D(1 km) and for the expected D(1 km) of the screen that '
+              'the hour samples in 100.0% and 98.2% of 2,172 hours with synthetic noise, and in 99.9% and 94.0% of 2,124 hours with the phases of '
+              '118 real hours as the noise (91% for the screen at D(1 km) of 0.1 and 0.3 rad^2); the limit on r_diff holds in '
+              'all of them for the hour\'s own r_diff, which is larger than it by a factor 1.6 with the noise of real hours '
+              '(median; 5-95%: 1.2-3.4)')}
 # LOW-BAND EXCESS (_low_band_excess): a diagnostic, it removes nothing and has no threshold
 LOW_BAND_EXCESS_AT_M = 100.0         # the baseline bin whose median length is nearest this
 LOW_BAND_EXCESS_LOW = ('18MHz', '23MHz', '27MHz', '32MHz')           # the median over these subbands ...
@@ -405,7 +415,7 @@ def _settings(fit=False):
                   'JACKKNIFE_WIDENING_RDIFF_60MHZ', 'JACKKNIFE_WIDENING_RDIFF_150MHZ', 'JACKKNIFE_CALIBRATION',
                   'WINDOW_HOURS', 'WINDOW_MAX_GAP_S', 'WINDOW_MIN_SUBBANDS', 'CENSORED_MIN_SUBBANDS', 'CENSORED_CALIBRATION',
                   'LOW_BAND_EXCESS_AT_M', 'LOW_BAND_EXCESS_LOW', 'LOW_BAND_EXCESS_REFERENCE', 'LIMIT_CONFIDENCE', 'LIMIT_SIGMAS',
-                  'LIMIT_SLOPE', 'LIMIT_MAX_D_RAD2', 'LIMIT_MIN_ELEVATION_DEG']
+                  'LIMIT_SLOPE', 'LIMIT_MAX_D_RAD2', 'LIMIT_MIN_ELEVATION_DEG', 'LIMIT_CALIBRATION']
     g = globals()
     return {n: g[n] for n in names}
 

@@ -186,6 +186,8 @@ def main():
     ap.add_argument('--workers', type=int, default=1)
     ap.add_argument('--out', required=True)
     ap.add_argument('--raw', help="every hour's values, one JSON line each (scratch)")
+    ap.add_argument('--from-raw', help='summarize the lines of an earlier --raw file instead of computing hours')
+    ap.add_argument('--raw-commit', help='the commit whose code computed those lines (recorded in the result)')
     a = ap.parse_args()
     from concurrent.futures import ProcessPoolExecutor
     ds.no_hugepage_madvise()
@@ -193,10 +195,14 @@ def main():
     t0, rows, hours = time.time(), [], {}
     for p in (p for d in a.reduced for p in sorted(glob.glob(os.path.join(d, 'diffscaleReduced_*.npz')))):
         hours.setdefault((os.path.dirname(p), os.path.basename(p).split('LST')[1][:3]), []).append(p)
+    if a.from_raw:
+        with open(a.from_raw) as f:
+            rows = [json.loads(x) for x in f]
     try:
-        with ProcessPoolExecutor(max_workers=a.workers) as ex:
+        with ProcessPoolExecutor(max_workers=1 if a.from_raw else a.workers) as ex:
             jobs = [ex.map(real, [(p, a.real_realizations) for p in hours.values()], chunksize=1),
-                    ex.map(synthetic, [(ic, i) for i in range(a.realizations) for ic in range(len(CONDITIONS))], chunksize=8)]
+                    ex.map(synthetic, [(ic, i) for i in range(a.realizations) for ic in range(len(CONDITIONS))], chunksize=8)
+                    ] if not a.from_raw else []
             for part in jobs:
                 for m, new in enumerate(part):
                     rows += json.loads(json.dumps(new, default=float))
@@ -209,7 +215,7 @@ def main():
             f.writelines(json.dumps(r) + '\n' for r in rows)
     result = {'calibration': f'diffractive-scale lower limit, synthetic von Karman screens, {time.strftime("%Y-%m-%d", time.gmtime())}',
               'created_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'script': 'tests/' + os.path.basename(__file__),
-              'code_commit': J._git_head(), 'step_version': ds.STEP_VERSION, 'confidence': ds.LIMIT_CONFIDENCE,
+              'code_commit': J._git_head(), 'hours_computed_by_commit': a.raw_commit if a.from_raw else J._git_head(), 'step_version': ds.STEP_VERSION, 'confidence': ds.LIMIT_CONFIDENCE,
               'grid': {'D1km_60MHz_rad2': D1KM_RAD2, 'top_floor_60MHz_rad2': C.TOP_FLOORS_RAD2, 'noise': C.OUTER_VARIANCE,
                        'inner_radius_m': INNER_RADIUS_M, 'screens': C.SCREENS, 'realizations': a.realizations,
                        'real_realizations': a.real_realizations}, 'results': summarize(rows)}
