@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""A label whose id is no page row of the served version any more is carried by its stored position (catalog/grouping_stage.
-rows_at, carry_judgements(old_catalogs=); serve/journals.sublst_carry_journals and sublst_carry_between pass it).
+"""A label whose id is no page row of the served version any more is carried by the detections it was given on, where an
+earlier version still on disk has them, else by its stored position (catalog/grouping_stage.rows_at, carry_judgements(
+old_catalogs=, given_on=); serve/journals.sublst_carry_journals and sublst_carry_between pass both).
 
 The four real cases of the served 10-minute run on 2026-12-22 are the fixtures: the page renamed the rows J0922+5038 (Stokes V,
 probably-real), J1049+3542 (V, FP), J0212+5223 (I, probably-FP) and J2215+5134 (I, real) after Gregg had judged them. Their
@@ -16,6 +17,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from exopipe.phase3.config import CFG                              # noqa: E402
 from exopipe.phase3.config.steps import catalog as CC              # noqa: E402
 from exopipe.phase3.lib.catalog import grouping as G               # noqa: E402
 from exopipe.phase3.lib.catalog import grouping_stage as GS        # noqa: E402
@@ -49,7 +51,7 @@ I_ROWS = [
      [('I1_21h_2025-08-16T02_Blue_0003', 333.8951, 51.5914)]),
     ('J2215+5135', 'J2215+5135', '32MHz', 333.8902, 51.5901, 42.1, 19.6,
      [('I1_21h_2025-08-16T05_32MHz_0603', 333.8902, 51.5901)]),
-    # two page rows 3 arcmin from each other: a label at the first could be either's
+    # two page rows 3 arcmin from each other: a label beside the first could be either's
     ('J0837+0602', 'J0837+0602', 'Red', 129.28801, 6.03637, 215.2, 10.7,
      [('I1_09h_2025-01-01T00_Red_5524', 129.23673, 5.94583)]),
     ('J0837+0602', 'J0837+0608', '36MHz', 129.29126, 6.1341, 262.7, 7.87,
@@ -59,8 +61,8 @@ I_ROWS = [
     ('J0836+0605', 'J0836+0605', '55MHz', 129.23498, 6.09342, 186.0, 12.75,
      [('I1_08h_2025-01-02T05_55MHz_0279', 129.23498, 6.09342)])]
 # Made up, after the case of J0837+0602 on the served run (at the position of its own band row the probability of one source is
-# 0.967, for J0836+0605 at 3.3 arcmin it is 0.977): a page row of large position error that fails the density test at its own
-# position, and one of small error 3 arcmin from it that passes
+# 0.967, for J0836+0605 at 3.3 arcmin it is 0.977): a page row of large position error that fails the grouping's test of one
+# source at its own position, and one of small error 3 arcmin from it that passes
 BESIDE = [('J1320+2000', 'J1320+2000', '18MHz', 200.0, 20.0, 1600.0, 8.0, [('I1_12h_2025-04-01T00_18MHz_0001', 200.0, 20.0)]),
           ('J1320+2003', 'J1320+2003', 'Blue', 200.0, 20.05, 120.0, 8.0, [('I1_12h_2025-04-02T00_Blue_0002', 200.0, 20.05)])]
 # made up: a page row at 0 deg right ascension and declination
@@ -81,7 +83,7 @@ V2 = label('J1049+3542', 'FP', 'bilobe', '162.29192', '35.73905', ts='2026-11-19
 I1 = label('J0212+5223', 'probably-FP', '', '33.04887', '52.42202', ts='2026-11-25T17:31:34Z')
 I2 = label('J2215+5134', 'real', '', '333.89522', '51.59136', ts='2026-11-25T17:27:43Z')
 I2_OWN = label('J2215+5135', 'real', '', '333.8951', '51.5914', ts='2026-11-27T23:33:22Z')
-AT_TWO = ('129.28801', '6.03637')                        # the position the page stored for J0837+0602
+AT_TWO = ('129.28801', '6.04637')                        # 0.6 arcmin beside the position of J0837+0602
 
 
 def retract(sid):
@@ -231,9 +233,9 @@ def test_the_four_labels():
         ('J0212+5223', 'placed on page row J0212+5222 by its position'),
         ('J2215+5134', 'placed on page row J2215+5135 by its position, not carried: the row has a newer judgement - a '
                        'REAL-TYPE label replaced: real by real of J2215+5135')]
-    # three band rows of J0212+5222 lie near the label: the report gives the one of highest probability
+    # three band rows of J0212+5222 lie near the label: the report gives the one least likely there by chance
     r = w.report('I')[-2]
-    assert (r['old_sources'], r['position_band']) == ('J0212+5223', 'Red'), r
+    assert (r['old_sources'], r['position_band']) == ('J0212+5223', '27MHz'), r
 
 
 def test_the_last_given_wins():
@@ -269,7 +271,7 @@ def test_two_page_rows():
     fp = label('J0837+0603', 'FP', 'leakage', *AT_TWO)
     rows, near = GS.rows_at({'x': fp}, [f'{World().run}/source_catalogs_I'])['x']
     assert [r['position_row'] for r in rows] == ['J0836+0605', 'J0837+0602'] and near['position_row'] == 'J0837+0602', rows
-    assert all(float(r['p_one_source']) >= 0.97 and float(r['offset_sigma']) <= 4 for r in rows), rows
+    assert all(float(r['p_chance']) <= 0.003 and float(r['offset_sigma']) <= 4 for r in rows), rows
     w = World(I=[fp, I1]).seed()
     amb = [r for r in w.report('I') if r['old_sources'] == 'J0837+0603']
     assert [(r['position_row'], r['outcome']) for r in amb] == [
@@ -282,13 +284,18 @@ def test_two_page_rows():
         assert f'J0837+0603 ({conf}): old judgement AMBIGUOUS' in why and '[J0836+0605 ' in why and '[J0837+0602 ' in why, why
 
 
-def test_the_nearest_page_row_is_always_a_candidate():
-    """a label at its own row, which fails the density test, is not given to the other row that passes: ambiguous"""
+def test_the_position_is_a_copy():
+    """a label at exactly the coordinate of a row is that row's, though the grouping's test of one source fails there (its
+    probability is below 0.97) and another row lies near; 0.6 arcmin beside it, it may be either's: ambiguous"""
     w = World(I=[label('J1320+2001', 'FP', 'leakage', '200.0', '20.0')], more=BESIDE).seed()
+    assert verdicts(w.state('I')) == {'J1320+2000': ('FP', 'leakage', 'J1320+2001')}, w.state('I')
+    r = next(r for r in w.report('I') if r['old_sources'] == 'J1320+2001')
+    assert r['outcome'] == 'placed on page row J1320+2000 by its position' and float(r['p_one_source']) < 0.97 \
+        and float(r['sep_arcmin']) == 0.0 == float(r['p_chance']) and r['row_detections'] == '', r
+    w = World(I=[label('J1320+2001', 'FP', 'leakage', '200.0', '20.01')], more=BESIDE).seed()
     rep = w.report('I')
     assert [r['position_row'] for r in rep] == ['J1320+2000', 'J1320+2003'] and not w.state('I'), rep
-    assert float(rep[0]['p_one_source']) < 0.97 <= float(rep[1]['p_one_source']) and float(rep[0]['sep_arcmin']) == 0.0, rep
-    assert all('AMBIGUOUS: 2 page rows' in r['outcome'] for r in rep), rep
+    assert all('AMBIGUOUS: 2 page rows at its stored position' in r['outcome'] for r in rep), rep
     # nearest by angle, not by the offset in sigma: 1.2 arcmin from J1320+2003 (0.4 sigma), 1.8 from J1320+2000 (0.05 sigma)
     near = GS.rows_at({'x': label('x', 'FP', '', '200.0', '20.03')}, [f'{w.run}/source_catalogs_I'])['x'][1]
     assert (near['position_row'], near['sep_arcmin']) == ('J1320+2003', '1.200'), near
@@ -553,23 +560,117 @@ def test_rows_without_a_position():
         assert 'without a usable position' in w.refused('V')
 
 
-def test_the_criterion_is_the_groupings():
-    """probability of one source >= 0.97 and at most 4 sigma, from the grouping's configuration; both ends decide"""
-    P = G.Params()
-    assert (P.p_thr, P.u_cap) == (0.97, 4.0) == (CC.catalog_grouping.P_IDENTITY, CC.catalog_grouping.U_CAP), (P.p_thr, P.u_cap)
+def test_the_criterion_is_the_chance_coincidence():
+    """a chance coincidence at most serve.LABEL_CHANCE_MAX (0.003) probable and an offset of at most the grouping's 4 sigma; both
+    ends of both decide. The nearest row is a candidate beside another one that passes, also when it does not pass itself"""
+    S = CFG.serve
+    assert S.LABEL_CHANCE_MAX == 0.003 and 'LABEL_CHANCE_MAX' in S.PROTECTED_KEYS
+
+    def at(limit, r, d):
+        was = S.LABEL_CHANCE_MAX
+        S.LABEL_CHANCE_MAX = limit
+        try:
+            return GS.rows_at({'x': r}, d)['x']
+        finally:
+            S.LABEL_CHANCE_MAX = was
     d = [f'{World().run}/source_catalogs_V']
-    rows, near = GS.rows_at({'x': V1}, d)['x']
-    p, u = float(near['p_one_source']), float(near['offset_sigma'])
-    for k, v, n in (('p_thr', p - 1e-4, 1), ('p_thr', p + 1e-4, 0), ('u_cap', u + 1e-2, 1), ('u_cap', u - 1e-2, 0)):
-        Q = G.Params()
-        setattr(Q, k, v)
-        got = GS.rows_at({'x': V1}, d, Q)['x']
-        assert len(got[0]) == n and got[1] == near, (k, v, got)
+    p = float(GS.rows_at({'x': V1}, d)['x'][1]['p_chance'])
+    assert [len(at(x, V1, d)[0]) for x in (1.01 * p, 0.99 * p)] == [1, 0], p
+    P = G.Params()
+    assert P.u_cap == 4.0 == CC.catalog_grouping.U_CAP
+    u = float(GS.rows_at({'x': V1}, d)['x'][1]['offset_sigma'])
+    for cap, n in ((u + 1e-2, 1), (u - 1e-2, 0)):
+        P.u_cap = cap
+        assert len(GS.rows_at({'x': V1}, d, P)['x'][0]) == n, (u, cap)
+    # 1.8 arcmin from J1320+2000 (chance 0.00012) and 1.2 from J1320+2003 (0.00023), the nearest
+    d, r = [f'{World(more=BESIDE).run}/source_catalogs_I'], label('x', 'FP', '', '200.0', '20.03')
+    assert [x['position_row'] for x in at(0.00018, r, d)[0]] == ['J1320+2000', 'J1320+2003'] and at(0.0001, r, d)[0] == []
 
 
-def way_back(labels, conflicts_=(), J='judgements_I'):
+# ---- by the detections the label was given on ------------------------------------------------------------------------
+def made(name, dec, days, ra=200.0, err=120.0):
+    """a Stokes I page row at 23 MHz: a detection on each of the days, 6 arcsec apart"""
+    return (name, name, '23MHz', ra, dec, err, 8.0, [(f'I1_12h_2025-04-{n:02d}T00_23MHz_{n:04d}', ra, 20.02) for n in days])
+
+
+def earlier(w, rows, stamp='20261116T000000'):
+    """an earlier version of the served run ``w``, as production's swap leaves it"""
+    for sub, rr in (('', rows), ('_multi', ())):
+        catalogs(f'{w.run}.prev_{stamp}/source_catalogs_I{sub}', rr, 'identity_id')
+
+
+def test_by_its_detections():
+    """the page row that holds the most of the detections of the row a label was given on has it, wherever it lies; a tie is
+    ambiguous; none held, or no version known that shows the label's row: the stored position"""
+    was, here, far = made('J1320+2001', 20.02, (1, 2, 3)), made('J1320+2002', 20.02, (1,)), made('J1320+2030', 20.5, (2, 3))
+    old = label('J1320+2001', 'lean-FP', '', '200.0', '20.02')
+    for more, known, row, how in (
+            ((here, far), was, 'J1320+2030', 'its detections (2/3)'), ((here, far), None, 'J1320+2002', 'its position'),
+            ((made('J1320+2002', 20.02, (7,)), made('J1320+2030', 20.5, (8,))), was, 'J1320+2002', 'its position'),
+            # the row of the earlier version has another coordinate: the label was not given on it
+            ((here, far), made('J1320+2001', 20.0203, (1, 2, 3)), 'J1320+2002', 'its position'),
+            ((here, far), made('J1320+2009', 20.02, (1, 2, 3)), 'J1320+2002', 'its position')):
+        w = World(I=[old], more=more)
+        if known:
+            earlier(w, [known])
+        w.seed()
+        r = next(r for r in w.report('I') if r['old_sources'] == 'J1320+2001')
+        assert r['outcome'] == f'placed on page row {row} by {how}' and r['position_row'] == row, (r, row, how)
+        assert verdicts(w.state('I')) == {row: ('lean-FP', '', 'J1320+2001')}, w.state('I')
+        assert (r['row_detections'], r['sep_arcmin']) == (('2/3', '28.801') if 'det' in how else ('', '0.000')), r
+    two = (here, made('J1320+2030', 20.5, (2,)))
+    w = World(I=[old], more=two)
+    earlier(w, [was])
+    w.seed()
+    assert [(r['position_row'], r['outcome']) for r in w.report('I') if r['old_sources'] == 'J1320+2001'] == [
+        (n, 'old judgement AMBIGUOUS: 2 page rows hold as many of its detections (1/3) - not carried')
+        for n in ('J1320+2002', 'J1320+2030')] and not w.state('I'), w.report('I')
+    w = World(I=[dict(old, judge_confidence='real')], more=two)
+    earlier(w, [was])
+    assert '2 page rows hold as many of its detections (1/3)' in w.refused('I')
+    # a label given between the carry and the switch goes the same way
+    w = World(more=(here, far))
+    earlier(w, [was])
+    assert verdicts(w.seed().between('I', [old]).state('I')) == {'J1320+2030': ('lean-FP', '', 'J1320+2001')}, w.state('I')
+    # a page row farther than the search radius of the position: its detections decide, the numbers of the position are empty
+    for near in ((), (made('J1320+2002', 20.02, (7,)),)):
+        w = World(I=[old], more=(made('J1320+3000', 30.0, (1, 2, 3)), *near))
+        earlier(w, [was])
+        r = next(r for r in w.seed().report('I') if r['old_sources'] == 'J1320+2001')
+        assert (r['position_row'], r['row_detections'], r['sep_arcmin'], r['p_chance']) == ('J1320+3000', '3/3', '', ''), r
+
+
+def test_the_version_it_was_given_on():
+    """the newest earlier version that shows the label's row at the label's coordinate; versions that were never served, or came
+    later, do not count"""
+    old, w = label('J1320+2001', 'FP', '', '200.0', '20.02'), World()
+    for stamp, days in (('20261116T000000', (1,)), ('20261118T000000', (2,))):
+        earlier(w, [made('J1320+2001', 20.02, days)], stamp)
+    earlier(w, [made('J1320+2001', 20.3, (3,))], '20261119T000000')
+
+    def got(run):
+        return {k: [d['cand_id'][7:17] for d in v] for k, v in journals._sublst_given_on(run, 'I')(
+            {'J1320+2001': old, 'J1320+2003': dict(old, source_id='J1320+2003'), 'x': label('x', 'FP')}).items()}
+    assert got(w.run) == {'J1320+2001': ['2025-04-02']}, got(w.run)
+    # the versions of the pointer form: R/<vid>/<name>, their switches in the pointer log
+    d = tempfile.mkdtemp(dir=TOP)
+    R = f'{d}/Run_X.versions'
+    for vid, days in (('20261201T000000Z', (4,)), ('20261202T000000Z', (5,)), ('20261203T000000Z', (6,)),
+                      ('20261204T000000Z', (7,))):
+        catalogs(f'{R}/{vid}/Run_X/source_catalogs_I', [made('J1320+2001', 20.02, days)], 'identity_id')
+    with open(f'{R}/POINTER_LOG.jsonl', 'w') as f:
+        f.write(''.join(json.dumps(dict([('from', None), ('to', v)])) + '\n' for v in (
+            '20261201T000000Z', '20261203T000000Z', '20261204T000000Z')))
+    assert got(f'{R}/20261203T000000Z/Run_X') == {'J1320+2001': ['2025-04-04']}, got(f'{R}/20261203T000000Z/Run_X')
+    assert got(f'{R}/20261204T000000Z/Run_X') == {'J1320+2001': ['2025-04-06']}, 'the newest of two served'
+    catalogs(f'{d}/Run_X.prev_20261130T000000/source_catalogs_I', [made('J1320+2001', 20.02, (9,))], 'identity_id')
+    assert got(f'{R}/20261201T000000Z/Run_X') == {'J1320+2001': ['2025-04-09']}, 'production\'s swap before the first version'
+
+
+def way_back(labels, conflicts_=(), J='judgements_I', before=()):
     """({page id: its verdict on the restored pages}, the report, the refusals, the lines the restored journal took, P's run,
-    R's run) of the labels given on the pages of version P, which R, the version restored, takes (journals.place_posted)"""
+    R's run) of the labels given on the pages of version P, which R, the version restored, takes (journals.place_posted).
+    ``before``: the page rows of a version served before P"""
     d = tempfile.mkdtemp(dir=TOP)
     P, R = f'{d}/Run_NEW', f'{d}/Run_OLD'
 
@@ -587,6 +688,8 @@ def way_back(labels, conflicts_=(), J='judgements_I'):
         ('J1300+1001', 195.0, 10.01, [5, 15]), ('J1400+1000', 210.0, 10.0, [6, 7]), ('J1600+1000', 240.0, 10.0, [16]),
         ('J1700+1000', 255.0, 10.005, [9]), ('J1700+0959', 255.0, 9.995, [10]), ('J1800+1000', 270.0, 10.0, [13], 10.08),
         ('J1900+1000', 285.0, 10.0, [19], 10.05), ('J2000+1000', 300.0, 10.0, [20], 10.04)), 'identity_id')
+    if before:
+        catalogs(f'{P}.prev_20261116T000000/source_catalogs_I', rows(*before), 'identity_id')
     for run, name, recs in ((R, 'judgements', [label('J1300+1000', 'FP', 'old', ts='2026-11-01T00:00:00Z')]),
                             (P, 'judgements', labels), (P, 'merge_conflicts', conflicts_)):
         os.makedirs(f'{run}/{J}', exist_ok=True)
@@ -610,6 +713,15 @@ def given(sid, conf, reason='', dec='10.0', **k):
 
 
 OLD_ROW = {'J1300+1000': ('FP', 'old')}
+
+
+def test_the_way_back_by_the_detections_of_an_earlier_name():
+    """a label under a name that neither P nor the version restored has: the row that holds the detections it was given on takes
+    it; without a version that shows them, only a row at its position could, and there is none"""
+    x = given('J1530+1000', 'real', dec='11.0')
+    for before, row in (((('J1530+1000', 225.0, 11.0, [8], 10.0),), 'J1500+1000'), ((), 'J1530+1000')):
+        state, _r, lost, _got, _P, _R = way_back([x], before=before)
+        assert state == {**OLD_ROW, row: ('real', '')} and bool(lost) == (not before), (before, state, lost)
 
 
 def test_the_way_back_same_name():

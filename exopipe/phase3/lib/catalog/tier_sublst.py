@@ -1642,6 +1642,21 @@ def _admitted(U):
 # =====================================================================================================================
 
 def st_preflight(ctx, s, plan):
+    """_preflight. When it refuses, a build directory that it made goes again if it is still empty: the step that places a
+    staged build (place_staged.target_state) refuses a production directory that it did not place, an empty one too."""
+    absent = not os.path.lexists(ctx.U)
+    try:
+        return _preflight(ctx, s, plan)
+    except BaseException:
+        if absent and os.path.isdir(ctx.U):
+            try:
+                os.rmdir(ctx.U)                                              # an empty directory only
+            except OSError:
+                pass
+        raise
+
+
+def _preflight(ctx, s, plan):
     c, u = ctx.c, s.u
     ok, detail = search_complete(ctx)
     plan.append(f'S-G1 search complete: {ok} - {detail}')

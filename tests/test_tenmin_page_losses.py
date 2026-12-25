@@ -4,9 +4,11 @@
      of the four limits), and refuses by name for any other cause, a test without its record, or values on the wrong side;
   2. a page row with a real-type label must not disappear (each journal; a label stored under an older name of the row counts
      too); one that stays, or a row labeled otherwise, passes and is named with every detection it loses;
-  3. the versions compared are those of the pinned record: another row, S/N, LST, served source, or no record, and the rule
-     approves nothing; nights appended since are named and change nothing; a changed record file refuses;
-  4. the multiples pages: what the rule approves, and the losses made by the grouping, refused by kind;
+  3. only what the pinned record lists is approved: another name or cause refuses; a page row that disappears or loses more than
+     listed refuses the switch, also where no source is lost; another served version, or no record, and the rule approves
+     nothing; a new catalog that differs is named; nights appended since change nothing; a changed record file refuses;
+  4. the multiples pages: what the rule approves, and the losses made by the grouping, refused by kind; the main page's queue
+     must name what is left;
   5. the counts per Stokes and cause, and each page row that differs from the record named with its cause or where it is shown;
   6. a source's entry for the builder's test: approved for that test alone;
   7. the committed entries, rulings and record.
@@ -189,8 +191,32 @@ def test_labels():
     W.label(U, 'I', older, 'real', at=(130.0, 10.0))
     W.label(U, 'I', 'J0900+1001', 'FP', at=(135.0, 10.0))
     a = assess(d, N)
-    assert left(a) == ({}, set()) and any('(not compared): 2, 1 of them real, probably-real or lean-real; Stokes I '
+    assert left(a) == ({}, set()) and any('position name one: 2, 1 of them real, probably-real or lean-real; Stokes I '
                                           f'{older} (real, judgements_I; no page row near)' in x for x in a['lines']), a['lines']
+    # ... a real-type one refuses the switch when the nearest page row, within one beam, loses a detection: it may be that row's
+    for verdict, dec, stack, n in (('real', 10.2, STACKED['stack'], 1), ('lean-real', 9.8, STACKED['stack'], 1),
+                                   ('uncertain', 10.2, STACKED['stack'], 0), ('real', 10.6, STACKED['stack'], 0),
+                                   ('real', 10.2, [], 0)):
+        d, N = world('label', {SRC: C[:2]}, C[:2], {} if stack else {SRC: C[:2]}, stack=stack)
+        W.label(f'{d}/Run_SLSTB', 'I', older, verdict, at=(120.0, dec))
+        a = assess(d, N)
+        b = a['page_losses']['beyond']
+        assert len(b) == n and left(a) == ({}, set()), (verdict, dec, b, left(a))
+        assert not n or f'label {verdict} (judgements_I), stored as {older}, finds no page row; the nearest, {SRC}, 12.0' in \
+            b[0].replace('11.99', '12.0').replace('12.00', '12.0') and C[0] in b[0], b
+    # ... unless an earlier version shows on which detections it was given: it is the label of the row that holds them now, 3 deg
+    # from its stored position
+    for before, reason in ((True, ['label']), (False, None)):
+        d, N = world('label', {SRC: C[:2]}, C[:2], {}, **STACKED)
+        W.label(f'{d}/Run_SLSTB', 'I', 'J0800+1300', 'real', at=(120.0, 13.0))
+        if before:
+            rows = [W.mc_row(C[5], 120.0, 13.0)] + [W.mc_row(c, 120.0 + 0.5 * i, 10.0) for i, c in enumerate(C[:2])]
+            W.make_run(f'{d}/Run_SLSTB.prev_20261116T000000', rows, {(I, '23MHz', 'J0800+1300'): [C[5], *C[:2]]}, {})
+        assert left(assess(d, N))[0].get(KEY) == reason, (before, left(assess(d, N)))
+    # ... and also when that row is on the multiples page alone and leaves it
+    d, N = world('label', {SRC: C[:2]}, C[:2], {'J0802+1000': C[:2]}, multi=(SRC,))
+    W.label(f'{d}/Run_SLSTB', 'I_multi', older, 'real', at=(120.0, 10.2))
+    assert len(assess(d, N)['page_losses']['beyond']) == 1
     d, N = world('label', {SRC: C[:2]}, C[:2], {}, **STACKED)
     W.label(f'{d}/Run_SLSTB', journal, SRC, 'real')                  # retracted: no label
     W.label(f'{d}/Run_SLSTB', journal, SRC, '', action='retract')
@@ -224,13 +250,15 @@ def test_record():
 
     def other(**k):
         return {**rec, **k}
-    for r, words in ((other(served={**rec['served'], 'I': 'x'}), 'the served Stokes I'),
-                     (other(new={'13h I': [3, 'x']}), 'the new catalog of 13h I'),
-                     (other(new={**rec['new'], '14h I': [1, 'x']}), 'the new catalog of 14h I'),
-                     (other(new={}), 'the new catalog of 13h I')):
+    for r, words, ok in ((other(served={**rec['served'], 'I': 'x'}), 'the served Stokes I', False),
+                         (other(new={'13h I': [3, 'x']}), 'the new catalog of 13h I', True),
+                         (other(new={**rec['new'], '14h I': [1, 'x']}), 'the new catalog of 14h I', True),
+                         (other(new={}), 'the new catalog of 13h I', True)):
         a = assess(d, N, rec=r)
-        assert left(a)[1] == {KEY} and any(words in x for x in a['page_losses']['differences']), (words, a['page_losses'])
-    # one S/N, one row more on a counted night, one served source: not the versions counted
+        assert left(a)[1] == (set() if ok else {KEY}) and any(words in x for x in a['page_losses']['differences']) \
+            and a['page_losses']['beyond'] == [] and len(a['page_losses']['unlisted']) == (not ok), (words, a['page_losses'])
+        assert any(words in x and ('approves NOTHING' in x) != ok for x in a['lines']), a['lines']
+    # one S/N, one row more on a counted night: another new version, and the list still holds; one served source: another list
     for change in ('snr', 'row', 'served'):
         shutil.copytree(d, f'{d}_{change}')
         e, M = f'{d}_{change}', f'{d}_{change}/new'
@@ -243,7 +271,7 @@ def test_record():
             rows += [W.mc_row(C[0][:-1] + '7', 140.0, 10.0)] if change == 'row' else []
             W.write_csv(f'{M}/master_catalog.csv', W.MC_COLS, rows)
         a = assess(e, M, rec=rec)
-        assert KEY in left(a)[1] and len(a['page_losses']['differences']) == 1, (change, a['page_losses']['differences'])
+        assert (KEY in left(a)[1]) == (change == 'served') and len(a['page_losses']['differences']) == 1, (change, left(a))
     # a night appended since the counts changes nothing and is named
     d, N = world('record', {SRC: C[:2]}, C[:2], {}, more=[W.mc_row('I1_13h_2026-12-07T01_23MHz_0001', 140.0, 10.0)], **STACKED)
     a = assess(d, N, rec=rec)
@@ -263,6 +291,109 @@ def test_record():
         raise AssertionError('a record was written over')
     except FileExistsError:
         pass
+
+
+def test_the_list():
+    """Only the listed names and causes; every other loss refuses and is named, also of a row that stays."""
+    a_, b_ = 'J0810+1000', 'J0812+1000'
+    served = {SRC: C[:2], a_: C[2:5], b_: C[5:6]}
+    stack = [(c, '7.1', 1.1) for c in C[:7]]
+    build = [dict(shown={a_: C[3:5], b_: C[5:6]}, stack=stack[:3]),              # listed: SRC disappears, a_ loses one of three
+             dict(shown={a_: C[3:5]}, stack=stack[:6]),                           # b_ disappears too
+             dict(shown={a_: C[4:5], b_: C[5:6]}, stack=stack[:4]),               # a_ stays and loses another one
+             dict(shown={a_: C[2:5], b_: C[5:6]}, stack=stack[:2]),               # a_ loses nothing: less than listed
+             dict(shown={SRC: C[1:2], a_: C[3:5], b_: C[5:6]}, stack=[stack[0], stack[2]]),   # SRC stays
+             dict(shown={a_: C[3:5], b_: C[5:6]}, stack=stack[1:3], size=[(C[0], '7.6', 'size 1.9 > 1.7')])]   # another cause
+    d, N = world('list', served, C[:6], build[0]['shown'], stack=build[0]['stack'])
+    a = assess(d, N)
+    rec = json.load(open(f'{d}/record.json'))
+    assert rec['rows'] == {'I': {SRC: STACK}, 'V': {}} and rec['multiples'] == [], rec
+    assert rec['lost'] == {'I': {SRC: {STACK: C[:2]}, a_: {STACK: C[2:3]}}, 'V': {}}, rec['lost']
+    assert left(a) == ({}, set()) and a['page_losses']['beyond'] == [], a['page_losses']['beyond']
+    ka, kb = f'I/23MHz:{a_}', f'I/23MHz:{b_}'
+    for k, refused, named in ((1, {kb: ['list', 'list']}, {b_: C[5]}), (2, {}, {a_: C[3]}), (3, {}, {}), (4, {}, {}),
+                              (5, {KEY: ['list', 'list']}, {SRC: C[0]})):
+        d, N = world('list', served, C[:6], **build[k])
+        a = assess(d, N, rec=rec)
+        p = a['page_losses']
+        got = left(a)
+        assert {x: v for x, v in got[0].items() if x != ka} == refused and set(refused) <= got[1] <= {*refused, ka}, (k, got)
+        assert len(p['beyond']) == len(named) and all(any(f'  Stokes I {n}: ' in x and c in x.split('not on the list: ')[1]
+                                                          for x in p['beyond']) for n, c in named.items()), (k, p['beyond'])
+        assert any(x == f'  BEYOND THE LIST, refused: {len(named)}' for x in a['lines']), a['lines']
+        assert k != 2 or ': stays, 1 of its 3 detections on J0810+1000; not on the list: ' in p['beyond'][0] and C[2] not in \
+            p['beyond'][0], p['beyond']
+        # with an entry for each other lost source the switch refuses only what the row that stays loses beyond the list
+        with W.patch((SR, 'deep_root', lambda: d), (SR, '_config_dir', lambda: d), (CFG.serve, 'SUBLST_REMOVALS_RECORD', (
+                'record.json', hashlib.sha256(open(f'{d}/record.json', 'rb').read()).hexdigest()))):
+            U = f'{d}/Run_SLSTB'
+            ent = entries(*(x['key'] for x in a['result']['sources'] if x['key'] != ka))
+            out = W.refuses(TR.gate(U, U, ent, checked=CHK, radius=W.RAD, evidence=W.evidence(d)), N)
+            say = TR.describe(U, U, N, ent, checked=CHK, radius=W.RAD, evidence=W.evidence(d))[0]
+        assert (out is None) == (k != 2) == ('the switch passes' in say) and (out is None or p['beyond'][0] in out), (k, out, say)
+    # a later switch: the list is not of what is served, and what a row loses that stays is named, not refused
+    d, N = world('list', served, C[:6], **build[2])
+    a = assess(d, N, entries(KEY), rec={**rec, 'served': {**rec['served'], 'V': 'x'}})
+    assert a['page_losses']['beyond'] == [] and left(a)[0] == {} and len(a['page_losses']['unlisted']) == 1 \
+        and f'Stokes I {a_}: stays, 1 of its 3' in a['page_losses']['unlisted'][0], a['page_losses']['unlisted']
+    assert any('no list is of what is served: 1 page rows lose' in x for x in a['lines']), a['lines']
+    # an approval of the detection itself: counted, though not on the list
+    d, N = world('list', {SRC: C[:2]}, C[1:2], {SRC: C[1:2]})
+    ledger(d, [(C[0], 120.0, 10.0, 'reject_local_snr', '')])
+    for ent, n in (((), 1), (entries(C[0]), 0)):
+        a = assess(d, N, ent, rec={**rec, 'lost': {'I': {}, 'V': {}}, 'rows': {'I': {}, 'V': {}}, 'served': PL.versions(
+            *(lambda r: (r['page_losses']['losses'].served, r['served_rows'], r['new_rows']))(assess(d, N, rec=None)))['served']})
+        assert len(a['page_losses']['beyond']) == n, (ent, a['page_losses']['beyond'])
+    # one that two served sources hold: an approval of one of them does not cover the other
+    d, N = world('list', {SRC: C[:2], b_: C[1:3]}, C[:3], {b_: C[2:3]}, **STACKED)
+    a = assess(d, N, entries(KEY), rec={**json.loads(json.dumps(assess(d, N) and json.load(open(f'{d}/record.json')))),
+                                        'lost': {'I': {}, 'V': {}}})
+    b = a['page_losses']['beyond']
+    assert len(b) == 2 and all(C[1] in x and C[0] not in x for x in b) and f'Stokes I {b_}: stays' in b[1], b
+    # a lost detection of a listed row whose cause no test names is refused, though the list was made with it
+    d, N = world('list', {SRC: C[:2]}, C[:2], {SRC: C[1:2]})
+    a = assess(d, N)
+    assert len(a['page_losses']['beyond']) == 1 and C[0] in a['page_losses']['beyond'][0], a['page_losses']['beyond']
+    # a source of the multiples page: on the list by its name
+    d, N = world('list', {SRC: C[:3]}, C[:3], {a_: C[2:3]}, multi=(SRC,), stack=stack[:2])
+    a, rec = assess(d, N), json.load(open(f'{d}/record.json'))
+    assert left(a) == ({}, set()) and rec['multiples'] == [MKEY], (left(a), rec['multiples'])
+    assert left(assess(d, N, rec={**rec, 'multiples': []})) == ({MKEY: ['list']}, {MKEY})
+
+
+def test_no_cause():
+    """a detection of a served source that is in no table of the new version and that no record names: its cause is unexplained,
+    and the rule approves neither its source nor its page row, whatever the list says"""
+    d, N = world('no_cause', {SRC: C[:2]}, C[1:2], {}, stack=[(C[1], '7.1', 1.05)])
+    p = f'{d}/Run_SLSTB/master_catalog.csv'                                # the served catalog does not have its row either
+    rows = [r for r in csv.DictReader(open(p)) if r['cand_id'] != C[0]]
+    W.write_csv(p, W.MC_COLS, rows)
+    a = assess(d, N)
+    ls = a['page_losses']['losses']
+    assert ls.cause('I', C[0])[::2] == ('unexplained', False) and left(a) == ({KEY: ['cause']}, {KEY, C[0]}), left(a)
+    assert len(a['page_losses']['beyond']) == 1 and f'{C[0]}: unexplained' in a['page_losses']['beyond'][0], a['page_losses']
+    # ... nor one that the removals' reasons do not hold at all
+    del ls.why[C[0]], ls.memo[('I', C[0])]
+    assert ls.cause('I', C[0]) == ('unexplained', 'in no table of the new version, and no record names it', False)
+    assert [k for k, _t in ls.judge(KEY)] == ['cause'], ls.judge(KEY)
+
+
+def test_the_queue_names_what_is_left():
+    """what is left of a source must be on the main page as its queue shows it, not in its catalog alone"""
+    a_, b_ = 'J0800+1001', 'J0802+1000'
+    three = [(c, '7.1', 1.1) for c in C[:3]]
+    for shown, new_multi, stack, hidden, kinds in (
+            ({a_: C[2:3]}, {}, three[:2], a_, ['queue']), ({a_: C[1:3]}, {a_: C[1:3]}, three[:1], a_, ['queue']),
+            ({a_: C[1:2], b_: C[2:3]}, {a_: C[1:2], b_: C[2:3]}, three[:1], b_, ['queue']),
+            ({a_: C[1:2], b_: C[2:3]}, {a_: C[1:2], b_: C[2:3]}, three[:1], None, [])):
+        d, N = world('queue', {SRC: C[:3]}, C[:3], shown, multi=(SRC,), new_multi=new_multi, stack=stack)
+        q = f'{N}/judgements/{QI}'
+        text = open(q).read()
+        W.write(q, '\n'.join(x for x in text.splitlines() if not (hidden and hidden in x)) + '\n')
+        assert not hidden or open(q).read() != text
+        a = assess(d, N)
+        assert left(a)[0].get(MKEY, []) == kinds and (MKEY in left(a)[1]) == bool(kinds), (shown, hidden, left(a))
+        assert not hidden or left(a)[0].get(KEY, kinds) == kinds, left(a)
 
 
 def test_multiples():
@@ -368,6 +499,13 @@ def test_gate():
             out = W.refuses(g, N)
         assert (out is None) == ok, out
         assert not ok or g.page_losses['approved'] == {'I': 1} and g.page_losses['counts']['I']['disappear'] == 1, g.page_losses
+    # every loss approved, and a real-type label without a page row beside the row that disappears: refused for that alone
+    W.label(U, 'I', 'J0759+1001', 'real', at=(120.0, 10.2))
+    with W.patch((SR, 'deep_root', lambda: d), (SR, '_config_dir', lambda: d), (CFG.serve, 'SUBLST_REMOVALS_RECORD', ent)):
+        out = W.refuses(TR.gate(U, U, (), checked=CHK, radius=W.RAD, evidence=W.evidence(d)), N)
+        say = TR.describe(U, U, N, (), checked=CHK, radius=W.RAD, evidence=W.evidence(d))[0]
+    assert 'than the list of losses Gregg accepted' in out and 'label real (judgements_I), stored as J0759+1001' in out, out
+    assert 'the switch REFUSES (page losses beyond the accepted list)' in say, say
 
 
 def test_committed():
@@ -396,11 +534,22 @@ def test_committed():
     assert name and rec['ruling'] == PL.RULING and set(rec['new']) == {f'{h:02d}h {s}' for h in range(24) for s in 'IV'}, name
     assert {s: rec['counts'][s]['disappear'] for s in 'IV'} == {'I': 412, 'V': 199} == {s: len(rec['rows'][s]) for s in 'IV'}
     assert set(rec['nights']) == {f'{h:02d}h' for h in range(24)} and max(n for v in rec['nights'].values() for n in v) < '2026-12-07'
+    # ... each lost detection with its cause, also of the 1,215 and 122 rows that stay; the sources of the multiples pages by name
+    for s, stay, dets, multi in (('I', 1215, 2616, 1554), ('V', 122, 519, 269)):
+        lost, c = rec['lost'][s], rec['counts'][s]
+        assert set(rec['rows'][s]) <= set(lost) and len(lost) - len(rec['rows'][s]) == stay == c['fewer'], s
+        n = {cause: 0 for row in lost.values() for cause in row}
+        for row in lost.values():
+            for cause, ms in row.items():
+                n[cause] += len(ms)
+        assert n == c['detection_causes'] and sum(n.values()) == dets and 'unexplained' not in n, (s, n)
+        assert len(PL.listed(rec, s)) == dets, s
+        assert sum(k.startswith(f'{s}_multi/') for k in rec['multiples']) == multi, s
 
 
 def main():
-    tests = [test_causes, test_every_detection, test_labels, test_record, test_multiples, test_counts, test_source_entry_for_a_test,
-             test_gate, test_committed]
+    tests = [test_causes, test_every_detection, test_labels, test_record, test_the_list, test_no_cause,
+             test_the_queue_names_what_is_left, test_multiples, test_counts, test_source_entry_for_a_test, test_gate, test_committed]
     assert {t.__name__ for t in tests} == {n for n in globals() if n.startswith('test_')}, 'a test is not listed'
     tests = [t for t in tests if not sys.argv[1:] or t.__name__ in sys.argv[1:]]
     fails = 0

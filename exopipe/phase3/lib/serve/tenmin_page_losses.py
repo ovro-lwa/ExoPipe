@@ -1,7 +1,7 @@
 """THE PAGE LOSSES OF THE 10-MINUTE SWITCH: what its served-removals gate (tenmin_removals) approves by Gregg's answer 5 of
 2026-12-25 (R-GREGG-20261225-THIRTEEN-ANSWERS-..., "Fine. Again, I don't know why this is changing from our very carefully
 designed prior version"; the question: accept the 10-minute rows the new grouping removes, 299 Stokes I and 167 Stokes V beyond
-those already approved), as a rule and not as a list of rows.
+those already approved): the list of losses he accepted, each of which must also meet the conditions below today.
 
 A DETECTION LEAVES THE PAGES when no source of its Stokes and band on the new version's MAIN page holds it: it is gone from the
 catalog (its cause: tenmin_removals.removal_reasons), or still in it and the builder left it off (its cause: the test the
@@ -18,19 +18,28 @@ THE RULE (by_rule) approves a lost source, and its queue entry, that no entry an
   (b) its page row does not disappear with a label REAL_VERDICTS (real, probably-real, lean-real) in a journal of the main
       page, of the multiples page or of the false-positive samples (JOURNALS); a multiples page's row, the same for the
       multiples page: it disappears when no source of the new multiples page holds a detection of it. A label belongs to the
-      page row of its name; one whose name no page row has any more (its row was renamed) to the row at its stored position,
-      and to each of them when several are possible (placed);
-  (c) the two versions compared are those the counts were made for: the pinned record (serve.SUBLST_REMOVALS_RECORD) holds the
-      sha256 of what is served, and of the new catalog's rows per LST and Stokes on the nights counted. Nights that are not in
-      the record (appended since) are named and left out of the sha256. One sha256 that differs, an LST more or less, or no
-      record: the rule approves nothing, and says which.
+      page row of its name; one whose name no page row has any more (its row was renamed) to the row that holds the detections it
+      was given on, else to the row at its stored position, and to each of them when several are possible (placed);
+  (c) it is ON THE ACCEPTED LIST, the pinned record (serve.SUBLST_REMOVALS_RECORD): the page rows that disappear, by name and
+      cause; the detections that every page row loses, each with its cause; the sources of the multiples pages that the rule
+      approved, by name. The record holds the sha256 of what was served then: when that differs, or without a record, the
+      rule approves nothing. The new catalogs' sha256 per LST and Stokes, on the nights counted, are compared too and what
+      differs is named: a catalog built again can lose other rows, and those are refused by (c), not the listed ones.
+WHAT IS NOT ON THE LIST REFUSES (unlisted), by page row, whatever is approved source by source: a page row that disappears
+though the list has it stay, and one that stays but loses a detection that the list has not, or by a cause that the list has not
+or that is not covered; each is named with the detections and their causes. A detection that is approved itself, or whose source
+is, by an entry or another rule, is not counted. The list is of one served version: at every switch after this one it no longer
+applies, a lost source needs its own approval, and a page row that stays with fewer detections is named and not refused, as
+before. At any switch, a label REAL_VERDICTS that finds no page row refuses too when the nearest page
+row, within one beam of that row's band, loses a detection or leaves the multiples page (beside_labels): it may be that row's.
 A source of a MULTIPLES page that left it is approved when (a) and (b) hold and what is left of it is no longer a multiple: at
 least one detection left the pages, and the main page shows at most one of the others, or the new multiples page still names the
 one source that holds them, or it shows every one of the others in the source's band, under several names (the refactor chat
 2026-12-25: "passes by rule, under the condition you name: every remaining detection of the served multiple is on the new
 multiples pages"; without a test's removal such a source is not lost at all: served_removals follows its detections). So is a source of
 which one image's fits are left, in one source of the main page: a multiple is "multiple detections along the time axis" (Gregg
-2026-09-05, R-ASSOCIATION-RADIUS-QUADRATURE), and two fits of one image are one time. When it lost no detection, this holds only
+2026-09-05, R-ASSOCIATION-RADIUS-QUADRATURE), and two fits of one image are one time. In every case the main page's QUEUE names
+the source that holds each remaining detection: the page shows what its queue names. When it lost no detection, this holds only
 if its name on the served multiples page has detections of one 10-minute window alone, over all bands.
 Otherwise detections that no test removed are no longer joined, which is a loss made by the grouping (the refactor chat
 2026-12-22: "Two or more detections left are a grouping loss, refused"). Those are refused by kind (KINDS) and named.
@@ -42,7 +51,8 @@ row that loses a detection is named with each detection and its cause.
 A NEW RECORD, when a build was made again (the counts are then compared again, not trusted):
   python3 -m exopipe.phase3.lib.serve.tenmin_page_losses <build or version directory> <out.json>
 compares it with what is served, prints this report and the differences from the pinned record, and writes the record; it changes
-nothing else. It is used only when committed under config/approvals with its sha256 in serve.SUBLST_REMOVALS_RECORD.
+nothing else. It is used only when committed under config/approvals with its sha256 in serve.SUBLST_REMOVALS_RECORD, and only Gregg's word
+makes the list longer: what the gate refuses as not on the list is the question to him.
 """
 import collections
 import glob
@@ -61,11 +71,13 @@ SINGLE_TESTS = ('sigma-stack singleton', '7-8 sigma size/axis (source)', 'source
 REASONS = ('elevation', 'envelope', 'row_line', 'search_tier')              # of tenmin_removals.RULES
 MANY = 'more than one cause'
 JOURNALS = ('judgements_{S}', 'judgements_{S}_multi', 'judgements_fpsample_{S}_*')      # directories holding judgements.jsonl
-KINDS = {'cause': 'a detection whose cause the rule does not cover',
+KINDS = {'list': 'not on the list of losses Gregg accepted',
+         'cause': 'a detection whose cause the rule does not cover',
          'label': 'a page row with a real-type label would disappear',
          'split': 'GROUPING LOSS: two or more of its detections are on the main page in different sources, no longer joined',
          'count': 'one source of the main page holds its detections of two or more 10-minute windows, and the multiples page does '
                   'not name it',
+         'queue': 'the main page\'s queue does not name the source that holds a remaining detection',
          'follows': 'it lost no detection: the main page shows its one detection, whose name is on the multiples page no more'}
 
 
@@ -91,8 +103,8 @@ def placed(run, S, paths):
     """The present labels of the journal files ``paths`` of ``run``'s Stokes ``S`` pages, each on the page row it belongs to NOW:
     for each file ([(page row, label, stored name, sure)], [(stored name, label, nearest)]). A label under the name of a page
     row is that row's. One under a name that no page row has goes, as when a journal is carried to a new version, to the row
-    that grouping_stage.rows_at finds at its stored position (_placed_judgements: of several that meet on one row the last
-    given), with ``sure`` False on each row when it finds several; the second list holds those it finds no row for (``nearest``:
+    that grouping_stage.rows_at finds by the detections it was given on or its stored position (_placed_judgements: of several
+    that meet on one row the last given), with ``sure`` False on each row when it finds several; the second list holds those it finds no row for (``nearest``:
     the fields of the nearest one)."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.serve import journals
@@ -103,7 +115,8 @@ def placed(run, S, paths):
             if have is None:
                 have = {GS._page_id(r) for d in dirs for r in GS._survivor_rows(d).values()}
             with open(p) as f:
-                now, at, row_of, newest = GS._placed_judgements(f.readlines(), J, have, dirs)
+                now, at, row_of, newest = GS._placed_judgements(f.readlines(), J, have, dirs,
+                                                                journals._sublst_given_on(run, S))
             for name, r in now.items():
                 v, (rows, near) = r.get('judge_confidence') or '', at.get(name, ([], {}))
                 if v and (name in have or name in newest):
@@ -208,15 +221,16 @@ class Losses:
     def __init__(self, result, served, new, why, approved, own, tests, back):
         self.result, self.served, self.new, self.why, self.approved = result, served, new, why, approved
         self.own, self.tests, self.back, self.memo = own, tests, back, {}
-        self.in_new, self.main = new['rows'].get('master_catalog.csv', set()), holders(new)
+        self.in_new, self.main, self.was = new['rows'].get('master_catalog.csv', set()), holders(new), holders(served)
         self.labels, self.unplaced = labels(served['run'])
         self.rows = {k: {(b, m): self.cause(k[0], m) for b, m in v if not self.main[(k[0], b)].get(m)}
                      for k, v in page_rows(served).items()}
         self.rows = {k: v for k, v in self.rows.items() if v}
         self.size = {k: len(v) for k, v in page_rows(served).items()}
         self.times = {k: len({window_of(m) for _b, m in v}) for k, v in page_rows(served, multiples=True).items()}
-        self.off_multiples = {k for k, v in page_rows(served, multiples=True).items()
-                              if not any(self.main[(f'{k[0]}_multi', b)].get(m) for b, m in v)}
+        multiples = page_rows(served, multiples=True)
+        self.off_multiples = {k for k, v in multiples.items() if not any(self.main[(f'{k[0]}_multi', b)].get(m) for b, m in v)}
+        self.fewer_multiples = {k for k, v in multiples.items() if any(not self.main[(k[0], b)].get(m) for b, m in v)}
 
     def cause(self, S, m):
         """(cause, its text, True when the rule covers it) of the served detection ``m``, which no main page shows."""
@@ -249,12 +263,15 @@ class Losses:
         bad = [('cause', f'{m}: {c} - {text}') for m in off for c, text, ok in (self.cause(S, m),) if not ok]
         row = (S, s['identity'] or sid)
         multiples = cat.endswith('_multi')
+        queues = {c: self.new['queues'].get(q, {}) for q, c in _layout().queues}
+        unseen = [m for m in still if not any((x, band) in queues[S] for x in on[m])]
+        if unseen:
+            bad.append(('queue', '; '.join(f'{m} of {", ".join(sorted(on[m]))}' for m in unseen)))
         if (row in self.off_multiples if multiples else self.disappears(row)) and self.real(row):
             bad.append(('label', f'{", ".join(self.real(row))} on {row[1]}'))
         if not multiples:
             return bad if off else bad + [('cause', 'the main page shows every detection of it, and the queue does not name it')]
-        queue = next(q for q, c in _layout().queues if c == cat)
-        named = any((x, band) in self.new['queues'].get(queue, {}) for x in srcs)
+        named = any((x, band) in queues[cat] for x in srcs)
         if len(srcs) > 1:
             multi = self.main[(cat, band)]
             if not all(multi.get(m) for m in still):                      # else: judged under their several names
@@ -271,6 +288,63 @@ class Losses:
                 if not any(k in self.approved for k in SR._keys(x))}
         return {k: self.judge(k) for k in sorted(keys)}
 
+    def row_cause(self, row):
+        """The one cause of all detections the page row loses, or MANY."""
+        c = {x[0] for x in self.rows[row].values()}
+        return c.pop() if len(c) == 1 else MANY
+
+    def off_list(self, key, record):
+        """[('list', text)]: what of the loss ``key`` is not on the accepted list of ``record`` (module text, (c))."""
+        cat, band, sid = SR.key_parts(key)
+        S, s = cat[0], self.served['sources'].get((cat, band, sid))
+        if s is None:
+            return []                                        # judge names it
+        lost, bad = listed(record, S), []
+        for m in sorted(s['members']):
+            if not self.main[(S, band)].get(m) and lost.get(m) != self.cause(S, m)[0]:
+                bad.append(('list', f'{m}: lost by {self.cause(S, m)[0]}, in the list ' + (lost.get(m) or 'it stays')))
+        row = (S, s['identity'] or sid)
+        if cat.endswith('_multi'):
+            if key not in record['multiples']:
+                bad.append(('list', 'the list does not have it leave the multiples page'))
+        elif self.disappears(row) and record['rows'][S].get(row[1]) != self.row_cause(row):
+            bad.append(('list', f'its page row {row[1]} disappears by {self.row_cause(row)}, in the list '
+                        + (f'by {record["rows"][S][row[1]]}' if row[1] in record['rows'][S] else 'it stays')))
+        return bad
+
+    def unlisted(self, record):
+        """[line]: the page rows that lose more than the accepted list of ``record`` has (None: every loss without an approval
+        of its own; module text, WHAT IS NOT ON THE LIST)."""
+        out = []
+
+        def named(S, b, m):                                  # approved itself, or every served source of its band that holds it
+            return m in self.approved or all(SR.source_key(S, b, x) in self.approved for x in self.was[(S, b)][m])
+        for S, row in sorted(self.rows):
+            lost = listed(record, S) if record else {}
+            more = {(b, m): x for (b, m), x in self.rows[(S, row)].items()
+                    if not (x[2] and lost.get(m) == x[0]) and not named(S, b, m)}
+            if more:
+                out.append(f'  Stokes {S} {row}' + (f' [{", ".join(sorted(self.labels[(S, row)]))}]' if (S, row) in self.labels
+                                                    else '') + (': DISAPPEARS' if self.disappears((S, row)) else
+                                                                f': stays, {self.shown_as(S, row)}')
+                           + f'; not on the list: {self.text((S, row), more)}')
+        return out
+
+    def beside_labels(self):
+        """[line]: the real-type labels that find no page row, where the nearest one, within one beam, loses detections or
+        leaves the multiples page."""
+        from exopipe.phase3.lib.catalog.grouping_stage import half_beam_arcsec
+        out = []
+        for S, name, v, j, near in self.unplaced:
+            if v not in REAL_VERDICTS or not near:
+                continue
+            row, beam = (S, near['position_row']), 2 * half_beam_arcsec(near['position_band']) / 60.0
+            if float(near['sep_arcmin']) <= beam and (row in self.rows or row in self.off_multiples | self.fewer_multiples):
+                out.append(f'  Stokes {S} label {v} ({j}), stored as {name}, finds no page row; the nearest, {row[1]}, '
+                           f'{near["sep_arcmin"]} arcmin away (one beam at {near["position_band"]}: {beam:.1f} arcmin), '
+                           + (f'loses {self.text(row)}' if row in self.rows else 'loses detections or leaves the multiples page'))
+        return out
+
     def counts(self):
         """{Stokes: {'disappear', 'fewer' (page rows that stay with fewer detections), 'detections' (that left the page),
         'causes' {cause: page rows that disappear}, 'detection_causes'}}, {Stokes: {disappearing page row: its cause}}."""
@@ -279,8 +353,7 @@ class Losses:
             mine = {k: v for k, v in self.rows.items() if k[0] == S}
             for (_S, row), v in mine.items():
                 if self.disappears((S, row)):
-                    c = {x[0] for x in v.values()}
-                    gone[S][row] = c.pop() if len(c) == 1 else MANY
+                    gone[S][row] = self.row_cause((S, row))
             n = collections.Counter(x[0] for v in mine.values() for x in v.values())
             out[S] = {'disappear': len(gone[S]), 'fewer': len(mine) - len(gone[S]), 'detections': sum(n.values()),
                       'causes': _sorted(collections.Counter(gone[S].values())), 'detection_causes': _sorted(n)}
@@ -292,9 +365,9 @@ class Losses:
         at = sorted({x for b, m in left for x in self.main[(S, b)][m]})
         return f'{len(left)} of its {self.size.get((S, row), 0)} detections on {", ".join(at)}' if at else 'none is shown'
 
-    def text(self, row):
-        return '; '.join(f'{m}: ' + (t if t.startswith(c) else f'{c} - {t}')
-                         for (_b, m), (c, t, _ok) in sorted(self.rows[row].items(), key=lambda x: x[0][1]))
+    def text(self, row, only=None):
+        return '; '.join(f'{m}: ' + (t if t.startswith(c) else f'{c} - {t}') for (_b, m), (c, t, _ok) in sorted(
+            (self.rows[row] if only is None else only).items(), key=lambda x: x[0][1]))
 
 
 def _sorted(counter):
@@ -306,19 +379,29 @@ def _layout():
     return TR.LAYOUT
 
 
+def listed(record, S):
+    """{cand_id: cause} of every detection of the Stokes ``S`` main page that the accepted list of ``record`` has lost."""
+    return {m: cause for row in record['lost'][S].values() for cause, ms in row.items() for m in ms}
+
+
 def by_rule(losses, srows, nrows, base=None):
     """({key: PAGE_LOSS} of the sources and queue entries the rule approves, the record of the comparison): {'pinned' (the
-    record's name), 'differences', 'versions', 'counts', 'rows' {Stokes: {disappearing page row: cause}}, 'pinned_rows' (the
-    record's), 'refused' {key: [(kind, text)]}, 'approved' {catalog: sources and queue entries}, 'losses'}."""
+    record's name), 'served_differs', 'differences', 'versions', 'counts', 'rows' {Stokes: {disappearing page row: cause}},
+    'pinned_rows' (the record's), 'refused' {key: [(kind, text)]}, 'approved' {catalog: sources and queue entries}, 'beyond'
+    (the lines that refuse: Losses.unlisted while the list applies, and Losses.beside_labels), 'unlisted' (Losses.unlisted
+    while no list applies: named, not refused), 'meets' (the keys that meet (a) and (b)), 'losses'}."""
     record, name = pinned(base)
     now = versions(losses.served, srows, nrows, (record or {}).get('nights'))
-    diff, verdicts = differences(record, now), losses.verdicts()
-    good = {} if diff else {k: PAGE_LOSS for k, bad in verdicts.items() if not bad}
-    counts, rows = losses.counts()
-    return good, {'pinned': name, 'differences': diff, 'versions': now, 'counts': counts, 'rows': rows,
-                  'pinned_rows': (record or {}).get('rows'), 'refused': {k: v for k, v in verdicts.items() if v},
+    diff, verdicts, counts = differences(record, now), losses.verdicts(), losses.counts()
+    other = record is None or record['served'] != now['served']
+    meets = sorted(k for k, bad in verdicts.items() if not bad)
+    refused = {k: v for k, v in ((k, bad or ([] if other else losses.off_list(k, record))) for k, bad in verdicts.items()) if v}
+    good = {} if other else {k: PAGE_LOSS for k in meets if k not in refused}
+    return good, {'pinned': name, 'served_differs': other, 'differences': diff, 'versions': now, 'counts': counts[0],
+                  'rows': counts[1], 'pinned_rows': (record or {}).get('rows'), 'refused': refused,
                   'approved': dict(sorted(collections.Counter(SR.key_parts(k)[0] for k in good).items())),
-                  'would': sum(not v for v in verdicts.values()), 'losses': losses}
+                  'beyond': ([] if other else losses.unlisted(record)) + losses.beside_labels(),
+                  'unlisted': losses.unlisted(None) if other else [], 'meets': meets, 'losses': losses}
 
 
 def switch_record(rec):
@@ -350,12 +433,19 @@ def describe(rec):
     ls, out = rec['losses'], []
     d = rec['differences']
     out.append(f'page losses ({PAGE_LOSS}): '
-               + (f'the rule approves NOTHING: the versions compared are not those the counts were made for ({rec["pinned"] or "none"}'
-                  f'): {"; ".join(d)}; {rec["would"]} sources and queue entries would pass the rule otherwise' if d else
+               + (f'the rule approves NOTHING: the list is not of what is served ({rec["pinned"] or "none"}): {"; ".join(d)}; '
+                  f'{len(rec["meets"])} sources and queue entries meet its other conditions' if rec['served_differs'] else
                   f'{sum(rec["approved"].values())} sources approved (' + (', '.join(f'{k} {v}' for k, v in rec['approved'].items())
                                                                            or 'none')
-                  + f'), the versions compared are those of {rec["pinned"]}')
+                  + f') by the list {rec["pinned"]}, ' + ('of the same two versions' if not d else 'made for another new version: '
+                                                          + '; '.join(d)))
                + f'; {len(rec["refused"])} refused')
+    out.append(f'  BEYOND THE LIST, refused: {len(rec["beyond"])}')
+    out += ['  ' + x for x in rec['beyond']]
+    if rec['unlisted']:
+        out.append(f'  no list is of what is served: {len(rec["unlisted"])} page rows lose detections without an approval of '
+                   'their own; a source that is lost needs its own approval, a row that stays is only named here')
+        out += ['  ' + x for x in rec['unlisted']]
     for L, v in rec['versions']['appended'].items():
         out.append(f'  not in the counts: {L}, {len(v)} nights appended since ({", ".join(f"{n} {k} rows" for n, k in v.items())})')
     for S in 'IV':
@@ -363,9 +453,9 @@ def describe(rec):
         by = collections.Counter()
         for (S_, row), v in ls.rows.items():
             if S_ == S and ls.disappears((S, row)):
-                src = {SR.source_key(S, b, x) for b, m in v for x in _served_sources(ls, S, b, m)}
+                src = {SR.source_key(S, b, x) for b, m in v for x in ls.was[(S, b)].get(m, ())}
                 by['named entries and earlier rules' if all(k in ls.approved for k in src) else
-                   'the rule' if not d and not any(rec['refused'].get(k) for k in src) else 'NOTHING'] += 1
+                   'the rule' if not rec['served_differs'] and not any(rec['refused'].get(k) for k in src) else 'NOTHING'] += 1
         out.append(f'  Stokes {S}: {c["disappear"]} page rows disappear, approved by ' + (', '.join(
             f'{k} {v}' for k, v in sorted(by.items())) or 'none') + f'; {c["fewer"]} stay with fewer detections; {c["detections"]} '
             f'detections leave the main page')
@@ -389,7 +479,7 @@ def describe(rec):
                f'{len(lab)}' + ''.join(f'; Stokes {S} {row} ({", ".join(sorted(ls.labels[(S, row)]))}' + ('' if ls.disappears((S, row))
                                        else ', on the main page') + ')' for S, row in lab))
     real = [x for x in ls.unplaced if x[2] in REAL_VERDICTS]
-    out.append(f'  labels whose name no served page row has and whose stored position names none either (not compared): '
+    out.append(f'  labels whose name no served page row has, and neither their detections nor their stored position name one: '
                f'{len(ls.unplaced)}, {len(real)} of them real, probably-real or lean-real' + ''.join(
                    f'; Stokes {S} {name} ({v}, {j}; ' + (f'nearest page row {near["position_row"]}, {near["sep_arcmin"]} arcmin)'
                                                          if near else 'no page row near)') for S, name, v, j, near in real))
@@ -405,24 +495,27 @@ def describe(rec):
     return out
 
 
-def _served_sources(ls, S, band, m):
-    if not hasattr(ls, 'was'):
-        ls.was = holders(ls.served)
-    return ls.was[(S, band)].get(m, ())
-
-
 def _list(d):
     return ', '.join(f'{k} {v}' for k, v in d.items()) or 'none'
 
 
 # ---- a new record --------------------------------------------------------------------------------------------------------
 def record_text(rec, made):
-    """The record's file: what the versions compared are, the counts and the list of page rows that disappear."""
-    v = rec['versions']
-    head = dict(what='the page losses of the 10-minute switch (lib/serve/tenmin_page_losses): the versions compared, the counts and '
-                     'the page rows that disappear with their cause', ruling=RULING, made=made, served=v['served'], new=v['new'],
-                nights=v['nights'], counts=rec['counts'], rows=rec['rows'])
-    return json.dumps(head, indent=1, sort_keys=True) + '\n'
+    """The record's file: what the versions compared are, the counts, the page rows that disappear with their cause, every
+    page row's lost detections by cause (one row per line), and the sources of the multiples pages the rule approves."""
+    v, ls = rec['versions'], rec['losses']
+    head = dict(what='the page losses of the 10-minute switch (lib/serve/tenmin_page_losses): the versions compared, the counts, the '
+                     'page rows that disappear with their cause, the detections each page row loses by cause, and the sources '
+                     'of the multiples pages that leave them by the rule', ruling=RULING, made=made, served=v['served'],
+                new=v['new'], nights=v['nights'], counts=rec['counts'], rows=rec['rows'],
+                multiples=[k for k in rec['meets'] if SR.key_parts(k)[0].endswith('_multi')], lost='LOST')
+    lost = {S: {} for S in 'IV'}
+    for (S, row), ms in sorted(ls.rows.items()):
+        for (_b, m), (cause, _t, _ok) in sorted(ms.items(), key=lambda x: x[0][1]):
+            lost[S].setdefault(row, {}).setdefault(cause, []).append(m)
+    text = ',\n'.join(f'  "{S}": {{\n' + ',\n'.join(f'   {json.dumps(row)}: {json.dumps(x, sort_keys=True)}'
+                                                  for row, x in lost[S].items()) + '\n  }' for S in 'IV')
+    return json.dumps(head, indent=1, sort_keys=True).replace('"LOST"', '{\n' + text + '\n }') + '\n'
 
 
 def write_record(a, out, made):

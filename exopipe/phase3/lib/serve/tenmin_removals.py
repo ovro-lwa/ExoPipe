@@ -1055,8 +1055,9 @@ def one_left_by_rule(result, approved, want, by_rule, why, served, new, run, can
     (3) a source of the same Stokes and band holds that one on the new version's main page: its survivors file and its
     queue; (4) two or more left are a GROUPING LOSS, refused under that name; (5) a page row with one of Gregg's labels
     REAL_VERDICTS (the journals of the main and the multiples page, on their page rows as PL.placed finds them: by name, a
-    renamed row's by the label's stored position; a label that several served rows may own counts for each, one that several
-    new rows may own for none) goes on as a main-page row that holds such a label. ``served``/``new``: read_state (``new`` translated); ``cand_of``: {served cand_id: the version's own}."""
+    renamed row's by the detections it was given on, else by its stored position; a label that several served rows may own
+    counts for each, one that several new rows may own for none) goes on as a main-page row that holds such a label.
+    ``served``/``new``: read_state (``new`` translated); ``cand_of``: {served cand_id: the version's own}."""
     in_new, queue = new['rows'].get('master_catalog.csv', set()), {cat: name for name, cat in LAYOUT.queues}
     tests, journals, passed, refused = SinglesTests(run), {}, [], []
 
@@ -1264,6 +1265,11 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
                           f'without an approved entry, or an approval names nothing served (catalog_conform.'
                           f'APPROVED_SERVED_REMOVALS(_FILES) of run {SR.run_label(label)}: run label, served cand_id or '
                           f'source key, ruling ID) - not sealed, not switched:\n' + '\n'.join(lines))
+        beyond = a['page_losses']['beyond']
+        if beyond:
+            raise Refusal(f'served_removals_approved: the version {run} takes more off the pages of {a["served_run"]} than the '
+                          f'list of losses Gregg accepted (serve.SUBLST_REMOVALS_RECORD), or loses detections beside a label '
+                          f'without a page row - not sealed, not switched:\n' + '\n'.join(beyond + lines))
         check.lines = lines
         check.omission = dict(record=a['omission'], rows=len(a['by_rule']['rows']), sources=len(a['by_rule']['sources']),
                               per_lst_band_stokes={' '.join(k): v for k, v in sorted(a['by_rule']['cells'].items())})
@@ -1292,7 +1298,8 @@ def describe(U, served_run, run, entries, label=LABEL, checked=None, radius=None
     res, approved = a['result'], a['approved']
     verdict = ('REFUSES (ambiguous match)' if a['match']['ambiguous'] else
                'REFUSES (reason check)' if a['failures'] else
-               'REFUSES (unapproved loss or stale approval)' if SR.refuses(res, approved) else 'passes')
+               'REFUSES (unapproved loss or stale approval)' if SR.refuses(res, approved) else
+               'REFUSES (page losses beyond the accepted list)' if a['page_losses']['beyond'] else 'passes')
     return ([f'served removals against {a["served_run"]}: the switch {verdict}; {len(res["rows"])} rows, '
              f'{len(res["sources"])} sources, {len(res["queues"])} queue entries no longer served'] + a['failures']
             + a['lines'])

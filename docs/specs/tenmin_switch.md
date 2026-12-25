@@ -340,16 +340,18 @@ input changed during the copy, the directories are in place without a finished r
 The key writes a catalog directory only from absent, or resumes one that it wrote itself. It never writes over a placed one.
 
 The command starts from an absent directory: preflight makes it (until 2026-12-25 it stopped there with an error, because the
-parent check runs in that directory).
+parent check runs in that directory). When preflight refuses, it takes the directory away again if it is still empty: step 5
+places a staged build only where the production path is absent.
 
 **What a commit does to staged builds.** Every build is made again after the Stokes V cells are searched under their size
 limits, so the catalog's code may change until the first of those builds starts, and not from then until step 12 is done. The
-three corrections of 2026-12-25 are of that interval:
+corrections of 2026-12-25 are of that interval:
 
 | Correction | File | Counted as the catalog's code (Code, above)? | Changes a build's content? |
 |---|---|---|---|
-| preflight makes the build's directory | lib/catalog/tier_sublst.py | yes, all nine stages' records name it: voids every staged build made before it, and the control of 2026-12-23 | no |
-| a repeated per-hour stack unit stands although the stacking script was edited since | lib/masters/tier_sublst.py | yes, eight of the nine stages' records name it (not preflight's): voids them as well | no: per-hour chain only |
+| preflight makes the build's directory, and removes it when it refuses and it is still empty | lib/catalog/tier_sublst.py | yes, all nine stages' records name it: voids every staged build made before it, and the control of 2026-12-23 | no |
+| a repeated per-hour stack unit stands although the stacking script was edited since; the message names it | lib/masters/tier_sublst.py | yes, eight of the nine stages' records name it (not preflight's): voids them as well | no: per-hour chain only |
+| a label is placed by its detections, else by the chance of a coincidence at its position | lib/catalog/grouping_stage.py | yes, all nine stages' records name it: voids them as well | no: the serving's label carry only |
 | a repeated per-hour alignment unit does not stand when a window stack is newer than its log or its residuals | lib/flow/sublst_nonmember_refine.py | no: no stage's record names it | no: per-hour chain only |
 
 "Voids" means that step 5 refuses the build until a new control, built at the new commit, is equal to its staged build.
@@ -585,8 +587,8 @@ its lost detections, the one left, its row on the main page and its label:
 4. if Gregg labeled the source real, probably-real or lean-real, the main page's row holds such a label. The gate reads the
    journals of the main and the multiples pages (judgements_I, judgements_V and their _multi). It does not read the two
    journals of the false-positive samples (judgements_fpsample_*); the rule for page losses, below, does. A label is stored
-   under the name the row had when he gave it. If no row has that name now, it counts for the row at its stored position, by the
-   criterion of the carry below: for each of them when it fits several served rows, for none when it fits several new ones.
+   under the name the row had when he gave it. If no row has that name now, it counts for the row that the carry below finds, by
+   its detections or by its position: for each of them when several served rows are possible, for none when several new ones are.
 
 The new version groups its detections by the design-B rule, which the served version does not. Served sources whose
 detections meet the tests for singles under that rule disappear or keep fewer detections. Gregg accepted the rows removed so on
@@ -604,15 +606,27 @@ entry of its own, when all of these hold:
    the new search's refusal of that night and band. A detection approved by name for its own cause counts too (on the main pages
    needed for one source, J1950+1537, Stokes V, 41 MHz). The lost catalog row itself still needs its own approval;
 2. no page row with a label real, probably-real or lean-real disappears, on the main or the multiples page. All journals are
-   read, the false-positive samples' too. A label under an older name of a row counts for the row at its stored position, and for
-   each when it fits several. The report names the real-type labels that fit no row;
-3. the versions compared are those the counts were made for: the sha256 of what is served, and of the new catalog's rows per
-   LST and Stokes, equal the committed record (config/approvals/tenmin_page_losses_20261224.json, pinned in
-   `serve.SUBLST_REMOVALS_RECORD`). Nights appended since are named and left out of the comparison. If one sha256 differs, the
-   rule approves nothing and says which LST and Stokes changed.
+   read, the false-positive samples' too. A label under an older name of a row counts for the row that the carry below finds, and
+   for each when several are possible. The report names the real-type labels that find no row;
+3. the loss is on the list Gregg accepted, the committed record (config/approvals/tenmin_page_losses_20261224.json, pinned in
+   `serve.SUBLST_REMOVALS_RECORD`): the 412 Stokes I and 199 Stokes V page rows that disappear, each with its cause, and every
+   detection that any page row loses, with its cause. A source that leaves a multiples page must be named in the record too: it
+   lists the 1,554 Stokes I and 269 Stokes V ones that this rule passed on that version (the refactor chat's rule, not part of
+   his 611 rows). The sha256 of what is served must equal the record's, or the rule approves nothing.
+
+**What is not on the list refuses**, whatever is approved source by source, and is named with its detections and causes. That is
+a page row that disappears though the list has it stay, a page row that loses a detection the list does not have (the 1,215 and
+122 rows that stay with fewer detections are recorded with each lost detection), and one lost by another cause. The builds made
+after the Stokes V searches will differ from the version counted. The report then names each LST and Stokes whose rows differ,
+the listed losses still pass, and the lines under BEYOND THE LIST are the question for Gregg. Only his word makes the list
+longer. A loss approved by an entry or another rule is not counted. The list is of the version served on 2026-12-24: at each later
+switch, a night's too, it no longer applies; a lost source then needs its own approval, and a page row that stays with fewer
+detections is named in the report and does not refuse. A real, probably-real or lean-real label that finds no page
+row refuses the switch as well when the nearest page row, within one beam of that row's band, loses a detection or leaves the
+multiples page: the label may be that row's.
 
 The report gives the counts per Stokes and cause, and names each page row that disappears now but not in the record, or the
-reverse, or by another cause. A row that differs while the versions are the same still passes when 1 and 2 hold: read that list.
+reverse, or by another cause.
 It also names every labeled row that loses a detection. On the version of 2026-12-24 there are 71, all but 7 of which stay; 9 are
 real, probably-real or lean-real, and all 9 stay: J0205+6449, J0409+4640, J0953+0755, J1315+1930, J1810+1743, J1937-0016,
 J1942+1027, J2000+2049 and J2215+5135, all Stokes I.
@@ -692,12 +706,22 @@ identical residual frames. The new search found 3,106 Stokes V rows of these 66 
 have the same S/N, and so have all 5,585 rows of the other 96 cells, which were searched with the present mask.
 
 Gregg's labels are carried to the new rows when the build is placed, before the gate runs. A label is stored under the name the
-row had when he gave it. If the served page has no row of that name any more, the label is placed on the page row at its
-stored position: one band row of that page row has a probability of at least 0.97 of being the same source and lies within
-4 standard deviations, the grouping's own criterion. The record holds no position error, so the label takes that of the row it
-is compared with. The nearest page row always counts as a candidate. Of two labels of one row the later one is carried.
-carry_report.csv beside each journal gives for each such label the row, the separation, the percentile, the probability of
-one source and that of a chance coincidence. A label that fits no page row, or more than one, is listed there and not carried.
+row had when he gave it. If the served page has no row of that name any more, the label is placed in this order:
+
+1. **By its detections.** An earlier served version, still on disk, has a page row of the label's name at exactly its stored
+   position: the label was given on the detections of that row. It goes to the page row that holds most of them; two rows that
+   hold equally many make it ambiguous.
+2. **By its position**, when no earlier version has that row or no page row holds any of its detections. The stored position is a
+   copy of the row's own coordinate, not a second measurement. So a page row at exactly that position is the label's row.
+   Otherwise it is a page row with a band row within 4 standard deviations (the grouping's own limit) at whose offset an
+   unrelated row would lie by chance with a probability of at most 0.003 (`serve.LABEL_CHANCE_MAX`, the refactor chat's
+   decision of 2026-12-25). Until then a probability of at least 0.97 of being one source was asked for; where catalog rows are
+   dense, as at 23 MHz, even a label at zero offset did not reach it. The label takes the position error of the row it is
+   compared with. The nearest page row always counts as a candidate when any row passes, and two rows make it ambiguous.
+
+Of two labels of one row the later one is carried. carry_report.csv beside each journal gives for each such label the row, how
+many of its detections the row holds, the separation, the percentile, the probability of one source and that of a chance
+coincidence. A label that finds no page row, or more than one, is listed there and not carried.
 
 The step refuses before anything is placed when a real, probably-real or lean-real label reaches no row of the new version or
 is ambiguous. The refusal names the label's row, each detection of that row with the reason it left (its night is excluded, an

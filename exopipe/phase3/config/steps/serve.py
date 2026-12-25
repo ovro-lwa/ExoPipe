@@ -39,7 +39,8 @@ class serve(_Section):
                       'SUBLST_REMOVALS_MATCH_ARCMIN', 'SUBLST_REMOVALS_MATCH_PIXELS',   # the 10-minute served-removals
                       'SUBLST_REMOVALS_GRID_FILE',                                      # gate's match (tenmin_removals),
                       'SUBLST_REMOVALS_FILES', 'SUBLST_REMOVALS_REASON_CHECKED',        # its approvals since 2026-12-25 and
-                      'SUBLST_REMOVALS_RECORD')                                         # the counts its rule was accepted for
+                      'SUBLST_REMOVALS_RECORD',                                         # the losses its rule was accepted for
+                      'LABEL_CHANCE_MAX')                           # how a label of a renamed page row finds its row
 
     # ---- served runs (production product roots, from config.paths; PROTECTED) ----------------------------------------
     RUN_ROOT_KEY = {'deep': 'TRANSIENTS_ROOT',        # /data07/gh/phase3/transients; p3s3_serve_stokes.sh:9
@@ -114,11 +115,16 @@ class serve(_Section):
         'R-PULSAR-SOURCE-CONSISTENCY-KEEP-REAL-REMOVE-BACKGROUND': 'per entry',
         'R-PULSAR-TABLE-EXEMPTION-PULSAR-MUST-BE-THE-PARENT': 'per entry'}
     # the record of the counts Gregg accepted with answer 5 of 2026-12-25 (lib/serve/tenmin_page_losses): what is served, the new
-    # catalogs by LST and Stokes (24 LSTs; 13h 14h 15h 16h 18h 19h 20h 21h 23h searched again), the counts and the page rows that
-    # disappear. The gate's rule for page losses holds for exactly these versions. Builds made again need a new record: made by
-    # that module, its differences from this one read, committed with its sha256
+    # catalogs by LST and Stokes (24 LSTs; 13h 14h 15h 16h 18h 19h 20h 21h 23h searched again), the counts, the page rows that
+    # disappear, the detections that every row loses with their causes, and the sources that leave the multiples pages by the
+    # rule. The gate refuses every loss that is not in this list, also of builds made again. A longer list is Gregg's decision:
+    # then a record of the new version, made by that module, is committed here with its sha256
     SUBLST_REMOVALS_RECORD = ('approvals/tenmin_page_losses_20261224.json',
-                              'c335ce620207b9d4d020b6ef41fe845cf710b88dc1f17e7aaf00154cc7f68e8c')
+                              'd18316448115eb1bfafaa3b8836a594066134318bb015514af7a999459ab892f')
+    # Gregg's label under a name that no page row has now (grouping_stage.rows_at) goes to the row that holds the detections it
+    # was given on; where those are not known, to the row at its stored position within the grouping's 4 sigma, when an unrelated
+    # row lies as near with at most this probability (the refactor chat 2026-12-25)
+    LABEL_CHANCE_MAX = 0.003
     # ---- run versions and the pointer (lib/serve/versions.py; plan/CUTOVER_REMAINING_20261124.md row 8, CUTOVER_READINESS.md:
     # 333-344): a served run U is a symbolic link to <dir>/<name><RUN_VERSIONS_SUFFIX>/<vid>/<name>, switched by one atomic rename
     # once the new version is sealed; the sub-LST swap places its build as a new version (production instead renames U to
@@ -680,9 +686,9 @@ class serve(_Section):
                        '# tiers: {counts} (one page per Stokes, Gregg 2026-09-06)'),   # p3s3_serve_multiples.sh:64-65,77
         # the deep main page's multiples chain (lib/serve/retired.py chain_queue; its first line is deep_multi's)
         'deep_chain': '# selection: MULTIPLES CHAIN - every multiple of the one multiples rule on this page, in queue order',
-        # the 10-minute tier's first section under the one multiples rule (lib/serve/queues.sublst_multiples)
-        'sublst_multiples': '# selection: MULTI-INTEGRATION - every multiple of the one multiples rule with detections in '
-                            'two 10-minute windows on the main page (SNR-sorted)',
+        # the 10-minute tier's first section when the grouping's flag decides what a multiple is (lib/serve/queues.sublst_multiples)
+        'sublst_multiples': '# selection: MULTI-INTEGRATION - every source that the grouping joined from two or more detections, '
+                            'with two different 10-minute windows of its group on the main page (SNR-sorted)',
         'sublst_multi_marker': '# selection: MULTI-INTEGRATION'}   # sublst_cumulative.sh:79
     # The review_dir merge into the union survivors belongs to `pages` (decision 6, group 12): deep views READ the merged
     # union and refuse when the merge is absent or older than a page index (views.deep_merge_current); the sub-LST cumulative

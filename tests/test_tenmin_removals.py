@@ -163,8 +163,12 @@ def make_run(d, rows, sources, queues):
     for (sub, band), xs in by.items():
         write_csv(f'{d}/{sub}/{band}_sources_survivors.csv', SURV,
                   [surv_row(s, band, m, {r['cand_id']: r for r in rows}) for s, m in xs])
-        write_csv(f'{d}/{sub}/{band}_source_members.csv', ['source_id', 'band', 'cand_id'],
-                  [{'source_id': s, 'band': band, 'cand_id': c} for s, m in xs for c in m])
+        at = {r['cand_id']: r for r in rows}
+        write_csv(f'{d}/{sub}/{band}_source_members.csv',
+                  ['source_id', 'band', 'cand_id', 'det_lst', 'det_date', 'det_ra', 'det_dec'],
+                  [{'source_id': s, 'band': band, 'cand_id': c, **({'det_' + k: at[c][n] for k, n in (
+                      ('lst', 'lst'), ('date', 'date'), ('ra', 'peak_ra'), ('dec', 'peak_dec'))} if c in at else {})}
+                   for s, m in xs for c in m])
     for q, ids in queues.items():
         write(f'{d}/judgements/{q}', '# selection\n' + ''.join(i + '\n' for i in ids))
     return d
