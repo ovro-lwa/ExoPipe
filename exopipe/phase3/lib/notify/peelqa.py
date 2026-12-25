@@ -17,8 +17,11 @@ NOTE = ('<p><small>The diffractive scale is the distance between two antennas ov
         'function (the mean square of that difference) at 1 km and 60 MHz, and the slope is the power of the distance it grows '
         'with (5/3 = 1.67 for Kolmogorov turbulence). The scale is D(1 km) extrapolated with the slope, so an uncertain slope '
         'makes it uncertain without bound: the last row holds the slope at {beta} instead, and no error is computed for it. '
+        '&ldquo;Extrapolated&rdquo; marks a scale longer than the longest baselines ({array:.1f} km): the power law measured '
+        'inside the array, carried beyond it. '
         'Errors are 1 sigma, from leaving out one 10-minute block at a time and widened as calibrated on synthetic hours. '
-        'Percentile: among the processed hours measured this way, 0 = the calmest, 100 = the most disturbed{refits}.</small></p>\n')
+        'Percentile: among the processed hours measured this way, 0 = the calmest, 100 = the most disturbed{refits}; a lower '
+        'limit is not a measurement, and is neither ranked nor counted.</small></p>\n')
 BY_HAND = 'To measure the hour by hand: <code>exopipe3 peelqa --epochs {item}</code>.'
 POPULATION_FORMAT = 2       # of an hour's line in the population file (_entry): a line of another one is made again
 # the three rows: the key in the population file, and its title
@@ -164,6 +167,27 @@ def _pm(v, k, err, fmt):
     return num(v.get(k), fmt) + (f' &plusmn; {num(e, fmt)}' if e is not None else '')
 
 
+def _scale(v, mhz, limit=None):
+    """The table cell of a diffractive scale at 60 or 150 MHz: the value with its error, or the lower limit; marked where it is
+    longer than the array."""
+    from exopipe.phase1 import diffractive_scale as ds
+    k = f'r_diff_{mhz}MHz'
+    m = v.get(k + '_m') if limit is None else limit[k + '_lower_m']
+    cell = f'&ge; {num(m, ",.0f")}' if limit else _pm(v, k + '_m', k + '_err_widened_jackknife_m', ',.0f')
+    return cell + (' (extrapolated)' if ds.extrapolated(m) else '')
+
+
+def _limit_text(x, d):
+    """The sentences on an hour whose headline is a lower limit."""
+    h = d['headline']
+    failing = '; '.join(f'{n}: {", ".join(b)}' for n, b in h['data_problem_subbands'].items() if b)
+    return (f'<b>A lower limit, not a measurement</b>: toward {esc(x["source"])} (mean elevation {x["elevation_mean_deg"]:.0f} deg) '
+            f'the diffractive scale at 60 MHz was at least {x["r_diff_60MHz_lower_m"]:,.0f} m ({x["confidence"]:.0%} confidence). It '
+            f'comes from the phase structure at {esc(x["subband"])} with its noise left in, which can only be larger than the '
+            f'ionosphere\'s own. Why there is no measured value: {_quote(h["no_value_status"])}'
+            + (f' (failing: {_quote(failing)})' if failing else '') + '.')
+
+
 def _exclusions(item, d, own, pop):
     """([the sentences on data_decisions.csv], the hour's line and the population, with each hour's exclusion as the list has it
     now, not as it was when the hour was measured, [the subbands that the fit holds and the list excludes now])."""
@@ -203,8 +227,10 @@ def _values(item, rec, pop, CFG):
     excluded, own, pop, late = _exclusions(item, d, _entry(rec), pop)
     if late:                                        # an excluded cell gives no number (data_decisions.csv is absolute)
         return '<p>' + ' '.join(excluded) + '</p>\n'
-    out = []
-    if d['refit']:
+    out, x40 = [], h.get('lower_limit')                         # (a record of an older version of the tool has no such key)
+    if x40:
+        out.append(_limit_text(x40, d))
+    elif d['refit']:
         left = '; '.join(f'{", ".join(b)} for {n}' for n, b in h['subbands_left_out'].items() if b)
         out.append(f'<b>This is a refit</b>: {_quote(d["status"])}. The fit leaves out {_quote(left)}.')
     else:
@@ -215,19 +241,21 @@ def _values(item, rec, pop, CFG):
     a, x = d['all_subbands'], d['fixed_slope']
     if a['status'] != 'measured':
         out.append('The fit over all subbands gives no measurement.')
-    rows = [('above_40MHz', h, h.get('sources')), ('all_subbands', a, a['sources']),
+    rows = [('above_40MHz', h, [x40['source']] if x40 else h.get('sources')), ('all_subbands', a, a['sources']),
             ('fixed_slope', dict(x, beta=None), a['sources'])]
     titles = {k: t.format(beta=ds.FIXED_BETA) for k, t in FITS}
+
+    def lim(r):
+        return x40 if r[0] == 'above_40MHz' else None
     if d['refit']:
         titles['above_40MHz'] += ' (refit without the highest)'
     tab = table([('fit', lambda r: esc(titles[r[0]])), ('sources', lambda r: esc(', '.join(r[2] or [])) or '&ndash;'),
-                 ('diffractive scale, 60 MHz (m)', lambda r: _pm(r[1], 'r_diff_60MHz_m', 'r_diff_60MHz_err_widened_jackknife_m', ',.0f')),
-                 ('diffractive scale, 150 MHz (m)', lambda r: _pm(r[1], 'r_diff_150MHz_m', 'r_diff_150MHz_err_widened_jackknife_m',
-                                                                  ',.0f')),
+                 ('diffractive scale, 60 MHz (m)', lambda r: _scale(r[1], 60, lim(r))),
+                 ('diffractive scale, 150 MHz (m)', lambda r: _scale(r[1], 150, lim(r))),
                  ('slope', lambda r: _pm(r[1], 'beta', 'beta_err_widened_jackknife', '.2f')),
-                 ('D(1 km, 60 MHz) (rad\u00b2)', lambda r: _pm(r[1], 'D1km_60MHz_vertical_rad2',
-                                                              'D1km_60MHz_vertical_err_widened_jackknife_rad2', '.2g')),
-                 ('percentile', lambda r: percentile(r[0], own, pop, refits))], rows)
+                 ('D(1 km, 60 MHz) (rad\u00b2)', lambda r: f'&le; {num(x40["D1km_60MHz_vertical_upper_rad2"], ".2g")}' if lim(r) else
+                  _pm(r[1], 'D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_widened_jackknife_rad2', '.2g')),
+                 ('percentile', lambda r: 'not ranked: a lower limit' if lim(r) else percentile(r[0], own, pop, refits))], rows)
     lb = d['low_band_excess']
     low = (f'Low-band excess: {num(lb["ratio"], ".1f")}, the phase structure of {esc(lb["source"])} at '
            f'{_span(ds.LOW_BAND_EXCESS_LOW)} divided by that at {_span(ds.LOW_BAND_EXCESS_REFERENCE)}, at baselines near '
@@ -236,7 +264,7 @@ def _values(item, rec, pop, CFG):
            f'Low-band excess: not measured ({_quote(lb.get("reason") or "no value")}).')
     out += excluded
     return '<p>' + ' '.join(out) + '</p>\n' + tab + f'\n<p>{low}</p>\n' + NOTE.format(
-        beta=ds.FIXED_BETA, refits='' if refits else '; a refit is not ranked and not counted')
+        beta=ds.FIXED_BETA, array=ds.BIN_MAX_M / 1e3, refits='' if refits else '; a refit is not ranked and not counted')
 
 
 def _none(rec):
