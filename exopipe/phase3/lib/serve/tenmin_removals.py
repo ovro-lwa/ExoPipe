@@ -1054,8 +1054,9 @@ def one_left_by_rule(result, approved, want, by_rule, why, served, new, run, can
     own cause (``want``: causes, checked against ``why``; or the deep-omission rule, ``by_rule``); (2) exactly one is left;
     (3) a source of the same Stokes and band holds that one on the new version's main page: its survivors file and its
     queue; (4) two or more left are a GROUPING LOSS, refused under that name; (5) a page row with one of Gregg's labels
-    REAL_VERDICTS (the journals of the main and the multiples page, by the row's id) goes on as a main-page row that holds
-    such a label. ``served``/``new``: read_state (``new`` translated); ``cand_of``: {served cand_id: the version's own}."""
+    REAL_VERDICTS (the journals of the main and the multiples page, on their page rows as PL.placed finds them: by name, a
+    renamed row's by the label's stored position; a label that several served rows may own counts for each, one that several
+    new rows may own for none) goes on as a main-page row that holds such a label. ``served``/``new``: read_state (``new`` translated); ``cand_of``: {served cand_id: the version's own}."""
     in_new, queue = new['rows'].get('master_catalog.csv', set()), {cat: name for name, cat in LAYOUT.queues}
     tests, journals, passed, refused = SinglesTests(run), {}, [], []
 
@@ -1067,11 +1068,12 @@ def one_left_by_rule(result, approved, want, by_rule, why, served, new, run, can
                 out[(cat, band, m)].add((sid, s['identity'] or sid))
         return out
 
-    def label(root, page, row):
-        from exopipe.phase3.lib.catalog import grouping_stage as GS
-        if (root, page) not in journals:
-            journals[(root, page)] = GS._latest_state(os.path.join(root, f'judgements_{page}', 'judgements.jsonl'))
-        return (journals[(root, page)].get(row) or {}).get('judge_confidence', '')
+    def labels_of(root, S):
+        """The labels of the main and of the multiples page of ``root``, on their page rows (PL.placed)."""
+        if (root, S) not in journals:
+            journals[(root, S)] = PL.placed(root, S, [os.path.join(root, name.format(S=S), 'judgements.jsonl')
+                                                      for name in PL.JOURNALS[:2]])
+        return journals[(root, S)]
     was, now = rows_of(served), rows_of(new)
     for s in result['sources']:
         cat, band, members = s['catalog'], s['band'], s['members']
@@ -1097,19 +1099,21 @@ def one_left_by_rule(result, approved, want, by_rule, why, served, new, run, can
         elif at and not pages:
             bad.append(f'the main page\'s queue {queue[S]} does not name its source {at[0][0]} of {band}')
         rows = {s['identity'] or s['source_id']}.union(*({r for _sid, r in was[(S, band, m)]} for m in members))
-        labels = sorted({(row, v) for row in rows for page in (S, cat) for v in [label(served['run'], page, row)] if v})
-        real = [f'{v} on {row}' for row, v in labels if v in REAL_VERDICTS]
+        labels = sorted({(row, v, PL.stored_as(row, name, sure)) for on, _off in labels_of(served['run'], S)
+                         for row, v, name, sure in on if row in rows})
+        real = [f'{v} on {row}{stored}' for row, v, stored in labels if v in REAL_VERDICTS]
         if real and at:
-            v = label(run, S, at[0][1])
+            on, off = labels_of(run, S)[0]
+            v = next((v for row, v, _name, sure in on if sure and row == at[0][1]), '')
             if v not in REAL_VERDICTS:
                 bad.append(f'Gregg\'s label ({", ".join(real)}) is not on the new page row {at[0][1]}, which holds '
-                           + (v or 'no label') + ('' if journals[(run, S)] else ' (the version has no label journal yet: '
+                           + (v or 'no label') + ('' if on or off else ' (the version has no label journal yet: '
                                                                                 'the swap carries the labels into it)'))
         (refused if bad else passed).append({
             'key': s['key'], 'stokes': S, 'lst': '+'.join(sorted({m.split('_')[1] for m in left})), 'before': len(members),
             'lost': [f'{m} ({why.get(m, ("none", ""))[0]}; {approved.get(m) or by_rule.get(m) or "NOT APPROVED"})'
                      for m in gone], 'left': left, 'row': at[0][1] if at else '', 'pages': pages,
-            'label': ', '.join(f'{v} on {row}' for row, v in labels), 'real': bool(real), 'why': bad})
+            'label': ', '.join(f'{v} on {row}{stored}' for row, v, stored in labels), 'real': bool(real), 'why': bad})
     return {r['key']: ONE_LEFT for r in passed}, {'passed': passed, 'refused': refused}
 
 

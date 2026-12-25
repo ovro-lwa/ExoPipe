@@ -136,6 +136,17 @@ def evidence(d, jobs='jobs', **k):
                                    search_floor=lambda L, b, S_: (25.0, 'the test search record')), **k))
 
 
+SURV = ['source_id', 'identity_id', 'band', 'ra', 'dec', 'pos_err_arcsec', 'best_snr', 'best_cand_id']
+
+
+def surv_row(sid, band, members, at, identity=None):
+    """A survivors row at its first detection's place (``at`` {cand_id: catalog row}; the source's name when none is in it)."""
+    c = next((m for m in members if m in at), None)
+    ra, dec = (at[c]['peak_ra'], at[c]['peak_dec']) if c else (15 * (int(sid[1:3]) + int(sid[3:5]) / 60), int(sid[5:8]))
+    return dict(source_id=sid, identity_id=sid if identity is None else identity, band=band, ra=ra, dec=dec, pos_err_arcsec=60.0,
+                best_snr=8.0, best_cand_id=c or (list(members) or [''])[0])
+
+
 def make_run(d, rows, sources, queues):
     """A 10-minute run: master_catalog.csv / selected_all.csv of ``rows``; frame_times.csv of their windows;
     ``sources`` {(cat dir, band, source_id): [cand_ids]}; ``queues`` {queue file: [page ids]}."""
@@ -150,8 +161,8 @@ def make_run(d, rows, sources, queues):
     for (sub, band, sid), mem in sources.items():
         by.setdefault((sub, band), []).append((sid, mem))
     for (sub, band), xs in by.items():
-        write_csv(f'{d}/{sub}/{band}_sources_survivors.csv', ['source_id', 'identity_id'],
-                  [{'source_id': s, 'identity_id': s} for s, _ in xs])
+        write_csv(f'{d}/{sub}/{band}_sources_survivors.csv', SURV,
+                  [surv_row(s, band, m, {r['cand_id']: r for r in rows}) for s, m in xs])
         write_csv(f'{d}/{sub}/{band}_source_members.csv', ['source_id', 'band', 'cand_id'],
                   [{'source_id': s, 'band': band, 'cand_id': c} for s, m in xs for c in m])
     for q, ids in queues.items():
@@ -1955,11 +1966,12 @@ def one_left_world(name, also=(), left=((NEW2, 110.0, 20.05),), page=((JN, 'V', 
     return d, N
 
 
-def label(run, page, source, verdict, action='classify'):
-    """One more line in the label journal judgements_<page> of ``run``."""
+def label(run, page, source, verdict, action='classify', at=None):
+    """One more line in the label journal judgements_<page> of ``run`` (``at``: its stored position, RA and Dec in deg)."""
     p = f'{run}/judgements_{page}/judgements.jsonl'
     old = open(p).read() if os.path.isfile(p) else ''
-    write(p, old + json.dumps(dict(action=action, scope='source', source_id=source, judge_confidence=verdict)) + '\n')
+    write(p, old + json.dumps(dict(dict(src_ra=str(at[0]), src_dec=str(at[1])) if at else {}, action=action, scope='source',
+                                   source_id=source, judge_confidence=verdict)) + '\n')
 
 
 def one_left_line(out, lines, key=MULTI):
@@ -2088,15 +2100,40 @@ def test_one_left_by_rule():
     label(f'{d}/Run_SLSTB', 'V', JO, '', action='retract')
     out, _ = judge(d, N, env)
     assert out[0] is True, out
+    #    a label stored under an older name of the row counts at its stored position, in the served journals and in the new one
+    older, near = 'J0719+2001', "Gregg's label (real on J0720+2000, stored as J0719+2001) is not on the new page row J0720+2003"
+    for page in ('V', 'V_multi'):
+        d, N = one_left_world('one_older_name')
+        label(f'{d}/Run_SLSTB', page, older, 'real', at=(110.0, 20.0))
+        refused('older name', d, N, env, near + ', which holds no label', f'label real on {JO}, stored as {older}')
+        label(N, 'V', 'J0721+2002', 'real', at=(110.0, 20.05))
+        assert judge(d, N, env)[0][0] is True, page
+    label(f'{d}/Run_SLSTB', page, JO, 'FP')                    # given later, on the row itself: the row holds this one
+    out, lines = judge(d, N, env)
+    assert out[0] is True and one_left_line(out, lines).endswith(f'; label FP on {JO}'), out
+    label(f'{d}/Run_SLSTB', 'V', 'J0640+3001', 'real', at=(100.0, 30.0))        # another row's: not this one's
+    out, lines = judge(d, N, env)
+    assert out[0] is True and one_left_line(out, lines).endswith(f'; label FP on {JO}'), out
+    #    ... of two rows it may belong to: each served one holds it, and none of the new ones
+    d, N = one_left_world('one_two_rows')
+    for run, sid, dec in ((f'{d}/Run_SLSTB', JO, 20.0), (N, JN, 20.05)):
+        p = f'{run}/source_catalogs_V/23MHz_sources_survivors.csv'
+        rows = [dict(r, ra=110.02, dec=dec) if r['source_id'] == 'J0640+3000' else r for r in csv.DictReader(open(p, newline=''))]
+        write_csv(p, SURV, rows)
+        label(run, 'V', older, 'real', at=(110.01, dec))
+    refused('two rows', d, N, env, f'real on {JO}, stored as {older}, one of several possible rows) is not on the new page row '
+                                   f'{JN}, which holds no label')
+    label(N, 'V', JN, 'real')
+    assert judge(d, N, env)[0][0] is True
     #    the page row is the identity of the served row, not the source's own name
     d, N = one_left_world('one_identity')
-    write_csv(f'{d}/Run_SLSTB/source_catalogs_V/23MHz_sources_survivors.csv', ['source_id', 'identity_id'],
-              [dict(source_id='J0640+3000', identity_id=''), dict(source_id=JO, identity_id='J0721+2001')])
+    write_csv(f'{d}/Run_SLSTB/source_catalogs_V/23MHz_sources_survivors.csv', SURV,
+              [surv_row('J0640+3000', '23MHz', (), {}, ''), surv_row(JO, '23MHz', (), {}, 'J0721+2001')])
     label(f'{d}/Run_SLSTB', 'V', 'J0721+2001', 'real')
     refused('identity', d, N, env, "Gregg's label (real on J0721+2001) is not on the new page row")
     #    and so is the new one: its label counts, a label under the new source's own name does not
-    write_csv(f'{N}/source_catalogs_V/23MHz_sources_survivors.csv', ['source_id', 'identity_id'],
-              [dict(source_id='J0640+3000', identity_id=''), dict(source_id=JN, identity_id='J0722+2002')])
+    write_csv(f'{N}/source_catalogs_V/23MHz_sources_survivors.csv', SURV,
+              [surv_row('J0640+3000', '23MHz', (), {}, ''), surv_row(JN, '23MHz', (), {}, 'J0722+2002')])
     label(N, 'V', JN, 'real')
     refused('new identity', d, N, env, 'is not on the new page row J0722+2002, which holds no label', 'main-page row J0722+2002')
     label(N, 'V', 'J0722+2002', 'real')

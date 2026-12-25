@@ -2,8 +2,8 @@
 
   1. a lost source passes when every detection it lost has a named test or limit (each of the three single-detection tests and
      of the four limits), and refuses by name for any other cause, a test without its record, or values on the wrong side;
-  2. a page row with a real-type label must not disappear (each journal); one that stays, or a row labeled otherwise, passes
-     and is named with every detection it loses;
+  2. a page row with a real-type label must not disappear (each journal; a label stored under an older name of the row counts
+     too); one that stays, or a row labeled otherwise, passes and is named with every detection it loses;
   3. the versions compared are those of the pinned record: another row, S/N, LST, served source, or no record, and the rule
      approves nothing; nights appended since are named and change nothing; a changed record file refuses;
   4. the multiples pages: what the rule approves, and the losses made by the grouping, refused by kind;
@@ -165,6 +165,33 @@ def test_labels():
             assert left(a) == (({KEY: kinds}, {KEY}) if kinds else ({}, set())), (journal, verdict, left(a))
             line = [x for x in a['lines'] if x.startswith(f'    Stokes I {SRC} [{verdict} (judgements_{journal})]: DISAPPEARS')]
             assert len(line) == 1 and all(c in line[0] for c in C[:2]), a['lines']
+    # stored under an older name of the row: it counts at its stored position; one given later on the row itself replaces it
+    older, U = 'J0759+1001', f'{d}/Run_SLSTB'
+    for journal in ('I', 'I_multi', 'fpsample_I_20261022'):
+        d, N = world('label', {SRC: C[:2]}, C[:2], {}, **STACKED)
+        W.label(U, journal, older, 'real', at=(120.0, 10.0))
+        a = assess(d, N)
+        assert left(a) == ({KEY: ['label']}, {KEY}), (journal, left(a))
+        assert any(x.startswith(f'    Stokes I {SRC} [real (judgements_{journal}, stored as {older})]: DISAPPEARS')
+                   for x in a['lines']), a['lines']
+        W.label(U, journal, SRC, 'FP')
+        assert left(assess(d, N)) == ({}, set()), journal
+        W.label(U, journal, older, 'lean-real', at=(120.0, 10.0))
+        assert left(assess(d, N)) == ({KEY: ['label']}, {KEY}), journal
+    # ... it counts for each of two rows it may belong to; one far from every row for none, and is named
+    d, N = world('label', {SRC: C[:2], 'J0802+1000': C[2:3]}, C[:3], {'J0802+1000': C[2:3]}, **STACKED)
+    rows = [W.surv_row(s, '23MHz', (C[0],), {}) for s in ('J0640+3000', SRC, 'J0802+1000')]
+    W.write_csv(f'{U}/{I}/23MHz_sources_survivors.csv', W.SURV, [*rows[:2], dict(rows[2], ra=120.02)])
+    W.label(U, 'I', older, 'real', at=(120.01, 10.0))
+    a = assess(d, N)
+    assert left(a) == ({KEY: ['label']}, {KEY}) and set(a['page_losses']['losses'].labels) == {('I', SRC), ('I', 'J0802+1000')}, a
+    W.label(U, 'I', older, '', action='retract')
+    W.label(U, 'I', older, 'real', at=(130.0, 10.0))
+    W.label(U, 'I', 'J0900+1001', 'FP', at=(135.0, 10.0))
+    a = assess(d, N)
+    assert left(a) == ({}, set()) and any('(not compared): 2, 1 of them real, probably-real or lean-real; Stokes I '
+                                          f'{older} (real, judgements_I; no page row near)' in x for x in a['lines']), a['lines']
+    d, N = world('label', {SRC: C[:2]}, C[:2], {}, **STACKED)
     W.label(f'{d}/Run_SLSTB', journal, SRC, 'real')                  # retracted: no label
     W.label(f'{d}/Run_SLSTB', journal, SRC, '', action='retract')
     assert left(assess(d, N)) == ({}, set())
@@ -208,7 +235,7 @@ def test_record():
         shutil.copytree(d, f'{d}_{change}')
         e, M = f'{d}_{change}', f'{d}_{change}/new'
         if change == 'served':
-            W.write_csv(f'{e}/Run_SLSTB/{IM}/23MHz_sources_survivors.csv', ['source_id', 'identity_id'], [(SRC, SRC)])
+            W.write_csv(f'{e}/Run_SLSTB/{IM}/23MHz_sources_survivors.csv', W.SURV, [W.surv_row(SRC, '23MHz', (), {})])
             W.write_csv(f'{e}/Run_SLSTB/{IM}/23MHz_source_members.csv', ['source_id', 'band', 'cand_id'], [(SRC, '23MHz', C[0])])
         else:
             rows = list(csv.DictReader(open(f'{M}/master_catalog.csv')))

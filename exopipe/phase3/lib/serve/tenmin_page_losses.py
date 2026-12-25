@@ -17,7 +17,9 @@ THE RULE (by_rule) approves a lost source, and its queue entry, that no entry an
       test would have no way to pass. The lost catalog ROWS are not approved here: each needs its own approval, as before;
   (b) its page row does not disappear with a label REAL_VERDICTS (real, probably-real, lean-real) in a journal of the main
       page, of the multiples page or of the false-positive samples (JOURNALS); a multiples page's row, the same for the
-      multiples page: it disappears when no source of the new multiples page holds a detection of it;
+      multiples page: it disappears when no source of the new multiples page holds a detection of it. A label belongs to the
+      page row of its name; one whose name no page row has any more (its row was renamed) to the row at its stored position,
+      and to each of them when several are possible (placed);
   (c) the two versions compared are those the counts were made for: the pinned record (serve.SUBLST_REMOVALS_RECORD) holds the
       sha256 of what is served, and of the new catalog's rows per LST and Stokes on the nights counted. Nights that are not in
       the record (appended since) are named and left out of the sha256. One sha256 that differs, an LST more or less, or no
@@ -85,18 +87,51 @@ def page_rows(state, multiples=False):
     return out
 
 
-def labels(run):
-    """{(Stokes, page row): {label: [journal]}}: the present labels of every journal of ``run`` (JOURNALS)."""
+def placed(run, S, paths):
+    """The present labels of the journal files ``paths`` of ``run``'s Stokes ``S`` pages, each on the page row it belongs to NOW:
+    for each file ([(page row, label, stored name, sure)], [(stored name, label, nearest)]). A label under the name of a page
+    row is that row's. One under a name that no page row has goes, as when a journal is carried to a new version, to the row
+    that grouping_stage.rows_at finds at its stored position (_placed_judgements: of several that meet on one row the last
+    given), with ``sure`` False on each row when it finds several; the second list holds those it finds no row for (``nearest``:
+    the fields of the nearest one)."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
-    out = collections.defaultdict(dict)
+    from exopipe.phase3.lib.serve import journals
+    dirs, have, out = journals._sublst_old_catalogs(run, S), None, []
+    for p in paths:
+        J, on, off = GS._latest_state(p), [], []
+        if J:
+            if have is None:
+                have = {GS._page_id(r) for d in dirs for r in GS._survivor_rows(d).values()}
+            with open(p) as f:
+                now, at, row_of, newest = GS._placed_judgements(f.readlines(), J, have, dirs)
+            for name, r in now.items():
+                v, (rows, near) = r.get('judge_confidence') or '', at.get(name, ([], {}))
+                if v and (name in have or name in newest):
+                    on.append((name, v, newest.get(name, name), True))
+                elif v:
+                    on += [(x['position_row'], v, name, False) for x in rows]
+                    off += [] if rows else [(name, v, near)]
+        out.append((on, off))
+    return out
+
+
+def labels(run):
+    """({(Stokes, page row): {label: [journal]}}, [(Stokes, stored name, label, journal, nearest)]): the present labels of every
+    journal of ``run`` (JOURNALS) on their page rows, and those without one (placed)."""
+    out, off = collections.defaultdict(dict), []
     for S in 'IV':
-        for name in JOURNALS:
-            for p in sorted(glob.glob(os.path.join(run, name.format(S=S), 'judgements.jsonl'))):
-                for row, r in GS._latest_state(p).items():
-                    v = r.get('judge_confidence') or ''
-                    if v:
-                        out[(S, row)].setdefault(v, []).append(os.path.basename(os.path.dirname(p)))
-    return dict(out)
+        paths = [p for name in JOURNALS for p in sorted(glob.glob(os.path.join(run, name.format(S=S), 'judgements.jsonl')))]
+        for p, (on, without) in zip(paths, placed(run, S, paths)):
+            j = os.path.basename(os.path.dirname(p))
+            for row, v, name, sure in on:
+                out[(S, row)].setdefault(v, []).append(j + stored_as(row, name, sure))
+            off += [(S, name, v, j, near) for name, v, near in without]
+    return dict(out), off
+
+
+def stored_as(row, name, sure):
+    """Text: under which name the label of the page row is stored, when it is not the row's own."""
+    return '' if name == row else f', stored as {name}' + ('' if sure else ', one of several possible rows')
 
 
 # ---- (c) the versions compared, and the pinned record ------------------------------------------------------------------
@@ -174,7 +209,7 @@ class Losses:
         self.result, self.served, self.new, self.why, self.approved = result, served, new, why, approved
         self.own, self.tests, self.back, self.memo = own, tests, back, {}
         self.in_new, self.main = new['rows'].get('master_catalog.csv', set()), holders(new)
-        self.labels = labels(served['run'])
+        self.labels, self.unplaced = labels(served['run'])
         self.rows = {k: {(b, m): self.cause(k[0], m) for b, m in v if not self.main[(k[0], b)].get(m)}
                      for k, v in page_rows(served).items()}
         self.rows = {k: v for k, v in self.rows.items() if v}
@@ -353,6 +388,11 @@ def describe(rec):
     out.append(f'  labeled rows of the multiples pages that leave them (no source of two or more holds a detection of them now): '
                f'{len(lab)}' + ''.join(f'; Stokes {S} {row} ({", ".join(sorted(ls.labels[(S, row)]))}' + ('' if ls.disappears((S, row))
                                        else ', on the main page') + ')' for S, row in lab))
+    real = [x for x in ls.unplaced if x[2] in REAL_VERDICTS]
+    out.append(f'  labels whose name no served page row has and whose stored position names none either (not compared): '
+               f'{len(ls.unplaced)}, {len(real)} of them real, probably-real or lean-real' + ''.join(
+                   f'; Stokes {S} {name} ({v}, {j}; ' + (f'nearest page row {near["position_row"]}, {near["sep_arcmin"]} arcmin)'
+                                                         if near else 'no page row near)') for S, name, v, j, near in real))
     kinds = collections.defaultdict(list)
     for key, bad in rec['refused'].items():
         for kind, text in bad:

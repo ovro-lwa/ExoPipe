@@ -574,7 +574,9 @@ its lost detections, the one left, its row on the main page and its label:
    of them removes it, that is a new loss: the gate refuses and names the detection, the test and its values;
 4. if Gregg labeled the source real, probably-real or lean-real, the main page's row holds such a label. The gate reads the
    journals of the main and the multiples pages (judgements_I, judgements_V and their _multi). It does not read the two
-   journals of the false-positive samples (judgements_fpsample_*); the rule for page losses, below, does.
+   journals of the false-positive samples (judgements_fpsample_*); the rule for page losses, below, does. A label is stored
+   under the name the row had when he gave it. If no row has that name now, it counts for the row at its stored position, by the
+   criterion of the carry below: for each of them when it fits several served rows, for none when it fits several new ones.
 
 The new version groups its detections by the design-B rule, which the served version does not. Served sources whose
 detections meet the tests for singles under that rule disappear or keep fewer detections. Gregg accepted the rows removed so on
@@ -592,7 +594,8 @@ entry of its own, when all of these hold:
    the new search's refusal of that night and band. A detection approved by name for its own cause counts too (on the main pages
    needed for one source, J1950+1537, Stokes V, 41 MHz). The lost catalog row itself still needs its own approval;
 2. no page row with a label real, probably-real or lean-real disappears, on the main or the multiples page. All journals are
-   read, the false-positive samples' too;
+   read, the false-positive samples' too. A label under an older name of a row counts for the row at its stored position, and for
+   each when it fits several. The report names the real-type labels that fit no row;
 3. the versions compared are those the counts were made for: the sha256 of what is served, and of the new catalog's rows per
    LST and Stokes, equal the committed record (config/approvals/tenmin_page_losses_20261224.json, pinned in
    `serve.SUBLST_REMOVALS_RECORD`). Nights appended since are named and left out of the comparison. If one sha256 differs, the
@@ -600,7 +603,7 @@ entry of its own, when all of these hold:
 
 The report gives the counts per Stokes and cause, and names each page row that disappears now but not in the record, or the
 reverse, or by another cause. A row that differs while the versions are the same still passes when 1 and 2 hold: read that list.
-It also names every labeled row that loses a detection. On the version of 2026-12-24 there are 68, all but 7 of which stay; 9 are
+It also names every labeled row that loses a detection. On the version of 2026-12-24 there are 71, all but 7 of which stay; 9 are
 real, probably-real or lean-real, and all 9 stay: J0205+6449, J0409+4640, J0953+0755, J1315+1930, J1810+1743, J1937-0016,
 J1942+1027, J2000+2049 and J2215+5135, all Stokes I.
 
