@@ -570,20 +570,23 @@ with one window left, and 13 and 16 names with two fits in one image.
 
 **Not approved: the gate refuses these until they are decided.**
 
-- The multiples pages. Gregg's question named the rows of the main pages only. On the version of 2026-12-24 the gate refuses 617
-  Stokes I and 101 Stokes V sources of the served multiples pages (a source here is a name in one band; 524 and 95 page rows). For
+- The multiples pages. Gregg's question named the rows of the main pages only. On the version of 2026-12-24 the gate refuses 607
+  Stokes I and 86 Stokes V sources of the served multiples pages (a source here is a name in one band; 515 and 80 page rows). For
   every one, each detection that left was removed by a named test, and the main page shows the others:
   - 575 and 80 are grouping losses, which the refactor chat ruled refused (2026-12-22): two or more detections are on the main
     page in different sources, and the new multiples page lacks at least one of them. The new grouping does not join them, by
     the rule approved on 2026-10-26. For no pair does the test between the two groups pass: the probability is below 0.85 (214 and
     23), or the groups lie more than 4 combined position errors apart (289 and 21), or both hold a detection of the same
     10-minute window, of which the grouping allows one per source (72 and 36).
-  - 10 and 15 have two detections left, which are two fits in one image.
   - 32 and 6 had one detection in their band and lost none. They were on the page because their name had two or more in
     another band.
 
   A source that lost detections to a test passes by the rule when the new multiples page shows every one of the others, also
-  under several names (277 and 12; the refactor chat 2026-12-25).
+  under several names (277 and 12; the refactor chat 2026-12-25). So does a source of which only fits of one image are left, in one
+  source of the main page (10 and 15). Gregg's definition of 2026-09-05 (R-ASSOCIATION-RADIUS-QUADRATURE): "multi-epoch just means
+  multiple detections along the time axis"; two fits of one image are one time. For these 25 the served name had detections of one
+  10-minute window only, and none is lost. 13 of the grouping losses (3 and 10) also had one image only, but their two fits are now two
+  sources of the main page; they stay refused.
 
 **A new record** is needed when a build was made again, and when the served version changed. After the first command of this step
 (or in scratch, before the promotion: "What remains", row 7):

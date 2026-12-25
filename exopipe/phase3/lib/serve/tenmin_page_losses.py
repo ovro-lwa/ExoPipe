@@ -26,7 +26,10 @@ A source of a MULTIPLES page that left it is approved when (a) and (b) hold and 
 least one detection left the pages, and the main page shows at most one of the others, or the new multiples page still names the
 one source that holds them, or it shows every one of the others in the source's band, under several names (the refactor chat
 2026-12-25: "passes by rule, under the condition you name: every remaining detection of the served multiple is on the new
-multiples pages"; without a test's removal such a source is not lost at all: served_removals follows its detections).
+multiples pages"; without a test's removal such a source is not lost at all: served_removals follows its detections). So is a source of
+which one image's fits are left, in one source of the main page: a multiple is "multiple detections along the time axis" (Gregg
+2026-09-05, R-ASSOCIATION-RADIUS-QUADRATURE), and two fits of one image are one time. When it lost no detection, this holds only
+if its name on the served multiples page has detections of one 10-minute window alone, over all bands.
 Otherwise detections that no test removed are no longer joined, which is a loss made by the grouping (the refactor chat
 2026-12-22: "Two or more detections left are a grouping loss, refused"). Those are refused by kind (KINDS) and named.
 
@@ -48,6 +51,7 @@ import os
 from exopipe.phase3.core.record import Refusal
 from exopipe.phase3.lib.catalog.grouping_stage import REAL_VERDICTS
 from exopipe.phase3.lib.serve import served_removals as SR
+from exopipe.phase3.lib.serve.queues import window_of
 
 RULING = 'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION'
 PAGE_LOSS = f'BY RULE: every detection it lost was removed by a named test or limit ({RULING}, answer 5)'
@@ -58,7 +62,8 @@ JOURNALS = ('judgements_{S}', 'judgements_{S}_multi', 'judgements_fpsample_{S}_*
 KINDS = {'cause': 'a detection whose cause the rule does not cover',
          'label': 'a page row with a real-type label would disappear',
          'split': 'GROUPING LOSS: two or more of its detections are on the main page in different sources, no longer joined',
-         'count': 'one source of the main page holds two or more of its detections, and the multiples page does not name it',
+         'count': 'one source of the main page holds its detections of two or more 10-minute windows, and the multiples page does '
+                  'not name it',
          'follows': 'it lost no detection: the main page shows its one detection, whose name is on the multiples page no more'}
 
 
@@ -174,6 +179,7 @@ class Losses:
                      for k, v in page_rows(served).items()}
         self.rows = {k: v for k, v in self.rows.items() if v}
         self.size = {k: len(v) for k, v in page_rows(served).items()}
+        self.times = {k: len({window_of(m) for _b, m in v}) for k, v in page_rows(served, multiples=True).items()}
         self.off_multiples = {k for k, v in page_rows(served, multiples=True).items()
                               if not any(self.main[(f'{k[0]}_multi', b)].get(m) for b, m in v)}
 
@@ -218,9 +224,9 @@ class Losses:
             multi = self.main[(cat, band)]
             if not all(multi.get(m) for m in still):                      # else: judged under their several names
                 bad.append(('split', '; '.join(f'{x} ({", ".join(m for m in still if x in on[m])})' for x in sorted(srcs))))
-        elif len(still) > 1 and not named:
+        elif len({window_of(m) for m in still}) > 1 and not named:
             bad.append(('count', f'{next(iter(srcs))} ({", ".join(still)})'))
-        elif not off:
+        elif not off and not (len(still) > 1 and self.times[row] == 1):              # else: fits of one image
             bad.append(('follows', f'{", ".join(sorted(srcs)) or "none"} ({", ".join(still) or "no detection"})'))
         return bad
 

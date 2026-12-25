@@ -35,12 +35,13 @@ I, IM, V, VM = 'source_catalogs_I', 'source_catalogs_I_multi', 'source_catalogs_
 QI, QM = 'queue_p3s3_I.txt', 'queue_p3s3_I_multi.txt'
 KEEP = 'I1_13h_2025-04-01T00_23MHz_0000'                  # a detection every version keeps on its page
 C = [f'I1_13h_2025-04-0{n}T01_23MHz_000{n}' for n in range(1, 10)]
+TWIN, C32 = 'I1_13h_2025-04-01T01_23MHz_0091', 'I1_13h_2025-04-04T01_32MHz_0004'   # C[0]'s image again; another band and night
 RO, RL = 'R-TEST-ROWS', 'R-TEST-LIMITS'
 CHK = {RO: None, 'R-TEST-NAMED': SR.PER_ENTRY}
 
 
-def page(sid):
-    return f'{sid}_13h_2025-04-01T01_23MHz'
+def page(sid, band='23MHz'):
+    return f'{sid}_13h_2025-04-01T01_{band}'
 
 
 def ledger(d, rows):
@@ -49,21 +50,24 @@ def ledger(d, rows):
                 [dict(W.led_row(veto, role=role, ra=ra, dec=dec), date=c.split('_')[2]) for c, ra, dec, veto, role in rows])
 
 
-def world(name, served, kept, shown, multi=(), new_multi=(), more=(), snr=None, **records):
+def world(name, served, kept, shown, multi=(), new_multi=(), more=(), snr=None, other=(), **records):
     """A served I page {source: [cand_id]} (and multiples page ``multi``) and a new version whose catalog keeps ``kept`` and whose
-    page shows ``shown`` {source: [cand_id]} (its multiples page ``new_multi``): (d, new run). ``more``: more new rows."""
-    d, at = W.fresh(name), {c: 120.0 + 0.5 * i for i, c in enumerate(C)}
-    row = {c: W.mc_row(c, at[c], 10.0, snr=(snr or {}).get(c, '8.0')) for c in C}
+    page shows ``shown`` {source: [cand_id]} (its multiples page ``new_multi``): (d, new run). ``more``: more new rows.
+    ``other``: SRC's 32 MHz detections, on the served main and multiples pages and on the new main page."""
+    d, at = W.fresh(name), {c: 120.0 + 0.5 * i for i, c in enumerate((*C, TWIN, C32))}
+    row = {c: W.mc_row(c, at[c], 10.0, snr=(snr or {}).get(c, '8.0')) for c in at}
+    on32 = {(I, '32MHz', SRC): list(other)} if other else {}
+    q32 = [page(SRC, '32MHz')] if other else []
     base = W.mc_row(KEEP, 100.0, 30.0)
-    W.make_run(f'{d}/Run_SLSTB', [base] + [row[c] for v in served.values() for c in v],
+    W.make_run(f'{d}/Run_SLSTB', [base] + [row[c] for v in (*served.values(), other) for c in v],
                {(I, '23MHz', 'J0640+3000'): [KEEP], **{(I, '23MHz', s): v for s, v in served.items()},
-                **{(IM, '23MHz', s): served[s] for s in multi}},
-               {QI: [page(s) for s in ('J0640+3000', *served)], QM: [page(s) for s in multi]})
-    N = W.make_run(f'{d}/new', [base] + [row[c] for c in kept] + list(more),
+                **{(IM, '23MHz', s): served[s] for s in multi}, **on32, **{(IM, *k[1:]): v for k, v in on32.items()}},
+               {QI: [page(s) for s in ('J0640+3000', *served)] + q32, QM: [page(s) for s in multi] + q32})
+    N = W.make_run(f'{d}/new', [base] + [row[c] for c in (*kept, *other)] + list(more),
                    {(I, '23MHz', 'J0640+3000'): [KEEP], **{(I, '23MHz', s): v for s, v in shown.items()},
-                    **{(IM, '23MHz', s): v for s, v in dict(new_multi).items()}},
-                   {QI: [page(s) for s in ('J0640+3000', *shown)], QM: [page(s) for s in dict(new_multi)]})
-    W.builder(N, shown=[KEEP] + [c for v in shown.values() for c in v], **records)
+                    **{(IM, '23MHz', s): v for s, v in dict(new_multi).items()}, **on32},
+                   {QI: [page(s) for s in ('J0640+3000', *shown)] + q32, QM: [page(s) for s in dict(new_multi)]})
+    W.builder(N, shown=[KEEP, *other] + [c for v in shown.values() for c in v], **records)
     return d, N
 
 
@@ -235,8 +239,8 @@ def test_record():
 
 
 def test_multiples():
-    def one(name, kept, shown, new_multi=(), **k):
-        a = assess(*world(name, {SRC: C[:3]}, kept, shown, multi=(SRC,), new_multi=new_multi, **k))
+    def one(name, kept, shown, new_multi=(), had=C[:3], **k):
+        a = assess(*world(name, {SRC: had}, kept, shown, multi=(SRC,), new_multi=new_multi, **k))
         got = left(a)
         assert not a['failures'], a['failures']
         return got[0].get(MKEY, []), MKEY in got[1]
@@ -248,6 +252,15 @@ def test_multiples():
     assert one('m1', C[:3], {a: C[2:3]}, stack=three[:2]) == ([], False)                       # one left, on the main page
     assert one('m2', C[:3], {a: C[1:3]}, new_multi={a: C[1:3]}, stack=three[:1]) == ([], False)   # two left, still a multiple
     assert one('m3', C[:3], {a: C[1:3]}, stack=three[:1]) == (['count'], True)                 # two left, the page drops it
+    # fits of one image are one time (Gregg 2026-09-05), no multiple: what a test left; a whole source that lost nothing. Refused:
+    # its name has another window in another band; a detection left without a record; the two fits are in two sources
+    two = [C[0], TWIN]
+    three_ = dict(kept=[*two, C[1]], shown={a: two}, had=[*two, C[1]])
+    assert one('f1', stack=three[1:2], **three_) == ([], False)
+    assert one('f2', two, {a: two}, had=two) == ([], False)
+    assert one('f3', two, {a: two}, had=two, other=[C32]) == (['follows'], True)
+    assert one('f4', **three_) == (['cause'], True)
+    assert one('f5', two, {a: two[:1], 'J0802+1000': two[1:]}, had=two) == (['split'], True)
     assert one('m4', C[:3], {a: C[:1], 'J0802+1000': C[1:3]}) == (['split'], True)             # all three shown, apart
     assert one('m5', C[:3], {a: C[1:2], 'J0802+1000': C[2:3]}, stack=three[:1]) == (['split'], True)
     # ... two of the three on the new multiples page; all three, under two names (not lost); the two that a test left, under two
