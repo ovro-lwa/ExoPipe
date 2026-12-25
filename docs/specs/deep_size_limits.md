@@ -17,10 +17,11 @@ judges each kept detection of those searches by the present limits from these va
 
 The present limits are not narrower everywhere. Below a fitted S/N of about 5 the size limit is wider by up to 0.9 beam and the
 axis-ratio limit by up to 1.6 (from S/N 2.5 on). At S/N 8 to 19 the axis-ratio limit is wider by up to 0.24, and at S/N 9 to 11
-the size limit by up to 0.07 beam. A detection that the former limits removed there and the present ones would keep is not in the
-catalog, and the check cannot add it: the search measures the later tests (structure in the Master, distance to solar-system
-bodies, photometry) only after the size test, so the ledger holds no values for them. On 2026-12-25 there were 24,119 such detections in the 456 searches, 12,363 of them at a fitted S/N of 5 or more. Most
-fail a later test: in 5 cells searched again, 11 of 263 became detections, all below S/N 5.
+the size limit by up to 0.07 beam. A detection that the former limits removed there and the present ones would keep is not in
+the catalog, and the check cannot add it: the search measures the later tests (structure in the Master, distance to solar-system
+bodies, photometry) only after the size test, so the ledger holds no values for them. On 2026-12-25 there were 24,119 such
+detections in the 456 searches, 12,363 of them at a fitted S/N of 5 or more. Most fail a later test: in 5 cells searched again,
+11 of 263 became detections, all below S/N 5.
 
 They enter when their cell is searched again in full,
 
@@ -45,5 +46,5 @@ limits. After a change of the limits, **the all-nights deep pass comes before an
 - the build of a source catalog for one night refuses when the size limits in the all-nights build's record differ from its own
   (`gate input size_rule`).
 
-Until the all-nights pass has run, a per-hour item stops at the first gate. Its deep search and photometry are done by then and stay
-published for that pass to read; its later steps wait.
+Until the all-nights pass has run, a per-hour item stops at the first gate. Its deep search and photometry are done by then and
+stay published for that pass to read; its later steps wait.

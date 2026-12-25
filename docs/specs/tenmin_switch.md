@@ -142,8 +142,8 @@ removed by the old size limits and is within the present ones. It also tests the
   a cell with no detection from a search that was cut short;
 - `master_catalog.csv` holds exactly the kept detections of the ledger.
 
-The step is complete when all 162 pass and the list above is empty. Then `promote-plan` (step 3) is run again in full: it refuses a Stokes V
-cell searched under any other limits.
+The step is complete when all 162 pass and the list above is empty. Then `promote-plan` (step 3) is run again in full: it
+refuses a Stokes V cell searched under any other limits.
 
 207 served Stokes V detections whose removal was approved on 2026-12-19 pass the new limits by their recorded sizes (fitted S/N
 below 5). The new search keeps them if no later test removes them: 11 of them lie in the 8 sample cells, 10 were found again and
