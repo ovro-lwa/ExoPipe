@@ -3,7 +3,8 @@ heredocs, byte-identical output; tests/test_serve.py runs the production heredoc
 
   section_tier_queue(U, K, 'deep')    p3s3_serve_tier.sh:13-32 (PYQ): multi-epoch (n_det >= MULTI_MIN_NDET) first, single,
                                       v110 marginal last, keyed by the composed page id Jname_LST_date_band (ledgers 629, 730)
-  section_tier_queue(U, K, 'sublst')  sublst_serve.sh:57-72 (PYQ): multi-integration first, then single (no marginal)
+  section_tier_queue(U, K, 'sublst')  sublst_serve.sh:57-72 (PYQ): multi-integration first, then single (no marginal); with
+                                      ``multiples`` (sublst_multiples) every multiple of the one multiples rule is in the first
   deep_multi_queue(U, S)              p3s3_serve_multiples.sh:14-85 (PYQ, fork branch only): the fork raw queues ordered by
                                       SNR_rep, multi vs single sections per fork tier, de-duplicated; refuses without the
                                       fork (G3; the chain-kept / recovered fallback sections are dead for deep, not ported)
@@ -32,11 +33,38 @@ def tier_queue_path(U, K):
     return f'{U}/judgements/queue_p3s3_{K}.txt'
 
 
-def section_tier_queue(U, K, tier, lsts_text=''):
+def sublst_multiples(U, K):
+    """{(source_id, band)} of the 10-minute tier ``K`` (I_sb, ...) that the one multiples rule flags (`multiple` of the survivors
+    rows, retired.is_multiple: a file without the column or a flag that cannot be read refuses). The rule (Gregg 2026-10-26,
+    approved 0.85 for the 10-minute tier; 2026-10-27, "include the full list of multiples that went through the second chain",
+    "let's be consistent") groups all bands and all LSTs at once; n_det counts the detections of one band and, in a merged
+    build, was one LST's, so it leaves out a multiple whose detections lie in two bands, two LSTs or two identities."""
+    from exopipe.phase3.lib.serve import retired
+    d = f'{U}/source_catalogs_{K}'
+    out = set()
+    for p in sorted(glob.glob(f'{d}/*_sources_survivors.csv')):
+        with open(p, newline='') as f:
+            for r in csv.DictReader(f):
+                if retired.is_multiple(r, f'{os.path.basename(p)} of {d}'):
+                    out.add((r['source_id'], r['band']))
+    return out
+
+
+def one_rule(U, ST):
+    """True when the 10-minute tier queues of Stokes ``ST`` were sectioned by the one multiples rule (their header says so)."""
+    H = _S().QUEUE_HEADERS['sublst_multiples']
+    return any(H in open(p).read().split('\n') for t in _S().SUBLST_TIERS for p in [tier_queue_path(U, f'{ST}_{t}')]
+               if os.path.exists(p))
+
+
+def section_tier_queue(U, K, tier, lsts_text='', multiples=None):
     """Re-section judgements/queue_p3s3_<K>.txt in place: the new text through a temporary file, placed (core/placement.atomic:
     the replaced queue's group, mode and ACL; a refusal - PlacementRefusal, a record.Refusal - renames nothing, removes the
     temporary file and leaves the queue as it was). Returns {'multi', 'single', 'marginal'} counts, or None when the tier has
-    no queue (the launchers skip it: p3s3_serve_tier.sh:17 exits for that tier only; sublst_serve.sh:57)."""
+    no queue (the launchers skip it: p3s3_serve_tier.sh:17 exits for that tier only; sublst_serve.sh:57).
+    ``multiples`` ({(source_id, band)}, sublst_multiples; the 10-minute tier): its page ids are in the multi section beside those
+    with n_det >= MULTI_MIN_NDET, which production's test of the served pages (D4) requires there. Refuses, writing nothing,
+    when one of them is in no entry of the queue."""
     S = _S()
     qp = tier_queue_path(U, K)
     if not os.path.exists(qp):
@@ -49,8 +77,14 @@ def section_tier_queue(U, K, tier, lsts_text=''):
         marg = [i for i in ids if lab.get(i) == S.MARGINAL_LABEL]
         ids = [i for i in ids if lab.get(i) != S.MARGINAL_LABEL]
     nd = {page_id(r): int(float(r.get('n_det') or 1)) for r in csv.DictReader(open(pin))}
-    multi = [i for i in ids if nd.get(i, 1) >= S.MULTI_MIN_NDET]
-    single = [i for i in ids if nd.get(i, 1) < S.MULTI_MIN_NDET]
+    key = {i: (i.rsplit('_', 3)[0], i.rsplit('_', 3)[-1]) for i in ids}
+    miss = sorted(set(multiples or ()) - set(key.values()))
+    if miss:
+        raise Refusal(f'queue {K}: {len(miss)} multiples of the catalog are in no entry of {qp}, e.g. {miss[0][0]} '
+                      f'({miss[0][1]}) - the multi section would not be the full list, REFUSED')
+    first = {i for i in ids if nd.get(i, 1) >= S.MULTI_MIN_NDET or key[i] in (multiples or ())}
+    multi = [i for i in ids if i in first]
+    single = [i for i in ids if i not in first]
     if tier == 'deep':
         H = S.QUEUE_HEADERS['deep_tier']
         text = (f'{H[0].format(K=K)}\n{H[1]}\n' + '\n'.join(multi) + ('\n' if multi else '') + f'{H[2]}\n'
@@ -59,7 +93,8 @@ def section_tier_queue(U, K, tier, lsts_text=''):
             text += f'{H[3]}\n' + '\n'.join(marg) + '\n'
     else:
         H = S.QUEUE_HEADERS['sublst_tier']
-        text = (f'{H[0].format(lsts=lsts_text, K=K)}\n{H[1]}\n' + '\n'.join(multi) + ('\n' if multi else '')
+        h1 = H[1] if multiples is None else S.QUEUE_HEADERS['sublst_multiples']
+        text = (f'{H[0].format(lsts=lsts_text, K=K)}\n{h1}\n' + '\n'.join(multi) + ('\n' if multi else '')
                 + f'{H[2]}\n' + '\n'.join(single) + ('\n' if single else ''))
     placement.sweep([qp])                       # a killed earlier write's temporary file
     with placement.atomic(qp) as tmp, open(tmp, 'w') as f:

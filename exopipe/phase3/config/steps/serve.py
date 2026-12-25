@@ -88,9 +88,25 @@ class serve(_Section):
     #   J0857+3354 (27 MHz, 14h, 2025-05-05, S/N 11.18), under Gregg 2026-09-28, "Makes sense" (the pulsar must be the source
     #     that removes the detection): a Master source of 8 Jy at 0.99 beam widths, inside the table's 1.00, is not the pulsar
     #     (2.2 times the match radius away). It was served as one of a pair around PSR J0857+3349 (837 arcsec, 99 percent radius
-    #     1110). The other of the pair (Red, 2025-05-05, S/N 8.0) is removed by the envelope size limit, so no pair is left.
+    #     1110). The other of the pair (Red, 2025-05-05, S/N 8.0) is removed by the envelope size limit, so no pair is left;
+    #   five Stokes I detections of the served catalog that no main page shows, each checked against the same two rulings:
+    #     by the first (the group of the pulsar, searched again, is not the pulsar) -
+    #       J1304+3832 (23 MHz, 15h, 2025-05-07, S/N 8.13): of the group of 5 around PSR J1303+3815 above (1083 arcsec, outside
+    #         944); the Master source of 16 Jy at 0.06 beam widths that removes it is 4.1 times the match radius from the pulsar;
+    #       J0056+5104 (Red, 23h, 2025-08-26, S/N 10.51) and J0057+5102 (27 MHz, 23h, 2025-09-01, S/N 9.19): served as a pair
+    #         1054 arcsec from PSR J0055+5117, inside their 99 percent radius of 1103; with the two detections the search again
+    #         adds (23 MHz 2025-09-01 S/N 9.88, Red 2025-09-02 S/N 9.12) the 4 lie 1061 arcsec from it, outside 1006, and the two
+    #         of 2025-09-01 1367, outside 1178. Master sources of 46 Jy at 0.51 and 28 Jy at 0.10 beam widths, each 4.1 times the
+    #         match radius from the pulsar;
+    #     by the second (one detection is left, and the source that removes it is not the pulsar) -
+    #       J1342+2821 (23 MHz, 16h, 2025-04-12, S/N 7.05): a Master source of 10 Jy at 0.43 beam widths, inside the table's 0.75,
+    #         2.9 times the match radius from PSR J1342+2822B. It was served as one of a pair (818 arcsec, 99 percent radius
+    #         1223); its partners (Red, 2025-04-12, S/N 7.84 and 7.91) are removed by the envelope size limit;
+    #       J1752+2348 (Red, 21h, 2025-09-03, S/N 7.30): a Master source of 16 Jy at 0.41 beam widths, inside the table's 1.00, 2.5
+    #         times the match radius from PSR J1752+2359. It was served as one of a pair (649 arcsec, 99 percent radius 1036);
+    #         its partner (27 MHz, 2025-08-05, S/N 8.72) is removed by the search-tier image limit.
     SUBLST_REMOVALS_FILES = (
-        ('approvals/tenmin_answers_20261225.csv', '8eb765699186a0b3d2fcf1681b54f71d37eed632bf3ac49f7cda78bda2137aa7'),)
+        ('approvals/tenmin_answers_20261225.csv', '59a609b421c438a3c5cb0cf140cf4f6a6ad055e617ea9cfd02baddea869a0acc'),)
     # {ruling: cause}, as catalog_conform.APPROVALS_REASON_CHECKED_TENMIN and beside it: each entry for its own cause
     SUBLST_REMOVALS_REASON_CHECKED = {
         'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-'
@@ -664,6 +680,9 @@ class serve(_Section):
                        '# tiers: {counts} (one page per Stokes, Gregg 2026-09-06)'),   # p3s3_serve_multiples.sh:64-65,77
         # the deep main page's multiples chain (lib/serve/retired.py chain_queue; its first line is deep_multi's)
         'deep_chain': '# selection: MULTIPLES CHAIN - every multiple of the one multiples rule on this page, in queue order',
+        # the 10-minute tier's first section under the one multiples rule (lib/serve/queues.sublst_multiples)
+        'sublst_multiples': '# selection: MULTI-INTEGRATION - every multiple of the one multiples rule, and n_det >= 2 '
+                            '(SNR-sorted)',
         'sublst_multi_marker': '# selection: MULTI-INTEGRATION'}   # sublst_cumulative.sh:79
     # The review_dir merge into the union survivors belongs to `pages` (decision 6, group 12): deep views READ the merged
     # union and refuse when the merge is absent or older than a page index (views.deep_merge_current); the sub-LST cumulative

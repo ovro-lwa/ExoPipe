@@ -26,7 +26,9 @@ A source of a MULTIPLES page that left it is approved when (a) and (b) hold and 
 least one detection left the pages, and the main page shows at most one of the others, or the new multiples page still names the
 one source that holds them. Otherwise the detections are all still on the main page, joined differently: no test removed
 anything, which is a loss made by the grouping (the refactor chat 2026-12-22: "Two or more detections left are a grouping loss,
-refused"). Those are refused by kind (KINDS) and named.
+refused"). Those are refused by kind (KINDS) and named. A kind of its own ('apart') is the source that lost detections to a test
+while the new multiples page shows all the others, under several names. (Without a test's removal such a source is not lost at
+all: served_removals follows its detections.)
 
 THE COUNTS (describe): page rows that disappear and page rows that stay with fewer detections, per Stokes and cause, compared
 with the record's list row by row: each row that differs is named with its cause or with where it is shown now. Every labeled
@@ -56,6 +58,7 @@ JOURNALS = ('judgements_{S}', 'judgements_{S}_multi', 'judgements_fpsample_{S}_*
 KINDS = {'cause': 'a detection whose cause the rule does not cover',
          'label': 'a page row with a real-type label would disappear',
          'split': 'GROUPING LOSS: two or more of its detections are on the main page in different sources, no longer joined',
+         'apart': 'a test removed some of its detections, and the new multiples page shows all the others, in different sources',
          'count': 'one source of the main page holds two or more of its detections, and the multiples page does not name it',
          'follows': 'it lost no detection: the main page shows its one detection, whose name is on the multiples page no more'}
 
@@ -213,7 +216,9 @@ class Losses:
         queue = next(q for q, c in _layout().queues if c == cat)
         named = any((x, band) in self.new['queues'].get(queue, {}) for x in srcs)
         if len(srcs) > 1:
-            bad.append(('split', '; '.join(f'{x} ({", ".join(m for m in still if x in on[m])})' for x in sorted(srcs))))
+            multi = self.main[(cat, band)]
+            bad.append(('apart' if all(multi.get(m) for m in still) else 'split',
+                        '; '.join(f'{x} ({", ".join(m for m in still if x in on[m])})' for x in sorted(srcs))))
         elif len(still) > 1 and not named:
             bad.append(('count', f'{next(iter(srcs))} ({", ".join(still)})'))
         elif not off:

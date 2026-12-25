@@ -98,7 +98,7 @@ Nothing below has run in production, and no key of this procedure is entered. "S
 | 1 | The Stokes V size limits for the 10-minute tier (Gregg 2026-12-25, answer 6: "Yes"), with approvals of their own, merged into v2 | pull request 333 | - | its own |
 | 1b | The 162 Stokes V cells of the nine searched again under those limits (step V, which pull request 333 adds to this page). Every present staged build and its control end with it | there | by pull request 333: 27 h with 2 cells at a time, 18 h with 3, 14 h with 4 | class `v_limits_search` on each cell |
 | 2 | This gate's rule and entries (answers 5 and 7), merged into v2 | the pull request | - | tests/test_tenmin_page_losses.py |
-| 3 | Decisions still open: the multiples pages' losses and five named detections (step 12, "Not approved") | - | - | the gate refuses each until then |
+| 3 | Decision still open: the sources that leave the multiples pages (step 12, "Not approved") | - | - | the gate refuses each until then |
 | 4 | The switch commit is chosen. From here to step 12 no commit may change code or configuration that step 5 counts as the catalog's (the lists of keys and the serving, config/steps/serve.py and lib/serve, are not counted: rows 7 and 9 to 14 are later commits) | `git worktree add --detach <switch tree> <commit>` | minutes | step 0 |
 | 5 | All nine staged builds, built again in scratch at the switch commit from the new cells. A build made by the switch commit needs no control | the fallback command of step 5, per LST, with production's paths shown over the scratch root | 31.4 h one after the other (production records); about 22 h two at a time (2026-12-22 to 12-23) | the nine stages' tests |
 | 5b | Only if a commit after row 5 changes code that step 5 counts: the 20h built again as the control of row 5's builds. The control of 2026-12-23 (commit 741df4cb) is VOID at v2 0d0db188 already: config/steps/masters.py, lib/masters/tests_sublst.py, lib/frames/tests_snapshot.py and lib/snapshot_engine.py changed since, the first in a comment only, and step 5 refuses | the same command, `--lsts 20h` | 3.1 h beside one other build (2026-12-23) | equal to the staged 20h, class `staged_rebuild` |
@@ -549,20 +549,35 @@ the new search measures its S/N again, and a single below 7 sigma is not shown. 
 for that test alone (answer 7, "Yes"): J1906+1835 (14h, 55 MHz, S/N 7.13 to 6.77), J0400+7151 (19h, 59 MHz, 7.19 to 6.96) and
 J1434-2358 (15h, 78 MHz, 7.08 to 6.94). If the builds made again remove one by another cause, its entry refuses and names it.
 Three Stokes I detections near two pulsars leave by the pulsar rulings of 2026-09-28: J1303+3824 (15h Red, 2025-04-12, S/N 11.20,
-and 2025-04-14, S/N 10.55) and J0857+3354 (14h 27 MHz, 2025-05-05, S/N 11.18). The configuration gives the measured values.
+and 2025-04-14, S/N 10.55) and J0857+3354 (14h 27 MHz, 2025-05-05, S/N 11.18). So do five Stokes I detections of the catalog
+that no main page shows: J1304+3832 (15h 23 MHz, 2025-05-07, S/N 8.13), J0056+5104 (23h Red, 2025-08-26, 10.51), J0057+5102
+(23h 27 MHz, 2025-09-01, 9.19), J1342+2821 (16h 23 MHz, 2025-04-12, 7.05) and J1752+2348 (21h Red, 2025-09-03, 7.30). Each was
+checked against both rulings. The configuration gives the measured values.
+
+**What the multiples pages hold.** Until now the serving put a source in the multiples section when its catalog row counted two
+or more detections. That row comes from one LST run: the merge keeps, for each source and band, the row with the largest S/N,
+with the count of that run alone. A source seen once in each of two LSTs was therefore missing. 19 Stokes I names are missing so
+on the page served today, and none in Stokes V. The build now counts again after the merge, over the members of all LSTs
+(`sublst_build.recount`), and its content test compares the two. It also follows the one multiples rule (Gregg 2026-10-26, a
+probability of at least 0.85; 2026-10-27, "include the full list of multiples that went through the second chain (no
+sigma-stack)"): every source that the grouping flags as a multiple is in the section, as on the deep pages, also when its
+detections are in different bands or under different names of one group. On the version of 2026-12-24 the multiples pages hold
+11,227 Stokes I and 539 Stokes V names. With the new count but without the flag they would hold 3,383 and 157, and 6,680 and 545
+are served today. 330 and 8 of the names are flagged although a test removed the rest of their group from the main page.
 
 **Not approved: the gate refuses these until they are decided.**
 
-- The multiples pages. Gregg's question named the rows of the main pages only. On the version of 2026-12-24, 2,617 Stokes I and
-  160 Stokes V names leave the multiples pages without an approval, of 6,680 and 545 served there. No test explains them: for
-  2,445 and 155 of them, two or more detections are still on the main page, but in different sources that the new grouping does
-  not join. The refactor chat ruled such grouping losses refused (2026-12-22). For 143 and 1, one source of the main page still holds
-  two or more, and the multiples queue does not name it, because the merge of the LST runs keeps the number of detections of one
-  LST's row and not of the source over all LSTs. For 95 and 6, the one detection was a companion row of a multiple. (A name can be
-  in two of these groups, by band.)
-- Five detections that the conformance removes near pulsars, on no page of the main catalog, without an entry:
-  I1_15h_2025-05-07T02_23MHz_2801 (S/N 8.13), I1_16h_2025-04-12T01_23MHz_0495 (7.05), I1_21h_2025-09-03T04_Red_8895 (7.30),
-  I1_23h_2025-08-26T04_Red_2222 (10.51) and I1_23h_2025-09-01T02_27MHz_1692 (9.19).
+- The multiples pages. Gregg's question named the rows of the main pages only. On the version of 2026-12-24 the gate refuses 852
+  Stokes I and 97 Stokes V sources of the served multiples pages (a source here is a name in one band; 824 and 97 names). For
+  every one, each detection that left was removed by a named test, and the main page shows the others:
+  - 541 and 79 are grouping losses, which the refactor chat ruled refused (2026-12-22): two or more detections are on the main
+    page in different sources, and the new multiples page lacks at least one of them. The new grouping does not join them, by
+    the rule approved on 2026-10-26. For no pair does the test between the two groups pass: the probability is below 0.85 (204 and
+    23), or the groups lie more than 4 combined position errors apart (268 and 21), or both hold a detection of the same
+    10-minute window and so cannot be one source (69 and 35).
+  - 281 and 12 lost detections to a test, and the new multiples page shows all the others, under two or more names.
+  - 30 and 6 had one detection in their band and lost none. They were on the page because their name had two or more in
+    another band.
 
 **A new record** is needed when a build was made again, and when the served version changed. After the first command of this step
 (or in scratch, before the promotion: "What remains", row 7):

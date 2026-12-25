@@ -35,6 +35,7 @@ import tempfile
 from collections import Counter, defaultdict
 
 from exopipe.phase3.core.validate import content_test
+from exopipe.phase3.lib.serve import queues
 
 WB = ('Red', 'Green', 'Blue', 'Full')
 
@@ -225,7 +226,9 @@ def _section_of(line):
 @content_test('served_queue')
 def sections(path, **ctx):
     """Ids of a multi section have n_det >= MULTI_MIN_NDET in the pages input, ids of a single section fewer (missing row
-    = 1, as the launchers' nd.get(i, 1)); marginal ids (label 'marginal') only in the marginal section, which is last."""
+    = 1, as the launchers' nd.get(i, 1)); marginal ids (label 'marginal') only in the marginal section, which is last.
+    A 10-minute queue of the one multiples rule (queues.one_rule): a multiple of that rule is in the multi section too, never
+    in a single one, and every multiple of the catalogs is in the queue."""
     S = _S()
     U, kind, S_, K = _queue_kind(path)
     files = [p for p in _pages_input_files(U, kind, S_, K) if os.path.exists(p)]
@@ -241,6 +244,12 @@ def sections(path, **ctx):
             nd[pid] = int(float(r.get('n_det') or 1))
             lab[pid] = r.get('label') or ''
     cur, order, bad = 'single', [], []
+    flagged = set()
+    if not deep and kind in ('tier', 'stokes', 'multi') and queues.one_rule(U, S_):
+        for x in ([K] if K else [f'{S_}_{t}' for t in S.SUBLST_TIERS]):
+            flagged |= queues.sublst_multiples(U, x)
+        have = {(i.rsplit('_', 3)[0], i.rsplit('_', 3)[-1]) for k, l in _parse(path) if k == 'id' for i in l.split()[:1]}
+        bad += [f'the multiple {s} ({b}) is not in the queue' for s, b in sorted(flagged - have)[:3]]
     first = True
     for k, l in _parse(path):
         if k == 'hdr':
@@ -254,10 +263,11 @@ def sections(path, **ctx):
         first = False
         i = l.split()[0]
         n = nd.get(i, 1)
-        if cur == 'multi' and n < S.MULTI_MIN_NDET:
+        mult = (i.rsplit('_', 3)[0], i.rsplit('_', 3)[-1]) in flagged
+        if cur == 'multi' and n < S.MULTI_MIN_NDET and not mult:
             bad.append(f'{i} in a multi section with n_det {n}')
-        elif cur == 'single' and n >= S.MULTI_MIN_NDET:
-            bad.append(f'{i} in a single section with n_det {n}')
+        elif cur == 'single' and (n >= S.MULTI_MIN_NDET or mult):
+            bad.append(f'{i} in a single section with n_det {n}' + (', a multiple of the one multiples rule' if mult else ''))
         if deep and lab.get(i) == S.MARGINAL_LABEL and cur != 'marginal' and kind in ('tier', 'stokes'):
             bad.append(f'{i} is labelled marginal but sits in the {cur} section')
         if cur == 'marginal' and lab.get(i) != S.MARGINAL_LABEL:
@@ -1647,10 +1657,11 @@ def master_identity_superseded(path, stokes=None, **ctx):
 
 
 @content_test('sublst_cumulative')
-def merge_invariants(path, lst_runs_root=None, **ctx):
+def merge_invariants(path, lst_runs_root=None, recounted=False, **ctx):
     """Every LST merged (from master_catalog.csv cand_ids) has its page directories in candidates/; pertie_detections.csv
     one row per cand_id; master_catalog.csv carries pos_kind; survivors one row per (source_id, band), the largest |best
-    SNR| over the LST runs (sublst_cumulative.py:22-26, 74-104)."""
+    SNR| over the LST runs (sublst_cumulative.py:22-26, 74-104); ``recounted`` (the build stage's word: not a parity build, one
+    multiples rule): n_det of a survivors row = its detections in the merged members (sublst_build.recount)."""
     S = _S()
     B = os.path.abspath(path)
     from exopipe.phase3.lib.serve.plan import run_root
@@ -1696,6 +1707,15 @@ def merge_invariants(path, lst_runs_root=None, **ctx):
                         for r in _rows(q):
                             k = (r.get('source_id', ''), r.get('band', ''))
                             best[k] = max(best.get(k, 0.0), _snr_of(r))
+                if recounted:
+                    mp = p[:-len('_sources_survivors.csv')] + '_source_members.csv'
+                    mem = defaultdict(set)
+                    for r in _rows(mp) if os.path.exists(mp) else ():
+                        mem[(r['source_id'], r['band'])].add(r['cand_id'])
+                    off = [r['source_id'] for r in rr if r['n_det'] != str(len(mem.get((r['source_id'], r['band']), ())))]
+                    if off:
+                        bad.append(f'{os.path.relpath(p, B)}: n_det of {len(off)} rows is not their number of detections, '
+                                   f'e.g. {off[0]}')
                 low = [k for r in rr for k in [(r['source_id'], r['band'])] if k in best and _snr_of(r) < best[k]]
                 if low:
                     bad.append(f'{os.path.relpath(p, B)}: {len(low)} rows not the largest |SNR| of their key')

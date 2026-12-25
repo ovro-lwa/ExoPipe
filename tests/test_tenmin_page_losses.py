@@ -250,6 +250,11 @@ def test_multiples():
     assert one('m3', C[:3], {a: C[1:3]}, stack=three[:1]) == (['count'], True)                 # two left, the page drops it
     assert one('m4', C[:3], {a: C[:1], 'J0802+1000': C[1:3]}) == (['split'], True)             # all three shown, apart
     assert one('m5', C[:3], {a: C[1:2], 'J0802+1000': C[2:3]}, stack=three[:1]) == (['split'], True)
+    # ... two of the three on the new multiples page, under two names; all three (not lost); the two that a test left
+    b = 'J0802+1000'
+    assert one('m9', C[:3], {a: C[:1], b: C[1:3]}, new_multi={b: C[1:3]}) == (['split'], True)
+    assert one('m10', C[:3], {a: C[:1], b: C[1:3]}, new_multi={a: C[:1], b: C[1:3]}) == ([], False)
+    assert one('m11', C[:3], {a: C[1:2], b: C[2:3]}, new_multi={a: C[1:2], b: C[2:3]}, stack=three[:1]) == (['apart'], True)
     assert one('m6', C[:3], {a: C[2:3]}, stack=three[:1]) == (['cause'], True)                 # one without a record
     d, N = world('m7', {SRC: C[:1]}, C[:1], {a: C[:1]}, multi=(SRC,))                          # shown, no longer a multiple
     r = assess(d, N)
@@ -329,8 +334,11 @@ def test_committed():
     consistent, parent = 'R-PULSAR-SOURCE-CONSISTENCY-KEEP-REAL-REMOVE-BACKGROUND', 'R-PULSAR-TABLE-EXEMPTION-PULSAR-MUST-BE-THE-PARENT'
     assert got == {**{k: (PL.RULING, BELOW) for k in ('V/55MHz:J1906+1835', 'V/78MHz:J1434-2358', 'V/59MHz:J0400+7151')},
                    **{k: (consistent, 'conformance') for k in ('I1_15h_2025-04-12T00_Red_0865', 'I1_15h_2025-04-14T02_Red_3016',
-                                                               'I/Red:J1303+3824', 'I_multi/Red:J1303+3824')},
-                   **{k: (parent, 'conformance') for k in ('I1_14h_2025-05-05T00_27MHz_1491', 'I/27MHz:J0858+3344')}}, got
+                                                               'I/Red:J1303+3824', 'I_multi/Red:J1303+3824',
+                                                               'I1_15h_2025-05-07T02_23MHz_2801', 'I1_23h_2025-08-26T04_Red_2222',
+                                                               'I1_23h_2025-09-01T02_27MHz_1692')},
+                   **{k: (parent, 'conformance') for k in ('I1_14h_2025-05-05T00_27MHz_1491', 'I/27MHz:J0858+3344',
+                                                           'I1_16h_2025-04-12T01_23MHz_0495', 'I1_21h_2025-09-03T04_Red_8895')}}, got
     assert S.SUBLST_REMOVALS_REASON_CHECKED == {r: SR.PER_ENTRY for r in (PL.RULING, consistent, parent)}
     chk = TR.reason_checked()
     assert set(chk) == set(CFG.catalog_conform.APPROVALS_REASON_CHECKED_TENMIN) | set(S.SUBLST_REMOVALS_REASON_CHECKED)

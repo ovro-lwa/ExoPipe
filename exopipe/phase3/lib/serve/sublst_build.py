@@ -94,8 +94,9 @@ import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+from exopipe.phase3.core import placement
 from exopipe.phase3.core.record import NoInput, Refusal
-from exopipe.phase3.lib.serve import audit_note, common, flow, journals, queues, scripts, tess, versions, views
+from exopipe.phase3.lib.serve import audit_note, common, flow, journals, queues, retired, scripts, tess, versions, views
 from exopipe.phase3.lib.serve.plan import ReviewHook
 
 STAGES = ('build', 'views', 'test', 'carry', 'swap', 'page-index', 'start', 'hub', 'verify', 'retire')
@@ -667,6 +668,51 @@ def check_merge_omission(B, om, u):
     u.note(f'elevation floor: {len(om.floor)} detection(s) of the grouping\'s below-floor list, none in a table of the build')
 
 
+def recount(B, u):
+    """THE COUNTS OF A MERGED SOURCE. The merge keeps one survivors row per (source_id, band), that of the LST run with the
+    largest |best S/N|, with that LST's n_det and lst_cells, and one pages_input row per LST run; the members files hold every
+    detection. A source with detections in several LSTs so carried one LST's count: with one detection there it was sectioned
+    as a single and left off the multiples page (19 Stokes I names of the version served on 2026-12-25). Gregg 2026-09-05:
+    "multi-epoch just means multiple detections along the time axis - adjacent LST blocks or different nights and everything
+    in between". Here n_det and lst_cells of the survivors rows, and n_det of the pages_input rows, become those of the merged
+    members (one per cand_id); a file without a difference is not written. The row's other values stay that LST's. Refuses a
+    survivor without a member. Not in a parity build (production's merge as it is). Returns {file: rows changed}."""
+    done = {}
+    for K in _CFG().serve.SUBLST_INDEX_TIERS:
+        d, mem = f'{B}/source_catalogs_{K}', collections.defaultdict(set)
+        for p in glob.glob(f'{d}/*_source_members.csv'):
+            with open(p, newline='') as f:
+                for r in csv.DictReader(f):
+                    mem[(r['source_id'], r['band'])].add(r['cand_id'])
+        files = [(p, 'source_id', True) for p in sorted(glob.glob(f'{d}/*_sources_survivors.csv'))]
+        for p, name, cells in files + [(f'{B}/source_catalogs/pages_input_{K}.csv', '_sid', False)]:
+            if not os.path.exists(p) or not os.path.getsize(p):
+                continue
+            with open(p, newline='') as f:
+                rd = csv.DictReader(f)
+                rows, cols, n = list(rd), rd.fieldnames, 0
+            for r in rows:
+                m = mem.get((r[name], r['band']))
+                if not m:
+                    u.refuse(f'recount: {r[name]} ({r["band"]}) of {os.path.relpath(p, B)} has no member detection')
+                new = {'n_det': str(len(m))}
+                if cells:
+                    new['lst_cells'] = '+'.join(sorted({c.split('_')[1] for c in m}))
+                if any(r[k] != v for k, v in new.items()):
+                    r.update(new)
+                    n += 1
+            if n:
+                with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
+                    w = csv.DictWriter(f, fieldnames=cols)
+                    w.writeheader()
+                    w.writerows(rows)
+                done[os.path.relpath(p, B)] = n
+    u.meta['recount'] = done
+    u.note(f'counts of the merged sources: n_det or lst_cells of {sum(done.values())} row(s) of {len(done)} file(s) were one '
+           f'LST\'s and are now those of all their detections')
+    return done
+
+
 FLOOR_COPY = 'deep_omission_floor.csv'                    # wraps/sublst_rejudge_per_lst.FLOOR_COPY: the list in the build
 DETECTION_IDS = ('cand_id', 'member_cand_id', 'best_cand_id')
 
@@ -903,6 +949,8 @@ def build_stage(run, plan):
         if om is not None:
             check_merge_omission(B, om, u)
             record_nights_left_out(B, u)                 # G35
+        if retired.applies(plan.parity):
+            recount(B, u)
         u.note('deep omission: ' + open(os.path.join(B, 'deep_omission_summary.txt')).readline().strip())
         u.add_output(os.path.join(B, 'deep_omission_dropped.csv'), 'omission_record', tier='sublst',
                      decisions=os.path.join(B, 'deep_omission.csv'))
@@ -937,7 +985,7 @@ def build_stage(run, plan):
             l: (e['elev_function'], e['elev_epoch'], e['reason']) for l, e in frec['lsts'].items()})
         n_un = sum(e['elev_function'] == floor_record.UNRECORDED for e in frec['lsts'].values())
         u.note(f'floor record: {len(frec["lsts"]) - n_un} LST(s) recorded, {n_un} unrecorded')
-        u.add_output(B, 'sublst_cumulative', with_served_tests=False)
+        u.add_output(B, 'sublst_cumulative', with_served_tests=False, recounted=retired.applies(plan.parity))
     return u
 
 
@@ -961,7 +1009,10 @@ def views_stage(run, plan, state):
                 K = f'{ST}_{t}'
                 if t == 'wb' and not os.path.isfile(queues.tier_queue_path(B, K)):
                     continue
-                sec = queues.section_tier_queue(B, K, 'sublst', lsts_text=plan.lsts_text)
+                # the one multiples rule's sources in the first section, as the deep main page's chain; a parity build and
+                # production's grouping: n_det alone
+                mult = queues.sublst_multiples(B, K) if retired.applies(plan.parity) else None
+                sec = queues.section_tier_queue(B, K, 'sublst', lsts_text=plan.lsts_text, multiples=mult)
                 if sec is None:
                     u.refuse(f'no queue {queues.tier_queue_path(B, K)} (pages index not built)')
                 u.note(f'{K} multi {sec["multi"]} single {sec["single"]}')
