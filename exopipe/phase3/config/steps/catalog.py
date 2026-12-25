@@ -320,8 +320,9 @@ class catalog_conform(_Section):
     # disappear and 194 and 35 that stay with fewer detections, and the 738 sources whose lost detections are all among them
     # ('detections'); the column item says which of the two the row was on his page. NOT in it: what he was not shown, whatever test
     # takes it off (the next file); what counting two LST hours of a night as two detections, and the multiples' tables, keep on the
-    # page now; a detection that a row of the multiples pages alone holds too; and two rows whose label of his the page did not
-    # show, V J1842+4256 and V J1316+1326 (lean-real, given as J1316+1327): an entry of their own above, if he approves them.
+    # page now; a detection that a row of the multiples pages alone holds too; and two rows with a label of his of lean-real,
+    # V J1842+4256 and V J1316+1326 (its label, given as J1316+1327, was not on that page): an entry of their own above, if he
+    # approves them.
     # The list is closed: what a later pass takes off besides it, a detection of a new night included, refuses the switch and is
     # named with its test (served_removals.page_lines).
     # approvals/deep_multiples_rows_20261225.csv - Run_P3S5, PREPARED AND NOT ENTERED: for the question put to Gregg on 2026-12-25

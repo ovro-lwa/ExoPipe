@@ -70,8 +70,11 @@ floor of a source without a promotion, the 7-8 sigma size / axis test: SinglesTe
 every detection of it that no page shows any more. DETECTIONS, of a source key in a list of
 rows he was shown: every detection of it that no page shows any more has an entry of its own and left by the cause that entry
 records, or needs none (the former multiples chain's below 7 sigma, Gregg 2026-10-27); and its page row does not disappear with
-one of his real-type labels (Labels: also one given under an older name of the row, which such a list must not hide). AN ENTRY REMOVES NOTHING: a listed detection that the new version still shows is
-a note (unused), its source passes by the others, and a detection of the source that the list leaves out refuses when it is lost.
+one of his real-type labels (Labels: also one given under an older name of the row, which such a list must not hide), and is not
+the nearest within one beam of a real-type label that belongs to no served row (Labels.beside; also when the row stays). Such a
+source needs an entry of its own under the cause that took its detections off. AN ENTRY REMOVES NOTHING: a listed detection that
+the new version still shows is a note (unused), its source passes by the others, and a detection of the source that the list
+leaves out refuses when it is lost.
 
 NOTHING PASSES BY RULE (review of #336, 2026-12-25). What the one multiples rule regroups off the pages is approved by the pinned
 list of the rows and detections Gregg was shown when he answered "Accept" (approvals/deep_singles_accepted_20261225.csv). Any
@@ -668,20 +671,46 @@ def label_rows(labels, cat_dirs):
         out[n] = [r['position_row'] for r in sorted(rows, key=lambda r: float(r['sep_arcmin']))]
     band_rows = [r for d in cat_dirs for r in GS._survivor_rows(d).values()] if len(stored) < len(labels) else ()
     for n in set(labels) - set(stored):
-        m, best = NAME.match(n), {}
-        if m:
-            ra0, dec0 = 15.0 * (int(m[1]) + int(m[2]) / 60.0), int(m[4]) + int(m[5]) / 60.0
-            low, high = (dec0, dec0 + 1 / 60.0) if m[3] == '+' else (-dec0 - 1 / 60.0, -dec0)
-            for r in band_rows:
-                ra, dec = float(r['ra']), float(r['dec'])
-                reach = cap * 2 ** 0.5 * float(r['pos_err_arcsec']) / 60.0
-                if low - reach / 60.0 <= dec <= high + reach / 60.0:
-                    east = min(max((ra - ra0 + 180.0) % 360.0 - 180.0, 0.0), 0.25)
-                    sep = A.sep_arcmin(ra, dec, ra0 + east, min(max(dec, low), high))
-                    if sep <= min(reach, best.get(GS._page_id(r), reach)):
-                        best[GS._page_id(r)] = sep
+        best = {}
+        for r in band_rows:
+            reach = cap * 2 ** 0.5 * float(r['pos_err_arcsec']) / 60.0
+            sep = _label_sep(n, labels[n], r, reach)
+            if sep is not None and sep <= best.get(GS._page_id(r), reach):
+                best[GS._page_id(r)] = sep
         out[n] = sorted(best, key=best.get)
     return out
+
+
+def _label_sep(name, label, r, reach):
+    """arcmin between the band row ``r`` and a judgement's stored position, or without one the field of its name (label_rows); None
+    beyond ``reach`` (arcmin) in declination, and for a name that is no position."""
+    from exopipe.phase3.core import astrometry as A
+    ra, dec = float(r['ra']), float(r['dec'])
+    if not {label.get('src_ra'), label.get('src_dec')} & {None, ''}:
+        ra0, low, high, wide = float(label['src_ra']), float(label['src_dec']), float(label['src_dec']), 0.0
+    else:
+        m = NAME.match(name)
+        if not m:
+            return None
+        ra0, dec0, wide = 15.0 * (int(m[1]) + int(m[2]) / 60.0), int(m[4]) + int(m[5]) / 60.0, 0.25
+        low, high = (dec0, dec0 + 1 / 60.0) if m[3] == '+' else (-dec0 - 1 / 60.0, -dec0)
+    if not low - reach / 60.0 <= dec <= high + reach / 60.0:
+        return None
+    east = min(max((ra - ra0 + 180.0) % 360.0 - 180.0, 0.0), wide)
+    return A.sep_arcmin(ra, dec, ra0 + east, min(max(dec, low), high))
+
+
+def nearest_row(name, label, cat_dirs):
+    """The page row nearest to a judgement that label_rows puts on no row, among the rows within one nominal beam of the row's band
+    (_label_sep); None without one."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    best = None
+    for r in (r for d in cat_dirs for r in GS._survivor_rows(d).values()):
+        beam = 2 * GS.half_beam_arcsec(r['band']) / 60.0
+        sep = _label_sep(name, label, r, beam)
+        if sep is not None and sep <= beam and (best is None or sep < best[0]):
+            best = sep, GS._page_id(r)
+    return best and best[1]
 
 
 class Labels:
@@ -689,12 +718,13 @@ class Labels:
     label under the name its row had when he gave it; a later catalog can name that row otherwise (its mean position moved), and the
     label is then on no row of its name. Such a label counts for every row it may belong to (label_rows), so that a row he labeled
     never passes as unlabeled. ``of`` {page row: [(verdict, the name it was given under)]}; ``nowhere`` [(name, verdict, page)]: the
-    labels that belong to no served row."""
+    labels that belong to no served row; ``beside`` {page row: [(verdict, name)]}: of these the real-type ones, by the nearest row
+    within one beam (nearest_row)."""
 
     def __init__(self, run, S, names):
         from exopipe.phase3.lib.catalog import grouping_stage as GS
         dirs = [os.path.join(run, sub) for cat, sub, _ in SOURCE_DIRS if retired.CATALOGS.get(cat, cat) == S]
-        self.of, self.nowhere = {}, []
+        self.of, self.nowhere, self.beside = {}, [], {}
         for page in (S, f'{S}_multi'):
             J = GS._latest_state(os.path.join(run, f'judgements_{page}', 'judgements.jsonl'))
             moved = {n: j for n, j in J.items() if n not in names}
@@ -705,6 +735,9 @@ class Labels:
                     self.of.setdefault(row, []).append((verdict, n))
                 if not where.get(n, [n]):
                     self.nowhere.append((n, verdict, page))
+                    row = nearest_row(n, j, dirs) if verdict in GS.REAL_VERDICTS else None
+                    if row is not None:
+                        self.beside.setdefault(row, []).append((verdict, n))
 
     def real(self, row):
         """The words of a row's real-type labels, each with the name it was given under when that is not the row's."""
@@ -755,7 +788,8 @@ def reason_failures(result, approved, new, run, rules, served):
     holds, or a lost member removed by another rule; a queue entry whose source the result does not list as lost. Of the causes
     OFF_PAGE (module text; ``served``: read_state of the served version): a detection for which the version's builder records
     name no test for single detections; a source with such a detection that no page shows any more (SINGLES), or with one that
-    has no entry of its own, or left by another cause than its entry's (DETECTIONS). Empty
+    has no entry of its own, or left by another cause than its entry's, or with one of his real-type labels in the way (DETECTIONS;
+    module text). Empty
     when no loss is approved by such an entry (the report is then not read)."""
     def under(k):
         return k in approved and k in rules
@@ -789,6 +823,10 @@ def reason_failures(result, approved, new, run, rules, served):
                 bad.append(f'{m} left not by {want!r}: {made(m)}')
         if rule == DETECTIONS and not pages.stays(S, row) and pages.label(S, row):
             bad.append(f'its page row {row} is labeled {", ".join(pages.label(S, row))} and would disappear')
+        near = pages.labels(S).beside.get(row, ()) if rule == DETECTIONS else ()
+        if near:
+            bad.append(f'its page row {row} is the nearest within one beam of the label {", ".join(f"{v} of {n}" for v, n in sorted(near))}, '
+                       'which belongs to no served row')
         return bad if gone else ['no detection of it left the page']
     for kind, k, x in losses:
         rule = rules[k]
@@ -950,7 +988,9 @@ def page_lines(result, approved, served, new, run):
             out.append(f'  page row {row} (Stokes {S}), labeled {", ".join(pages.label(S, row))}, '
                        + (f'stays and loses {", ".join(sorted(gone)) or "none of its detections"}' if pages.stays(S, row) else 'disappears'))
     from exopipe.phase3.lib.catalog import grouping_stage as GS
-    out += [f'  label {v} of {name} (Stokes {page[0]}): on no served page row' for S in ('I', 'V')
+    beside = {(S, name): row for S in ('I', 'V') for row, near in pages.labels(S).beside.items() for _v, name in near}
+    out += [f'  label {v} of {name} (Stokes {page[0]}): on no served page row'
+            + (f'; the nearest within one beam is {beside[(S, name)]}' if (S, name) in beside else '') for S in ('I', 'V')
             for name, v, page in sorted(pages.labels(S).nowhere) if v in GS.REAL_VERDICTS]
     return out + open_
 

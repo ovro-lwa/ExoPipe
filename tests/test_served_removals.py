@@ -1676,6 +1676,23 @@ def test_regrouped_off_the_pages():
     ok, why, lines = gate(S, W, every_one, checked=E)
     check('a real-type label that belongs to no served row: passed, the report names it (and no FP label)', ok and why is None
           and '  label real of J0300+4000 (Stokes V): on no served page row' in lines and 'J0301+4000' not in '\n'.join(lines), (why, lines))
+    # ... with a row within one beam (23 MHz: 13.1 arcmin): the nearest, A (13.0 arcmin from the field of J0000+0014, or from a stored
+    # position), not B (24 arcmin); beyond it none
+    for what, name, rec, near in (('by its name', 'J0000+0014', {}, True), ('by its position', 'J0300+4000', dict(src_ra=0.3, src_dec=0.25), True),
+                                  ('13.6 arcmin from it', 'J0300+4000', dict(src_ra=0.3, src_dec=0.26), False)):
+        for v in ('lean-real', 'probably-real', 'real', 'fp'):
+            write(j, line(name, v, **rec))
+            ok, why, lines = gate(S, W, every_one, checked=E)
+            if v == 'fp' or not near:
+                check(f'a label {v} that belongs to no row, {what}: passed', ok and why is None and 'within one beam' not in '\n'.join(lines), why)
+                continue
+            check(f'a label {v} that belongs to no row, {what}: the nearest row within one beam disappears - refused, both named', ok is None
+                  and why and f"REASON NOT 'detections': its page row {P['A']} is the nearest within one beam of the label {v} of {name}, which "
+                  'belongs to no served row' in why and why.count('REASON NOT') == 1
+                  and f'  label {v} of {name} (Stokes V): on no served page row; the nearest within one beam is {P["A"]}' in why, why)
+    write(j, line('J0000+0014', 'lean-real'))
+    ok, why, _ = gate(S, W, [x for x in every_one if x[1] not in (key('A'), A1, A2)] + [pe(key('A'), 'singles')], checked=E)
+    check('... approved by an entry of its own: passed', ok and why is None, why)
     write(j, line(P['A'], 'probably-real'))
     S2 = served_run(f'{TMP}/rg/S2', rows=every, sources=served + [src('A', (G1,), b='27MHz')],
                     queues=page(*([(k, '23MHz') for k in 'ABCDE'] + [('A', '27MHz')])))
@@ -1685,6 +1702,14 @@ def test_regrouped_off_the_pages():
     check('a listed row that loses its source of one band and stays by another: passed, named with its label', ok and why is None
           and f'  page row {P["A"]} (Stokes V), labeled probably-real, stays and loses {A1}, {A2}' in lines
           and 'Stokes V: 4 disappear, 1 stay with fewer detections' in lines[0], (why, lines))
+    shutil.copy(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', f'{S2}/source_catalogs_V/')
+    write(f'{S2}/source_catalogs_V/27MHz_sources_survivors.csv', where + f'r1,{P["A"]},{P["A"]},candidates/I/{P["A"]}_05h,27MHz,0.3,0.03,60.0,7.5,{G1}\n')
+    write(f'{S2}/judgements_V/judgements.jsonl', line('J0000+0014', 'lean-real'))
+    ok, why, _ = gate(S2, W2, every_one, checked=E)
+    check('... with a label of no row beside it: the row stays and loses detections - refused', ok is None and why
+          and f'its page row {P["A"]} is the nearest within one beam of the label lean-real of J0000+0014' in why
+          and f'page row {P["A"]} (Stokes V), labeled' not in why, why)
+    write(f'{S2}/judgements_V/judgements.jsonl', line(P['A'], 'probably-real'))
     ok, why, _ = gate(S2, new('band_unshown', keep=[src('A', (G1,), b='27MHz')]), every_one + [A(f'V/27MHz:{P["A"]}')], checked=E)
     check('... that other band\'s source in the catalog but not in the page\'s queue: the row disappears - refused', ok is None and why
           and labeled + 'probably-real and would disappear' in why, why)
@@ -1730,6 +1755,16 @@ def test_labels_by_position():
     check('... where no row passes the test of one source: the nearest within 4 combined errors, or none', GS.rows_at({'x': lab}, [d])['x'][0] == []
           and at(d, 'x', **lab) == ['J22'] and at(rows('far', ('J1', 200.0, 20.0, 60.0)), 'x', src_ra=200.0, src_dec=20.2) == [],
           (GS.rows_at({'x': lab}, [d])['x'], at(d, 'x', **lab)))
+    # nearest_row: for a label that no row takes, the nearest row within one nominal beam (23 MHz: 13.1 arcmin; a name's field has size)
+    near = lambda n, rr, **j: SR.nearest_row(n, j, [rows('n' + str(len(os.listdir(f'{TMP}/lp'))), *rr)])   # noqa: E731
+    P2 = (('J1', 200.0, 20.0, 1.0), ('J2', 200.3, 20.0, 1.0))
+    check('the nearest row within one beam, east and west of it', [near('x', rr, src_ra=ra, src_dec=20.1) for rr in (P2, P2[::-1])
+                                                                   for ra in (200.1, 200.2)] == ['J1', 'J2'] * 2)
+    check('the nearest row: none beyond one beam in either coordinate, nor for a name that is no position', [
+        near('x', P2[:1], src_ra=ra, src_dec=dec) for ra, dec in ((200.22, 20.0), (200.24, 20.0), (200.0, 20.21), (200.0, 20.23), (199.7, 20.0))]
+        == ['J1', None, 'J1', None, None] and near('x', P2) is None)
+    check('the nearest row to the field of a name', [near(n, P2) for n in ('J1320+2010', 'J1319+2013', 'J1320+2014', 'J1318+2000', 'J1321+2000')]
+          == ['J1', 'J1', None, None, 'J2'], [near(n, P2) for n in ('J1320+2010', 'J1319+2013', 'J1320+2014', 'J1318+2000', 'J1321+2000')])
 
 
 def test_off_page_causes():
