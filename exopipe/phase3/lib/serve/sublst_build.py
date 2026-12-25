@@ -1181,7 +1181,9 @@ def served_removals_gate(U, served_run):
     reason-checked ruling removed by its rule (catalog_conform.APPROVALS_REASON_CHECKED_TENMIN), or is approved by the
     deep-omission rule (tenmin_removals.omission_by_rule: an OMIT cell of the version's own decision table, a detection of its
     deep_omission_dropped.csv; counted per LST, band and Stokes in the report and the switch's record) or by the rule for a
-    multiples source left with one detection (tenmin_removals.one_left_by_rule); else the seal refuses."""
+    multiples source left with one detection (tenmin_removals.one_left_by_rule), or by the rule for page losses
+    (tenmin_page_losses: every detection lost to a named test or limit, no real-type label lost, the versions those of the pinned
+    record; Gregg 2026-12-25, answer 5); else the seal refuses."""
     from exopipe.phase3.lib.serve import served_removals as SR, tenmin_removals as TR
     return TR.gate(U, served_run, SR.entries(), TR.LABEL)
 
@@ -1255,6 +1257,8 @@ def switch_stage(run, plan, state):
                 # the detections of the below-floor list: how many U serves now, and the others by name (describe_floor)
                 u.meta['served_removals_below_floor'] = getattr(removals, 'floor', {})
                 u.meta['served_removals_nights_left_out'] = getattr(removals, 'left_out', {})
+                # the page rows that disappear or lose detections, by Stokes and cause, the labeled ones by name
+                u.meta['served_removals_page_losses'] = getattr(removals, 'page_losses', {})
             maps = journals.sublst_carry_maps(old, v.run) if design_b and old else None      # before the locks
             with versions.journal_locks(plan.U, S.SUBLST_JOURNALS):
                 if maps is not None:          # a real-type label given since the carry that reaches no page row: not switched

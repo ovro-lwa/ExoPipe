@@ -37,7 +37,9 @@ class serve(_Section):
                       'SNAPVIEW_FP_ALIGN', 'SNAPVIEW_FP_FLOOD',   # the view's default hides: the snapshot chat's ruled content
                       'RUN_VERSIONS_SUFFIX',                                        # the pointer form (lib/serve/versions.py)
                       'SUBLST_REMOVALS_MATCH_ARCMIN', 'SUBLST_REMOVALS_MATCH_PIXELS',   # the 10-minute served-removals
-                      'SUBLST_REMOVALS_GRID_FILE')                                      # gate's match (tenmin_removals)
+                      'SUBLST_REMOVALS_GRID_FILE',                                      # gate's match (tenmin_removals),
+                      'SUBLST_REMOVALS_FILES', 'SUBLST_REMOVALS_REASON_CHECKED',        # its approvals since 2026-12-25 and
+                      'SUBLST_REMOVALS_RECORD')                                         # the counts its rule was accepted for
 
     # ---- served runs (production product roots, from config.paths; PROTECTED) ----------------------------------------
     RUN_ROOT_KEY = {'deep': 'TRANSIENTS_ROOT',        # /data07/gh/phase3/transients; p3s3_serve_stokes.sh:9
@@ -69,6 +71,38 @@ class serve(_Section):
     # PR 295, 2026-12-22)
     SUBLST_REMOVALS_MATCH_PIXELS = 2.0
     SUBLST_REMOVALS_GRID_FILE = '{lst}_{band}/coadd_final/I_deep_Taper_R0_{band}.fits'
+    # its approvals made since 2026-12-25, in the form of catalog_conform.APPROVED_SERVED_REMOVALS_FILES and beside them
+    # (served_removals.entries). They are pinned here and not in the catalog section: the staged LST builds' control judges the
+    # catalog step's configuration (lib/catalog/place_staged.not_current), so a pin there would void it.
+    # tenmin_answers_20261225.csv -
+    #   answer 7 of Gregg 2026-12-25 ("Yes": J1906+1835, J1434-2358 and J0400+7151 leave the 10-minute pages): three Stokes V
+    #     sources of one detection each, whose S/N in the search again is below 7 (55 MHz 14h 2025-05-08 7.13 -> 6.77; 78 MHz 15h
+    #     2025-04-12 7.08 -> 6.94; 59 MHz 19h 2025-05-08 7.19 -> 6.96). Their detections stay in the catalog, so the entry is
+    #     the source's, for the builder's test that leaves it off the page;
+    #   J1303+3824 (Red, 15h, 2025-04-12 S/N 11.20 and 2025-04-14 S/N 10.55), under Gregg 2026-09-28, "the multi-integration
+    #     sources that ar einconsistent with the pulsar position are likely to be background and can be removed": a Master source
+    #     of 32 Jy lies at 0.60 and 0.53 beam widths, inside the table's 0.75, and is not the pulsar. They were served because the
+    #     3 detections grouped around PSR J1303+3815 had a combined position 899 arcsec from it, inside the 99 percent radius
+    #     of 997. The search again adds two detections of 2025-05-03 (23 MHz S/N 8.38, 27 MHz S/N 10.81): the 5 lie 1083
+    #     arcsec from the pulsar, outside their 944;
+    #   J0857+3354 (27 MHz, 14h, 2025-05-05, S/N 11.18), under Gregg 2026-09-28, "Makes sense" (the pulsar must be the source
+    #     that removes the detection): a Master source of 8 Jy at 0.99 beam widths, inside the table's 1.00, is not the pulsar
+    #     (2.2 times the match radius away). It was served as one of a pair around PSR J0857+3349 (837 arcsec, 99 percent radius
+    #     1110). The other of the pair (Red, 2025-05-05, S/N 8.0) is removed by the envelope size limit, so no pair is left.
+    SUBLST_REMOVALS_FILES = (
+        ('approvals/tenmin_answers_20261225.csv', '8eb765699186a0b3d2fcf1681b54f71d37eed632bf3ac49f7cda78bda2137aa7'),)
+    # {ruling: cause}, as catalog_conform.APPROVALS_REASON_CHECKED_TENMIN and beside it: each entry for its own cause
+    SUBLST_REMOVALS_REASON_CHECKED = {
+        'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-'
+        'MOTION': 'per entry',
+        'R-PULSAR-SOURCE-CONSISTENCY-KEEP-REAL-REMOVE-BACKGROUND': 'per entry',
+        'R-PULSAR-TABLE-EXEMPTION-PULSAR-MUST-BE-THE-PARENT': 'per entry'}
+    # the record of the counts Gregg accepted with answer 5 of 2026-12-25 (lib/serve/tenmin_page_losses): what is served, the new
+    # catalogs by LST and Stokes (24 LSTs; 13h 14h 15h 16h 18h 19h 20h 21h 23h searched again), the counts and the page rows that
+    # disappear. The gate's rule for page losses holds for exactly these versions. Builds made again need a new record: made by
+    # that module, its differences from this one read, committed with its sha256
+    SUBLST_REMOVALS_RECORD = ('approvals/tenmin_page_losses_20261224.json',
+                              'c335ce620207b9d4d020b6ef41fe845cf710b88dc1f17e7aaf00154cc7f68e8c')
     # ---- run versions and the pointer (lib/serve/versions.py; plan/CUTOVER_REMAINING_20261124.md row 8, CUTOVER_READINESS.md:
     # 333-344): a served run U is a symbolic link to <dir>/<name><RUN_VERSIONS_SUFFIX>/<vid>/<name>, switched by one atomic rename
     # once the new version is sealed; the sub-LST swap places its build as a new version (production instead renames U to

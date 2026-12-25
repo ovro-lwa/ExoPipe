@@ -88,6 +88,33 @@ steps 4, 6 and 7 come on top. The heavy-stage lock
 (/fast/gh/main/phase3/sublst_heavy.lock) is held for each rebuild, so no two of them overlap and no night pass runs beside
 them.
 
+### What remains, in order (2026-12-25)
+
+Nothing below has run in production, and no key of this procedure is entered. "Scratch" is the private mount namespace of step
+0.2: production read-only, and the re-searched cells and staged builds shown at production's paths.
+
+| # | What | Command | Time | Content test |
+|---|---|---|---|---|
+| 1 | The Stokes V size limits for the 10-minute tier (Gregg 2026-12-25, answer 6: "Yes"), with approvals of their own, merged into v2 | the pull request | another chat's helper; not known here | its own |
+| 2 | This gate's rule and entries (answers 5 and 7), merged into v2 | the pull request | - | tests/test_tenmin_page_losses.py |
+| 3 | Decisions still open: the multiples pages' losses and five named detections (step 12, "Not approved") | - | - | the gate refuses each until then |
+| 4 | The switch commit is chosen. From here to step 12 no commit may change code or configuration that step 5 counts as the catalog's (the lists of keys and the serving, config/steps/serve.py and lib/serve, are not counted: rows 7 and 9 to 14 are later commits) | `git worktree add --detach <switch tree> <commit>` | minutes | step 0 |
+| 5 | The staged builds whose Stokes V changes, built again in scratch at the switch commit. The 162 cells are in all nine LSTs. A build made by the switch commit needs no control | the fallback command of step 5, per LST | 31.4 h one after the other (production records); about 22 h two at a time (2026-12-22 to 12-23) | the nine stages' tests |
+| 5b | Only if a staged build of d7030d91 is kept: the 20h control built again. The control of 2026-12-23 (commit 741df4cb) is VOID at v2 0d0db188: config/steps/masters.py, lib/masters/tests_sublst.py, lib/frames/tests_snapshot.py and lib/snapshot_engine.py changed since, the first in a comment only, and step 5 refuses the first one it reads | the same command, `--lsts 20h` | 3.1 h beside one other build (2026-12-23) | equal to the staged 20h, class `staged_rebuild` |
+| 6 | The counts made again in scratch: placings, steps 6, 7 and 8, the merge of step 12 | `p19/count_run.sh place <LST>...`, then `rest` (the refactor chat's scratch tool) | 10.5 h (2026-12-23 to 12-24: 6.8 h, 12 min, 3 h 28 min) | the gate's report on that version |
+| 7 | The new record of the counts, its differences from the committed one read row by row, then committed with its sha256 in `serve.SUBLST_REMOVALS_RECORD` | `python3 -m exopipe.phase3.lib.serve.tenmin_page_losses <version> <out.json>` | 2.4 min with the files in memory, 7.8 min without | the gate's report then says "the same rows, each by the same cause" |
+| 8 | Steps 1, 2 and 3 | there | step 3 160 min | there |
+| 9 | Key commit `search:sublst:promote` with its sandbox run; step 4 | there | not measured (183 GB of copies, 72 min of reading again) | there |
+| 10 | Key commit `catalog:sublst:place`; step 5 for each of the nine. `catalog:sublst:allnights` only if the fallback is needed | there | 3 min to 2 h per LST (scratch, 2026-12-23: 6.8 h for the nine); each dry form 264 to 429 s | there |
+| 11 | Key commit `catalog:sublst:omit-splice`; step 6 | there | 5 min (scratch) | there |
+| 12 | Key commit `catalog:sublst:regroup`; step 7 | there | 7 min (scratch) | there |
+| 13 | Steps 8, 9, 10 and 11 (keys entered) | there | 2.9 h, 31 min, 14.4 h, 128 min | there |
+| 14 | Key commit `serve:sublst:replace` with `serve:sublst:switch-to`; step 12: build, dry run, switch | there | not measured in v2 (old script 5.4 h to 18.6 h) | there |
+| 15 | Steps 13 and 14, then the closing commit | there | minutes; 90 min | there |
+
+Each key enters by its own commit, on the refactor chat's word, after its sandbox run on the switch commit. A key changes only
+the lists of keys in config/shared.py, which step 5 does not count as a change of the code.
+
 ### Step 0. Preconditions
 
 1. The refactor chat's go, given after Gregg's answers (2026-12-22, above) and after the staged counts.
@@ -101,6 +128,7 @@ them.
    the staged 20h in the same root, file for file, the five path-bearing files included. An edit of an input after a
    staged build was made voids the build: step 5 refuses it, and that LST is built again. For data_decisions.csv this holds only
    for the rows that can concern that LST (step 5).
+   On 2026-12-25 the control of 2026-12-23 no longer holds at v2 (above, row 5b).
 3. The allowance entries `search:sublst:promote`, `catalog:sublst:place`, `catalog:sublst:allnights` (the fallback),
    `catalog:sublst:omit-splice` and `catalog:sublst:regroup` are in `paths.PRODUCTION_WRITES_ALLOWED` (config/shared.py). Each
    enters by its own commit, which cites its sandbox run. On 2026-12-23 none of the five is entered. These lists are not part of
@@ -480,17 +508,71 @@ its lost detections, the one left, its row on the main page and its label:
    of them removes it, that is a new loss: the gate refuses and names the detection, the test and its values;
 4. if Gregg labeled the source real, probably-real or lean-real, the main page's row holds such a label. The gate reads the
    journals of the main and the multiples pages (judgements_I, judgements_V and their _multi). It does not read the two
-   journals of the false-positive samples (judgements_fpsample_*).
+   journals of the false-positive samples (judgements_fpsample_*); the rule for page losses, below, does.
 
 The new version groups its detections by the design-B rule, which the served version does not. Served sources whose
-detections meet the tests for singles under that rule disappear or keep fewer detections. No rule or approval covers them:
-the gate refuses each by name until Gregg has decided (asked on 2026-12-22). Step 7 groups all detections at once, while the
-served nights were grouped one after the other, so a detection can gain or lose its partners at an LST that was not rebuilt too.
-Take the names for his decision from the builds of step 8, not from the catalogs that exist before the switch.
+detections meet the tests for singles under that rule disappear or keep fewer detections. Gregg accepted the rows removed so on
+2026-12-25 (answer 5: "Fine. Again, I don't know why this is changing from our very carefully designed prior version"; asked
+about 299 Stokes I and 167 Stokes V rows of the main pages beyond those already approved). Step 7 groups all detections at once,
+while the served nights were grouped one after the other, so a detection can gain or lose its partners at an LST that was not
+rebuilt too.
 
-A detection can also stay in the new catalog and still leave the page: the new search measures its S/N again, and a single below
-7 sigma is not shown. The gate counts it as lost. On 2026-12-22 these are J1906+1835 (14h, 55 MHz, S/N 7.13 to 6.77), J0400+7151
-(19h, 59 MHz, 7.19 to 6.96) and J1434-2358 (15h, 78 MHz, 7.08 to 6.94), all Stokes V and without an approval.
+**The rule for page losses** (lib/serve/tenmin_page_losses.py). The gate approves a lost source and its queue entry, without an
+entry of its own, when all of these hold:
+
+1. every detection it lost has a named cause. Either the builder's own record names the test for single detections that removed
+   it, with values on that test's side: S/N below 7 x the local noise ratio; size or fitted axis above 1.7 beams at S/N 7 to 8;
+   S/N below 7 without promotion. Or it left the catalog by the exact 25 deg elevation, the envelope size limit, the row line, or
+   the new search's refusal of that night and band. A detection approved by name for its own cause counts too (on the main pages
+   needed for one source, J1950+1537, Stokes V, 41 MHz). The lost catalog row itself still needs its own approval;
+2. no page row with a label real, probably-real or lean-real disappears, on the main or the multiples page. All journals are
+   read, the false-positive samples' too;
+3. the versions compared are those the counts were made for: the sha256 of what is served, and of the new catalog's rows per
+   LST and Stokes, equal the committed record (config/approvals/tenmin_page_losses_20261224.json, pinned in
+   `serve.SUBLST_REMOVALS_RECORD`). Nights appended since are named and left out of the comparison. If one sha256 differs, the
+   rule approves nothing and says which LST and Stokes changed.
+
+The report gives the counts per Stokes and cause, and names each page row that disappears now but not in the record, or the
+reverse, or by another cause. A row that differs while the versions are the same still passes when 1 and 2 hold: read that list.
+It also names every labeled row that loses a detection. On the version of 2026-12-24 there are 68, all but 7 of which stay; 9 are
+real, probably-real or lean-real, and all 9 stay: J0205+6449, J0409+4640, J0953+0755, J1315+1930, J1810+1743, J1937-0016,
+J1942+1027, J2000+2049 and J2215+5135, all Stokes I.
+
+Counts of the version of 2026-12-24: 412 Stokes I and 199 Stokes V rows of the main pages disappear. Named entries and earlier
+rules approve 113 and 35, this rule 299 and 164. 1,215 and 122 rows stay with fewer detections; 2,616 and 519 detections leave
+the main pages.
+
+**Entries of 2026-12-25** (config/approvals/tenmin_answers_20261225.csv, pinned in `serve.SUBLST_REMOVALS_FILES`: a pin in the
+catalog section would change what step 5 calls the same code). A detection can stay in the new catalog and still leave the page:
+the new search measures its S/N again, and a single below 7 sigma is not shown. Three Stokes V sources leave so, approved by name
+for that test alone (answer 7, "Yes"): J1906+1835 (14h, 55 MHz, S/N 7.13 to 6.77), J0400+7151 (19h, 59 MHz, 7.19 to 6.96) and
+J1434-2358 (15h, 78 MHz, 7.08 to 6.94). If the builds made again remove one by another cause, its entry refuses and names it.
+Three Stokes I detections near two pulsars leave by the pulsar rulings of 2026-09-28: J1303+3824 (15h Red, 2025-04-12, S/N 11.20,
+and 2025-04-14, S/N 10.55) and J0857+3354 (14h 27 MHz, 2025-05-05, S/N 11.18). The configuration gives the measured values.
+
+**Not approved: the gate refuses these until they are decided.**
+
+- The multiples pages. Gregg's question named the rows of the main pages only. On the version of 2026-12-24, 2,617 Stokes I and
+  160 Stokes V names leave the multiples pages without an approval, of 6,680 and 545 served there. No test explains them: for
+  2,445 and 155 of them, two or more detections are still on the main page, but in different sources that the new grouping does
+  not join. The refactor chat ruled such grouping losses refused (2026-12-22). For 143 and 1, one source of the main page still holds
+  two or more, and the multiples queue does not name it, because the merge of the LST runs keeps the number of detections of one
+  LST's row and not of the source over all LSTs. For 95 and 6, the one detection was a companion row of a multiple. (A name can be
+  in two of these groups, by band.)
+- Five detections that the conformance removes near pulsars, on no page of the main catalog, without an entry:
+  I1_15h_2025-05-07T02_23MHz_2801 (S/N 8.13), I1_16h_2025-04-12T01_23MHz_0495 (7.05), I1_21h_2025-09-03T04_Red_8895 (7.30),
+  I1_23h_2025-08-26T04_Red_2222 (10.51) and I1_23h_2025-09-01T02_27MHz_1692 (9.19).
+
+**A new record** is needed when a build was made again, and when the served version changed. After the first command of this step
+(or in scratch, before the promotion: "What remains", row 7):
+
+    EXOPIPE3_SITE=/lustre/gh/main/exopipe_ops/exopipe3_site.py python3 -m exopipe.phase3.lib.serve.tenmin_page_losses \
+       TR/Run_SLSTB.build <out.json>
+
+It prints the report with every difference from the committed record and writes the new one; it changes nothing else. Explain each
+row that differs, commit the file with its sha256, then do the dry run.
+
+Why the three Stokes V sources fell below 7 sigma:
 
 Two of them moved because the noise in their denominator did, one because its peak did. The S/N is the fitted peak over the
 local noise. J1906+1835 has the same fitted peak (1.037 Jy/beam) and a noise of 145 and then 153 mJy/beam; J1434-2358 the
@@ -568,7 +650,7 @@ The switch is complete when all of these hold, each quoted in the ledger:
   unchanged except for the losses the gate listed.
 
 Then one commit removes the applied Run_SLSTB entries from the approvals files. They name detections that are no longer
-served, and the gate refuses such entries at the next serve. The quarantine Run is kept; removing it later is a separate
+served, and the gate refuses such entries at the next serve. The same commit sets `serve.SUBLST_REMOVALS_RECORD` to None. The quarantine Run is kept; removing it later is a separate
 decision.
 
 ## The 15 LSTs not rebuilt

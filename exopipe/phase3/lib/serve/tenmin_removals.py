@@ -69,16 +69,20 @@ THE NIGHTS LEFT OUT (describe_left_out): the switch's regroup leaves the nights 
 the grouping until the first audit judges them again; the report names each one and its detections as absent. One of them that
 is served now is a lost row like any other and needs its approval.
 
-THE APPROVALS: catalog_conform.APPROVED_SERVED_REMOVALS(_FILES) entries of the run label 'SLSTB' (Run_SLSTB), keyed by the
-SERVED cand_id or source key, as the deep gate's. An entry under a ruling of catalog_conform.APPROVALS_REASON_CHECKED_TENMIN
-({ruling: rule}) approves a loss only when that rule made it (reason_failures): a row, when its reason is the rule; a source,
-when it lost a served member, keeps none in the catalog and the rule is the reason of at least one member it lost (every
-lost member is a lost row, approved itself - under a checked ruling, by its own rule); a queue entry, when its source is
-lost. (A source whose remaining detections other sources of its catalog and band hold is not lost: served_removals.compare.
-One whose remaining detection no source holds is.) A ruling that approves named detections, each for its own cause (the
-map's value served_removals.PER_ENTRY), takes the cause from the entry itself (its fourth value; one of CAUSES: a rule, for
-'measurement' with the veto), checked the same way. The deep tier's entries are not judged here, nor these by the deep gate
-(served_removals.causes): one ruling can approve removals of both tiers.
+THE APPROVALS: catalog_conform.APPROVED_SERVED_REMOVALS(_FILES) entries of the run label 'SLSTB' (Run_SLSTB), and those
+of serve.SUBLST_REMOVALS_FILES (with serve.SUBLST_REMOVALS_REASON_CHECKED: made after the staged LST builds), keyed by
+the SERVED cand_id or source key, as the deep gate's. An entry under a ruling of
+catalog_conform.APPROVALS_REASON_CHECKED_TENMIN ({ruling: rule}) approves a loss only when that rule made it
+(reason_failures): a row, when its reason is the rule; a source, when it lost a served member, keeps none in the
+catalog and the rule is the reason of at least one member it lost (every lost member is a lost row, approved itself -
+under a checked ruling, by its own rule); a queue entry, when its source is lost. (A source whose remaining detections
+other sources of its catalog and band hold is not lost: served_removals.compare. One whose remaining detection no
+source holds is.) A ruling that approves named detections, each for its own cause (the map's value
+served_removals.PER_ENTRY), takes the cause from the entry itself (its fourth value; one of CAUSES: a rule, for
+'measurement' with the veto), checked the same way. A source's own entry may name a test of the builder as its cause
+(PL.SINGLE_TESTS): every detection of it is still in the catalog, and that test left each off the page. The deep tier's
+entries are not judged here, nor these by the deep gate (served_removals.causes): one ruling can approve removals of
+both tiers.
 
 A MULTIPLES SOURCE LEFT WITH ONE DETECTION IS APPROVED BY RULE (one_left_by_rule; the refactor chat 2026-12-22: "a multiples
 sample holds sources with two or more detections, so a source with one left does not belong in it, and no detection goes
@@ -88,6 +92,12 @@ and a page row with one of Gregg's real-type labels (REAL_VERDICTS) still holds 
 test for singles took off the main page is a new loss: refused, with the test and its values from the builder's records
 (SinglesTests). Two or more detections left are a grouping loss, refused under that name. The report and the switch's
 record name every such source and count them per Stokes and per LST (describe_one_left).
+
+THE PAGE LOSSES ARE APPROVED BY RULE (tenmin_page_losses; Gregg 2026-12-25, answer 5): a lost source that nothing above
+approves, when the builder's record or the removal's reason names a test or limit of the rule for every detection it lost, no
+page row with a real-type label disappears, and the versions compared are those of the pinned record of the counts. It covers
+the new losses to a test for singles named above, and no grouping loss. The report gives the counts per Stokes and cause against
+the record's and names each labeled row that loses a detection.
 
 REFUSES (served_removals.Refusal, before the seal; U unchanged): an incomplete served version (served_state); a band with no
 match radius; an ambiguous match; a row, source or queue entry no longer served without an approval; an approval that names
@@ -109,6 +119,7 @@ from exopipe.phase3.core.record import Refusal
 from exopipe.phase3.lib.catalog.grouping_stage import REAL_VERDICTS
 from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
 from exopipe.phase3.lib.serve import served_removals as SR
+from exopipe.phase3.lib.serve import tenmin_page_losses as PL
 
 LABEL = SR.TENMIN   # 'SLSTB', serve.RUN_NAME['sublst'] = Run_SLSTB: the run label of the 10-minute approvals
 LAYOUT = SR.Layout(
@@ -137,6 +148,8 @@ RULES = ('elevation', 'deep_omission', 'conformance', 'search_tier', 'envelope',
 # the causes an approval can be checked against: the rules, 'measurement' by its veto, 'unexplained' not (no record says why)
 CAUSES = tuple(r for r in RULES if r not in ('measurement', 'unexplained')) + tuple(f'measurement/{v}' for v in
                                                                                     MEASUREMENT_VETOES)
+# and those of a source's entry alone: the builder's test that left its detections off the pages, all still in the catalog
+CAUSES += PL.SINGLE_TESTS
 # the pixel route (the second pass, the record lookups) admits only within PIXEL_CAP_RADII match radii of search separation,
 # and the match's pixel route only a pair whose peak fluxes agree (flux_consistent) - the review of PR 295, 2026-12-22: an
 # unrelated S/N 30 row 28.5 arcmin away must not absorb a lost row
@@ -760,12 +773,13 @@ def causes(entries, label=LABEL, checked=None):
     return SR.causes(entries, label, reason_checked() if checked is None else checked, CAUSES)
 
 
-def reason_failures(result, approved, new, why, want):
+def reason_failures(result, approved, new, why, want, left_off=None):
     """[line] for every loss of ``result`` whose approval has a cause to check (``want``: causes) that this cause did not make
     (``why``: removal_reasons): a row whose reason is another; a source with no served member lost, a member still in the
     new master_catalog.csv, or none of its lost members removed by it (each lost member is a lost row: approved itself, and
     under a checked ruling by its own rule, or refused as a row); a queue entry whose source the result does not list as
-    lost."""
+    lost. A source approved for a test of the builder (PL.SINGLE_TESTS): one that lost a member from the catalog, or a member
+    that the record does not show to be left off by that test (``left_off``(Stokes, cand_id): PL.Losses.cause)."""
     kept = new['rows'].get('master_catalog.csv', set())
     lost_src = {s['key'] for s in result['sources']}
     out = []
@@ -778,6 +792,13 @@ def reason_failures(result, approved, new, why, want):
         if k not in want:
             continue
         rule, gone = want[k], s['members_gone']
+        if rule in PL.SINGLE_TESTS:
+            got = {m: left_off(s['catalog'][0], m) for m in s['unshown']}
+            other = [f'{m}: {c} - {t}' for m, (c, t, ok) in got.items() if c != rule or not ok]
+            if gone or other or not got:
+                out.append(f'  approval {k} ({approved[k]}) REASON NOT {rule!r}: ' + ('; '.join(
+                    other + [f'{m}: no longer in the catalog' for m in gone]) or 'no detection left off the pages'))
+            continue
         still = sorted(set(s['members']) & kept)
         made = any(_made_by(why.get(m, ('', '')), rule) for m in gone)
         if not gone or still or not made:
@@ -793,13 +814,19 @@ def reason_failures(result, approved, new, why, want):
 
 
 def reason_checked(cc=None):
-    """catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: {ruling ID: the one cause (of CAUSES) its 10-minute entries approve
+    """catalog_conform.APPROVALS_REASON_CHECKED_TENMIN and serve.SUBLST_REMOVALS_REASON_CHECKED (``cc`` given: its map alone;
+    a ruling in both refuses): {ruling ID: the one cause (of CAUSES) its 10-minute entries approve
     removals by, served_removals.PER_ENTRY: each entry's own cause, or None (no cause checked)}; Refusal for another
     value. Every ruling a 10-minute entry cites must be named (served_removals.causes)."""
+    more = {}
     if cc is None:
         from exopipe.phase3.config import CFG
-        cc = CFG.catalog_conform
+        cc, more = CFG.catalog_conform, dict(getattr(CFG.serve, 'SUBLST_REMOVALS_REASON_CHECKED', {}) or {})
     out = dict(getattr(cc, 'APPROVALS_REASON_CHECKED_TENMIN', {}) or {})
+    if set(out) & set(more):
+        raise Refusal(f'serve.SUBLST_REMOVALS_REASON_CHECKED names {", ".join(sorted(set(out) & set(more)))}, which '
+                      f'catalog_conform.APPROVALS_REASON_CHECKED_TENMIN holds: one ruling, one check')
+    out.update(more)
     bad = {k: v for k, v in out.items() if v not in CAUSES + (SR.PER_ENTRY, None)}
     if bad:
         raise Refusal(f'catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: rule(s) {bad} not among {CAUSES + (SR.PER_ENTRY,)}')
@@ -956,10 +983,11 @@ class SinglesTests:
     version's own builder records, read once per Stokes, with the test's values."""
 
     def __init__(self, run):
-        self.run, self.got = run, {}
+        self.run, self.got, self.files = run, {}, {}
 
-    def why(self, S, cand):
-        """'<test> (<its values>)' for the cand_id of the version, or that no record names a test."""
+    def _test(self, S, cand):
+        """(the builder's outcome of the cand_id of the version, the record of its test {column: value}); the outcome is a text
+        that names no test when the records cannot be read or name none."""
         from exopipe.phase3.lib.catalog import grouping_stage as GS
         dirs, selected = ([os.path.join(self.run, name.format(S, t)) for t in ('sb', 'wb')]
                           for name in ('source_catalogs_{}_{}', 'selected_{}_{}.csv'))
@@ -969,25 +997,51 @@ class SinglesTests:
             except (OSError, KeyError, ValueError) as e:
                 self.got[S] = f'{type(e).__name__}: {e}'
         if isinstance(self.got[S], str):
-            return f'no record of a test for singles ({self.got[S]})'
+            return f'no record of a test for singles ({self.got[S]})', {}
         what, key, _promotion = self.got[S].get(cand, ('unaccounted', None, ''))
         band = key[1] if key else cand.split('_')[3]
-        if what == 'sigma-stack singleton':
-            r = self._record(dirs, f'{band}_sigma_stack_singleton_removed.csv', cand_id=cand)
-            return f'{what} (S/N {r.get("snr")}, limit {r.get("thr")} = 7 x the local noise ratio {r.get("sstack")})'
-        if what.startswith('7-8 sigma'):
-            r = self._record(dirs, f'{band}_sources_removed_gate78.csv', source_id=key[0], band=band)
-            return f'{what}: {r.get("gate_7_8")} (best S/N {r.get("best_snr")})'
-        if what.startswith('source below'):
-            r = self._record(dirs, f'{band}_sources_master.csv', source_id=key[0], band=band)
-            return f'{what} (best S/N {r.get("best_snr")})'
-        return f'no record of a test for singles (builder outcome: {what})'
+        if what == PL.SINGLE_TESTS[0]:
+            return what, self._record(dirs, f'{band}_sigma_stack_singleton_removed.csv', cand_id=cand)
+        if what in PL.SINGLE_TESTS:         # one row per LST run of the source: that of the detection's own LST
+            name = 'sources_removed_gate78' if what == PL.SINGLE_TESTS[1] else 'sources_master'
+            return what, self._record(dirs, f'{band}_{name}.csv', key[2], source_id=key[0], band=band)
+        return f'no record of a test for singles (builder outcome: {what})', {}
 
-    @staticmethod
-    def _record(dirs, name, **want):
+    def why(self, S, cand):
+        """'<test> (<its values>)' for the cand_id of the version, or that no record names a test."""
+        what, r = self._test(S, cand)
+        if what == PL.SINGLE_TESTS[0]:
+            return f'{what} (S/N {r.get("snr")}, limit {r.get("thr")} = 7 x the local noise ratio {r.get("sstack")})'
+        if what == PL.SINGLE_TESTS[1]:
+            return f'{what}: {r.get("gate_7_8")} (best S/N {r.get("best_snr")})'
+        return f'{what} (best S/N {r.get("best_snr")})' if what in PL.SINGLE_TESTS else what
+
+    def named(self, S, cand):
+        """(the builder's test or the text that none is named, why's text, True when the test's record holds values on the side
+        of the test that removes: |S/N| not above the limit 7 x the local noise ratio (the record rounds both); a size or axis
+        text at 7 <= |best S/N| < 8; |best S/N| < 7)."""
+        what, r = self._test(S, cand)
+        try:
+            if what == PL.SINGLE_TESTS[0]:
+                ok = abs(float(r['snr'])) <= float(r['thr']) and abs(float(r['thr']) - 7 * float(r['sstack'])) < 0.05
+            elif what == PL.SINGLE_TESTS[1]:
+                ok = bool(r['gate_7_8']) and 7 <= abs(float(r['best_snr'])) < 8
+            else:
+                ok = what == PL.SINGLE_TESTS[2] and abs(float(r['best_snr'])) < 7
+        except (KeyError, TypeError, ValueError):
+            ok = False
+        return what, self.why(S, cand), ok
+
+    def _record(self, dirs, name, lst=None, **want):
+        """The first row of the files ``name`` of ``dirs`` with the values ``want``, and of the LST ``lst`` (lst_cells), or {}."""
+        cols = tuple(want)
         for p in (os.path.join(d, name) for d in dirs):
-            for r in SR._rows(p, tuple(want)) if os.path.isfile(p) else ():
-                if all(r[k] == v for k, v in want.items()):
+            if (p, cols) not in self.files:
+                at = self.files[(p, cols)] = collections.defaultdict(list)
+                for r in SR._rows(p, cols) if os.path.isfile(p) else ():
+                    at[tuple(r[c] for c in cols)].append(r)
+            for r in self.files[(p, cols)].get(tuple(want.values()), ()):
+                if lst is None or 'lst_cells' not in r or lst in {x[:3] for x in r['lst_cells'].split('+')}:
                     return r
         return {}
 
@@ -1091,25 +1145,33 @@ def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, 
     if st is None:
         return None
     srows = catalog_rows(st['run'])
-    ev, px = evidence or Evidence(), match_pixels()
-    m = match(srows, catalog_rows(run), rad, ev.grid, px)
+    ev, px, nrows = evidence or Evidence(), match_pixels(), catalog_rows(run)
+    m = match(srows, nrows, rad, ev.grid, px)
     new = translate(SR.read_state(run, layout=LAYOUT), m['map'])
     res = SR.assess(st, new, approved, layout=LAYOUT)
     dropped = {}
     why = removal_reasons(res['rows'], srows, run, rad, ev, dropped=dropped, served_run=st['run'], pixels=px)
     om = BuildOmission(run)
     by_rule, rule = omission_by_rule(res, why, dropped, om, new['rows'].get('master_catalog.csv', set()), srows)
-    singles, one = one_left_by_rule(res, approved, want, by_rule, why, st, new, run, {s: n for n, s in m['map'].items()})
+    back = {s: n for n, s in m['map'].items()}
+    singles, one = one_left_by_rule(res, approved, want, by_rule, why, st, new, run, back)
     every = dict(by_rule, **dict(singles, **approved))      # an entry of the lists keeps its own ruling
+
+    def own(c):             # a detection gone from the catalog, approved for its own cause (as one_left_by_rule)
+        return c in by_rule or (c in approved and c in want and _made_by(why.get(c, ('none', '')), want[c]))
+    losses = PL.Losses(res, st, new, why, every, own, SinglesTests(run), back)
+    pages, page = PL.by_rule(losses, srows, nrows)
+    every = dict(pages, **every)
+    one['refused'] = [r for r in one['refused'] if r['key'] not in pages]
     below, floor = describe_floor(run, srows)
     absent, left = describe_left_out(run, srows)
-    lines = describe_omission(om, rule) + describe_one_left(one) + below + absent
+    lines = describe_omission(om, rule) + PL.describe(page) + describe_one_left(one) + below + absent
     lines += SR.report(res, every, SR.approvals_elsewhere(entries, label), layout=LAYOUT)
     lines += describe_match(m) + describe_reasons(res, why, every)
     return {'result': res, 'approved': every, 'listed': approved, 'by_rule': rule, 'one_left': one, 'omission': om.ref(),
-            'floor': floor, 'left_out': left,
-            'lines': lines, 'reasons': why, 'match': m, 'failures': reason_failures(res, approved, new, why, want),
-            'served_run': st['run']}
+            'floor': floor, 'left_out': left, 'page_losses': page, 'served_rows': srows, 'new_rows': nrows,
+            'lines': lines, 'reasons': why, 'match': m,
+            'failures': reason_failures(res, approved, new, why, want, losses.cause), 'served_run': st['run']}
 
 
 def describe_floor(run, served):
@@ -1202,16 +1264,17 @@ def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidenc
                               per_lst_band_stokes={' '.join(k): v for k, v in sorted(a['by_rule']['cells'].items())})
         one = a['one_left']['passed']
         check.one_left = dict(rule=ONE_LEFT, sources=[r['key'] for r in one], per_lst_stokes=one_left_counts(one))
-        check.floor, check.left_out = a['floor'], a['left_out']
+        check.floor, check.left_out, check.page_losses = a['floor'], a['left_out'], PL.switch_record(a['page_losses'])
         return True, (f'against {a["served_run"]}: {res["n_rows"]["master_catalog.csv"]} catalog rows, '
                       f'{res["n_sources"]} sources and {res["n_queued"]} queue entries served; {len(res["rows"])} rows, '
                       f'{len(res["sources"])} sources and {len(res["queues"])} queue entries no longer served, each '
                       f'approved ({len(a["by_rule"]["rows"])} rows and {len(a["by_rule"]["sources"])} sources by the '
                       f'deep-omission rule); {len(one)} multiples sources left with one detection, by rule; '
+                      f'{sum(a["page_losses"]["approved"].values())} sources by the rule for page losses; '
                       f'{len(a["match"]["renamed"])} rows renamed or moved (matched); {res["kept"]} sources kept '
                       f'({res["renamed"]} renamed), {len(res["unused"])} unused approvals; added {res["added_rows"]} rows, '
                       f'{res["added_sources"]} sources')
-    check.lines, check.omission, check.one_left, check.floor, check.left_out = [], {}, {}, {}, {}
+    check.lines, check.omission, check.one_left, check.floor, check.left_out, check.page_losses = [], {}, {}, {}, {}, {}
     return check
 
 

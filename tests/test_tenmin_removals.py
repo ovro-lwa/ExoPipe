@@ -159,6 +159,27 @@ def make_run(d, rows, sources, queues):
     return d
 
 
+def builder(run, stack=(), size=(), below=(), shown=(), band='23MHz', S='I'):
+    """The builder's records of ``run``: detections removed by the sigma-stack limit [(cand_id, S/N, local noise ratio)], single
+    sources removed by size [(cand_id, S/N, text)] and below 7 sigma [(cand_id, S/N)], and the ``shown`` cand_ids."""
+    d, sel, p = f'{run}/source_catalogs_{S}_sb', list(shown) + [x[0] for x in (*stack, *size, *below)], f'{run}/selected_{S}_sb.csv'
+    if os.path.isfile(p):           # another band's
+        with open(p, newline='') as f:
+            sel += [r['cand_id'] for r in csv.DictReader(f)]
+    write_csv(p, ['cand_id', 'lst'], [dict(cand_id=c, lst=c.split('_')[1]) for c in sel])
+    write_csv(f'{run}/selected_{S}_wb.csv', ['cand_id', 'lst'], [])
+    write_csv(f'{d}/{band}_sigma_stack_singleton_removed.csv', ['cand_id', 'snr', 'sstack', 'thr'],
+                [dict(cand_id=c, snr=s, sstack=k, thr=round(7 * k, 2)) for c, s, k in stack])
+    one = [(f'S{i:02d}', c, s, t) for i, (c, s, t) in enumerate([(c, s, t) for c, s, t in size] + [(c, s, '') for c, s in below])]
+    write_csv(f'{d}/{band}_source_members.csv', ['source_id', 'band', 'cand_id'], [(k, band, c) for k, c, _s, _t in one]
+                + [('OK', band, c) for c in shown])
+    cols = ['source_id', 'band', 'lst_cells', 'best_snr', 'promotion', 'gate_7_8']
+    write_csv(f'{d}/{band}_sources_removed_gate78.csv', cols, [(k, band, c.split('_')[1], s, '', t) for k, c, s, t in one if t])
+    # the first row of each name is another LST's, with an S/N above the test: the detection's own LST counts
+    write_csv(f'{d}/{band}_sources_master.csv', cols, [(k, band, '05h', '30.0', '', '') for k, _c, _s, _t in one]
+                + [(k, band, c.split('_')[1], s, '', '') for k, c, s, _t in one] + [('OK', band, '13h', '9.0', '', '')])
+
+
 def served_world(d):
     return make_run(d, [mc_row(A, 100.0, 30.0), mc_row(B2, 101.0, 30.0), mc_row(LOST, 110.0, 20.0), mc_row(IK, 120.0, 10.0)],
                     {('source_catalogs_V', '23MHz', 'J0640+3000'): [A], ('source_catalogs_V', '23MHz', 'J0644+3000'): [B2],
@@ -481,6 +502,7 @@ def test_named_approvals():
                 f.write(change)
         with patch((SR, '_config_dir', lambda: d), (cc, 'APPROVED_SERVED_REMOVALS', ()),
                    (cc, 'APPROVED_SERVED_REMOVALS_FILES', (('items.csv', pin),)),
+                   (CFG.serve, 'SUBLST_REMOVALS_FILES', ()), (CFG.serve, 'SUBLST_REMOVALS_RECORD', None),
                    (cc, 'APPROVALS_REASON_CHECKED_TENMIN', chk or {RN: SR.PER_ENTRY}), (SR, 'deep_root', lambda: d)):
             try:
                 g = TR.gate(f'{d}/Run_SLSTB', f'{d}/Run_SLSTB', SR.entries(), radius=RAD, evidence=evidence(d))
@@ -1055,6 +1077,7 @@ def test_switch():
     stubs = [(flow, 'build_page_index', lambda u, R, publisher=False: None), (flow, '_index_current', lambda R: ''),
              (SR, 'deep_root', lambda: d), (SB, 'lst_run', lambda L: f'{d}/lst_{L}'), (CFG.paths, 'SUBLST_ROOT', d),
              (cc, 'APPROVED_SERVED_REMOVALS', ()), (cc, 'APPROVED_SERVED_REMOVALS_FILES', ()),
+             (CFG.serve, 'SUBLST_REMOVALS_FILES', ()),
              (cc, 'APPROVALS_REASON_CHECKED_TENMIN', PLAIN), (TR, '_grid', grid), (TR, '_frame_header', frame_header)]
     with patch(*stubs):
         dry = SB.removals_describe(plan)
@@ -1074,6 +1097,7 @@ def test_switch():
             u = SB.switch_stage(run, plan, state)
         assert u.status == 'done' and os.path.islink(U) and u.meta.get('version') == v.vid \
             and 'each approved' in str(u.meta.get('served_removals')) \
+            and u.meta['served_removals_page_losses']['counts']['V']['disappear'] == 1 \
             and any('served removals (served_removals_approved)' in n for n in u.notes), (u.status, u.reason, u.meta)
         # a parity switch has no served-removals check (its source is the parity run)
         assert "if not plan.parity:" in open(SB.__file__).read()
@@ -1124,11 +1148,13 @@ def deep_world(d, causes):
 
 
 def tenmin_world(d, causes):
-    """The same for the 10-minute run SLSTB: every row at its own position (1 deg apart in its window), and for each its
+    """(A source approved for a test of the builder, PL.SINGLE_TESTS: one detection of its own, S/N 6.9, which the new
+    catalog holds and the builder's record names under that test.) The same for the 10-minute run SLSTB: every row at its own position (1 deg apart in its window), and for each its
     record: the elevation-floor file of its LST, its search job's search-tier record or gate-ledger row; no record for
     'not_redetected'. Returns (served, new)."""
     subs = {cat: sub for cat, sub, _s in TR.LAYOUT.source_dirs}
     names, at, rows, floor, jobs = {k: v for k, v in causes.items() if ':' not in k}, {}, [], {}, {}
+    rejected = {}
     for c, cause in sorted(names.items()):
         _s, L, w, band = c.split('_')[:4]
         n = at[(L, w, band, c[0])] = at.get((L, w, band, c[0]), -1) + 1
@@ -1138,6 +1164,9 @@ def tenmin_world(d, causes):
         g = dict(date=w, ra=100.0 + n, dec=20.0, snr=7.0, final=0, veto_reason=cause.split('/')[-1], size_role='', size_verdict='')
         if cause == 'elevation':
             floor.setdefault(L, []).append(dict(r, window_elevation_deg='24.9'))
+        elif cause == 'conformance':
+            rejected.setdefault(L, []).append(dict(veto='x', cell=f'{L}_{band}', subband=band, stokes=c[0], ra_deg=r['ra'],
+                                                   dec_deg=20.0, snr='7.0', cand_id=c, detail=''))
         elif cause == 'search_tier':
             excl.add(w)
         elif cause == 'envelope':
@@ -1145,12 +1174,20 @@ def tenmin_world(d, causes):
         elif cause != 'not_redetected':
             led.append(dict(g, veto_reason='row-line' if cause == 'row_line' else g['veto_reason']))
     src = {('source_catalogs_V', '23MHz', 'J0640+3000'): [A]}
-    new_src = dict(src)
+    new_src, kept = dict(src), []
     for i, (k, v) in enumerate(sorted((k, v) for k, v in causes.items() if ':' in k)):
         (cat, rest), mem = k.split('/', 1), sorted(c for c in names if names[c] == v)
+        if v in TR.PL.SINGLE_TESTS:
+            assert v == TR.PL.SINGLE_TESTS[2], v
+            mem = [f'{cat[0]}1_13h_2025-04-01T01_{rest.split(":")[0]}_09{i:02d}']
+            kept.append(mc_row(mem[0], 100.0 + i, 40.0, snr='6.9'))
         src[(subs[cat], *rest.split(':', 1))] = [mem[i % len(mem)]]
-    S = make_run(f'{d}/Run_SLSTB', [mc_row(A, 100.0, 30.0)] + rows, src, {})
-    N = make_run(f'{d}/new_10min', [mc_row(A, 100.0, 30.0)], new_src, {})
+    S = make_run(f'{d}/Run_SLSTB', [mc_row(A, 100.0, 30.0)] + rows + kept, src, {})
+    N = make_run(f'{d}/new_10min', [mc_row(A, 100.0, 30.0)] + kept, new_src, {})
+    for r in kept:
+        builder(N, below=[(r['cand_id'], r['snr'])], band=r['band'], S=r['stokes'])
+    for L, rs in rejected.items():
+        write_csv(f'{d}/lst_{L}/{TR.REJECTED}', list(rs[0]), rs)
     for L, rs in floor.items():
         write_csv(f'{d}/lst_{L}/{TR.ELEVATION_FILES[1]}', MC_COLS + ['window_elevation_deg'], rs)
     for (L, band, s), (led, excl) in jobs.items():
@@ -1230,8 +1267,9 @@ def test_committed():
     files = dict(cc.APPROVED_SERVED_REMOVALS_FILES)
     assert set(TENMIN_FILES) <= set(files), files
     chk = TR.reason_checked()
-    assert chk == cc.APPROVALS_REASON_CHECKED_TENMIN and set(chk.values()) == {v[0] for v in TENMIN_FILES.values()} | {
-        SR.PER_ENTRY}, chk
+    more = CFG.serve.SUBLST_REMOVALS_REASON_CHECKED              # its files and entries: test_tenmin_page_losses.test_committed
+    assert chk == {**cc.APPROVALS_REASON_CHECKED_TENMIN, **more} and set(chk.values()) == {
+        v[0] for v in TENMIN_FILES.values()} | {SR.PER_ENTRY}, chk
     for rel, (rule, n_rows, n_keys) in TENMIN_FILES.items():
         es = SR.file_entries(((rel, files[rel]),))
         rulings = {e[2] for e in es}
@@ -1836,6 +1874,7 @@ def test_omission_by_rule():
     stubs = [(flow, 'build_page_index', lambda u, R, publisher=False: None), (flow, '_index_current', lambda R: ''),
              (SR, 'deep_root', lambda: d), (SB, 'lst_run', lambda L: f'{d}/lst_{L}'), (CFG.paths, 'SUBLST_ROOT', d),
              (cc, 'APPROVED_SERVED_REMOVALS', ()), (cc, 'APPROVED_SERVED_REMOVALS_FILES', ()),
+             (CFG.serve, 'SUBLST_REMOVALS_FILES', ()),
              (cc, 'APPROVALS_REASON_CHECKED_TENMIN', PLAIN), (TR, '_grid', grid), (TR, '_frame_header', frame_header)]
     with patch(*stubs):
         dry = SB.removals_describe(plan)
@@ -2164,7 +2203,8 @@ def test_why_left():
 
 def test_singles_of_the_grouping_refuse():
     """Served main-page sources whose detections all stay in the catalog, but which the new version's builder drops as singles
-    of its own grouping: no rule approves them, and no approval of a detection does - each needs an entry of its source."""
+    of its own grouping: no approval of a detection covers them, and the rule for page losses (tenmin_page_losses) approves
+    nothing here, as the versions are not those of the pinned record - each needs an entry of its source."""
     c = [f'I1_13h_2025-04-0{n}T01_23MHz_000{n}' for n in (1, 2, 3, 4, 5)]
     v = 'V1_13h_2025-04-06T01_23MHz_0006'
     d = fresh('singles')
