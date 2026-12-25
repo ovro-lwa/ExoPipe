@@ -72,10 +72,14 @@ switch (unit deep_<run>_switch)  the snapshot's page index, the seal (every page
        copy under the row's present id, a carried retraction where an id no longer names that source. No line changes; each
        added one names the id and the line it repeats or ends. A label without a page row stays under its id, or, when that
        names another source's row now, under one that no page row has ("J1200+1000 (no page row, line 12)"); it is reported at
-       every pass, and shows again when its source has a row. A label of real type whose row has no successor refuses, by name,
-       unless its removal is approved (APPROVED_SERVED_REMOVALS): asked at the seal (check labels_on_their_rows, which also
-       tells the next pass that no label is left to be placed by position) and again under the locks, where a label given since
-       the seal's check refuses even so. Every journal of both Stokes is asked before the first line is written.
+       every pass, and shows again when its source has a row of its own. Of a labeled source that is several rows now the row with
+       the most detections shows the label; for a label of real type the report names every other one. A label that lies at the
+       position of a row alone never replaces one that the row shows of itself: it is reported. A label of real type whose row has
+       no successor, or that lies beside a label of no real type, refuses, by name, unless its removal, or the label itself, is
+       approved (APPROVED_SERVED_REMOVALS; not while the ruling says that Gregg's answer is awaited): asked at the seal (check
+       labels_on_their_rows, which also tells the next pass that no label is left to be placed by position) and again under the
+       locks, where a label given since the seal's check refuses even so. Every journal of both Stokes is asked before the first
+       line is written; one with a line that is not whole refuses, by file and line.
        In the snapshot the views stage also removes the band files its views no longer write (views.deep_stokes_view /
        deep_multi_view prune): a band that vanished is not served from the work directory's earlier view.
 start, hub, verify  as above, on U (the new version).
@@ -451,14 +455,20 @@ def snapshot_stage(run, plan, state):
     return u
 
 
-def _moved_labels(served, new, J, label, known=None, **k):
-    """journals.moved_labels of the served run into ``new``; Refusal, with the names, when a label of real type would show no longer
-    (journals.moved_refusals against the approvals of the deep run ``label``)."""
-    moved = journals.moved_labels(served, new, J, **k)
+def _labels_refused(moved, label, known=None):
+    """'', or why the labels ``moved`` (journals.moved_labels) refuse the switch, with the names: a label of real type would show no
+    longer (journals.moved_refusals against the approvals of the deep run ``label``)."""
     bad = journals.moved_refusals(moved, SR.approvals(SR.entries(_C()), label), known)
-    if bad:
-        raise Refusal(f'{journals.ON_ROWS}: {len(bad)} labels of real type of the served version would show on no page row of the next '
-                      f'one, without an approval (catalog_conform.APPROVED_SERVED_REMOVALS): ' + '; '.join(bad))
+    return bad and (f'{journals.ON_ROWS}: {len(bad)} labels of real type of the served version would show on no page row of the next one, '
+                    f'without an approval (catalog_conform.APPROVED_SERVED_REMOVALS): ' + '; '.join(bad))
+
+
+def _moved_labels(served, new, J, label, known=None):
+    """journals.moved_labels of the served run into ``new``; Refusal by _labels_refused."""
+    moved = journals.moved_labels(served, new, J)
+    why = _labels_refused(moved, label, known)
+    if why:
+        raise Refusal(why)
     return moved
 
 
@@ -956,17 +966,18 @@ def removals_describe(U, label):
 
 
 def labels_describe(U, label):
-    """The dry form of the labels put on their rows (read only): moved_text of the labels of the version U serves against the catalogs
-    of the work directory that the publish's views are made of, and the names that would refuse."""
+    """The dry form of the labels put on their rows (read only): the names that would refuse, and moved_text of the labels of the version U
+    serves against the catalogs of the work directory that the publish's views are made of."""
     cur, W = versions.served(U), versions.work_path(U)
     if cur is None or not os.path.isdir(W):
         return []
     try:
-        moved = _moved_labels(cur.run, W, versions.journal_dirs(cur.run), label, at=cur.run, catalogs=lambda run, S: [
+        moved = journals.moved_labels(cur.run, W, versions.journal_dirs(cur.run), at=cur.run, catalogs=lambda run, S: [
             os.path.join(run, f'source_catalogs_{S}_{t}') for t in _S().DEEP_SINGLES_TIERS])
+        why = _labels_refused(moved, label)
     except Refusal as e:
         return [f'  labels on their rows: WOULD REFUSE THE SWITCH - {e}']
-    return [f'  {x}' for x in journals.moved_text(moved)]
+    return [f'  labels on their rows: WOULD REFUSE THE SWITCH - {why}'] * bool(why) + [f'  {x}' for x in journals.moved_text(moved)]
 
 
 def describe(plan, stages, args):

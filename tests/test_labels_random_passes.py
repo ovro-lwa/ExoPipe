@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """The labels of the deep pages through random passes and ways back (serve/journals.moved_labels, returned_labels, write_moved), against
-a model that follows detections. It uses a name for one thing only, as the code says it does (journals._sublst_given_on): a label
-without a row was given on the row of its name at its position, as its line has them, in the newest version that was served with one.
+a model that follows detections. A label without a row was given on the row of its name at its position, as its line has them, in the
+newest version whose page of that row shows it alone.
 
 A run of versions with their pointer log: in each trial the page rows of three to five sources are renamed (few names, so that they are
 reused and change places), split, merged, dropped and found again, with the same or with other nights; between the passes a reviewer
-labels rows, also with another verdict, and takes labels back; now and then an earlier version is served again, in part of these cases
-after a first try that was killed between the two label files, and later passes start from it. After every step each page row must show
-what the model says (Model: the state of a row is that of the rows whose detections it holds), read as the page reads the files (shown);
-no line of the reviewer's is changed or missing, a second run adds nothing, and the labels without a row are those that the report
-names. Standard library; a scratch directory of its own."""
+labels rows, also with another verdict, and takes labels back, now and then sends a line twice, and before the first pass also labels an
+older name, which rows may have later; now and then an earlier version is served again, in part of these cases after a first try that
+was killed between the two label files, and later passes start from it. After every step each page row must show what the model says
+(Model: the state of a row is that of the rows whose detections it holds), read as the page reads the files (shown); no line of the
+reviewer's is changed or missing, a second run adds nothing, and the report names the labels without a row, those of real type that need
+an approval, and every other row that holds detections of a source labeled real. Standard library; a scratch directory of its own."""
 import collections
 import json
 import os
@@ -44,9 +45,25 @@ def joined(states):
 
 
 def most(dets, rows):
-    """{row: how many of ``dets`` it holds} of the rows that hold the most of them"""
+    """the rows that hold the most of ``dets``"""
     n = {pg: len(set(dets) & set(ds)) for pg, ds in rows.items()}
     return {pg for pg, k in n.items() if k and k == max(n.values())}
+
+
+def real(state):
+    return any(v == 'real' for _t, v in labels_in(state))
+
+
+def last(states):
+    """what counts of the states of one row: the last, or all when one is of labels that disagree"""
+    return joined(states) if any(s[0] == 'both' for s in states) else max(states, key=lambda s: s[1], default=None)
+
+
+def others(state, dets, rows):
+    """[(the rows that show the label, ((any other row that holds some of ``dets``, how many), ...))] for a label of real type"""
+    kept = most(dets, rows)
+    rest = tuple(sorted((pg, len(set(dets) & set(ds))) for pg, ds in rows.items() if set(dets) & set(ds) and pg not in kept))
+    return [(tuple(sorted(kept)), rest)] if rest and real(state) else []
 
 
 class Model:
@@ -58,22 +75,35 @@ class Model:
     def __init__(self, rows, first=False):
         self.rows, self.first, self.show, self.apart, self.at = rows, first, {}, [], {}
         self.settled = set()           # rows whose disagreeing labels got one more here (that one taken back, the page shows them again)
+        self.older = {}                # {an older name labeled here: its label apart}
+        self.asks, self.parts = [], []         # what the report of the step to this version must name: labels of real type, other rows
 
     @staticmethod
     def find(x, rows, served):
-        """(the rows that hold the most of the detections of the row that showed the label ``x`` last, those at its position);
-        ``served``: the other versions that were served, the newest first"""
-        dets = next((m.rows[x[1]] for m in served if x[1] in m.rows and m.rows[x[1]][0][0] == x[2]), ())
-        return most(dets, rows), {pg for pg, ds in rows.items() if ds[0][0] == x[2]}
+        """(the rows that hold the most of the detections of the row that showed the label ``x`` last, those at its position, these
+        detections); ``served``: the other versions that were served, the newest first"""
+        dets = next((m.rows[x[1]] for m in served if x[1] in m.rows and m.rows[x[1]][0][0] == x[2]
+                     and m.show.get(x[1]) == x[0]), ())
+        return most(dets, rows), {pg for pg, ds in rows.items() if ds[0][0] == x[2]}, dets
 
     def under(self, served):
-        """{row: [labels apart that belong to it]}, before the first pass"""
-        out = collections.defaultdict(list)
+        """({row: [labels apart that belong to it]}, [(row, a label at its position that stays apart, whether it is asked about)]), before
+        the first pass: the row's own label, or one found by its detections, is never replaced by one of its position; an earlier one of
+        real type is asked about when the row shows no other of real type"""
+        out, found, beside = collections.defaultdict(list), collections.defaultdict(list), []
         for x in self.apart if self.first else ():
-            by, at = self.find(x, self.rows, served)
+            by, at, _ = self.find(x, self.rows, served)
             if x[0][0] == 'label' and len(by or at) == 1:
-                out[min(by or at)].append(x)
-        return out
+                found[min(by or at)].append((bool(by), x))
+        for row, xs in found.items():
+            own = last([s for s in [self.show.get(row), *(x[0] for by, x in xs if by)] if s])
+            for by, x in xs:
+                asked = own and real(x[0]) and not real(own)
+                if by or not own or not (asked if own[0] != 'both' and x[0][1] < own[1] else own[0] != 'gone'):
+                    out[row].append(x)
+                else:
+                    beside.append((row, x, asked))
+        return out, beside
 
     def keep(self, xs):
         """the labels ``xs`` stay without a row, each once: not one that a row shows, or another of them, or the disagreeing ones list"""
@@ -86,36 +116,47 @@ class Model:
     def next(self, rows, served):
         """the version of ``rows`` after this one"""
         new, show = Model(rows), {pg: s for pg, s in self.show.items() if s}
-        under = {pg: xs for pg, xs in self.under(served).items() if most(self.rows[pg], rows)}
+        under, beside = self.under(served)
+        on = {pg for pg in self.rows if most(self.rows[pg], rows)}
+        asked = [x for pg, x, a in beside if pg in on and a] + [
+            x for pg, xs in [*under.items(), *((pg, [x]) for pg, x, _a in beside)] if pg not in on for x in xs if real(x[0])]
+        under = {pg: xs for pg, xs in under.items() if pg in on}
         for pg, more in under.items():
-            states = ([show[pg]] if pg in show else []) + [x[0] for x in more]
-            show[pg] = joined(states) if any(s[0] == 'both' for s in states) else max(states, key=lambda s: s[1])
+            show[pg] = last(([show[pg]] if pg in show else []) + [x[0] for x in more])
         came, left = collections.defaultdict(list), []
         for pg, s in sorted(show.items()):
             to = most(self.rows[pg], rows)
             for x in to:
                 came[x].append(s)
+            new.parts += others(s, self.rows[pg], rows)
             if not to and s[0] != 'gone':
                 left.append((s, pg, self.at.get(pg)))
+                new.asks += [s] if real(s) else []
         back = collections.defaultdict(list)
         for x in self.apart:
-            s, (by, at) = x[0], self.find(x, rows, served)
+            s, (by, at, dets) = x[0], self.find(x, rows, served)
             if any(x in more for more in under.values()):
                 continue
-            if s[0] == 'label' and len(by) == 1 and all(y[0] != 'both' and y[1] < s[1] for y in came.get(min(by), ())):
+            if s[0] == 'label' and len(by) == 1 and set(rows[min(by)]) <= set(dets) and all(
+                    y[0] != 'both' and y[1] < s[1] for y in came.get(min(by), ())):
                 back[min(by)].append(s)
+                new.parts += others(s, dets, rows)
             elif s[0] == 'label' and not by and len(at) == 1 and not most(rows[min(at)], self.rows):
                 back[min(at)].append(s)
             else:
                 left.append(x)
+                new.asks += [s] if any(x is y for y in asked) else []
         new.show = {pg: joined(came[pg] + back[pg]) for pg in {*came, *back}}
         new.keep(sorted(left, key=lambda x: not any(x is y for y in self.apart)))
         return new
 
     def returned(self, since, served):
         """this version served again; ``since``: [(version, {row the reviewer wrote on: {label that it showed before}})]"""
-        under, late = self.under(served), []
+        (under, _beside), late, split = self.under(served), [], []
         for w, wrote in since:
+            late += [w.older[row] for row in sorted(set(wrote) - set(w.rows)) if w.older[row] in w.apart]      # (not one replaced since)
+            wrote = {row: seen for row, seen in wrote.items() if row in w.rows}
+            split += [(w.show[row], w.rows[row]) for row in sorted(wrote)]
             for pg in {x for row in wrote for x in most(w.rows[row], self.rows)}:
                 self.settled |= {pg} if (self.show.get(pg) or ' ')[0] == 'both' else set()
                 self.show[pg] = joined([s for row, s in w.show.items() if s and pg in most(w.rows[row], self.rows)])
@@ -124,6 +165,8 @@ class Model:
                 self.apart, late = ([x for x in xs if not labels_in(x[0]) <= seen] for xs in (self.apart, late))
                 if not most(w.rows[row], self.rows) and w.show[row][0] != 'gone':
                     late.append((w.show[row], row, w.at.get(row)))
+        self.parts = [x for s, dets in split if any(labels_in(s) <= labels_in(self.show.get(pg)) for pg in most(dets, self.rows))
+                      for x in others(s, dets, self.rows)]
         self.keep(self.apart + late)
 
 
@@ -189,21 +232,33 @@ class Run:
             groups[rnd.randrange(len(groups))] += a
         return dict(zip(rnd.sample(NAMES, len(groups)), groups)) or self.rows()
 
+    def older(self, vid):
+        """a label under an older name, which no row has, at the position of a source; before the first pass also one that rows have later"""
+        m, s, v = self.models[vid], self.rnd.randrange(self.sources), self.rnd.choice(VERDICTS)
+        self.t += 1
+        name = self.rnd.choice([f'J09{self.t:02d}+1000'] + [x for x in NAMES if len(self.models) == 1 and x not in {*m.rows, *m.older}])
+        self.add(vid, T.label(name, v, ra=str(150.0 + 3 * s), dec='10.0', ts=f'2026-11-01T00:{self.t // 60:02d}:{self.t % 60:02d}Z'))
+        m.older[name] = ('label', self.t, v), name, s
+        m.apart.append(m.older[name])
+        self.wrote[vid].append((self.seq, name, None))
+
     def judge(self, vid):
-        """the reviewer on the pages of ``vid``: a label, or the label of a row taken back"""
+        """the reviewer on the pages of ``vid``: a label, or the label of a row taken back; the line now and then twice"""
         m = self.models[vid]
         for row in self.rnd.sample(sorted(m.rows), self.rnd.randrange(0, min(3, len(m.rows)) + 1)):
             self.t += 1
             before, ts = m.show.get(row), f'2026-11-01T00:{self.t // 60:02d}:{self.t % 60:02d}Z'
             m.settled |= {row} if before and before[0] == 'both' else set()
             if before and before[0] == 'label' and row not in m.settled and self.rnd.random() < 0.4:
-                self.add(vid, dict(T.retract(row), ts=ts))
                 m.show[row] = ('gone', self.t)
                 self.count['taken back'] += 1
+                line = dict(T.retract(row), ts=ts)
             else:
                 v = self.rnd.choice(VERDICTS)
-                self.add(vid, T.label(row, v, ra=str(150.0 + 3 * m.rows[row][0][0]), dec='10.0', ts=ts))
+                line = T.label(row, v, ra=str(150.0 + 3 * m.rows[row][0][0]), dec='10.0', ts=ts)
                 m.show[row] = ('label', self.t, v)
+            for _ in range(1 + (self.rnd.random() < 0.15)):
+                self.add(vid, line)
             self.wrote[vid].append((self.seq, row, before))
 
 
@@ -244,6 +299,12 @@ def check(run, vid, moved, what):
     assert not any(str(x).count('(no page row') > 1 for x in ids), ids
     ok = ST.copies_repeat_their_line(f'{R}/{JV}/judgements.jsonl')
     assert ok[0], (what, ok)
+    asks = sorted(sorted(x['label'].split('|')) for x in moved['lost'])
+    assert asks == sorted(sorted(v for _t, v in labels_in(s)) for s in m.asks), (what, moved['lost'], m.asks)
+    parts = sorted((tuple(sorted(x['kept'])), tuple(sorted(y[:2] for y in x['parts']))) for x in moved['parts'])
+    assert parts == sorted(m.parts), (what, moved['parts'], m.parts)
+    run.count['label asked about'] += len(asks)
+    run.count['rows beside a label of real type'] += len(parts)
 
 
 def follow(run, vid, was):
@@ -268,11 +329,8 @@ def one_trial(seed):
     run.sources = rnd.randrange(3, 6)
     vid = run.make(run.rows())
     m = run.models[vid] = Model(run_rows(run, vid), first=True)
-    for k in range(rnd.randrange(0, 3)):                   # labels under names that no row has, before the first pass
-        s, v = rnd.randrange(run.sources), rnd.choice(VERDICTS)
-        run.t += 1
-        run.add(vid, T.label(f'J09{k:02d}+1000', v, ra=str(150.0 + 3 * s), dec='10.0', ts=f'2026-11-01T00:00:{run.t:02d}Z'))
-        m.apart.append((('label', run.t, v), '', s))
+    for _ in range(rnd.randrange(0, 3)):                   # labels under names that no row has, before the first pass
+        run.older(vid)
     run.switch(vid)
     served, last = [vid], ''
 
@@ -281,6 +339,8 @@ def one_trial(seed):
     for step in range(rnd.randrange(3, 8)):
         cur = served[-1]
         run.judge(cur)
+        if run.models[cur].first and rnd.random() < 0.4:   # and after labels of the rows
+            run.older(cur)
         for w in {*served}:
             run.models[w].at = {r['source_id']: round((float(r['src_ra']) - 150) / 3)
                                 for r in map(json.loads, run.text(w).splitlines()) if r['action'] == 'classify'}
@@ -319,7 +379,8 @@ def one_trial(seed):
             journals.write_moved(run.dir(v), moved)
             text = run.text(v).splitlines()
             assert run.text(v).startswith(before) and [x for x in text if 'carried_ts' not in x] == own[0] + [
-                x for x in own[1] if x not in own[0]], (seed, step)
+                x for x in dict.fromkeys(own[1]) if x not in own[0]], (seed, step)
+            run.models[v].asks = []
             again = journals.returned_labels(run.dir(v), dirs, (JV,))
             assert not any(again[k] for k in ('given', 'given_conflicts', 'copies', 'conflicts')), again
             check(run, v, moved, (seed, step, 'back'))

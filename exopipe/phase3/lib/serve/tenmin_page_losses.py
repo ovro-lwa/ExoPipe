@@ -142,7 +142,7 @@ def placed(run, S, paths, catalogs=None, positions=None):
     catalogs = catalogs or journals._sublst_old_catalogs
     dirs, have, out = catalogs(run, S), None, []
     for p in paths:
-        lines, on, off = journals._lines(p), [], []
+        lines, on, off = journals._lines(p, whole=True), [], []
         if GS.read_journal(None, lines=lines):
             if have is None:
                 have = {GS._page_id(r) for d in dirs for r in GS._survivor_rows(d).values()}

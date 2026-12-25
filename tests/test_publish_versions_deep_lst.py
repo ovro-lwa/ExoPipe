@@ -1799,10 +1799,10 @@ def test_labels_on_their_rows():
             shutil.copytree(f'{R}/source_catalogs_{S}', f'{R}/source_catalogs_{S}_wb')
         write(f'{R}/judgements/queue_p3s3_V.txt', ''.join(f'{n}_05h_2025-01-01_23MHz\n' for n in names['V']))
 
-    def label(R, S, sid, verdict):
-        write(f'{R}/judgements_{S}/judgements.jsonl', json.dumps(dict(
+    def label(R, S, sid, verdict, **more):
+        write(f'{R}/judgements_{S}/judgements.jsonl', json.dumps(dict(dict(
             action='classify', scope='source', source_id=sid, presentation_id='p1', judge_confidence=verdict, judge_fp_reason='',
-            judge_fp_reason_2='', judge_note='', src_ra='', src_dec='', ts='2026-12-01T00:00:00Z')) + '\n', mode='a')
+            judge_fp_reason_2='', judge_note='', src_ra='', src_dec='', ts='2026-12-01T00:00:00Z'), **more)) + '\n', mode='a')
 
     def shown(R, S):
         return {k: (r['judge_confidence'], r.get('carried_from_source'), r.get('carried_from_line'))
@@ -1810,7 +1810,9 @@ def test_labels_on_their_rows():
     first = {'V': {'J0100+1000': 1, 'J0200+1000': 2}, 'I': {'J0300+1000': 3}}
     catalogs(real, first)
     label(real, 'V', 'J0100+1000', 'real')
-    label(real, 'I', 'J0300+1000', 'FP')
+    for _ in range(2):                                     # (sent twice within a second)
+        label(real, 'I', 'J0300+1000', 'FP')
+    label(real, 'I', 'J0301+1000', 'real', src_ra='45.0', src_dec='10.0')      # at the position of that row; its next name
     os.makedirs(os.path.dirname(U))
     os.symlink(real, U)
     rels = {'queue': 'judgements/queue_p3s3_V.txt', 'catalog': 'source_catalogs_V'}
@@ -1828,8 +1830,9 @@ def test_labels_on_their_rows():
             release_writers()
         return run.units[-1] if stages == ['convert'] else [u for u in run.units if u.name.endswith('_switch')][0]
 
-    def publish():
-        return run_stages([s for s in deep.STAGES if s not in deep.DEFAULT_OFF])
+    def publish(*keys, standing=('judgements_I:J0301+1000',)):
+        with approved(*standing, *keys):
+            return run_stages([s for s in deep.STAGES if s not in deep.DEFAULT_OFF])
 
     def switch_back(vid):
         run = Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None)
@@ -1850,8 +1853,10 @@ def test_labels_on_their_rows():
             hooks.pop('sealed')()
         return got
 
-    def approved(*keys):
-        return patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', tuple((plan.label, k, 'R-TEST-GATE') for k in keys)))
+    beside, parked = 'judgements_I:J0301+1000', {'J0301+1000 (no page row, line 3)': ('real', 'J0301+1000', 3)}
+
+    def approved(*keys, ruling='R-TEST-GATE'):
+        return patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', tuple((plan.label, k, ruling) for k in keys)))
     ex = types.SimpleNamespace(is_excluded=lambda lst, band, date: False)
     with patch((flow, 'build_page_index', lambda u, R, publisher=False: write(f'{R}/page_index/manifest.json', '{}')),
                (flow, '_index_current', lambda R: '' if os.path.isfile(f'{R}/page_index/manifest.json') else 'no index'),
@@ -1867,20 +1872,29 @@ def test_labels_on_their_rows():
         v1, W = versions.served(U), versions.work_path(U)
         # the pass renames all three rows; a label is given on the served page of J0200+1000 while the publish runs
         catalogs(W, {'V': {'J0101+1000': 1, 'J0201+1000': 2}, 'I': {'J0301+1000': 3}})
-        dry = deep.labels_describe(U, plan.label)
+        dry, sw = deep.labels_describe(U, plan.label), publish(standing=())
+        check('a label of real type at the position of a row that shows its own FP: refused, by name and the key of its approval; the dry '
+              'form too, beside what goes where', sw.status == 'refused' and versions.served(U).vid == v1.vid
+              and all('J0301+1000 (real, judgements_I): it lies at the position of the page row J0300+1000, which shows its own label FP: '
+                      f'not approved (the key of an approval: {beside})' in x for x in (sw.reason, dry[0]))
+              and 'WOULD REFUSE THE SWITCH' in dry[0] and len(dry) > 1, (sw.status, sw.reason, dry))
+        with approved(beside, ruling='AWAITING-GREGG-ANSWER'):
+            waits = '\n'.join(deep.labels_describe(U, plan.label))
+        check('its approval prepared, the answer awaited: the dry form still refuses and says so', 'WOULD REFUSE THE SWITCH' in waits
+              and "waits for Gregg's answer" in waits and 'approved to leave' not in waits, waits)
         hooks['views'] = lambda: label(v1.run, 'V', 'J0200+1000', 'lean-real')
         sw = publish()
         v2 = versions.served(U)
         check('a publish whose rows have new names: each label is served under its row\'s present id too, of both Stokes, also the one '
               'given during the publish; the lines before are the old version\'s', sw.status == 'done' and v2.vid != v1.vid
               and shown(U, 'V') == {'J0101+1000': ('real', 'J0100+1000', 1), 'J0201+1000': ('lean-real', 'J0200+1000', 2)}
-              and shown(U, 'I') == {'J0301+1000': ('FP', 'J0300+1000', 1)}
+              and shown(U, 'I') == {'J0301+1000': ('FP', 'J0300+1000', 2), **parked}
               and all(read(f'{U}/judgements_{S}/judgements.jsonl').startswith(read(f'{v1.run}/judgements_{S}/judgements.jsonl'))
                       for S in 'VI'), (sw.status, sw.reason, shown(U, 'V'), shown(U, 'I')))
         check('its unit names the copies; the dry form named those due before', sw.meta.get('labels_on_their_rows') == {
             'judgements_V': [('J0100+1000', 'J0100+1000', 'moved'), ('J0100+1000', 'J0101+1000', 'real'),
                              ('J0200+1000', 'J0200+1000', 'moved'), ('J0200+1000', 'J0201+1000', 'lean-real')],
-            'judgements_I': [('J0300+1000', 'J0300+1000', 'moved'), ('J0300+1000', 'J0301+1000', 'FP')]}
+            'judgements_I': [('J0300+1000', 'J0300+1000', 'moved'), ('J0300+1000', 'J0301+1000', 'FP'), ('J0301+1000', *parked, 'real')]}
             and any('J0100+1000 -> J0101+1000 (real)' in x for x in sw.notes)
             and any('J0100+1000 -> J0101+1000 (real)' in x for x in dry), (sw.meta.get('labels_on_their_rows'), sw.notes, dry))
         text = {S: read(f'{U}/judgements_{S}/judgements.jsonl') for S in 'VI'}
@@ -1913,33 +1927,34 @@ def test_labels_on_their_rows():
         # after the seal it is not, and no journal of either Stokes is written
         catalogs(W, {'V': {'J0102+1000': 1}, 'I': {'J0302+1000': 3, 'J0401+1000': 0}})
         n, cur = len(versions.all_versions(U)), versions.served(U)
-        with patch((journals, 'moved_refusals', lambda *a, **k: ['J9 (stand-in)'])), approved(
-                dets['V'][2], 'V/23MHz:J0201+1000'):
+        gone = dets['V'][2], 'V/23MHz:J0201+1000'
+        with patch((journals, 'moved_refusals', lambda *a, **k: ['J9 (stand-in)'])):
             hooks['sealed'] = lambda: None
-            sw, dry = publish(), deep.labels_describe(U, plan.label)
+            sw, dry = publish(*gone), deep.labels_describe(U, plan.label)
         check('a label of real type without a row: refused at the seal, by name, U unchanged, the snapshot discarded; the dry form too',
               hooks.pop('sealed', None) and sw.status == 'refused'
               and (sw.reason or '').startswith('labels_on_their_rows: 1 labels of real type of ')
               and 'J9 (stand-in)' in sw.reason and versions.served(U).vid == cur.vid and len(versions.all_versions(U)) == n
-              and len(dry) == 1 and 'WOULD REFUSE THE SWITCH - labels_on_their_rows' in dry[0], (sw.status, sw.reason, dry))
+              and 'WOULD REFUSE THE SWITCH - labels_on_their_rows' in dry[0], (sw.status, sw.reason, dry))
         label(cur.run, 'V', 'J0201+1000', 'uncertain')         # (its label of real type taken back by a later one)
         text = {S: read(f'{cur.run}/judgements_{S}/judgements.jsonl') for S in 'VI'}
         hooks['sealed'] = lambda: label(cur.run, 'V', 'J0201+1000', 'probably-real')
-        with approved(dets['V'][2], 'V/23MHz:J0201+1000'):
-            sw = publish()
-            check('a label of real type given after the seal on a row that leaves: refused under the journal locks, U unchanged, the '
-                  'served journals as they were but for that label', sw.status == 'refused'
-                  and 'J0201+1000 (probably-real, judgements_V)' in (sw.reason or '')
-                  and 'approved before this label was given' in sw.reason and versions.served(U).vid == cur.vid
-                  and len(versions.all_versions(U)) == n and read(f'{U}/judgements_I/judgements.jsonl') == text['I']
-                  and read(f'{U}/judgements_V/judgements.jsonl').splitlines()[:-1] == text['V'].splitlines(),
-                  (sw.status, sw.reason, shown(U, 'V')))
-            sw = publish()
-        check('the same publish again, the label there from the start: it switches, the label named as approved to leave',
-              sw.status == 'done' and versions.served(U).vid != cur.vid and shown(U, 'V')['J0102+1000'] == ('real', 'J0100+1000', 1)
-              and shown(U, 'I')['J0302+1000'] == ('FP', 'J0300+1000', 1)
-              and any('J0201+1000 (probably-real): its page row J0201+1000 is approved to leave' in x for x in sw.notes),
-              (sw.status, sw.reason, sw.notes, shown(U, 'V')))
+        sw = publish(*gone)
+        check('a label of real type given after the seal on a row that leaves: refused under the journal locks, U unchanged, the '
+              'served journals as they were but for that label', sw.status == 'refused'
+              and 'J0201+1000 (probably-real, judgements_V)' in (sw.reason or '')
+              and 'approved before this label was given' in sw.reason and versions.served(U).vid == cur.vid
+              and len(versions.all_versions(U)) == n and read(f'{U}/judgements_I/judgements.jsonl') == text['I']
+              and read(f'{U}/judgements_V/judgements.jsonl').splitlines()[:-1] == text['V'].splitlines(),
+              (sw.status, sw.reason, shown(U, 'V')))
+        hooks['sealed'] = lambda: label(cur.run, 'I', 'J0301+1000', 'uncertain')
+        sw = publish(*gone)
+        check('the same publish again, the label there from the start: it switches, the label named as approved to leave; a label of '
+              'another row given after the seal shows under that row\'s next name', sw.status == 'done'
+              and versions.served(U).vid != cur.vid and shown(U, 'V')['J0102+1000'] == ('real', 'J0100+1000', 1)
+              and shown(U, 'I') == {'J0302+1000': ('uncertain', 'J0301+1000', len(text['I'].splitlines()) + 1), **parked}
+              and any('J0201+1000 (probably-real): no page row of the new version holds a detection of its page row J0201+1000: approved '
+                      'to leave (R-TEST-GATE)' in x for x in sw.notes), (sw.status, sw.reason, sw.notes, shown(U, 'V'), shown(U, 'I')))
 
 
 def test_slot_held():

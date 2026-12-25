@@ -161,6 +161,17 @@ def key_parts(key):
     return cat, band, sid
 
 
+def label_key(journal, sid):
+    """The key of an approval that names a label, not something served: a label of real type that may go without a page row
+    (journals.moved_labels) is approved by its journal directory and its id."""
+    return f'{journal}:{sid}'
+
+
+def is_label_key(key):
+    """whether ``key`` is a label_key: a source key (source_key) has a '/', a cand_id no ':'"""
+    return ':' in key and '/' not in key
+
+
 def _keys(x):
     """Every source key of the lost source or queue entry ``x``: its own, and its other catalogs' (retired.split)."""
     return [x['key']] + x.get('also', [])
@@ -809,7 +820,8 @@ def approval_use(approved, served, result, layout=None, rules=None):
     served source key, nor the source key of a source a served queue names), or a detection of its removal record that
     ``result`` does not count as a lost row and that no source of a deep run's multiples fork (retired.CATALOGS) shows: a stale or
     mistyped approval, refused; unused - it names something served that is no loss of its own (a note says why:
-    unused_text). ``rules`` (causes()): a detection that left with a lost source under DETECTIONS is used, by that source."""
+    unused_text). A deep run's approval of a label (label_key) is neither: journals.moved_refusals checks it. ``rules`` (causes()): a
+    detection that left with a lost source under DETECTIONS is used, by that source."""
     lay = layout or DEEP
     fork = retired.CATALOGS if lay is DEEP else ()       # the 10-minute multi pages have the same names (_queue_catalog)
     keys = set().union(*(s['members'] - (set() if k[0] in fork else served.get('removed', set()))
@@ -819,7 +831,8 @@ def approval_use(approved, served, result, layout=None, rules=None):
              for (j, band) in served['queues'].get(name, {})}
     lost = set(result['rows']) | {k for x in result['sources'] + result['queues'] for k in _keys(x)}
     lost |= {m for x in result['sources'] if any((rules or {}).get(k) == DETECTIONS for k in _keys(x)) for m in _off(x)}
-    return sorted(k for k in approved if k not in keys), sorted(k for k in approved if k in keys and k not in lost)
+    return (sorted(k for k in approved if k not in keys and not (lay is DEEP and is_label_key(k))),
+            sorted(k for k in approved if k in keys and k not in lost))
 
 
 def _queue_catalog(lay, name, cat, sources):

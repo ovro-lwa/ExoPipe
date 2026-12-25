@@ -269,6 +269,8 @@ class catalog_conform(_Section):
     # the entries of the run being switched are checked ('P3S5' = 'Run_P3S5'); another run's are ignored there. An entry
     # approves the one row or source it names (a source key also its entries in the served queues); an entry that names
     # nothing the served version serves refuses (a stale or mistyped approval). New: production served what the pass wrote.
+    # The key '<journal directory>:<label id>' (judgements_V:J1200+1000) approves that a label of real type, which only its
+    # position puts on a page row with another label of its own, stays without a row (journals.moved_refusals).
     APPROVED_SERVED_REMOVALS = (
         # Run_P3S5. Gregg 2026-12-11, "B approved." - the ledger row: judging the served sources again under v2 rules
         # removes 7 served sources, and this approval is his go for those 7 removals (OPTB_CATALOG_PLAN item 4 T4: the
