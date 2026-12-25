@@ -359,6 +359,7 @@ def reason_templates():
               'r99_': _named(_pat(r'-?\d+', r'[-\d]*'), 'r99'),
               'pn[k[0]]': PULSAR, 'K_PSR': NUMBER, '_unit': _alt(*[_lit(u) for u in _assigned_words(PCT, '_unit')]),
               "L if rec else 'all-elevation'": LABEL,
+              'over': _alt(*[_lit(w) for w in _tuple_words(RR, 'SIZE_LIMIT_OVER')]),
               'xn[j]': _pat(r'(?:%s):[^;]+?' % '|'.join(re.escape(s) for s in samples), r'.*')}
     base = _node(_joined(PCT, None, _starts('table: parent S='), 'the table note'), fields, 'the table note')
     elev = _node(_joined(PCT, None, lambda v: (len(v) == 3 and isinstance(v[0], ast.Constant) and v[0].value == '['
@@ -398,6 +399,8 @@ def reason_templates():
         ('no ledger verdict', 'own', ALL_TIERS, _lit(_const(RR, 'UNBACKED'))),
         ('size', 'own', ALL_TIERS, one('size_axis', 'gaussfit size ', 'the size gate')),         # its own fit
         ('axis ratio', 'own', ALL_TIERS, one('size_axis', 'axis ratio ', 'the axis-ratio gate')),
+        # the deep check's judge-again of attempts searched under a superseded Stokes V product: its own fit, as recorded
+        ('size limit', 'own', ('deep',), one('size_limit_reason', 'size limit (Stokes V): ', 'the Stokes V size limit')),
     ]
 
 

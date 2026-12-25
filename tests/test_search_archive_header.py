@@ -664,7 +664,8 @@ def test_step():
         L = (1795737600.0, '20261127')                    # the run's launch (run_launch, fixed in ctx at the run's start)
         win = DS.archive_predecessor_roots(dict(archive_root=mirror, launch=L))
         live = DS.archive_predecessor_roots(dict(archive_root=parch, launch=L))
-        env = DS.engine_env('/x', '/x', '/x', 'X', '/x/arch', '/x/tmp', pred_roots=win, archive_record='/x/a/archive_record.csv')
+        env = DS.engine_env('/x', '/x', '/x', 'X', '/x/arch', '/x/tmp', pred_roots=win, archive_record='/x/a/archive_record.csv',
+                            stokes='I')
     finally:
         legacy.interpreter = real
         CFG.reset()

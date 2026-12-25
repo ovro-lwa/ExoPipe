@@ -423,7 +423,7 @@ def _append_preflight(root, stokes, rec_rule):
         _unit, led, _tree, _coadd = _cell(root, stokes, [])
         if rec_rule == 'envelope':
             with open(os.path.join(os.path.dirname(led), SZ.RUN_RECORD), 'w') as fh:
-                json.dump(SZ.configured_record('10min', '13h'), fh)
+                json.dump(SZ.configured_record('10min', '13h', stokes), fh)
         run = types.SimpleNamespace(out_root=root, fresh=False, step='search', dry_run=False)
         with _patched((TS, '_windows', lambda t, b, S: OTHER + WINDOWS),
                       (TS, '_cards', lambda p, *k: {'COADDOP': TS.cfg().search_sublst.MASTER_GEN}),

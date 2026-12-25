@@ -264,11 +264,13 @@ for c, why in refused:
 
 FAKE_MEASURE = r'''#!/usr/bin/env python3
 """FAKE deep_forced_phot.py for tests/test_photometry.py: the production file layout (deep_forced_phot.py:197-333) with the
-PRODUCTION measure() function (extracted from the engine source) on synthetic frames; targets, refusals and exclusions
-from fake_params.json; flags constant; radio positions 'template' at |S/N| >= 4."""
+PRODUCTION measure() function (extracted from the engine source) on synthetic frames and the engine's own lines of the elevation
+limit (those wraps/deep_phot_elevation.py replaces); targets, refusals and exclusions from fake_params.json; flags constant; radio positions 'template' at |S/N| >= 4."""
 import ast, csv, gzip, json, math, os, sys
 import numpy as np
+from astropy import units as u
 from astropy.io import fits
+from astropy.time import Time
 from astropy.wcs import WCS
 from scipy.ndimage import map_coordinates
 P = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fake_params.json')))
@@ -277,6 +279,16 @@ for node in ast.parse(open(P['deep_phot_engine']).read()).body:
     if isinstance(node, ast.FunctionDef) and node.name == 'measure':
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'deep_forced_phot.measure', 'exec'), ns)
 measure = ns['measure']
+LATD, LOND = 37.2398, -118.2817; LAT = math.radians(LATD)
+MIN_EL = {'I': 20.0, 'V': 19.5}
+
+
+def elev(ra, dec, lst):
+    ha = np.radians(lst - np.asarray(ra)); d = np.radians(np.asarray(dec))
+    return np.degrees(np.arcsin(np.sin(d) * math.sin(LAT) + np.cos(d) * math.cos(LAT) * np.cos(ha)))
+
+
+T_ra, T_dec = (np.array([t[i] for t in P['targets']]) for i in (2, 3))
 FRAMES, SHARD, NSH, OUT = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 os.makedirs(OUT, exist_ok=True)
 frames = list(csv.DictReader(open(FRAMES)))
@@ -305,8 +317,11 @@ for (lst, band) in mycells:
             FW.writerow([lst, band, date, S, path, 0, why, 0, 0]); continue
         d, w, h = load(path)
         bmaj = float(h['BMAJ']); mjd = float(h['MJD-MID'])
+        lstd = Time(mjd, format='mjd', scale='utc').sidereal_time('apparent', longitude=LOND * u.deg).deg
         nt = nc = 0
-        for tag, nm, ra, dec in P['targets']:
+        el = elev(T_ra, T_dec, lstd); vis = np.where(el >= MIN_EL[S])[0]
+        for ti in vis:
+            tag, nm, ra, dec = P['targets'][ti]
             m = measure(d, w, np.array([ra]), np.array([dec]))[0]
             if not (np.isfinite(m[0]) and m[1] > 0):
                 continue
@@ -314,7 +329,7 @@ for (lst, band) in mycells:
             snr = m[0] / m[1]
             rp = (['template', '%.5f' % ra, '%.5f' % dec, '60.0', '40.0', '10.0', '50.0', '30.0', '20.0', '%.2f' % snr,
                    '0.10', 'template fit (fake engine)'] if abs(snr) >= 4.0 else [''] * NR)
-            W.writerow([tag, nm, lst, band, date, S, 'target', '', '%.5f' % ra, '%.5f' % dec, '%.6f' % mjd, '45.00',
+            W.writerow([tag, nm, lst, band, date, S, 'target', '', '%.5f' % ra, '%.5f' % dec, '%.6f' % mjd, '%.2f' % el[ti],
                         '%.5g' % m[0], '%.5g' % m[1], '%.3f' % snr, '%.4f' % pbv,
                         '%.5g' % (m[0] / pbv) if pbv > 0.1 else '', 0, '', '', '50.00', '90.00', '90.00', '',
                         '', '', '', '', '', '', '', '%.3f' % (snr + 5), '%.3f' % (snr + 10), '0.1', '%.5f' % bmaj, 0]
@@ -322,15 +337,18 @@ for (lst, band) in mycells:
             nt += 1
             th = np.radians(np.arange(12) * 30.0); rdeg = 4.0 * bmaj
             cdec = dec + rdeg * np.sin(th); cra = (ra + rdeg * np.cos(th) / max(math.cos(math.radians(dec)), 0.05)) % 360
+            keep = np.ones(12, bool) \
+                & (elev(cra, cdec, lstd) >= MIN_EL[S])
             for c, (vv, rr) in enumerate(measure(d, w, cra, cdec)):
-                if np.isfinite(vv) and rr > 0:
+                if keep[c] and np.isfinite(vv) and rr > 0:
                     W.writerow([tag, nm, lst, band, date, S, 'control', c, '%.5f' % cra[c], '%.5f' % cdec[c],
                                 '%.6f' % mjd, '', '%.5g' % vv, '%.5g' % rr, '%.3f' % (vv / rr), '', '', 0, '', '']
                                + [''] * 4 + [''] * 7 + ['', '', '', '', 0] + [''] * NR + ['%.5f' % ra, '%.5f' % dec])
                     nc += 1
         ny, nx = d.shape; ys, xs = rng.integers(30, ny - 30, 800), rng.integers(30, nx - 30, 800)
         sky = w.pixel_to_world_values(xs, ys); bra, bdec = np.asarray(sky[0]) % 360, np.asarray(sky[1])
-        sel = np.where(np.isfinite(bra))[0][:200]
+        good = np.isfinite(bra) & (elev(bra, bdec, lstd) >= MIN_EL[S]) & np.isfinite(bdec)
+        sel = np.where(good)[0][:200]
         mb = measure(d, w, bra[sel], bdec[sel]); sn = np.abs(mb[:, 0] / mb[:, 1]); sn = sn[np.isfinite(sn)]
         BW.writerow([lst, band, date, S, len(sn)] + [int((sn >= t).sum()) for t in (3, 4, 5, 6, 7)])
         FW.writerow([lst, band, date, S, path, 1, '', nt, nc])
@@ -644,7 +662,7 @@ def test_mirrors():
     src = open(dp).read()
     L = mod_literals(dp)
     lat, lon, height = m.SITE['deep']
-    want = {'LATD': lat, 'LOND': lon, 'MIN_EL': m.MIN_ELEVATION_DEG['deep'], 'N_CTRL': m.N_CONTROLS,
+    want = {'LATD': lat, 'LOND': lon, 'MIN_EL': KD.ENGINE_FLOOR_DEG, 'N_CTRL': m.N_CONTROLS,
             'R_CTRL_BEAMS': m.RING_BEAMS, 'AVOID_BEAMS': m.AVOID_BEAMS, 'AVOID_JY': m.AVOID_JY, 'N_BLANK': m.N_BLANK['deep'],
             'ATEAM_R': m.ATEAM_RADIUS_DEG['deep'], 'MOON_R': m.MOON_RADIUS_DEG['deep'],
             'JUP_R': m.JUPITER_RADIUS_DEG['deep'],
@@ -792,6 +810,103 @@ def _prod_function(path, name, glb):
             exec(compile(ast.Module(body=[node], type_ignores=[]), '%s:%s' % (os.path.basename(path), name), 'exec'), ns)
             return ns[name]
     raise KeyError(name)
+
+
+def test_deep_elevation_limit():
+    """The deep measurement's elevation limit (Gregg 2026-12-25): 20.0 deg in both Stokes at the exact elevation at the frame's
+    MJD-MID, for targets, ring controls and blank sky, by the engine in place with its lines replaced."""
+    from astropy import units
+    from astropy.io import fits
+    from astropy.time import Time
+    from astropy.wcs import WCS
+    from exopipe.phase3.core import astrometry as A
+    from exopipe.phase3.lib.photometry.wraps import deep_phot_elevation as W
+    m = CFG.photometry_measure
+    check('the ruled limit: 20.0 deg in both Stokes, exact elevation', m.MIN_ELEVATION_DEG['deep'] == {'I': 20.0, 'V': 20.0}
+          and m.ELEVATION_FUNCTION['deep'] == 'exact-altaz', (m.MIN_ELEVATION_DEG, m.ELEVATION_FUNCTION))
+    src = open(os.path.join(OPS, 'deep_forced_phot.py')).read()
+    new = W.patch(src)
+    ok = all(b in new and a not in new for a, b in W.REPLACED) and 'MIN_EL[S]' in new
+    bad = []
+    for what, s in (('another limit', src.replace("'V': 19.5}", "'V': 19.0}")), ('a second use', src + '\nx = elev(1, 2, 3)\n'),
+                    ('a use of the limit', src + "\ny = MIN_EL['I']\n"), ('a line gone', src.replace('elev(cra, cdec', 'elev(cda, cdec'))):
+        try:
+            W.patch(s)
+            bad.append(what)
+        except W.Refused:
+            pass
+    check('the engine in place is the one the patch was written for; an engine with another limit, or that names the limit or the '
+          'elevation anywhere else, is refused', ok and not bad, (ok, bad))
+    # a frame at the limit: targets at exact elevations either side of 20 deg on the setting side, 25 years after J2000, where
+    # the formula is off by about 0.1-0.3 deg
+    mjd, dec = 61000.3, 50.0
+    unix = (mjd - 40587.0) * 86400.0
+    lst = float(Time(mjd, format='mjd', scale='utc').sidereal_time('apparent', longitude=-118.2817 * units.deg).deg)
+
+    def at(el):
+        """The RA west of the meridian whose exact elevation is el (deg)."""
+        lo, hi = lst - 170.0, lst - 10.0
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if A.elevation_exact_deg([mid % 360], [dec], unix)[0] < el else (lo, mid)
+        return (lo + hi) / 2 % 360
+    els = (20.50, 20.03, 19.97, 19.70, 19.40)
+    tg = [['HWJ', 'el %.2f' % e, at(e), dec] for e in els]
+    formula = {t[1]: A.elevation_formula_deg(t[2], t[3], lst) for t in tg}
+    d = os.path.join(TMP, 'elevation_limit')
+    os.makedirs(d)
+    rng = np.random.default_rng(3)
+    rows = []
+    for S in 'IV':
+        h = wcs_header(ra=at(20.0), dec=dec)
+        h['BMAJ'], h['BMIN'], h['BPA'], h['MJD-MID'] = BMAJ, BMAJ, 0.0, mjd
+        p, pb = (os.path.join(d, '%s_%s.fits' % (n, S)) for n in ('frame', 'pb'))
+        img = rng.normal(0, 0.1, (NPIX, NPIX)).astype(np.float32)
+        sky = WCS(h).celestial.pixel_to_world_values(*np.meshgrid(np.arange(NPIX), np.arange(NPIX)))
+        img[A.elevation_exact_deg(np.ravel(sky[0]) % 360, np.ravel(sky[1]), unix).reshape(NPIX, NPIX) < 18.5] = np.nan
+        fits.writeto(p, img, h)             # (no pixel below 18.5 deg: a blank-sky position there gives no value)
+        fits.writeto(pb, np.full((NPIX, NPIX), 0.5, np.float32), h)
+        rows.append(['10h', '46MHz', '2025-11-21', S, p, pb, ''])
+    fl = os.path.join(d, 'frames.csv')
+    with open(fl, 'w', newline='') as f:
+        csv.writer(f).writerows([['lst', 'band', 'date', 'stokes', 'path', 'pb_path', 'thermnoi']] + rows)
+    json.dump({'deep_phot_engine': os.path.join(OPS, 'deep_forced_phot.py'), 'targets': tg, 'excluded': [],
+               'columns': list(T.FORCED_COLUMNS) + list(T.RADIO_COLUMNS) + list(T.ENTRY_COLUMNS),
+               'radio_columns': list(T.RADIO_COLUMNS)}, open(os.path.join(d, 'fake_params.json'), 'w'))
+    eng = os.path.join(d, 'deep_forced_phot.py')
+    open(eng, 'w').write(FAKE_MEASURE)
+    with patched(K, engine=lambda key, real=K.engine: eng if key == 'measure_deep' else real(key)):
+        key, args = KD.measure_call([fl, 0, 1, os.path.join(d, 'out')])
+        r = subprocess.run([sys.executable, K.engine(key)] + [str(a) for a in args], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+        with patched(m, ELEVATION_FUNCTION={'deep': 'formula'}):
+            try:
+                KD.measure_call(['x'])
+                why = 'not refused'
+            except record.Refusal as e:
+                why = str(e)
+            with patched(m, MIN_ELEVATION_DEG={'deep': {'I': 20.0, 'V': 19.5}}):
+                alone = KD.measure_call(['x'])
+    check('ELEVATION_FUNCTION formula (parity): the engine alone, with its own limits only', alone == ('measure_deep', ['x'])
+          and 'M-ELEVATION' in why, (alone, why))
+    got = []
+    if r.returncode == 0:
+        with gzip.open(os.path.join(d, 'out', 'forced_000.csv.gz'), 'rt', newline='') as f:
+            got = list(csv.DictReader(f))
+    seen = {S: [x['target'] for x in got if x['stokes'] == S and x['kind'] == 'target'] for S in 'IV'}
+    want = [t[1] for t, e in zip(tg, els) if e >= 20.0]
+    check('targets are measured from 20.0 deg of exact elevation in both Stokes, whatever the formula gives (%s), and the column '
+          'elev is the exact one' % ', '.join('%s: formula %.2f' % x for x in formula.items()),
+          seen == {'I': want, 'V': want} and any((formula[t[1]] >= 20.0) != (e >= 20.0) for t, e in zip(tg, els))
+          and all(abs(float(x['elev']) - float(x['target'][3:])) < 0.011 for x in got if x['kind'] == 'target'),
+          (seen, r.stdout[-1500:]))
+    ctl = [x for x in got if x['kind'] == 'control']
+    low = A.elevation_exact_deg([float(x['ra']) for x in ctl], [float(x['dec']) for x in ctl], unix) if ctl else np.zeros(1)
+    check('ring controls too: %d measured, the lowest at %.3f deg, fewer than the 12 of every ring' % (len(ctl), low.min()),
+          0 < len(ctl) < 12 * sum(map(len, seen.values())) and low.min() >= 20.0 - 1e-4, r.stdout[-500:])
+    bl = list(csv.DictReader(open(os.path.join(d, 'out', 'blank_000.csv')))) if r.returncode == 0 else []
+    check('blank sky too: each of the 200 positions a frame samples holds a value, in a frame whose pixels below 18.5 deg hold none',
+          [(x['stokes'], int(x['n'])) for x in bl] == [('I', 200), ('V', 200)], bl)
 
 
 def test_ports():
@@ -1192,7 +1307,7 @@ def test_deep_per_hour_rerun():
     blas, real_call = [], K.call
 
     def call(u, name, *a, **kw):
-        if name == 'measure_deep':
+        if name == 'measure_deep_elevation':
             blas.extend(d['num_threads'] for d in threadpool_info() if d['user_api'] == 'blas')
         return real_call(u, name, *a, **kw)
 
@@ -4119,6 +4234,7 @@ def main():
                       for r in csv.DictReader(open(CFG.paths.DATA_DECISIONS)))
           and SYN_SNAP_CELL[4:] not in open(CFG.photometry_evaluate.DEEP_SEARCH_PIN['snapshot']).read())
     test_mirrors()
+    test_deep_elevation_limit()
     test_ports()
     make_deep(excluded)
     write_params(excluded)

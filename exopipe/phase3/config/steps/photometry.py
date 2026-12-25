@@ -221,7 +221,9 @@ class photometry(_Section):
     #      10-s subband cutouts by the stamp method (photometry_cutouts.STAMP_REFERENCE_ROOT; Gregg 2026-11-21); the 10-s cutout
     #      engines' own reads (steps_cutouts.EngineReads): before any engine starts, their data_decisions.csv readers (B-38
     #      decision c) and the writer's target list; after a unit's engine, the writer's view of target names shared by entries
-    ENGINE_V2 = {'cutouts_stamp': 'lib/photometry/stamp_engine.py', 'cutouts_probe': 'lib/photometry/cutouts_probe.py'}
+    # measure_deep_elevation: ENGINE['measure_deep'] in place with photometry_measure.MIN_ELEVATION_DEG at the exact elevation
+    ENGINE_V2 = {'cutouts_stamp': 'lib/photometry/stamp_engine.py', 'cutouts_probe': 'lib/photometry/cutouts_probe.py',
+                 'measure_deep_elevation': 'lib/photometry/wraps/deep_phot_elevation.py'}
     ENGINE_PYTHON = {'deep': 'default', 'snapshot': 'py36'}
     # the interpreter of each cutout engine (core/legacy.run), where it is not its tier's: the 10-s regeneration ran under the
     # development env (snapshot_cutout_regen_20261025.sh:12 PY, snapshot_cutout_regen_wb_20261025.sh:13 PY); the generation-5 tier
@@ -305,6 +307,10 @@ class photometry_frames(_Section):
              'SRC_RUN': 'FIX-REFACTOR-DEFECTS-D2-D6-D7-D9-D10-AND-RULINGS-D1-D5-D8-20261013'}
 
 
+_ANSWERS_20261225 = ('R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-'
+                     'FROM-SOURCE-MOTION')
+
+
 class photometry_measure(_Section):
     """Measurement at the target and its ring controls (deep_forced_phot.py, snapshot_forced_phot.py in place). MIRROR keys
     describe the engines' literals (PROTECTED); SHARDS, BAND_PROCS and WORK_SUBDIR steer the step. The cutouts measured are
@@ -323,8 +329,12 @@ class photometry_measure(_Section):
     EDGE_PX = {'deep': 25, 'snapshot': 5}          # px: deep target > 25 px inside the frame (:106); snapshot ring >= 5 px inside (:76)
     STAMP_MIN_PIXELS = {'deep': 200}               # deep: > 200 finite non-zero stamp pixels, else rms NaN; MIRROR deep :113
     MIN_STAMP_FRAC = {'snapshot': 0.5}             # snapshot: a partial stamp is used when >= 50 % lies inside the cutout; MIRROR :75
-    MIN_ELEVATION_DEG = {'deep': {'I': 20.0, 'V': 19.5}}   # deg at the frame's MJD-MID; MIRROR deep_forced_phot.py:57
-                                                   # (ELEVATION-RULING-KEEP-20-SUPERSEDES-B02; B-06/B-40 unanswered: today's values)
+    MIN_ELEVATION_DEG = {'deep': {'I': 20.0, 'V': 20.0}}   # deg, at the frame's MJD-MID, targets, ring controls and blank sky
+                                                   # (Gregg 2026-12-25, "Yes": 20.0 in both Stokes, exact elevation; the engine's
+                                                   # own literals are I 20.0, V 19.5, deep_forced_phot.py:57)
+    ELEVATION_FUNCTION = {'deep': 'exact-altaz'}   # the elevation of that limit and of the column elev: 'exact-altaz' = core/
+                                                   # astrometry.elevation_exact_deg (photometry.ENGINE_V2 measure_deep_elevation);
+                                                   # 'formula' = the engine alone (parity), refused unless the limits are its own
     SHARDS = {'deep': 32}                          # shards of the deep measurement (run_deep_forced_20260928.sh:33; no ruling - the
                                                    # launcher's choice); another value changes the blank-sky rows (the generator is
                                                    # seeded per shard, below), never a target or control row; --shards overrides
@@ -393,7 +403,7 @@ class photometry_measure(_Section):
     N4_TARGETS = 2                                 # photometry_snapshot_npz N4: targets per npz re-measured from the cutout
     N4_FRAMES = 5                                  # photometry_snapshot_npz N4: frames per target
     PROTECTED_KEYS = ('N_CONTROLS', 'RING_BEAMS', 'AVOID_BEAMS', 'AVOID_JY', 'STAMP_PX', 'STAMP_CORE_PX', 'RMS_MAD_FACTOR',
-                      'EDGE_PX', 'STAMP_MIN_PIXELS', 'MIN_STAMP_FRAC', 'MIN_ELEVATION_DEG', 'RNG_SEED_BASE', 'N_BLANK',
+                      'EDGE_PX', 'STAMP_MIN_PIXELS', 'MIN_STAMP_FRAC', 'RNG_SEED_BASE', 'N_BLANK',
                       'BLANK_EDGE_PX', 'BLANK_SNR_COUNTS', 'FIT_SNR', 'FIT_FAILED_FLAG_SNR', 'SIZE_GATE', 'INJECT_SIGMA',
                       'INJECT_HALF_PX', 'PB_FLOOR', 'ATEAM_SOURCES', 'ATEAM_RADIUS_DEG', 'MOON_RADIUS_DEG',
                       'JUPITER_RADIUS_DEG', 'JUPITER_TRACK', 'STRUCT_RADIUS_BEAMS', 'PARENT_TABLES', 'SOLAR_AUDIT',
@@ -402,7 +412,7 @@ class photometry_measure(_Section):
     RULED = {'N_CONTROLS': 'R-FORCED-PHOTOMETRY-ELEMENTS-APPROVED-V-FAINT-PARENT-ENTRIES',
              'RING_BEAMS': ('R-FORCED-PHOTOMETRY-ELEMENTS-APPROVED-V-FAINT-PARENT-ENTRIES',
                             'R-SNAPSHOT-STAT-ERROR-0.42-FLOOR-5-AND-OTHER-RULINGS'),
-             'MIN_ELEVATION_DEG': 'ELEVATION-RULING-KEEP-20-SUPERSEDES-B02',
+             'MIN_ELEVATION_DEG': _ANSWERS_20261225, 'ELEVATION_FUNCTION': _ANSWERS_20261225,        # its answer 10
              'SIZE_GATE': ('R-FORCED-PHOTOMETRY-GATE-CALLS-20260926', 'R-FORCED-SIZEGATE-KEEP-MEASURE-AND-PANEL-JUDGEMENTS'),
              'STRUCT_RADIUS_BEAMS': 'R-FORCED-SCREEN-STRUCTURE-RADIUS-IMPLEMENTED-RUN3',
              'DAY_SAMPLES': 'R-DAYTIME-GATE-DEEP-CONFORM',

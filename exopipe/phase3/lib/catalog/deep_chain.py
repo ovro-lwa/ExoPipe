@@ -178,6 +178,22 @@ def unconverted_refusal(U, label, night=None):
             f'converted - ' + serve_deep.CONVERT_FIRST.format(label=label))
 
 
+def judged_again_refusal(rec, mode, fork_on, multiples_rule):
+    """Why the merge refuses attempts whose size / axis record is ``rec`` (size_rule.one_rule_of), or None: Stokes V attempts
+    searched under a superseded product (size_rule.judged_again) hold detections over the present limits, and only the check
+    judges them again. Production's conformance (catalog_conform.MODE ``mode`` 'remove') and its multiples fork (``fork_on``, and
+    ``multiples_rule`` not 'one-rule') read the ledgers and the as-run rows themselves and would serve those detections."""
+    from exopipe.phase3.lib.search import size_rule as SZ
+    old = SZ.record_of(rec, 'V').get('judged_again')
+    if not old or not (mode == 'remove' or (fork_on and multiples_rule != 'one-rule')):
+        return None
+    return (f'{sum(old.values())} Stokes V attempt(s) were searched under a superseded size product '
+            f'({", ".join(m[:12] for m in old)}), whose detections only the check judges again: '
+            + ("production's p3s2_conform.py (catalog_conform.MODE 'remove')" if mode == 'remove' else
+               f"production's multiples_fork.py (catalog_grouping.MULTIPLES_RULE {multiples_rule!r})")
+            + ' would serve the ones over the present Stokes V limits')
+
+
 class DeepRun:
     """One invocation of the deep chain over a selected stage range."""
 
@@ -917,6 +933,9 @@ class DeepRun:
                                               'the deep pass (its conformance and multiples fork)')   # its axis step switched
                 if why:                                                                              # off needs the switch:
                     u.refuse(why)                                                                    # refused here, early
+            why = judged_again_refusal(u.meta['size_rule'], _CC.conform_mode(), self.fork_on, self.grouping_mode.rule)
+            if why:
+                u.refuse(why)
             merge, margs = SZ.merge_command(u.meta['size_rule'], self.script('p3s3_merge.py'), [self.U])
             rc, tail, hits = self.call(u, merge, margs, env, self.log,
                                        keep=('merge gate:', 'merge: WARNING', 'merge refresh:', 'merge (test/plan run)'))

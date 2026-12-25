@@ -56,6 +56,12 @@ ADDED = {'23h': ['2026-12-08T00', '2026-12-08T01']}     # the night pass of 12-2
 NIGHTS23 = ('2026-12-08', '2026-12-09', '2026-12-10')
 
 
+def PRODUCT(S):
+    """The md5 of the present size product of Stokes ``S`` at the nine LSTs."""
+    from exopipe.phase3.lib.search import size_rule as SZ
+    return SZ.product('10min', S)[1]
+
+
 def _scratch(name):
     r = os.environ.get('EXOPIPE3_TEST_SCRATCH') or tempfile.gettempdir()
     d = os.path.join(r, f'test_search_sublst_switch_{name}')
@@ -179,7 +185,7 @@ class World:
             # research cell: ledgers, size rule, log; one window refused, one by the log's provenance refusal
             r = os.path.join(lay['R'], c)
             rd = os.path.join(r, 'transients', f'Run_{label}')
-            _w(os.path.join(rd, 'size_rule.json'), json.dumps({'rule': 'envelope'}))
+            _w(os.path.join(rd, 'size_rule.json'), json.dumps({'rule': 'envelope', 'md5': PRODUCT(S)}))
             wins = WINDOWS[L]
             # the production cell searched the same windows; 23h Stokes V kept no detection in either search: no catalog file
             for d in (rd, os.path.join(p, 'transients', f'Run_{label}')):
@@ -720,7 +726,16 @@ def test_completeness():
         _w(os.path.join(lay['R'], c19, 'transients', 'Run_SLST19B', 'size_rule.json'), json.dumps({'rule': 'frames'}))
         ok, row = one(c19)
         assert not ok and "size rule 'frames'" in row['why'], row
-        _w(os.path.join(lay['R'], c19, 'transients', 'Run_SLST19B', 'size_rule.json'), json.dumps({'rule': 'envelope'}))
+        # a cell searched under another product than its Stokes's present one: Stokes I's, for a V cell as searched on 12-17
+        cv = c19[:-1] + 'V'
+        assert c19.endswith('_I') and one(cv)[0], one(cv)
+        for c, md5 in ((cv, PRODUCT('I')), (c19, PRODUCT('V')), (cv, None)):
+            _w(os.path.join(lay['R'], c, 'transients', 'Run_SLST19B', 'size_rule.json'), json.dumps({'rule': 'envelope', 'md5': md5}))
+            ok, row = one(c)
+            assert not ok and 'search the cell again' in row['why'] and f'Stokes {c[-1]} is {PRODUCT(c[-1])}' in row['why'], row
+            _w(os.path.join(lay['R'], c, 'transients', 'Run_SLST19B', 'size_rule.json'),
+               json.dumps({'rule': 'envelope', 'md5': PRODUCT(c[-1])}))
+        assert one(cv)[0] and one(c19)[0]
         # exclusion changed since the search
         W.excluded = {'2025-05-02'}
         ok, row = one(c19)

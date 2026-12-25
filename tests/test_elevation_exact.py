@@ -277,7 +277,7 @@ def test_t3_split():
     interp = legacy.interpreter
     legacy.interpreter = lambda name: f'/x/python_{name}'      # the site file's interpreters (none in CI)
     try:
-        env = DST.engine_env('/x/coadd', '/x/att', '/x/flow', 'TEST', '/x/arch', '/x/tmp')
+        env = DST.engine_env('/x/coadd', '/x/att', '/x/flow', 'TEST', '/x/arch', '/x/tmp', stokes='V')
     finally:
         legacy.interpreter = interp
     old = os.environ.pop(RR.ELEV_FUNCTION_ENV, None)

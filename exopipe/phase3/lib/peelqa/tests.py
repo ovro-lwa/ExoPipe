@@ -88,7 +88,7 @@ def record_values(path, **ctx):
         return False, r.get('schema'), f'schema {r.get("schema")!r}, not {ds.RECORD_SCHEMA}'
     bad = [f'{k} {r.get(k)}, not {ctx[k]}' for k in ('lst', 'date') if k in ctx and r.get(k) != ctx[k]]
     h, st = r['headline'], r['status']
-    if st not in (ds.MEASURED, ds.MEASURED_CENSORED, ds.NO_MEASUREMENT, ds.NO_MEASUREMENT_DATA_PROBLEM):
+    if st not in (ds.MEASURED, ds.MEASURED_CENSORED, ds.LOWER_LIMIT, ds.NO_MEASUREMENT, ds.NO_MEASUREMENT_DATA_PROBLEM):
         bad.append(f'status {st!r}')
     keys = ('D1km_60MHz_vertical_rad2', 'r_diff_60MHz_m', 'r_diff_150MHz_m')
     vals = [h.get(k) for k in keys]
@@ -105,6 +105,15 @@ def record_values(path, **ctx):
             bad.append('measured from no source')
     elif any(v is not None for v in vals):
         bad.append(f'{st}, with values {dict(zip(keys, vals))}')
+    x = h.get('lower_limit')
+    if (st == ds.LOWER_LIMIT) != bool(x):
+        bad.append(f'{st}, with the limit {x}')
+    elif x:
+        d, r60, r150 = (x.get(k) for k in ('D1km_60MHz_vertical_upper_rad2', 'r_diff_60MHz_lower_m', 'r_diff_150MHz_lower_m'))
+        if any(v is None or not np.isfinite(v) or v <= 0 for v in (d, r60, r150)) or r150 <= r60 or not x.get('source'):
+            bad.append(f'not a limit: {x}')
+        elif d > ds.LIMIT_MAX_BOUND_RAD2 or not (x.get('minutes_used') or 0) >= ds.LIMIT_MIN_MINUTES:
+            bad.append(f'a limit outside the range it was tested in: {x}')
     return not bad, st, '; '.join(bad) or f'{st}: {len(r["subbands"])} subbands'
 
 

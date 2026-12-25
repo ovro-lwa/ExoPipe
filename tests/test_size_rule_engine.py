@@ -106,7 +106,7 @@ def run(name, st, nights, rule, wt, work):
             os.environ[SZ.RULE_ENV] = 'production'
         else:                                       # what the search step hands its engine child (deep_step.size_rule_env)
             from exopipe.phase3.lib.search import deep_step
-            os.environ.update(SZ.step_env_for('deep', deep_step.size_rule_frames()))
+            os.environ.update(SZ.step_env_for('deep', deep_step.size_rule_frames(), stokes=st, base_run=SA.served_base(st)))
         t1 = time.time()
         res, log = SA.engine(wt, work, att, 'admitted', nights, stokes=st)
         cnt = [ln.strip() for ln in log.splitlines() if 'gate-ledger rows' in ln]
@@ -154,7 +154,8 @@ def frame_checks(rows, att, st, cd):
     c = dict(n=0, unstable=0, stable=0, near=0, differ=0)
     dsize = []
     rng = np.random.default_rng(20261103)
-    env = SZ.Envelope.load(SZ.resolve(CFG.search_detect.SIZE_ENVELOPE), CFG.search_detect.SIZE_ENVELOPE_MD5).require()
+    path, md5 = SZ.append_product('deep', st, SA.served_base(st))
+    env = SZ.Envelope.load(SZ.resolve(path), md5).require(st)
     by = {}
     for r in rows:
         if r.get('size_verdict') not in ('fit-failed', 'no-snr', ''):
@@ -216,9 +217,9 @@ def main():
             if not (re_['ok'] and rp_['ok']):
                 continue
             rec = SZ.read_run_record(rde)
-            check(f'{st}: the run records its rule (size-rule-2, the configured product), production none',
+            check(f"{st}: the run records its rule (size-rule-2, its base's product), production none",
                   rec['rule'] == 'envelope' and rec['version'] == SZ.RECORD_VERSION
-                  and rec['md5'] == CFG.search_detect.SIZE_ENVELOPE_MD5 and not os.path.exists(os.path.join(rdp, SZ.RUN_RECORD)),
+                  and rec['md5'] == SZ.append_product('deep', st, SA.served_base(st))[1] and not os.path.exists(os.path.join(rdp, SZ.RUN_RECORD)),
                   (rec, os.listdir(rdp)))
             ce, re = ledger(rde)
             cp, rp = ledger(rdp)

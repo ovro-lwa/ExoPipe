@@ -74,10 +74,14 @@ LABEL = 'P3SX'                       # the deep run the gate switches
 # approvals/deep_table_removals_20261222.csv: its source entries by catalog, and its row entries by Stokes
 TABLE_SOURCES = dict(V=23, I=153, V_fsb=2, V_fwb=0, I_fsb=44, I_fwb=5, V_multi=2, I_multi=49)
 TABLE_ROWS = dict(I=184, V=23)
+SIZE_SOURCES = dict(V=22, I=0, V_fsb=1, V_fwb=0, I_fsb=0, I_fwb=0, V_multi=1, I_multi=0)     # deep_v_size_limits_20261225.csv
+SIZE_ROWS = 125
 # which detections and sources the two approvals files name, not only how many: the sha256 of the sorted keys, one a line
 KEYS_SHA256 = dict(elevation_rows='66fa4bae7383cc37fe7d3704cc4f616fd228400494818c7b6d69dd323a85dccd',
                    table_rows='638af29d9ba1230c956d057bd39f3e94a5f219256b02653d33004d567c884d86',
-                   table_sources='6d5866f7cd8d1a3eaca3478babfc940db5737a50b29021f11cbf17b93ec2381f')
+                   table_sources='6d5866f7cd8d1a3eaca3478babfc940db5737a50b29021f11cbf17b93ec2381f',
+                   size_rows='a496c7bf798a28a739efb81af1371e8357890a14d579910094978b23abe99240',
+                   size_sources='4460b343fd1f63f4b71abc995511ec4750d670ba82836e50cb1735c46e3cd43c')
 RUNS = ('P3SX', 'P3SY', 'P3S5', 'SLSTB')     # the runs of the scratch served-run root (the approvals name them: the
 #                                               committed files name Run_P3S5 and the 10-minute Run_SLSTB)
 
@@ -1639,9 +1643,12 @@ def test_config():
     EL = 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED'
     TB = ('R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-'
           'MEASUREMENTS')
+    LV = ('R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-'
+          'SOURCE-MOTION')
     every = SR.file_entries(c.APPROVED_SERVED_REMOVALS_FILES)     # the 10-minute files' (run SLSTB): test_tenmin_removals.py
     files = {os.path.basename(p): (p, sha) for p, sha in c.APPROVED_SERVED_REMOVALS_FILES}
-    fe, fd = (SR.file_entries([files[x]]) for x in ('elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv'))
+    fe, fd, fv = (SR.file_entries([files[x]]) for x in ('elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv',
+                                                        'deep_v_size_limits_20261225.csv'))
     eight = {'V/59MHz:J1010-2311', 'V/69MHz:J1417+5737', 'V/69MHz:J2215+0756', 'V/69MHz:J2319+0555', 'V/73MHz:J1130+6023',
              'V/78MHz:J0953+1011', 'V/Blue:J2319+0553', 'V/Full:J2319+0551'}
     keys = [e[1] for e in fe]
@@ -1651,11 +1658,11 @@ def test_config():
           len(fe) == 263 and {e[0] for e in fe} == {'P3S5'} and {e[2] for e in fe} == {EL}
           and set(k for k in keys if '/' in k) == eight and sum(k.startswith('VD_') for k in keys) == 255
           and len(set(keys)) == 263 and SR.reason_checked() == c.APPROVALS_REASON_CHECKED
-          and c.APPROVALS_REASON_CHECKED == {OPTB: 'table', EL: 'elevation', TB: SR.PER_ENTRY}
+          and c.APPROVALS_REASON_CHECKED == {OPTB: 'table', EL: 'elevation', TB: SR.PER_ENTRY, LV: SR.PER_ENTRY}
           and {'APPROVED_SERVED_REMOVALS_FILES', 'APPROVALS_REASON_CHECKED'} <= set(c.PROTECTED_KEYS)
           and SR.entries(c) == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(every)      # the deep switch's; the 10-minute's:
           and SR.entries() == SR.entries(c) + tuple(SR.file_entries(CFG.serve.SUBLST_REMOVALS_FILES))   # the serve section's too
-          and [e for e in every if SR.run_label(e[0]) != 'SLSTB'] == fe + fd, (len(fe), keys[:10]))
+          and [e for e in every if SR.run_label(e[0]) != 'SLSTB'] == fe + fd + fv, (len(fe), keys[:10]))
     kd = [e[1] for e in fd]
     by = {x: sum(k.startswith(f'{x}/') for k in kd) for x, _, _ in SR.SOURCE_DIRS}
     check('the table removals\' file (answer 8 of 2026-12-22): Run_P3S5, one ruling, each entry with its own cause '
@@ -1666,18 +1673,28 @@ def test_config():
           and sum(k.startswith('VD_') for k in kd) == TABLE_ROWS['V'] and len(set(kd)) == len(kd)
           and len(kd) == sum(by.values()) + sum(TABLE_ROWS.values())
           and not set(kd) & (set(keys) | set(seven)), (len(fd), by, kd[:5]))
+    kv = [e[1] for e in fv]
+    byv = {x: sum(k.startswith(f'{x}/') for k in kv) for x, _, _ in SR.SOURCE_DIRS}
+    check('the Stokes V size limits\' file (answer 6 of 2026-12-25): Run_P3S5, one ruling, each entry with the cause size; the '
+          'served V rows over the limits and the sources they leave without a detection, no Stokes I one; no key of the '
+          'other entries',
+          {e[0] for e in fv} == {'P3S5'} and {e[2] for e in fv} == {LV} and {e[3] for e in fv} == {'size'}
+          and byv == SIZE_SOURCES and sum(k.startswith('VD_') for k in kv) == SIZE_ROWS and len(set(kv)) == len(kv)
+          and len(kv) == sum(byv.values()) + SIZE_ROWS and not set(kv) & (set(kd) | set(keys) | set(seven)), (len(fv), byv, kv[:5]))
     import hashlib
     named = {n: hashlib.sha256('\n'.join(sorted(k for k in ks if ('/' in k) == src)).encode()).hexdigest() for n, ks, src in
-             (('elevation_rows', keys, False), ('table_rows', kd, False), ('table_sources', kd, True))}
+             (('elevation_rows', keys, False), ('table_rows', kd, False), ('table_sources', kd, True), ('size_rows', kv, False), ('size_sources', kv, True))}
     check('the approvals files name exactly the pinned detections and sources: a swapped entry fails here even when the '
           'file\'s own sha256 is pinned again', named == KEYS_SHA256, named)
     fi5 = [f'{cat}/{x}' for cat in ('I_fsb', 'I_multi')
               for x in ('27MHz:J1049+6547', '27MHz:J1107+3617', '41MHz:J0200+8119', '46MHz:J0807+7846')]
     check('no entry for the 8 fork and multiples sources that show 5 to 7 sigma detections Gregg was not shown (FI5_*)',
           not set(kd) & set(fi5), sorted(set(kd) & set(fi5)))
-    check('causes() of the config\'s entries: elevation for the 263, table for the table removals\' file and the 7',
+    check('causes() of the config\'s entries: elevation for the 263, table for the table removals\' file and the 7, size for '
+          'the V size limits\' file',
           SR.causes(SR.entries(), 'P3S5', SR.reason_checked()) == {**dict.fromkeys(keys, 'elevation'),
                                                                    **dict.fromkeys(kd, 'table'),
+                                                                   **dict.fromkeys(kv, 'size'),
                                                                    **dict.fromkeys(seven, 'table')})
     from exopipe.phase3.lib.serve import deep as DP
     import inspect

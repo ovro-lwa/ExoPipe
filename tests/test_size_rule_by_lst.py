@@ -111,7 +111,7 @@ def _job(root, L, band, S, rule):
     p = os.path.join(rd, SZ.RUN_RECORD)
     if rule == 'envelope':
         with _mapping({x: 'envelope' for x in LSTS}):
-            rec = SZ.configured_record('10min', L)
+            rec = SZ.configured_record('10min', L, S)
         with open(p, 'w') as fh:
             json.dump(rec, fh)
     elif os.path.exists(p):
@@ -213,10 +213,10 @@ def test_the_search_reads_the_lsts_rule():
         for name, m in _mappings():
             with _mapping(m):
                 for L in LSTS:
-                    env = TS.engine_env(dict(label=_label(L), arm='B', lst=L), d, d)
+                    env = TS.engine_env(dict(label=_label(L), arm='B', lst=L, stokes='V'), d, d)
                     assert env[SZ.RULE_ENV] == m[L], (name, L, env[SZ.RULE_ENV])
                     assert (SZ.ENVELOPE_ENV in env) == (m[L] == 'envelope'), (name, L)
-                    r = SZ.engine_rule('10min', L)
+                    r = SZ.engine_rule('10min', L, 'V')
                     assert (r is None) == (m[L] == 'production'), (name, L, r)
     finally:
         for k, v in keep.items():
@@ -238,14 +238,14 @@ def test_the_append_gate_reads_the_lsts_rule():
             os.makedirs(os.path.join(att[rule], 'transients', 'Run_X'))
             if rule == 'envelope':
                 with _mapping({L: 'envelope' for L in LSTS}):
-                    rec = SZ.configured_record('10min', '13h')
+                    rec = SZ.configured_record('10min', '13h', 'V')
                 with open(os.path.join(att[rule], 'transients', 'Run_X', SZ.RUN_RECORD), 'w') as fh:
                     json.dump(rec, fh)
         for name, m in _mappings():
             with _mapping(m):
                 for L in LSTS:
                     for rule in SZ.RULES:
-                        why = deep_step.base_size_refusal(att[rule], 'X', cadence='10min', lst=L)
+                        why = deep_step.base_size_refusal(att[rule], 'X', cadence='10min', lst=L, stokes='V')
                         if rule == m[L]:
                             assert why is None, (name, L, rule, why)
                         else:

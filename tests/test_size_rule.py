@@ -476,9 +476,9 @@ def test_early():
     from exopipe.phase3.lib.search import deep_step, tier_sublst
     keep = os.environ.pop(SZ.MEMBER_ENV, None)
     try:
-        e = deep_step.size_rule_env()
+        e = deep_step.size_rule_env(stokes='I')
         assert e[SZ.MEMBER_ENV] == '5.0,7.0', e
-        assert SZ.MEMBER_ENV not in tier_sublst.engine_env(dict(label='SLST10B', arm='B', lst='10h'), T, T), '10 minutes: none'
+        assert SZ.MEMBER_ENV not in tier_sublst.engine_env(dict(label='SLST10B', arm='B', lst='10h', stokes='I'), T, T), '10 minutes: none'
         os.environ[SZ.MEMBER_ENV] = '5.0,7.0'
         assert SZ.member_window('deep') == (5.0, 7.0) and SZ.member_window('10min') is None
         for bad in ('7.0,5.0', '5.0', 'x,y', '0,7'):
@@ -518,16 +518,16 @@ def test_plumbing():
     try:
         for k in keep:
             os.environ.pop(k, None)
-        assert SZ.engine_rule('deep').md5 == C.search_detect.SIZE_ENVELOPE_MD5, 'no step environment: the cadence\'s config'
-        assert SZ.engine_rule('10min', '13h').md5 == C.search_sublst.SIZE_ENVELOPE_MD5, "an envelope LST's config"
-        assert SZ.engine_rule('10min', '10h') is None, "a production LST's config"
-        _refuses(lambda: SZ.engine_rule('10min'), 'a 10-minute engine with neither the step environment nor its LST')
+        assert SZ.engine_rule('deep', stokes='I').md5 == C.search_detect.SIZE_ENVELOPE_MD5, 'no step environment: the cadence\'s config'
+        assert SZ.engine_rule('10min', '13h', 'I').md5 == C.search_sublst.SIZE_ENVELOPE_MD5, "an envelope LST's config"
+        assert SZ.engine_rule('10min', '10h', 'I') is None, "a production LST's config"
+        _refuses(lambda: SZ.engine_rule('10min', stokes='I'), 'a 10-minute engine with neither the step environment nor its LST')
         os.environ.update(SZ.step_env('production', '', ''))
-        assert SZ.engine_rule('deep') is None
+        assert SZ.engine_rule('deep', stokes='I') is None
         os.environ.update({SZ.RULE_ENV: 'envelope', SZ.ENVELOPE_ENV: SUBLST, SZ.ENVELOPE_MD5_ENV: ''})
-        _refuses(lambda: SZ.engine_rule('10min'), 'the engine without a pinned md5')
+        _refuses(lambda: SZ.engine_rule('10min', stokes='I'), 'the engine without a pinned md5')
         os.environ[SZ.RULE_ENV] = 'enveloppe'
-        _refuses(lambda: SZ.engine_rule('deep'), 'the engine with an unknown rule')
+        _refuses(lambda: SZ.engine_rule('deep', stokes='I'), 'the engine with an unknown rule')
     finally:
         for k, v in keep.items():
             os.environ.pop(k, None)
@@ -545,11 +545,11 @@ def test_plumbing():
     # the steps hand the rule to the engine child
     from exopipe.phase3.lib.search import deep_step, tier_sublst
     os.makedirs(T, exist_ok=True)
-    env = deep_step.engine_env(T, T, T, 'X', T, T)
+    env = deep_step.engine_env(T, T, T, 'X', T, T, stokes='I')
     assert env[SZ.RULE_ENV] == 'envelope' and env[SZ.ENVELOPE_ENV] == DEEP, {k: v for k, v in env.items() if 'SIZE' in k}
-    e2 = tier_sublst.engine_env(dict(label='SLST13B', arm='B', lst='13h'), T, T)       # 13h: an envelope LST
+    e2 = tier_sublst.engine_env(dict(label='SLST13B', arm='B', lst='13h', stokes='I'), T, T)       # 13h: an envelope LST
     assert e2[SZ.RULE_ENV] == 'envelope' and e2[SZ.ENVELOPE_ENV] == SUBLST, e2
-    assert tier_sublst.engine_env(dict(label='SLST10B', arm='B', lst='10h'), T, T)[SZ.RULE_ENV] == 'production', '10h'
+    assert tier_sublst.engine_env(dict(label='SLST10B', arm='B', lst='10h', stokes='I'), T, T)[SZ.RULE_ENV] == 'production', '10h'
     assert 'lib/search/size_rule.py' in tier_sublst.ENGINE_SOURCES
     pins = {n: (ok, d) for n, p, ok, d, r in deep_step.pinned_inputs('I')}
     assert pins['size envelope (the size / axis rule)'][0], pins
@@ -562,30 +562,30 @@ def test_plumbing():
     assert "catalog_conform.CONFORM_AXIS_UNDER_RULE = 'second_gate'" in par, "production's axis step in the parity file"
     assert env[SZ.FULL_BAND_ENV] == 'off' and SZ.FULL_BAND_ENV not in e2, (env.get(SZ.FULL_BAND_ENV), e2.get(SZ.FULL_BAND_ENV))
     assert SZ.FULL_BAND_ENV not in SZ.step_env('production', '', '')
-    assert SZ.configured_record('deep')['full_band_size'] == 'off'
-    assert SZ.configured_record('10min', '13h')['full_band_size'] == 'rule'
+    assert SZ.configured_record('deep', stokes='I')['full_band_size'] == 'off'
+    assert SZ.configured_record('10min', '13h', 'I')['full_band_size'] == 'rule'
     from exopipe.phase3.core.record import Refusal as Refusal_
     saved_fb, saved_rule = C.search_detect.FULL_BAND_SIZE, C.search_detect.SIZE_RULE
     keep = {k: os.environ.pop(k, None) for k in (SZ.RULE_ENV, SZ.ENVELOPE_ENV, SZ.ENVELOPE_MD5_ENV, SZ.FULL_BAND_ENV)}
     try:
-        assert SZ.engine_rule('deep').full_band == 'off' and SZ.engine_rule('10min', '13h').full_band == 'rule', 'no step'
+        assert SZ.engine_rule('deep', stokes='I').full_band == 'off' and SZ.engine_rule('10min', '13h', 'I').full_band == 'rule', 'no step'
         os.environ[SZ.FULL_BAND_ENV] = 'rule'                  # the step's value wins in the child
-        assert SZ.engine_rule('deep').full_band == 'rule' and SZ.engine_rule('10min', '13h').full_band == 'rule'
+        assert SZ.engine_rule('deep', stokes='I').full_band == 'rule' and SZ.engine_rule('10min', '13h', 'I').full_band == 'rule'
         os.environ[SZ.FULL_BAND_ENV] = 'of'
-        _refuses(lambda: SZ.engine_rule('deep'), 'the deep engine with an unknown FULL_BAND_SIZE')
-        assert SZ.engine_rule('10min', '13h').full_band == 'rule', 'the 10-minute engine never reads it'
+        _refuses(lambda: SZ.engine_rule('deep', stokes='I'), 'the deep engine with an unknown FULL_BAND_SIZE')
+        assert SZ.engine_rule('10min', '13h', 'I').full_band == 'rule', 'the 10-minute engine never reads it'
         os.environ.pop(SZ.FULL_BAND_ENV)
         C.search_detect.FULL_BAND_SIZE = 'rule'
-        assert deep_step.engine_env(T, T, T, 'X', T, T)[SZ.FULL_BAND_ENV] == 'rule'
-        assert SZ.configured_record('deep')['full_band_size'] == 'rule'
+        assert deep_step.engine_env(T, T, T, 'X', T, T, stokes='I')[SZ.FULL_BAND_ENV] == 'rule'
+        assert SZ.configured_record('deep', stokes='I')['full_band_size'] == 'rule'
         C.search_detect.FULL_BAND_SIZE = 'partly'
         try:
-            deep_step.engine_env(T, T, T, 'X', T, T)
+            deep_step.engine_env(T, T, T, 'X', T, T, stokes='I')
             raise AssertionError('deep engine_env with an unknown FULL_BAND_SIZE must refuse')
         except Refusal_ as e_:
             assert 'FULL_BAND_SIZE' in str(e_) and 'REFUSING' in str(e_), str(e_)
         C.search_detect.SIZE_RULE = 'production'               # production: no rule, the key never read
-        assert SZ.FULL_BAND_ENV not in deep_step.engine_env(T, T, T, 'X', T, T)
+        assert SZ.FULL_BAND_ENV not in deep_step.engine_env(T, T, T, 'X', T, T, stokes='I')
     finally:
         C.search_detect.FULL_BAND_SIZE, C.search_detect.SIZE_RULE = saved_fb, saved_rule
         for k, v in keep.items():
@@ -621,19 +621,19 @@ def test_plumbing():
         for sec, k, v in ((C.search_detect, 'SIZE_FLOOR_BEAMS', 1.6), (C.search_detect, 'REFINE_X2', False)):
             setattr(sec, k, v)
             try:
-                deep_step.engine_env(T, T, T, 'X', T, T)
+                deep_step.engine_env(T, T, T, 'X', T, T, stokes='I')
                 raise AssertionError(f'deep engine_env with {k}={v!r} under the rule must refuse')
             except Refusal as e_:
                 assert 'REFUSING' in str(e_), str(e_)
             setattr(sec, k, dict((x[1], x[2]) for x in saved)[k])
         try:
-            tier_sublst.engine_env(dict(label='SLST13A', arm='A', lst='13h'), T, T)
+            tier_sublst.engine_env(dict(label='SLST13A', arm='A', lst='13h', stokes='I'), T, T)
             raise AssertionError('the 10-minute engine_env on arm A under the rule must refuse')
         except Refusal as e_:
             assert 'imaging configuration' in str(e_) and "ARM = 'A'" in str(e_), str(e_)
         C.search_sublst.AXIS_REMOVE = 1.4
         try:
-            tier_sublst.engine_env(dict(label='SLST13B', arm='B', lst='13h'), T, T)
+            tier_sublst.engine_env(dict(label='SLST13B', arm='B', lst='13h', stokes='I'), T, T)
             raise AssertionError('the 10-minute engine_env with AXIS_REMOVE 1.4 under the rule must refuse')
         except Refusal as e_:
             assert 'AXIS_REMOVE' in str(e_), str(e_)
@@ -675,7 +675,7 @@ def test_records():
     assert SZ.one_rule([rd2])['rule'] == 'production' and SZ.one_rule([]) == SZ.run_record(None)
     _refuses(lambda: SZ.one_rule([rd, rd2]), 'a mix of rules')
     _refuses(lambda: SZ.one_rule([rd2], want=rec), 'production attempts under the configured rule')
-    assert SZ.one_rule([rd], want=SZ.configured_record('deep')) == rec
+    assert SZ.one_rule([rd], want=SZ.configured_record('deep', stokes='I')) == rec
     assert SZ.ledger_rule(os.path.join(rd2, 'v_deep_ledger.csv'))['rule'] == 'production'
     from exopipe.phase3.lib.search import deep_search as DS
     lp = os.path.join(T, 'ledger.csv')
@@ -704,7 +704,7 @@ def test_records():
     r5 = SZ.read_run_record(rd5)
     assert r5['full_band_size'] == 'rule' and r5['version'] == 'size-rule-2' and set(r5) == set(rec), r5
     _refuses(lambda: SZ.write_run_record(rd5, env), 'an append of size-rule-3 onto a size-rule-2 run')
-    w = _refuses(lambda: SZ.one_rule([rd5], want=SZ.configured_record('deep')), 'size-rule-2 where size-rule-3 is configured')
+    w = _refuses(lambda: SZ.one_rule([rd5], want=SZ.configured_record('deep', stokes='I')), 'size-rule-2 where size-rule-3 is configured')
     assert 'size-rule-2' in w and 'size-rule-3' in w, w
     for bad in (dict(rec, full_band_size='partly'),                                   # an unknown Full-band test
                 {k: v for k, v in rec.items() if k != 'full_band_size'}):             # size-rule-3 without it
@@ -718,12 +718,12 @@ def test_records():
     assert r6['full_band_size'] == 'rule' and not SZ.same_rule(r6, rec), r6
     w = _refuses(lambda: SZ.one_rule([rd, rd6]), "attempts with the Full band's size test off and on in one catalog")
     assert SZ.FULL_BAND_WORDS['off'] in w and SZ.FULL_BAND_WORDS['rule'] in w, w
-    _refuses(lambda: SZ.one_rule([rd6], want=SZ.configured_record('deep')), "attempts with it on, the configuration's off")
-    assert SZ.configured_record('deep')['full_band_size'] == 'off' and SZ.one_rule([rd6], want=r6) == r6
+    _refuses(lambda: SZ.one_rule([rd6], want=SZ.configured_record('deep', stokes='I')), "attempts with it on, the configuration's off")
+    assert SZ.configured_record('deep', stokes='I')['full_band_size'] == 'off' and SZ.one_rule([rd6], want=r6) == r6
     # the append check of the search step (one attempt, one rule)
     from exopipe.phase3.lib.search import deep_step
-    assert deep_step.base_size_refusal(os.path.join(T, 'att1'), 'X') is None
-    why = deep_step.base_size_refusal(os.path.join(T, 'att2'), 'X')
+    assert deep_step.base_size_refusal(os.path.join(T, 'att1'), 'X', stokes='I') is None
+    why = deep_step.base_size_refusal(os.path.join(T, 'att2'), 'X', stokes='I')
     assert why and 'search_detect.SIZE_RULE=production' in why and '--fresh' in why, why
 
 
@@ -1074,7 +1074,8 @@ def test_catalog_paths():
     for job in ('14h_18MHz_I', '14h_18MHz_V', '14h_Red_I'):
         rd = os.path.join(src, job, 'transients', 'Run_SLST14B')
         os.makedirs(rd)
-        SZ.write_run_record(rd, env)                      # the engine records its rule before it writes the ledger
+        SZ.write_run_record(rd, SZ.product_envelope('10min', job[-1]))   # the engine records its rule (its Stokes's product)
+                                                                         # before it writes the ledger
         open(os.path.join(rd, 'v_deep_ledger.csv'), 'w').write(','.join(DS.GLED_COLS + DS.GLED_COLS_SIZE) + '\n')
     os.makedirs(os.path.join(src, '14h_23MHz_I', 'transients', 'Run_SLST14B'))      # no ledger: not a completed search job
 
@@ -1085,6 +1086,7 @@ def test_catalog_paths():
         return o
     o = ctx()
     assert len(o.search_jobs()) == 3 and CS.Ctx.size_rule(o)['md5'] == env.md5, o.search_jobs()
+    assert CS.Ctx.size_rule(o)['V']['md5'] == SZ.product('10min', 'V')[1] != env.md5, CS.Ctx.size_rule(o)
     assert SZ.catalog_env(CS.Ctx.size_rule(o)) == {'P3_SIZE_GATE_7_8': 'inf'}
     os.remove(os.path.join(src, '14h_Red_I', 'transients', 'Run_SLST14B', SZ.RUN_RECORD))   # one job of production's
     try:

@@ -1125,7 +1125,10 @@ ITEM_3 = ('V1_15h_2025-04-21T02_59MHz_0042', 'V/59MHz:J2054+3339')    # J2054+33
 ITEM_1 = ('V/23MHz:J1516+0702', 'V/23MHz:J0219+6541', 'V/32MHz:J2004+3552', 'V/32MHz:J0900+4638',
           'V1_14h_2025-04-09T03_32MHz_0009', 'V1_14h_2025-05-06T00_32MHz_0036',
           'V1_19h_2025-08-04T00_23MHz_0011', 'V1_19h_2025-08-08T05_23MHz_0032')
-DEEP_FILES = ('approvals/elevation_exact_20261219.csv', 'approvals/deep_table_removals_20261222.csv')      # run P3S5
+DEEP_FILES = ('approvals/elevation_exact_20261219.csv', 'approvals/deep_table_removals_20261222.csv',      # run P3S5
+              'approvals/deep_v_size_limits_20261225.csv')
+V_LIMITS = 'approvals/tenmin_v_size_limits_20261225.csv'      # Gregg's answer 6 of 2026-12-25: 353 V rows, 41 source keys, and
+V_LIMITS_KEYS = '4d08a7c0c3b75770b4afa74d242438d4a2c71298e2e1d240fc9635b906e47467'     # the sha256 of the sorted keys, one a line
 
 
 def deep_world(d, causes):
@@ -1260,6 +1263,26 @@ def test_both_tiers_approvals_together():
         assert f"approval {k} ({ad[k]}) REASON NOT 'table': the row's removal is noise" in got[0] \
             and f"approval {k2} ({at[k2]}) REASON NOT 'measurement/mstruct': the row's removal is row_line" in got[1], \
             [g[:900] for g in got]
+        # the Stokes V size limits' entries (R-GREGG-20261225-THIRTEEN-ANSWERS-...) approve removals by the limits only: every
+        # listed row and source of a tier lost for another cause is refused by name (the same ruling approves the 10-minute
+        # tier's other causes too, tenmin_answers_20261225.csv: test_tenmin_page_losses.py)
+        LV = {i: sorted(k for k, r in a.items() if r.startswith('R-GREGG-20261225-THIRTEEN-ANSWERS-') and v.get(k) == c)
+              for i, (a, v, c) in enumerate(((ad, deep, 'size'), (at, tenmin, 'envelope')))}
+        assert [len(LV[i]) for i in (0, 1)] == [149, 394], {i: len(v) for i, v in LV.items()}
+        TS.judged_again(Nd, sorted((c, 'table' if c in LV[0] else v) for c, v in {**{c: 'table' for c in ad}, **deep}.items()
+                                   if ':' not in c))
+        for k3 in LV[1]:
+            if ':' not in k3:
+                _s, L, w, band = k3.split('_')[:4]
+                led = f'{d}/jobs/{L}_{band}_{k3[0]}/{TR.LEDGER}'
+                with open(led) as f:
+                    text = f.read()
+                write(led, text.replace(',axis-ratio,', ',mstruct,'))
+        got = run(every)
+        for i, rule in ((0, 'size'), (1, 'envelope')):
+            miss = [k for k in LV[i] if f"approval {k} (" not in got[i] or f"REASON NOT '{rule}'" not in
+                    got[i].split(f'approval {k} (', 1)[1].split('\n', 1)[0]]
+            assert got[i].startswith('REFUSED') and not miss, (rule, len(miss), miss[:5], got[i][:900])
 
 
 def test_committed():
@@ -1279,7 +1302,14 @@ def test_committed():
         assert all(k.split('_')[0] in ('V1', 'I1') for k in keys if '/' not in k), rel
     # the rows approved by name (Gregg's answers 1-4 of 2026-12-22): exactly 96 detections and 30 source keys, each with its
     # item and its own cause; none of them is in the files of the rulings by rule
-    assert set(files) == set(TENMIN_FILES) | {ITEMS} | set(DEEP_FILES), files
+    assert set(files) == set(TENMIN_FILES) | {ITEMS, V_LIMITS} | set(DEEP_FILES), files
+    es = SR.file_entries(((V_LIMITS, files[V_LIMITS]),))       # the Stokes V size limits: V rows of the nine LSTs, cause 'envelope'
+    keys, nine = [e[1] for e in es], {L for L, r in CFG.search_sublst.SIZE_RULE_BY_LST.items() if r == 'envelope'}
+    assert {(e[0], e[3]) for e in es} == {('SLSTB', 'envelope')} and {chk[e[2]] for e in es} == {SR.PER_ENTRY} \
+        and all(e[2].startswith('R-GREGG-20261225-THIRTEEN-ANSWERS-') for e in es), es[:3]
+    assert sum('/' in k for k in keys) == 41 and len(keys) == 353 + 41 and hashlib.sha256('\n'.join(sorted(keys)).encode()
+                                                                                         ).hexdigest() == V_LIMITS_KEYS, len(keys)
+    assert all(k.split('/')[0] in ('V', 'V_multi') if '/' in k else k.startswith('V1_') and k.split('_')[1] in nine for k in keys)
     es = SR.file_entries(((ITEMS, files[ITEMS]),))
     with open(os.path.join(SR._config_dir(), ITEMS), newline='') as f:
         cau = {(r['run'], r['key']): (r['item'], r['cause']) for r in csv.DictReader(f)}
@@ -2105,8 +2135,13 @@ EIGHT = (
 
 
 def test_the_eight_of_19h():
-    """The rule on EIGHT with the committed approvals: two stay on the multiples page (their partners are in other bands), four
-    pass, two refuse with the stacked-noise test; without the committed entries none of the six passes."""
+    """The rule on EIGHT with the approvals committed at that build (2026-12-21, before the Stokes V size limits): two stay on the
+    multiples page (their partners are in other bands), four pass, two refuse with the stacked-noise test; without the committed
+    entries none of the six passes. The Stokes V size limits approve J1557+5904's other detection and the source itself."""
+    limits = {e[1] for e in SR.file_entries([f for f in CFG.catalog_conform.APPROVED_SERVED_REMOVALS_FILES if f[0] == V_LIMITS])}
+    assert {e[0] for e in EIGHT} & limits == {'V_multi/69MHz:J1557+5904'}, {e[0] for e in EIGHT} & limits
+    assert {e[3] for e in EIGHT} & limits == {'V1_19h_2025-05-07T04_69MHz_0039'}, {e[3] for e in EIGHT} & limits
+    then = tuple(e for e in SR.entries() if e[1] not in limits)
     d = fresh('eight')
     was, now, qw, qn, removed = {}, {}, {}, {}, {}
     for key, lost, _why, left, new, sid, multi, stack in EIGHT:
@@ -2139,7 +2174,7 @@ def test_the_eight_of_19h():
             ok = SR.approvals(entries, 'SLSTB')
         res = SR.assess(st, new, ok, layout=TR.LAYOUT)
         return ok, res, TR.one_left_by_rule(res, ok, TR.causes(entries), {}, why, st, new, N, {o: n for n, o in names.items()})
-    ok, res, (by, got) = rule(SR.entries())
+    ok, res, (by, got) = rule(then)
     assert all(e[1] in ok and e[0] not in ok for e in EIGHT), sorted(e[0] for e in EIGHT if e[1] not in ok or e[0] in ok)
     lost = {s['key'] for s in res['sources'] if s['catalog'].endswith('_multi')}
     assert lost == {e[0] for e in EIGHT if not e[6]} and len(lost) == 6, lost

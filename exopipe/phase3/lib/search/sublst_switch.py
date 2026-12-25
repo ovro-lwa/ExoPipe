@@ -423,14 +423,20 @@ def research_complete(name, rec, cell_dir, research_cell, excluded_now=None, pro
     rd = os.path.join(cell_dir, 'transients', f'Run_{m.get("label")}')
     try:
         with open(os.path.join(rd, 'size_rule.json')) as f:
-            rule = json.load(f).get('rule')
+            srec = json.load(f)
+        rule, md5 = srec.get('rule'), srec.get('md5')
     except (OSError, ValueError):
-        rule = None
+        rule = md5 = None
     env = (m.get('engine') or {}).get('env') or {}
     row.update(rule=rule, env_rule=env.get('EXOPIPE3_SIZE_RULE'), floor=env.get('P3_TENMIN_MIN_ELEVATION'))
     if rule != 'envelope' or env.get('EXOPIPE3_SIZE_RULE') != 'envelope':
         why.append(f'size rule {rule!r} (size_rule.json), {env.get("EXOPIPE3_SIZE_RULE")!r} (engine environment): not the '
                    f'envelope rule')
+    from exopipe.phase3.lib.search import size_rule as SZ
+    want = SZ.product('10min', S)[1]
+    if rule == 'envelope' and md5 != want:
+        why.append(f'searched under the size product {md5!r} (size_rule.json); the present one of Stokes {S} is {want} - search '
+                   f'the cell again')
     try:
         floor_ok = float(env.get('P3_TENMIN_MIN_ELEVATION')) == float(s.MIN_ELEVATION_DEG)
     except (TypeError, ValueError):

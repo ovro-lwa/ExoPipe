@@ -184,7 +184,7 @@ def test_kinds():
     PI, RR = _PI(), _RR()
     T = templates()
     assert set(T) == {'pulsar-group', 'table', 'duplicate', 'excluded epoch', 'elevation floor', 'daytime', 'twilight',
-                      'daytime unreadable', 'jupiter-track', 'noise sanity', 'row-line', 'no ledger verdict', 'size',
+                      'daytime unreadable', 'jupiter-track', 'noise sanity', 'row-line', 'no ledger verdict', 'size', 'size limit',
                       'axis ratio'}, sorted(T)
     # the reasons removal_rules' own functions and constants write
     _cols, size = RR.size_axis({'size_beams': '3.0', 'snr': '9', 'axis_ratio': '', 'axis_norm': ''}, size_step=True)
@@ -193,6 +193,7 @@ def test_kinds():
                                    RR.elevation_reason(20.0, 'at the frame mid-time', floor=25.0)],
                'jupiter-track': [r_jup('2024-12-18')], 'noise sanity': [RR.noise_reason('V'), RR.noise_reason('I')],
                'row-line': [RR.rowline_reason(10.0, 20.0, [(10.0, 20.0)])], 'size': [size], 'axis ratio': [axis],
+               'size limit': [RR.size_limit_reason(v, 1.9, 1.684, 7.4) for v in ('gaussfit-size', 'axis-ratio')],
                'duplicate': [RR.DUPLICATE], 'excluded epoch': [RR.EXCLUDED], 'no ledger verdict': [RR.UNBACKED],
                'daytime unreadable': [RR.DAYTIME_UNREADABLE]}
     for kind, reasons in written.items():
@@ -208,6 +209,8 @@ def test_kinds():
             assert PI.reason_kind(r[:-1] + PROBE + r[-1:]) == (None, None), (kind, r)
     # production's own reasons: the noise test is declared for the deep instant only; the bare B-02 pulsar-group words
     assert PI.reason_kind(RR.noise_reason('V'), 'deep') == ('noise sanity', 'own')
+    r = RR.size_limit_reason('axis-ratio', 2.6, 2.096, 7.4)              # the deep check's alone: a 10-minute V cell is searched again
+    assert (PI.reason_kind(r, 'deep'), PI.reason_kind(r, 'sublst')) == (('size limit', 'own'), ('size limit', None)), r
     assert PI.reason_kind(RR.noise_reason('V'), 'sublst') == ('noise sanity', None)
     assert PI.reason_kind(r_psr(3, bare=True)) == ('pulsar-group', 'pulsar-group') == PI.reason_kind(r_psr(3))
     assert PI.reason_kind(RR.table_reason(render(T['table'][1][1]))) == ('table', 'own')     # table_reason(note), as written

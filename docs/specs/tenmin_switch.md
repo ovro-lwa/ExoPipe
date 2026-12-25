@@ -15,7 +15,13 @@ Nothing on this page runs without the refactor chat's explicit go. The per-hour 
 The nine LST hours 13h, 14h, 15h, 16h, 18h, 19h, 20h, 21h and 23h were first searched at 10 minutes with the older size rule
 (one lower limit of 1.5 beams). Gregg ruled that the later "envelope" rule applies, a size limit measured from pulsars as a
 function of signal-to-noise ratio. The nine were searched again in full, 9 LSTs x 18 bands x Stokes I and V = 324 cells, under
-`/lustre/gh/main/tenmin_research_20261217`. The other 15 LSTs already ran under the envelope rule and are not searched again.
+`/lustre/gh/main/tenmin_research_20261217`. The other 15 LSTs keep the older fixed thresholds (1.5 beams, above 8 sigma) until
+their own 10-minute re-search (`search_sublst.SIZE_RULE_BY_LST`; Gregg 2026-12-14, "Both approved"); they are not part of this
+switch.
+
+On 2026-12-25 Gregg switched on size limits of their own for Stokes V: a Stokes V detection is judged by the sizes of pulsars
+measured in Stokes I, no longer by injected sources. The 162 Stokes V cells of the nine were searched with the injected-source
+limits, so they are searched once more before anything else (step V), and the nine catalogs are built again from them.
 
 The decision (refactor chat, 2026-12-22): route R1. The production cells and the catalog generation built from them are moved
 whole into a quarantine Run, and the re-searched cells are renamed into their place. The nine catalogs were built beforehand in
@@ -34,6 +40,7 @@ Rulings behind the switch (clv15 fix_ledger.csv), and where each is implemented:
 | R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: "Agreed" | the exact 25 deg floor; approvals/tenmin_elevation_exact_20261219.csv; for the catalogs nobody rebuilds, the below-floor list (step 6) and the check on the finished cumulative (step 12). Its second half, the rows to be admitted again, is not done for the other 15 LSTs: see "The 15 LSTs not rebuilt" |
 | R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answers 1-4: "Approved." / "Accepted." / "Remove." / "Remove" | approvals/tenmin_items_20261222.csv: 98 detections, each entry for one named detection and one named cause (step 12) |
 | AMEND-20261222-ELEVATION-CONVENTIONS-A4-A5-LOWER-LIMIT-23P5-AND-RECORD-OFF-REFUSES-AT-RISK-ROWS (refactor chat) | the band-key clamp [23.5, 25) deg in conform, window tie and complete-parent filter; its record is required by steps 6 and 7 |
+| R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION, answer 6: "Yes" | `search_sublst.SIZE_ENVELOPE_V`: size_limits_v_sublst.json, md5 cc050e30e44a4d568a41195813f030ab, judges Stokes V at the nine; step V; approvals/tenmin_v_size_limits_20261225.csv, 353 detections and 41 sources, cause "envelope" (step 12) |
 | R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, ruling (2): "frozen ones from earlier nights everywhere" / "Approved."; the refactor chat, 2026-12-22, for a rebuild of an existing LST | the bright-parent table's noise values: `catalog_conform.REBUILD_NOISE_MD5`, option `--sublst-noise-from` (step 5); required by steps 6 and 7 |
 
 ## Terms
@@ -65,6 +72,7 @@ Measured times name their source. "Not measured" means that no run of this step 
 
 | Step | What | Key | Wall time |
 |---|---|---|---|
+| V | The 162 Stokes V cells of the nine searched again, in the re-search's own root | none (not a production root) | 54.5 h of search by the records of 2026-12-17 to 12-19: 27 h with 2 cells at a time, 18 h with 3, 14 h with 4 |
 | 0 | Preconditions | - | minutes |
 | 1 | Drain the retry list on the old commit, then empty it | - | 45 jobs listed on 2026-12-22; depends on the feeder |
 | 2 | STOP file; wait for running items; look for legacy writers on every node | - | up to one item (longest pages step measured: 181.5 min) |
@@ -95,8 +103,8 @@ Nothing below has run in production, and no key of this procedure is entered. "S
 
 | # | What | Command | Time | Content test |
 |---|---|---|---|---|
-| 1 | The Stokes V size limits for the 10-minute tier (Gregg 2026-12-25, answer 6: "Yes"), with approvals of their own, merged into v2 | pull request 333 | - | its own |
-| 1b | The 162 Stokes V cells of the nine searched again under those limits (step V, which pull request 333 adds to this page). Every present staged build and its control end with it | there | by pull request 333: 27 h with 2 cells at a time, 18 h with 3, 14 h with 4 | class `v_limits_search` on each cell |
+| 1 | The Stokes V size limits for the 10-minute tier (Gregg 2026-12-25, answer 6: "Yes"), with approvals of their own | done: pull request 333, merged on 2026-12-25 | - | its own |
+| 1b | The 162 Stokes V cells of the nine searched again under those limits (step V). Every present staged build and its control end with it | step V | by step V's estimate: 27 h with 2 cells at a time, 18 h with 3, 14 h with 4 | class `v_limits_search` on each cell |
 | 2 | This gate's rule and entries (answers 5 and 7), merged into v2 | the pull request | - | tests/test_tenmin_page_losses.py |
 | 3 | Decision still open: the sources that leave the multiples pages (step 12, "Not approved") | - | - | the gate refuses each until then |
 | 4 | The switch commit is chosen. From here to step 12 no commit may change code or configuration that step 5 counts as the catalog's (the lists of keys and the serving, config/steps/serve.py and lib/serve, are not counted: rows 7 and 9 to 14 are later commits) | `git worktree add --detach <switch tree> <commit>` | minutes | step 0 |
@@ -115,6 +123,63 @@ Nothing below has run in production, and no key of this procedure is entered. "S
 
 Each key enters by its own commit, on the refactor chat's word, after its sandbox run on the switch commit. A key changes only
 the lists of keys in config/shared.py, which step 5 does not count as a change of the code.
+
+### Step V. The Stokes V cells of the nine searched again
+
+A verdict recomputed from the recorded sizes is not enough at this tier. It gives the removals: in 8 cells searched again as a
+sample (2026-12-23; 658 Stokes V detections kept before), 29 of the 30 it removed, the 30th within the recorded decimals of its
+limit, and no detection changed for any other reason. But below a fitted S/N of 5 the new limits are wider than the old ones,
+and 13 detections entered that the old size test had removed. The search measures a detection's Master structure, body
+distances and photometry only after the size test, so for these the old ledgers hold no values to judge.
+
+Run from the switch tree, on the nodes and with the number of cells at a time (N) that the refactor chat sets. Of the cells still
+under the old limits, the longest first; the list is made on each node when it starts, and again after an interruption:
+
+    python3 -c "
+    import glob, json, os
+    R = '/lustre/gh/main/tenmin_research_20261217'
+    u = []
+    for p in glob.glob(R + '/search_B/*_V/transients/Run_*/size_rule.json'):
+        c = p.split('/')[-4]
+        if json.load(open(p))['md5'] != 'cc050e30e44a4d568a41195813f030ab':
+            u.append((json.load(open(R + '/_records/search/sublst-B_' + c + '.json'))['wall_s'], c))
+    print(*[c for _w, c in sorted(u, reverse=True)], sep='\n')" > <list>
+
+    xargs -P N -I{} sh -c 'X3 search --tier sublst --cells {} \
+       --out /lustre/gh/main/tenmin_research_20261217 --fresh > <log dir>/{}.log 2>&1' < <list>
+
+With two nodes, give each every second line of one list. One cell per process: the search refuses more workers in this form.
+`--fresh` moves the present cell to `_superseded/sublst-B_<cell>_<UTC>` of the same root when the new one is complete, so a
+search that stops leaves the present cell in place. Each cell uses 6 processes and 4 threads (`IDENT_PROCS`,
+`SEARCH_THREADS`), holds a lease of 100 GB of the node's memory and works in node scratch. The new cells take about 1 TB on
+Lustre (13,067 windows of 75 MB); the superseded ones keep theirs.
+
+Content test, for each of the 162 cells: class `v_limits_search`,
+
+    validate.run('v_limits_search', '<root>/search_B/<cell>', before='<root>/_superseded/sublst-B_<cell>_<UTC>')
+
+It compares the two searches: they hold the same detections with the same measurements in the same windows; every detection the
+recorded values put over the present limits is removed for that reason and no other is lost; and each one that enters had been
+removed by the old size limits and is within the present ones. It also tests the new cell on its own:
+
+- every row names the present limits and carries their values at its S/N and the verdict they give, and no kept detection has a
+  removing verdict;
+- the windows searched are the ones the search's own record admitted, less those it refused;
+- in every window the number of detections the search counted (`n_ident5` of `v_deep_images.csv`, a file apart from the ledger)
+  is the ledger's. So a ledger without a row passes only when each admitted window is listed there with a count of 0: that tells
+  a cell with no detection from a search that was cut short;
+- `master_catalog.csv` holds exactly the kept detections of the ledger.
+
+The step is complete when all 162 pass and the list above is empty. Then `promote-plan` (step 3) is run again in full: it
+refuses a Stokes V cell searched under any other limits.
+
+207 served Stokes V detections whose removal was approved on 2026-12-19 pass the new limits by their recorded sizes (fitted S/N
+below 5). The new search keeps them if no later test removes them: 11 of them lie in the 8 sample cells, 10 were found again and
+all 10 were kept. Step 12 then reports their approvals as unused. One that another test removes refuses there until that removal
+is approved.
+
+The staged builds of 2026-12-22 (d7030d91) read the superseded cells, and step 5 refuses them. All nine are built again from the
+new cells, on the switch commit, before step 0; 31.4 h by the times of the fallback below.
 
 ### Step 0. Preconditions
 
