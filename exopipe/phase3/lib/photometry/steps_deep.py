@@ -664,12 +664,30 @@ def copy_from(host, listfile, dst, u, run):
 # stage measure (deep_forced_phot.py, one child per shard)
 # ---------------------------------------------------------------------------------------------------------------------
 
+ENGINE_FLOOR_DEG = {'I': 20.0, 'V': 19.5}      # deep_forced_phot.py:57 MIN_EL, what the engine alone measures with
+
+
+def measure_call(args):
+    """(engine key, its arguments) of one shard's measurement: the engine under photometry_measure.MIN_ELEVATION_DEG at the
+    exact elevation (wraps/deep_phot_elevation.py), or, ELEVATION_FUNCTION 'formula', the engine alone - with its own limits
+    only, for it has no argument for others."""
+    m = K.cfg().photometry_measure
+    floor, how = m.MIN_ELEVATION_DEG['deep'], m.ELEVATION_FUNCTION['deep']
+    if how == 'exact-altaz':
+        return 'measure_deep_elevation', [K.engine('measure_deep'), repr(float(floor['I'])), repr(float(floor['V']))] + list(args)
+    if how != 'formula' or floor != ENGINE_FLOOR_DEG:
+        raise Refusal('M-ELEVATION: photometry_measure.ELEVATION_FUNCTION[deep] = %r with MIN_ELEVATION_DEG[deep] = %r: '
+                      "'exact-altaz' with any limits, or 'formula' with the engine's own %r" % (how, floor, ENGINE_FLOOR_DEG))
+    return 'measure_deep', list(args)
+
+
 def stage_measure(run, args):
     c = K.cfg()
     m = c.photometry_measure
     path, sha, how = frame_list_for(run, args, 'measure')
     nsh = args.shards or m.SHARDS['deep']
     outd = os.path.join(run.out_root, 'out')
+    measure_call([])                               # M-ELEVATION before anything is read
     if run.dry_run and (how.endswith('of this run') or not os.path.exists(path)):
         K.plan(run, '[measure] frame list %s from the %s%s; %d shards (deep_forced_phot.py in place, one BLAS thread each) '
                     '-> %s/forced_NNN.csv.gz, blank_NNN.csv, frames_NNN.csv'
@@ -741,7 +759,7 @@ def stage_measure(run, args):
         try:
             with run.unit(name, tier='deep', stage='measure', shard=s, nshards=nsh, frame_list=path,
                           frame_list_sha1=K.sha1_file(path), cells=sorted('%s_%s' % x for x in mine)) as u:
-                for p in [path] + samples + pinned:
+                for p in [path, K.engine('measure_deep')] + samples + pinned:
                     u.add_input(p)
                 for p in sorted({r[k] for r in my for k in ('weights_path', 'parent_path') if r[k]}):
                     u.add_input(p)
@@ -760,7 +778,7 @@ def stage_measure(run, args):
                 ao = os.path.join(outd, 'frames_%03d.csv' % s)
                 for p, cls in ((fo, 'photometry_table'), (bo, 'photometry_blank_null'), (ao, 'photometry_admission')):
                     u.plan(p, cls)
-                res, text = K.call(u, 'measure_deep', [path, s, nsh, outd], 'deep', 'deep_measure', run,
+                res, text = K.call(u, *measure_call([path, s, nsh, outd]), 'deep', 'deep_measure', run,
                                    'measure_shard_%02d.log' % s, threads=args.threads)
                 if res.refused:
                     u.refuse('deep_forced_phot shard %d: %s' % (s, res.reason))
