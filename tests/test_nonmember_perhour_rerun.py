@@ -12,11 +12,12 @@ refused at G-C5 (its own residuals) with that refusal written over its done reco
      windows whose flow did not come back (an unplaced line counts when a flow is missing)
   2. perhour_done: a unit stands only under the per-hour key, not --fresh, when its last record is this stage's own 'done'
      of a per-hour run of the same kind (injected or ordinary), the night is not excluded now, the night's x2 residuals on
-     disk are exactly that record's outputs and pass their content tests with the recorded context, and the refine log does
-     not mark the night incomplete; no record, an unreadable record, a refused or errored record, another key, an injected
+     disk are exactly that record's outputs and pass their content tests with the recorded context, the refine log does not
+     mark the night incomplete, and no window stack of the night is newer than that log or a residual; no record, an unreadable record, a refused or errored record, another key, an injected
      record, an excluded night (or exclusion readers that disagree), a missing or an extra residual, a failed content test,
-     a record without outputs and the night's NONMEMBER-INCOMPLETE marker all run; another night's residuals and another
-     night's marker do not matter
+     a record without outputs, the night's NONMEMBER-INCOMPLETE marker, no refine log and a newer window stack of either
+     Stokes all run; another night's residuals, marker and stacks, another subband's stacks, a window's _pb and _nframes maps
+     and a stack of the same time as the log do not matter
   3. stand records the unit skipped-valid without opening it: its done record is byte-identical afterwards, the space gate
      is not consulted and the run exits done
   4. run_stage, run for real with the night's plan and refine_unit stubbed: a standing unit never reaches refine_unit and
@@ -77,6 +78,26 @@ def _residuals(out, night=NIGHT, ks=(0, 1, 2)):
             open(q, 'wb').close()
             paths.append(q)
     return paths
+
+
+def _log(out, lines=(), t=None):
+    p = os.path.join(out, f'{LST}_x2', 'logs', f'{LST}_{SB}.log')
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w') as fh:
+        fh.write(''.join(ln + '\n' for ln in lines) + f'SUBLST-REFINE {LST} {SB} aligned=3 refused=0\n')
+    if t is not None:
+        os.utime(p, (t, t))
+    return p
+
+
+def _stack(base, S='I', k=0, night=NIGHT, sb=SB, t=1000, kind=''):
+    from exopipe.phase3.lib.masters import tier_sublst as TS
+    P = TS.stack_products(base, LST, f'{LST}_{night}', sb, S, k)
+    p = P[kind or 'window']
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, 'wb').close()
+    os.utime(p, (t, t))
+    return p
 
 
 class _Stubs:
@@ -145,32 +166,33 @@ def test_perhour_done_stands_only_on_its_own_done_record_and_the_residuals():
     out = tempfile.mkdtemp(dir=SCRATCH)
     try:
         run = types.SimpleNamespace(out_root=out, fresh=False)
+        _log(out)
         with _Stubs() as stubs:
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'no record'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'no record'
             res = _residuals(out)
             for st in ('refused', 'error', 'no-input'):
                 _record(out, st, outputs=res)
-                assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, st
+                assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, st
             _record(out, 'done', key=None, outputs=res)
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'a record of no per-hour key'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'a record of no per-hour key'
             _record(out, 'done', key='flow:sublst:batch', outputs=res)
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'a record of another key'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'a record of another key'
             _record(out, 'done', outputs=())
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'a done record without outputs'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'a done record without outputs'
             _record(out, 'done', outputs=res)
-            why = NMR.perhour_done(run, LST, SB, NIGHT, NAME)
+            why = NMR.perhour_done(run, out, LST, SB, NIGHT, NAME)
             assert why and 'flow_test' in why and '6 x2 residual(s)' in why, why
             _residuals(out, night='2026-12-13')                    # another night's residuals do not matter
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) == why
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) == why
             _record(out, 'done', outputs=res[:-1])                 # a residual on disk the record does not name
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'an extra residual'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'an extra residual'
             _record(out, 'done', outputs=res)
             os.remove(res[0])                                      # a residual of the record missing
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'a missing residual'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'a missing residual'
             open(res[0], 'wb').close()
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) == why
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) == why
             run.fresh = True
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, '--fresh'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, '--fresh'
             run.fresh = False
             assert sorted(p for _c, p, _x in stubs.tested[-6:]) == sorted(res), 'every output content-tested'
             assert all(c == 'sublst_x2_residual' and x == {'named': True} for c, _p, x in stubs.tested), 'the recorded ' \
@@ -179,32 +201,93 @@ def test_perhour_done_stands_only_on_its_own_done_record_and_the_residuals():
             os.makedirs(os.path.dirname(log), exist_ok=True)
             with open(log, 'w') as fh:
                 fh.write(f'ALIGNED {LST} {SB} w0 2026-12-13 median_flow=0.1 px\n{NMR.INCOMPLETE} {SB} 2026-12-13: moved\n')
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) == why, 'another night\'s marker'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) == why, 'another night\'s marker'
             with open(log, 'a') as fh:
                 fh.write(f'{NMR.INCOMPLETE} {SB} {NIGHT}: earlier residuals moved aside\n')
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'the night marked incomplete'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'the night marked incomplete'
             os.remove(log)
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'no refine log: S-G8 refuses the subband'
+            _log(out)
             rp = _record(out, 'done', outputs=res)
             rec = json.load(open(rp))
             rec['injected'] = '--inject manifest.csv'
             json.dump(rec, open(rp, 'w'))
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'an injected run\'s record'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'an injected run\'s record'
             open(rp, 'w').write('{"status": "done", ')
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'a record that cannot be read'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'a record that cannot be read'
             _record(out, 'done', outputs=res)
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) == why
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) == why
         with _Stubs(failing=[res[3]]):
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'a residual fails its content test'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'a residual fails its content test'
         with _Stubs(excluded='N-1: excluded'):
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'the night excluded since'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'the night excluded since'
         with _Stubs(raises=True):
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'the exclusion readers disagree'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'the exclusion readers disagree'
         with _Stubs(key=None):
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'not the per-hour key'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'not the per-hour key'
         with _Stubs(key='flow:sublst:batch'):
-            assert NMR.perhour_done(run, LST, SB, NIGHT, NAME) is None, 'another key'
+            assert NMR.perhour_done(run, out, LST, SB, NIGHT, NAME) is None, 'another key'
     finally:
         shutil.rmtree(out, ignore_errors=True)
+
+
+def test_a_unit_older_than_its_window_stacks_does_not_stand():
+    """02h 2026-12-07, 2026-12-25: the stacks of 14 subbands were made again after the night was aligned; the units stood and
+    the wideband stage's S-G8 refused every one of them."""
+    from exopipe.phase3.lib.flow import sublst_nonmember_refine as NMR
+    from exopipe.phase3.lib.frames import tier_sublst as TF
+    out, base = tempfile.mkdtemp(dir=SCRATCH), tempfile.mkdtemp(dir=SCRATCH)
+    try:
+        run = types.SimpleNamespace(out_root=out, fresh=False)
+        res = _residuals(out)
+        _record(out, 'done', outputs=res)
+
+        def at(log, resid):
+            for q in res:
+                os.utime(q, (resid, resid))
+            _log(out, t=log)
+
+        def stands():
+            return NMR.perhour_done(run, base, LST, SB, NIGHT, NAME) is not None
+
+        def sg8():
+            ctx = types.SimpleNamespace(x2_dir=lambda lst, b=None: os.path.join(out, f'{lst}_x2'),
+                                        lst_dir=lambda lst, b=None: os.path.join(base, lst))
+            return TF.refine_complete(ctx, LST, SB)[0]
+        with _Stubs():
+            at(2000, 1990)
+            for S in ('I', 'V'):
+                for k in range(3):
+                    _stack(base, S, k)
+            assert stands() and sg8(), 'stacks older than the log and the residuals'
+            for S, k in (('I', 2), ('V', 0)):
+                _stack(base, S, k, t=2500)
+                assert not stands() and not sg8(), f'Stokes {S} w{k} newer than the log: S-G8 refuses, so the unit must run'
+                at(2000, 2600)
+                assert not stands() and not sg8(), 'the log alone is older: S-G8 reads the log'
+                at(2000, 1990)
+                _stack(base, S, k)
+            assert stands()
+            _stack(base, 'I', 0, t=2000)
+            at(2000, 2000)
+            assert stands() and sg8(), 'the same time is not newer'
+            _stack(base, 'I', 0, t=1995)                # another night's merge renewed the log; the residuals are the old ones
+            at(3000, 1990)
+            assert not stands(), 'a stack newer than the residuals under a renewed log'
+            at(3000, 1996)
+            os.utime(res[-1], (1990, 1990))
+            assert not stands(), 'one residual older than the stack'
+            at(3000, 1996)
+            assert stands()
+            for kw in (dict(night='2026-12-13'), dict(sb='69MHz'), dict(kind='pb'), dict(kind='nframes')):
+                q = _stack(base, 'I', 1, t=9000, **kw)
+                assert stands(), kw
+                os.remove(q)
+            _stack(out, 'I', 1, t=9000)                 # the stacks are the input base's, not the run's own root's
+            assert stands()
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def test_stand_keeps_the_done_record():
@@ -239,6 +322,7 @@ def test_run_stage_never_refines_a_standing_unit():
     orig = (NMR.night_units, NMR.refine_unit)
     try:
         _record(out, 'done', outputs=_residuals(out))               # 64 MHz done by the hour; 69 MHz has no record
+        _log(out)
         refined = []
         NMR.night_units = lambda run, args, lst, night, sbs, base: (list(sbs), [], 'test plan')
         NMR.refine_unit = lambda u, args, run, lst, sb, night, base, files=(): refined.append(sb)
@@ -258,7 +342,7 @@ def test_call_sites():
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'flow', 'sublst_nonmember_refine.py')).read()
     body = src[src.index('\ndef run_stage(args, run, its, base):'):src.index('\ndef plan_stage(')]
     i_res = body.index("print(f'flow sublst {name}: skipped (--resume)')")
-    i_done = body.index('done = None if run.dry_run else perhour_done(run, lst, sb, night, name)')
+    i_done = body.index('done = None if run.dry_run else perhour_done(run, base, lst, sb, night, name)')
     i_open = body.index('with run.unit(name, tier=\'sublst\', lst=lst, subband=sb) as u:')
     assert i_res < i_done < i_open, 'perhour_done after the --resume branch, before the unit is opened'
     blk = body[i_done:body.index('                continue\n', i_done)]
@@ -271,11 +355,12 @@ def test_call_sites():
     oblk = ru[i_oom:ru.index('timing[\'aligner_and_lock\']', i_oom)]
     assert 'raise RuntimeError(' in oblk and 'Refusal' not in oblk, oblk
     plan = src[src.index('\ndef plan_stage('):]
-    assert 'done = perhour_done(run, lst, sb, night, name)' in plan and 'STANDS' in plan
+    assert 'done = perhour_done(run, base, lst, sb, night, name)' in plan and 'STANDS' in plan
 
 
 TESTS = [test_resource_errors_are_the_out_of_memory_lines_only,
-         test_perhour_done_stands_only_on_its_own_done_record_and_the_residuals, test_stand_keeps_the_done_record,
+         test_perhour_done_stands_only_on_its_own_done_record_and_the_residuals,
+         test_a_unit_older_than_its_window_stacks_does_not_stand, test_stand_keeps_the_done_record,
          test_run_stage_never_refines_a_standing_unit, test_call_sites]
 
 

@@ -349,8 +349,10 @@ def perhour_done(run, opts, name, on_disk, admitted, now):
         (refusal or None, the input paths the unit would record) - stack_gates_now, sublst_nonmember.stand_gates. A
         refusal, or a Refusal raised (the two exclusion readers disagree), means the unit runs and its gates refuse it;
       - the inputs the unit would record now are exactly its recorded inputs (a Master installed since adds one), and each
-        has its recorded fingerprint, data_decisions.csv aside (``now`` reads its rows: the night's exclusion and, for the
-        non-member unit, every weighted constituent of the window Masters it subtracts, N-8);
+        has its recorded fingerprint, two aside: data_decisions.csv (``now`` reads its rows: the night's exclusion and, for
+        the non-member unit, every weighted constituent of the window Masters it subtracts, N-8) and the stacking script,
+        which the stack unit lists among its inputs but which is code (an edit of it between the hour's run and its retry
+        made 14 good stacks of 02h 2026-12-07 refuse at G-S01, 2026-12-24; made again, they were equal pixel for pixel);
       - the admitted night set is ``admitted``;
       - the unit's products on disk now (``on_disk``) are exactly its recorded outputs, and each output passes its content
         tests now with its recorded context.
@@ -383,7 +385,9 @@ def perhour_done(run, opts, name, on_disk, admitted, now):
         return None
     dd = os.path.abspath(cfg().paths.DATA_DECISIONS)
     for p, fp in recorded.items():
-        if p != dd and not record.same_fingerprint(fp, record.fingerprint(p)):
+        if p == dd or os.path.basename(p) == SCRIPTS['stack'][1]:
+            continue
+        if not record.same_fingerprint(fp, record.fingerprint(p)):
             return None
     if sorted(admitted) != (rec.get('admitted') or []):
         return None

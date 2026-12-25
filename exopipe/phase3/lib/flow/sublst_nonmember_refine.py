@@ -53,8 +53,10 @@ A rerun of the per-hour chain's own step (its allowance key PERHOUR_KEY, not --f
 failed or was refused) leaves a unit STANDING (skipped-valid, nothing opened or written) when its last record is this
 stage's own 'done' of a per-hour run of the same kind (injected or ordinary), the night is not excluded now (N-1), the
 night's x2 residuals on disk are exactly that record's outputs and each passes its content tests now (with the context the
-record names), and the subband's refine log does not mark the night incomplete (perhour_done): without it the rerun
-refuses every finished unit at G-C5 (its own residuals) and writes that refusal over its done record.
+record names), the subband's refine log does not mark the night incomplete, and neither that log nor a residual of the
+night is older than a window stack of the night (perhour_done): without it the rerun refuses every finished unit at G-C5
+(its own residuals) and writes that refusal over its done record. A unit whose stacks were made again after it does NOT
+stand: its residuals are of the earlier stacks, and it refuses at G-C5 until they are moved aside (--fresh --supersede TAG).
 
 Failure modes (exit 2 = refused; every gate is checked before anything is moved or written):
   N-1..N-10  as the arm-A unit; N-5 = the night IS a member of an installed window Master: the batch stage `refine` -
@@ -722,15 +724,35 @@ def resume_valid(run, base, lst, night, sb, plan_files, name):
     return False, why
 
 
-def perhour_done(run, lst, sb, night, name):
+def stale_against_stacks(run, base, lst, sb, night, residuals):
+    """Why the night's residuals are not of its present window stacks, or None: the newest Stokes I or V window stack of the
+    night and subband under ``base`` is newer than the subband's refine log (the rule of the wideband stage's gate S-G8,
+    lib/frames/tier_sublst.refine_complete, which refuses the subband then), there is no log (S-G8 too), or the stack is
+    newer than one of ``residuals`` - the log is shared by the nights of the LST, so another night's merge renews it."""
+    from exopipe.phase3.lib.frames import tier_sublst as TF
+    from exopipe.phase3.lib.masters import tier_sublst as TS
+    log = os.path.join(run.out_root, f'{lst}_x2', 'logs', f'{lst}_{sb}.log')
+    if not os.path.isfile(log):
+        return f'no refine log {log}'
+    cell = f'{lst}_{night}'
+    stacks = [p for S in ('I', 'V') for p in glob.glob(os.path.join(TS.stack_products(base, lst, cell, sb, S)['dir'],
+                                                                    f'sublst_{cell}_{sb}_{S}_w[0-9].fits'))]
+    newest = max(stacks, key=TF.mtime, default=None)
+    older = [p for p in [log] + sorted(residuals) if newest and TF.mtime(p) < TF.mtime(newest)]
+    return f'the window stack {newest} is newer than {older[0]}: the night was aligned from earlier stacks' if older else None
+
+
+def perhour_done(run, base, lst, sb, night, name):
     """A rerun of the per-hour chain's own step (the allowance key PERHOUR_KEY, not --fresh): why the unit stands, or None.
     It stands only when ALL hold: its last record is this stage's own 'done' of a per-hour run, of the same kind as this
     run (injected or ordinary; record.resume_check's rule); the night is not excluded now (N-1, else the unit runs and N-1
     refuses it: exclusion is absolute); the night's x2 residuals on disk are exactly that record's outputs and each passes
     its content tests now with the context the record names (as resume_check's retest - a residual rewritten by another
-    run fails the cards of its PRODNAME); and the subband's refine log does not mark the night incomplete. The code and the
-    config are NOT compared (a retry runs fixed code). Otherwise - a record that cannot be read too - the unit runs as
-    before."""
+    run fails the cards of its PRODNAME); the subband's refine log does not mark the night incomplete; and the night's
+    window stacks under ``base`` are not newer than that log or the residuals (stale_against_stacks: on 2026-12-25 fourteen
+    subbands of 02h 2026-12-07, stacked again after they were aligned, stood here and were refused by S-G8 in the next
+    step). The code and the config are NOT compared (a retry runs fixed code). Otherwise - a record that cannot be read too -
+    the unit runs as before."""
     from exopipe.phase3.core import injected as INJ
     from exopipe.phase3.core import record, validate
     from exopipe.phase3.lib.flow import tests as T
@@ -757,6 +779,10 @@ def perhour_done(run, lst, sb, night, name):
         return None
     if any(ln.startswith(f'{INCOMPLETE} {sb} {night}') for ln in (_log_lines(os.path.join(x2, 'logs', f'{lst}_{sb}.log'))
                                                                   or [])):
+        return None
+    stale = stale_against_stacks(run, base, lst, sb, night, have)
+    if stale:
+        print(f'flow sublst {name}: does not stand ({stale})')
         return None
     for o in rec['outputs']:
         if any(not r['passed'] for r in validate.run(o['class'], o['path'], **(o.get('ctx') or {}))):
@@ -800,7 +826,7 @@ def run_stage(args, run, its, base):
                 print(f'flow sublst {name}: skipped (--resume)')
                 continue
             try:
-                done = None if run.dry_run else perhour_done(run, lst, sb, night, name)
+                done = None if run.dry_run else perhour_done(run, base, lst, sb, night, name)
             except Exception as e:                        # noqa: BLE001 - a read that failed: the unit runs, its own gates decide
                 print(f'flow sublst {name}: does not stand ({type(e).__name__}: {e})')
                 done = None
@@ -836,7 +862,7 @@ def plan_stage(args, run, its, base):
             if run.resume and not run.fresh and resume_valid(run, base, lst, night, sb, _files, name)[0]:
                 print(f'[plan]   {name}: valid by its record, WOULD BE SKIPPED (--resume)')
                 continue
-            done = perhour_done(run, lst, sb, night, name)
+            done = perhour_done(run, base, lst, sb, night, name)
             if done:
                 print(f'[plan]   {name}: STANDS - {done}')
                 continue
