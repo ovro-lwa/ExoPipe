@@ -3,6 +3,8 @@
   deep_carry(old, U)          a deep run's labels to a run served anew, by member detections (grouping_stage.carry_judgements, the
                               rule of deep_carry_judgements.py: same LST, band and night, within half a beam); a label under a
                               name that no row has any more goes to its row by position first, as in sublst_carry_journals
+  moved_labels, write_moved   the labels of an in-place deep pass, whose journals go whole from version to version while the page
+                              rows get new names: a carried copy of each label under the id of the row it belongs to now
   snapshot_carry(old, DST)    snapshot_carry_judgements.py OLD NEW, in place (match by detection key); must print 'CARRY:'
                               (snapshot_rechain_batch.sh:374-375: 'carry produced no report' holds the serve)
   hold_check(old, DST)        the HOLD rule of snapshot_rechain_batch.sh:376-407, IN PROCESS (the ssh heredoc printed
@@ -25,6 +27,7 @@ Each of the last four takes every file of serve.LABEL_FILES of a labels director
 import calendar
 import collections
 import csv
+import fnmatch
 import functools
 import glob
 import json
@@ -164,6 +167,155 @@ def deep_carry(old, U):
                            f'conflicts left unjudged; {n["unmatched"]} old judgements reached no new detection; '
                            f'{n["real_replaced"]} labels of real type replaced by a newer one of the same row')
     return out
+
+
+NOT_COPIED = ('carried_from_run', 'carried_by_position', 'new_source_detections', 'group_identity_id', 'note_correction',
+              'note_correction_ts')               # fields of a label that tell how its own line came to be, not what it says
+
+
+def moved_labels(old, new, journal_dirs, at=None, catalogs=deep_catalogs):
+    """THE LABELS OF AN IN-PLACE DEEP PASS (read only): which carried copies the journals of the version ``new`` need so that every
+    label given on the pages of the served version ``old`` shows on the page row it belongs to now. The journals go from version to
+    version whole, a pass gives page rows new names, and a page shows a label only under its row's own id.
+    Each label goes from its page row in ``old`` (its own, or for an id that is no row there the one the served-removals gate finds:
+    grouping_stage._placed_judgements; of a row's several labels the last given) to the row of ``new`` that holds the most of that
+    row's detections (_Matcher: same band, LST and date, within half a beam), on a tie to each of them. One that has no row in
+    ``old`` goes by the detections of the earlier version it was given on, else by its position, when that names one row
+    (rows_at). Where the row does not show that label under its own id already, a copy is due: the label as the reviewer gave it,
+    their time included, with the row's id and position, ``carried_from_source`` (the id it repeats), ``carried_from_line`` (the
+    line of this journal, from 1), ``carried_ts`` and ``shared_detections``. Labels of several rows of ``old`` that disagree about
+    one row of ``new`` make a record of merge_conflicts.jsonl, as in carry_judgements, and no copy: the page shows them all, marked
+    AMBIGUOUS. An unsettled record of the old version goes with its row in the same way.
+    ``at``: the run whose journals are read (default ``new``); ``catalogs``: the function giving new's catalogue directories.
+    Returns dict(copies={journal: [record]}, conflicts={journal: [record]}, lost=[a label of real type whose row of ``old`` has no row
+    in ``new``], off=[any other label without a row]); the last two dict(journal, id, label, row, keys: the row's source keys)."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.serve import retired, served_removals as SR, tenmin_page_losses as PL
+    utc = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    out, pages = dict(copies={}, conflicts={}, lost=[], off=[]), {}
+    for J in journal_dirs:
+        path, theirs = (os.path.join(run, J, 'judgements.jsonl') for run in (at or new, old))
+        lines, had = _lines(path), set(_lines(theirs))
+        st = GS.read_journal(None, lines=lines)            # what the pages show
+        line_of, shows, _had = GS.label_lines(lines)
+        lines = [x for x in lines if x in had]             # (not those written for new: they are under its rows' ids)
+        open_ = GS._open_conflicts(theirs, GS.read_journal(None, lines=lines))
+        if not st and not open_:
+            continue
+        S = next((S for S in 'IV' for x in PL.JOURNALS if fnmatch.fnmatchcase(J, x.format(S=S))), None)
+        if S is None:
+            raise Refusal(f'the labels of {path}: the name of the directory gives no Stokes ({", ".join(PL.JOURNALS)}), so the page '
+                          f'rows they belong to are not known')
+        if S not in pages:
+            keys, show = collections.defaultdict(list), {}
+            for cat, sub, _ in SR.SOURCE_DIRS:
+                for r in GS._survivor_rows(os.path.join(old, sub)).values() if retired.CATALOGS.get(cat, cat) == S else ():
+                    keys[GS._page_id(r)].append(SR.source_key(cat, r['band'], r['source_id']))
+            for r in (r for d in catalogs(new, S) for r in GS._survivor_rows(d).values()):
+                if abs(float(r['best_snr'])) > abs(float(show.get(GS._page_id(r), {'best_snr': -1})['best_snr'])):
+                    show[GS._page_id(r)] = r               # the band row whose position the page shows
+            pages[S] = (GS.page_members(deep_catalogs(old, S)), keys, show, GS._Matcher(
+                [dict(d, page=pg) for pg, dets in GS.page_members(catalogs(new, S)).items() for d in dets]))
+        was, keys, show, match = pages[S]
+        given_on, lines = _sublst_given_on(old, S, deep_catalogs), deep_positions(old, S, lines, was)
+        label, _at, _row, newest = GS._placed_judgements(lines, GS.read_journal(None, lines=lines), was, deep_catalogs(old, S),
+                                                         given_on)
+        stored = {row: newest.get(row, row) for row in label}       # row -> the id its label is stored under
+        says = {row: ([dict({k: label[row].get(k) or '' for k in GS._VERDICT_KEYS + ('judge_note',)}, source=stored[row],
+                            identity=label[row].get('group_identity_id', ''), ts=label[row].get('ts', ''))] if row in label else [])
+                + list(open_.get(row, {}).get('verdicts', [])) for row in {*label, *open_}}
+        says = {row: vs for row, vs in says.items() if vs}              # (a conflict taken back lists no verdict)
+        to = {}                                            # row -> {page row of new: 'held/all' detections}
+        for row in says:
+            n = collections.Counter(pg for d in was.get(row, ()) for pg in {x['page'] for x in match(d)})
+            to[row] = {pg: f'{row}:{k}/{len(was[row])}' for pg, k in n.items() if k == max(n.values())}
+        far = {row: r for row, r in label.items() if row not in was}
+        for row, (found, _near) in (GS.rows_at(far, catalogs(new, S), given=given_on(far)) if far else {}).items():
+            if len(found) == 1 or found and found[0]['row_detections']:
+                to[row] = {x['position_row']: x['row_detections'] and f'{row}:{x["row_detections"]}' for x in found}
+        for row in sorted(says):
+            if not to[row] and (row in was or row not in show):
+                real = {v.get('judge_confidence') for v in says[row]} & set(GS.REAL_VERDICTS)
+                out['lost' if real and row in was else 'off'].append(dict(
+                    journal=J, id=stored.get(row, row), row=row if row in was else '', keys=keys.get(row, []),
+                    label='|'.join(v.get('judge_confidence') or '' for v in says[row])))
+        shown = {shows[s0]: row for row, s0 in stored.items()}      # a label -> the row it belongs to
+        rows_of = collections.defaultdict(set)
+        for row in to:
+            for pg in to[row]:
+                rows_of[pg].add(row)
+        kept = {GS._conflict_key(json.loads(x)) for x in _lines(os.path.join(at or new, J, GS.MERGE_CONFLICTS))}
+        copies, conflicts = [], []
+        for pg in sorted(rows_of):
+            has = shows.get(pg)                            # the label the row shows under its own id already
+            rows = sorted(rows_of[pg] | ({shown[has]} if has in shown else set()))
+            gid = show[pg].get('group_identity_id') or ''
+            if len({GS._vnorm(v) for row in rows for v in says[row]}) > 1:
+                said = {GS._vnorm(v) + (v.get('source', ''), str(v.get('ts', ''))): v for row in rows for v in says[row]}
+                rec = dict(ts=utc, origin='carry', source_id=pg, group_identity_id=gid, run_id=os.path.basename(new.rstrip('/')),
+                           verdicts=list(said.values()))
+                conflicts += [rec] if GS._conflict_key(rec) not in kept else []
+            elif has not in shown:
+                row = max((row for row in rows if row in label), key=lambda row: line_of[shows[stored[row]]])
+                s0 = shows[stored[row]]                    # (of a copy the label it repeats)
+                r = {k: v for k, v in st[stored[row]].items() if k not in NOT_COPIED}
+                r.update(source_id=pg, presentation_id='p1', judge_note=GS.human_note(r.get('judge_note', '')),
+                         src_ra=show[pg]['ra'], src_dec=show[pg]['dec'], carried_from_source=s0, carried_ts=utc,
+                         shared_detections=to[row][pg], **{GS.COPIED_LINE: line_of[s0][1] + 1},
+                         **({'group_identity_id': gid} if gid else {}))
+                copies.append(r)
+        out['copies'].update({J: copies} if copies else {})
+        out['conflicts'].update({J: conflicts} if conflicts else {})
+    return out
+
+
+def moved_refusals(moved, approved, known=None):
+    """[line] for each label of real type in ``moved`` (moved_labels) whose page row has no successor: unless the row's removal is in
+    ``approved`` (served_removals.approvals) and, with ``known`` (the ``moved`` that the gate's pass saw), the label was there then:
+    one given since was not weighed by it."""
+    seen = None if known is None else {(x['journal'], x['id'], x['label']) for x in known['lost']}
+    return [f'{x["id"]} ({x["label"]}, {x["journal"]}): no page row of the new version holds a detection of its page row {x["row"]}'
+            + ('' if not set(x['keys']) & set(approved) else ', whose removal was approved before this label was given')
+            for x in moved['lost'] if not set(x['keys']) & set(approved)
+            or seen is not None and (x['journal'], x['id'], x['label']) not in seen]
+
+
+def moved_text(moved):
+    """[line] of what moved_labels found, one or more a journal: how many labels go to a row of another name, and those that have no
+    row; the labels of real type and the rows that become AMBIGUOUS by name."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+
+    def kinds(xs):
+        return ', '.join(f'{n} {k}' for k, n in sorted(collections.Counter(x['label'] for x in xs).items()))
+    out = []
+    for J in sorted({*moved['copies'], *moved['conflicts'], *(x['journal'] for x in moved['lost'] + moved['off'])}):
+        copies = moved['copies'].get(J, [])
+        n = {k: len({r['carried_from_source'] for r in copies if (r['judge_confidence'] in GS.REAL_VERDICTS) == k}) for k in (True, False)}
+        out.append(f'labels of {J}: {n[True] + n[False]} belong to a page row of another id now, {len(copies)} copies under the ids of '
+                   f'those rows; {n[True]} of real type' + ''.join(
+                       f'{", " if i else ": "}{r["carried_from_source"]} -> {r["source_id"]} ({r["judge_confidence"]})' for i, r in
+                       enumerate(r for r in copies if r['judge_confidence'] in GS.REAL_VERDICTS)))
+        out += [f'labels of {J}: {r["source_id"]} is AMBIGUOUS, its labels disagree: ' + ', '.join(
+            f'{v.get("source")} {v.get("judge_confidence")}' for v in r['verdicts']) for r in moved['conflicts'].get(J, [])]
+        lost, off = ([x for x in moved[k] if x['journal'] == J] for k in ('lost', 'off'))
+        gone, none = ([x for x in off if bool(x['row']) == k] for k in (True, False))
+        out += [f'labels of {J}: {x["id"]} ({x["label"]}): its page row {x["row"]} is approved to leave, no row shows the label'
+                for x in lost]
+        out += [f'labels of {J}: {len(gone)} of rows that leave the pages: {kinds(gone)}'] if gone else []
+        out += [f'labels of {J}: {len(none)} had no page row before either: {kinds(none)}' + ''.join(
+            f'; {x["id"]} ({x["label"]})' for x in none if set(x['label'].split('|')) & set(GS.REAL_VERDICTS))] if none else []
+    return out
+
+
+def write_moved(run, moved):
+    """Append the copies and the conflicting verdicts of ``moved`` (moved_labels) to the label files of the version ``run``, one rename
+    a file as in _merge; no line that is there changes. The caller holds the journal locks, has asked moved_refusals about every
+    journal before, and switches to ``run`` only when all of it is written. Returns {journal: copies written}."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    for name, what in (('judgements.jsonl', 'copies'), (GS.MERGE_CONFLICTS, 'conflicts')):
+        for J, recs in moved[what].items():
+            _write_lines(os.path.join(run, J, name), _lines(os.path.join(run, J, name)) + [json.dumps(r) for r in recs])
+    return {J: len(recs) for J, recs in moved['copies'].items()}
 
 
 def snapshot_carry(old, DST, log_path=None, unit=None):
@@ -403,9 +555,16 @@ def sublst_carry_between(P, U, marks, maps=None, check=False):
 
 def append_between(P, U, journals=None):
     """Append to U's journals the lines of P's journals they lack (exact lines, journal order; sublst_cumulative.sh:110-119;
-    ``journals`` as sublst_copy_journals), and those of the conflicts file (serve.LABEL_FILES). Returns {journal: n appended}
-    (journal lines)."""
-    return _merge(P, U, journals, lambda old, new, lacks: new + lacks)
+    ``journals`` as sublst_copy_journals), and those of the conflicts file (serve.LABEL_FILES). The carried copies among them
+    (moved_labels) are left out: they are under the ids of P's page rows, and U has the labels they repeat. Returns {journal: n
+    appended} (journal lines)."""
+    return _merge(P, U, journals, lambda old, new, lacks: new + lacks, _own_line)
+
+
+def _own_line(J, x):
+    """The label line ``x``, None for a carried copy (moved_labels). Its text is asked: a line that is no JSON goes on as it is."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    return None if f'"{GS.COPIED_LINE}": ' in x else x
 
 
 def merge_old_first(P, U, journals=None):
@@ -414,7 +573,7 @@ def merge_old_first(P, U, journals=None):
     def order(old, new, lacks):
         seen = set(old)
         return old + [x for x in new if x not in seen]
-    return _merge(P, U, journals, order)
+    return _merge(P, U, journals, order, _own_line)
 
 
 APART_ARCMIN = 5.0              # the way back names each label whose row in the earlier version is farther than this from its page
@@ -531,7 +690,7 @@ def append_posted(P, R, journals, lines):
 def _merge(P, U, journals, order, line_of=None):
     """Each label file of U that lacks a line of P's written anew as ``order(P's lines, U's lines, the lines U lacks)``, by
     one rename (placement.atomic): a process killed at any moment leaves the old file or the new one, never part of a line.
-    With ``line_of`` P's line counts as line_of(journal, line), and not at all where that is None.
+    With ``line_of`` P's line counts as line_of(journal, line), and not at all where that is None (a line U has already is kept).
     Returns {journal: journal lines U lacked}."""
     out = {}
     for J in (_S().SUBLST_JOURNALS if journals is None else journals):
@@ -541,15 +700,21 @@ def _merge(P, U, journals, order, line_of=None):
                 continue
             old, new = _lines(a), _lines(b)
             have = set(new)
-            lacks = [x for x in (old if line_of is None else (line_of(J, x) for x in old)) if x and x not in have]
+            old = old if line_of is None else [y or x for y, x in ((line_of(J, x), x) for x in old) if y or x in have]
+            lacks = [x for x in old if x not in have]
             if lacks:
                 os.makedirs(os.path.dirname(b), exist_ok=True)
-                with placement.atomic(b, tag='labels') as tmp, open(tmp, 'w') as f:
-                    f.write('\n'.join(order(old, new, lacks)) + '\n')
-                    f.flush()
-                    os.fsync(f.fileno())
+                _write_lines(b, order(old, new, lacks))
             out[J] = out.get(J, 0) + (len(lacks) if name == 'judgements.jsonl' else 0)
     return out
+
+
+def _write_lines(path, lines):
+    """The label file ``path`` written anew with ``lines``, by one rename."""
+    with placement.atomic(path, tag='labels') as tmp, open(tmp, 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def _lines(path):

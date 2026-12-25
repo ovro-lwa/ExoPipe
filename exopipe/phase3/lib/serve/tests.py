@@ -3,7 +3,7 @@ is read-only (verify may run it on production files). Registered with @content_t
 
   served_queue       nonempty, protocol, sections, fork_equal, chain_equal
   served_view        stokes_equals_catalogue, unique_keys, complete, review_dir_page, tier_rules
-  judgement_journal  parses_append_only, carry_consistent, hold_rule
+  judgement_journal  parses_append_only, carry_consistent, copies_repeat_their_line, hold_rule
   hub_page           registry_matches (review hub registry.json / index.html), greenlit_only (inspection hub index.html)
   served_page        live, same_process, sources_listed      (record <out>/_records/serve/pages/<tier>_<port>.json; a page
                      registered on the two-port server or one with a server of its own)
@@ -628,6 +628,24 @@ def carry_consistent(path, **ctx):
     return ok, len(carried), (f'{len(carried)} carried records = {n_rep} report rows' if ok else
                               f'carried {len(carried)} vs report {n_rep}; malformed {bad[:3]}; conflicts carried '
                               f'{conf_carried[:3]}')
+
+
+@content_test('judgement_journal')
+def copies_repeat_their_line(path, **ctx):
+    """Every carried copy of an in-place deep pass (journals.moved_labels) repeats the earlier line of this journal that it names: a
+    label of the id it names, with the same verdict and time."""
+    from exopipe.phase3.lib.catalog.grouping_stage import COPIED_LINE, _vnorm
+    recs = [json.loads(l) if l.strip() else {} for l in open(path)]
+    copies = [(i, r) for i, r in enumerate(recs) if COPIED_LINE in r]
+
+    def same(i, r):
+        k = r[COPIED_LINE] - 1
+        of = recs[k] if 0 <= k < i else {}
+        return (of.get('action'), of.get('source_id'), _vnorm(of), of.get('ts')) == (
+            'classify', r.get('carried_from_source'), _vnorm(r), r.get('ts'))
+    bad = [f'line {i + 1} ({r.get("source_id")})' for i, r in copies if not same(i, r)]
+    return not bad, len(copies), (f'{len(copies)} carried copies, each of the line it names' if not bad else
+                                  f'{len(bad)} carried copies are not the label of the line they name: {", ".join(bad[:5])}')
 
 
 @content_test('judgement_journal')

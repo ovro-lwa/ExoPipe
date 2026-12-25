@@ -60,12 +60,18 @@ switch (unit deep_<run>_switch)  the snapshot's page index, the seal (every page
        never a log - names the work directory and no link resolves into it, the manifest), then under the journal locks
        - the served version's journal directories listed again under them until
        none is new - the lines journalled on the old version since the copy appended to the snapshot's journals
-       (journals.append_between), U switched to it (refused when U names another version than the one whose journals were
-       copied) and the lines appended once more; a journal begun on the old version across the switch caught up under its
-       own lock. A process killed at any moment loses no label: before the pointer moves the snapshot holds every line,
-       and the rest is recorded as OWED before the pointer moves (versions.switch ``owe``) until it is done, as is a
-       catch-up that fails (versions.owe_catchup): the next publish or --switch-to completes it first. A refusal before the
+       (journals.append_between), THE LABELS PUT ON THEIR ROWS (below), U switched to it (refused when U names another version
+       than the one whose journals were copied) and the lines appended once more; a journal begun on the old version across the
+       switch caught up under its own lock. A process killed at any moment loses no label: before the pointer moves the
+       snapshot holds every line, and the rest is recorded as OWED before the pointer moves (versions.switch ``owe``) until it
+       is done, as is a catch-up that fails (versions.owe_catchup): the next publish or --switch-to completes it first. A refusal before the
        switch discards the snapshot; U unchanged.
+       The labels on their rows: a pass gives page rows new names, and a page shows a label only under its row's own id. So each
+       journal gets a carried copy of every label under the id of the row that holds its detections now (journals.moved_labels,
+       write_moved: lines are only added, each naming the id and the line it repeats). A label of real type whose row has no
+       successor refuses, by name, unless its removal is approved (APPROVED_SERVED_REMOVALS): asked at the seal (check
+       labels_on_their_rows) and again under the locks, where a label given since the seal's check refuses even so. Every
+       journal of both Stokes is asked before the first line is written.
        In the snapshot the views stage also removes the band files its views no longer write (views.deep_stokes_view /
        deep_multi_view prune): a band that vanished is not served from the work directory's earlier view.
 start, hub, verify  as above, on U (the new version).
@@ -90,6 +96,9 @@ THE SWITCH TO AN EARLIER VERSION (--switch-to VERSION, no stage: it runs alone; 
        catch-up of the labels exactly as in a publish: every label of the version served until now is in the earlier one
        (which keeps those lines when the switch then refuses: they are labels of the run, and it is not served).
        What it stops serving and serves again is counted and recorded, not gated: taking a publish back is its purpose.
+       The carried copies of the labels stay behind (journals.append_between): the earlier version holds the labels they repeat,
+       under the ids of its own rows. A label given on a row of the later version keeps the id of that row: the earlier version
+       shows it when it has a row of that id, and the next publish puts it on its row.
        The work directory keeps the newer state, so the next publish serves that again; the registered page entries are not
        changed (_after_switch_to).
        The same command takes the sub-LST cumulative back (serve --tier sublst; unit sublst_<run>_switch_to), under its build
@@ -436,6 +445,17 @@ def snapshot_stage(run, plan, state):
     return u
 
 
+def _moved_labels(served, new, J, label, known=None, **k):
+    """journals.moved_labels of the served run into ``new``; Refusal, with the names, when a label of real type would show no longer
+    (journals.moved_refusals against the approvals of the deep run ``label``)."""
+    moved = journals.moved_labels(served, new, J, **k)
+    bad = journals.moved_refusals(moved, SR.approvals(SR.entries(_C()), label), known)
+    if bad:
+        raise Refusal(f'labels_on_their_rows: {len(bad)} labels of real type of the served version would show on no page row of the next '
+                      f'one, without an approval (catalog_conform.APPROVED_SERVED_REMOVALS): ' + '; '.join(bad))
+    return moved
+
+
 def switch_stage(run, plan, state):
     """The seal and the switch of the snapshot (module text). Returns the unit."""
     from exopipe.phase3.lib.serve import sublst_build as SB
@@ -450,8 +470,14 @@ def switch_stage(run, plan, state):
             cur = versions.served(plan.U)
             removals = SR.gate(plan.U, cur.run if cur else None, SR.entries(_C()), plan.label,
                                checked=SR.reason_checked(_C()))
+            asked = {}
+
+            def labels(run_):
+                asked.update(_moved_labels(cur.run, run_, J, plan.label) if cur else {})
+                return True, '; '.join(journals.moved_text(asked) if cur else ()) or 'every label is under the id of its page row'
             rec = versions.seal(v, required=SB.seal_required(plan, state, v.run),
-                                checks=[('page_index_current', SB.index_check), ('served_removals_approved', removals)],
+                                checks=[('page_index_current', SB.index_check), ('served_removals_approved', removals),
+                                        ('labels_on_their_rows', labels)],
                                 note=_note(u), forbid=[versions.work_path(plan.U)])
             u.note(f'version {v.vid} sealed: {rec["n_files"]} files, {rec["n_bytes"]} bytes (manifest walk {rec["walk_s"]} s; '
                    f'{rec["n_hashed"]} files, {rec["hashed_bytes"]} bytes hashed in {rec["hash_s"]} s); the clone is its '
@@ -468,6 +494,12 @@ def switch_stage(run, plan, state):
                 return cur.run
 
             def switch(J):
+                moved = _moved_labels(cur.run, v.run, J, plan.label, known=asked)      # with every label given until now
+                journals.write_moved(v.run, moved)
+                for line in journals.moved_text(moved):
+                    u.note(line)
+                u.meta['labels_on_their_rows'] = {j: [(r['carried_from_source'], r['source_id'], r['judge_confidence']) for r in rs]
+                                                  for j, rs in moved['copies'].items()}
                 sw = versions.switch(plan.U, v, note=_note(u), record=rec, owe=_owed(plan, J))
                 state['switched'] = True                   # served now: never discarded, also when the catch-up fails
                 return sw
@@ -908,6 +940,20 @@ def removals_describe(U, label):
     return [head] + ['  ' + x for x in lines + SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
 
 
+def labels_describe(U, label):
+    """The dry form of the labels put on their rows (read only): moved_text of the labels of the version U serves against the catalogs
+    of the work directory that the publish's views are made of, and the names that would refuse."""
+    cur, W = versions.served(U), versions.work_path(U)
+    if cur is None or not os.path.isdir(W):
+        return []
+    try:
+        moved = _moved_labels(cur.run, W, versions.journal_dirs(cur.run), label, at=cur.run, catalogs=lambda run, S: [
+            os.path.join(run, f'source_catalogs_{S}_{t}') for t in _S().DEEP_SINGLES_TIERS])
+    except Refusal as e:
+        return [f'  labels on their rows: WOULD REFUSE THE SWITCH - {e}']
+    return [f'  {x}' for x in journals.moved_text(moved)]
+
+
 def describe(plan, stages, args):
     """Dry-run plan of the deep tier (read-only)."""
     U = plan.U_src
@@ -974,7 +1020,7 @@ def describe(plan, stages, args):
             print(f'  versioned publish: snapshot of {versions.work_path(plan.U)}, views/test/[carry] on it, seal, switch of '
                   f'{plan.U}, then the registration')
         if versioned(plan):
-            for line in removals_describe(plan.U, plan.label):
+            for line in removals_describe(plan.U, plan.label) + labels_describe(plan.U, plan.label):
                 print(line)
     if os.path.isdir(plan.U or '') and ('start' in stages or 'page-index' in stages):
         print(flow.page_index_describe(plan.U))
