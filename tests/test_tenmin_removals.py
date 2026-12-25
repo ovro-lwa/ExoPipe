@@ -1102,7 +1102,7 @@ ITEM_1 = ('V/23MHz:J1516+0702', 'V/23MHz:J0219+6541', 'V/32MHz:J2004+3552', 'V/3
           'V1_14h_2025-04-09T03_32MHz_0009', 'V1_14h_2025-05-06T00_32MHz_0036',
           'V1_19h_2025-08-04T00_23MHz_0011', 'V1_19h_2025-08-08T05_23MHz_0032')
 DEEP_FILES = ('approvals/elevation_exact_20261219.csv', 'approvals/deep_table_removals_20261222.csv',      # run P3S5
-              'approvals/deep_v_size_limits_20261225.csv')
+              'approvals/deep_v_size_limits_20261225.csv', 'approvals/deep_table_removals_20261225.csv')
 V_LIMITS = 'approvals/tenmin_v_size_limits_20261225.csv'      # Gregg's answer 6 of 2026-12-25: 353 V rows, 41 source keys, and
 V_LIMITS_KEYS = '4d08a7c0c3b75770b4afa74d242438d4a2c71298e2e1d240fc9635b906e47467'     # the sha256 of the sorted keys, one a line
 
@@ -1227,9 +1227,12 @@ def test_both_tiers_approvals_together():
             and f"approval {k2} ({at[k2]}) REASON NOT 'measurement/mstruct': the row's removal is row_line" in got[1], \
             [g[:900] for g in got]
         # the Stokes V size limits' entries (R-GREGG-20261225-THIRTEEN-ANSWERS-...) approve removals by the limits only: every
-        # listed row and source of a tier lost for another cause is refused by name
-        LV = {i: sorted(k for k, r in a.items() if r.startswith('R-GREGG-20261225-THIRTEEN-ANSWERS-')) for i, a in enumerate((ad, at))}
-        assert [len(LV[i]) for i in (0, 1)] == [149, 394], {i: len(v) for i, v in LV.items()}
+        # listed row and source of a tier lost for another cause is refused by name - and the same ruling's deep table entries
+        # (its answers 3 and 4) pass when the table made them
+        LV = {i: sorted(k for k, r in a.items() if r.startswith('R-GREGG-20261225-THIRTEEN-ANSWERS-') and c[k] != 'table')
+              for i, (a, c) in enumerate(((ad, deep), (at, tenmin)))}
+        tables = {k for k, r in ad.items() if r.startswith('R-GREGG-20261225-THIRTEEN-ANSWERS-')} - set(LV[0])
+        assert [len(LV[0]), len(LV[1]), len(tables)] == [148, 394, 833], ({i: len(v) for i, v in LV.items()}, len(tables))
         TS.judged_again(Nd, sorted((c, 'table' if c in LV[0] else v) for c, v in {**{c: 'table' for c in ad}, **deep}.items()
                                    if ':' not in c))
         for k3 in LV[1]:
@@ -1244,6 +1247,7 @@ def test_both_tiers_approvals_together():
             miss = [k for k in LV[i] if f"approval {k} (" not in got[i] or f"REASON NOT '{rule}'" not in
                     got[i].split(f'approval {k} (', 1)[1].split('\n', 1)[0]]
             assert got[i].startswith('REFUSED') and not miss, (rule, len(miss), miss[:5], got[i][:900])
+        assert not [k for k in tables if f'approval {k} (' in got[0]], got[0][:900]
 
 
 def test_committed():

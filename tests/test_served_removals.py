@@ -77,7 +77,7 @@ TABLE_SOURCES = dict(V=23, I=153, V_fsb=2, V_fwb=0, I_fsb=44, I_fwb=5, V_multi=2
 TABLE_ROWS = dict(I=184, V=23)
 SIZE_SOURCES = dict(V=22, I=0, V_fsb=1, V_fwb=0, I_fsb=0, I_fwb=0, V_multi=1, I_multi=0)     # deep_v_size_limits_20261225.csv
 SIZE_ROWS = 124
-TABLE2_SOURCES = dict(V=0, I=2, V_fsb=0, V_fwb=0, I_fsb=0, I_fwb=0, V_multi=0, I_multi=70)    # deep_table_removals_20261225.csv
+TABLE2_SOURCES = dict(V=0, I=2, V_fsb=0, V_fwb=0, I_fsb=60, I_fwb=10, V_multi=0, I_multi=70)    # deep_table_removals_20261225.csv
 TABLE2_ROWS = dict(I=396, V=295)
 # which detections and sources the deep approvals files name, not only how many: the sha256 of the sorted keys, one a line
 KEYS_SHA256 = dict(elevation_rows='66fa4bae7383cc37fe7d3704cc4f616fd228400494818c7b6d69dd323a85dccd',
@@ -86,7 +86,7 @@ KEYS_SHA256 = dict(elevation_rows='66fa4bae7383cc37fe7d3704cc4f616fd228400494818
                    size_rows='22f80b4f2d0a2d639ed0d8d6bb3f111213681fccb5f5306d39eb12fec5f35e2a',
                    size_sources='4460b343fd1f63f4b71abc995511ec4750d670ba82836e50cb1735c46e3cd43c',
                    table2_rows='fb2d8c56e41934f7f6e73bf61048ea8c17061ff4a88ca478741240244bcc3db7',
-                   table2_sources='1a7cb7692a39de072116b89dde856b23c0625b56da5d6b8a48b8a15bf8ef3e1e')
+                   table2_sources='6aa1ba0bcfbff61ac5629637e7f14654deccbedfc15eb1095ba37d7347a49d75')
 RUNS = ('P3SX', 'P3SY', 'P3S5', 'SLSTB')     # the runs of the scratch served-run root (the approvals name them: the
 #                                               committed files name Run_P3S5 and the 10-minute Run_SLSTB)
 
