@@ -325,6 +325,8 @@ def test_an_override_of_the_chain_never_makes_a_command_a_chain_step():
 PHOT_TEST_GATES = {
     'photometry_measure.T4_FRAMES': '0', 'photometry_measure.T4_ROWS_PER_FRAME': '0', 'photometry_measure.N4_TARGETS': '0',
     'photometry_measure.N4_FRAMES': '0', 'photometry_measure.SHARDS[deep]': '0', 'photometry_frames.FL2_EXISTENCE_ROWS': '0',
+    'photometry_measure.MIN_ELEVATION_DEG': "{'deep': {'I': 89.0, 'V': 89.0}}",
+    'photometry_measure.ELEVATION_FUNCTION[deep]': 'formula',
     'photometry_frames.FL4_DIGEST_CELLS': '0', 'photometry_frames.FL5_THERMNOI_ROWS': '0',
     'photometry_frames.FRAMES_FILE': 'x.csv', 'photometry_frames.STAGED_FRAMES_FILE': 'x.csv',
     'photometry_frames.STAGE_LIST_FILE': 'x.txt', 'photometry_frames.REFUSED_RE': '^never$',

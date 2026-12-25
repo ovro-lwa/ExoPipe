@@ -555,6 +555,7 @@ KEYED_LOCATION_KEYS = ('search_sublst.ARM', 'search_sublst.PUBLISH_SUBDIR', 'sea
 # with exit 0 without measuring, or measure an earlier attempt's frame list (PR #267).
 # Every setting the photometry content tests read (lib/photometry/tests.py, core/exclusions.py) that could empty or loosen one
 # and is not protected (PR #267): the sample sizes (photometry_measure.T4_*, N4_*, photometry_frames.FL2_*, FL4_*, FL5_*), the
+# elevation limit and its function (photometry_measure.MIN_ELEVATION_DEG, ELEVATION_FUNCTION: a high limit measures nothing), the
 # S/N from which a row needs a radio position (fitting.RADIO_SNR_FLOOR), the member bands an excluded wideband stands for
 # (instrument.SUBBAND_BANDS), the lists found by name (photometry_frames.FRAMES_FILE, STAGED_FRAMES_FILE, STAGE_LIST_FILE),
 # the hosts a frame counts as unreadable from (site.NODE_LOCAL_ROOTS, SCRATCH_ROOT), the snapshot tests' bands and generation
@@ -577,7 +578,8 @@ KEYED_GATE_KEYS = ('pages_sublst.NIGHT_ALL_NIGHTS_FILES', 'pages_sublst.CODE_PIN
                    'photometry.EPOCH_STAGES', 'search_sublst.SIZE_RULE_BY_LST',
                    'catalog_sublst.AUDIT_RULINGS', 'catalog_sublst.AUDIT_APPROVED_REMOVALS',
                    'photometry_measure.T4_FRAMES', 'photometry_measure.T4_ROWS_PER_FRAME', 'photometry_measure.N4_TARGETS',
-                   'photometry_measure.N4_FRAMES', 'photometry_measure.SHARDS', 'photometry_frames.FL2_EXISTENCE_ROWS',
+                   'photometry_measure.N4_FRAMES', 'photometry_measure.SHARDS', 'photometry_measure.MIN_ELEVATION_DEG',
+                   'photometry_measure.ELEVATION_FUNCTION', 'photometry_frames.FL2_EXISTENCE_ROWS',
                    'photometry_frames.FL4_DIGEST_CELLS', 'photometry_frames.FL5_THERMNOI_ROWS',
                    'photometry_frames.FRAMES_FILE', 'photometry_frames.STAGED_FRAMES_FILE',
                    'photometry_frames.STAGE_LIST_FILE', 'photometry_frames.REFUSED_RE', 'photometry.SNAPSHOT_BANDS',
