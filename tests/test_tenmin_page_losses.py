@@ -10,9 +10,10 @@
      at a later switch the list does not apply: every lost catalog row and source needs its own approval;
   4. the multiples pages: what the rule approves, how each of these leaves (its class in the record), and the losses made by
      the grouping, refused by kind; the main page's queue must name what is left;
-  5. the counts per Stokes and cause, and each page row that differs from the record named with its cause or where it is shown;
-  6. a source's entry for the builder's test: approved for that test alone;
-  7. the committed entries, rulings and record.
+  5. what answer 5 does not cover (question 6) waits: refused until the ID of Gregg's ruling stands in the list;
+  6. the counts per Stokes and cause, and each page row that differs from the record named with its cause or where it is shown;
+  7. a source's entry for the builder's test: approved for that test alone;
+  8. the committed entries, rulings and record.
 
 Run: python3 tests/test_tenmin_page_losses.py [test names], or pytest. Scratch under tempfile.gettempdir() (TMPDIR)."""
 import csv
@@ -74,8 +75,9 @@ def world(name, served, kept, shown, multi=(), new_multi=(), more=(), snr=None, 
     return d, N
 
 
-def assess(d, N, entries=(), rec='make', checked=None):
-    """TR.assess of the world with its own pinned record (``rec`` 'make'; a dict: that record; None: none pinned)."""
+def assess(d, N, entries=(), rec='make', checked=None, six='R-GREGG-TEST-6'):
+    """TR.assess of the world with its own pinned record (``rec`` 'make': with the ruling ``six`` on question 6; a dict: that
+    record; None: none pinned)."""
     U = f'{d}/Run_SLSTB'
 
     def run(ent):
@@ -88,8 +90,10 @@ def assess(d, N, entries=(), rec='make', checked=None):
         if os.path.exists(p):
             os.remove(p)
         PL.write_record(run(None), p, 'now')
-    else:
-        W.write(p, json.dumps(rec))
+        rec = json.load(open(p))
+        assert rec['waits'] == PL.WAITS and PL.answered(rec) == '', rec['waits']               # a new record waits
+        rec['waits']['ruling'] = six
+    W.write(p, json.dumps(rec))
     return run(('record.json', hashlib.sha256(open(p, 'rb').read()).hexdigest()))
 
 
@@ -194,7 +198,7 @@ def test_labels():
     a = assess(d, N)
     assert left(a) == ({}, set()) and any('position name one: 2, 1 of them real, probably-real or lean-real; Stokes I '
                                           f'{older} (real, judgements_I; no page row near)' in x for x in a['lines']), a['lines']
-    # ... a real-type one refuses the switch when the nearest page row, within one beam, loses a detection: it may be that row's
+    # ... a real-type one refuses the switch when a page row within one beam loses a detection: it may be that row's
     for verdict, dec, stack, n in (('real', 10.2, STACKED['stack'], 1), ('lean-real', 9.8, STACKED['stack'], 1),
                                    ('uncertain', 10.2, STACKED['stack'], 0), ('real', 10.6, STACKED['stack'], 0),
                                    ('real', 10.2, [], 0)):
@@ -203,7 +207,7 @@ def test_labels():
         a = assess(d, N)
         b = a['page_losses']['beyond']
         assert len(b) == n and left(a) == ({}, set()), (verdict, dec, b, left(a))
-        assert not n or f'label {verdict} (judgements_I), stored as {older}, finds no page row; the nearest, {SRC}, 12.0' in \
+        assert not n or f'label {verdict} (judgements_I), stored as {older}, finds no page row; {SRC}, 12.0' in \
             b[0].replace('11.99', '12.0').replace('12.00', '12.0') and C[0] in b[0], b
     # ... unless an earlier version shows on which detections it was given: it is the label of the row that holds them now, 3 deg
     # from its stored position
@@ -218,6 +222,31 @@ def test_labels():
     d, N = world('label', {SRC: C[:2]}, C[:2], {'J0802+1000': C[:2]}, multi=(SRC,))
     W.label(f'{d}/Run_SLSTB', 'I_multi', older, 'real', at=(120.0, 10.2))
     assert len(assess(d, N)['page_losses']['beyond']) == 1
+    # ... or stays there and loses one of three (the main page has them on a row of another name, 5 deg away)
+    d, N = world('label', {SRC: C[:3]}, C[:3], {'J0820+1000': C[1:3]}, multi=(SRC,), new_multi={'J0820+1000': C[1:3]},
+                 stack=STACKED['stack'][:1])
+    for f in ('sources_survivors', 'source_members'):
+        p = f'{d}/Run_SLSTB/{I}/23MHz_{f}.csv'
+        rows = [dict(r, source_id='J0820+1000', **({'ra': 125.0, 'identity_id': 'J0820+1000'} if 'ra' in r else {}))
+                if r['source_id'] == SRC else r
+                for r in csv.DictReader(open(p))]
+        W.write_csv(p, list(rows[0]), rows)
+    W.label(f'{d}/Run_SLSTB', 'I_multi', older, 'real', at=(120.0, 10.2))
+    a = assess(d, N)
+    ls, b = a['page_losses']['losses'], a['page_losses']['beyond']
+    assert set(ls.rows) == {('I', 'J0820+1000')} and not ls.off_multiples and len(b) == 1 and f'no page row; {SRC}, ' in b[0], b
+    # ... and also when that row is not the nearest one: each within one beam counts, one beyond it does not
+    for dec, hit in ((10.3, True), (10.6, False)):
+        d, N = world('label', {SRC: C[:2], 'J0802+1000': C[2:3]}, C[:3], {'J0802+1000': C[2:3]}, **STACKED)
+        p = f'{d}/Run_SLSTB/{I}/23MHz_sources_survivors.csv'
+        rows = [dict(r, ra=120.0, dec=dec if r['source_id'] == SRC else 9.95) if r['source_id'] != 'J0640+3000' else r
+                for r in csv.DictReader(open(p))]
+        W.write_csv(p, list(rows[0]), rows)
+        W.label(f'{d}/Run_SLSTB', 'I', older, 'real', at=(120.0, 10.1))
+        a = assess(d, N, rec=None)                                       # at any switch: here no list applies
+        near, b = a['page_losses']['losses'].unplaced[0][4], a['page_losses']['beyond']
+        assert near['position_row'] == 'J0802+1000' and [x[3] for x in near['beside']] == ['J0802+1000', SRC][:1 + hit], near
+        assert len(b) == hit and (not hit or f'no page row; {SRC}, 12.0' in b[0]), b
     d, N = world('label', {SRC: C[:2]}, C[:2], {}, **STACKED)
     W.label(f'{d}/Run_SLSTB', journal, SRC, 'real')                  # retracted: no label
     W.label(f'{d}/Run_SLSTB', journal, SRC, '', action='retract')
@@ -422,6 +451,9 @@ def test_how_a_source_leaves_the_multiples_page():
         assert got == {MKEY: name} and left(a)[0].get(MKEY) is None, (name, got, left(a))
         assert any('sources of the multiples pages that leave them' in x and x.endswith(f': {PL.LEAVES[name]}: 1, 0')
                    for x in a['lines']), a['lines']
+        # question 6: two of the classes wait for its answer, whatever else the source's page row does
+        k = left(assess(d, N, six=PL.AWAITING))[0].get(MKEY)
+        assert k == (['waits'] if name == 'band gone' else None), (name, k)
     # a detection of the main page's row that the multiples page did not have stays: neither the row nor the band is gone
     d, N = world('leaves', {SRC: C[:3]}, C[:3], {SRC: C[2:3]}, multi=(SRC,), stack=three[:2])
     p = f'{d}/Run_SLSTB/{IM}/23MHz_source_members.csv'
@@ -429,6 +461,7 @@ def test_how_a_source_leaves_the_multiples_page():
     W.write_csv(p, list(rows[0]), rows)
     assess(d, N)
     assert json.load(open(f'{d}/record.json'))['multiples'] == {MKEY: 'others in the band'}
+    assert left(assess(d, N, six=PL.AWAITING)) == ({MKEY: ['waits'], KEY: ['waits']}, {MKEY, KEY})
     # ... nor when one of its detections was on a row of another name, which stays
     d, N = world('leaves', {SRC: C[:2], b_: C[2:4]}, C[:4], {b_: C[3:4]}, multi=(SRC,), stack=three)
     p = f'{d}/Run_SLSTB/{IM}/23MHz_source_members.csv'
@@ -436,6 +469,45 @@ def test_how_a_source_leaves_the_multiples_page():
     W.write_csv(p, list(rows[0]), rows + [dict(rows[0], cand_id=C[2])])
     assess(d, N)
     assert json.load(open(f'{d}/record.json'))['multiples'] == {MKEY: 'others in the band'}
+
+
+def test_question_6():
+    """A main-page row that stays with fewer detections, and a source of the multiples pages of which nothing is left while its
+    row stays: refused until the ID of Gregg's ruling stands in the list; what is approved otherwise does not wait."""
+    d, N = world('six', {SRC: C[:2]}, C[:2], {}, multi=(SRC,), other=[C32], **STACKED)          # SRC stays at 32 MHz
+    own = entries(f'I_multi/32MHz:{SRC}')                                # its one detection there is on the multiples page no more
+    U, text = f'{d}/Run_SLSTB', 'put to Gregg on 2026-12-25 (question 6), waits for the answer'
+    assert PL.KINDS['waits'] == PL.WAITS['question'] == text
+
+    def gate():
+        with W.patch((SR, 'deep_root', lambda: d), (SR, '_config_dir', lambda: d), (CFG.serve, 'SUBLST_REMOVALS_RECORD', (
+                'record.json', hashlib.sha256(open(f'{d}/record.json', 'rb').read()).hexdigest()))):
+            return W.refuses(TR.gate(U, U, own, checked=CHK, radius=W.RAD, evidence=W.evidence(d)), N)
+    for six in (PL.AWAITING, '', None, 'R-REFACTOR-20261225-X', ['R-GREGG-X']):
+        a = assess(d, N, own, six=six)
+        assert left(a) == ({KEY: ['waits'], MKEY: ['waits']}, {KEY, MKEY}) and a['page_losses']['approved'] == {}, (six, left(a))
+        assert any(f'1 stay with fewer detections (1 of them with 2 detections that nothing else approves: {text}, the switch refuses)'
+                   in x for x in a['lines']) and any(f'{PL.LEAVES["band gone"]} ({text}): 1, 0' in x for x in a['lines']), a['lines']
+        assert f'NOT approved by the rule - {text}: 2 (I 1, I_multi 1)' in '\n'.join(a['lines']), a['lines']
+        out = gate()
+        assert KEY in out and MKEY in out and text in out, out
+    rec = json.load(open(f'{d}/record.json'))
+    del rec['waits']                                                     # a list that does not say it
+    assert left(assess(d, N, own, rec=rec))[1] == {KEY, MKEY}
+    # an entry for the source: it does not wait, and the row's count says so
+    a = assess(d, N, own + entries(KEY), six=PL.AWAITING)
+    assert left(a) == ({MKEY: ['waits']}, {MKEY}) and any('; 1 stay with fewer detections; 2 detections' in x for x in a['lines'])
+    # answered: it passes, and the approval names that ruling too
+    a = assess(d, N, own)
+    assert left(a) == ({}, set()) and gate() is None and a['approved'][KEY] == a['approved'][MKEY] == \
+        f'{PL.PAGE_LOSS}; question 6: R-GREGG-TEST-6' and text not in '\n'.join(a['lines']), (left(a), a['approved'])
+    # a row that disappears is answer 5's: it waits for nothing
+    d, N = world('six', {SRC: C[:2]}, C[:2], {}, multi=(SRC,), **STACKED)
+    a = assess(d, N, six=PL.AWAITING)
+    assert left(a) == ({}, set()) and a['approved'][KEY] == a['approved'][MKEY] == PL.PAGE_LOSS, left(a)
+    # at a later switch no list applies, and nothing waits: each loss needs its own approval
+    a = assess(d, N, rec=None)
+    assert not a['page_losses']['waits'] and left(a)[1] == {KEY, MKEY} and text not in '\n'.join(a['lines']), left(a)
 
 
 def test_no_cause():
@@ -608,6 +680,7 @@ def test_committed():
     assert set(got) <= {e[1] for e in SR.entries()} and not set(got) & {e[1] for e in SR.entries(CFG.catalog_conform)}
     # the record: the counts of 2026-12-24 (412 Stokes I and 199 Stokes V page rows disappear), 24 LSTs in both Stokes
     rec, name = PL.pinned()
+    assert rec['waits'] == PL.WAITS and PL.answered(rec) == '' and PL.AWAITING in rec['waits']['ruling'], rec['waits']   # question 6
     assert name and rec['ruling'] == PL.RULING and set(rec['new']) == {f'{h:02d}h {s}' for h in range(24) for s in 'IV'}, name
     assert {s: rec['counts'][s]['disappear'] for s in 'IV'} == {'I': 412, 'V': 199} == {s: len(rec['rows'][s]) for s in 'IV'}
     assert set(rec['nights']) == {f'{h:02d}h' for h in range(24)} and max(n for v in rec['nights'].values() for n in v) < '2026-12-07'
@@ -634,7 +707,7 @@ def test_committed():
 
 def main():
     tests = [test_causes, test_every_detection, test_labels, test_record, test_the_list, test_a_later_switch,
-             test_how_a_source_leaves_the_multiples_page, test_no_cause,
+             test_how_a_source_leaves_the_multiples_page, test_question_6, test_no_cause,
              test_the_queue_names_what_is_left, test_multiples, test_counts, test_source_entry_for_a_test, test_gate, test_committed]
     assert {t.__name__ for t in tests} == {n for n in globals() if n.startswith('test_')}, 'a test is not listed'
     tests = [t for t in tests if not sys.argv[1:] or t.__name__ in sys.argv[1:]]

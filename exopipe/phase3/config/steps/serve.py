@@ -116,11 +116,13 @@ class serve(_Section):
         'R-PULSAR-TABLE-EXEMPTION-PULSAR-MUST-BE-THE-PARENT': 'per entry'}
     # the record of the counts Gregg accepted with answer 5 of 2026-12-25 (lib/serve/tenmin_page_losses): what is served, the new
     # catalogs by LST and Stokes (24 LSTs; 13h 14h 15h 16h 18h 19h 20h 21h 23h searched again), the counts, the page rows that
-    # disappear, the detections that every row loses with their causes, and the sources that leave the multiples pages by the
-    # rule. The gate refuses every loss that is not in this list, also of builds made again. A longer list is Gregg's decision:
+    # disappear, the detections that every row loses with their causes, and the sources that leave the multiples pages and meet
+    # the rule's conditions. The rows that stay with fewer detections and two classes of these sources were not in his question: put
+    # to Gregg on 2026-12-25 (question 6), waits for the answer; the gate refuses them until the record's 'waits' has the ID of his
+    # ruling. The gate refuses every loss that is not in this list, also of builds made again. A longer list is Gregg's decision:
     # then a record of the new version, made by that module, is committed here with its sha256
     SUBLST_REMOVALS_RECORD = ('approvals/tenmin_page_losses_20261224.json',
-                              'e748256127ec023a95dd71a21938e2a30417bedc606a4d73a841c8cbf1d29025')
+                              '9dcc40b6c6c909d53614be920a51973b03b965bcdbf77e7aff3f2f9b5aa7670d')
     # Gregg's label under a name that no page row has now (grouping_stage.rows_at) goes to the row that holds the detections it
     # was given on; where those are not known, to the row at its stored position within the grouping's 4 sigma, when an unrelated
     # row lies as near with at most this probability, or the grouping's test of one source passes (its probability at least 0.97);

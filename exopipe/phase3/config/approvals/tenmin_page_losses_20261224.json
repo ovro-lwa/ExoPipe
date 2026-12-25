@@ -5096,5 +5096,10 @@
   "I": "979b41929d2e5bf87e940580d6ae241a1aa379098d42c8707886ee1991dc1d70",
   "V": "aecbb3b25ea6512f6f7530b781908f83c7765188e5c42d11564dc9d3b37cc9a1"
  },
- "what": "the page losses of the 10-minute switch (lib/serve/tenmin_page_losses): the versions compared, the counts, the page rows that disappear with their cause, the detections each page row loses by cause, and the sources of the multiples pages that leave them by the rule, each with its class"
+ "waits": {
+  "of": "the sources in \"multiples\" of the classes \"band gone\" and \"others in the band\", and the page rows in \"lost\" that are not in \"rows\": they stay on the main page with fewer detections",
+  "question": "put to Gregg on 2026-12-25 (question 6), waits for the answer",
+  "ruling": "AWAITING-GREGG-ANSWER"
+ },
+ "what": "the page losses of the 10-minute switch (lib/serve/tenmin_page_losses): the versions compared, the counts, the page rows that disappear with their cause, the detections each page row loses by cause, and the sources of the multiples pages that leave them and meet the rule's conditions, each with its class; \"waits\" says which of these the ruling does not cover"
 }
