@@ -87,14 +87,14 @@ KEYS_SHA256 = dict(elevation_rows='66fa4bae7383cc37fe7d3704cc4f616fd228400494818
                    size_sources='4460b343fd1f63f4b71abc995511ec4750d670ba82836e50cb1735c46e3cd43c',
                    table2_rows='fb2d8c56e41934f7f6e73bf61048ea8c17061ff4a88ca478741240244bcc3db7',
                    table2_sources='6aa1ba0bcfbff61ac5629637e7f14654deccbedfc15eb1095ba37d7347a49d75')
-# the approvals prepared for Gregg's answer on the deep multiples that disappear, entered or not: its parts, each {(detections,
-# sources): the sha256 of its sorted keys}, the ruling column until he answers, the page row with an entry of its own, and the
+# the approvals prepared for Gregg's answer on the deep multiples that disappear, entered or not: its parts, each (detections,
+# sources, the sha256 of its sorted 'key,cause' lines), the ruling column until he answers, the page row with an entry of its own, and the
 # detections that the pass keeps
 MULTIPLES = 'approvals/deep_multiples_rows_20261225.csv'
-MULTIPLES_PARTS = {'part-1-noise-test': (1383, 1382, '8938a32dd58144292d79471aad823ab91708b676282ac7ca11b99e6c56e60332'),
-                   'part-2-table': (999, 914, '0e46b975596946d2e6246fab38903d1cd188b7864c9de301010b143817eb100c'),
-                   'part-3-both': (426, 356, 'f4e8ee27b49884d841e8ac629118d71020edd26a2bdaa064e1f3bdaf215ca94b'),
-                   'part-4-other-rows': (622, 354, '4f51c13b24ae7cf73e793ff9c35fab75d87c496449b68828eb24c1d00bd4e009')}
+MULTIPLES_PARTS = {'part-1-noise-test': (1383, 1382, 'c58580a492a0fb78c2b5b701e608c7e6c1c216595f62ff49edfd625c0515c957'),
+                   'part-2-table': (999, 914, '4336ab8a8c7511dc6a497d321cdac9d670ed8855be54e4bca8ed07f748d44411'),
+                   'part-3-both': (426, 356, '9128e928bf53298c24ff8042c1f794437625062582e5c0de39d7147c70d697d7'),
+                   'part-4-other-rows': (622, 354, '5fcd62b61f3476722d7da175dd093b8939d11f370df3a4a1d4ab32c1d989bff8')}
 WAITING, J1842 = 'AWAITING-GREGG-ANSWER', 'V/Blue:J1842+4256'
 J1842_DETECTIONS = ('VD_15h_2025-04-05_Blue_0036', 'VD_17h_2025-05-01_Blue_0252', 'VD_18h_2025-05-06_Blue_0331', 'VD_21h_2025-09-01_Blue_0312')
 STAY = ('ID_21h_2025-09-09_32MHz_0424', 'ID_14h_2025-05-05_36MHz_0253', 'ID_20h_2025-08-17_18MHz_0045')
@@ -1932,14 +1932,15 @@ def multiples_file(c):
         raw = f.read()
     got = SR.file_entries([(MULTIPLES, hashlib.sha256(raw).hexdigest())])
     item = {r['key']: r['item'] for r in csv.DictReader(raw.decode().splitlines())}
+    keys, cause = set(item), {e[1]: e[3] for e in got}
     entered = MULTIPLES in dict(c.APPROVED_SERVED_REMOVALS_FILES)
     parts = {}
     for i in sorted(set(item.values())):
         ks = sorted(k for k in item if item[k] == i)
-        parts[i] = (sum('/' not in k for k in ks), sum('/' in k for k in ks), hashlib.sha256('\n'.join(ks).encode()).hexdigest())
-    check('the prepared approvals: exactly the pinned detections and sources of each part; once entered, a part whole or left out',
+        parts[i] = (sum('/' not in k for k in ks), sum('/' in k for k in ks),
+                    hashlib.sha256('\n'.join(f'{k},{cause[k]}' for k in ks).encode()).hexdigest())
+    check('the prepared approvals: exactly the pinned detections and sources of each part, with their causes; once entered, a part whole or left out',
           (parts == MULTIPLES_PARTS or entered) and parts and all(MULTIPLES_PARTS.get(i) == v for i, v in parts.items()), parts)
-    keys, cause = set(item), {e[1]: e[3] for e in got}
     check('the prepared approvals: a source by its detections, a detection by its own cause, of the deep run',
           {e[0] for e in got} == {'P3S5'} and {v for k, v in cause.items() if '/' in k} == {SR.DETECTIONS}
           and {v for k, v in cause.items() if '/' not in k} <= {'table', 'elevation', SR.SINGLES}, sorted(set(cause.values())))
