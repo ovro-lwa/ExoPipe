@@ -852,7 +852,8 @@ def served_replay(ctx, base, merged, parents, run_dir, lists, d, u):
     summ = {'list': lists, 'n_rows': len(rows), 'removed_installed': sum(c for c, _ in old.values()),
             'removed_candidate': sum(c for c, _ in new.values()), 'changed': len(out_rows), 'rows_csv': rp,
             'tally': {'|'.join(k): v for k, v in sorted(tally.items())}, 'served_tiers': list(tiers),
-            'served_sources_checked': len(served) > 0, 'n_served_members': len(served), 'n_judged': len(judg),
+            'served_sources_checked': len(served) > 0, 'n_served_members': len(served),
+            'n_judged': len(cuts.judgements(run_dir, C.calibrate.JUDGEMENTS, stokes=tuple(st), carried=False)),
             'served_identities_losing': {k: v[0] for k, v in sorted(ids.items())}, 'mode': mode}
     # what changes for the served sources (served_change_20261006.py, band-gate part): gone / reduced / unchanged per source,
     # the judged ones listed; the night-rejected and re-searched fates of that script belonged to the P3S4 -> P3S5 hand-over

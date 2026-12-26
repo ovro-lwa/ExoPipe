@@ -142,14 +142,16 @@ def placed(run, S, paths, catalogs=None, positions=None):
     catalogs = catalogs or journals._sublst_old_catalogs
     dirs, have, out = catalogs(run, S), None, []
     for p in paths:
-        lines, on, off = journals._lines(p), [], []
+        lines, on, off = journals._lines(p, whole=True), [], []
         if GS.read_journal(None, lines=lines):
             if have is None:
                 have = {GS._page_id(r) for d in dirs for r in GS._survivor_rows(d).values()}
             lines = positions(run, S, lines, have) if positions else lines
             now, at, row_of, newest = GS._placed_judgements(lines, GS.read_journal(None, lines=lines), have, dirs,
                                                             journals._sublst_given_on(run, S, catalogs))
-            for name, r in now.items():
+            for name, r in now.items():                    # (one that a pass has parked has no page row)
+                if GS.is_parked(name):
+                    continue
                 v, (rows, near) = r.get('judge_confidence') or '', at.get(name, ([], {}))
                 if v and (name in have or name in newest):
                     on.append((name, v, newest.get(name, name), True))

@@ -133,8 +133,10 @@ def served_map(run_dir, tiers, stokes=('I', 'V')):
     return served
 
 
-def judgements(run_dir, pattern, stokes=('I', 'V')):
-    """{(Stokes, source_id): judge_confidence or 'judged'} of the classify actions (deep_tables_elev_20261006.py:133-138)."""
+def judgements(run_dir, pattern, stokes=('I', 'V'), carried=True):
+    """{(Stokes, source_id): judge_confidence or 'judged'} of the classify actions (deep_tables_elev_20261006.py:133-138) that no
+    retraction ended: what the page of that id shows. A deep pass repeats a label under the present id of its row
+    (serve/journals._corrections: ``carried_ts``); without ``carried`` those lines are left out, and every label counts once."""
     judg = {}
     for S in stokes:
         jp = pattern.format(run=run_dir, S=S)
@@ -145,8 +147,12 @@ def judgements(run_dir, pattern, stokes=('I', 'V')):
                 j = json.loads(ln)
             except ValueError:
                 continue
+            if not carried and 'carried_ts' in j and not j.get('note_correction_ts'):
+                continue
             if j.get('action') == 'classify':
                 judg[(S, j['source_id'])] = j.get('judge_confidence', '') or 'judged'
+            elif j.get('action') == 'retract':
+                judg.pop((S, j.get('source_id')), None)
     return judg
 
 
@@ -176,8 +182,8 @@ def compare(rows, old, new, served, judg, cadence='deep', lat_deg=37.2398):
 
 
 def judged_labels(run_dir, pattern, stokes=('I', 'V')):
-    """{(Stokes, source_id): label or judge_confidence or 'judged'} of the classify actions - the label served_change_20261006.py
-    reports (:47-52; the 2026-10-06 dry run's `judgements` keeps judge_confidence only)."""
+    """{(Stokes, source_id): label or judge_confidence or 'judged'} of the classify actions that no retraction ended - the label
+    served_change_20261006.py reports (:47-52; the 2026-10-06 dry run's `judgements` keeps judge_confidence only)."""
     out = {}
     for S in stokes:
         jp = pattern.format(run=run_dir, S=S)
@@ -190,6 +196,8 @@ def judged_labels(run_dir, pattern, stokes=('I', 'V')):
                 continue
             if j.get('action') == 'classify':
                 out[(S, j['source_id'])] = j.get('label') or j.get('judge_confidence') or 'judged'
+            elif j.get('action') == 'retract':
+                out.pop((S, j.get('source_id')), None)
     return out
 
 
