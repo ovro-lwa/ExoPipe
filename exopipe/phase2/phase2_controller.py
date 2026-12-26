@@ -183,11 +183,6 @@ def validate_subband(sb_dir, subband, logger):
         if not fits_files:
             warnings_list.append(f"{subband}: {subdir} is empty")
 
-    # Check for PB-corrected images (needed for photometry)
-    pbcorr = glob.glob(os.path.join(sb_dir, "I", "deep", "*pbcorr*.fits"))
-    if not pbcorr:
-        warnings_list.append(f"{subband}: no PB-corrected images in I/deep")
-
     return warnings_list
 
 

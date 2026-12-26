@@ -148,6 +148,7 @@ def test_controller_order_and_staging():
     assert at == sorted(at)
     copy = src[src.index('def copy_to_nvme('):src.index('# STEP 4: WIDEBAND PRODUCT FORMATION')]
     assert copy.index('if "pbcorr" in bn:\n                        continue') < copy.index('pairs.append(')
+    assert 'no PB-corrected images' not in src      # a front end that writes none (the GPU engine) is not warned about
 
 
 if __name__ == '__main__':
