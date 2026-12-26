@@ -147,6 +147,8 @@ def check_beam_times(work_dir, subbands):
     """Refuse unless every corrected image of the subbands, dewarped copies included, names the middle of its own time span
     as the time of its beam, and every subband has one. A working folder made before 2026-12-26 (beam at the start) is
     refused. Returns the count."""
+    if not subbands:
+        raise BeamCorrectionRefused(f"no subband named for {work_dir}")
     bad, n = [], 0
     for sb in subbands:
         paths = sorted(glob.glob(os.path.join(work_dir, sb, '[IV]', '*', '*pbcorr*.fits')))

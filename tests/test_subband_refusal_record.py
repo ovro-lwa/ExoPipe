@@ -628,7 +628,8 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
     (exit status, or the subband map handed to the copy; log text; Phase 2 work directory). formation: the copy goes on and
     main runs (header correction and dewarping skipped) to its wideband formation, stopped there: the status is then the
     set of bands it was told to skip; with --skip_wideband in argv it runs to the photometry (step 6), stopped there: the
-    status is then the band directories the photometry would read."""
+    status is then the band directories the photometry would read. formation='dewarp': the dewarping is not skipped; stopped at
+    the beam step. Either way the beam step must be given the work directory and exactly the subbands copied."""
     from exopipe.phase2 import phase2_controller as PC
     root = str(tmp_path / 'phase1')
     runs = os.path.join(root, '05h', '2025-11-01', 'Run_20251101_120000')
@@ -643,6 +644,7 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
         got['map'] = dict(sm)
         if not formation:
             raise _StopAtImaging('copy')
+        got['copied'] = (wd, sorted(sm))
         for sb in sm:
             os.makedirs(os.path.join(wd, sb), exist_ok=True)
 
@@ -667,13 +669,19 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
     monkeypatch.setattr(PC, 'copy_to_nvme', copy)
     monkeypatch.setattr(PC, 'validate_subband', lambda *a, **k: [])
     from exopipe.phase2 import pb_correct
-    monkeypatch.setattr(pb_correct, 'check_beam_times', lambda *a, **k: 0)      # this tree holds no images
+
+    def beam_step(wd, sbs, *a, **k):                                           # this tree holds no images
+        got['beam'] = (wd, sorted(sbs))
+        if formation == 'dewarp':
+            raise _StopAtImaging('beam step')
+    monkeypatch.setattr(pb_correct, 'check_beam_times', beam_step)
+    monkeypatch.setattr(pb_correct, 'correct_hour_at_middle', beam_step)
     monkeypatch.setattr(PC, 'discover_subbands', discover)
     monkeypatch.setattr(EX, 'excluded_subbands_for_night', lambda lst, date, sbs: {sb for sb in sbs if sb in dd})
     monkeypatch.setattr(EX, 'dirty_gated_subbands', lambda lst, dirs: {sb: v for sb, v in (dirty or {}).items() if sb in dirs})
     monkeypatch.setattr(sys, 'argv', ['phase2_controller', '--lst', '05h', '--date', '2025-11-01', '--run_label',
                                       'Science_test', '--phase1_wait_max', '5' if late else '0', '--phase1_poll', '0']
-                        + (['--skip_header_correction', '--skip_dewarp'] if formation else []) + list(argv))
+                        + (['--skip_header_correction'] if formation else []) + (['--skip_dewarp'] if formation is True else []) + list(argv))
     buf = io.StringIO()
     h = logging.StreamHandler(buf)
     PC.logger.addHandler(h)
@@ -691,6 +699,8 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
             if isinstance(hh, logging.FileHandler) and hh.baseFilename.startswith(str(tmp_path)):
                 PC.logger.removeHandler(hh)
                 hh.close()
+    if 'copied' in got:
+        assert got['beam'] == got['copied'] and got['beam'][1], (got.get('beam'), got['copied'])
     return status, buf.getvalue(), str(tmp_path / 'phase2' / '05h' / '2025-11-01' / 'Science_test')
 
 
@@ -798,6 +808,15 @@ def test_phase2_holds_a_subband_whose_latest_attempt_did_not_complete(tmp_path, 
     held = [d for d in os.listdir(work) if d.startswith('46MHz')]
     assert len(held) == 1 and held[0].startswith('46MHz.incomplete_attempt_'), held
     assert "Subband 46MHz not present (missing: latest attempt B did not complete" in log, log
+
+
+def test_the_beam_step_gets_exactly_the_admitted_subbands(tmp_path, monkeypatch):
+    """The dewarping route: the primary-beam step before it is given the subbands copied (46 MHz refused: not among them).
+    The route with --skip_dewarp is compared by _run_phase2 in every test that goes on after the copy."""
+    status, log, work = _run_phase2(
+        monkeypatch, tmp_path, lambda sb, p: _sb_dir(sb, p, None if sb == '46MHz' else 1000, 2000 if sb == '46MHz' else None),
+        argv=('--allow_incomplete',), formation='dewarp')
+    assert '46MHz' not in status and len(status) >= 10, (status, log)
 
 
 def _band_product(path, constituents):
