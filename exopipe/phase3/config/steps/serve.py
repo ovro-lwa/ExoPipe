@@ -38,6 +38,7 @@ class serve(_Section):
                       'RUN_VERSIONS_SUFFIX',                                        # the pointer form (lib/serve/versions.py)
                       'SUBLST_REMOVALS_MATCH_ARCMIN', 'SUBLST_REMOVALS_MATCH_PIXELS',   # the 10-minute served-removals
                       'SUBLST_REMOVALS_GRID_FILE',                                      # gate's match (tenmin_removals),
+                      'SUBLST_GHOST_NIGHTS',                                            # the nights of its ghost rule,
                       'SUBLST_REMOVALS_FILES',                                          # and its approvals since 2026-12-25
                       'SERVED_REMOVALS_HISTORY',                                        # the entries of both tiers that are settled
                       'LABEL_CHANCE_MAX')                           # how a label of a renamed page row finds its row
@@ -72,6 +73,11 @@ class serve(_Section):
     # PR 295, 2026-12-22)
     SUBLST_REMOVALS_MATCH_PIXELS = 2.0
     SUBLST_REMOVALS_GRID_FILE = '{lst}_{band}/coadd_final/I_deep_Taper_R0_{band}.fits'
+    # the nights whose 10-minute detections on the track of a bright source's ghost image leave by rule: Gregg 2026-11-04,
+    # "Everything as you recommend." (to: the 2024-12-28 ghost-track gate in the 10-minute tier, apply). The gate's own nights,
+    # catalog_snapshot.GHOST_DATES, carry the ruling of 2026-10-07, which was for the 10-second and 1-minute tiers; a night that is
+    # added there needs a ruling for this tier before the served-removals gate lets its detections go
+    SUBLST_GHOST_NIGHTS = ('2024-12-28',)
     # its entries made since 2026-12-25, in the form of catalog_conform.APPROVED_SERVED_REMOVALS_FILES and history now. They are
     # pinned here and not in the catalog section: the staged LST builds' control judges the catalog step's configuration
     # (lib/catalog/place_staged.not_current), so a pin there would void it. tenmin_answers_20261225.csv holds
@@ -985,4 +991,5 @@ class serve(_Section):
                               'R-GREGG-20261112-PANEL-ONE-SET-ALL-TIERS-BOTH-PORTS'),
         'EXCLUSION_GATE_TIERS': ('RULINGS-GREGG-20261013-DECISIONS-1-7-AND-TENMIN-TABLES',
                                  'R-GREGG-20261014-REFACTOR-DECISIONS-LIST-RECOMMENDATIONS'),
+        'SUBLST_GHOST_NIGHTS': 'R-GREGG-20261104-EVERYTHING-AS-RECOMMENDED',
     }
