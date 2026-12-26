@@ -52,7 +52,7 @@ jobs:
         run: python tests/test_catalog_audit_sublst.py
       - name: deep catalog harvest pulls each attempt's rules record (required under the check; cutover row 64)
         run: python tests/test_catalog_harvest_rules.py
-      - name: the same-window step of the grouping's multiples level (proposed 2026-12-25, off by default) - key off leaves labels, summary and state as they were; key on breaks no approved group, holds no image at two places, does not depend on the input's order, and an appended night keeps every earlier group whole
+      - name: the same-window step of the grouping's multiples level (ruled 2026-12-25, on for Stokes I of both tiers) - key off leaves labels, summary and state as they were; key on breaks no approved group, holds no image at two places, does not depend on the input's order, and an appended night keeps every earlier group whole
         run: python tests/test_catalog_same_window.py
       - name: deep catalog takes each published attempt from the omission's shared resolver, through its own state (never production's register; cutover row 64)
         run: python tests/test_catalog_deep_resolver.py

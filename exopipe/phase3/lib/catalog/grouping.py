@@ -86,8 +86,10 @@ KNOWN LIMITS (review 2026-11-02)
     use - its mappings are serialized by a lock, but another thread calling astrom_frame meanwhile could see the flag.
   - Fewer than 1000 nights per tier and Stokes (the (LST hour, night) code L x 1000 + N); more refuses.
 
-THE SAME-WINDOW STEP (config catalog_grouping.SAME_WINDOW_AFTER; PROPOSED 2026-12-25, NOT APPROVED, off by default: without it
-every label, state and summary is byte for byte what it was). In the approved design a multiples-level group holds one
+THE SAME-WINDOW STEP (config catalog_grouping.SAME_WINDOW_AFTER; RULED 2026-12-25, Gregg: "yes to all",
+R-GREGG-20261225-YES-TO-ALL-AND-ASK-ABOUT-RULES-NOT-SOURCES-ONLY-LABELED-REAL-IS-ASKED; Stokes I of both tiers. With an
+empty key every label, state and summary is byte for byte what it was). In the design of 2026-10-26, "the approved level" below and
+in the names of this module, a multiples-level group holds one
 window-source per window, so a source whose bands of ONE window came apart in stage A (probability below P_IDENTITY) stays apart.
 With the step, for the (tier, Stokes) pairs the key lists, the approved multiples level runs to its end first; then the same merge
 test (P_MULTIPLES, U_CAP) runs on its groups again, and two groups that hold one window may join too, unless they hold two

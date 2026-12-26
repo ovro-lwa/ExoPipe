@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The same-window step of the multiples level (lib/catalog/grouping.py; config catalog_grouping.SAME_WINDOW_AFTER: PROPOSED
-2026-12-25, NOT APPROVED, off by default).
+"""The same-window step of the multiples level (lib/catalog/grouping.py; config catalog_grouping.SAME_WINDOW_AFTER: RULED
+2026-12-25, Gregg: "yes to all"; on for Stokes I of both tiers).
 
 On a synthetic sky (no data needed; both tiers): with the key off nothing of the step is in the labels, the summary or the saved
 state; with it on the approved level under it is exactly the one of key off, no approved group is broken, no group gains two
@@ -35,6 +35,7 @@ BOTH = (('10min', 'I'), ('deep', 'I'))
 BEAM = {'27MHz': 0.55, '32MHz': 0.46, '36MHz': 0.41, '41MHz': 0.36, '46MHz': 0.32, '50MHz': 0.30, '59MHz': 0.25, '69MHz': 0.21,
         'Red': 0.40, 'Green': 0.29, 'Blue': 0.21}              # deg, the synthetic images' beams
 BANDS = tuple(BEAM)
+RULING = 'R-GREGG-20261225-YES-TO-ALL-AND-ASK-ABOUT-RULES-NOT-SOURCES-ONLY-LABELED-REAL-IS-ASKED'
 NIGHTS = tuple('2025-03-%02d' % d for d in range(1, 9))
 FAILS, N = [], [0]
 
@@ -146,8 +147,9 @@ def differs(a, b):
 
 
 def test_key():
-    check('config: the step is off (SAME_WINDOW_AFTER is empty: proposed, not approved)', tuple(KEY.SAME_WINDOW_AFTER) == ())
-    check('config: the key is not among the ruled ones (no ruling exists)', not CFG.ruled('catalog_grouping.SAME_WINDOW_AFTER'))
+    check('config: the step is on for Stokes I of both tiers, as ruled', tuple(KEY.SAME_WINDOW_AFTER) == BOTH, KEY.SAME_WINDOW_AFTER)
+    r = CFG.ruled('catalog_grouping.SAME_WINDOW_AFTER')
+    check('config: the key is a ruled one and names the ruling of 2026-12-25', RULING in str(r), r)
     with Key(()):
         check('key off: no tier and Stokes runs it', not any(G.same_window_after(t, S) for t in G.TIERS for S in 'IV'))
     with Key(BOTH):
