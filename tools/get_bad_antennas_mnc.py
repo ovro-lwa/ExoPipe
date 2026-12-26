@@ -1,12 +1,13 @@
 # get_bad_antennas_mnc.py
-# Helper script to be executed in the 'development' conda environment.
+# Helper script of pipeline_utils.run_antenna_flagging, run with the interpreter PYTHON['mnc'] of the site file: an environment
+# that has mnc and lwa_antpos and reaches the antenna-health store (etcd).
 import argparse
 import json
 import sys
 import traceback
 from astropy.time import Time
 
-# Attempt imports specific to the 'development' environment
+# Attempt the imports only that environment has
 _mnc_available = False
 _import_error = None
 try:
