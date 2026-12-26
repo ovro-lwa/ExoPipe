@@ -183,11 +183,6 @@ def validate_subband(sb_dir, subband, logger):
         if not fits_files:
             warnings_list.append(f"{subband}: {subdir} is empty")
 
-    # Check for PB-corrected images (needed for photometry)
-    pbcorr = glob.glob(os.path.join(sb_dir, "I", "deep", "*pbcorr*.fits"))
-    if not pbcorr:
-        warnings_list.append(f"{subband}: no PB-corrected images in I/deep")
-
     return warnings_list
 
 
@@ -276,7 +271,7 @@ def _copy_files(pairs):
 def copy_to_nvme(subband_map, work_dir):
     """Copy image data from Lustre to NVMe working directory.
 
-    Copies only *image* and *pbcorr* FITS files for each subband.
+    Copies only the *image* FITS files of each subband, not Phase 1's beam-corrected copies (STEP 2c makes them).
     Skips wsclean auxiliary products (dirty, model, psf, residual, mask).
     """
     logger.info(f"\nCopying to NVMe: {work_dir}")
@@ -323,6 +318,8 @@ def copy_to_nvme(subband_map, work_dir):
                         continue
                     if ".pybdsf" in bn:
                         continue
+                    if "pbcorr" in bn:
+                        continue    # Phase 1's beam is that of the start of the image; STEP 2c makes this run's own
                     pairs.append((f, os.path.join(dest_cat, bn)))
         n_copied = _copy_files(pairs)
 
@@ -1732,9 +1729,14 @@ def main():
     else:
         logger.info("\nSkipping header correction")
 
+    # -- STEP 2c: Primary beam at the middle of each image --
+    # With --skip_dewarp the dewarped copies of an earlier run are used: they must have been made with that beam.
+    from exopipe.phase2 import pb_correct
     if args.skip_dewarp:
+        pb_correct.check_beam_times(work_dir, subband_list)
         logger.info("\nSkipping dewarping")
     else:
+        pb_correct.correct_hour_at_middle(work_dir, subband_list, logger, max_workers=min(args.workers, 8))
         from exopipe.phase2.cascade_dewarp import run_cascade_dewarping
         dewarp_results = run_cascade_dewarping(
             work_dir, logger,

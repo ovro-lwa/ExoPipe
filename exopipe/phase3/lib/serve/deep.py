@@ -50,12 +50,12 @@ snapshot (unit deep_<run>_snapshot)  the owed catch-up first (sublst_build.catch
        version's judgement journals (versions.journal_dirs) copied into it under the journal locks.
 views, test, carry  as above on the snapshot (no publish marker: nobody reads it yet).
 switch (unit deep_<run>_switch)  the snapshot's page index, the seal (every page's queue and view present, the index
-       current, THE SERVED-REMOVALS GATE served_removals_approved - OPTB_CATALOG_PLAN 2c, lib/serve/served_removals.py:
-       a catalog row, a source or a queue entry the served version serves and the snapshot does not refuses, each
-       named, a source with its served panel, unless catalog_conform.APPROVED_SERVED_REMOVALS names it with a ruling,
-       and so does an entry naming nothing served; its dry form is the dry run's comparison of the work directory, its
-       main catalogs, multiples views and their queues derived by the views stage's own code in its read-only mode,
-       removals_describe - the clone its source wherever the publish
+       current, THE SERVED-REMOVALS GATE served_removals_approved - lib/serve/served_removals.py: a detection that the
+       served version shows and the snapshot does not passes by its cause, a rule of the configuration with its ruling, and is listed
+       in SERVED_REMOVALS.csv beside the sealed version; one without such a cause refuses, as does a page row labeled "real" that
+       would disappear, until catalog_conform.APPROVED_SERVED_REMOVALS names it with Gregg's ruling; its dry form, removals_describe,
+       judges the work directory, its main catalogs and queues derived by the views stage's own code in its read-only mode -
+       the clone its source wherever the publish
        did not write, G33: no file the pages read - serve.SERVED_READS: queues, page JSON/CSV, HTML, the merge links,
        never a log - names the work directory and no link resolves into it, the manifest), then under the journal locks
        - the served version's journal directories listed again under them until
@@ -74,9 +74,8 @@ switch (unit deep_<run>_switch)  the snapshot's page index, the seal (every page
        names another source's row now, under one that no page row has ("J1200+1000 (no page row, line 12)"); it is reported at
        every pass, and shows again when its source has a row of its own. Of a labeled source that is several rows now the row with
        the most detections shows the label; for a label of real type the report names every other one. A label that lies at the
-       position of a row alone never replaces one that the row shows of itself: it is reported. A label of real type whose row has
-       no successor, or that lies beside a label of no real type, refuses, by name, unless its removal, or the label itself, is
-       approved (APPROVED_SERVED_REMOVALS; not while the ruling says that Gregg's answer is awaited): asked at the seal (check
+       position of a row alone never replaces one that the row shows of itself: it is reported. A label "real" whose row has no
+       successor refuses, by name, unless the label is approved (APPROVED_SERVED_REMOVALS): asked at the seal (check
        labels_on_their_rows, which also tells the next pass that no label is left to be placed by position) and again under the
        locks, where a label given since the seal's check refuses even so. Every journal of both Stokes is asked before the first
        line is written; one with a line that is not whole refuses, by file and line.
@@ -138,11 +137,6 @@ CONVERT_FIRST = ('convert first: exopipe3 serve --tier deep --run {label} --stag
 def _S():
     from exopipe.phase3.config import CFG
     return CFG.serve
-
-
-def _C():
-    from exopipe.phase3.config import CFG
-    return CFG.catalog_conform
 
 
 def _hub_remove(plan):
@@ -456,10 +450,10 @@ def snapshot_stage(run, plan, state):
 
 
 def _labels_refused(moved, label, known=None):
-    """'', or why the labels ``moved`` (journals.moved_labels) refuse the switch, with the names: a label of real type would show no
-    longer (journals.moved_refusals against the approvals of the deep run ``label``)."""
-    bad = journals.moved_refusals(moved, SR.approvals(SR.entries(_C()), label), known)
-    return bad and (f'{journals.ON_ROWS}: {len(bad)} labels of real type of the served version would show on no page row of the next one, '
+    """'', or why the labels ``moved`` (journals.moved_labels) refuse the switch, with the names: a label "real" would show no longer
+    (journals.moved_refusals against the approvals of the deep run ``label``)."""
+    bad = journals.moved_refusals(moved, SR.approvals(SR.entries(), label), known)
+    return bad and (f'{journals.ON_ROWS}: {len(bad)} labels "real" of the served version would show on no page row of the next one, '
                     f'without an approval (catalog_conform.APPROVED_SERVED_REMOVALS): ' + '; '.join(bad))
 
 
@@ -481,11 +475,8 @@ def switch_stage(run, plan, state):
             u.refuse('no snapshot version (the snapshot unit did not make one)')
         try:
             flow.build_page_index(u, v.run)                # no publish marker on a version nobody reads yet
-            # the served-removals gate (OPTB_CATALOG_PLAN 2c): a served row or source the snapshot no longer serves
-            # refuses the seal unless catalog_conform.APPROVED_SERVED_REMOVALS names it
             cur = versions.served(plan.U)
-            removals = SR.gate(plan.U, cur.run if cur else None, SR.entries(_C()), plan.label,
-                               checked=SR.reason_checked(_C()))
+            removals = SR.gate(plan.U, cur.run if cur else None, SR.entries(), plan.label)
             asked = {}
 
             def labels(run_):
@@ -499,7 +490,7 @@ def switch_stage(run, plan, state):
                    f'{rec["n_hashed"]} files, {rec["hashed_bytes"]} bytes hashed in {rec["hash_s"]} s); the clone is its '
                    f'source: {rec.get("source_check")}')
             u.note('served removals (served_removals_approved): ' + '\n'.join(removals.lines))
-            u.meta['served_removals'] = [c['detail'] for c in rec['checks'] if c['name'] == 'served_removals_approved']
+            u.meta['served_removals'] = removals.record
             state['retired_sources'] = _retired_sources(plan, v, cur)
 
             def served_seed():
@@ -695,14 +686,13 @@ def _differences(cur, v):
 def _after_switch_to(plan, v):
     """What the switch to the earlier version ``v`` does not do (printed and recorded)."""
     if plan.tier == 'sublst':
-        return [f'the LST runs keep the newer state: the next cumulative build serves it again, against version {v.vid} and '
-                f'with the approvals of its removals - run none while version {v.vid} is to stay',
+        return [f'the LST runs keep the newer state: the next cumulative build serves it again, compared with version {v.vid} - '
+                f'run none while version {v.vid} is to stay',
                 'the registered page entries are as they were']
     label = plan.label or '<label>'
     return [f'the work directory {versions.work_path(plan.U)} keeps the newer state: the next publish (serve --tier deep, '
             f'the per-hour chain\'s included) serves it again - keep the deep publishes stopped while version {v.vid} is to '
-            f'stay. That publish is compared with version {v.vid}, so it needs the approvals of its removals '
-            f'(catalog_conform.APPROVED_SERVED_REMOVALS; put back when a commit has taken them out since)',
+            f'stay. That publish is compared with version {v.vid}',
             'the registered page entries are as they were: registering former entries, where the publish taken back '
             'changed them, is a separate step after this one '
             + (f'(exopipe3 serve --tier deep --run {label} --stages restore-pages)' if 'restore-pages' in STAGES else
@@ -929,40 +919,20 @@ def in_place(args, run, plan, stages):
 
 
 def removals_describe(U, label):
-    """THE GATE'S DRY FORM (read-only): the served-removals comparison of U's work directory - what the next publish
-    would snapshot, its main catalogs, multiples views and their queues derived by the publish's views stage's own code
-    in its read-only mode (served_removals.derived_views) - against the version U serves, every line of
-    served_removals.report; the gate's words when it would refuse. ``label``: the deep run, whose approvals alone are
-    checked (served_removals.approvals)."""
+    """THE GATE'S DRY FORM (read-only): the work directory of U - what the next publish would snapshot, its main catalogs and queues
+    derived by the views stage's own code in its read-only mode (served_removals.derived_views) - judged against the version U serves,
+    with the approvals of the deep run ``label``."""
     cur, W = versions.served(U), versions.work_path(U)
     try:
-        ent = SR.entries(_C())
-        approved, rules = SR.approvals(ent, label), SR.causes(ent, label, SR.reason_checked(_C()))
-        st = SR.served_state(U, cur.run if cur else None)
+        approved, st = SR.approvals(SR.entries(), label), SR.served_state(U, cur.run if cur else None)
         if st is None:
             return [f'  served removals: not compared ({U} does not exist: a first publish)']
         if not os.path.isdir(W):
             return [f'  served removals: not compared (no work directory {W})']
-        new = SR.read_state(W, derive=True)
-        res = SR.assess(st, new, approved, rules=rules)
-        bad = SR.reason_failures(res, approved, new, W, rules, st)
-        near = SR.label_refusals(res, st, new)
-        lines = near + SR.page_lines(res, approved, st, new, W)
+        lines = SR.dry_form(SR.deep_judge(st, SR.read_state(W, derive=True), W, approved), (), cur.run)
     except Refusal as e:
         return [f'  served removals: WOULD REFUSE THE SWITCH - {e}']
-    if bad:
-        return [f'  served removals of the work directory {W}: WOULD REFUSE THE SWITCH - {len(bad)} approvals under a '
-                f'reason-checked ruling (catalog_conform.APPROVALS_REASON_CHECKED) whose loss that rule did not make'] + \
-            ['  ' + x for x in bad + lines + SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
-    rows, srcs, qs = SR.unapproved(res, approved)
-    stale = res['stale']
-    head = (f'  served removals of the work directory {W} (its main catalogs, multiples views and their queues as the '
-            f'views stage would rebuild them) against the served version {cur.vid} ({cur.run}): '
-            + (f'WOULD REFUSE THE SWITCH - {len(rows)} rows and {len(srcs)} sources and {len(qs)} queue entries '
-               f'without an approved entry, {len(stale)} stale or mistyped approvals '
-               f'(catalog_conform.APPROVED_SERVED_REMOVALS of run {SR.run_label(label)})'
-               if SR.refuses(res, approved) else f'WOULD REFUSE THE SWITCH - a {SR.LABELED}' if near else 'the switch would pass'))
-    return [head] + ['  ' + x for x in lines + SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
+    return [f'  {x}' for x in lines]
 
 
 def labels_describe(U, label):

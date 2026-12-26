@@ -123,8 +123,7 @@ class catalog_conform(_Section):
     PROTECTED_KEYS = ('SIZE_REMOVE_BEAMS', 'SIZE_FLAG_BEAMS', 'SIZE_SNR', 'NOMINAL_BEAM_ARCSEC', 'AXIS_REMOVE', 'AXIS_FLAG',
                       'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
                       'DEEP_TABLE_CLAMP_MIN_DEG',   # read by the search's engine child and by the check: one value
-                      'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES',   # Gregg's go per entry: changed
-                      'APPROVALS_REASON_CHECKED', 'APPROVALS_REASON_CHECKED_TENMIN')  # only by a commit
+                      'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES')   # Gregg's go per entry: only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
     SIZE_REMOVE_BEAMS = 2.5                               # beams (nominal band beam), above SIZE_SNR; ops/p3s2_conform.py:22 [lit] (Gregg 2026-09-04 ~20:00 UT)
     SIZE_FLAG_BEAMS = 2.0                                 # beams; ops/p3s2_conform.py:22 [lit]
@@ -261,22 +260,17 @@ class catalog_conform(_Section):
     PULSAR_STAT_COEFF = 0.42                              # x beam / max(|SNR|, PULSAR_SNR_FLOOR); ops/p3s2_conform.py:373 (Gregg 2026-09-28)
     PULSAR_SNR_FLOOR = 5.0                                # sigma; ops/p3s2_conform.py:373
     READMIT_V110_MARGINAL = {'deep': True, 'fork': False} # ops/p3s2_conform.py:68, :534-548 (R-V110-MARGINAL-RETAIN-AND-LABEL, Gregg 2026-09-04)
-    # THE SERVED-REMOVALS GATE (OPTB_CATALOG_PLAN 2c; lib/serve/served_removals.py, a seal check of the switch of
-    # `serve --tier deep`): a catalog row the served deep run serves (its cand_id, in master_catalog.csv or
-    # selected_all.csv) or a source it serves ('<catalog>/<band>:<source_id>', e.g. 'I_fsb/18MHz:J2215+5136'; the
-    # catalogs: served_removals.SOURCE_DIRS) that a new version no longer serves refuses the switch, unless it is listed
-    # here as (deep run label, cand_id or source key, the ID of Gregg's ruling[, its cause: APPROVALS_REASON_CHECKED]). Only
-    # the entries of the run being switched are checked ('P3S5' = 'Run_P3S5'); another run's are ignored there. An entry
-    # approves the one row or source it names (a source key also its entries in the served queues); an entry that names
-    # nothing the served version serves refuses (a stale or mistyped approval). New: production served what the pass wrote.
-    # The key '<journal directory>:<label id>' (judgements_V:J1200+1000) approves that a label of real type, which only its
-    # position puts on a page row with another label of its own, stays without a row (journals.moved_refusals).
+    # THE ENTRIES OF THE SERVED-REMOVALS GATES (lib/serve/served_removals.py and tenmin_removals.py, seal checks of the switches of
+    # `serve --tier deep` and `--tier sublst`). Gregg 2026-12-25: "When the rules are approved, what ever happens to the catalog should
+    # just proceed, unless a source is labeled real": a loss passes by its cause, a rule that stands in this configuration with its
+    # ruling, and only a page row labeled exactly "real" that would disappear needs an entry here, with his ruling:
+    # (run label, '<journal directory>:<label id>', ruling ID), e.g. ('P3S5', 'judgements_V:J1200+1000', 'R-GREGG-...'); run label:
+    # 'P3S5' = Run_P3S5, 'SLSTB' = the 10-minute Run_SLSTB, another run's entries are ignored.
+    # What stands below was approved row by row before that ruling, (run label, served cand_id or source key
+    # '<catalog>/<band>:<source_id>', ruling ID[, cause]), and is history: each of these losses passes by its cause now, but for the
+    # three Stokes V detections that the 10-minute search made again does not find (tenmin_items_20261222.csv, item 2).
+    # The 7 rows: Gregg 2026-12-11, "B approved.", the rows marked "Table noise population" in plan/designs/ROW64_PARITY_RECORD_20261127.md
     APPROVED_SERVED_REMOVALS = (
-        # Run_P3S5. Gregg 2026-12-11, "B approved." - the ledger row: judging the served sources again under v2 rules
-        # removes 7 served sources, and this approval is his go for those 7 removals (OPTB_CATALOG_PLAN item 4 T4: the
-        # table rule). The 7 are exactly the 7 rows marked "Table noise population" in
-        # plan/designs/ROW64_PARITY_RECORD_20261127.md (its per-row table and "Seven are still cut"), the record he
-        # approved from; its pulsar-stage row ID_08h_2025-01-06_18MHz_0418 is not among them
         ('P3S5', 'VD_03h_2025-10-14_18MHz_0046', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_03h_2024-12-22_18MHz_0016', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'VD_08h_2024-12-20_18MHz_0005', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
@@ -284,111 +278,26 @@ class catalog_conform(_Section):
         ('P3S5', 'VD_08h_2025-01-07_18MHz_0026', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-04-22_23MHz_0102', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'),
         ('P3S5', 'ID_18h_2025-05-01_23MHz_0119', 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'))
-    # More entries of the same form, kept in committed CSV files (columns run,key,ruling[,cause] or run,key,ruling,item,cause;
-    # the path relative to exopipe/phase3/config), each pinned by its sha256: a file that differs refuses every switch
-    # (served_removals.entries).
-    # approvals/elevation_exact_20261219.csv - Run_P3S5, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED
-    # (Gregg 2026-12-19: "I approved all your recommendations re the sources removed and added."): the 255 served deep V
-    # catalog rows (master_catalog.csv / selected_all.csv) below the 25 deg floor at the exact elevation of their frame's
-    # mid-time, and the 8 served V sources every served member of which is among them (4 of the 8 are also among the 180
-    # sources the judge-again stopped serving on 2026-12-18; the coordinator's decision 2026-12-19: they are elevation
-    # removals). Generated read-only from Run_P3S5 as served on 2026-12-19.
-    # approvals/deep_table_removals_20261222.csv - Run_P3S5, R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-
-    # PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answer 8 (Gregg 2026-12-22: "just remove them"): the other 176
-    # of the 180 (153 Stokes I, 23 Stokes V), each shown to him as removed by the bright-source tables (cause 'table'); their
-    # served rows; and the multiples fork's sources (I_fsb, I_multi, ...) every member of which is one of those rows, or one
-    # the tables had removed from the served catalog before. A served row that is lost while its source stays served, a source
-    # that was not shown, and the fork's sources 27MHz:J1049+6547, 27MHz:J1107+3617, 41MHz:J0200+8119 and
-    # 46MHz:J0807+7846 (each shows detections of 5 to 7 sigma of other nights, FI5_*, that he was not shown) get no entry:
-    # the switch refuses on them until they are ruled on.
-    # approvals/deep_v_size_limits_20261225.csv - Run_P3S5, R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-
-    # MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION, answer 6 (Gregg 2026-12-25: "Yes", to switching on the
-    # Stokes V size limits, told that they remove all detections of 122 deep and 349 10-minute sources, 25 and 38 of them on
-    # the pages): 124 of the 125 served deep V rows whose recorded size or axis ratio is over the limits (search_detect.
-    # SIZE_ENVELOPE_V; size_rule.judge_recorded on the gate ledgers of the 456 published V attempts), the rows counted
-    # for him (VD_23h_2025-08-09_69MHz_0000 leaves by the bright-source table first: next file), and the 24 source keys
-    # every served member of which is one of them (V 22, V_fsb 1, V_multi 1); each entry's cause 'size' (the check's last
-    # rule: lost for another cause, it refuses). Generated read-only 2026-12-25.
-    # approvals/deep_table_removals_20261225.csv - Run_P3S5, the same ruling, answers 3 ("Fine I guess": the 701 further rows
-    # the bright-source table removes) and 4 ("Fine": J0428+4712 with its five detections near PSR J0427+4723): the 691 of
-    # those 706 rows that are still lost with the multiples' tables in force (MULTIPLES_TABLES gives the other 15 back), and
-    # the 142 keys of the 72 sources every served member of which is one of them or a table row approved before (I 2: both of
-    # J0428+4712; I_multi 70, the same sources in I_fsb 60 and I_fwb 10); each entry's cause 'table'. A source that also holds a
-    # detection the catalog keeps has no key there: the lists below hold it. Generated read-only 2026-12-25 against a simulated pass.
-    # approvals/deep_singles_accepted_20261225.csv - Run_P3S5, the same ruling, answer 1 ("Accept"): what the one multiples rule
-    # takes off the main pages AS HIS PAGE OF 2026-12-22 SHOWED IT (deep_sources_and_new_grouping_20261222.html: 397 Stokes I and
-    # 255 Stokes V page rows, 186 and 213 of them marked as going, with each detection that goes). 1,012 detections the catalog
-    # keeps and a test for single detections takes off the page (cause 'singles'), on 133 Stokes I and 211 Stokes V rows that
-    # disappear and 194 and 35 that stay with fewer detections, and the 738 sources whose lost detections are all among them
-    # ('detections'); the column item says which of the two the row was on his page. NOT in it: what he was not shown, whatever test
-    # takes it off (the next file); what counting two LST hours of a night as two detections, and the multiples' tables, keep on the
-    # page now; a detection that a row of the multiples pages alone holds too; and two rows with a label of his of lean-real,
-    # V J1842+4256 and V J1316+1326 (its label, given as J1316+1327, was not on that page): an entry of their own above, if he
-    # approves them.
-    # The list is closed: what a later pass takes off besides it, a detection of a new night included, refuses the switch and is
-    # named with its test (served_removals.page_lines).
-    # approvals/deep_multiples_rows_20261225.csv - Run_P3S5, PREPARED AND NOT ENTERED: for the question put to Gregg on 2026-12-25
-    # (deep_multiples_that_disappear_20261225.html, the page rows with a detection or a source that nothing above approves), his
-    # answer not given. It names each detection that leaves the page with its cause (3,682: 'table', 'singles', 'elevation'; those
-    # approved before and those of the former multiples chain below 7 sigma need none) and the 3,251 sources, cause 'detections'
-    # (served_removals.OFF_PAGE); its column item is the part of the question: 1 to 3, the rows that only the multiples pages show
-    # and that disappear (by the noise test, by a bright-source table, by both); 5, the 38 rows of the main pages that disappear and
-    # that his page of 2026-12-22 did not show as disappearing; 4, every other detection he was not shown. Until he answers, its
-    # column ruling says AWAITING-GREGG-ANSWER, which no list here names: entered so, it refuses every switch. Generated read-only
-    # 2026-12-25 against a simulated pass. That pass lacks three detections which the real pass should keep on the page, so the file
-    # does not name them: ID_21h_2025-09-09_32MHz_0424 (J0135+3814), ID_14h_2025-05-05_36MHz_0253 (J1115+3316) and
-    # ID_20h_2025-08-17_18MHz_0045 (J2252+4049); if the real pass loses one of them after all, the switch refuses and names it.
-    # AFTER THE SWITCH these entries are REMOVED by a commit, and APPROVED_SERVED_REMOVALS' with them: they then name
-    # nothing the served version serves, and the gate refuses the next publish on stale approvals (all 3,486 of Run_P3S5, and those
-    # of the prepared file).
-    # The 10-minute cumulative Run_SLSTB's (run label SLSTB; the switch's gate lib/serve/tenmin_removals.py, which keys an
-    # entry by the SERVED cand_id or source key: a searched-again detection still present under another cand_id is matched
-    # and kept), generated read-only 2026-12-21 from Run_SLSTB as served since 2026-11-25 (the legacy directory the first
-    # switch adopts) against the nine LSTs' staged search again (/lustre/gh/main/tenmin_research_20261217/search_B; same LST,
-    # window, band, Stokes; search position within half the band's beam FWHM, any S/N; then, over the rows both sides left
-    # unmatched, the served catalog position within half a beam or the search positions within 2 pixels of the band's
-    # master grid - regenerated 2026-12-22, the refactor chat's check of the rows not re-detected), one file per cause; a served
-    # source key when every served catalog member of it is approved (its catalog V, I, V_multi or I_multi). Reason-checked
-    # (APPROVALS_REASON_CHECKED_TENMIN), each by its rule:
-    # tenmin_envelope_20261219.csv - R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED (Gregg
-    #   2026-12-19: "I am pretty sure I stated on 12-17 that the data driven approach was to be carried forward. My
-    #   understanding is that allowed size constraints below 8-sigma. Sizes measured in Stokes I can be applied to Stokes
-    #   V."): 1,230 rows the envelope size rule vetoes in the search again at the nine LSTs, and 61 source keys;
-    # tenmin_search_tier_20261219.csv - R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS ("I don't know what
-    #   this refers to, but fine, go with your recommendation."): 92 rows of windows the search-tier gate (2x the cell
-    #   median) refuses, and 23 source keys;
-    # tenmin_row_line_20261219.csv - R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT ("Both gates are approved and ratified
-    #   for production"): 52 rows the row-line veto removes, and 10 source keys;
-    # tenmin_elevation_exact_20261219.csv - R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: at all 24
-    #   LSTs, 290 rows below the 25 deg floor at the exact elevation of their window's own mid-time (served
-    #   frame_times.csv) at the fitted position, the ruling's count (RESULT-20261218-ELEVATION-FORMULA-EXACT-ALTAZ-IMPACT-
-    #   COUNT-ALL-TIERS judged the fitted position) - 3 of them rows the search again did not find because its own horizon
-    #   mask hid them (the gate's reason: search_v.zenith_elevation_deg at the frame pixel holding the served search
-    #   position, the frame's MJD-MID) - and 117 source keys among the RESULT's lost sources;
-    # tenmin_items_20261222.csv - R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-
-    #   SERVE-PEEL-MEASUREMENTS, answers 1-4: the detections no ruling above covers, each approved by name for its own cause
-    #   (columns item, cause; checked entry by entry, 'per entry': lost for another cause, it refuses) -
-    #   item 1 ("Approved."): 43 V rows whose S/N or structure measured again differs (the local S/N veto 34, the structure
-    #     veto 9) and 4 source keys (J0219+6541, J0900+4638, J1516+0702, J2004+3552; J1950+1537 keeps 1 of 2);
-    #   item 2 ("Accepted."): 3 V rows the search again does not re-detect (the edge of the 25 deg mask truncates the
-    #     island: no PyBDSF source): J2110+4028, J0106+3619, J0612+6209, none on a page;
-    #   item 3 ("Remove."): J2054+3339 (59 MHz, V; its one row at 24.99 deg) and its source key;
-    #   item 4 ("Remove"): 49 rows below 25 deg that the elevation ruling's count did not hold - 16 at 19h, whose catalog
-    #     the RESULT never read, and 35 below 25 deg only at the search (peak) position (2 in both) - with their 21 source
-    #     keys, and 4 source keys not among the RESULT's sources (I and I_multi 36MHz:J1218-0705, Red:J1143-0022; their
-    #     rows are in the elevation file).
-    # tenmin_v_size_limits_20261225.csv - R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-
-    #   STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION, answer 6 ("Yes", above): the 353 served V rows of the nine LSTs over the
-    #   limits of search_sublst.SIZE_ENVELOPE_V by the sizes recorded in the search of 2026-12-17, exactly the rows counted
-    #   for him, and 41 source keys (V 33, V_multi 8; the lost members of 6 of them that are not among the 353 have their own
-    #   entries above); each entry's cause 'envelope'. Matched to the staged builds as above. The search the limits need
-    #   (docs/specs/tenmin_switch.md, step V) measures every row again: one lost for another cause then refuses.
-    #   Six sources of the pages shown to him lose only some of their detections there, and a page's key is entered only when
-    #   its source loses all: 10-minute 32MHz:J1027+4812, 46MHz:J1347+2412, 78MHz:J0328+1157 and Red:J1050+2838 keep 1 of 2
-    #   (V and V_multi: no key), deep 23MHz:J2215+5134 keeps 3 of 4 (V, V_fsb, V_multi: no key). Deep 32MHz:J0548+4402 has 2
-    #   detections on the multiples pages and 1 is within the limits; its V_fsb and V_multi keys are entered, since that one
-    #   had left the served catalog before, by the bright-source table.
-    # Removals by the DEEP-OMISSION RULE get no entry: the gate approves them by rule (tenmin_removals.omission_by_rule).
+    # Committed CSV files (columns run,key,ruling[,cause] or run,key,ruling,item,cause; the path relative to exopipe/phase3/config), each
+    # pinned by its sha256: a file that differs refuses every switch (served_removals.file_entries). Deep:
+    #   elevation_exact_20261219       Gregg 2026-12-19 ("I approved all your recommendations re the sources removed and added."): 255 V
+    #                                  rows below 25 deg at the exact elevation of their frame's mid-time, and 8 sources
+    #   deep_table_removals_20261222   2026-12-22, answer 8 ("just remove them"): 176 sources that the bright-source tables remove
+    #   deep_v_size_limits_20261225    2026-12-25, answer 6 ("Yes", to the Stokes V size limits): 124 rows, 24 source keys
+    #   deep_table_removals_20261225   the same, answers 3 ("Fine I guess") and 4 ("Fine"): 691 rows of the tables, 142 source keys
+    #   deep_singles_accepted_20261225 the same, answer 1 ("Accept"): 1,012 detections that a test for single detections takes off the
+    #                                  main pages, and 738 source keys
+    # 10-minute, from Run_SLSTB as served since 2026-11-25 against the search made again for nine LSTs:
+    #   tenmin_envelope_20261219       2026-12-19 ("... My understanding is that allowed size constraints below 8-sigma. Sizes measured in
+    #                                  Stokes I can be applied to Stokes V."): 1,230 rows, 61 source keys
+    #   tenmin_search_tier_20261219    2026-12-19 ("... fine, go with your recommendation."): 92 rows of windows that the search-tier gate
+    #                                  (2x the cell median) refuses, 23 source keys
+    #   tenmin_row_line_20261219       "Both gates are approved and ratified for production": 52 rows, 10 source keys
+    #   tenmin_elevation_exact_20261219 2026-12-19: 290 rows below 25 deg at their window's own mid-time, 117 source keys
+    #   tenmin_items_20261222          2026-12-22, answers 1-4: 43 V rows whose S/N (34) or structure (9), measured again, differs; 3 V rows
+    #                                  that the search again does not find (the edge of the 25 deg mask cuts the island): J2110+4028,
+    #                                  J0106+3619, J0612+6209; J2054+3339; 49 rows below 25 deg; and their source keys
+    #   tenmin_v_size_limits_20261225  2026-12-25, answer 6: 353 V rows over the size limits, 41 source keys
     APPROVED_SERVED_REMOVALS_FILES = (
         ('approvals/elevation_exact_20261219.csv', '24291d468cb391cd74e99051b1b198310218f88a27d257d377c99572402037cf'),
         ('approvals/deep_table_removals_20261222.csv', '9a9927f12c6546081d07582feb610b6874366f871bd4312677073349920cb4d3'),
@@ -401,35 +310,6 @@ class catalog_conform(_Section):
         ('approvals/deep_table_removals_20261225.csv', 'bcce8a72031f2db1964cf646f8805bbc3715034b97a32e7fda1c7c3ae85ad3f7'),
         ('approvals/tenmin_v_size_limits_20261225.csv', '48e67e615f4d6cc6622dbd51f03c683272fb678e64f113dfbc8e284d65093ece'),
         ('approvals/deep_singles_accepted_20261225.csv', '4327ee2780bfe938103f2d4a2323586a40efa7a7f7750fd90abdba15e03f2965'))
-    # every ruling an entry may cite, and the ONE rule whose removals its entries approve: {ruling ID: the rule}; an entry
-    # under an ID that is not here refuses every switch of its tier (a mistyped ruling; the 10-minute tier's list is
-    # APPROVALS_REASON_CHECKED_TENMIN). An entry under a rule passes the gate only when the new version's record gives that
-    # rule as the removal's reason (served_removals.reason_failures: the deep
-    # judge-again's first rule, conform_check.JUDGE_AGAIN_ORDER) - for a source key, the reason of every served member it
-    # lost, none kept - so a removal by another rule (a table removal) never passes under it. 'per entry': each entry of
-    # the ruling records the one rule Gregg was shown for it (the column cause) and is checked against that; the causes that
-    # are no rule of the judge-again, 'singles' and 'detections': served_removals.OFF_PAGE.
-    # None (no ruling now): a ruling that approves its entries whatever removed them, e.g. detections no rule judges.
-    APPROVALS_REASON_CHECKED = {
-        'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED': 'table',         # the 7 rows' cause in the record he approved from
-        'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
-        'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
-            'per entry',
-        'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION':
-            'per entry'}
-    # the same for the 10-minute switch's entries (run SLSTB): {ruling ID: a cause of lib/serve/tenmin_removals.CAUSES} -
-    # an entry under it passes only when the removal's record (tenmin_removals.removal_reasons: the version's and its inputs'
-    # records of the removal) gives that rule; a source key, when one lost member is the rule's and every lost member is
-    # approved itself. 'per entry': as above, the cause one of tenmin_removals.CAUSES
-    APPROVALS_REASON_CHECKED_TENMIN = {
-        'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED': 'elevation',
-        'R-GREGG-20261219-ENVELOPE-SIZE-CUT-BELOW-8SIGMA-AND-ON-STOKES-V-APPROVED': 'envelope',
-        'R-GREGG-20261219-SEARCH-TIER-GATE-EXTENDED-TO-SERVED-10MIN-ROWS': 'search_tier',
-        'R-SANITY-3X-AND-ROWLINE-BOTH-STOKES-INDEPENDENT': 'row_line',
-        'R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS':
-            'per entry',
-        'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION':
-            'per entry'}
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',

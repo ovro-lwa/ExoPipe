@@ -87,9 +87,9 @@ class Model:
         return most(dets, rows), {pg for pg, ds in rows.items() if ds[0][0] == x[2]}, dets
 
     def under(self, served):
-        """({row: [labels apart that belong to it]}, [(row, a label at its position that stays apart, whether it is asked about)]), before
-        the first pass: the row's own label, or one found by its detections, is never replaced by one of its position; an earlier one of
-        real type is asked about when the row shows no other of real type"""
+        """({row: [labels apart that belong to it]}, [(row, a label at its position that stays apart)]), before the first pass: the
+        row's own label, or one found by its detections, is never replaced by one of its position; an earlier one of real type stays
+        apart when the row shows no other of real type"""
         out, found, beside = collections.defaultdict(list), collections.defaultdict(list), []
         for x in self.apart if self.first else ():
             by, at, _ = self.find(x, self.rows, served)
@@ -98,11 +98,11 @@ class Model:
         for row, xs in found.items():
             own = last([s for s in [self.show.get(row), *(x[0] for by, x in xs if by)] if s])
             for by, x in xs:
-                asked = own and real(x[0]) and not real(own)
-                if by or not own or not (asked if own[0] != 'both' and x[0][1] < own[1] else own[0] != 'gone'):
+                alone = own and real(x[0]) and not real(own)
+                if by or not own or not (alone if own[0] != 'both' and x[0][1] < own[1] else own[0] != 'gone'):
                     out[row].append(x)
                 else:
-                    beside.append((row, x, asked))
+                    beside.append((row, x))
         return out, beside
 
     def keep(self, xs):
@@ -113,13 +113,16 @@ class Model:
             if labels_in(x[0]) <= {k for s in [*self.show.values(), *(y[0] for y in rest)] for k in labels_in(s)}:
                 self.apart = rest
 
+    def others_in(self, row, dets, served):
+        """the detections of ``row`` that a version showed on a page row with none of ``dets``: another source's"""
+        return [d for d in row if d not in dets for m in (self, *served) for ds in m.rows.values() if d in ds and not set(ds) & set(dets)]
+
     def next(self, rows, served):
         """the version of ``rows`` after this one"""
         new, show = Model(rows), {pg: s for pg, s in self.show.items() if s}
         under, beside = self.under(served)
         on = {pg for pg in self.rows if most(self.rows[pg], rows)}
-        asked = [x for pg, x, a in beside if pg in on and a] + [
-            x for pg, xs in [*under.items(), *((pg, [x]) for pg, x, _a in beside)] if pg not in on for x in xs if real(x[0])]
+        asked = [x for pg, xs in [*under.items(), *((pg, [x]) for pg, x in beside)] if pg not in on for x in xs if real(x[0])]
         under = {pg: xs for pg, xs in under.items() if pg in on}
         for pg, more in under.items():
             show[pg] = last(([show[pg]] if pg in show else []) + [x[0] for x in more])
@@ -137,7 +140,7 @@ class Model:
             s, (by, at, dets) = x[0], self.find(x, rows, served)
             if any(x in more for more in under.values()):
                 continue
-            if s[0] == 'label' and len(by) == 1 and set(rows[min(by)]) <= set(dets) and all(
+            if s[0] == 'label' and len(by) == 1 and not self.others_in(rows[min(by)], dets, served) and all(
                     y[0] != 'both' and y[1] < s[1] for y in came.get(min(by), ())):
                 back[min(by)].append(s)
                 new.parts += others(s, dets, rows)

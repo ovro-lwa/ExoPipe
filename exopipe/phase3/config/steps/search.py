@@ -228,6 +228,9 @@ class search_detect(_Section):
                                                             # (lib/search/admitted.verify_master); the engine child reads
                                                             # EXOPIPE3_MASTER_HELD_18MHZ (deep_step.engine_env, frames deep_engine.child_env)
     RULED = {'EPHEMERIS_TIME': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
+             'DETECTION_FLOOR_SIGMA': ('R-I-FLOOR-7-ADOPTED-FOR-NOW', 'R-ROUND2-RATIFIED-PROCEED-FULL-HASTE'),     # I 7; V 5
+             'MSTRUCT_K': ('R-IVETO-POLICY-RATIFIED', 'R-I-FLOOR-7-ADOPTED-FOR-NOW',                      # Stokes I, k = 5
+                           'R-ROUND2-RATIFIED-PROCEED-FULL-HASTE'),                                       # and the V chain
              'SIZE_RULE': 'R-GREGG-20261022-ALL-APPROVED-SIZE-GATE-READMISSION-SUBAGENTS',
              'SIZE_ENVELOPE_V': (
                  'R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION',

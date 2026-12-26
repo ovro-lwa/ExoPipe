@@ -1261,7 +1261,8 @@ def _placed_judgements(raw, J, old_members, cat_dirs, given_on=None, parked=Fals
     return out, at, row_of, newest
 
 
-WAYS_OUT = ('Two ways out for each, on the reviewer\'s word: RETRACT it (append to that journal a line with action "retract", scope '
+WAYS_OUT = ('The ways out for each, on Gregg\'s word: APPROVE that it goes (an entry (run label, key, ruling ID) of catalog_conform.'
+            'APPROVED_SERVED_REMOVALS), RETRACT it (append to that journal a line with action "retract", scope '
             '"source" and the id above as source_id; the page itself has no such button), or MOVE it (label the page row it '
             'belongs to on the served page, then retract this one). Then run the step again')
 WAYS_OUT_CONFLICT = ('. A merge conflict is kept in %s beside that journal: to RETRACT it, append there a line with the id above as '
@@ -1270,7 +1271,7 @@ WAYS_OUT_CONFLICT = ('. A merge conflict is kept in %s beside that journal: to R
 
 
 def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', carried_from_run='', on_page=None,
-                     lines=None, append=False, since=0, old_catalogs=None, check=False, explain=None, given_on=None):
+                     lines=None, append=False, since=0, old_catalogs=None, check=False, explain=None, given_on=None, approved=()):
     """Carry the judgements of ``journal`` (judgements.jsonl, keyed by the OLD page ids) to the NEW identities by member
     detections - the existing carry rule (exopipe_ops deep_carry_judgements.py; the preview's carry_labels): ``old_members`` =
     {old page id: [detection dicts: cand_id, band, lst, date, ra, dec]} (the membership the judgements were made on, e.g.
@@ -1288,7 +1289,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     record of an old page; label_identity.conflict_settled against that page's final verdict) is carried like a judgement:
     its verdicts join those of the old pages reaching the same new identity, so the new identity is a CONFLICT again, its
     record listing every verdict - the ambiguity lasts until a reviewer judges the page, never dropped by a rebuild. With
-    ``old_catalogs`` (below) it follows the judgements of its id to their page row, and one that lists a real-type verdict and
+    ``old_catalogs`` (below) it follows the judgements of its id to their page row, and one that lists the verdict "real" and
     reaches no new detection refuses as such a judgement does.
     Writes out_dir/judgements.jsonl and out_dir/carry_report.csv (production's columns + new_identity_id).
     append=False: the SEED carry - it REFUSES a non-empty journal (the carry only seeds).
@@ -1304,12 +1305,13 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     (``given_on``, a function {id: record} -> {id: [detection]}), else of the one at its stored position (rows_at), and goes on from
     there by that row's detections; of a row's own and the so placed judgements the newest line of the journal is carried
     (carried_by_position names the id it was given under), the report names the others. One that fits no page row or more
-    than one is not carried: reported with the row(s) and the numbers. And no real-type judgement (REAL_VERDICTS) is
-    dropped: the seed carry REFUSES, nothing written, when one reaches no new detection for any reason. An append does so
+    than one is not carried: reported with the row(s) and the numbers. And no judgement "real" is dropped without Gregg's word
+    (``approved``: the ids, a page row's where it has one, that an approval lets go): the seed carry REFUSES, nothing written,
+    when one reaches no new detection for any reason. An append does so
     with ``check``: it writes nothing at all, and the switch runs it before it switches (serve.journals.sublst_carry_between);
     without it, after the switch, the append reports and counts it (real_unmatched). The refusal names the id the judgement
     was given under, its page row, why each of the row's detections left - ``explain``, a function [cand_id] -> {cand_id: why}
-    - and the two ways out."""
+    - and the ways out."""
     newdets = table_detections(new) if isinstance(new, str) else list(new)
     match = _Matcher(newdets)
     raw = lines if lines is not None else open(journal).read().splitlines()
@@ -1385,10 +1387,10 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
             with open(rp, newline='') as f:
                 done = {r['old_sources'] for r in csv.DictReader(f) if r['outcome'].startswith('old judgement')}
         unmatched = [s0 for s0 in sorted(touched_pages) if s0 in J and not reach[s0] and s0 not in done]
-    real_unmatched = [s0 for s0 in unmatched if J[s0].get('judge_confidence') in REAL_VERDICTS]
+    real_unmatched = [s0 for s0 in unmatched if J[s0].get('judge_confidence') == 'real' and s0 not in approved]
     lost_conf = [s0 for s0 in sorted(old_conf) if not reach[s0]]
-    real_conf = [s0 for s0 in lost_conf if s0 not in real_unmatched
-                 and any(v.get('judge_confidence') in REAL_VERDICTS for v in old_conf[s0].get('verdicts', []))]
+    real_conf = [s0 for s0 in lost_conf if s0 not in real_unmatched and s0 not in approved
+                 and any(v.get('judge_confidence') == 'real' for v in old_conf[s0].get('verdicts', []))]
 
     def why_unmatched(s0):
         rows_, near = at.get(s0, ([], {}))
@@ -1405,10 +1407,11 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     if (real_unmatched or real_conf) and old_catalogs is not None and (check or not append):
         dets = {s0: [d['cand_id'] for d in old_members.get(s0, [])] for s0 in real_unmatched + real_conf}
         left = explain(sorted(set(sum(dets.values(), [])))) if explain and any(dets.values()) else {}
-        raise StageRefusal('%d real-type judgement(s) of %s would be dropped, nothing written - REFUSING: %s. %s' % (
-            len(dets), journal, '; '.join('%s (%s): %s%s%s' % (
+        raise StageRefusal('%d judgement(s) "real" of %s would be dropped, nothing written - REFUSING: %s. %s' % (
+            len(dets), journal, '; '.join('%s (%s; the key of an approval %s:%s): %s%s%s' % (
                 newest.get(s0, s0), '|'.join(v.get('judge_confidence') or '' for v in old_conf[s0]['verdicts'])
-                if s0 in real_conf else J[s0]['judge_confidence'], why_unmatched(s0)[0], ''.join(
+                if s0 in real_conf else J[s0]['judge_confidence'], os.path.basename(os.path.dirname(journal)), s0,
+                why_unmatched(s0)[0], ''.join(
                     ' [%s %s: %s arcmin, %s sigma, probability of one source %s, of a chance coincidence %s]' % tuple(
                         c[k] for k in ('position_row', 'position_band', 'sep_arcmin', 'offset_sigma', 'p_one_source', 'p_chance'))
                     for c in why_unmatched(s0)[1] if c),
