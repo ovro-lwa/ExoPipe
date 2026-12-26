@@ -240,6 +240,22 @@ def _span(bands):
     return f'{bands[0][:-len("MHz")]}-{bands[-1][:-len("MHz")]} MHz'
 
 
+def _limit_above_value(h, beside, x):
+    """[the sentence on a value below the lower limit beside it], [] where the limit is not above the value: the source and mean
+    elevation of each, and whether the error of the value covers the difference.  The hour's record holds the elevation of the
+    limit's source and of the headline's first source (in ``x``, the low-band excess); of any other source it says so."""
+    value, limit, err = h['r_diff_60MHz_m'], beside['r_diff_60MHz_lower_m'], h['r_diff_60MHz_err_widened_jackknife_m']
+    if limit <= value:
+        return []
+    el = {beside['source']: beside['elevation_mean_deg'], x.get('source'): x.get('source_elevation_deg')}
+
+    def seen(n):
+        return esc(n) + (' (elevation not in the hour\'s record)' if el.get(n) is None else f' (mean elevation {el[n]:.0f} deg)')
+    return [f'<b>The value lies below this limit</b>: the value, {value:,.0f} m, is from {" and ".join(map(seen, h["sources"]))}, the limit, '
+            f'{limit:,.0f} m, from {seen(beside["source"])}; the error of the value, {err:,.0f} m, '
+            f'{"covers" if err >= limit - value else "does not cover"} the difference of {limit - value:,.0f} m.']
+
+
 def _values(item, rec, pop, CFG):
     """The section's text for an hour with a fit."""
     from exopipe.phase1 import diffractive_scale as ds
@@ -264,6 +280,7 @@ def _values(item, rec, pop, CFG):
         out.append(f'The error of the diffractive scale is more than {ds.LIMIT_BESIDE_ABOVE_ERROR:.0%} of its value, so the lower limit stands '
                    f'beside it: at 60 MHz at least {beside["r_diff_60MHz_lower_m"]:,.0f} m toward {esc(beside["source"])} '
                    f'({beside["r_diff_of_the_hour_confidence"]:.0%} confidence).')
+        out += _limit_above_value(h, beside, d['low_band_excess'])
     if not h['fit']:
         rec_file = next((p['file'] for p in d['products'] if p['class'] == 'peelqa_diffscale_record'), '')
         out.append(f'The reasons for each source are in <code>{esc(rec_file)}</code>.')

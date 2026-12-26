@@ -1577,9 +1577,54 @@ def test_the_email_of_a_value_with_a_large_error():
     html = mailed()
     assert ('The error of the diffractive scale is more than 50% of its value, so the lower limit stands beside it: at 60 MHz at least 11,640 m '
             'toward Cas A (95% confidence).') in html and 'A lower limit, not a measurement' not in html, html
+    assert 'lies below this limit' not in html, html                # (the value is 44,918 m)
     c = _row(html, 'subbands above 40 MHz')
     assert c[2] == plain[2] + '; &ge; 11,640 (extrapolated)' and c[3] == plain[3] + '; &ge; 29,100 (extrapolated)', c
     assert c[:2] + c[4:] == plain[:2] + plain[4:] and '&ge;' not in ''.join(_row(html, 'all subbands')), c
+
+
+def test_the_email_of_a_value_below_its_lower_limit():
+    """Review 2026-12-26: where the lower limit beside a value is above the value, the email says so, with the source and elevation of
+    each and whether the error of the value covers the difference.  On the real record of LST 08h 2024-12-24, through the block that
+    the hour record quotes from it."""
+    with open(os.path.join(ROOT, 'tests', 'fixtures', 'diffractive_scale_record_limit_above_value.json')) as f:
+        real = json.load(f)
+    root = tempfile.mkdtemp(dir=SCRATCH)
+    p = os.path.join(root, real['name'])
+    with open(p, 'w') as f:
+        json.dump(real['record'], f)
+    rec = copy.deepcopy(clean_hour().rec())
+    rec['diffractive_scale'].update(stages.product_values('diffractive_scale', p))
+    os.makedirs(os.path.join(root, LST, DATE))
+    h, x = rec['diffractive_scale']['headline'], rec['diffractive_scale']['low_band_excess']
+
+    def mailed():
+        with open(stages.hour_record_path(root, ITEM), 'w') as f:
+            json.dump(rec, f)
+        return _mail(root, _chain())
+    said = ('at 60 MHz at least 12,119 m toward Vir A (95% confidence). <b>The value lies below this limit</b>: the value, 8,717 m, is from Cas A '
+            '(mean elevation 13 deg), the limit, 12,119 m, from Vir A (mean elevation 31 deg); the error of the value, 6,727 m, covers the '
+            'difference of 3,402 m.')
+    html = mailed()
+    assert said in html and html.count('lies below this limit') == 1, html
+    # an error that does not cover the difference, by one meter
+    err, h['r_diff_60MHz_err_widened_jackknife_m'] = h['r_diff_60MHz_err_widened_jackknife_m'], 3401.0
+    html = mailed()
+    assert 'the error of the value, 3,401 m, does not cover the difference of 3,402 m.' in html and ' m, covers' not in html, html
+    h['r_diff_60MHz_err_widened_jackknife_m'] = err
+    # a value from two sources: the record holds the elevation of the first alone; and of none where it has no low-band excess
+    h['sources'] = ['Cas A', 'Tau A']
+    html = mailed()
+    assert ("is from Cas A (mean elevation 13 deg) and Tau A (elevation not in the hour's record), the limit, 12,119 m, from Vir A (mean "
+            'elevation 31 deg);') in html, html
+    h['sources'], x['source_elevation_deg'] = ['Cas A'], None
+    html = mailed()
+    assert "is from Cas A (elevation not in the hour's record), the limit, 12,119 m, from Vir A (mean elevation 31 deg);" in html, html
+    # a limit at or below the value: beside it as before, without the sentence
+    for limit in (h['r_diff_60MHz_m'], h['r_diff_60MHz_m'] - 1):
+        h['limit_beside_value']['r_diff_60MHz_lower_m'] = limit
+        html = mailed()
+        assert f'stands beside it: at 60 MHz at least {limit:,.0f} m toward Vir A' in html and 'lies below this limit' not in html, html
 
 
 def test_the_email_of_an_hour_with_a_lower_limit():
