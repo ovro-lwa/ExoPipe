@@ -274,6 +274,7 @@ class MncLookupFailed(SubbandRefusal):
 
 
 MNC_RECORD_KEYS = ('requested_mjd', 'data_timestamp_mjd', 'bad_correlator_numbers')
+MNC_PYTHON_KEY = 'mnc'         # site PYTHON key of the helper's interpreter: one with mnc and lwa_antpos that reaches the store
 MNC_HELPER_TIMEOUT_S = 600     # the helper takes ~5 s; an antenna-health store that accepts but never answers would hang setup
 
 
@@ -282,16 +283,34 @@ def mjd_from_ms_time(seconds):
     return float(seconds) / 86400.0
 
 
+def mnc_python():
+    """The MNC helper's interpreter, PYTHON['mnc'] of the site file (EXOPIPE3_SITE). Raises MncLookupFailed when the site
+    file cannot be loaded, does not name it, or names a program that is not on this host; there is no default."""
+    try:
+        from exopipe.phase3.config import CFG     # here, not at the top: Phase 3's configuration is needed for this only
+        python = CFG.site.PYTHON.get(MNC_PYTHON_KEY)
+    except Exception as e:
+        raise MncLookupFailed(f"the site file (EXOPIPE3_SITE={os.environ.get('EXOPIPE3_SITE')}) could not be read for the "
+                              f"MNC helper's interpreter: {type(e).__name__}: {e}") from e
+    if not python:
+        raise MncLookupFailed(f"no interpreter for the MNC helper: PYTHON[{MNC_PYTHON_KEY!r}] is not set in the site file "
+                              f"(EXOPIPE3_SITE={os.environ.get('EXOPIPE3_SITE')})")
+    if not (os.path.isfile(python) and os.access(python, os.X_OK)):
+        raise MncLookupFailed(f"the MNC helper's interpreter {python} (site PYTHON[{MNC_PYTHON_KEY!r}]) is not an executable "
+                              "file on this host")
+    return python
+
+
 def run_antenna_flagging(ms_path, context, script_dir, logger):
     """Flag the antennas that the MNC antenna-health record nearest the set's start time marks bad.
 
     Returns the lookup record: the set, the requested MJD (the set's start, OBSERVATION TIME_RANGE converted from MJD
     seconds), the matched health-record MJD, their gap in days (matched minus requested), and the bad correlator
-    numbers. Raises MncLookupFailed, naming the cause, when the set's start time cannot be read, when the helper is
-    missing, cannot be run, runs past MNC_HELPER_TIMEOUT_S, exits with an error (it does when an antenna name cannot be
-    mapped to a correlator) or prints no valid JSON record (a matched MJD that is not a finite number, a correlator that is
-    not an integer), or when the flag write fails. An empty bad-antenna list is a success only when it comes from a valid
-    record."""
+    numbers. Raises MncLookupFailed, naming the cause, when the set's start time cannot be read, when the helper or its
+    interpreter (mnc_python) is missing, when the helper cannot be run, runs past MNC_HELPER_TIMEOUT_S, exits with an error
+    (it does when an antenna name cannot be mapped to a correlator) or prints no valid JSON record (a matched MJD that is not a
+    finite number, a correlator that is not an integer), or when the flag write fails. An empty bad-antenna list is a success
+    only when it comes from a valid record."""
     name = os.path.basename(os.path.normpath(ms_path))
     try:
         with pt.table(os.path.join(ms_path, 'OBSERVATION'), ack=False) as t:
@@ -310,7 +329,7 @@ def run_antenna_flagging(ms_path, context, script_dir, logger):
             f"get_bad_antennas_mnc.py not found at {helper_script} — "
             "MNC bad-antenna query REFUSED (R-GC9)")
 
-    cmd = ['conda', 'run', '-n', 'development', 'python', helper_script, repr(obs_mjd)]
+    cmd = [mnc_python(), helper_script, repr(obs_mjd)]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=MNC_HELPER_TIMEOUT_S)
     except Exception as e:
