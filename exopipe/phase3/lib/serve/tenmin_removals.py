@@ -24,6 +24,10 @@ its tests) REFUSE: the match would be a guess.
 THE REMOVAL'S REASON (removal_reasons) - read from the records of the version's own inputs, never recomputed: for each served
 row the version no longer serves, in this order, the first record within the match radius of its search position in the
 same LST, window, band and Stokes:
+  'unexplained'    first of all, whatever other records lie there: the search job's gate ledger (below) has a row that passes the search
+                   and that neither the new catalog nor one of the next three records holds (_Records.held: the same S/N as written,
+                   within the radius). The served detection may be this one, and then it was lost without a rule: another row's veto
+                   must not hide it (the review of PR 343, 2026-12-26). Not where the search-tier gate refused the whole window;
   'elevation'      a row of the LST run's master_catalog_elevation_floor(_fitted).csv (the exact-elevation floors,
                    tier_sublst.elevation_floor / elevation_floor_fitted) or of the version's own deep_omission_floor.csv (the
                    below-floor list: the detections of an LST catalog taken in as it was, deep_omission.floor_list); else
@@ -38,14 +42,13 @@ same LST, window, band and Stokes:
                    (served_removals.KINDS);
   then the LST, band and Stokes's search job (catalog_sublst.SEARCH_DIR/<LST>_<band>_<S>/transients/Run_<label>):
   'search_tier'    its window refused by the search-tier gate (refusals/*_searchtier_excluded.csv, that Stokes);
-  'envelope'       the gate-ledger row (v_deep_ledger.csv; of the rows within the radius, the closest S/N) vetoed by the
+  'envelope'       the gate-ledger row (v_deep_ledger.csv; of the vetoed rows within the radius, the closest S/N) vetoed by the
                    envelope size rule (size_role 'gate'; veto axis-ratio or gaussfit-size);
   'row_line'       vetoed by the row-line veto;
   'measurement/<veto>' vetoed by the local S/N or the structure measurement (reject_local_snr, mstruct, mstruct_I) - the S/N or
                    the structure measured again differs;
-  'search_veto'    vetoed by another search veto (named); 'unexplained' - the ledger row passes, and no later record
-                   removes it;
-  'not_redetected' no gate-ledger row within the radius.
+  'search_veto'    vetoed by another search veto (named);
+  'not_redetected' no gate-ledger row within the radius, or only rows of other detections that the new catalog or a record holds.
 Every record lookup admits a record as the match does: within the radius of the served search position or of its catalog
 position, or within the pixels of the served search position on the band's master grid and PIXEL_CAP_RADII radii of it.
 Gate-ledger rows that tie as the record (same S/N difference, same distance) and give different reasons REFUSE. The mask's
@@ -120,6 +123,7 @@ RULES = {'exclusion': 'serve.EXCLUSION_GATE_TIERS', 'elevation': 'catalog_sublst
 PIXEL_CAP_RADII = 2.0
 FLUX_SIGMA = 3.0                # combined errors (peak / S/N of each, in quadrature)
 FLUX_FRACTION = 0.25            # of the larger peak, when an S/N is not finite and positive
+SAME_SNR = 0.0051               # sigma: a detection has the S/N of its gate-ledger row in every later file, both written with two decimals
 
 
 def radii(radius=None):
@@ -426,10 +430,10 @@ def _near(row, ra, dec, h, pix=None, pixels=0.0):
 
 
 def _nearest(row, cands, h, pix=None, pixels=0.0):
-    """The (arcmin, record) of ``cands`` [(ra, dec, record)] nearest ``row`` (search separation) of those _near it; None
+    """The (arcmin, record) of ``cands`` [(ra, dec, record, its S/N)] nearest ``row`` (search separation) of those _near it; None
     when none."""
     best = None
-    for ra, dec, rec in cands:
+    for ra, dec, rec, _snr in cands:
         t = _near(row, ra, dec, h, pix, pixels)
         if t is not None and (best is None or t[0] < best[0]):
             best = (t[0], rec)
@@ -456,8 +460,8 @@ def _below(r):
 
 class _Records:
     """The reason records, each file read once (only for the LSTs and jobs a lost row needs)."""
-    def __init__(self, run, ev, served_run=None):
-        self.run, self.ev, self._c, self.served_run = run, ev, {}, served_run
+    def __init__(self, run, ev, served_run=None, new=None):
+        self.run, self.ev, self._c, self.served_run, self.new = run, ev, {}, served_run, new
         self.dropped_cand = {}          # {record label of dropped(): the dropped cand_id}
         self.vetoed_by = {}             # {record label of rejected(): the cause of its veto}
 
@@ -542,11 +546,12 @@ class _Records:
                     for r in SR._rows(p, ('cand_id', 'lst', 'date', 'band', 'stokes')):
                         ra, dec = _pos(r, f'{p} {r["cand_id"]}')
                         out[(r['lst'], r['date'], r['band'], r['stokes'])].append(
-                            (ra, dec, f'{name} {r["cand_id"]} {r.get("window_elevation_deg", "")} deg'.strip()))
+                            (ra, dec, f'{name} {r["cand_id"]} {r.get("window_elevation_deg", "")} deg'.strip(), r.get('snr')))
             for r in self.below_floor():
                 if r['lst'] == lst:
                     ra, dec = _pos(r, f'{BELOW_FLOOR} {r["cand_id"]}')
-                    out[(r['lst'], r['date'], r['band'], r['stokes'])].append((ra, dec, _below(r)))
+                    snr = (self.lst_catalog(lst).get(r['cand_id']) or (None,) * 7)[6]       # the list has none
+                    out[(r['lst'], r['date'], r['band'], r['stokes'])].append((ra, dec, _below(r), snr))
             return out
         return self._memo(('elev', lst), f)
 
@@ -572,7 +577,7 @@ class _Records:
                                   f'{self.ev.lst_run(r["lst"])} does not hold - its position is unknown')
                 label = f'{DROPPED} {c} ({r["why"]})'
                 self.dropped_cand[label] = c
-                out[x[:4]].append((x[4], x[5], label))
+                out[x[:4]].append((x[4], x[5], label, x[6]))
             return out
         return self._memo('dropped', f)
 
@@ -585,10 +590,21 @@ class _Records:
                 for r in SR._rows(p, ('veto', 'cell', 'subband', 'stokes', 'ra_deg', 'dec_deg', 'cand_id')):
                     L, label = r['cell'].split('_')[0], f'{REJECTED} {r["cand_id"]}: {r["veto"][:120]}'
                     out[(L, _window(r['cand_id']), r['subband'], r['stokes'])].append(
-                        (_float(r['ra_deg'], p), _float(r['dec_deg'], p), label))
+                        (_float(r['ra_deg'], p), _float(r['dec_deg'], p), label, r.get('snr')))
                     self.vetoed_by[label] = SR.KINDS.get(reason_kind(r['veto'], 'sublst', truncated=True)[0], SR.UNEXPLAINED)
             return out
         return self._memo(('rej', lst), f)
+
+    def held(self, cell):
+        """[(ra, dec, S/N)] of the ``cell`` (LST, window, band, Stokes): the rows of the new catalog, at their search and their catalog
+        position, and the detections that a later step removed with a record (floor_records, dropped, rejected)."""
+        def f():
+            out = collections.defaultdict(list)
+            for r in (catalog_rows(self.run) if self.new is None else self.new).values():
+                out[r[:4]] += [(*p, r[6]) for p in (r[4:6], r[7:9])]
+            return out
+        return self._memo('new', f).get(cell, []) + [(ra, dec, snr) for records in (
+            self.floor_records(cell[0]), self.dropped(), self.rejected(cell[0])) for ra, dec, _record, snr in records.get(cell, ())]
 
     def job(self, lst, band, S):
         def f():
@@ -609,19 +625,32 @@ class _Records:
         return self._memo(('job', lst, band, S), f)
 
 
-def _ledger_reason(row, led, rows, h, pix=None, pixels=0.0):
+def _ledger_near(row, led, rows, h, pix=None, pixels=0.0):
+    """[(S/N difference, arcmin, gate-ledger row)] of the ledger ``led``'s ``rows`` {window: [row]} _near the served ``row``."""
     near = []
     for g in rows.get(row[1], ()):
         t = _near(row, _float(g['ra'], led), _float(g['dec'], led), h, pix, pixels)
         if t is not None:
-            d = t[0]
-            try:
-                ds = abs(float(g['snr']) - float(row[6]))
-            except (TypeError, ValueError):
-                ds = float('inf')
-            near.append((ds, d, g))
+            ds = abs(_finite(g['snr']) - _finite(row[6]))
+            near.append((ds if ds == ds else float('inf'), t[0], g))
+    return near
+
+
+def _lost_pass(near, held, h):
+    """(arcmin, row) of the nearest gate-ledger row of ``near`` (_ledger_near) that passes the search and that ``held`` (_Records.held) does
+    not have, with its S/N as written, within ``h`` arcmin; None when there is none."""
+    lost = [(d, g) for _ds, d, g in near if g['final'] == '1' and not any(
+        abs(_finite(snr) - _finite(g['snr'])) < SAME_SNR and _sep_or_inf(ra, dec, float(g['ra']), float(g['dec'])) <= h for ra, dec, snr in held)]
+    return min(lost, key=lambda x: x[0]) if lost else None
+
+
+def _ledger_reason(row, led, near, h):
+    """(rule, detail) of the served ``row`` by the vetoed rows of ``near`` (_ledger_near); one that passes is another detection's here
+    (_lost_pass has asked)."""
+    others, near = len(near), [t for t in near if t[2]['final'] != '1']
     if not near:
-        return 'not_redetected', f'no {LEDGER} row of window {row[1]} within {h:g} arcmin'
+        return 'not_redetected', f'no {LEDGER} row of window {row[1]} within {h:g} arcmin' + (
+            f' but {others} of other detections, which the new catalog or a record holds' if others else '')
     best = min((t[0], t[1]) for t in near)
     tied = [t for t in near if (t[0], t[1]) == best]
     got = [_ledger_class(t[1], t[2]) for t in tied]
@@ -633,11 +662,9 @@ def _ledger_reason(row, led, rows, h, pix=None, pixels=0.0):
 
 
 def _ledger_class(d, g):
-    """(rule, detail) of the gate-ledger row ``g`` at ``d`` arcmin from the served row."""
+    """(rule, detail) of the vetoed gate-ledger row ``g`` at ``d`` arcmin from the served row."""
     v, role = g.get('veto_reason') or '', (g.get('size_role') or '').split(':')[0]
     what = f'{LEDGER} row at {d:.2f} arcmin, S/N {g["snr"]}'
-    if g['final'] == '1':
-        return 'unexplained', f'{what} passes the search; no later record removes it'
     if role == 'gate' and v in ENVELOPE_VETOES:
         return 'envelope', f'{what}: {v} (size verdict {g.get("size_verdict", "")})'
     if v == 'row-line':
@@ -647,16 +674,16 @@ def _ledger_class(d, g):
     return 'search_veto', f'{what}: {v or "(no veto named)"}'
 
 
-def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, served_run=None, pixels=0.0, floor=None):
+def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, served_run=None, pixels=0.0, floor=None, new=None):
     """{served cand_id: (cause, detail)} of the rows ``lost`` (served cand_ids; ``served``: catalog_rows of the served
     run ``served_run``) - the records of the version ``run`` and of its inputs (Evidence), in the module's order; a record
     is near a row as _near (``pixels`` on the band's grid). ``dropped`` (a dict, when given) receives {served cand_id: the
     cand_id of its deep_omission_dropped.csv row} of the 'deep_omission' reasons. ``floor``: the mask's elevation floor
-    (deg; catalog_sublst.ELEV_FLOOR_DEG)."""
+    (deg; catalog_sublst.ELEV_FLOOR_DEG). ``new``: catalog_rows(run), read when not given."""
     if floor is None:
         from exopipe.phase3.config import CFG
         floor = float(CFG.catalog_sublst.ELEV_FLOOR_DEG)
-    rec, out = _Records(run, evidence or Evidence(), served_run), {}
+    rec, out = _Records(run, evidence or Evidence(), served_run, new), {}
     for c in sorted(lost):
         row = served.get(c)
         if row is None:                 # a selected_all.csv row the served master_catalog.csv lacks: no position
@@ -665,6 +692,13 @@ def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, serv
         L, w, band, S = row[:4]
         h = radius[band]
         pix = rec.ev.grid(L, band) if pixels > 0 else None
+        job = rec.job(L, band, S)
+        near = _ledger_near(row, job[0], job[1], h, pix, pixels) if job and (w, S) not in job[2] else []
+        passed = _lost_pass(near, rec.held(row[:4]), h) if near else None
+        if passed:
+            out[c] = ('unexplained', f'{LEDGER} row at {passed[0]:.2f} arcmin, S/N {passed[1]["snr"]} passes the search; neither the new '
+                                     'catalog nor a record of a later step holds it')
+            continue
         hit = _nearest(row, rec.floor_records(L).get(row[:4], ()), h, pix, pixels)
         if hit:
             out[c] = ('elevation', f'{hit[1]} at {hit[0]:.2f} arcmin')
@@ -688,15 +722,13 @@ def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, serv
         if hit:
             out[c] = (rec.vetoed_by[hit[1]], f'{hit[1]} at {hit[0]:.2f} arcmin')
             continue
-        job = rec.job(L, band, S)
         if job is None:
             out[c] = ('unexplained', f'no search job with a gate ledger at {rec.ev.search_job(L, band, S)}')
             continue
-        led, rows, excl = job
-        if (w, S) in excl:
-            out[c] = ('search_tier', excl[(w, S)])
+        if (w, S) in job[2]:
+            out[c] = ('search_tier', job[2][(w, S)])
             continue
-        out[c] = _ledger_reason(row, led, rows, h, pix, pixels)
+        out[c] = _ledger_reason(row, job[0], near, h)
     return out
 
 
@@ -731,7 +763,7 @@ def matched(served, new, rows, nrows, radius=None, evidence=None, only=None):
     def gone():
         dropped, om = {}, BuildOmission(run)
         lost = [c for c in (rows if only is None else only) if c not in here and not excluded(c)]
-        why = removal_reasons(lost, rows, run, rad, ev, dropped=dropped, served_run=served['run'], pixels=px)
+        why = removal_reasons(lost, rows, run, rad, ev, dropped=dropped, served_run=served['run'], pixels=px, new=nrows)
         for c in [c for c in why if why[c][0] == 'deep_omission']:
             ok, w = om.omitted(dropped.get(c))
             why[c] = why[c] if ok else (SR.UNEXPLAINED, f'{why[c][1]}, but {w}')

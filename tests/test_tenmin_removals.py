@@ -831,7 +831,7 @@ def reasons_world(d):
         dict(date='2025-04-01T03', ra=103.0, dec=30.0, snr=6.4, final=0, veto_reason='row-line'),
         dict(date='2025-04-01T07', ra=107.03, dec=30.0, snr=6.0, final=0, veto_reason='gaussfit-size',
              size_role='gate:envelope', size_verdict='gaussfit-size'),
-        dict(date='2025-04-01T07', ra=107.0, dec=30.0, snr=9.0, final=1, veto_reason=''),   # nearer, but the S/N decides
+        dict(date='2025-04-01T07', ra=107.0, dec=30.0, snr=9.0, final=0, veto_reason='row-line'),   # nearer, but the S/N decides
         dict(date='2025-04-01T08', ra=108.0, dec=30.0, snr=6.6, final=0, veto_reason='row-line'),
         dict(date='2025-04-01T09', ra=109.0, dec=30.0, snr=5.1, final=0, veto_reason='reject_local_snr'),
         dict(date='2025-04-01T10', ra=110.0, dec=30.0, snr=6.5, final=0, veto_reason='sanity'),
@@ -916,6 +916,64 @@ def test_ledger_tie_refuses():
                                                                               snr=7.1, dec=20.05)])
     S = f'{d}/Run_SLSTB'
     assert TR.removal_reasons([LOST], TR.catalog_rows(S), N, RAD, evidence(d), served_run=S)[LOST][0] == 'envelope'
+
+
+def test_neighbor_hides_no_loss():
+    """A gate-ledger row that passes the search and is in no later file: the detection may be that one, lost without a rule, and no neighbor's
+    record hides it (the review of PR 343: at 55 MHz S/N 9.0 served, S/N 8.2 passing 0.3 arcmin away, S/N 9.05 vetoed 4.7 arcmin away)."""
+    d, rad, P, O = fresh('neighbor'), {'55MHz': 6.5}, 'V1_13h_2025-04-01T02_55MHz_0001', 'V1_13h_2025-04-01T02_55MHz_0002'
+    at = lambda m: 20.0 + m / 60                                                                            # noqa: E731
+    S = make_run(f'{d}/Run_SLSTB', [mc_row(P, 110.0, 20.0, snr='9.0')], {})
+    pas, veto = led_row('', final=1, snr='8.20', dec=at(0.3)), led_row('gaussfit-size', role='gate:envelope', snr='9.05', dec=at(-4.7))
+    LF = 'lst_13h/master_catalog_elevation_floor.csv'
+
+    def why(ledger, new=(), floor=(), rej=(), drop=(), listed=(), lst=None, excluded=False):
+        N = make_run(f'{d}/new', list(new), {})
+        write_csv(f'{d}/lst_13h/master_catalog.csv', MC_COLS, drop or listed if lst is None else lst)
+        write_csv(f'{N}/deep_omission_floor.csv', BF_COLS, [dict(r, elevation_deg='24.9', elevation_peak_deg='24.8') for r in listed])
+        write_csv(f'{N}/deep_omission_dropped.csv', ['kind', 'lst', 'stokes', 'band', 'cand_id', 'why'], [
+            dict(kind='member', lst='13h', stokes='V', band='55MHz', cand_id=r['cand_id'], why='omitted') for r in drop])
+        write_csv(f'{d}/jobs/13h_55MHz_V/v_deep_ledger.csv', LED_COLS, ledger)
+        write_csv(f'{d}/jobs/13h_55MHz_V/refusals/13h_55MHz{TR.SEARCHTIER}', None, [
+            ['13h', '55MHz', '2025-04-01T02', 'V', '0.9', '0.5', 'ratio2xmedian', 'utc']][:excluded], header=False)
+        write_csv(f'{d}/{LF}', MC_COLS + ['window_elevation_deg'], [dict(r, window_elevation_deg='24.9') for r in floor])
+        write_csv(f'{d}/lst_13h/rejected.csv', REJ_COLS, [dict(veto=VETO['table'], cell='13h_55MHz', subband='55MHz', stokes='V', cand_id=c, snr=s,
+                                                                         ra_deg=110.0, dec_deg=at(m)) for c, s, m in rej])
+        return TR.removal_reasons([P], TR.catalog_rows(S), N, rad, evidence(d), served_run=S)[P]
+    lost = ('unexplained', 'v_deep_ledger.csv row at 0.30 arcmin, S/N 8.20 passes the search; neither the new catalog nor a record of a later step holds it')
+    env = ('envelope', 'v_deep_ledger.csv row at 4.70 arcmin, S/N 9.05: gaussfit-size (size verdict gaussfit-size)')
+    other = lambda snr='8.20', m=0.3, **k: mc_row(O, k.pop('ra', 110.0), at(m), snr=snr)                     # noqa: E731
+    # the review's case, whichever row comes first; then with a neighbor's record of a later step
+    assert why([pas, veto]) == lost and why([veto, pas]) == lost and why([pas]) == lost, why([pas, veto])
+    assert why([pas, veto], floor=[other('9.05', -4.7)]) == lost and why([pas, veto], rej=[(O, '9.05', -4.7)]) == lost \
+        and why([pas, veto], drop=[other('9.05', -4.7)]) == lost and why([pas, veto], listed=[other('9.05', -4.7)]) == lost
+    # its mirror: the passing row is another detection, which the new catalog holds, and the vetoed row the served one
+    assert why([pas, veto], [other()]) == env and why([veto]) == env, why([pas, veto], [other()])
+    # ... or which a later step removed with a record: the nearest record decides, as before
+    assert why([pas, veto], floor=[other()])[0] == 'elevation' and why([pas, veto], rej=[(O, '8.20', 0.3)])[0] == 'table' \
+        and why([pas, veto], drop=[other()])[0] == 'deep_omission' and why([pas, veto], listed=[other()])[0] == 'elevation'
+    assert why([pas, veto], listed=[other()], lst=()) == lost                   # the below-floor list has no S/N: the LST run's catalog gives it
+    # held means: this S/N as written, within the radius, in this window, band and Stokes
+    near = [other('8.21'), other(m=7.0), dict(other(), date='2025-04-01T03'), dict(other(), stokes='I'), dict(other(), band='59MHz')]
+    assert [why([pas, veto], [r]) for r in near] == [lost] * 5
+    assert why([pas, veto], [dict(other(), peak_dec=at(7.0))]) == env          # by its search or its catalog position
+    # no vetoed row beside the other detection's: not found again, which no rule covers
+    got = why([pas], [other()])
+    assert got == ('not_redetected', 'no v_deep_ledger.csv row of window 2025-04-01T02 within 6.5 arcmin but 1 of other detections, which the new '
+                                     'catalog or a record holds') and 'not_redetected' not in TR.RULES, got
+    # a passing row beyond the radius, or in a window that the search tier refused whole: not asked
+    assert why([led_row('', final=1, snr='8.20', dec=at(7.0)), veto]) == env and why([pas, veto], excluded=True)[0] == 'search_tier'
+    # the whole gate (23 MHz, radius 14.06 arcmin): refused, named; without the passing row, passed; so too when the passing row is in the
+    # new catalog and no match for its peak flux (1.8 pixels = 27 arcmin away, S/N 30 against 7)
+    led = [led_row('', final=1, snr='8.20', dec=at(0.3)), led_row('gaussfit-size', role='gate:envelope', snr='7.05', dec=at(-4.7))]
+    d2, N = review_world('neighbor2', ledger=led)
+    out, _ = run_gate(d2, (), N)
+    assert isinstance(out, str) and '1 losses without an approved rule' in out and f': {LOST} (23MHz): unexplained - ' in out, out
+    far = 20.0 + 1.8 / GRID_PX
+    for name, new, more in (('neighbor3', (), []), ('neighbor4', [mc_row(N42, 110.0, far, snr='30.0')], [led_row('', final=1, snr='30.0', dec=far)])):
+        d2, N = review_world(name, new, led[1:] + more)
+        out, _ = run_gate(d2, (), N)
+        assert out[0] is True and losses(d2)[('V', LOST)]['cause'] == 'envelope', (name, out)
 
 
 def test_search_floor():
@@ -1860,7 +1918,7 @@ def test_run_through():
 def main():
     tests = [test_match, test_second_pass, test_pixel_route_hides_nothing, test_equal_cand_id_ambiguity, test_gate_boundaries, test_gate,
              test_each_cause, test_no_cause, test_deep_omission, test_multiples_page, test_real_labels, test_multi_pages_are_no_retired_fork,
-             test_reasons, test_below_floor_list, test_ledger_tie_refuses, test_search_floor, test_mask_elevation, test_switch,
+             test_reasons, test_below_floor_list, test_ledger_tie_refuses, test_neighbor_hides_no_loss, test_search_floor, test_mask_elevation, test_switch,
              test_omission_record, test_tier_rules_keep, test_tier_rule3_keep, test_served_test_keep_wrap, test_why_left,
              test_runner_gates_and_census, test_runner_merge, test_runner_below_floor, test_run_through]
     assert {t.__name__ for t in tests} == {n for n in globals() if n.startswith('test_')}, 'a test is not listed'
