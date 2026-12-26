@@ -13,9 +13,9 @@ WHAT REFUSES
   1. a split window, unless no two of its groups can be one source: two groups that hold two detections of one image (window
      and band) more than half a beam apart are kept apart by the grouping's own limit (grouping._SameWindow). Those
      windows are counted (kept_apart);
-  2. a night's append (mode 'incremental') refuses only for the windows it adds. The groups of an earlier window do not
-     change in an append, so an earlier split window would stop every later hour, and none of them could mend it. It is recorded;
-     the next grouping of all nights refuses it;
+  2. a night's append (mode 'incremental') refuses only for the windows it adds. An append keeps the identities of the earlier
+     windows and seldom joins their groups, so an earlier split window would stop every later hour, and hardly any could mend
+     it. It is recorded; the next grouping of all nights refuses it;
   3. a grouping of at least KNOWN_SOURCE_ALL_NIGHTS (LST hour, night) pairs that is not an append and has no tested window: the
      test itself has failed (a wrong list, wrong positions, lost detections).
 
