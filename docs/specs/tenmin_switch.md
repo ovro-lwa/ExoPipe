@@ -466,7 +466,10 @@ nothing else has to be pointed at the new table.
 grouping of Stokes I with one more step. The design of 2026-10-26 lets a group hold one source per 10-minute window, so the bands
 of one window that came apart in the identity step stay apart. Now two finished groups that hold the same window may join as well,
 by the same test (probability of at least 0.85, at most 4 combined position errors apart), unless they hold two detections of one
-image more than half a beam apart. It only joins whole groups, and identities do not change. Stokes V does not run it.
+image more than half a beam apart. It only joins whole groups, and identities do not change. Stokes V does not run it. Once a join
+of this step has grown a group, the step also joins groups that share no window, when they now pass that same test. On the
+detections measured for the pull request, 10-minute Stokes I has 32,072 groups without such joins and 31,992 with them; deep Stokes
+I has 8,242 and 8,237.
 
 - The saved Stokes I state changes its format, to `exopipe3-grouping-state-3`. Code with the step refuses to append to, or to audit
   from, a state made without it, and names the mode 'regroup'; code from before the step refuses the new state. This step 7 makes the
@@ -884,6 +887,11 @@ day and the nights before the first audited one. No check is relaxed. Until then
 The below-floor list is made once at the switch and once more by that pull request, because the audit changes the night
 directories it is made of.
 
+The same-window step adds a condition for that pull request. The regroup of step 7 makes a grouping in the new format, but an audit
+that reaches back to a night appended before the regroup starts from the grouping saved before that night, which has the old format.
+It still refuses, with the word 'regroup', and another regroup does not help it. Starting the first audit from a new grouping, as
+above, removes the cause, because that grouping is made with the step.
+
 ## Interruption and return
 
 - Before step 4: remove the STOP file and restart the old feeder. Nothing has changed.
@@ -933,3 +941,17 @@ source that disappears stays on disk and is no longer linked. The legacy launche
    Per-hour serve steps end not-allowed today in any case.
 3. Whether 13h runs with more workers if the fallback of step 5 is needed for it. That would save about 5 h (estimate), but
    the settings would then differ from the staged build's.
+
+## After step 12
+
+Small changes held back until step 12 is done. The second and third are in a module that the catalog stages record, so a change
+before that would void the staged builds of step 5 (condition "Code"). The first is not in such a module. It waits with them, so that
+no code changes for a message alone while the switch runs.
+
+1. `lib/catalog/incremental_sublst.py`, the refusal of a night whose grouping run did not end: give the reason before the long
+   paths, so that the one line an audit prints on the screen shows the word 'regroup'.
+2. `lib/catalog/grouping.py`, the docstring of the same-window step: say that groups without a shared window join as well once a join
+   of the step has grown one of them.
+3. `lib/catalog/grouping.py`, the refusal of a state made with the other setting: for the deep tier, name the one production command
+   that makes the state anew, `catalog:deep:rejudge`, an all-nights pass with a new state. The mode 'regroup' that the text names
+   has no allowed production command there.
