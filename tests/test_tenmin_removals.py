@@ -20,7 +20,9 @@
 Run: python3 tests/test_tenmin_removals.py, or pytest. Scratch under tempfile.gettempdir() (TMPDIR)."""
 import contextlib
 import csv
+import filecmp
 import hashlib
+import inspect
 import json
 import os
 import shutil
@@ -565,15 +567,15 @@ STEP = {                                 # the catalog step's records before the
 
 
 def step_record(d, cause, *rows, **words):
-    """The record of the LST that holds the catalog ``rows`` (mc_row) under ``cause`` (STEP; ``words``: other words, None: without that column), with its writer's
-    columns: the ghost gate's are its own (tier_sublst.GHOST_COLS), S/N there without its sign."""
+    """The record of the LST that holds the catalog ``rows`` (mc_row) under ``cause`` (STEP; ``words``: other words, None: without that
+    column), with its writer's columns: the ghost gate's are its own (tier_sublst.GHOST_COLS), S/N there without its sign."""
     from exopipe.phase3.lib.catalog.tier_sublst import GHOST_COLS
     f, say = STEP[cause]
     say = {k: v for k, v in {**say, **words}.items() if v is not None}
     if f == TR.GHOST_REMOVED:
         rows = [dict(cand_id=r['cand_id'], cell=f'{r["lst"]}_{r["date"].split("T")[0]}', subband=r['band'], stokes=r['stokes'], tier='10min',
                      ts=r['date'], snr=f'{abs(float(r["snr"])):.2f}', ra_deg=r['ra'], dec_deg=r['dec']) for r in rows]
-    write_csv(f'{d}/lst_13h/{f}', GHOST_COLS if f == TR.GHOST_REMOVED else [c for c in MC_COLS if 'peak' not in c] + list(say),
+    write_csv(f'{d}/lst_13h/{f}', [c for c in GHOST_COLS if words.get(c, '') is not None] if f == TR.GHOST_REMOVED else [c for c in MC_COLS if 'peak' not in c] + list(say),
               [dict(r, **say) for r in rows])
 
 
@@ -1050,14 +1052,25 @@ def test_catalog_records():
         assert got[0] == 'merge_refused', (later, got)
     assert why(('deep_search', [row(m=3.0)]), ('elevation', [row()]))[0] == 'deep_search'
     # tier rule 3: the gates that propagate, each night judged by the deep omission's table; no other gate, no night that it did not judge
-    for gate, note, cause in ((g, n, 'deep_search') for g in CFG.catalog_omission.PROPAGATE for n in ('OMIT', 'KEEP;OMIT', 'ABSENT')):
-        assert why(('deep_search', [row()]), deep_search_gate=gate, deep_omission=f'deep omission verdict {note}')[0] == cause, (gate, note)
+    for gate in CFG.catalog_omission.PROPAGATE:
+        for verdict in ('OMIT', 'KEEP;OMIT', 'ABSENT', 'ABSENT;OMIT', 'ABSENT;KEEP', 'KEEP', ''):          # ABSENT: nobody judged the night
+            got = why(('deep_search', [row()]), deep_search_gate=gate, deep_omission=f'deep omission verdict {verdict}')[0]
+            assert got == ('deep_search' if verdict in ('OMIT', 'KEEP;OMIT') else f'deep_search/{gate}'), (gate, verdict, got)
     for gate, note in (('stale_input', 'deep omission verdict OMIT'), ('extraction', 'deep omission: no row'), ('beam', 'deep omission: no row'),
-                       ('searchtier', "deep omission KEEP judged gates beam, not the pin's gate searchtier")):
+                       ('searchtier', "deep omission KEEP judged gates beam, not the pin's gate searchtier"), ('beam', 'OMIT'),
+                       ('beam', 'no deep omission verdict OMIT')):
         assert why(('deep_search', [row()]), deep_search_gate=gate, deep_omission=note)[0] == f'deep_search/{gate}', (gate, note)
     got = why(('deep_search', [row()]), deep_search_gate='beam', deep_omission=None)             # a build before that column
     assert got[0] == 'deep_search/beam' and 'beam, no deep_omission at' in got[1], got
     assert not {f'deep_search/{g}' for g in (*CFG.catalog_omission.PROPAGATE, 'stale_input', 'extraction')} & set(TR.RULES) and 'merge_refused' not in TR.RULES
+    # a row that does not say why has no rule, and a file without the column of its reason is not read
+    for c, (f, say) in STEP.items():
+        for col in (k for k in say if k != 'deep_omission'):
+            for blank in ('', ' '):
+                got = why((c, [row()]), **{col: blank})
+                assert got[0] == f'{c.split("/")[0]}/no {col}' and got[0] not in TR.RULES and f'no {col}' in got[1], (c, col, got)
+            said = refuses(why, (c, [row()]), **{col: None})
+            assert said and f'{f} has no column {col}' in said, (c, col, said)
     # the nights of the ghost rule: Gregg's word of 2026-11-04 for this tier, nights of the gate
     with patch((CFG.serve, 'SUBLST_GHOST_NIGHTS', ('2024-12-29',))):
         assert why(('ghost_track', [row()]))[0] == 'ghost_track/2024-12-28'
@@ -1066,60 +1079,170 @@ def test_catalog_records():
     # the files as the catalog step writes them (tier rules 3 and 4), and an LST without them
     from exopipe.phase3.lib.catalog import tier_sublst as TS
     from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
-    hdr, nights = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'snr'], ('2025-01-01', '2025-01-02', '2025-01-03', '2025-01-04')
+    hdr, nights = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'snr'], [f'2025-01-0{i}' for i in range(1, 7)]
     write_csv(f'{d}/lst_14h/master_catalog.csv', hdr, [mc_row(f'V1_14h_{n}T01_23MHz_0000', 110.0, 20.0) for n in nights])
-    write_csv(f'{d}/om.csv', OM_COLS, [dict(lst='14h', band='23MHz', night=nights[0], stokes='V', gates='beam', deep_attempt=TABLE_TAG, verdict='OMIT')])
-    with tier_rules_stub({('14h', nights[0], '23MHz', 'V'): 'beam', ('14h', nights[1], '23MHz', 'V'): 'stale_input'},
+    write_csv(f'{d}/om.csv', OM_COLS, [dict(lst='14h', band='23MHz', night=nights[i], stokes='V', gates='beam', deep_attempt=TABLE_TAG, verdict=v)
+                                       for i, v in ((0, 'OMIT'), (4, 'ABSENT'), (5, 'OMIT'), (5, 'ABSENT'))])
+    with tier_rules_stub({('14h', nights[1], '23MHz', 'V'): 'stale_input', **{('14h', nights[i], '23MHz', 'V'): 'beam' for i in (0, 4, 5)}},
                          flux={('14h', nights[2], '23MHz'): 'flux scale 23MHz 0.045 degenerate-flatDC, outside 0.33-3'}):
         TS.tier_rule3(f'{d}/lst_14h', d, kt=OK.KeepTable(f'{d}/om.csv'))
         TS.tier_rule4(f'{d}/lst_14h', d)
     rec = TR._Records(d, evidence(d))
     got = {cell[1]: rec.vetoed_by[x[0][2]] for f in STEP.values() for cell, x in rec.catalog_step('14h', f[0]).items()}
-    assert got == {f'{nights[0]}T01': 'deep_search', f'{nights[1]}T01': 'deep_search/stale_input', f'{nights[2]}T01': 'flux_scale'}, got
+    assert got == {f'{nights[i]}T01': c for i, c in ((0, 'deep_search'), (1, 'deep_search/stale_input'), (2, 'flux_scale'), (4, 'deep_search/beam'),
+                                                     (5, 'deep_search/beam'))}, got
     assert [rec.catalog_step('15h', name) for name, _why in TR.CATALOG_RECORDS] == [{}] * 4
+
+
+def published(run, cat):
+    """What the catalog's stage build writes last in ``cat`` and the pages step copies into ``run``: rejected.csv, detection_ts.csv."""
+    for at in (cat, run):
+        write_csv(f'{at}/rejected.csv', REJ_COLS, [])
+        write_csv(f'{at}/detection_ts.csv', ['cand_id', 'ts'], [dict(cand_id='c1', ts='2024-12-28T02:03:04')])
+
+
+def stage_records(cat, unit='13h_B', **times):
+    """The unit records of the catalog step's stages in ``cat``, with the fingerprints of the files as they are now; ``times`` {stage: (hour of
+    its start, of its end)}, else one after another (hours 1-2, 3-4, 5-6, 7-8). A stage at None has no record."""
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    for i, (stage, names) in enumerate(TR.LIST_STAGES):
+        p, t = record.record_path(cat, 'catalog', f'{unit}.{stage}'), times.get(stage.replace('-', '_'), (2 * i + 1, 2 * i + 2))
+        if t is None:
+            if os.path.exists(p):
+                os.remove(p)
+            continue
+        write(p, json.dumps(dict(unit=f'{unit}.{stage}', status='done', started=f'2026-12-20T{t[0]:02d}:00:00Z', finished=f'2026-12-20T{t[1]:02d}:00:00Z',
+                                 meta=dict(output_fingerprints=TS.output_fingerprints([f'{cat}/{n}' for n in names])))))
 
 
 def test_catalog_directory():
     """The catalog step's records are read in the LST's catalog directory: the published LST run, which the pages step writes, holds none
-    of them. Its rejected.csv is that directory's, byte for byte; with another one, or none, the gate refuses."""
+    of them. Its rejected.csv and detection_ts.csv are that directory's, byte for byte; with another one, or none, the gate refuses."""
     d, rad, w = fresh('catdir'), {'23MHz': 14.06}, '2024-12-28T02'
     P = f'V1_13h_{w}_23MHz_0001'
     row = mc_row(P, 110.0, 20.0, peak=0.9)
     S, U, run, cat = make_run(f'{d}/Run_SLSTB', [row], {}), make_run(f'{d}/new', [], {}), f'{d}/run_13h', f'{d}/lst_13h'
     ev = TR.Evidence(lambda L: f'{d}/run_{L}', evidence(d).search_job, evidence(d).grid, catalog_dir=lambda L: f'{d}/lst_{L}')
     why = lambda: TR.removal_reasons([P], TR.catalog_rows(S), U, rad, ev, served_run=S)[P]                  # noqa: E731
-    os.makedirs(run, exist_ok=True)
-    for at in (run, cat):
-        write_csv(f'{at}/rejected.csv', REJ_COLS, [])
     for c, (f, _say) in STEP.items():
         for other in STEP:
             step_record(d, other)
         step_record(d, c, row)
+        published(run, cat)
         assert not os.path.exists(f'{run}/{f}') and why()[0] == c, (c, why())
     step_record(d, 'ghost_track')
     for f in TR.ELEVATION_FILES:
         for g in TR.ELEVATION_FILES:
             write_csv(f'{cat}/{g}', MC_COLS + ['window_elevation_deg'], [dict(row, window_elevation_deg='24.9')] if g == f else [])
+        published(run, cat)
         assert why()[0] == 'elevation' and f in why()[1], (f, why())
-    # another build's catalog directory: the same size and another byte, no rejected.csv there, none in the run
-    text = open(f'{cat}/rejected.csv').read()
-    for at, new in ((cat, text[:-2] + '#' + text[-1:]), (cat, None), (run, None)):
-        for a in (run, cat):
-            with open(f'{a}/rejected.csv', 'w') as f:
-                f.write(text)
-        if new is None:
-            os.remove(f'{at}/rejected.csv')
-        else:
-            assert len(new) == len(text) and new != text
-            with open(f'{at}/rejected.csv', 'w') as f:
-                f.write(new)
-            os.utime(f'{at}/rejected.csv', (0, 0)); os.utime(f'{run}/rejected.csv', (0, 0))               # noqa: E702
-        said = refuses(why)
-        assert said and f'{cat} is not the build that the run was published from' in said, (at, new, said)
+    # another build's catalog directory: either file of the same size with another byte, absent there, absent in the run
+    for n in ('rejected.csv', 'detection_ts.csv'):
+        for at, other in ((cat, True), (cat, False), (run, False)):
+            published(run, cat)
+            text = open(f'{at}/{n}').read()
+            if other:
+                write(f'{at}/{n}', text[:-2] + '#' + text[-1:])
+                assert os.path.getsize(f'{run}/{n}') == os.path.getsize(f'{cat}/{n}')
+                for a in (run, cat):
+                    os.utime(f'{a}/{n}', (2e9, 2e9))
+            else:
+                os.remove(f'{at}/{n}')
+            said = refuses(why)
+            assert said and f'{cat} is not the build that the run was published from' in said and f'is not the {n} of the LST run' in said, (at, n, said)
     # production's directories; a caller's own LST directories hold both, unless it says where the records are
     c = CFG.catalog_sublst
     assert [TR.Evidence().catalog_dir(L) for L in ('13h', '19h')] == [f'{c.CAT_ROOT}/catalog_13h_{c.ARM}', f'{c.CAT_ROOT}/catalog_{c.ARM}']
     assert evidence(d).catalog_dir('13h') == cat != ev.lst_run('13h') == run
+
+
+def test_lists_of_one_build():
+    """The lists of removals are of the build that wrote rejected.csv: by the stages' records, and by the files' times only where a record
+    is missing."""
+    from exopipe.phase3.lib.catalog import tier_sublst as TS
+    d, w, ARM = fresh('onebuild'), '2024-12-28T02', CFG.catalog_sublst.ARM
+    P, run, cat, FLOOR = f'V1_13h_{w}_23MHz_0001', f'{d}/run_13h', f'{d}/lst_13h', TR.ELEVATION_FILES[0]
+    row = dict(mc_row(P, 110.0, 20.0, peak=0.9), window_elevation_deg='24.9')
+    lists = [n for _stage, names in TR.LIST_STAGES[:-1] for n in names]
+    assert sorted(lists) == sorted([*(f for f, _why in TR.CATALOG_RECORDS), *TR.ELEVATION_FILES])
+    order = [TS.STAGES.index(stage) for stage, _names in TR.LIST_STAGES]
+    assert order == sorted(order), TR.LIST_STAGES
+    for stage, names in TR.LIST_STAGES:                                  # the stage whose code names the file, and no other of them
+        code = ''.join(inspect.getsource(getattr(TS, f)) for f in ('st_' + stage.replace('-', '_'), *(('_build',) if stage == 'build' else ())))
+        assert [n for n in (*lists, 'rejected.csv') if n in code] == list(names), (stage, names)
+
+    def world(**times):
+        for c in STEP:
+            step_record(d, c)
+        for g in TR.ELEVATION_FILES:
+            write_csv(f'{cat}/{g}', MC_COLS + ['window_elevation_deg'], [row] if g == FLOOR else [])
+        published(run, cat)
+        stage_records(cat, f'13h_{ARM}', **times)
+    ev = TR.Evidence(lambda L: f'{d}/run_{L}', catalog_dir=lambda L: f'{d}/lst_{L}')
+    held = lambda: [x[2] for x in TR._Records(d, ev).floor_records('13h')[('13h', w, '23MHz', 'V')]]        # noqa: E731
+
+    def said(text):
+        why = refuses(held)
+        assert why and f'the catalog directory {cat} holds more than one build' in why and text in why, (text, why)
+    none, later, before = dict(merge=None, tier_rules=None, fitpos=None, build=None), (2e9, 2e9), (1e9, 1e9)
+    world()
+    assert held() == [f'{FLOOR} {P} 24.9 deg'], held()
+    for n in lists:                                                      # the records decide, not the times: a copy may be younger
+        os.utime(f'{cat}/{n}', later)
+    assert held() == [f'{FLOOR} {P} 24.9 deg'], held()
+    # a rebuild from a stage on, before the stage build: its lists match their record, the old rejected.csv is still there
+    for stage in ('merge', 'tier-rules', 'fitpos'):
+        world(**{stage.replace('-', '_'): (9, 10)})
+        assert filecmp.cmp(f'{run}/rejected.csv', f'{cat}/rejected.csv', shallow=False)
+        said(f'before 13h_{ARM}.{stage} finished')
+    world(merge=(9, 10))                                                 # and with a record in between that has no times
+    for stage in ('tier-rules', 'fitpos'):
+        p = f'{cat}/_records/catalog/13h_{ARM}.{stage}.json'
+        write(p, json.dumps({k: v for k, v in json.load(open(p)).items() if k not in ('started', 'finished')}))
+    said(f'before 13h_{ARM}.merge finished')
+    world(build=(6, 8))                                                  # began in the second in which the stage before it ended
+    assert held(), held()
+    # a file that is not the one its stage recorded: each list, rejected.csv; a list that is gone; a list that the record does not name
+    for n in (*lists, 'rejected.csv'):
+        world()
+        for at in (cat, run) if n == 'rejected.csv' else (cat,):
+            write(f'{at}/{n}', open(f'{at}/{n}').read() + '\n')
+        said(f'{n} is not the file that its stage')
+    for n in lists:
+        world()
+        os.remove(f'{cat}/{n}')
+        said(f'{n} is not the file that its stage')
+        stage_records(cat, f'13h_{ARM}')                                 # the stage recorded that it wrote none, and one is there
+        write_csv(f'{cat}/{n}', MC_COLS, [])
+        said(f'{n} is not the file that its stage')
+    # a stage that did not end, a record that cannot be read
+    for i, (stage, _names) in enumerate(TR.LIST_STAGES):
+        p = f'{cat}/_records/catalog/13h_{ARM}.{stage}.json'
+        world()
+        write(p, open(p).read().replace('"done"', '"running"'))
+        said(f'its stage {stage} is running, not done')
+        write(p, '{')
+        said(f'the record of its stage {stage} cannot be read')
+    # no record of the list's stage, or none of the stage build: a list newer than rejected.csv refuses, an older one is read
+    for missing in (none, dict(tier_rules=None), dict(build=None)):
+        world(**missing)
+        assert held() == [f'{FLOOR} {P} 24.9 deg'], (missing, held())
+        os.utime(f'{cat}/{FLOOR}', later)
+        said(f'{FLOOR} is newer than rejected.csv, and no record of the stages tier-rules and build ties the two')
+        os.utime(f'{cat}/{FLOOR}', before)
+        assert held() == [f'{FLOOR} {P} 24.9 deg'], (missing, held())
+    # a staged build, which is no published run's: no stage build and no rejected.csv yet; its own stages are still judged
+    ev = TR.Evidence(lambda L: f'{d}/lst_{L}')
+    world(build=None)
+    for n in ('rejected.csv', 'detection_ts.csv'):
+        os.remove(f'{cat}/{n}')
+    assert held() == [f'{FLOOR} {P} 24.9 deg'], held()
+    stage_records(cat, f'13h_{ARM}', build=None, tier_rules=(9, 10))
+    said(f'before 13h_{ARM}.tier-rules finished')
+    # the LST whose directory name has no LST: its records have
+    stage_records(f'{d}/lst_19h', f'19h_{ARM}', build=None, tier_rules=(9, 10))
+    assert f'before 19h_{ARM}.tier-rules finished' in (TR.lists_problem(f'{d}/lst_19h', '19h', True) or '')
 
 
 def test_search_floor():
@@ -1304,8 +1427,7 @@ def test_switch():
              (cc, 'APPROVED_SERVED_REMOVALS', ()), (cc, 'APPROVED_SERVED_REMOVALS_FILES', ()),
              (CFG.serve, 'SUBLST_REMOVALS_FILES', ()), (CFG.serve, 'SUBLST_REMOVALS_MATCH_ARCMIN', RAD), (TR, '_grid', grid), (TR, '_frame_header', frame_header)]
     cat = f'{d}/catalogs/catalog_13h_{CFG.catalog_sublst.ARM}'           # production's two directories of an LST, with one rejected.csv
-    for at in (cat, f'{d}/lst_13h'):
-        write_csv(f'{at}/rejected.csv', REJ_COLS, [])
+    published(f'{d}/lst_13h', cat)
     with patch(*stubs):
         dry = SB.removals_describe(plan)
         assert 'the switch REFUSES: 2 losses without' in dry[0] and LOST in dry[0], dry
@@ -1324,6 +1446,9 @@ def test_switch():
                                                                                                           u.reason)
         write_csv(f'{cat}/master_catalog_elevation_floor.csv', MC_COLS + ['window_elevation_deg'],
                   [dict(mc_row(LOST, 110.0, 20.0), window_elevation_deg='24.9')])
+        dry = SB.removals_describe(plan)                                 # the list is newer than rejected.csv: of a rebuild since
+        assert len(dry) == 1 and 'WOULD REFUSE THE SWITCH - ' in dry[0] and 'holds more than one build' in dry[0], dry
+        published(f'{d}/lst_13h', cat)
         os.rename(f'{cat}/rejected.csv', f'{cat}/r.csv')                 # another build's catalog directory
         dry = SB.removals_describe(plan)
         assert len(dry) == 1 and 'WOULD REFUSE THE SWITCH - ' in dry[0] and 'is not the build that the run was published from' in dry[0], dry
@@ -2072,7 +2197,7 @@ def test_run_through():
 def main():
     tests = [test_match, test_second_pass, test_pixel_route_hides_nothing, test_equal_cand_id_ambiguity, test_gate_boundaries, test_gate,
              test_each_cause, test_no_cause, test_deep_omission, test_multiples_page, test_real_labels, test_multi_pages_are_no_retired_fork,
-             test_reasons, test_below_floor_list, test_ledger_tie_refuses, test_neighbor_hides_no_loss, test_catalog_records, test_catalog_directory, test_search_floor, test_mask_elevation, test_switch,
+             test_reasons, test_below_floor_list, test_ledger_tie_refuses, test_neighbor_hides_no_loss, test_catalog_records, test_catalog_directory, test_lists_of_one_build, test_search_floor, test_mask_elevation, test_switch,
              test_omission_record, test_tier_rules_keep, test_tier_rule3_keep, test_served_test_keep_wrap, test_why_left,
              test_runner_gates_and_census, test_runner_merge, test_runner_below_floor, test_run_through]
     assert {t.__name__ for t in tests} == {n for n in globals() if n.startswith('test_')}, 'a test is not listed'
