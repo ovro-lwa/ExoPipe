@@ -180,7 +180,7 @@ def judged_again(W, rows):
 STACK, SIZE78, BELOW7 = SR.SINGLE_TESTS
 
 
-def tested(W, tests):
+def builder_records(W, tests):
     """The builder's records of the version ``W`` with ``tests`` {cand_id: (test, value)}: the sigma-stack test's (S/N, limit), the size
     test's best S/N, the 7 sigma test's best S/N; each detection its own source, by its cand_id."""
     for S in 'VI':
@@ -213,7 +213,7 @@ def version(lose=(), judged=(), tests=None, sources=None, **kw):
         (*s[:4], m) for s in keep for m in [[c for c in s[4] if c not in off]] if m or not s[4]]), **kw))
     if judged is not None:
         judged_again(W, judged)
-    tested(W, tests or {})
+    builder_records(W, tests or {})
     return W
 
 
