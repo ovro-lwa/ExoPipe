@@ -15,6 +15,7 @@ Asserts:
          cascade; --skip_dewarp checks the beam times instead.
 The beam model module (bdsf, h5py, the beam file on Lustre) is replaced by a stub, so this runs without cluster data.
 """
+import glob
 import logging
 import os
 import sys
@@ -120,6 +121,28 @@ def test_step_refuses(PC, tmp_path):
     assert not os.path.exists(PC._corrected_name(first))
     with pytest.raises(PC.BeamCorrectionRefused, match='41MHz: no image'):
         PC.correct_hour_at_middle(root, ['55MHz', '41MHz'], logging.getLogger('t'), max_workers=2)
+
+
+def test_an_empty_list_of_subbands_is_refused(PC, tmp_path):
+    root = str(tmp_path)
+    _hour(root, '55MHz')
+    with pytest.raises(PC.BeamCorrectionRefused, match='no subband named'):
+        PC.correct_hour_at_middle(root, [], logging.getLogger('t'), max_workers=2)
+    with pytest.raises(PC.BeamCorrectionRefused, match='no subband named'):
+        PC.check_beam_times(root, [])
+
+
+def test_the_unfinished_file_is_no_fits_name(PC, tmp_path, monkeypatch):
+    """While a corrected image is written, no '*.fits' pattern finds it: the name is changed when it is complete."""
+    src = next(iter(_hour(str(tmp_path), '55MHz')))
+    folder, before, seen, write = os.path.dirname(src), set(glob.glob(os.path.dirname(src) + '/*.fits')), [], fits.writeto
+
+    def spy(path, *a, **k):
+        write(path, *a, **k)
+        seen.append((os.path.basename(path), set(glob.glob(folder + '/*.fits')) - before))
+    monkeypatch.setattr(fits, 'writeto', spy)
+    out = PC._correct_at_middle(src)
+    assert seen == [(out + '.part', set())] and set(glob.glob(folder + '/*')) - before == {os.path.join(folder, out)}
 
 
 def _refused(PC, root, match):
