@@ -12,19 +12,17 @@ data-free, plain checks, runnable with python, under a minute. Each run works in
    catalog it cannot read the flag of;
 3. the version: the views stage removes every product of the fork from the snapshot, only from it, and refuses a link out of
    it, a subdirectory, and a publish that leaves the other main page on the fork's chain; the seal refuses a leftover;
-4. the served-removals gate: each lost source is judged once; one whose detections the main page shows stays (named, with every
-   detection it loses; one at 7 sigma or more, or without an S/N, refuses); one below 7 sigma leaves by the ruling; any other
-   refuses until an approval names it. Later publishes: the chain is the main catalog's own;
+4. the served-removals gate: a detection that only the former multiples chain showed leaves by the ruling when it is below 7 sigma;
+   one at 7 sigma or more, or without an S/N, needs a cause of its own. Later publishes: the chain is a sample of the main page;
 5. the registry: one change registers the main pages and takes the retired ones out of the registry, the registered and the
    pinned entries; the retired file keeps the entries that were served, through a stop after any one of the writes; it alone
    stops a retirement when it cannot be read; a page is retired only with its own main page;
 6. the two-port server: an old link (by path or by port) gets a page naming the successor and, for a source, where its
    detections were on the main page on the day of the record; a label posted to it is recorded nowhere;
-7. one deep publish of a scratch run end to end (convert, refused, approved, the way back by restore-pages, the next publish):
+7. one deep publish of a scratch run end to end (convert, refused, passed, the way back by restore-pages, the next publish):
    the old links' positions, the hub rows of the retired pages, both printed steps of the way back.
 """
 import argparse
-import copy
 import csv
 import io
 import json
@@ -37,7 +35,6 @@ from contextlib import redirect_stdout
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 TMP = tempfile.mkdtemp(prefix='exopipe3_tests_retired_multiples_')
-RULINGS = {'R-TEST': None}      # catalog_conform.APPROVALS_REASON_CHECKED of the tests' approvals: whatever made the loss
 
 from exopipe.phase3.config import CFG                                               # noqa: E402
 from exopipe.phase3.core.record import Refusal, Run                                  # noqa: E402
@@ -461,348 +458,84 @@ def test_version():
 # ------------------------------------------------------------------------------------------------------------------------
 
 
-def test_gate():
-    S = make_run(f'{TMP}/gate/served/Run_P3SX')
-    main_view(S)
-    W = make_run(f'{TMP}/gate/new/Run_P3SX')
-    main_view(W)
-    root = f'{TMP}/gate/root'
-    os.makedirs(f'{root}/Run_P3SX')
+def judged(U, *rows):
+    """The judge-again's report of the version ``U``: ``rows`` [(rule, cand_id)]."""
+    table(f'{U}/{SR.REASON_REPORT}', ['rule', 'cand_id'], [dict(zip(('rule', 'cand_id'), x)) for x in rows])
 
-    def gate(new, entries=()):
-        with patched((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], root)):
-            g = SR.gate(S, S, list(entries), 'P3SX', checked=RULINGS)
-            try:
-                return g(new)[1], g.lines
-            except Refusal as e:
-                return f'REFUSED {e}', getattr(g, 'lines', None)
-    why, _ = gate(W)
-    check('the seal refuses a version that still holds the fork', why.startswith('REFUSED') and 'products of the retired '
-          'multiples fork are in the version' in why, why)
-    stage(W, 'gate')
-    served, new = SR.read_state(S), SR.read_state(W)
-    plain = SR.compare(served, new)
-    res = SR.assess(served, new, {})
-    got = res['retired']
-    check('the retired sources by class, each once although two catalogs hold one of them: on the main page (same name, or its '
-          'detections under another), below 7 sigma, other', [(x['key'], x['page'], x['names']) for x in got['main']]
-          == [('I_multi/27MHz:J0005+0005', 'p8768', ['J0005+0005']), ('V_multi/23MHz:J0003+0004', 'p8766', ['J0003+0003']),
-              ('V_multi/Red:J0001+0001', 'p8766', ['J0001+0001'])]
-          and [x['key'] for x in got['below']] == ['I_multi/Green:J0050+0050']
-          and [x['key'] for x in got['other']] == ['I_multi/Green:J0060+0060'] and got['n_chain'] == 2
-          and res['n_sources'] == plain['n_sources'] - 1 == len(MAIN) + 5, (got, res['n_sources']))
-    check('... the detections that leave, each with its S/N, the page\'s name of its source and why; of a source that stays, '
-          'those at 7 sigma (exactly) or more, or without an S/N, refused', [
-              (x['cand_id'], x['snr'], x['key'], x['names'], x['refused']) for x in got['lost']] == [
-              ('IF_5', 6.0, 'I_multi/27MHz:J0005+0005', ['J0005+0005'], False),
-              ('IF_1', 5.5, 'I_multi/Green:J0050+0050', [], False), ('IF_2', 6.9, 'I_multi/Green:J0050+0050', [], False),
-              ('VF_1', 7.7, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], True),
-              ('VF_2', -7.0, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], True),
-              ('VF_3', -6.9, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], False),
-              ('VF_4', None, 'V_multi/23MHz:J0003+0004', ['J0003+0003'], True)]
-          and {x['how'] for x in got['lost']} == {'only the former multiples chain showed it'}, got['lost'])
-    check('... and the rows of the served main pages, both samples: V 1 in both, 2 in the main chain only, 1 in the multiples chain '
-          'only (its detection is on the page under another identity), all stay; I 1 in both and 1 main stay, 2 multiples leave',
-          got['rows'] == {'V': {'both': [1, 0], 'main': [2, 0], 'multiples': [1, 0]},
-                          'I': {'both': [1, 0], 'main': [1, 0], 'multiples': [0, 2]}}, got['rows'])
-    multi = 'views/source_catalogs_V_multi'
-    check('... what is left to approve: those detections as rows, the source with a detection at 7.0 sigma, its queue entry, and '
-          'the queue entry whose source is served nowhere', res['rows'] == {c: [multi] for c in ('VF_1', 'VF_2', 'VF_4')}
-          and [s['key'] for s in res['sources']] == ['I_multi/Green:J0060+0060'] and sorted(q['key'] for q in res['queues'])
-          == ['I_multi/Green:J0060+0060', 'I_multi/Green:J0070+0070'] and got['queues'] == 3,
-          (res['sources'], res['queues'], res['rows']))
-    why, _ = gate(W)
-    text = why.split('\n')
-    check('the gate refuses those losses, named', why.startswith('REFUSED') and all(any(l.startswith(x) and 'NOT APPROVED' in l
-          for l in text) for x in ('  source I_multi/Green:J0060+0060 ', '  queue queue_p3s3_I_multi.txt: source '
-                                   'I_multi/Green:J0060+0060 ', '  queue queue_p3s3_I_multi.txt: source I_multi/Green:J0070+0070 ',
-                                   f'  row VF_1 ({multi}) ', f'  row VF_2 ({multi}) ', f'  row VF_4 ({multi}) ')), why)
-    want = ('  former multiples chain, renamed: V_multi/23MHz:J0003+0004 is on page p8766 as J0003+0003',
-            '  former multiples chain, lost detection: VF_2 (-7.00 sigma, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
-            'only the former multiples chain showed it; refused unless approved',
-            '  former multiples chain, lost detection: VF_3 (-6.90 sigma, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
-            'only the former multiples chain showed it; below 7 sigma, leaves by the ruling',
-            '  former multiples chain, lost detection: VF_4 (no S/N, 23MHz) of V_multi/23MHz:J0003+0004, on the page as J0003+0003: '
-            'only the former multiples chain showed it; refused unless approved',
-            '  former multiples chain, lost detection: IF_1 (+5.50 sigma, Green) of I_multi/Green:J0050+0050: only the former '
-            'multiples chain showed it; below 7 sigma, leaves by the ruling',
-            '  former multiples chain, below 7 sigma: I_multi/Green:J0050+0050 leaves (2 detections, highest |S/N| 6.90)',
-            '  page p8768, its rows (one per identity over its bands, both samples of the served page): 4; 2 stay (one of their '
-            'detections is on the new page) and 2 leave; in both samples: 1 stay, 0 leave, main chain only: 1 stay, 0 leave, '
-            'multiples chain only: 0 stay, 2 leave')
-    check('... the report names the renamed source, every lost detection and every source that leaves', all(x in text for x in want)
-          and sum(l.startswith('  former multiples chain, renamed:') for l in text) == 1
-          and sum(l.startswith('  former multiples chain, lost detection:') for l in text) == 7
-          and any(l.startswith('  source I_multi/Green:J0060+0060 ') and 'the former multiples chain showed IF_3 +5.50 sigma, IF_4 +7.00 '
-                  'sigma (2 detections, highest |S/N| 7.00)' in l for l in text), [x for x in want if x not in text] or why)
-    check('... and counts them: 5 sources, 3 stay, 1 renamed, 1 below, 1 other; 5 detections of 2 sources that stay',
-          any('5 sources, each counted once' in l and '3 stay on the main pages (2 of them in the multiples chain sample, 1 '
-              'outside it; 1 under another name); 1 leave with every detection below 7 sigma' in l and '; 1 leave with one at 7 '
-              'sigma or more' in l and l.endswith('; 3 entries of the former multiples queues covered with them') for l in text)
-          and any('of the 3 sources that stay, 2 lose 5 detections: 3 refused unless approved' in l and 'and 2 below 7 sigma' in l
-                  for l in text) and '3 of the rows are detections of the former multiples chain, lost from no catalog file' in why,
-          text[:12])
-    need = ['I_multi/Green:J0060+0060', 'I_multi/Green:J0070+0070', 'VF_1', 'VF_2', 'VF_4']
-    appr = lambda *keys: [('P3SX', k, 'R-TEST') for k in keys]
-    ok, lines = gate(W, appr(*need))
-    check('... and passes when an approval names each', not ok.startswith('REFUSED') and not any('NOT APPROVED' in l or 'STALE' in l
-          for l in lines), ok)
-    for k in need:
-        why, _ = gate(W, appr(*[x for x in need if x != k]))
-        check(f'... refused again without the approval of {k}', why.startswith('REFUSED') and f'{k} ' in why
-              and 'NOT APPROVED' in why, why[:600])
-    ok, lines = gate(W, appr('VF_3', 'I_multi/Green:J0050+0050', *need))
-    check('an approval of a detection or source that leaves by the ruling is unused, not stale', not ok.startswith('REFUSED') and [
-        l for l in lines if 'by the ruling: unused' in l] == [
-            f'  note: approval {k} (R-TEST) names something served that leaves with the former multiples chain by the ruling: '
-            f'unused' for k in ('I_multi/Green:J0050+0050', 'VF_3')], ok)
-    why, _ = gate(W, appr('VF_99', *need))
-    check('an approval of a detection that nothing served holds is stale: refused', why.startswith('REFUSED')
-          and 'approval VF_99 (R-TEST) STALE OR MISTYPED' in why, why)
-    # why a detection left, and a catalog row among them
-    def world(edit):
-        a, b = copy.deepcopy(served), copy.deepcopy(new)
-        edit(a, b)
-        return SR.assess(a, b, {})
-    R = SR.ROW_FILES
 
-    def causes(a, b):
-        b['rows'][R[0]].add('VF_1')                             # in the new catalog, in no source of the page
-        for n in R:
-            a['rows'][n].add('VF_3')                            # served as a catalog row too
-        a['removed'].add('VF_2')
-    r = world(causes)
-    how = {x['cand_id']: (x['how'], x['refused']) for x in r['retired']['lost']}
-    check('the report says why each left: held by the new catalog in no source of the page, its catalog row gone (refused at any '
-          'S/N, as every served row), removed before, or only on the retired page', how['VF_1'] == (
-              'the new catalog holds it, in no source on the page', True) and how['VF_3'] == ('its row left the catalog', True)
-          and how['VF_2'] == ('removed from the served catalog before', True) and how['VF_4'] == (
-              'only the former multiples chain showed it', True) and r['rows']['VF_3'] == list(R) and r['rows']['VF_1'] == [multi], (how, r['rows']))
+def run_gate(S, new):
+    """(the answer or 'REFUSED ...', the losses {cand_id: its line of the list}, the report) of the version ``new`` against ``S``."""
+    g = SR.gate(S, S, [], 'P3SX')
+    try:
+        said = g(new)[1]
+    except Refusal as e:
+        return f'REFUSED {e}', {}, g.lines
+    with open(f'{os.path.dirname(new)}/{SR.LIST_FILE}', newline='') as f:
+        return said, {r['cand_id']: r for r in csv.DictReader(f)}, g.lines
 
-    def twice(a, b):
-        for cat, m in (('V_fsb', {'VF_8': 8.0}), ('V_multi', {'VF_8': 8.0, 'VF_9': 5.0})):
-            a['sources'][(cat, '23MHz', 'J0080+0080')] = {'identity': '', 'members': frozenset(m), 'review_dirs': [''], 'snr': m}
-        b['rows'][R[0]].add('VF_9')
-    r = world(twice)
-    s = [x for x in r['sources'] if x['source_id'] == 'J0080+0080']
-    left = lambda k: [x['key'] for x in SR.unapproved(r, {k: 'R'})[1] if x['source_id'] == 'J0080+0080']
-    check('a source of two catalogs that leaves is one loss, approved under either key, its detections named with it and no rows '
-          'of their own', len(s) == 1 and s[0]['key'] == 'V_multi/23MHz:J0080+0080' and s[0]['also'] == ['V_fsb/23MHz:J0080+0080']
-          and s[0]['members'] == ['VF_8', 'VF_9'] and s[0]['why'] == 'the former multiples chain showed VF_8 +8.00 sigma, VF_9 +5.00 sigma '
-          '(2 detections, highest |S/N| 8.00); the new catalog holds VF_9, in no source on the page'
-          and left('V_multi/23MHz:J0080+0080') == left('V_fsb/23MHz:J0080+0080') == [] and left('V_fwb/23MHz:J0080+0080')
-          and 'VF_8' not in r['rows'] and SR.approval_use({'V_fsb/23MHz:J0080+0080': 'R'}, dict(served, sources=dict(
-              served['sources'], **{})), r)[1] == [], (s, r['rows']))
 
-    # ... with its queue entry; and what the comparison counts before the retired pages are judged
-    at = {}
-
-    def queued(a, b):
-        twice(a, b)
-        a['queues']['queue_p3s3_V_multi.txt'][('J0080+0080', '23MHz')] = ['x']
-        at.update(a=a)
-    r = world(queued)
-    both = ('V_multi/23MHz:J0080+0080', 'V_fsb/23MHz:J0080+0080')
-    mine = lambda lines: [l for l in lines if 'V_multi/23MHz:J0080+0080 ' in l and l.startswith(('  source ', '  queue '))]
-    for k in both:
-        ap = {k: 'R-TEST'}
-        lines = mine(SR.report(r, ap))
-        check(f'... the approval of {k} covers the source and its queue entry, both lines say so, and it is neither stale nor '
-              f'unused', not [x for x in sum(SR.unapproved(r, ap)[1:], []) if 'J0080+0080' in x['key']] and len(lines) == 2
-              and all('approved (R-TEST)' in l for l in lines) and SR.approval_use(ap, at['a'], r) == ([], []),
-              (lines, SR.approval_use(ap, at['a'], r)))
-        lines = mine(SR.report(r, {}, {k: {('P3SY', 'R-TEST')}}))
-        check(f'... and an approval of another run for {k} is named on both', len(lines) == 2 and all(
-            'NOT APPROVED - an approval keyed to Run_P3SY (R-TEST) matches this loss' in l for l in lines), lines)
-
-    def counted(a, b):
-        a['removed'].add('VF_2')                                # 7.0 sigma, of a source that stays: refused as a row
-        a['rows'][R[1]].add('VF_3')                             # -6.9 sigma, lost from a served file too
-    r = world(counted)
-    check('a detection that the retired page\'s check refuses is a lost row, not one removed before; one that a served file lost '
-          'stays a lost row at any S/N', r['rows'].get('VF_2') == [multi] and 'VF_2' not in r['removed_before']
-          and r['rows'].get('VF_3') == [R[1], multi], (r['rows'], r['removed_before']))
-    a = copy.deepcopy(served)
-    a['sources'] = {k: v for k, v in a['sources'].items() if k[0] not in retired.CATALOGS}
-    a['queues']['queue_p3s3_V_multi.txt'][('J0095+0095', '23MHz')] = ['x']
-    keys = {'V/23MHz:J0095+0095': 'R-TEST', 'V_multi/23MHz:J0095+0095': 'R-TEST'}
-    check('a served version without the fork: an entry of its multiples queue is approved by the key of the main catalog, and the '
-          'key of the former catalog names nothing', SR.approval_use(keys, a, SR.compare(a, new)) == (['V_multi/23MHz:J0095+0095'], []),
-          SR.approval_use(keys, a, SR.compare(a, new)))
-
-    def two_values(a, b):
-        for sid, x, y in (('J0081+0081', 6.5, 7.5), ('J0082+0082', -7.5, 6.5), ('J0083+0083', 7.5, None), ('J0084+0084', 6.5, 6.9)):
-            for cat, v in (('V_multi', x), ('V_fsb', y)):
-                m = {'VF_' + sid[1:5]: v}
-                a['sources'][(cat, '23MHz', sid)] = {'identity': '', 'members': frozenset(m), 'review_dirs': [''], 'snr': m}
-    r = world(two_values)
-    check('a detection with another S/N in each catalog is judged by the larger |S/N|', [
-        x['source_id'] for x in r['sources'] if x['source_id'].startswith('J008')] == ['J0081+0081', 'J0082+0082', 'J0083+0083']
-          and 'V_multi/23MHz:J0084+0084' in [x['key'] for x in r['retired']['below']], r['sources'])
-
-    def rows(a, b):
-        a['queues']['queue_p3s3_V.txt'].pop(('J0002+0002', '23MHz'))        # in the catalog, not on the served page
-        for cat, band, sid, m in (('V', 'Red', 'J0090+0090', 'VD_90'), ('V_multi', '27MHz', 'J0091+0091', 'VD_91'),
-                                  ('V_multi', '32MHz', 'J0092+0092', 'VD_92')):
-            a['sources'][(cat, band, sid)] = {'identity': 'J0090+0090', 'members': frozenset([m]), 'review_dirs': [''], 'snr': {m: 9.0}}
-            a['queues'][f'queue_p3s3_{cat}.txt'][(sid, band)] = ['x']
-        b['sources'][('V', '27MHz', 'J0093+0093')] = {'identity': 'J0093+0093', 'members': frozenset(['VD_91']), 'review_dirs': ['']}
-        b['queues']['queue_p3s3_V.txt'][('J0093+0093', '27MHz')] = ['x']
-    r = world(rows)
-    check('a page row is one identity over its bands and both samples: it stays by a detection of any of them; a source that the '
-          'served queue does not name is no row', r['retired']['rows']['V'] == {'both': [2, 0], 'main': [1, 0],
-                                                                              'multiples': [1, 0]}, r['retired']['rows'])
-
-    def held(a, b):
-        b['sources'][('V_fwb', 'Red', 'J0001+0001')] = copy.deepcopy(a['sources'][('V_fwb', 'Red', 'J0001+0001')])
-    r = world(held)
-    check('a new version that still holds a catalog of the fork: no loss is judged as a retired page\'s (each refused as any)',
-          'retired' not in r and {s['key'] for s in r['sources']} >= {'V_multi/23MHz:J0003+0004', 'I_multi/Green:J0050+0050'},
-          r['sources'])
-    # a source of the main page that leaves is a loss as before, whatever it was in the fork
-    Z = make_run(f'{TMP}/gate/short/Run_P3SX', main=[m for m in MAIN if m[3] != 'J0003+0003'], fork=False)
-    v = main_view(Z)
+def one_rule(name, main=MAIN):
+    """A version of the one rule: the main pages, their chains, no product of the fork."""
+    U = make_run(f'{TMP}/{name}/Run_P3SX', main=main, fork=False)
+    v = main_view(U)
     for st in ('V', 'I'):
-        retired.chain_queue(Z, st, *v[st])
-    why, _ = gate(Z, [('P3SX', 'I_multi/Green:J0060+0060', 'R-TEST')])
-    check('a main source that leaves refuses, and its fork source with it (a member at 7 sigma is served nowhere)',
-          why.startswith('REFUSED') and 'source V/23MHz:J0003+0003 ' in why and 'source V_multi/23MHz:J0003+0004 ' in why, why)
-    src = lambda **snr: {'members': frozenset(snr), 'snr': snr, 'cats': ['I_multi']}
-    page = lambda band, sid, *m: retired.Shown({'sources': {('I', band, sid): {'members': frozenset(m)}},
-                                                'queues': {'queue_p3s3_I.txt': {(sid, band): 'x'}}})
-    kind = lambda key, u, now: retired.classify(key, u, now, 7.0)[0]
-    none = page('Red', 'J2', 'z')
-    check('a member without a measured S/N is not "below"', kind(('I', 'Red', 'J1'), src(a=5.0, b=None), none) == 'other')
-    check('a negative Stokes V S/N counts by its size, and exactly 7 sigma is not "below"', [
-        kind(('V', 'Red', 'J1'), src(a=v), none) for v in (-7.4, -7.0, 7.0, -6.999, 6.999)]
-        == ['other', 'other', 'other', 'below', 'below'])
-    check('a source without members is not "below"', kind(('I', 'Red', 'J1'), src(), none) == 'other')
-    check('... and is on the page only as the source of its own name', kind(('I', 'Red', 'J2'), src(), none) == 'main')
-    check('the same member in another band is not on the main page', kind(('I', 'Red', 'J1'), src(a=9.0),
-          page('Green', 'J1', 'a')) == 'other' and kind(('I', 'Green', 'J1'), src(a=9.0), page('Green', 'J9', 'a')) == 'main')
-    got = retired.classify(('I', 'Red', 'J2'), src(a=9.0), none, 7.0)
-    check('a source of the same name that holds none of its detections is another source, and the words say so', got[0] == 'other'
-          and "the page's source of the name J2 holds none of them" in got[2], got)
-    off = retired.Shown({'sources': {('I', 'Red', 'J1'): {'members': frozenset(['a'])}}, 'queues': {'queue_p3s3_I.txt': {}}})
-    check('a source of the main catalog that the page\'s queue does not name is not on the page',
-          kind(('I', 'Red', 'J1'), src(a=9.0), off) == 'other')
+        retired.chain_queue(U, st, *v[st])
+    judged(U)
+    return U
+
+
+def test_gate():
+    """What only the former multiples chain showed left the main page's second sample: each detection has its cause, or refuses."""
+    S, W = make_run(f'{TMP}/gate/served/Run_P3SX'), make_run(f'{TMP}/gate/new/Run_P3SX')
+    main_view(S), main_view(W), judged(W)
+    why = run_gate(S, W)[0]
+    check('the seal refuses a version that still holds the fork', why.startswith('REFUSED') and 'products of the retired multiples fork '
+          'are in the version' in why, why)
+    stage(W, 'gate')
+    why, _, _ = run_gate(S, W)
+    at = {'VF_1': 'V J0003+0004', 'VF_2': 'V J0003+0004', 'VF_4': 'V J0003+0004', 'IF_4': 'I J0060+0060'}
+    faults = [l for l in why.split('\n') if ': unexplained - ' in l]
+    check('a detection of 7 sigma (exactly) or more, or of no S/N, that no record names: refused, also of a source that stays under '
+          'another name; those below 7 sigma are no fault', why.startswith('REFUSED') and '4 losses without an approved rule' in why and sorted(
+              l.split(' (')[0].strip() for l in faults) == sorted(f'{page}: {c}' for c, page in at.items()), why)
+    judged(W, *(('table', c) for c in at))
+    ok, lost, lines = run_gate(S, W)
+    check('... passed once the version\'s own record names the rule of each; those below 7 sigma leave by the floor of the former chain',
+          not ok.startswith('REFUSED') and {c: r['cause'] for c, r in lost.items()} == {
+              **dict.fromkeys(at, 'table'), **dict.fromkeys(('VF_3', 'IF_1', 'IF_2', 'IF_3', 'IF_5'), SR.FORMER_CHAIN)}
+          and lost['VF_3']['why'] == 'S/N -6.90' and {r['rule'] for r in lost.values() if r['cause'] == SR.FORMER_CHAIN} == {
+              'serve.DEEP_RETIRED_SNR_FLOOR'}, (ok, lost))
+    check('... a source of the former chain whose detection the main page shows, under another name, stays; the two others disappear', {
+        c: (r['page'], r['page_row'], r['the_row']) for c, r in lost.items()} == {
+            **dict.fromkeys(('VF_1', 'VF_2', 'VF_3', 'VF_4'), ('V', 'J0003+0004', 'stays')), 'IF_5': ('I', 'J0005+0005', 'stays'),
+            **dict.fromkeys(('IF_1', 'IF_2'), ('I', 'J0050+0050', 'disappears')),
+            **dict.fromkeys(('IF_3', 'IF_4'), ('I', 'J0060+0060', 'disappears'))}
+          and 'V: 4 detections lost; 0 page rows disappear, 1 stay with fewer detections' in lines
+          and 'I: 5 detections lost; 2 page rows disappear, 1 stay with fewer detections' in lines, (lost, lines))
     # the dry form reads the work directory as the views stage would leave it
     D = make_run(f'{TMP}/gate/work/Run_P3SX')
-    dry = SR.read_state(D, derive=True)
+    judged(D, *(('table', c) for c in at))
+    served, dry = SR.read_state(S), SR.read_state(D, derive=True)
     check('the dry form of a work directory with the fork\'s files: no fork catalog, the chain of the one rule',
           not [k for k in dry['sources'] if k[0] in retired.CATALOGS]
           and sorted(dry['queues']['queue_p3s3_V_multi.txt']) == [('J0001+0001', 'Red'), ('J0003+0003', '23MHz')]
           and sorted(dry['queues']['queue_p3s3_I_multi.txt']) == [('J0004+0004', 'Green')], dry['queues'])
-    d2 = SR.assess(served, dry, {})
-    check('... and counts what the seal will', (d2['retired'], [s['key'] for s in d2['sources']], [q['key'] for q in d2['queues']])
-          == (res['retired'], [s['key'] for s in res['sources']], [q['key'] for q in res['queues']]), d2['retired'])
-    with rule('production'):
-        r = SR.assess(served, new, {})
-    check("MULTIPLES_RULE 'production': every fork source not served is a loss, none split", 'retired' not in r
-          and len([s for s in r['sources'] if s['catalog'] in retired.CATALOGS]) == len(FORK), r['sources'])
-
-
-def test_gate_removed_before():
-    """The gate, with the real split, on fork sources whose EVERY detection the served version's own removal record names
-    (1,546 served sources of the deep run held such a detection at 7 sigma or more on 2026-12-22): the source is judged as any
-    other of the fork - nothing of it leaves unnamed (review of #319, 2026-12-22)."""
-    def runs(name, edit=None):
-        out = []
-        for side in ('served', 'new'):
-            U = make_run(f'{TMP}/before/{name}/{side}/Run_P3SX', fork=False)
-            if side == 'served':
-                add_catalog(f'{U}/views/source_catalogs_I_multi', 'Red', [('J0090+0090', [('IF_90', 8.0), ('IF_91', 5.0)], {}),
-                                                                          ('J0091+0091', [('IF_92', -6.5)], {})])
-                add_catalog(f'{U}/source_catalogs_I_fsb', 'Red', [('J0091+0091', [('IF_92', -6.5)], {})])
-                write(f'{U}/{SR.REMOVED_FILE}', 'cand_id\nIF_90\nIF_91\nIF_92\n')
-            v = main_view(U)
-            for st in ('V', 'I') if side == 'new' else ():
-                retired.chain_queue(U, st, *v[st])
-            out.append(U)
-        return out
-    S, W = runs('a')
-    root = f'{TMP}/before/root'
-    os.makedirs(f'{root}/Run_P3SX')
-
-    def gate(*keys):
-        with patched((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], root)):
-            g = SR.gate(S, S, [('P3SX', k, 'R-TEST') for k in keys], 'P3SX', checked=RULINGS)
-            try:
-                return g(W)[1], g.lines
-            except Refusal as e:
-                return f'REFUSED {e}', str(e).split('\n')
-    key = 'I_multi/Red:J0090+0090'
-    why, text = gate()
-    check('a fork source whose every detection was removed before, one at 8 sigma: refused under its key, its detections and '
-          'their S/N named, and no rows', why.startswith('REFUSED') and 'NOT approved: 0 rows, 1 sources, 0 queue' in why
-          and any(l.startswith(f'  source {key} (identity J0090+0090) NOT APPROVED') and 'removed from the served catalog '
-                  'before: IF_90, IF_91; the former multiples chain showed IF_90 +8.00 sigma, IF_91 +5.00 sigma (2 detections, '
-                  'highest |S/N| 8.00)' in l for l in text), why)
-    check('... the one whose only detection is below 7 sigma leaves by the ruling, named', any(l.startswith(
-        '  former multiples chain, below 7 sigma: I_multi/Red:J0091+0091 leaves (1 detections, highest |S/N| 6.50)') for l in text)
-          and any(l == '  former multiples chain, lost detection: IF_92 (-6.50 sigma, Red) of I_multi/Red:J0091+0091: removed '
-                  'from the served catalog before; below 7 sigma, leaves by the ruling' for l in text), why)
-    said = (f'  3 detections of 2 served sources were removed from the served catalog before ({SR.REMOVED_FILE} of the served '
-            'version names them): no approval as rows, each named with its source below; the check of the retired multiples '
-            'pages judged their sources')
-    check('... and the report counts the detections removed before', text.count(said) == 1, text[:6])
-    ok, lines = gate(key)
-    check('... passes with an approval of the source', not ok.startswith('REFUSED') and '0 rows, 1 sources' in ok
-          and ok.endswith('; ' + said.strip()), ok)
-    note = lambda k, words: f'  note: approval {k} (R-TEST) names something served that {words}: unused'
-    ruled = 'leaves with the former multiples chain by the ruling'
-    with_source = f'leaves the page with its lost source {key}, which the approval of that source decides'
-    want = {'IF_90': with_source, 'IF_91': with_source, 'IF_92': ruled, 'I_multi/Red:J0091+0091': ruled,
-            'I_fsb/Red:J0091+0091': ruled, 'VD_1': 'the new version still serves',
-            'V/Red:J0001+0001': 'the new version still serves'}
-    ok, lines = gate(key, *want)
-    check('an approval of a detection removed before, of either key of a source that leaves by the ruling, or of what stays is '
-          'unused, never stale; the note says what became of what it names', not ok.startswith('REFUSED') and sorted(
-              l for l in lines if l.startswith('  note: approval ')) == sorted(note(k, w) for k, w in want.items()), (ok, lines))
-    why, text = gate('IF_90')
-    check('... an approval of its detection does not approve the source', why.startswith('REFUSED') and note('IF_90', with_source)
-          in text and 'NOT approved: 0 rows, 1 sources' in why, why)
+    got = SR.deep_judge(served, dry, D, {})
+    check('... and it says what the seal will', SR.refusal(got) == '' and got.lines == lines, (got.lines, lines))
 
 
 def test_later_publish():
-    """Once the served version holds nothing of the fork: the chain is the main catalog's own queue."""
-    def run_of(name, main):
-        U = make_run(f'{TMP}/later/{name}/Run_P3SX', main=main, fork=False)
-        v = main_view(U)
-        for st in ('V', 'I'):
-            retired.chain_queue(U, st, *v[st])
-        return U, SR.read_state(U)
-    S, served = run_of('served', MAIN)
-
-    def judge(name, main, *keys):
-        U, new = run_of(name, main)
-        res = SR.assess(served, new, {k: 'R' for k in keys})
-        rows, srcs, qs = SR.unapproved(res, {k: 'R' for k in keys})
-        return res, sorted(rows), [x['key'] for x in srcs], [(x['queue'], x['key']) for x in qs]
-    res, rows, srcs, qs = judge('same', MAIN)
-    check('the same version again: nothing lost', not (rows or srcs or qs) and 'retired' not in res, (rows, srcs, qs))
-    single = [m[:5] + ('0',) for m in MAIN]
-    res, rows, srcs, qs = judge('emptied', single)
-    check('a version whose chains are emptied (no source flagged) refuses every entry, under the key of the main catalog',
-          not rows and not srcs and qs == [('queue_p3s3_V_multi.txt', 'V/Red:J0001+0001'),
-                                           ('queue_p3s3_V_multi.txt', 'V/23MHz:J0003+0003'),
-                                           ('queue_p3s3_I_multi.txt', 'I/Green:J0004+0004')], (rows, srcs, qs))
-    res, rows, srcs, qs = judge('shrunk', [m if m[3] != 'J0001+0001' else m[:5] + ('0',) for m in MAIN])
-    check('... one source fewer in the chain, still on the page: that entry', not rows and not srcs
-          and qs == [('queue_p3s3_V_multi.txt', 'V/Red:J0001+0001')], (rows, srcs, qs))
-    out = judge('shrunk', [m if m[3] != 'J0001+0001' else m[:5] + ('0',) for m in MAIN], 'V/Red:J0001+0001')
-    check('... approved under that one key', out[1:] == ([], [], []) and not out[0]['stale'], out)
-    less = [m for m in MAIN if m[3] != 'J0003+0003']
-    res, rows, srcs, qs = judge('removed', less)
-    check('a multiple that leaves the page is a lost source and an entry of both queues', srcs == ['V/23MHz:J0003+0003'] and {
-        k for _, k in qs} == {'V/23MHz:J0003+0003'} and {q for q, _ in qs} == {'queue_p3s3_V.txt', 'queue_p3s3_V_multi.txt'},
-        (rows, srcs, qs))
-    out = judge('removed', less, 'V/23MHz:J0003+0003', *rows)
-    check('... and one approval of the source covers it in both', out[1:] == ([], [], []) and not out[0]['stale'], out)
-    # the same source under another name (its identity and its detections)
-    res, rows, srcs, qs = judge('renamed', [m if m[3] != 'J0003+0003' else m[:3] + ('J0003+0009',) + m[4:] for m in MAIN])
-    check('a renamed multiple is a rename: no loss in the catalog or in either queue', not (rows or srcs or qs)
-          and res['renamed'] == 1, (rows, srcs, qs, res['renamed']))
+    """Once the served version holds nothing of the fork: its chain is a sample of the main page, no page of its own."""
+    S = one_rule('later/served')
+    ok, lost, _ = run_gate(S, one_rule('later/same'))
+    check('the same version again: nothing lost', not ok.startswith('REFUSED') and lost == {}, ok)
+    ok, lost, _ = run_gate(S, one_rule('later/shrunk', [m if m[3] != 'J0001+0001' else m[:5] + ('0',) for m in MAIN]))
+    check('a source that is no multiple any more stays on the page: nothing lost', not ok.startswith('REFUSED') and lost == {}, ok)
+    ok, lost, _ = run_gate(S, one_rule('later/renamed', [m if m[3] != 'J0003+0003' else m[:3] + ('J0003+0009',) + m[4:] for m in MAIN]))
+    check('a renamed multiple: nothing lost', not ok.startswith('REFUSED') and lost == {}, ok)
+    why, _, _ = run_gate(S, one_rule('later/removed', [m for m in MAIN if m[3] != 'J0003+0003']))
+    check('a multiple that leaves the page: each of its detections once, refused without a cause', why.startswith('REFUSED')
+          and '2 losses without' in why and all(f'  V J0003+0003: {c} (23MHz): unexplained - ' in why for c in ('VD_4', 'VD_5')), why)
 
 
 # ------------------------------------------------------------------------------------------------------------------------
@@ -1219,12 +952,10 @@ def test_publish():
         return p
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
 
-    def serve(stages, approvals=(), plan=None):
-        """(run, printed, refusal) of one serve invocation."""
+    def serve(stages, causes=(), plan=None):
+        """(run, printed, refusal) of one serve invocation; ``causes``: the detections that the judge-again names, by the tables."""
         run, buf = Run('serve', ['test'], f'{T}/out', CFG, config_sections=None), io.StringIO()
-        with patched((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', tuple(approvals)),
-                     (CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS_FILES', ()),
-                     (CFG.catalog_conform, 'APPROVALS_REASON_CHECKED', RULINGS)), redirect_stdout(buf):
+        with patched((SR, 'removal_reasons', lambda run: dict.fromkeys(causes, 'table'))), redirect_stdout(buf):
             why = refusal(deep.run, args, run, plan or make(), stages)
         return run, buf.getvalue(), why
 
@@ -1247,26 +978,24 @@ def test_publish():
         reg0 = open(f'{d}/registry.json').read()
         run, _, why = serve(default)
         got = units(run)['deep_Run_P3SX_switch']
-        check('a publish without approvals refuses at the switch, naming the losses: the served version and the registry stay',
-              got[0] == 'refused' and 'I_multi/Green:J0060+0060' in got[1] and 'row VF_2 (' in got[1]
+        check('a publish with losses that no rule explains refuses at the switch, naming them: the served version and the registry stay',
+              got[0] == 'refused' and '  I J0060+0060: IF_4 (' in got[1] and '  V J0003+0004: VF_2 (' in got[1]
               and versions.served(U).vid == v1.vid and open(f'{d}/registry.json').read() == reg0 and calls == [], got)
-        need = [(label, k, 'R-TEST') for k in ('I_multi/Green:J0060+0060', 'I_multi/Green:J0070+0070', 'VF_1', 'VF_2', 'VF_4')]
-        # an error inside the check of the retired pages is no pass, whatever is approved
+        need = ('IF_4', 'VF_1', 'VF_2', 'VF_4')
+        # an error inside the gate is no pass
         def broken(*a):
-            raise KeyError('stand-in: the check of the retired pages fails')
-        for name in ('page_rows', 'classify'):
-            try:
-                with patched((retired, name, broken)):
-                    got = 'no error', serve(default, need)[2]
-            except KeyError as e:
-                got = str(e)
-            check(f'an exception inside the check of the retired pages ({name}) stops the publish: nothing sealed, the served '
-                  'version and the registry stay', 'the check of the retired pages fails' in got
-                  and [v.vid for v in versions.all_versions(U)] == [v1.vid] and versions.served(U).vid == v1.vid
-                  and open(f'{d}/registry.json').read() == reg0 and calls == [], (got, versions.all_versions(U)))
+            raise KeyError('stand-in: the gate fails')
+        try:
+            with patched((SR, 'judge', broken)):
+                got = 'no error', serve(default, need)[2]
+        except KeyError as e:
+            got = str(e)
+        check('an exception inside the gate stops the publish: nothing sealed, the served version and the registry stay',
+              'the gate fails' in got and [v.vid for v in versions.all_versions(U)] == [v1.vid] and versions.served(U).vid == v1.vid
+              and open(f'{d}/registry.json').read() == reg0 and calls == [], (got, versions.all_versions(U)))
         run, said, why = serve(default, need)
         v2, st = versions.served(U), units(run)
-        check('the publish passes with an approval of each: a new version without a product of the fork', why == ''
+        check('the publish passes with a cause of each: a new version without a product of the fork', why == ''
               and v2.vid != v1.vid and retired.leftovers(v2.run)[0] and st['deep_Run_P3SX_register'][0] == 'done', (why, st))
         check('... the retired pages left the registry in its registration, the main pages without a second catalog',
               sorted(titles(d)) == ['p8766', 'p8768'] and not any('--mchain-catalog-dir' in e['argv']
@@ -1339,7 +1068,7 @@ def test_publish():
         calls.clear()
         run, _, why = serve(default)
         rec = register.retired_entries(d)
-        check('the next publish retires the pages again, with the same former entries, without an approval of what left before',
+        check('the next publish retires the pages again, with the same former entries; what left before is no loss',
               why == '' and sorted(titles(d)) == ['p8766', 'p8768'] and calls[0] == ('hub', ('1-hour-multiples',)) and [
                   r['entry']['argv'] for _, r in sorted(rec.items())] == [former[2]['argv'], former[3]['argv']]
               and all(r['sources'] for r in rec.values()), (why, units(run), rec))
@@ -1365,7 +1094,7 @@ class pointed_at:
         self.point(self.was)
 
 
-TESTS = (test_plan, test_chain, test_version, test_gate, test_gate_removed_before, test_later_publish, test_registry, test_crash_points,
+TESTS = (test_plan, test_chain, test_version, test_gate, test_later_publish, test_registry, test_crash_points,
          test_register_pages, test_server, test_publish)
 
 

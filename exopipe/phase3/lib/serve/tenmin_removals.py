@@ -1,7 +1,7 @@
-"""THE 10-MINUTE SWAP'S SERVED-REMOVALS GATE (seal check 'served_removals_approved' of serve --tier sublst's switch, and its
-dry form): the cumulative 10-minute version V the switch would serve stops serving nothing of what Run_SLSTB serves now
-without an approval - as the deep switch's gate (lib/serve/served_removals.py), whose served-state check, comparison, report,
-approvals and approvals files it reuses with the 10-minute layout (LAYOUT).
+"""THE 10-MINUTE SWITCH'S SERVED-REMOVALS GATE (seal check 'served_removals_approved' of serve --tier sublst's switch, and its dry
+form): what the cumulative 10-minute version V no longer shows of what Run_SLSTB serves now, judged by the one rule of both tiers
+(lib/serve/served_removals.py, module text): each loss needs its cause among the approved rules of the pipeline (RULES), and no page row
+with a label "real" disappears without Gregg's word. Here are the causes of this tier (matched) and the match they need.
 
 WHY A MATCH: a 10-minute search job numbers its detections per window, so a search done again (the nine LSTs searched again
 under the envelope size rule, R-GREGG-20261217-TENMIN-RESEARCH-9-LSTS-UNDER-ENVELOPE-SIZE-RULE) gives a detection that is
@@ -15,8 +15,8 @@ band's master grid (the WCS of the LST's I master, serve.SUBLST_REMOVALS_GRID_FI
 PIXEL_CAP_RADII radii of search separation and for consistent peak fluxes (flux_consistent: 3 combined errors, else 25%;
 the review of PR 295, 2026-12-22: an unrelated S/N 30 row 28.5 arcmin away absorbed a lost row) - one to one, nearest first
 (search separation), its own ambiguity. An equal-cand_id pair is AMBIGUOUS when another row on either side lies within
-the radius (a renumbered neighbor; the same review). A matched row is KEPT, renamed or moved - counted and named in the report, never a removal
-(the refactor chat 2026-12-19: "a detection still present but renamed or moved counts as KEPT"). The new version's rows,
+the radius (a renumbered neighbor; the same review). A matched row is KEPT, renamed or moved - counted in the report, never a
+removal (the refactor chat 2026-12-19: "a detection still present but renamed or moved counts as KEPT"). The new version's rows,
 selections and source members are translated to the served cand_ids (translate) before the comparison: a source keeps its
 members across a rename. TWO candidates for one row within the radius (on either side; in the second pass, two admitted by
 its tests) REFUSE: the match would be a guess.
@@ -24,90 +24,57 @@ its tests) REFUSE: the match would be a guess.
 THE REMOVAL'S REASON (removal_reasons) - read from the records of the version's own inputs, never recomputed: for each served
 row the version no longer serves, in this order, the first record within the match radius of its search position in the
 same LST, window, band and Stokes:
+  'unexplained'    first of all, whatever other records lie there: the search job's gate ledger (below) has a row that passes the search
+                   and that neither the new catalog nor one of the next three records holds (_Records.held: the same S/N as written,
+                   within the radius). The served detection may be this one, and then it was lost without a rule: another row's veto
+                   must not hide it (the review of PR 343, 2026-12-26). Not where the search-tier gate refused the whole window;
   'elevation'      a row of the LST run's master_catalog_elevation_floor(_fitted).csv (the exact-elevation floors,
                    tier_sublst.elevation_floor / elevation_floor_fitted) or of the version's own deep_omission_floor.csv (the
                    below-floor list: the detections of an LST catalog taken in as it was, deep_omission.floor_list); else
                    - a row the new search did not find - the new search's own horizon mask at the served search position:
-                   search_v.zenith_elevation_deg (the mask's function) at the center of the pixel of the frame's own WCS that holds the position (the mask is
-                   judged per pixel), at search_v.frame_mid_time (MJD-MID) of the frame the served frame_times.csv names,
+                   search_v.zenith_elevation_deg (the mask's function) at the center of the pixel of the frame's own WCS that
+                   holds the position (the mask is judged per pixel), at search_v.frame_mid_time (MJD-MID) of the frame the served frame_times.csv names,
                    below catalog_sublst.ELEV_FLOOR_DEG (the refactor chat 2026-12-22: "the value that actually hid the
                    row"; a frame that cannot be read REFUSES);
   'deep_omission'  a row of the version's deep_omission_dropped.csv (the cumulative merge's drop; its position from the LST
                    run's master_catalog.csv);
-  'conformance'    a row of the LST run's rejected.csv (the conformance's vetoes; the veto named);
+  'table', 'daytime', 'jupiter-track'  a row of the LST run's rejected.csv (the conformance's vetoes), by the veto it names
+                   (served_removals.KINDS);
   then the LST, band and Stokes's search job (catalog_sublst.SEARCH_DIR/<LST>_<band>_<S>/transients/Run_<label>):
   'search_tier'    its window refused by the search-tier gate (refusals/*_searchtier_excluded.csv, that Stokes);
-  'envelope'       the gate-ledger row (v_deep_ledger.csv; of the rows within the radius, the closest S/N) vetoed by the
+  'envelope'       the gate-ledger row (v_deep_ledger.csv; of the vetoed rows within the radius, the closest S/N) vetoed by the
                    envelope size rule (size_role 'gate'; veto axis-ratio or gaussfit-size);
   'row_line'       vetoed by the row-line veto;
-  'measurement'    vetoed by the local S/N or the structure measurement (reject_local_snr, mstruct, mstruct_I) - the S/N or
+  'measurement/<veto>' vetoed by the local S/N or the structure measurement (reject_local_snr, mstruct, mstruct_I) - the S/N or
                    the structure measured again differs;
-  'search_veto'    vetoed by another search veto (named); 'unexplained' - the ledger row passes, and no later record
-                   removes it;
-  'not_redetected' no gate-ledger row within the radius.
+  'search_veto'    vetoed by another search veto (named);
+  'not_redetected' no gate-ledger row within the radius, or only rows of other detections that the new catalog or a record holds.
 Every record lookup admits a record as the match does: within the radius of the served search position or of its catalog
 position, or within the pixels of the served search position on the band's master grid and PIXEL_CAP_RADII radii of it.
 Gate-ledger rows that tie as the record (same S/N difference, same distance) and give different reasons REFUSE. The mask's
 floor is the search's own (its record's P3_TENMIN_MIN_ELEVATION, else search_sublst.MIN_ELEVATION_DEG): a floor other than
 catalog_sublst.ELEV_FLOOR_DEG REFUSES.
 
-THE DEEP-OMISSION RULE APPROVES BY RULE (omission_by_rule; R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-
-RELEASED, R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-ANSWERS: its removals are approved by the rule, "the count of removed
-sources shown to Gregg before serving"): a lost served row whose reason is 'deep_omission' is approved without an entry when
-the version's own deep-omission record (BuildOmission: the decision table its deep_omission_summary.txt names, the copy
-deep_omission.csv with that table's sha256) holds a whole-night OMIT for the dropped detection's (LST, band, night, Stokes)
-cell - or, for a wideband detection the drop removed as a wideband member ('member <band> OMIT, ...'), for every member
-cell it names - and the detection is a 'detection' row of the version's deep_omission_dropped.csv; a lost source (and its
-queue entries) when every member it lost is such a row and none is still in the catalog. Anything else the drop removed
-(an ABSENT member, a re-judged source's remaining detection, a record whose table does not match) needs an entry. The
-report and the switch's record give the rule's removed rows and sources per LST, band and Stokes (describe_omission).
-
-THE BELOW-FLOOR LIST (describe_floor): a listed detection that is served now is a lost row, cause 'elevation', and needs its
-approval like any other; the listed ones not served now lose nothing and need none - the report names each with its cause.
+THE CAUSES (matched), in this order. Of a detection that left the catalog: 'exclusion', its night is excluded now (core.exclusions, read
+afresh); else its removal's reason, where 'deep_omission' counts only when the version's own deep-omission record (BuildOmission: the
+decision table its deep_omission_summary.txt names, the copy deep_omission.csv with that table's sha256) holds a whole-night OMIT for
+the cell of the dropped detection, or for every member cell of a wideband member's drop. Of one that the catalog still holds and the
+main page does not show: the builder's test for single detections, with values that agree (served_removals.SinglesTests). Of one that
+the main page still shows and the multiples page does not: 'grouping' when the detections that its former row still has on the main page
+lie in two or more 10-minute windows (the grouping separated them), else 'two-window rule'; neither when the one multiples rule
+(queues.sublst_multiples) names its source, or its main-page row holds two windows: that page would be incomplete.
+'search_veto', 'unexplained' and 'not_redetected' are no rules: such a loss refuses.
 
 THE NIGHTS LEFT OUT (describe_left_out): the switch's regroup leaves the nights of search_sublst.SWITCH_NIGHTS_LEFT_OUT out of
 the grouping until the first audit judges them again; the report names each one and its detections as absent. One of them that
-is served now is a lost row like any other and needs its approval.
+is served now is a lost detection like any other.
 
-THE APPROVALS: catalog_conform.APPROVED_SERVED_REMOVALS(_FILES) entries of the run label 'SLSTB' (Run_SLSTB), and those
-of serve.SUBLST_REMOVALS_FILES (with serve.SUBLST_REMOVALS_REASON_CHECKED: made after the staged LST builds), keyed by
-the SERVED cand_id or source key, as the deep gate's. An entry under a ruling of
-catalog_conform.APPROVALS_REASON_CHECKED_TENMIN ({ruling: rule}) approves a loss only when that rule made it
-(reason_failures): a row, when its reason is the rule; a source, when it lost a served member, keeps none in the
-catalog and the rule is the reason of at least one member it lost (every lost member is a lost row, approved itself -
-under a checked ruling, by its own rule); a queue entry, when its source is lost. (A source whose remaining detections
-other sources of its catalog and band hold is not lost: served_removals.compare. One whose remaining detection no
-source holds is.) A ruling that approves named detections, each for its own cause (the map's value
-served_removals.PER_ENTRY), takes the cause from the entry itself (its fourth value; one of CAUSES: a rule, for
-'measurement' with the veto), checked the same way. A source's own entry may name a test of the builder as its cause
-(PL.SINGLE_TESTS): every detection of it is still in the catalog, and that test left each off the page. The deep tier's
-entries are not judged here, nor these by the deep gate (served_removals.causes): one ruling can approve removals of
-both tiers.
-
-A MULTIPLES SOURCE LEFT WITH ONE DETECTION IS APPROVED BY RULE (one_left_by_rule; the refactor chat 2026-12-22: "a multiples
-sample holds sources with two or more detections, so a source with one left does not belong in it, and no detection goes
-beyond those Gregg approved"): a lost source of V_multi / I_multi, and its queue entry, when every detection it lost is
-approved for its own cause, exactly one is left, the version's MAIN page shows that one (its survivors file and its queue),
-and a page row with one of Gregg's real-type labels (REAL_VERDICTS) still holds such a label. A remaining detection that a
-test for singles took off the main page is a new loss: refused, with the test and its values from the builder's records
-(SinglesTests). Two or more detections left are a grouping loss, refused under that name. The report and the switch's
-record name every such source and count them per Stokes and per LST (describe_one_left).
-
-THE PAGE LOSSES ARE APPROVED BY RULE (tenmin_page_losses; Gregg 2026-12-25, answer 5): a lost source that nothing above
-approves, when the builder's record or the removal's reason names a test or limit of the rule for every detection it lost, no
-page row with a real-type label disappears, and the versions compared are those of the pinned record of the counts. It covers
-the new losses to a test for singles named above, and no grouping loss. The report gives the counts per Stokes and cause against
-the record's and names each labeled row that loses a detection.
-
-REFUSES (served_removals.Refusal, before the seal; U unchanged): an incomplete served version (served_state); a band with no
-match radius; an ambiguous match; a row, source or queue entry no longer served without an approval; an approval that names
-nothing served (stale); an approval under a reason-checked ruling whose loss another rule (or none) made; an entry of a
-PER_ENTRY ruling without a cause of CAUSES, or a cause under another ruling (causes); an entry whose ruling
-APPROVALS_REASON_CHECKED_TENMIN does not name (a mistyped ruling ID); an approvals file changed without its pin; a reason
-record unreadable or lacking its columns.
+ALSO REFUSES (served_removals.Refusal, before the seal; U unchanged): an incomplete served version (served_state); a band with no match
+radius; an ambiguous match; a reason record unreadable or lacking its columns.
 """
 import collections
 import csv
+import functools
 import glob
 import hashlib
 import math
@@ -116,10 +83,8 @@ import re
 
 from exopipe.phase3.core import astrometry as AST
 from exopipe.phase3.core.record import Refusal
-from exopipe.phase3.lib.catalog.grouping_stage import REAL_VERDICTS
 from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
 from exopipe.phase3.lib.serve import served_removals as SR
-from exopipe.phase3.lib.serve import tenmin_page_losses as PL
 
 LABEL = SR.TENMIN   # 'SLSTB', serve.RUN_NAME['sublst'] = Run_SLSTB: the run label of the 10-minute approvals
 LAYOUT = SR.Layout(
@@ -143,19 +108,22 @@ SEARCHTIER = '_searchtier_excluded.csv'
 SEARCHTIER_COLS = ('lst', 'band', 'date', 'stokes', 'value', 'threshold', 'rule', 'utc')   # no header (refusals/COLUMNS.csv)
 ENVELOPE_VETOES = ('axis-ratio', 'gaussfit-size')
 MEASUREMENT_VETOES = ('reject_local_snr', 'mstruct', 'mstruct_I')
-RULES = ('elevation', 'deep_omission', 'conformance', 'search_tier', 'envelope', 'row_line', 'measurement', 'search_veto',
-         'unexplained', 'not_redetected')
-# the causes an approval can be checked against: the rules, 'measurement' by its veto, 'unexplained' not (no record says why)
-CAUSES = tuple(r for r in RULES if r not in ('measurement', 'unexplained')) + tuple(f'measurement/{v}' for v in
-                                                                                    MEASUREMENT_VETOES)
-# and those of a source's entry alone: the builder's test that left its detections off the pages, all still in the catalog
-CAUSES += PL.SINGLE_TESTS
+# the causes: the configuration key of the rule (by Stokes where they have one each), as served_removals.RULES
+RULES = {'exclusion': 'serve.EXCLUSION_GATE_TIERS', 'elevation': 'catalog_sublst.ELEV_FLOOR_DEG',
+         'deep_omission': 'catalog_omission.PROPAGATE', 'table': 'catalog_sublst.TABLES_REQUIRED_METRIC',
+         'daytime': 'catalog_conform.DAYTIME_SAMPLES', 'jupiter-track': 'catalog_conform.JUPITER_TRACK_RADIUS_DEG',
+         'search_tier': 'search_sublst.SEARCH_TIER_RATIO',
+         'envelope': {'I': 'search_sublst.SIZE_RULE_BY_LST', 'V': 'search_sublst.SIZE_ENVELOPE_V'}, 'row_line': 'search_sublst.SANITY_I_X',
+         'measurement/reject_local_snr': 'search_detect.DETECTION_FLOOR_SIGMA', 'measurement/mstruct': 'search_detect.MSTRUCT_K',
+         'measurement/mstruct_I': 'search_detect.MSTRUCT_K', 'grouping': 'catalog_grouping.GROUPING',
+         'two-window rule': 'catalog_grouping.MULTIPLE_MIN', **SR.SINGLES_RULES}
 # the pixel route (the second pass, the record lookups) admits only within PIXEL_CAP_RADII match radii of search separation,
 # and the match's pixel route only a pair whose peak fluxes agree (flux_consistent) - the review of PR 295, 2026-12-22: an
 # unrelated S/N 30 row 28.5 arcmin away must not absorb a lost row
 PIXEL_CAP_RADII = 2.0
 FLUX_SIGMA = 3.0                # combined errors (peak / S/N of each, in quadrature)
 FLUX_FRACTION = 0.25            # of the larger peak, when an S/N is not finite and positive
+SAME_SNR = 0.0051               # sigma: a detection has the S/N of its gate-ledger row in every later file, both written with two decimals
 
 
 def radii(radius=None):
@@ -462,10 +430,10 @@ def _near(row, ra, dec, h, pix=None, pixels=0.0):
 
 
 def _nearest(row, cands, h, pix=None, pixels=0.0):
-    """The (arcmin, record) of ``cands`` [(ra, dec, record)] nearest ``row`` (search separation) of those _near it; None
+    """The (arcmin, record) of ``cands`` [(ra, dec, record, its S/N)] nearest ``row`` (search separation) of those _near it; None
     when none."""
     best = None
-    for ra, dec, rec in cands:
+    for ra, dec, rec, _snr in cands:
         t = _near(row, ra, dec, h, pix, pixels)
         if t is not None and (best is None or t[0] < best[0]):
             best = (t[0], rec)
@@ -492,9 +460,10 @@ def _below(r):
 
 class _Records:
     """The reason records, each file read once (only for the LSTs and jobs a lost row needs)."""
-    def __init__(self, run, ev, served_run=None):
-        self.run, self.ev, self._c, self.served_run = run, ev, {}, served_run
+    def __init__(self, run, ev, served_run=None, new=None):
+        self.run, self.ev, self._c, self.served_run, self.new = run, ev, {}, served_run, new
         self.dropped_cand = {}          # {record label of dropped(): the dropped cand_id}
+        self.vetoed_by = {}             # {record label of rejected(): the cause of its veto}
 
     def search_floor(self, lst, band, S):
         return self._memo(('floor', lst, band, S), lambda: self.ev.search_floor(lst, band, S))
@@ -577,11 +546,12 @@ class _Records:
                     for r in SR._rows(p, ('cand_id', 'lst', 'date', 'band', 'stokes')):
                         ra, dec = _pos(r, f'{p} {r["cand_id"]}')
                         out[(r['lst'], r['date'], r['band'], r['stokes'])].append(
-                            (ra, dec, f'{name} {r["cand_id"]} {r.get("window_elevation_deg", "")} deg'.strip()))
+                            (ra, dec, f'{name} {r["cand_id"]} {r.get("window_elevation_deg", "")} deg'.strip(), r.get('snr')))
             for r in self.below_floor():
                 if r['lst'] == lst:
                     ra, dec = _pos(r, f'{BELOW_FLOOR} {r["cand_id"]}')
-                    out[(r['lst'], r['date'], r['band'], r['stokes'])].append((ra, dec, _below(r)))
+                    snr = (self.lst_catalog(lst).get(r['cand_id']) or (None,) * 7)[6]       # the list has none
+                    out[(r['lst'], r['date'], r['band'], r['stokes'])].append((ra, dec, _below(r), snr))
             return out
         return self._memo(('elev', lst), f)
 
@@ -607,7 +577,7 @@ class _Records:
                                   f'{self.ev.lst_run(r["lst"])} does not hold - its position is unknown')
                 label = f'{DROPPED} {c} ({r["why"]})'
                 self.dropped_cand[label] = c
-                out[x[:4]].append((x[4], x[5], label))
+                out[x[:4]].append((x[4], x[5], label, x[6]))
             return out
         return self._memo('dropped', f)
 
@@ -616,12 +586,25 @@ class _Records:
             p = os.path.join(self.ev.lst_run(lst), REJECTED)
             out = collections.defaultdict(list)
             if os.path.isfile(p):
+                from exopipe.phase3.lib.catalog.tests_per_instant import reason_kind
                 for r in SR._rows(p, ('veto', 'cell', 'subband', 'stokes', 'ra_deg', 'dec_deg', 'cand_id')):
-                    L = r['cell'].split('_')[0]
+                    L, label = r['cell'].split('_')[0], f'{REJECTED} {r["cand_id"]}: {r["veto"][:120]}'
                     out[(L, _window(r['cand_id']), r['subband'], r['stokes'])].append(
-                        (_float(r['ra_deg'], p), _float(r['dec_deg'], p), f'{REJECTED} {r["cand_id"]}: {r["veto"][:120]}'))
+                        (_float(r['ra_deg'], p), _float(r['dec_deg'], p), label, r.get('snr')))
+                    self.vetoed_by[label] = SR.KINDS.get(reason_kind(r['veto'], 'sublst', truncated=True)[0], SR.UNEXPLAINED)
             return out
         return self._memo(('rej', lst), f)
+
+    def held(self, cell):
+        """[(ra, dec, S/N)] of the ``cell`` (LST, window, band, Stokes): the rows of the new catalog, at their search and their catalog
+        position, and the detections that a later step removed with a record (floor_records, dropped, rejected)."""
+        def f():
+            out = collections.defaultdict(list)
+            for r in (catalog_rows(self.run) if self.new is None else self.new).values():
+                out[r[:4]] += [(*p, r[6]) for p in (r[4:6], r[7:9])]
+            return out
+        return self._memo('new', f).get(cell, []) + [(ra, dec, snr) for records in (
+            self.floor_records(cell[0]), self.dropped(), self.rejected(cell[0])) for ra, dec, _record, snr in records.get(cell, ())]
 
     def job(self, lst, band, S):
         def f():
@@ -642,19 +625,32 @@ class _Records:
         return self._memo(('job', lst, band, S), f)
 
 
-def _ledger_reason(row, led, rows, h, pix=None, pixels=0.0):
+def _ledger_near(row, led, rows, h, pix=None, pixels=0.0):
+    """[(S/N difference, arcmin, gate-ledger row)] of the ledger ``led``'s ``rows`` {window: [row]} _near the served ``row``."""
     near = []
     for g in rows.get(row[1], ()):
         t = _near(row, _float(g['ra'], led), _float(g['dec'], led), h, pix, pixels)
         if t is not None:
-            d = t[0]
-            try:
-                ds = abs(float(g['snr']) - float(row[6]))
-            except (TypeError, ValueError):
-                ds = float('inf')
-            near.append((ds, d, g))
+            ds = abs(_finite(g['snr']) - _finite(row[6]))
+            near.append((ds if ds == ds else float('inf'), t[0], g))
+    return near
+
+
+def _lost_pass(near, held, h):
+    """(arcmin, row) of the nearest gate-ledger row of ``near`` (_ledger_near) that passes the search and that ``held`` (_Records.held) does
+    not have, with its S/N as written, within ``h`` arcmin; None when there is none."""
+    lost = [(d, g) for _ds, d, g in near if g['final'] == '1' and not any(
+        abs(_finite(snr) - _finite(g['snr'])) < SAME_SNR and _sep_or_inf(ra, dec, float(g['ra']), float(g['dec'])) <= h for ra, dec, snr in held)]
+    return min(lost, key=lambda x: x[0]) if lost else None
+
+
+def _ledger_reason(row, led, near, h):
+    """(rule, detail) of the served ``row`` by the vetoed rows of ``near`` (_ledger_near); one that passes is another detection's here
+    (_lost_pass has asked)."""
+    others, near = len(near), [t for t in near if t[2]['final'] != '1']
     if not near:
-        return 'not_redetected', f'no {LEDGER} row of window {row[1]} within {h:g} arcmin'
+        return 'not_redetected', f'no {LEDGER} row of window {row[1]} within {h:g} arcmin' + (
+            f' but {others} of other detections, which the new catalog or a record holds' if others else '')
     best = min((t[0], t[1]) for t in near)
     tied = [t for t in near if (t[0], t[1]) == best]
     got = [_ledger_class(t[1], t[2]) for t in tied]
@@ -666,30 +662,28 @@ def _ledger_reason(row, led, rows, h, pix=None, pixels=0.0):
 
 
 def _ledger_class(d, g):
-    """(rule, detail) of the gate-ledger row ``g`` at ``d`` arcmin from the served row."""
+    """(rule, detail) of the vetoed gate-ledger row ``g`` at ``d`` arcmin from the served row."""
     v, role = g.get('veto_reason') or '', (g.get('size_role') or '').split(':')[0]
     what = f'{LEDGER} row at {d:.2f} arcmin, S/N {g["snr"]}'
-    if g['final'] == '1':
-        return 'unexplained', f'{what} passes the search; no later record removes it'
     if role == 'gate' and v in ENVELOPE_VETOES:
         return 'envelope', f'{what}: {v} (size verdict {g.get("size_verdict", "")})'
     if v == 'row-line':
         return 'row_line', f'{what}: row-line'
     if v in MEASUREMENT_VETOES:
-        return 'measurement', f'{what}: {v}'
+        return f'measurement/{v}', f'{what}: {v}'
     return 'search_veto', f'{what}: {v or "(no veto named)"}'
 
 
-def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, served_run=None, pixels=0.0, floor=None):
-    """{served cand_id: (rule of RULES, detail)} of the rows ``lost`` (served cand_ids; ``served``: catalog_rows of the served
+def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, served_run=None, pixels=0.0, floor=None, new=None):
+    """{served cand_id: (cause, detail)} of the rows ``lost`` (served cand_ids; ``served``: catalog_rows of the served
     run ``served_run``) - the records of the version ``run`` and of its inputs (Evidence), in the module's order; a record
     is near a row as _near (``pixels`` on the band's grid). ``dropped`` (a dict, when given) receives {served cand_id: the
     cand_id of its deep_omission_dropped.csv row} of the 'deep_omission' reasons. ``floor``: the mask's elevation floor
-    (deg; catalog_sublst.ELEV_FLOOR_DEG)."""
+    (deg; catalog_sublst.ELEV_FLOOR_DEG). ``new``: catalog_rows(run), read when not given."""
     if floor is None:
         from exopipe.phase3.config import CFG
         floor = float(CFG.catalog_sublst.ELEV_FLOOR_DEG)
-    rec, out = _Records(run, evidence or Evidence(), served_run), {}
+    rec, out = _Records(run, evidence or Evidence(), served_run, new), {}
     for c in sorted(lost):
         row = served.get(c)
         if row is None:                 # a selected_all.csv row the served master_catalog.csv lacks: no position
@@ -698,6 +692,13 @@ def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, serv
         L, w, band, S = row[:4]
         h = radius[band]
         pix = rec.ev.grid(L, band) if pixels > 0 else None
+        job = rec.job(L, band, S)
+        near = _ledger_near(row, job[0], job[1], h, pix, pixels) if job and (w, S) not in job[2] else []
+        passed = _lost_pass(near, rec.held(row[:4]), h) if near else None
+        if passed:
+            out[c] = ('unexplained', f'{LEDGER} row at {passed[0]:.2f} arcmin, S/N {passed[1]["snr"]} passes the search; neither the new '
+                                     'catalog nor a record of a later step holds it')
+            continue
         hit = _nearest(row, rec.floor_records(L).get(row[:4], ()), h, pix, pixels)
         if hit:
             out[c] = ('elevation', f'{hit[1]} at {hit[0]:.2f} arcmin')
@@ -719,127 +720,78 @@ def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, serv
             continue
         hit = _nearest(row, rec.rejected(L).get(row[:4], ()), h, pix, pixels)
         if hit:
-            out[c] = ('conformance', f'{hit[1]} at {hit[0]:.2f} arcmin')
+            out[c] = (rec.vetoed_by[hit[1]], f'{hit[1]} at {hit[0]:.2f} arcmin')
             continue
-        job = rec.job(L, band, S)
         if job is None:
             out[c] = ('unexplained', f'no search job with a gate ledger at {rec.ev.search_job(L, band, S)}')
             continue
-        led, rows, excl = job
-        if (w, S) in excl:
-            out[c] = ('search_tier', excl[(w, S)])
+        if (w, S) in job[2]:
+            out[c] = ('search_tier', job[2][(w, S)])
             continue
-        out[c] = _ledger_reason(row, led, rows, h, pix, pixels)
+        out[c] = _ledger_reason(row, job[0], near, h)
     return out
 
 
 def why_left(served_run, run, S, cands, evidence=None, radius=None):
-    """{cand_id: text}: why no page of the version ``run`` shows the served detections ``cands`` of Stokes ``S`` - for a label
-    whose detections all left (serve.journals). Its night is excluded now (core.exclusions, read afresh); or the version's
-    catalog holds it (match) under the cand_id named, and the builder's test left it off the pages (SinglesTests); or its
-    removal reason (removal_reasons), with the ruling of the approval that names it, for that cause if its ruling has one."""
-    from exopipe.phase3.core.exclusions import night_of
+    """{cand_id: 'cause - its record'}: why no page of the version ``run`` shows the served detections ``cands`` of Stokes ``S`` (causes) -
+    for a label "real" whose detections all left (serve.journals)."""
+    rows, nrows = catalog_rows(served_run), catalog_rows(run)
+    cells = {rows[c][:4] for c in cands if c in rows}
+    served, new = (SR.read_state(r, layout=LAYOUT) for r in (served_run, run))
+    m, cause = matched(served, new, *({c: r for c, r in x.items() if r[:4] in cells} for x in (rows, nrows)), radius, evidence, cands)
+    return {c: '%s - %s' % cause(S, S, rows[c][2] if c in rows else '', c) for c in cands}
+
+
+def matched(served, new, rows, nrows, radius=None, evidence=None, only=None):
+    """(match's answer, the ``cause`` of served_removals.judge) for the version ``new`` against ``served`` (read_state), whose catalogs are
+    ``nrows`` and ``rows`` (catalog_rows); the causes are those of the module text. ``only``: the detections that are asked about
+    (default: each that leaves the catalog); the records are read when the first is."""
+    from exopipe.phase3.lib.serve import queues
     from exopipe.phase3.lib.serve.exclusion_gate import fresh_exclusions
-    rows, ev, px, rad = catalog_rows(served_run), evidence or Evidence(), match_pixels(), radii(radius)
-    ex, tests, entries, out = fresh_exclusions('sublst'), SinglesTests(run), SR.entries(), {}
-    for c in cands:
-        if c in rows and ex.is_excluded(rows[c][0], rows[c][2], rows[c][1]):
-            out[c] = f'its night is excluded: {rows[c][0]} {rows[c][2]} {night_of(rows[c][1])} (data_decisions.csv)'
-    rest = [c for c in cands if c not in out]
-    cells = {rows[c][:4] for c in rest if c in rows}
-    m = match(*({c: r for c, r in x.items() if r[:4] in cells} for x in (rows, catalog_rows(run))), rad, ev.grid, px)
-    now = {s: n for n, s in m['map'].items()}
-    why = removal_reasons([c for c in rest if c not in now], rows, run, rad, ev, served_run=served_run, pixels=px)
-    approved, want = SR.approvals(entries, LABEL), causes(entries)
-    for c in rest:
-        if c in now:
-            out[c] = f'in the new catalog as {now[c]}, left off the pages: {tests.why(S, now[c])}'
-        else:
-            ok = c in approved and (c not in want or _made_by(why[c], want[c]))       # as reason_failures
-            out[c] = f'removed, {why[c][0]} - {why[c][1]} ({"approved: " + approved[c] if ok else "no approval"})'
-    return out
+    rad, ev, px, run, once = radii(radius), evidence or Evidence(), match_pixels(), new['run'], functools.lru_cache(None)
+    m = match(rows, nrows, rad, ev.grid, px)
+    new = translate(new, m['map'])
+    name, tests, here = {s: n for n, s in m['map'].items()}, SR.SinglesTests(run), new['rows']['master_catalog.csv']
+    ex = once(lambda: fresh_exclusions('sublst'))
+    pages = once(lambda: (SR.Pages(served, LAYOUT, served=True), SR.Pages(new, LAYOUT)))
+    multiples = once(lambda S: set().union(*(queues.sublst_multiples(run, f'{S}_{t}') for t in ('sb', 'wb'))))
+
+    def excluded(c):
+        return c in rows and ex().is_excluded(rows[c][0], rows[c][2], rows[c][1])
+
+    @once
+    def gone():
+        dropped, om = {}, BuildOmission(run)
+        lost = [c for c in (rows if only is None else only) if c not in here and not excluded(c)]
+        why = removal_reasons(lost, rows, run, rad, ev, dropped=dropped, served_run=served['run'], pixels=px, new=nrows)
+        for c in [c for c in why if why[c][0] == 'deep_omission']:
+            ok, w = om.omitted(dropped.get(c))
+            why[c] = why[c] if ok else (SR.UNEXPLAINED, f'{why[c][1]}, but {w}')
+        return why
+
+    def cause(page, S, band, c):
+        if c not in here:
+            return ('exclusion', f'{rows[c][0]} {rows[c][2]} {rows[c][1]} is excluded now') if excluded(c) else gone().get(
+                c, (SR.UNEXPLAINED, 'not in the served master_catalog.csv: no position to look a record up by'))
+        was, now = pages()
+        if page == S or (S, band, c) not in now.by:
+            what, why, ok = tests.named(S, name[c])
+            return what if ok else SR.UNEXPLAINED, f'in the new catalog as {name[c]}, on no page: {why}'
+
+        def windows(dets):
+            return len({queues.window_of(d.replace(NEW, '')) for _band, d in dets})
+        if (any(windows(now.rows[(S, row)]) > 1 for row in now.by[(S, band, c)])
+                or any((sid, band) in multiples(S) for sid in now.names[(S, band, c)])):
+            return SR.UNEXPLAINED, 'its source on the main page is a multiple, which the multiples page does not show'
+        rest = {d for row in was.by[(page, band, c)] for d in was.rows[(page, row)] if (S, *d) in now.by}
+        return ('grouping' if windows(rest) > 1 else 'two-window rule',
+                f'on the main page as {name[c]}, whose former row has {windows(rest)} 10-minute windows there')
+    return m, cause
 
 
-def _made_by(reason, cause):
-    """True when the removal's ``reason`` (rule, detail) is ``cause``: a rule, or 'measurement/<veto>' (_ledger_class ends the
-    detail with the veto)."""
-    rule, _, veto = cause.partition('/')
-    return reason[0] == rule and (not veto or reason[1].endswith(f': {veto}'))
-
-
-def causes(entries, label=LABEL, checked=None):
-    """served_removals.causes of the 10-minute tier: {key: the cause its loss must have, one of CAUSES} of the entries of
-    the run ``label`` under a ruling of ``checked`` (default reason_checked())."""
-    return SR.causes(entries, label, reason_checked() if checked is None else checked, CAUSES)
-
-
-def reason_failures(result, approved, new, why, want, left_off=None):
-    """[line] for every loss of ``result`` whose approval has a cause to check (``want``: causes) that this cause did not make
-    (``why``: removal_reasons): a row whose reason is another; a source with no served member lost, a member still in the
-    new master_catalog.csv, or none of its lost members removed by it (each lost member is a lost row: approved itself, and
-    under a checked ruling by its own rule, or refused as a row); a queue entry whose source the result does not list as
-    lost. A source approved for a test of the builder (PL.SINGLE_TESTS): one that lost a member from the catalog, or a member
-    that the record does not show to be left off by that test (``left_off``(Stokes, cand_id): PL.Losses.cause)."""
-    kept = new['rows'].get('master_catalog.csv', set())
-    lost_src = {s['key'] for s in result['sources']}
-    out = []
-    for c in sorted(result['rows']):
-        r = why.get(c, ('none', ''))
-        if c in want and not _made_by(r, want[c]):
-            out.append(f'  approval {c} ({approved[c]}) REASON NOT {want[c]!r}: the row\'s removal is {r[0]} ({r[1]})')
-    for s in result['sources']:
-        k = s['key']
-        if k not in want:
-            continue
-        rule, gone = want[k], s['members_gone']
-        if rule in PL.SINGLE_TESTS:
-            got = {m: left_off(s['catalog'][0], m) for m in s['unshown']}
-            other = [f'{m}: {c} - {t}' for m, (c, t, ok) in got.items() if c != rule or not ok]
-            if gone or other or not got:
-                out.append(f'  approval {k} ({approved[k]}) REASON NOT {rule!r}: ' + ('; '.join(
-                    other + [f'{m}: no longer in the catalog' for m in gone]) or 'no detection left off the pages'))
-            continue
-        still = sorted(set(s['members']) & kept)
-        made = any(_made_by(why.get(m, ('', '')), rule) for m in gone)
-        if not gone or still or not made:
-            out.append(f'  approval {k} ({approved[k]}) REASON NOT {rule!r}: ' + '; '.join(w for w in (
-                'no served member lost' if not gone else '',
-                f'members still in the catalog: {", ".join(still)}' if still else '',
-                f'no lost member removed by {rule!r}' if gone and not made else '') if w))
-    for q in result['queues']:
-        if q['key'] in want and q['key'] not in lost_src:
-            out.append(f'  approval {q["key"]} ({approved[q["key"]]}) REASON NOT {want[q["key"]]!r}: queue '
-                       f'{q["queue"]} lost the source, which the new version still serves')
-    return out
-
-
-def reason_checked(cc=None):
-    """catalog_conform.APPROVALS_REASON_CHECKED_TENMIN and serve.SUBLST_REMOVALS_REASON_CHECKED (``cc`` given: its map alone;
-    a ruling that the two check by different causes refuses): {ruling ID: the one cause (of CAUSES) its 10-minute entries approve
-    removals by, served_removals.PER_ENTRY: each entry's own cause, or None (no cause checked)}; Refusal for another
-    value. Every ruling a 10-minute entry cites must be named (served_removals.causes)."""
-    more = {}
-    if cc is None:
-        from exopipe.phase3.config import CFG
-        cc, more = CFG.catalog_conform, dict(getattr(CFG.serve, 'SUBLST_REMOVALS_REASON_CHECKED', {}) or {})
-    out = dict(getattr(cc, 'APPROVALS_REASON_CHECKED_TENMIN', {}) or {})
-    other = sorted(r for r in more if r in out and out[r] != more[r])
-    if other:
-        raise Refusal(f'serve.SUBLST_REMOVALS_REASON_CHECKED checks {", ".join(other)} by another cause than '
-                      f'catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: one ruling, one check')
-    out.update(more)
-    bad = {k: v for k, v in out.items() if v not in CAUSES + (SR.PER_ENTRY, None)}
-    if bad:
-        raise Refusal(f'catalog_conform.APPROVALS_REASON_CHECKED_TENMIN: rule(s) {bad} not among {CAUSES + (SR.PER_ENTRY,)}')
-    return out
-
-
-# ---- the version's deep-omission record: the rule's approvals (here) and the KEEP verdicts of served_view.tier_rules ---
+# ---- the version's deep-omission record: the cause 'deep_omission' (here) and the KEEP verdicts of served_view.tier_rules ---
 OMISSION_TABLE = 'deep_omission.csv'            # the build's copy of the decision table the merge's drop loaded
 OMISSION_SUMMARY = 'deep_omission_summary.txt'  # its line 'decision table: <path>; ...' (sublst_deep_omission_drop.finish)
-OMISSION_RULINGS = ('R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-RELEASED',
-                    'R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-ANSWERS')
-BY_RULE = 'BY RULE: the deep omission (' + ', '.join(OMISSION_RULINGS) + ')'
 _MEMBERS = re.compile(r'^member ([^:]+):')       # deep_omission_dropped.csv 'why' of a wideband member's drop
 
 
@@ -935,306 +887,53 @@ class BuildOmission:
         return f'{self.path} (sha256 {str(self.sha256)[:16]})' if self.problem is None else f'UNUSABLE: {self.problem}'
 
 
-def omission_by_rule(result, why, dropped, om, kept, served):
-    """The rule's approvals: ({key: BY_RULE} of the rows and sources (and so of the sources' queue entries), {'rows': {cand_id: why}, 'sources':
-    [keys], 'not': [(cand_id, why)], 'cells': {(LST, band, Stokes): [rows, sources]}}). ``why``/``dropped``:
-    removal_reasons and its dropped map; ``om``: BuildOmission of the version; ``kept``: the new version's catalog cand_ids
-    (translated); ``served``: catalog_rows of the served run."""
-    rows, nots = {}, []
-    for c in sorted(result['rows']):
-        if why.get(c, ('',))[0] != 'deep_omission':
-            continue
-        ok, w = om.omitted(dropped.get(c))
-        if ok:
-            rows[c] = w
-        else:
-            nots.append((c, w))
-    srcs = sorted(s['key'] for s in result['sources']
-                  if s['members_gone'] and all(m in rows for m in s['members_gone']) and not set(s['members']) & kept)
-    cells = collections.defaultdict(lambda: [0, 0])
-    for c in rows:
-        r = served.get(c)
-        cells[(r[0], r[2], r[3]) if r else ('?', '?', '?')][0] += 1
-    gone = {s['key']: s['members_gone'] for s in result['sources']}
-    for k in srcs:
-        S_ = k.split('/')[0][0]
-        for L in sorted({m.split('_')[1] for m in gone[k] if len(m.split('_')) > 2}) or ['?']:
-            cells[(L, k.split('/')[1].split(':')[0], S_)][1] += 1
-    approved = {c: BY_RULE for c in rows}
-    approved.update({k: BY_RULE for k in srcs})          # a queue entry is keyed by its source's key: approved with it
-    return approved, {'rows': rows, 'sources': srcs, 'not': nots, 'cells': dict(cells)}
-
-
-def describe_omission(om, rule):
-    """Report lines of the rule's approvals: the record, the counts per (LST, band, Stokes) - for Gregg before serving
-    (R-GREGG-20261104-DEEP-OMISSION-SHORT-TIERS-ANSWERS) - and the deep-omission removals the rule does not approve."""
-    out = [f'removed by the deep-omission rule ({BY_RULE}; record {om.ref()}): {len(rule["rows"])} rows, '
-           f'{len(rule["sources"])} sources (catalog and multi pages) - per LST, band, Stokes: ' + (', '.join(
-               f'{L} {b} {S_} {n[0]} rows / {n[1]} sources' for (L, b, S_), n in sorted(rule['cells'].items())) or 'none')]
-    out += [f'  deep omission NOT approved by rule: {c} - {w}' for c, w in rule['not']]
-    return out
-
-
-# ---- a multiples source left with one detection: the rule's approvals ---------------------------------------------------
-ONE_LEFT = 'BY RULE: a multiples source left with one detection, which the main page shows (the refactor chat 2026-12-22)'
-
-
-SinglesTests = SR.SinglesTests       # why the builder left a detection off the version's main pages
-
-
-def one_left_by_rule(result, approved, want, by_rule, why, served, new, run, cand_of):
-    """The rule's approvals of the lost MULTIPLES sources: ({source key: ONE_LEFT} (its queue entry has the same key),
-    {'passed': [record], 'refused': [record]}), a record for every lost multiples source without another approval that
-    keeps a detection in the new catalog. It passes when (1) it lost a detection, and each one it lost is approved for its
-    own cause (``want``: causes, checked against ``why``; or the deep-omission rule, ``by_rule``); (2) exactly one is left;
-    (3) a source of the same Stokes and band holds that one on the new version's main page: its survivors file and its
-    queue; (4) two or more left are a GROUPING LOSS, refused under that name; (5) a page row with one of Gregg's labels
-    REAL_VERDICTS (the journals of the main and the multiples page, on their page rows as PL.placed finds them: by name, a
-    renamed row's by the detections it was given on, else by its stored position; a label that several served rows may own
-    counts for each, one that several new rows may own for none) goes on as a main-page row that holds such a label.
-    ``served``/``new``: read_state (``new`` translated); ``cand_of``: {served cand_id: the version's own}."""
-    in_new, queue = new['rows'].get('master_catalog.csv', set()), {cat: name for name, cat in LAYOUT.queues}
-    tests, journals, passed, refused = SinglesTests(run), {}, [], []
-
-    def rows_of(state):
-        """{(catalog, band, cand_id): {(source_id, page row id)}} of the state's sources."""
-        out = collections.defaultdict(set)
-        for (cat, band, sid), s in state['sources'].items():
-            for m in s['members']:
-                out[(cat, band, m)].add((sid, s['identity'] or sid))
-        return out
-
-    def labels_of(root, S):
-        """The labels of the main and of the multiples page of ``root``, on their page rows (PL.placed)."""
-        if (root, S) not in journals:
-            journals[(root, S)] = PL.placed(root, S, [os.path.join(root, name.format(S=S), 'judgements.jsonl')
-                                                      for name in PL.JOURNALS[:2]])
-        return journals[(root, S)]
-    was, now = rows_of(served), rows_of(new)
-    for s in result['sources']:
-        cat, band, members = s['catalog'], s['band'], s['members']
-        left = [m for m in members if m in in_new]
-        if not cat.endswith('_multi') or s['key'] in approved or s['key'] in by_rule or not left:
-            continue
-        S, gone, bad = cat[:-len('_multi')], [m for m in members if m not in in_new], []
-        if len(left) > 1:
-            bad.append(f'GROUPING LOSS: {len(left)} of its detections are still in the catalog ({", ".join(left)}) and the '
-                       f'multiples page no longer shows {", ".join(s["unshown"])}')
-        if not gone:
-            bad.append('it lost no detection')
-        for m in gone:
-            r = why.get(m, ('none', ''))
-            if m not in by_rule and not (m in approved and m in want and _made_by(r, want[m])):
-                bad.append(f'its lost detection {m} is not approved for its own cause ({r[0]} - {r[1]})')
-        at = sorted(now[(S, band, left[0])]) if len(left) == 1 else []
-        pages = [p for sid, _row in at for p in new['queues'].get(queue[S], {}).get((sid, band), ())]
-        if len(left) == 1 and not at:
-            c = cand_of.get(left[0], left[0])
-            bad.append(f'the main page does not show its detection {left[0]}' + (f' (new {c})' if c != left[0] else '')
-                       + f': {tests.why(S, c)}')
-        elif at and not pages:
-            bad.append(f'the main page\'s queue {queue[S]} does not name its source {at[0][0]} of {band}')
-        rows = {s['identity'] or s['source_id']}.union(*({r for _sid, r in was[(S, band, m)]} for m in members))
-        labels = sorted({(row, v, PL.stored_as(row, name, sure)) for on, _off in labels_of(served['run'], S)
-                         for row, v, name, sure in on if row in rows})
-        real = [f'{v} on {row}{stored}' for row, v, stored in labels if v in REAL_VERDICTS]
-        if real and at:
-            on, off = labels_of(run, S)[0]
-            v = next((v for row, v, _name, sure in on if sure and row == at[0][1]), '')
-            if v not in REAL_VERDICTS:
-                bad.append(f'Gregg\'s label ({", ".join(real)}) is not on the new page row {at[0][1]}, which holds '
-                           + (v or 'no label') + ('' if on or off else ' (the version has no label journal yet: '
-                                                                                'the swap carries the labels into it)'))
-        (refused if bad else passed).append({
-            'key': s['key'], 'stokes': S, 'lst': '+'.join(sorted({m.split('_')[1] for m in left})), 'before': len(members),
-            'lost': [f'{m} ({why.get(m, ("none", ""))[0]}; {approved.get(m) or by_rule.get(m) or "NOT APPROVED"})'
-                     for m in gone], 'left': left, 'row': at[0][1] if at else '', 'pages': pages,
-            'label': ', '.join(f'{v} on {row}{stored}' for row, v, stored in labels), 'real': bool(real), 'why': bad})
-    return {r['key']: ONE_LEFT for r in passed}, {'passed': passed, 'refused': refused}
-
-
-def one_left_counts(records):
-    """{'<LST> <Stokes>': how many of the ``records`` (one_left_by_rule)}, sorted."""
-    return dict(sorted(collections.Counter(f'{r["lst"]} {r["stokes"]}' for r in records).items()))
-
-
-def describe_one_left(rule):
-    """Report lines of one_left_by_rule: the sources it approves (count per Stokes and per LST; one with a real-type label
-    first), each with its detections, the lost ones' cause and ruling, the one left, its main-page row and label; then
-    those it refuses, with the reasons."""
-    out = []
-    for what, rs in (('approved by rule', rule['passed']), ('NOT approved by that rule', rule['refused'])):
-        n = collections.Counter(r['stokes'] for r in rs)
-        out.append(f'multiples sources left with one detection, {what} ({ONE_LEFT}): {len(rs)} - Stokes I {n["I"]}, V '
-                   f'{n["V"]}' + ''.join(f', {k} {v}' for k, v in one_left_counts(rs).items()))
-        for r in sorted(rs, key=lambda r: (not r['real'], r['key'])):
-            out.append(f'  {r["key"]}: {r["before"]} detections before; lost {", ".join(r["lost"]) or "none"}; left '
-                       f'{", ".join(r["left"])}; main-page row {r["row"] or "none"}'
-                       + (f' ({", ".join(r["pages"])})' if r['pages'] else '') + f'; label {r["label"] or "none"}'
-                       + (f' - REFUSED: {"; ".join(r["why"])}' if r['why'] else ''))
-    return out
-
-
-def assess(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None):
-    """The comparison of the version ``run`` with what U serves (``served_run``: its served version, or the legacy directory
-    the first switch adopts): None when U does not exist; else {'result' (served_removals.assess on the translated state),
-    'approved', 'lines' (the report), 'reasons', 'match', 'failures' (reason_failures), 'served_run'}."""
-    approved = SR.approvals(entries, label)
-    want = causes(entries, label, checked)
-    rad = radii(radius)
-    st = SR.served_state(U, served_run, layout=LAYOUT)
-    if st is None:
-        return None
-    srows = catalog_rows(st['run'])
-    ev, px, nrows = evidence or Evidence(), match_pixels(), catalog_rows(run)
-    m = match(srows, nrows, rad, ev.grid, px)
-    new = translate(SR.read_state(run, layout=LAYOUT), m['map'])
-    res = SR.assess(st, new, approved, layout=LAYOUT)
-    dropped = {}
-    why = removal_reasons(res['rows'], srows, run, rad, ev, dropped=dropped, served_run=st['run'], pixels=px)
-    om = BuildOmission(run)
-    by_rule, rule = omission_by_rule(res, why, dropped, om, new['rows'].get('master_catalog.csv', set()), srows)
-    back = {s: n for n, s in m['map'].items()}
-    singles, one = one_left_by_rule(res, approved, want, by_rule, why, st, new, run, back)
-    every = dict(by_rule, **dict(singles, **approved))      # an entry of the lists keeps its own ruling
-
-    def own(c):             # a detection gone from the catalog, approved for its own cause (as one_left_by_rule)
-        return c in by_rule or (c in approved and c in want and _made_by(why.get(c, ('none', '')), want[c]))
-    losses = PL.Losses(res, st, new, why, every, own, SinglesTests(run), back)
-    pages, page = PL.by_rule(losses, srows, nrows)
-    every = dict(pages, **every)
-    one['refused'] = [r for r in one['refused'] if r['key'] not in pages]
-    below, floor = describe_floor(run, srows)
-    absent, left = describe_left_out(run, srows)
-    lines = describe_omission(om, rule) + PL.describe(page) + describe_one_left(one) + below + absent
-    lines += SR.report(res, every, SR.approvals_elsewhere(entries, label), layout=LAYOUT)
-    lines += describe_match(m) + describe_reasons(res, why, every)
-    return {'result': res, 'approved': every, 'listed': approved, 'by_rule': rule, 'one_left': one, 'omission': om.ref(),
-            'floor': floor, 'left_out': left, 'page_losses': page, 'served_rows': srows, 'new_rows': nrows,
-            'lines': lines, 'reasons': why, 'match': m,
-            'failures': reason_failures(res, approved, new, why, want, losses.cause), 'served_run': st['run']}
-
-
-def describe_floor(run, served):
-    """(report lines, record) of the version's below-floor list against the served rows (``served``: catalog_rows): the count of
-    the listed detections served now - lost rows, judged as such - and by name, cause 'elevation', those not served."""
-    rows = _Records(run, None).below_floor()
-    if not rows:
-        return [], {}
-    rest = sorted((r for r in rows if r['cand_id'] not in served), key=lambda r: r['cand_id'])
-    return ([f'below the elevation floor ({BELOW_FLOOR}): {len(rows)} detections listed, in no table of the version; '
-             f'{len(rows) - len(rest)} served now (lost rows, reason elevation), {len(rest)} not served now (nothing to approve)']
-            + [f'  not served, elevation: {_below(r)}' for r in rest],
-            dict(listed=len(rows), served=len(rows) - len(rest), not_served=[r['cand_id'] for r in rest]))
+def judged(served, run, approved, radius=None, evidence=None):
+    """(served_removals.judge's answer on the version ``run`` against ``served``, further lines of the report); an ambiguous match is a
+    fault: it would be a guess."""
+    from exopipe.phase3.lib.serve import page_labels
+    rows, new = catalog_rows(served['run']), SR.read_state(run, layout=LAYOUT)
+    m, cause = matched(served, new, rows, catalog_rows(run), radius, evidence)
+    got = SR.judge(served, translate(new, m['map']), cause, RULES, approved, page_labels.labels(served['run']), LAYOUT)
+    twice = [f'  {s}: more than one new row within the match radius: {", ".join(ns)}' for s, ns in m['ambiguous']]
+    return got._replace(faults=twice + got.faults), describe_match(m) + describe_left_out(run, rows)
 
 
 def describe_left_out(run, served):
-    """(report lines, record) of the nights the 10-minute switch left out of the version's grouping (LEFT_OUT): each by name with
-    its detections, absent from the version; those served now (``served``: catalog_rows) are lost rows, judged as such."""
+    """[report line] of the nights the 10-minute switch left out of the version's grouping (LEFT_OUT): each by name with
+    its detections, absent from the version; those served now (``served``: catalog_rows) are lost, judged as such."""
     p = os.path.join(run, LEFT_OUT)
     if not os.path.isfile(p):
-        return [], {}
+        return []
     nights = {}
     for r in SR._rows(p, ('lst', 'night', 'cand_id')):
         nights.setdefault(f'{r["lst"]} {r["night"]}', []).extend([r['cand_id']] if r['cand_id'] else [])
-    lines, rec = [], {}
-    for k, ids in sorted(nights.items()):
-        now = [c for c in ids if c in served]
-        rec[k] = dict(detections=ids, served=now)
-        lines.append(f'absent: the night {k}, left out of the grouping by the 10-minute switch until the first audit: {len(ids)} '
-                     f'detection(s) ({", ".join(ids) or "none"}), {len(now)} served now (lost rows)')
-    return lines, rec
+    return [f'absent: the night {k}, left out of the grouping by the 10-minute switch until the first audit: {len(ids)} detection(s) '
+            f'({", ".join(ids) or "none"}), {sum(c in served for c in ids)} served now' for k, ids in sorted(nights.items())]
 
 
-def describe_match(m, n=10):
-    """Report lines of match's renames, moves and ambiguities (the first ``n`` of each)."""
-    out = [f'matched: {len(m["map"])} new rows to served rows; {len(m["renamed"])} renamed, {len(m["moved"])} moved more '
-           f'than 0.1 arcmin, {len(m.get("widened", ()))} by the second pass (catalog position or pixels), '
-           f'{len(m["ambiguous"])} ambiguous (kept, not removed)']
-    for s, nn, how in m.get('widened', ()):
-        out.append(f'  second pass: served {s} = new {nn} ({how})')
-    for s, nn, why in m.get('refused_pixels', ()):
-        out.append(f'  second pass NOT admitted: served {s} - new {nn} ({why})')
-    for what, xs in (('renamed', m['renamed']), ('moved', m['moved'])):
-        for s, nn, d in xs[:n]:
-            out.append(f'  {what}: served {s} = new {nn} ({d} arcmin)')
-        if len(xs) > n:
-            out.append(f'  ... {len(xs) - n} more {what}')
-    for s, ns in m['ambiguous']:
-        out.append(f'  AMBIGUOUS: served {s} - new rows within the radius: {", ".join(ns)}')
-    return out
+def describe_match(m):
+    """[report line] of match: the counts, and each pair that the second pass did not admit."""
+    return [f'matched: {len(m["map"])} new rows to served rows; {len(m["renamed"])} renamed, {len(m["moved"])} moved more than 0.1 arcmin, '
+            f'{len(m.get("widened", ()))} by the second pass (catalog position or pixels), {len(m["ambiguous"])} ambiguous'] + [
+                f'  second pass NOT admitted: served {s} - new {n} ({why})' for s, n, why in m.get('refused_pixels', ())]
 
 
-def describe_reasons(res, why, approved):
-    """Report lines: the lost rows by reason, approved or not; then each lost row's reason."""
-    cnt = collections.Counter((why.get(c, ('none',))[0], c in approved) for c in res['rows'])
-    out = ['rows no longer served, by reason (approved / not approved): ' + (', '.join(
-        f'{r} {cnt[(r, True)]} / {cnt[(r, False)]}' for r in RULES + ('none',) if cnt[(r, True)] or cnt[(r, False)])
-        or 'none')]
-    for c in sorted(res['rows']):
-        out.append(f'  reason {c} ({"approved: " + approved[c] if c in approved else "NOT APPROVED"}): '
-                   f'{why.get(c, ("none", ""))[0]} - {why.get(c, ("", ""))[1]}')
-    return out
-
-
-def gate(U, served_run, entries, label=LABEL, checked=None, radius=None, evidence=None):
-    """The seal check (name 'served_removals_approved') of the 10-minute switch: callable(run) -> (True, detail) when every
-    served row, source and queue entry the version ``run`` no longer serves is approved (and, under a reason-checked
-    ruling, removed by its rule), no approval is stale and the match is unambiguous; else Refusal naming each. Its
-    report lines are left on the callable (.lines) for the switch's notes."""
+def gate(U, served_run, entries, label=LABEL, radius=None, evidence=None):
+    """The seal check (name 'served_removals_approved') of the 10-minute switch, as served_removals.gate."""
     def check(run):
-        a = assess(U, served_run, run, entries, label, checked, radius, evidence)
-        if a is None:
-            return True, f'{U} does not exist: a first publish, nothing served can disappear (not checked)'
-        res, approved, lines = a['result'], a['approved'], a['lines']
-        if a['match']['ambiguous']:
-            raise Refusal(f'served_removals_approved: the rows of {run} match the served rows of {a["served_run"]} '
-                          f'ambiguously (two candidates within the radius) - not sealed, not switched:\n' + '\n'.join(lines))
-        if a['failures']:
-            raise Refusal(f'served_removals_approved: the version {run} loses what {a["served_run"]} serves under an '
-                          f'approval that holds for one rule\'s or one cause\'s removals only (catalog_conform.'
-                          f'APPROVALS_REASON_CHECKED_TENMIN), and that did not make the loss - not sealed, not '
-                          f'switched:\n' + '\n'.join(a['failures'] + lines))
-        if SR.refuses(res, approved):
-            raise Refusal(f'served_removals_approved: the version {run} stops serving what {a["served_run"]} serves '
-                          f'without an approved entry, or an approval names nothing served (catalog_conform.'
-                          f'APPROVED_SERVED_REMOVALS(_FILES) of run {SR.run_label(label)}: run label, served cand_id or '
-                          f'source key, ruling ID) - not sealed, not switched:\n' + '\n'.join(lines))
-        beyond = a['page_losses']['beyond']
-        if beyond:
-            raise Refusal(f'served_removals_approved: the version {run} takes more off the pages of {a["served_run"]} than the '
-                          f'list of losses Gregg accepted (serve.SUBLST_REMOVALS_RECORD), or loses detections beside a label '
-                          f'without a page row - not sealed, not switched:\n' + '\n'.join(beyond + lines))
-        check.lines = lines
-        check.omission = dict(record=a['omission'], rows=len(a['by_rule']['rows']), sources=len(a['by_rule']['sources']),
-                              per_lst_band_stokes={' '.join(k): v for k, v in sorted(a['by_rule']['cells'].items())})
-        one = a['one_left']['passed']
-        check.one_left = dict(rule=ONE_LEFT, sources=[r['key'] for r in one], per_lst_stokes=one_left_counts(one))
-        check.floor, check.left_out, check.page_losses = a['floor'], a['left_out'], PL.switch_record(a['page_losses'])
-        return True, (f'against {a["served_run"]}: {res["n_rows"]["master_catalog.csv"]} catalog rows, '
-                      f'{res["n_sources"]} sources and {res["n_queued"]} queue entries served; {len(res["rows"])} rows, '
-                      f'{len(res["sources"])} sources and {len(res["queues"])} queue entries no longer served, each '
-                      f'approved ({len(a["by_rule"]["rows"])} rows and {len(a["by_rule"]["sources"])} sources by the '
-                      f'deep-omission rule); {len(one)} multiples sources left with one detection, by rule; '
-                      f'{sum(a["page_losses"]["approved"].values())} sources by the rule for page losses; '
-                      f'{len(a["match"]["renamed"])} rows renamed or moved (matched); {res["kept"]} sources kept '
-                      f'({res["renamed"]} renamed), {len(res["unused"])} unused approvals; added {res["added_rows"]} rows, '
-                      f'{res["added_sources"]} sources')
-    check.lines, check.omission, check.one_left, check.floor, check.left_out, check.page_losses = [], {}, {}, {}, {}, {}
+        approved, st = SR.approvals(entries, label), SR.served_state(U, served_run, layout=LAYOUT)
+        if st is None:
+            return True, f'{U} does not exist: a first publish, nothing served can disappear'
+        got, more = judged(st, run, approved, radius, evidence)
+        check.lines, check.record = got.lines + more, got.record
+        return SR.answer(got, run, served_run, more)
+    check.lines, check.record = [], {}
     return check
 
 
-def describe(U, served_run, run, entries, label=LABEL, checked=None, radius=None, evidence=None):
-    """The dry form: the gate's report lines for the built (unplaced) version ``run`` - what the switch would refuse, and
-    why - without raising for what it would refuse (a Refusal of the inputs is raised)."""
-    a = assess(U, served_run, run, entries, label, checked, radius, evidence)
-    if a is None:
+def describe(U, served_run, run, entries, label=LABEL, radius=None, evidence=None):
+    """The dry form for the built (unplaced) version ``run``: served_removals.dry_form."""
+    st = SR.served_state(U, served_run, layout=LAYOUT)
+    if st is None:
         return [f'served removals: {U} does not exist - a first publish, nothing served can disappear']
-    res, approved = a['result'], a['approved']
-    verdict = ('REFUSES (ambiguous match)' if a['match']['ambiguous'] else
-               'REFUSES (reason check)' if a['failures'] else
-               'REFUSES (unapproved loss or stale approval)' if SR.refuses(res, approved) else
-               'REFUSES (page losses beyond the accepted list)' if a['page_losses']['beyond'] else 'passes')
-    return ([f'served removals against {a["served_run"]}: the switch {verdict}; {len(res["rows"])} rows, '
-             f'{len(res["sources"])} sources, {len(res["queues"])} queue entries no longer served'] + a['failures']
-            + a['lines'])
+    return SR.dry_form(*judged(st, run, SR.approvals(entries, label), radius, evidence), served_run)

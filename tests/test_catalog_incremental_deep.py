@@ -268,14 +268,14 @@ def test_the_gate_names_the_research_and_the_first_pass_when_nothing_is_frozen()
                   'pulsar_evidence.csv', 'the switch, `exopipe3 serve --tier deep --run <label>`',
                   '`exopipe3 serve --tier deep --run <label> --stages convert`', 'then the content test',
                   '`exopipe3 serve --tier deep --run <label> --dry-run`', 'catalog_conform.APPROVED_SERVED_REMOVALS',
-                  'served_removals_approved', 'only with his ruling entered'):
+                  'served_removals_approved', 'an approved rule of the pipeline', "a page row labeled \"real\" that would disappear without Gregg's ruling"):
         assert words in INC.FIRST_RUN, words
     order = [INC.FIRST_RUN.index(w) for w in ('the adopt stage', '--stages convert',
                                               "into the deep run's work directory", '--group-new-state',
-                                              'then the content test', 'served-removals count to Gregg', '--dry-run',
+                                              'then the content test', 'then the dry form of the served-removals gate', '--dry-run',
                                               'then the switch', 'APPROVED_SERVED_REMOVALS')]
-    assert order == sorted(order), ('FIRST_RUN order: adopt, convert, the pass, the content test, the served-removals '
-                                    'count to Gregg from the dry form, the switch with his ruling entered', order)
+    assert order == sorted(order), ('FIRST_RUN order: adopt, convert, the pass, the content test, the dry form of the '
+                                    'served-removals gate, the switch', order)
     for words in ('re-search', '912 attempts', 'step 2', 'search:deep / archive:search_deep allowance'):
         assert words not in INC.FIRST_RUN, words        # option B: no re-search of the archived attempts
     F = all_nights(os.path.join(tmp('g0b'), 'Run_P3S5'))

@@ -1229,15 +1229,9 @@ def index_check(R):
 
 
 def served_removals_gate(U, served_run):
-    """The 10-minute switch's served-removals seal check (lib/serve/tenmin_removals.gate): every served row, source and
-    queue entry of ``served_run`` (the version U serves, or the legacy directory the first switch adopts) the new version
-    no longer serves has an approval of run SLSTB (catalog_conform.APPROVED_SERVED_REMOVALS(_FILES)), each under a
-    reason-checked ruling removed by its rule (catalog_conform.APPROVALS_REASON_CHECKED_TENMIN), or is approved by the
-    deep-omission rule (tenmin_removals.omission_by_rule: an OMIT cell of the version's own decision table, a detection of its
-    deep_omission_dropped.csv; counted per LST, band and Stokes in the report and the switch's record) or by the rule for a
-    multiples source left with one detection (tenmin_removals.one_left_by_rule), or by the rule for page losses
-    (tenmin_page_losses: every detection lost to a named test or limit, no real-type label lost, the versions those of the pinned
-    record; Gregg 2026-12-25, answer 5); else the seal refuses."""
+    """The 10-minute switch's served-removals seal check (lib/serve/tenmin_removals.gate) against ``served_run``, the version U serves or
+    the legacy directory the first switch adopts: each detection that the new version no longer shows passes by its cause, a rule of
+    the configuration with its ruling; a page row labeled "real" that would disappear refuses until Gregg's ruling names it."""
     from exopipe.phase3.lib.serve import served_removals as SR, tenmin_removals as TR
     return TR.gate(U, served_run, SR.entries(), TR.LABEL)
 
@@ -1267,8 +1261,7 @@ def switch_stage(run, plan, state):
     JOURNAL LOCKS (versions.journal_locks), the locks the two-port server's POSTs to these journals take: a label sent on an
     old page is written before the switch (into the old version, then caught up here) or after the catch-up by a page of V
     (two_port Store.get current) - none is left behind in the old version. Under the same locks, before the switch, a
-    design-B catch-up is tried without writing: a real-type label it would drop refuses the switch (the refactor chat,
-    2026-12-22: "switch refuses when real_unmatched > 0"). An adopted legacy run then gets its manifest
+    design-B catch-up is tried without writing: a label "real" it would drop refuses the switch. An adopted legacy run then gets its manifest
     (versions.seal_adopted). A refusal before the switch - the seal's, or the switch's after a seal - moves V back to B
     (versions.unplace; a sealed, never served V loses its record first): U unchanged; that refusal is the one raised (a
     failure of the move back is added to its text, never in its place). The catalogues and member maps of a design-B
@@ -1294,7 +1287,7 @@ def switch_stage(run, plan, state):
             checks = [('page_index_current', index_check)]
             removals = None
             if not plan.parity:     # the served-removals gate: what U serves now (its version, or the legacy directory
-                removals = served_removals_gate(plan.U, old)    # the first switch adopts) is lost only when approved
+                removals = served_removals_gate(plan.U, old)    # the first switch adopts) is lost only by a rule
                 checks.append(('served_removals_approved', removals))
             rec = versions.seal(v, required=seal_required(plan, state, v.run), checks=checks,
                                 note=f'serve --tier sublst {u.name}')
@@ -1302,20 +1295,10 @@ def switch_stage(run, plan, state):
                    f'{rec["n_hashed"]} files, {rec["hashed_bytes"]} bytes hashed in {rec["hash_s"]} s)')
             if removals is not None:
                 u.note('served removals (served_removals_approved): ' + '\n'.join(removals.lines))
-                u.meta['served_removals'] = [c['detail'] for c in rec['checks'] if c['name'] == 'served_removals_approved']
-                # the deep-omission rule's removals, per LST, band and Stokes: for Gregg before serving (R-GREGG-20261104-
-                # DEEP-OMISSION-SHORT-TIERS-ANSWERS: "the count of removed sources shown to Gregg before serving")
-                u.meta['served_removals_by_omission'] = getattr(removals, 'omission', {})
-                # the multiples sources left with one detection, which the main page shows (tenmin_removals.one_left_by_rule)
-                u.meta['served_removals_one_left'] = getattr(removals, 'one_left', {})
-                # the detections of the below-floor list: how many U serves now, and the others by name (describe_floor)
-                u.meta['served_removals_below_floor'] = getattr(removals, 'floor', {})
-                u.meta['served_removals_nights_left_out'] = getattr(removals, 'left_out', {})
-                # the page rows that disappear or lose detections, by Stokes and cause, the labeled ones by name
-                u.meta['served_removals_page_losses'] = getattr(removals, 'page_losses', {})
+                u.meta['served_removals'] = removals.record      # the counts per page and rule, the labeled rows by name
             maps = journals.sublst_carry_maps(old, v.run) if design_b and old else None      # before the locks
             with versions.journal_locks(plan.U, S.SUBLST_JOURNALS):
-                if maps is not None:          # a real-type label given since the carry that reaches no page row: not switched
+                if maps is not None:          # a label "real" given since the carry that reaches no page row: not switched
                     journals.sublst_carry_between(old, v.run, marks, maps=maps, check=True)
                 sw = versions.switch(plan.U, v, note=f'serve --tier sublst {u.name}', record=rec,
                                      owe={'design_b': bool(design_b), 'marks': marks, 'journals': None,
@@ -1389,7 +1372,7 @@ def switch_back(plan, v, served_now, note, record):
     """THE WAY BACK of a cumulative publish (deep.switch_to, `serve --tier sublst --switch-to VERSION`): under the journal
     locks the labels given on the pages of every version served since ``v`` was left (versions.served_since) are placed on the
     page rows of v that show their sources (journals.place_posted) and appended to v's journals, then U is switched to it.
-    Nothing is owed: no label can be given between the two. A Refusal before anything is written when a real-type label
+    Nothing is owed: no label can be given between the two. A Refusal before anything is written when a label "real"
     reaches no page row of v, or several, or one that another label reaches too. Returns (the journals, {journal: lines
     appended}, {version: place_posted's report})."""
     J, app = list(_CFG().serve.SUBLST_JOURNALS), {}
@@ -1398,7 +1381,7 @@ def switch_back(plan, v, served_now, note, record):
         placed = [(w, *journals.place_posted(w.run, v.run, since, J)) for w, since in versions.served_since(plan.U, v)]
         lost = [x for p in placed for x in p[3]]
         if lost:
-            raise Refusal(f'not switched, nothing written: {len(lost)} real-type label(s) given since version {v.vid} was left '
+            raise Refusal(f'not switched, nothing written: {len(lost)} label(s) "real" given since version {v.vid} was left '
                           f'reach not exactly one of its page rows, or one with different labels: {"; ".join(lost)}. The way '
                           f'out for each, on the reviewer\'s word: append to that journal a line with action "retract", scope '
                           f'"source" and the id as source_id (a merge conflict: to merge_conflicts.jsonl beside it a line with '

@@ -26,7 +26,7 @@ T4 the lint: every function computing the formula itself is classified (FORMULA_
    a listed site (file, function) with a one-line reason (a recorded input: the band key, the harvest cut; bins of a fit,
    not a floor; the legacy 'formula' function and 'mid-hour' epoch; display and vendored code; content tests); the
    latitude literals are the listed ones, a ratchet - a new one fails, one removed updates the list.
-T5 (the served-removals gate's reason check) is tests/test_served_removals.py test_reason_checked.
+T5 (the elevation floor as a cause at the served-removals gate) is tests/test_served_removals.py test_each_cause.
 """
 import ast
 import io

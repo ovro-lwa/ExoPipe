@@ -172,8 +172,9 @@ SUMMARY = 'review pages registered on the two-port server and the hub; served-qu
 TIERS = ('deep', 'sublst', 'snapshot', 'jupiter')
 SELECTORS = ('tier', 'run_label', 'stokes', 'lsts', 'epochs')
 CONFIG = ('serve', 'pages', 'catalog_omission', 'catalog_sublst', 'catalog_snapshot', 'exclusions', 'paths', 'runner',
-          'site', 'catalog_conform', 'catalog_grouping', 'pages_sublst')
-# catalog_conform: APPROVED_SERVED_REMOVALS (the deep switch's gate); catalog_grouping: MULTIPLES_RULE
+          'site', 'catalog_conform', 'catalog_grouping', 'pages_sublst', 'catalog_associate', 'search_detect', 'search_sublst')
+# catalog_conform: APPROVED_SERVED_REMOVALS; it, catalog_associate and the two search sections: the rules, with their rulings, that the
+# served-removals gates accept as causes (served_removals.RULES, tenmin_removals.RULES); catalog_grouping: MULTIPLES_RULE
 # (retired.applies: the deep multiples pages exist in a parity serve only); pages_sublst: ARM (the sub-LST build's
 # supersession check reads the item's catalog records as the pages of the night do, sublst_build.item_supersession)
 WRITES = True

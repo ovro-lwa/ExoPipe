@@ -525,7 +525,7 @@ def test_nights_left_out():
         write_csv(f'{x}/master_catalog.csv', cols, rows)
     with patch((GS, 'nights_left_out', lambda g: [])):
         assert SB.record_nights_left_out(B, Unit(), 'g') == 0 and not os.path.exists(f'{B}/nights_left_out.csv')
-        assert TR.describe_left_out(B, {}) == ([], {})
+        assert TR.describe_left_out(B, {}) == []
     with patch((GS, 'nights_left_out', lambda g: [('23h', N1), ('23h', N2)])):
         u, ins = Unit(), []
         u.add_input = ins.append
@@ -533,8 +533,7 @@ def test_nights_left_out():
         got = [(r['lst'], r['night'], r['cand_id']) for r in read_csv(f'{B}/nights_left_out.csv')]
         ids = [mine[1]['cand_id'], mine[0]['cand_id']]
         assert got == [('23h', '2026-12-08', c) for c in ids] + [('23h', '2026-12-10', '')], got
-        lines, rec = TR.describe_left_out(B, {ids[1]: 1})
-        assert rec == {'23h 2026-12-08': dict(detections=ids, served=ids[1:]), '23h 2026-12-10': dict(detections=[], served=[])}, rec
+        lines = TR.describe_left_out(B, {ids[1]: 1})
         assert len(lines) == 2 and all(x.startswith('absent: the night 23h 2026-12-') for x in lines) and \
             f'2 detection(s) ({", ".join(ids)}), 1 served now' in lines[0] and '0 detection(s) (none), 0 served now' in lines[1], lines
         write_csv(f'{B}/master_catalog.csv', cols, [row('c', '23h', '2026-12-10')])
