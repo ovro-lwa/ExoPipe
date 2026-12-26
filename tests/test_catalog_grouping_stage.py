@@ -1896,6 +1896,7 @@ ORDER = ['test_mode', 'test_frozen', 'test_defects', 'test_runner', 'test_sublst
 
 def main(names):
     t0 = time.time()
+    G._cfg().catalog_grouping.SAME_WINDOW_AFTER = ()          # the golden outputs are the design's of 2026-10-26, without the same-window step
     shutil.rmtree(T, ignore_errors=True)
     os.makedirs(T)
     try:
