@@ -5,8 +5,11 @@ Asserts:
   (i)    middle_time = DATE-OBS + DURATION / 2 of the header step's time block; refused without a usable DURATION;
   (ii)   the step corrects the Stokes I and V hour and 10-minute images of the given subbands, each at its own middle, writes
          PBTIME, replaces a copy corrected at another time, and touches neither dewarped images nor other files;
-  (iii)  refused: an image without the time block (and no older corrected copy is left to be read), a subband without images;
-  (iv)   check_beam_times refuses a corrected image, dewarped or not, without PBTIME or with one off its middle;
+  (iii)  refused: an image without the time block (and no older corrected copy is left to be read), a subband without images,
+         a write that fails half way (nothing is left under the corrected name), an input that is already corrected (nothing
+         is written for it), a dewarped copy of an earlier run whose beam was at the start;
+  (iv)   check_beam_times refuses a corrected image, dewarped or not, without PBTIME or with one off its middle, and a
+         subband without any corrected image;
   (v)    without obs_time (Phase 1) apply_pb_correction is as before: the beam at DATE-OBS, no PBTIME;
   (vi)   the controller: Phase 1's corrected copies are not staged; the step stands after the header step and before the
          cascade; --skip_dewarp checks the beam times instead.
@@ -119,6 +122,37 @@ def test_step_refuses(PC, tmp_path):
         PC.correct_hour_at_middle(root, ['55MHz', '41MHz'], logging.getLogger('t'), max_workers=2)
 
 
+def _refused(PC, root, match):
+    with pytest.raises(PC.BeamCorrectionRefused, match=match):
+        PC.correct_hour_at_middle(root, ['55MHz'], logging.getLogger('t'), max_workers=2)
+
+
+def test_step_refuses_a_failed_write(PC, tmp_path, monkeypatch):
+    root = str(tmp_path)
+    want = _hour(root, '55MHz')
+
+    def disk_full(path, *a, **k):
+        with open(path, 'wb') as f:
+            f.write(b' ' * 3000)
+        raise OSError(28, 'No space left on device')
+    monkeypatch.setattr(fits, 'writeto', disk_full)       # the workers are forked: they inherit it
+    _refused(PC, root, '4 of 4 images not corrected.*No space left')
+    assert sorted(os.path.join(d, f) for d, _, n in os.walk(root) for f in n) == sorted(want)
+
+
+def test_step_refuses_an_input_already_corrected(PC, tmp_path):
+    root = str(tmp_path)
+    _image(next(iter(_hour(root, '55MHz'))), 0, 3590.0, PBCORR=True)
+    _refused(PC, root, '1 of 4 images not corrected.*no corrected image was written')
+
+
+def test_step_refuses_a_dewarped_copy_of_an_earlier_beam(PC, tmp_path):
+    root = str(tmp_path)
+    _hour(root, '55MHz')
+    _image(f'{root}/55MHz/I/deep/55MHz-I-Taper-3590s-R0.75-20241229_114918-image.pbcorr_dewarped.fits', 0, 3590.0, PBCORR=True)
+    _refused(PC, root, '1 of 5 corrected images do not have the beam')
+
+
 def test_check_beam_times(PC, tmp_path):
     root = str(tmp_path)
     p = f'{root}/55MHz/I/deep/55MHz-I-Taper-3590s-R0.75-20241229_114918-image.pbcorr_dewarped.fits'
@@ -131,6 +165,9 @@ def test_check_beam_times(PC, tmp_path):
     _image(p, 0, 3590.0, PBCORR=True)
     with pytest.raises(PC.BeamCorrectionRefused, match='no PBTIME'):
         PC.check_beam_times(root, ['55MHz'])
+    _image(p, 0, 3590.0, PBCORR=True, PBTIME=good)
+    with pytest.raises(PC.BeamCorrectionRefused, match='41MHz: no beam-corrected image'):
+        PC.check_beam_times(root, ['55MHz', '41MHz'])
 
 
 def test_phase1_call_is_unchanged(PC, tmp_path):

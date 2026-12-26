@@ -47,7 +47,8 @@ def apply_pb_correction(fits_path, obs_time=None):
     Does NOT overwrite the original.
     SAFEGUARD: Checks header for 'PBCORR' to prevent double application.
     REFUSES (raises FrequencyRefused, nothing written) an image whose header names no usable frequency; every other
-    failure is printed and the image skipped, as before.
+    failure is printed and the image skipped, as before, but raised when obs_time is given (Phase 2). The corrected image
+    gets its name only once it is completely written: a failed write (disk full) leaves none.
     obs_time (ISO, UTC): the time at which the beam is evaluated, written as PBTIME; None = the header's DATE-OBS, the
     start of the image (Phase 1's own copies).
     """
@@ -101,13 +102,22 @@ def apply_pb_correction(fits_path, obs_time=None):
             base, ext = os.path.splitext(fits_path)
             out_name = f"{base}.pbcorr{ext}"
             
-            fits.writeto(out_name, final_data, header, overwrite=True)
+            part = out_name + '.part'       # matches no *.fits pattern
+            try:
+                fits.writeto(part, final_data, header, overwrite=True)
+                os.replace(part, out_name)
+            finally:
+                if os.path.exists(part):
+                    os.remove(part)
             print(f"[PB-Correct] Saved corrected image to {os.path.basename(out_name)}")
             
     except FrequencyRefused as e:
         raise FrequencyRefused(f"[PB-Correct] {fits_path}: {e}") from None
     except Exception as e:
+        if obs_time:
+            raise
         print(f"[PB-Correct] Failed on {fits_path}: {e}")
+
 
 def _uncorrected(sb_dir):
     """The images of one subband that Phase 2 corrects: every Stokes I and V hour and 10-minute image of the header step."""
@@ -135,10 +145,14 @@ def _correct_at_middle(path):
 
 def check_beam_times(work_dir, subbands):
     """Refuse unless every corrected image of the subbands, dewarped copies included, names the middle of its own time span
-    as the time of its beam. A working folder made before 2026-12-26 (beam at the start) is refused. Returns the count."""
+    as the time of its beam, and every subband has one. A working folder made before 2026-12-26 (beam at the start) is
+    refused. Returns the count."""
     bad, n = [], 0
     for sb in subbands:
-        for path in sorted(glob.glob(os.path.join(work_dir, sb, '[IV]', '*', '*pbcorr*.fits'))):
+        paths = sorted(glob.glob(os.path.join(work_dir, sb, '[IV]', '*', '*pbcorr*.fits')))
+        if not paths:
+            raise BeamCorrectionRefused(f"{sb}: no beam-corrected image in {work_dir}")
+        for path in paths:
             n += 1
             h = fits.getheader(path, memmap=False)
             try:
