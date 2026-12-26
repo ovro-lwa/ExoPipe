@@ -62,6 +62,8 @@ PRODUCTS (per Stokes S, directory grouping_<S>/ of the stage's output)
   the state        <state dir>/grouping_<tier>_<S>_state.json (GroupingState; saved only after the products pass their content
                    tests) and <state dir>/grouping_<tier>_<S>_events.jsonl (every run's events, appended)
   Content tests (lib/catalog/tests_grouping.py): class grouping_table (detections.csv + its siblings) and grouping_state.
+  THE KNOWN SOURCES (lib/catalog/known_source_windows.py; config catalog_grouping.KNOWN_SOURCES): run_group, whoever calls it, refuses
+  a grouping that has the detections of a listed source in one window in two groups; summary.json 'known_sources' holds the record.
 LABELS (carry_judgements): a journal of Gregg's judgements keyed by the OLD page ids is carried to the new identities by member
   detections: a new identity whose old judged pages all agree on (confidence, reason, reason 2) takes that judgement UNCHANGED
   (carried_* fields record from where); disagreement is a CONFLICT - reported, never carried; an old judgement that reaches no
@@ -259,10 +261,10 @@ def tables(det, res, tier, stokes):
     return rows, irows, mrows
 
 
-def write_products(det, res, tier, stokes, out_dir, inputs, mode_, d=None):
+def write_products(det, res, tier, stokes, out_dir, inputs, mode_, d=None, known=None):
     """Write the products into directory d (default grouping_<S>/ under out_dir; run_group writes a temporary directory and
-    renames it into place only after the content tests pass): the three tables, summary.json and this run's events. Returns
-    ({name: path}, summary)."""
+    renames it into place only after the content tests pass): the three tables, summary.json and this run's events. known: the
+    record of the known-source test (known_source_windows.measure). Returns ({name: path}, summary)."""
     d = d or group_dir(out_dir, stokes)
     os.makedirs(d, exist_ok=True)
     rows, irows, mrows = tables(det, res, tier, stokes)
@@ -279,6 +281,9 @@ def write_products(det, res, tier, stokes, out_dir, inputs, mode_, d=None):
                             multiples=sum(1 for r in mrows if r['multiple']),
                             identities_in_multiples=sum(1 for r in irows if r['multiple']),
                             detections_in_multiples=sum(1 for r in rows if r['multiple'])))
+    if known is not None:
+        summ['known_sources'] = known
+        summ['counts']['known_source_windows'] = known['windows']
     p = os.path.join(d, SUMMARY)
     with placement.atomic(p) as tmp, open(tmp, 'w') as f:
         json.dump(summ, f, indent=1, sort_keys=True, default=str)
@@ -350,10 +355,11 @@ def run_group(det, tier, stokes, out_dir, state_dir, run_label, inputs, group_mo
               reserved_names=None, partition=None):
     """Group det (one tier and Stokes) against the saved state and replace grouping_<S>/ only when every check passed
     (review 2026-11-04, F2): the products are written into a TEMPORARY directory beside it; ``check`` (a callable (paths) ->
-    [failures]: the content tests) runs there; on a failure the directory is renamed grouping_<S>.refused_<UTC> (kept for
-    inspection, never at the path the builds read) and nothing else changes; on a pass the state is saved (atomic) with its
-    event history, then the previous grouping_<S>/ is moved to grouping_<S>.superseded_<UTC> and the new one renamed into
-    place. The whole run holds an exclusive lock on the state (<state dir>/.grouping_<tier>_<S>.lock; a second run refuses).
+    [failures]: the content tests) runs there, after the test on the known sources (known_source_windows; on every run); on a
+    failure the directory is renamed grouping_<S>.refused_<UTC> (kept for inspection, never at the path the builds read) and
+    nothing else changes; on a pass the state is saved (atomic) with its event history, then the previous grouping_<S>/ is
+    moved to grouping_<S>.superseded_<UTC> and the new one renamed into place. The whole run holds an exclusive lock on the
+    state (<state dir>/.grouping_<tier>_<S>.lock; a second run refuses).
     reserved_names: the display names no identity here may take (default: those of the tier's other Stokes in out_dir now,
     present_names; the cross-Stokes link, lib/catalog/stokes_link.py). A run that groups both Stokes passes naming_order's
     (THE NAMING RULE).
@@ -363,6 +369,7 @@ def run_group(det, tier, stokes, out_dir, state_dir, run_label, inputs, group_mo
     m = mode()
     if not m.design_b:
         raise StageRefusal('grouping stage under catalog_grouping.GROUPING = production - nothing to do (the caller ends no-input)')
+    from exopipe.phase3.lib.catalog import known_source_windows as KW
     final = group_dir(out_dir, stokes)
     with _Lock(state_lock_path(state_dir, tier, stokes), f'grouping {tier} {stokes}'):
         try:
@@ -374,25 +381,25 @@ def run_group(det, tier, stokes, out_dir, state_dir, run_label, inputs, group_mo
             res = G.group_catalog(det, tier, stokes, state=st, run_label=run_label, mode=group_mode,
                                   reserved_names=present_names(out_dir, other_stokes(stokes)) if reserved_names is None
                                   else reserved_names, partition=part)
+            known = KW.measure(det, res.multiples_id, tier, stokes, res.summary['mode'], earlier={a[2][0] for a in st.assign.values()})
         except G.GroupingRefused as e:
             raise StageRefusal(str(e)) from None
         tmp = f'{final}.tmp.{os.getpid()}'
         if os.path.exists(tmp):
             shutil.rmtree(tmp)
-        paths, summ = write_products(det, res, tier, stokes, out_dir, inputs, m, d=tmp)
+        paths, summ = write_products(det, res, tier, stokes, out_dir, inputs, m, d=tmp, known=known)
         # the state this run hands on, written BESIDE the products first (the content test reads it), then saved
         paths['state_next'] = res.state.save(os.path.join(tmp, 'state_next'))
         prev = state_path(state_dir, tier, stokes)
         if os.path.exists(prev):
             os.makedirs(os.path.join(tmp, 'state_previous'), exist_ok=True)
             paths['state_previous'] = shutil.copy2(prev, os.path.join(tmp, 'state_previous'))
-        if check is not None:
-            bad = check(paths)
-            if bad:
-                kept = f'{final}.refused_{_utc()}'
-                os.rename(tmp, kept)
-                raise StageRefusal('grouping products failed their content tests: ' + '; '.join(bad[:6]) + f' - the state is '
-                                   f'NOT advanced and {final} is unchanged (the refused products: {kept}) - REFUSING')
+        bad = KW.failures(known) + (check(paths) if check is not None else [])
+        if bad:
+            kept = f'{final}.refused_{_utc()}'
+            os.rename(tmp, kept)
+            raise StageRefusal('grouping products failed their content tests: ' + '; '.join(bad[:6]) + f' - the state is '
+                               f'NOT advanced and {final} is unchanged (the refused products: {kept}) - REFUSING')
         state_file = res.state.save(state_dir)
         hp = history_path(state_dir, tier, stokes)
         G.append_events(hp, res)
@@ -2105,7 +2112,7 @@ def _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells):
             u.refuse(f'--group-stokes {S}: I and/or V')
     order, reserved = naming_order(stokes)
     for S in order:
-        from exopipe.phase3.lib.catalog import tests_grouping as TG
+        from exopipe.phase3.lib.catalog import known_source_windows as KW, tests_grouping as TG
         try:
             det = grouped[S] = load_det('10min', S, mc, pt)
             paths, summ, _res = run_group(det, '10min', S, out, out, f'{label}.{STAGE}', dict(master_catalog=mc, pertie=pt),
@@ -2123,7 +2130,7 @@ def _run_tenmin_unit(args, u, m, label, out, src, stokes, lsts, cells):
         u.meta.setdefault('tables', {})[S] = dict(path=paths['detections'], sha1=paths['detections_sha1'])
         u.note(f"{S}: {summ['counts']['detections']} detections -> {summ['counts']['identities']} identities, "
                f"{summ['counts']['multiples']} multiples ({summ['counts']['identities_in_multiples']} identities); "
-               f"table sha1 {paths['detections_sha1'][:12]}")
+               f"table sha1 {paths['detections_sha1'][:12]}; {KW.words(summ['known_sources'])}")
     link_unit(u, out, '10min', grouped)
 
 
