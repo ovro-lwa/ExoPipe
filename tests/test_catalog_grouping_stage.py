@@ -190,6 +190,9 @@ def test_mode():
 
 
 # =====================================================================================================================
+ALL_KNOWN = G._cfg().catalog_grouping.KNOWN_SOURCES       # main() takes one source out
+
+
 def run_stage(tier, S, det, out, state, label, mode=None, new=False, inp=None):
     return GS.run_group(det, tier, S, out, state, label, dict(master_catalog=inp), group_mode=mode, new_state=new,
                         check=lambda pp: TG.failures(pp, tier, S, inp))
@@ -207,6 +210,18 @@ def test_frozen():
             refused = str(e)
         check(f'{tier} {S}: no state and no --group-new-state REFUSES (IDs never restart at 1 silently)', 'new=True' in refused,
               refused)
+        if (tier, S) == ('10min', 'I'):
+            g = G._cfg().catalog_grouping; few, g.KNOWN_SOURCES = g.KNOWN_SOURCES, ALL_KNOWN
+            try:
+                run_stage(tier, S, det, f'{T}/frozen/known/run1', f'{T}/frozen/known/state', 'r1', new=True, inp=mc)
+                refused = ''
+            except GS.StageRefusal as e:
+                refused = str(e)
+            finally:
+                g.KNOWN_SOURCES = few
+            check('10min I: without the same-window step the known sources REFUSE these detections: J1810+1744, 21h 2025-08-17, T05',
+                  all(x in refused for x in ('J1810+1744', 'LST 21h', '2025-08-17', 'window T05')) and refused.count('known source') == 1
+                  and not os.path.exists(GS.state_path(f'{T}/frozen/known/state', tier, S)), refused)
         paths, summ, res = run_stage(tier, S, det, out, state, 'r1', new=True, inp=mc)
         gold = np.load(f'{FROZEN}/golden/{tier}_{S}.npz')
         check(f'{tier} {S}: identities and multiples = the research code (golden)',
@@ -1338,6 +1353,10 @@ def test_cli():
     rec = json.load(open(recp[0])) if recp else {}
     check('cli: --group-new-state groups the cumulative (exit 0; unit done; content tests passed)',
           rc == 0 and rec.get('status') == 'done' and rec.get('tests') and all(t['passed'] for t in rec['tests']), txt[-400:])
+    n = json.load(open(f'{out}/grouping_V/summary.json'))['known_sources']['windows'] if rc == 0 else None
+    check('cli: the record holds the number of windows tested on the known sources (its counts and its note)', n is not None
+          and rec['meta']['summary']['V'].get('known_source_windows') == n
+          and any(f'known sources: {n} windows' in str(x) for x in rec.get('notes', [])), (n, rec.get('notes')))
     tab, sha = GS.recorded_table(out, 'V')
     check('cli: the record holds the table and its sha1 - what the LST builds check (F2)',
           rec.get('meta', {}).get('tables', {}).get('V', {}).get('sha1') == sha == GS.table_digest(f'{out}/grouping_V/detections.csv'),
@@ -1897,6 +1916,8 @@ ORDER = ['test_mode', 'test_frozen', 'test_defects', 'test_runner', 'test_sublst
 def main(names):
     t0 = time.time()
     G._cfg().catalog_grouping.SAME_WINDOW_AFTER = ()          # the golden outputs are the design's of 2026-10-26, without the same-window step
+    # ... and without it a window of J1810+1744 is in two groups (test_frozen checks that it refuses): the other listed sources stay
+    G._cfg().catalog_grouping.KNOWN_SOURCES = tuple(x for x in ALL_KNOWN if x[0] != 'J1810+1744')
     shutil.rmtree(T, ignore_errors=True)
     os.makedirs(T)
     try:

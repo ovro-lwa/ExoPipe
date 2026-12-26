@@ -1118,6 +1118,43 @@ class catalog_grouping(_Section):
                                                           # "multi-epoch just means multiple detections along the time axis - adjacent LST
                                                           # blocks or different nights and everything in between"). The bands of one cell are
                                                           # one image each of the same hour: they never count twice
+    # ---- the known sources: a content test of the group stage (lib/catalog/known_source_windows.py; Gregg 2026-12-26: "Can't you use
+    #      the known sources to get this right?"): in one window, all detections within KNOWN_SOURCE_ERRORS of a listed position
+    #      are in one group. Read by the group stage only
+    KNOWN_SOURCES = (                                     # (name, right ascension, declination in deg J2000, where the position is from)
+        ('J0409+4640', 62.49690528, 46.67334974, 'clv15/LPTs.csv'),                        # long-period transient
+        ('J2303+6523', 345.862083, 65.383111, 'radio position given by Gregg, fix ledger 2026-11-19'),   # long-period transient
+        ('J0034-0534', 8.590976, -5.576867, 'ATNF'),      # ATNF: clv15/pulsars_atnf.csv, the pulsar catalog's current positions
+        ('J0205+6449', 31.408010, 64.828148, 'ATNF'),
+        ('J0218+4232', 34.526494, 42.538160, 'ATNF'),
+        ('J0814+7429', 123.747917, 74.484917, 'ATNF'),
+        ('J0953+0755', 148.288790, 7.926597, 'ATNF'),
+        ('J1810+1744', 272.655353, 17.743717, 'ATNF'),
+        ('J1816+4510', 274.149726, 45.176073, 'ATNF'),
+        ('J1921+2153', 290.436729, 21.883958, 'ATNF'),
+        ('J1939+2134', 294.910666, 21.583090, 'ATNF'),
+        ('J1959+2048', 299.903208, 20.804201, 'ATNF'),
+        ('J2215+5135', 333.886202, 51.593428, 'ATNF'),
+        ('J1904-0707', 286.20023, -7.1293, 'clv15/LPTs.csv'),                                # long-period transient
+        ('J0832+2919', 128.06998, 29.32065, 'own mean position, deep V'),        # sources Gregg labeled "real": the mean of
+        ('J2332+1952', 352.96319, 19.93574, 'own mean position, 10-minute V'))   # their own detections, 2026-12-26
+    KNOWN_SOURCE_NEIGHBORS = {                            # deg J2000: every source of the LST-hour Master catalogs with a peak of at least
+                                                          # 4 Jy/beam at 41 and 46 MHz (median over the LST hours that show it) that lies
+                                                          # 10 to 30 arcmin from a listed source. (Not the peaks at 18 to 27 MHz: there a
+                                                          # listed pulsar's own flux is found several arcmin from its place. Nearer than
+                                                          # 10 arcmin the Master, beam 15 to 16 arcmin, does not separate two sources.) A
+                                                          # detection nearer to one of them, in its own errors, is not the listed source's:
+                                                          # residuals of a neighbor must not stop an hour
+        'J0218+4232': ((34.7854, 42.5435),),              # 11 Jy/beam at 11.5 arcmin
+        'J0953+0755': ((148.7702, 7.9521),),              # 4 Jy/beam at 28.7 arcmin
+        'J1816+4510': ((274.0167, 44.7100),),             # 8 Jy/beam at 28.5 arcmin
+        'J1939+2134': ((295.2297, 21.7041),),             # 4 Jy/beam at 19.2 arcmin
+        'J2303+6523': ((346.3500, 65.6449), (346.1639, 65.6231), (345.8393, 65.5813))}   # 7, 5, 5 Jy/beam at 19.9, 16.3, 11.9 arcmin
+    KNOWN_SOURCE_ERRORS = 3.0                             # a detection's own position errors (as the grouping counts them: U_CAP's unit).
+                                                          # Both tiers and Stokes, 10-minute catalog of 2026-12-24 and deep pass simulated
+                                                          # on 2026-12-25: 0 of 895 windows split at 3, 4 of 949 at 4. Production's
+                                                          # 10-minute Stokes I input of 2026-12-26: 1 of 701 at 3 (J1810+1744, 21h
+                                                          # 2025-08-17, window T05), which refuses
     # ---- the algorithm (design B round 4; measured constants)
     STAGE_A_PRIOR_N0 = 1.0                                # Laplace weight n_k + N0 of a component in stage A (one window); B:506 n0
     STAGE_A_RADIUS_DEG = 2.0                              # deg, same-window candidate radius (performance only); B:46 RNB_A
@@ -1192,6 +1229,8 @@ class catalog_grouping(_Section):
     RULED['SAME_WINDOW_AFTER'] = ('R-GREGG-20261225-YES-TO-ALL-AND-ASK-ABOUT-RULES-NOT-SOURCES-ONLY-LABELED-REAL-IS-ASKED',
                                   _GROUPING_RULING)       # "(4) different bands of the same 10-minute window join at P 0.85 / 4 errors
                                                           # after the approved grouping, Stokes I only, both tiers"
+    RULED.update({k: 'RESULT-20261226-GROUPING-MEASURED-ON-THE-KNOWN-SOURCES' for k in (     # decided by the refactor chat on
+        'KNOWN_SOURCES', 'KNOWN_SOURCE_NEIGHBORS', 'KNOWN_SOURCE_ERRORS')})   # Gregg's question
     RULED['GROUPING'] = _GROUPING_RULING
     RULED['MULTIPLES_RULE'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING)
     RULED['MULTIPLES_TABLES'] = ('R-FORKED-CHAIN-V1-ON-TODAYS-DATA-CUSTOM-MULTIPLES-TABLES',

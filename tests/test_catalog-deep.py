@@ -714,6 +714,7 @@ def test_grouping_design_b_in_the_chain():
             assert r['status'] == 'done', (S, r['reason'])
             assert not [t for t in r['tests'] if not t['passed']], [t for t in r['tests'] if not t['passed']][:3]
             assert {t['name'].split('.')[-1] for t in r['tests']} >= {'grouping_table', 'grouping_state'}, r['tests']
+            assert any('known sources: ' in str(x) and 'of 24 LST hours' in str(x) for x in r['notes']), r['notes']    # nothing to test here: said
             f = rec(f'{LABEL}.fork.{S}')
             assert f['status'] == 'no-input' and 'one-rule' in f['reason'], (S, f['status'], f['reason'])
             assert not glob.glob(f'{U}/source_catalogs_{S}_f*')

@@ -1400,7 +1400,8 @@ class DeepRun:
         return os.path.join(self.U, f'grouping_{S}', 'detections.csv')
 
     def _group_one(self, S, reserved=None):
-        from exopipe.phase3.lib.catalog import grouping_stage as GS, multiples_tables as MT, tests_grouping as TG
+        from exopipe.phase3.lib.catalog import (grouping_stage as GS, known_source_windows as KW, multiples_tables as MT,
+                                                tests_grouping as TG)
         u = self.new_unit('group', S)
         with u:
             self.first_unit_gates(u)
@@ -1441,7 +1442,8 @@ class DeepRun:
             self.say(f"grouping {S}: {summ['counts']['detections']} detections -> {summ['counts']['identities']} identities, "
                      f"{summ['counts']['multiples']} multiples ({summ['counts']['identities_in_multiples']} identities)")
             u.note(f"{summ['counts']['detections']} detections -> {summ['counts']['identities']} identities; "
-                   f"{summ['counts']['multiples_groups']} multiples-level groups, {summ['counts']['multiples']} multiples")
+                   f"{summ['counts']['multiples_groups']} multiples-level groups, {summ['counts']['multiples']} multiples; "
+                   f"{KW.words(summ['known_sources'])}")
         return u
 
     def st_group(self):

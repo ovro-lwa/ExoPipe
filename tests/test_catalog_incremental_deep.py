@@ -1160,7 +1160,11 @@ class _Item:
         t = os.path.join(out, f'grouping_{S}', 'detections.csv')
         os.makedirs(os.path.dirname(t), exist_ok=True)
         shutil.copyfile(inputs['master_catalog'], t)
-        return dict(detections=t, detections_sha1=GS.table_digest(t)), dict(counts=dict(identities=1)), None
+        return dict(detections=t, detections_sha1=GS.table_digest(t)), dict(counts=dict(identities=1), known_sources=self.KNOWN), None
+
+    # the record of the known-source test (lib/catalog/known_source_windows.py), with a split window that is only counted
+    KNOWN = dict(level='multiples', mode='incremental', listed=16, lst_hours=24, windows=3, windows_added=1, by_source={'J0409+4640': 3},
+                 split=[dict(source='J0409+4640', lst='06h', date='2024-12-23', window='', added=True, refuses=False)])
 
     def delta(self, run, d, st, out, label, K, table, sha, nights, before):
         cat = os.path.join(out, f'source_catalogs_{K}')
@@ -1221,6 +1225,9 @@ def test_the_item_commits_both_stokes_with_the_registry_row_holds_earlier_remova
             + [('night.group.I', 'done'), ('night.group.V', 'done'), ('night.delta.V_sb', 'done')])
     assert [x for x in _units(r) if not x[0].startswith('night.delta.') or x[0] == 'night.delta.V_sb'][:len(want)] == want
     assert _units(r)[-1] == ('night.record', 'done') and r.exit_code() == 0, _units(r)
+    for u in r.units:                                       # a split window that did not refuse is named in the unit's own record
+        assert '.group.' not in u.name or any('known sources: 3 windows' in x and 'J0409+4640 06h 2024-12-23 (two places in one image)' in x
+                                              for x in u.notes), (u.name, u.notes)
     assert _files(state) == _files(os.path.join(o, INC.STATE_COPY)) and not os.path.exists(
         os.path.join(F, INC.PER_HOUR, INC.PENDING))
     assert INC.nights_registered(F, tie) == [(LST, N, os.path.realpath(o))]

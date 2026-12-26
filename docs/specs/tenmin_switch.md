@@ -480,6 +480,24 @@ I has 8,242 and 8,237.
   step. The audit pass does not remove the difference: it appends the audited night and the later ones again, one after another. A
   regroup does.
 
+**The known sources** (Gregg, 2026-12-26, on J0409+4640: "Can't you use the known sources to get this right?";
+`lib/catalog/known_source_windows.py`). Before anything is saved, the regroup is tested on the 16 sources of
+`catalog_grouping.KNOWN_SOURCES`: in one window, all detections within 3 of their position errors of a listed position must be
+in one group of the multiples level. A window that fails refuses the regroup; the reason names the source, the LST, the date,
+the window, the bands and the groups. The regroup also refuses when it has no such window at all in a Stokes.
+
+- On production's detections of 2026-12-26 00:16 UTC it tests 701 windows in Stokes I and 6 in Stokes V. **One fails:
+  J1810+1744, LST 21h, 2025-08-17, window T05 (Green in one group, 23, 27, 32 MHz and Red in another). The regroup of
+  Stokes I refuses on these detections until the grouping joins them.** Without the same-window step 3 windows fail.
+- The windows of Stokes V are of three hours: 21h 2025-08-01 (J2332+1952), 08h and 12h 2025-01-10 (J0832+2919). When the new
+  rules or an exclusion take all of these away, the regroup of Stokes V refuses, and the list needs a source that has such a
+  window.
+- The numbers are in the record, `meta.summary.<Stokes>.known_source_windows` and its note, and in summary.json,
+  `known_sources`.
+- A night's append runs the same test and refuses only for the windows it adds. The grouping inside the served merged build
+  (`lib/serve/sublst_build.batch_grouping`) does not run it.
+- The test does not see a source whose windows lie in different groups.
+
 After this step every night index is out of date (`index_superseded`). No night's page or serve step can place anything until
 step 11.
 
