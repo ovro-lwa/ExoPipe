@@ -269,6 +269,8 @@ class catalog_conform(_Section):
     # the entries of the run being switched are checked ('P3S5' = 'Run_P3S5'); another run's are ignored there. An entry
     # approves the one row or source it names (a source key also its entries in the served queues); an entry that names
     # nothing the served version serves refuses (a stale or mistyped approval). New: production served what the pass wrote.
+    # The key '<journal directory>:<label id>' (judgements_V:J1200+1000) approves that a label of real type, which only its
+    # position puts on a page row with another label of its own, stays without a row (journals.moved_refusals).
     APPROVED_SERVED_REMOVALS = (
         # Run_P3S5. Gregg 2026-12-11, "B approved." - the ledger row: judging the served sources again under v2 rules
         # removes 7 served sources, and this approval is his go for those 7 removals (OPTB_CATALOG_PLAN item 4 T4: the
@@ -1219,6 +1221,13 @@ class catalog_grouping(_Section):
     # ---- operating points (ruled 2026-10-26)
     P_IDENTITY = 0.97                                     # posterior an assignment / merge needs at the identity level; B:506, :611
     U_CAP = 4.0                                           # sigma, uniform Mahalanobis cap against the leave-one-out mean (both levels); B:506
+    SAME_WINDOW_AFTER = (('10min', 'I'), ('deep', 'I'))   # RULED 2026-12-25 (Gregg: "yes to all"): the (tier, Stokes) pairs whose multiples
+                                                          # level ends with the same-window step; () = the design of 2026-10-26 alone.
+                                                          # After that level has ended, two of its groups that hold one window may join by
+                                                          # the same test (P_MULTIPLES, U_CAP), unless they hold two detections of one
+                                                          # image more than half a beam apart (lib/catalog/grouping.py, THE SAME-WINDOW
+                                                          # STEP). A change needs a regroup: an incremental run REFUSES a state made with
+                                                          # another setting
     P_MULTIPLES = {('10min', 'I'): 0.85, ('10min', 'V'): 0.85, ('deep', 'I'): 0.85,
                    ('deep', 'V'): None}                   # merge-only multiples level per (tier, Stokes); None = identity level only
                                                           # (deep V until the 3+ group acceptance is calibrated on scrambled skies); B:619
@@ -1300,6 +1309,9 @@ class catalog_grouping(_Section):
         'CDELT_DEG', 'ELEVATION_GAMMA', 'ELEVATION_FLOOR_DEG', 'DEEP_STAT_SCALE', 'DEEP_SYS_SCALE')}
     RULED['MULTIPLE_MIN'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING,
                              _THIRTEEN_ANSWERS)           # deep: the (LST, night) cell (its answer 1)
+    RULED['SAME_WINDOW_AFTER'] = ('R-GREGG-20261225-YES-TO-ALL-AND-ASK-ABOUT-RULES-NOT-SOURCES-ONLY-LABELED-REAL-IS-ASKED',
+                                  _GROUPING_RULING)       # "(4) different bands of the same 10-minute window join at P 0.85 / 4 errors
+                                                          # after the approved grouping, Stokes I only, both tiers"
     RULED['GROUPING'] = _GROUPING_RULING
     RULED['MULTIPLES_RULE'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING)
     RULED['MULTIPLES_TABLES'] = ('R-FORKED-CHAIN-V1-ON-TODAYS-DATA-CUSTOM-MULTIPLES-TABLES',

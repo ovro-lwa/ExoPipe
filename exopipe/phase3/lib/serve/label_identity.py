@@ -176,7 +176,7 @@ def ambiguous_html(page, sid, gids):
     """The AMBIGUOUS banner of page id sid: the newest merge-conflict record of the identity (merge_conflicts.jsonl: written by
     resolve for a stale form, by grouping_stage.carry_judgements for merged pages with conflicting verdicts, and carried by it
     to every later build while unsettled) while it is not settled (conflict_settled: a verdict judged on the page since, or a
-    carried verdict the record does not list); '' otherwise."""
+    carried verdict the record does not list); '' otherwise, also when that record lists no verdict: the conflict was taken back."""
     p = conflicts_path(page)
     if not p or not os.path.exists(p):
         return ''
@@ -185,9 +185,9 @@ def ambiguous_html(page, sid, gids):
         for line in f:
             if line.strip():
                 r = json.loads(line)
-                if r.get('source_id') == sid or r.get('group_identity_id') in gids:
+                if r.get('source_id') == sid or (r.get('group_identity_id') or None) in gids:
                     last = r
-    if last is None or conflict_settled(last, held_verdicts(page, sid)):
+    if last is None or not last.get('verdicts') or conflict_settled(last, held_verdicts(page, sid)):
         return ''
     items = ''.join(f'<li><b>{html.escape(_vtext(v))}</b>, made on {html.escape(str(v.get("source", "")))} '
                     f'({html.escape(str(v.get("identity", "")))}) at {html.escape(str(v.get("ts", "")))}'

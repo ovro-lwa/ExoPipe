@@ -41,6 +41,7 @@ Rulings behind the switch (clv15 fix_ledger.csv), and where each is implemented:
 | R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-MEASUREMENTS, answers 1-4: "Approved." / "Accepted." / "Remove." / "Remove" | approvals/tenmin_items_20261222.csv: 98 detections, each entry for one named detection and one named cause (step 12) |
 | AMEND-20261222-ELEVATION-CONVENTIONS-A4-A5-LOWER-LIMIT-23P5-AND-RECORD-OFF-REFUSES-AT-RISK-ROWS (refactor chat) | the band-key clamp [23.5, 25) deg in conform, window tie and complete-parent filter; its record is required by steps 6 and 7 |
 | R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION, answer 6: "Yes" | `search_sublst.SIZE_ENVELOPE_V`: size_limits_v_sublst.json, md5 cc050e30e44a4d568a41195813f030ab, judges Stokes V at the nine; step V; approvals/tenmin_v_size_limits_20261225.csv, 353 detections and 41 sources, cause "envelope" (step 12) |
+| R-GREGG-20261225-YES-TO-ALL-AND-ASK-ABOUT-RULES-NOT-SOURCES-ONLY-LABELED-REAL-IS-ASKED, question 4: "yes to all" | `catalog_grouping.SAME_WINDOW_AFTER`: the same-window step of the grouping, Stokes I of both tiers (step 7) |
 | R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS, ruling (2): "frozen ones from earlier nights everywhere" / "Approved."; the refactor chat, 2026-12-22, for a rebuild of an existing LST | the bright-parent table's noise values: `catalog_conform.REBUILD_NOISE_MD5`, option `--sublst-noise-from` (step 5); required by steps 6 and 7 |
 
 ## Terms
@@ -461,6 +462,24 @@ then. If one changed, run step 6 again. The replaced record is kept in _records/
 `meta.omission.sha256` must equal the sha256 of the splice table. The per-hour chain takes its table from that record, so
 nothing else has to be pointed at the new table.
 
+**The same-window step** (Gregg, 2026-12-25: "yes to all"; `lib/catalog/grouping.py`, THE SAME-WINDOW STEP). The regroup ends the
+grouping of Stokes I with one more step. The design of 2026-10-26 lets a group hold one source per 10-minute window, so the bands
+of one window that came apart in the identity step stay apart. Now two finished groups that hold the same window may join as well,
+by the same test (probability of at least 0.85, at most 4 combined position errors apart), unless they hold two detections of one
+image more than half a beam apart. It only joins whole groups, and identities do not change. Stokes V does not run it. Once a join
+of this step has grown a group, the step also joins groups that share no window, when they now pass that same test. On the
+detections measured for the pull request, 10-minute Stokes I has 32,072 groups without such joins and 31,992 with them; deep Stokes
+I has 8,242 and 8,237.
+
+- The saved Stokes I state changes its format, to `exopipe3-grouping-state-3`. Code with the step refuses to append to, or to audit
+  from, a state made without it, and names the mode 'regroup'; code from before the step refuses the new state. This step 7 makes the
+  10-minute state, the all-nights deep pass the deep one. From this step on no per-hour item may run code from before the step; the
+  feeder's pinned commit moves with step 13. The Stokes V states keep their format.
+- A night that the per-hour chain appends after the all-nights builds leaves every earlier group whole, and two groups join only
+  through a new detection. So the groups can differ from those that one grouping of all nights would give, as they can without the
+  step. The audit pass does not remove the difference: it appends the audited night and the later ones again, one after another. A
+  regroup does.
+
 After this step every night index is out of date (`index_superseded`). No night's page or serve step can place anything until
 step 11.
 
@@ -868,6 +887,11 @@ day and the nights before the first audited one. No check is relaxed. Until then
 The below-floor list is made once at the switch and once more by that pull request, because the audit changes the night
 directories it is made of.
 
+The same-window step adds a condition for that pull request. The regroup of step 7 makes a grouping in the new format, but an audit
+that reaches back to a night appended before the regroup starts from the grouping saved before that night, which has the old format.
+It still refuses, with the word 'regroup', and another regroup does not help it. Starting the first audit from a new grouping, as
+above, removes the cause, because that grouping is made with the step.
+
 ## Interruption and return
 
 - Before step 4: remove the STOP file and restart the old feeder. Nothing has changed.
@@ -917,3 +941,17 @@ source that disappears stays on disk and is no longer linked. The legacy launche
    Per-hour serve steps end not-allowed today in any case.
 3. Whether 13h runs with more workers if the fallback of step 5 is needed for it. That would save about 5 h (estimate), but
    the settings would then differ from the staged build's.
+
+## After step 12
+
+Small changes held back until step 12 is done. The second and third are in a module that the catalog stages record, so a change
+before that would void the staged builds of step 5 (condition "Code"). The first is not in such a module. It waits with them, so that
+no code changes for a message alone while the switch runs.
+
+1. `lib/catalog/incremental_sublst.py`, the refusal of a night whose grouping run did not end: give the reason before the long
+   paths, so that the one line an audit prints on the screen shows the word 'regroup'.
+2. `lib/catalog/grouping.py`, the docstring of the same-window step: say that groups without a shared window join as well once a join
+   of the step has grown one of them.
+3. `lib/catalog/grouping.py`, the refusal of a state made with the other setting: for the deep tier, name the one production command
+   that makes the state anew, `catalog:deep:rejudge`, an all-nights pass with a new state. The mode 'regroup' that the text names
+   has no allowed production command there.

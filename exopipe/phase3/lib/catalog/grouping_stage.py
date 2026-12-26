@@ -104,6 +104,9 @@ CARRY_COLS = ('new_source', 'new_identity_id', 'n_detections', 'old_sources', 'o
               'position_band', 'sep_arcmin', 'offset_sigma', 'offset_percentile', 'p_one_source', 'p_chance', 'row_detections',
               'position_test')
 REAL_VERDICTS = ('real', 'probably-real', 'lean-real')         # Gregg's labels that a rebuild must not drop
+# of a carried line of an in-place deep pass (serve/journals._corrections): the line of its own journal that it repeats or ends, from 1
+COPIED_LINE = 'carried_from_line'
+PARKED = '{} (no page row, line {})'  # the id of a label that has no page row while its own id names another source's row
 SAME_DEG = 1.5e-5              # two stored coordinates (5 decimals of a degree) this near are one and the same
 TIER_OF = {'deep': 'deep', 'sublst': '10min', '10min': '10min'}
 csv.field_size_limit(1 << 30)
@@ -1205,24 +1208,41 @@ def _latest_state(path):
     return st
 
 
-def _placed_judgements(raw, J, old_members, cat_dirs, given_on=None):
+def is_parked(s0):
+    """whether ``s0`` is an id of the form PARKED"""
+    return bool(re.fullmatch(re.escape(PARKED).replace(r'\{\}', '.*'), str(s0)))
+
+
+def label_lines(raw):
+    """Where the present labels of a journal (its lines ``raw``) stand, lines numbered from 0: {id: (the line the label was given on,
+    the line that says it now)}. The two differ for a label repeated with its note corrected (``note_correction_ts``): that does not
+    give it anew, unless it was retracted in between. A carried copy (serve/journals.moved_labels) stands for the line it names."""
+    at, first = {}, {}
+    for i, ln in enumerate(raw):
+        r = json.loads(ln) if ln.strip() else {}
+        s0 = r.get('source_id')
+        if r.get('action') == 'retract':
+            at.pop(s0, None)
+        elif r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
+            k = r[COPIED_LINE] - 1 if COPIED_LINE in r and not r.get('note_correction_ts') else i
+            first.setdefault(k, at[s0][0] if r.get('note_correction_ts') and s0 in at else k)
+            at[s0] = first[k], k
+    return at
+
+
+def _placed_judgements(raw, J, old_members, cat_dirs, given_on=None, parked=False):
     """The judgements J of a journal (its lines ``raw``) with every one whose id is no page row of the old version moved to the
     page row it belongs to (rows_at; ``given_on``: a function {id: record} -> {id: the detections of the row it was given on},
     where they are known): (J, at, row_of, newest) - ``at`` rows_at's answer for each such id, ``row_of``
     {id: its one page row} (also for an id whose judgement was retracted), ``newest`` {page row: the id whose judgement it now
-    holds}: of the row's own and the moved ones the last given (the journal's lines are in order of time; a line with
-    ``note_correction_ts`` repeats a label that the journal holds, with its note corrected, and does not give it anew - unless the
-    label was retracted in between)."""
-    line_no, given = {}, {}
-    for i, ln in enumerate(raw):
+    holds}: of the row's own and the moved ones the last given (label_lines: the journal's lines are in order of time). A label under
+    a PARKED id stays there without ``parked``: it was found to have no page row."""
+    line_no, given = label_lines(raw), {}
+    for ln in raw:
         r = json.loads(ln) if ln.strip() else {}
-        if r.get('action') == 'retract':
-            line_no.pop(r.get('source_id'), None)
-        elif r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
-            if not (r.get('note_correction_ts') and r['source_id'] in line_no):
-                line_no[r['source_id']] = i
-            if r['source_id'] not in old_members:
-                given[r['source_id']] = r
+        if (r.get('action') == 'classify' and r.get('scope', 'source') == 'source' and r['source_id'] not in old_members
+                and (parked or not is_parked(r['source_id']))):
+            given[r['source_id']] = r
     at = rows_at(given, cat_dirs, given=given_on(given) if given_on else None) if given else {}
     row_of = {s0: rows[0]['position_row'] for s0, (rows, _near) in at.items() if len(rows) == 1}
     ids = collections.defaultdict(list)
@@ -1328,7 +1348,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                  judge_note=human_note(J[s0].get('judge_note', '')))
         if queue_name:
             r['queue_name'] = queue_name
-        for k in ('src_ra', 'src_dec', 'carried_by_position'):
+        for k in ('src_ra', 'src_dec', 'carried_by_position', COPIED_LINE, 'carried_ts', 'last_page'):
             r.pop(k, None)
         by = [newest[o] for o in sorted(olds) if newest.get(o, o) != o]
         if by:

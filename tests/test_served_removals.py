@@ -2246,8 +2246,9 @@ def test_config():
     src = inspect.getsource(DP)
     check('no approval by rule in the config or the gate: a loss passes by an entry alone', not hasattr(c, 'APPROVED_SINGLES_TESTS')
           and not hasattr(SR, 'with_rules') and not hasattr(SR, 'BY_RULE'))
-    check('the deep switch and its dry form take every entry (the config\'s and the files\') and the reason check',
-          src.count('SR.entries(_C())') == 2 and 'checked=SR.reason_checked(_C())' in src
+    check('the deep switch, its dry form and the labels of the rows that leave take every entry (the config\'s and the files\'), '
+          'the first two the reason check too',
+          src.count('SR.entries(_C())') == 3 and 'checked=SR.reason_checked(_C())' in src
           and 'SR.causes(ent, label, SR.reason_checked(_C()))' in src
           and 'SR.reason_failures(res, approved, new, W, rules, st)' in src
           and '_C().APPROVED_SERVED_REMOVALS' not in src, 'deep.py')

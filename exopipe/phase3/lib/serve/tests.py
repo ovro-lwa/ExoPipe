@@ -3,7 +3,7 @@ is read-only (verify may run it on production files). Registered with @content_t
 
   served_queue       nonempty, protocol, sections, fork_equal, chain_equal
   served_view        stokes_equals_catalogue, unique_keys, complete, review_dir_page, tier_rules
-  judgement_journal  parses_append_only, carry_consistent, hold_rule
+  judgement_journal  parses_append_only, carry_consistent, copies_repeat_their_line, hold_rule
   hub_page           registry_matches (review hub registry.json / index.html), greenlit_only (inspection hub index.html)
   served_page        live, same_process, sources_listed      (record <out>/_records/serve/pages/<tier>_<port>.json; a page
                      registered on the two-port server or one with a server of its own)
@@ -570,8 +570,9 @@ def tier_rules(path, **ctx):
 # judgement_journal
 # =====================================================================================================================
 @content_test('judgement_journal')
-def parses_append_only(path, carried_from=None, **ctx):
-    """Every line is a JSON object; a copied journal (sub-LST carry) starts with every line of its source."""
+def parses_append_only(path, carried_from=None, labels_of=None, **ctx):
+    """Every line is a JSON object; a copied journal (sub-LST carry) starts with every line of its source; one of an earlier version that
+    is served again (``labels_of``: the journal of the version it follows) holds every line that a reviewer's act wrote there."""
     n = 0
     with open(path) as f:
         lines = f.read().splitlines()
@@ -589,7 +590,13 @@ def parses_append_only(path, carried_from=None, **ctx):
         src = open(carried_from).read().splitlines()
         if lines[:len(src)] != src:
             return False, n, f'does not start with the {len(src)} lines of {carried_from}'
-    return True, n, f'{n} records' + (f', starts with its source {carried_from}' if carried_from else '')
+    if labels_of:
+        from exopipe.phase3.lib.serve import journals
+        lacks = journals._lacks('', journals._lines(labels_of), lines)
+        if lacks:
+            return False, n, f'lacks {len(lacks)} lines written on the pages of {labels_of}, e.g. {lacks[0][:200]}'
+    return True, n, f'{n} records' + (f', starts with its source {carried_from}' if carried_from else '') + (
+        f', holds every line written on the pages of {labels_of}' if labels_of else '')
 
 
 @content_test('judgement_journal')
@@ -628,6 +635,31 @@ def carry_consistent(path, **ctx):
     return ok, len(carried), (f'{len(carried)} carried records = {n_rep} report rows' if ok else
                               f'carried {len(carried)} vs report {n_rep}; malformed {bad[:3]}; conflicts carried '
                               f'{conf_carried[:3]}')
+
+
+@content_test('judgement_journal')
+def copies_repeat_their_line(path, **ctx):
+    """Every carried line of an in-place deep pass or of its way back (journals._corrections) names an earlier line of this journal that a
+    reviewer's act wrote, under the id that line has: a copy repeats that label, its verdict and time, and is parked only under that id
+    and line; a retraction ``carried_as`` 'retracted' repeats a retraction."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.serve import journals
+    lines = [l for l in open(path)]
+    recs = [json.loads(l) if l.strip() else {} for l in lines]
+    carried = [(i, r) for i, r in enumerate(recs) if GS.COPIED_LINE in r and not r.get('note_correction_ts')]
+
+    def same(i, r):
+        k = r[GS.COPIED_LINE] - 1
+        of = recs[k] if 0 <= k < i and journals._own_line('', lines[k]) else {}
+        if not of or of.get('source_id') != r.get('carried_from_source'):
+            return False
+        if r.get('action') == 'retract':
+            return r.get('carried_as') == journals.MOVED or r.get('carried_as') == journals.TAKEN_BACK and of.get('action') == 'retract'
+        return (of.get('action'), GS._vnorm(of), of.get('ts')) == ('classify', GS._vnorm(r), r.get('ts')) and (
+            not GS.is_parked(r['source_id']) or r['source_id'] == GS.PARKED.format(of['source_id'], k + 1))
+    bad = [f'line {i + 1} ({r.get("source_id")})' for i, r in carried if not same(i, r)]
+    return not bad, len(carried), (f'{len(carried)} carried lines, each of the line it names' if not bad else
+                                   f'{len(bad)} carried lines do not say what the line they name says: {", ".join(bad[:5])}')
 
 
 @content_test('judgement_journal')

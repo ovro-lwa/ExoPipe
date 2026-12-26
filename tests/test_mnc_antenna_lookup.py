@@ -21,6 +21,9 @@ antennas unflagged and no trace (FINDING-20261128-V2-PHASE1-FLAGGING-COPY-RAWFOR
 5. tools/get_bad_antennas_mnc.py (stub mnc and lwa_antpos modules): a bad antenna name that cannot be mapped to a correlator
    fails the helper (exit 1, the name on its last stderr line, no record printed) instead of being dropped from a successful
    record; mapped names give sorted unique correlators.
+6. The helper runs under the interpreter the site file names, PYTHON['mnc'], called by its path. Before: `conda run -n
+   development`, an environment that cannot reach the antenna-health store. A site file that cannot be loaded or does not name
+   the interpreter, and an interpreter that is not an executable file, each raise MncLookupFailed naming it; nothing is run.
 Data-free: casacore, casatasks and bdsf stubbed where absent; everything under pytest's tmp_path.
 """
 import json
@@ -62,6 +65,7 @@ def _stub_missing():
 
 _stub_missing()
 from exopipe.phase2 import pipeline_utils as U                       # noqa: E402
+from exopipe.phase3.config import CFG                                # noqa: E402
 
 LOG = logging.getLogger('test_mnc_antenna_lookup')
 REAL_TIME_RANGE = (5081124909.237225, 5081124922.237234)            # MJD seconds, from a real set (PR #157's test)
@@ -85,8 +89,8 @@ class _ObsTable:
 
 
 def _mnc_env(monkeypatch, result, flagdata_fails=False):
-    """The lookup's externals replaced: the OBSERVATION read, the helper run (result: (status, stdout, stderr)) and
-    flagdata. Returns the calls."""
+    """The lookup's externals replaced: the site file's interpreter (this one), the OBSERVATION read, the helper run (result:
+    (status, stdout, stderr)) and flagdata. Returns the calls."""
     calls = {'cmd': [], 'kw': [], 'flagdata': []}
 
     def run(cmd, **k):
@@ -101,6 +105,7 @@ def _mnc_env(monkeypatch, result, flagdata_fails=False):
         calls['flagdata'].append(k)
         if flagdata_fails:
             raise RuntimeError('flagdata: table is locked (test)')
+    monkeypatch.setattr(CFG.site, 'PYTHON', {'mnc': sys.executable})
     monkeypatch.setattr(U, 'pt', types.SimpleNamespace(table=_ObsTable))
     monkeypatch.setattr(U, 'subprocess', types.SimpleNamespace(run=run))
     monkeypatch.setattr(U, 'flagdata', flagdata)
@@ -150,14 +155,47 @@ def test_missing_helper_refuses(monkeypatch):
     assert 'get_bad_antennas_mnc.py not found' in str(e.value) and calls['cmd'] == [] and calls['flagdata'] == []
 
 
-@pytest.mark.parametrize('exc', [FileNotFoundError(2, "No such file or directory: 'conda'"),
-                                 __import__('subprocess').TimeoutExpired(['conda'], 600)])
+@pytest.mark.parametrize('exc', [PermissionError(13, 'Permission denied (test)'),
+                                 __import__('subprocess').TimeoutExpired(['python'], 600)])
 def test_helper_cannot_run_or_times_out_refuses(monkeypatch, exc):
     calls = _mnc_env(monkeypatch, exc)
     with pytest.raises(U.MncLookupFailed) as e:
         U.run_antenna_flagging('/x/a.ms', {}, '', LOG)
     assert 'the MNC helper could not be run: ' + type(exc).__name__ in str(e.value) and calls['flagdata'] == [], str(e.value)
     assert calls['kw'][0].get('timeout') == U.MNC_HELPER_TIMEOUT_S, calls['kw']
+
+
+def test_the_helper_runs_under_the_site_files_interpreter(monkeypatch, tmp_path):
+    calls = _mnc_env(monkeypatch, (0, _good(_mjd()), ''))
+    python = tmp_path / 'python'
+    python.write_text('#!/bin/sh\n')
+    python.chmod(0o755)
+    monkeypatch.setattr(CFG.site, 'PYTHON', {'default': '/other/python', 'mnc': str(python)})
+    U.run_antenna_flagging('/x/a.ms', {}, '', LOG)
+    assert calls['cmd'] == [[str(python), os.path.join(REPO, 'tools', 'get_bad_antennas_mnc.py'), repr(_mjd())]], calls['cmd']
+
+
+@pytest.mark.parametrize('case', ['no key', 'no file', 'not executable', 'a directory', 'no site file'])
+def test_no_interpreter_refuses(monkeypatch, tmp_path, case):
+    calls = _mnc_env(monkeypatch, (0, _good(_mjd()), ''))
+    plain, site = tmp_path / 'python', str(tmp_path / 'site.py')          # site.py is not written
+    plain.write_text('#!/bin/sh\n')
+    plain.chmod(0o644)
+    monkeypatch.setenv('EXOPIPE3_SITE', site)
+    pythons, want = {
+        'no key': ({'default': sys.executable, 'py36': sys.executable}, "PYTHON['mnc'] is not set"),
+        'no file': ({'mnc': '/nonexistent/env/bin/python'}, '/nonexistent/env/bin/python'),
+        'not executable': ({'mnc': str(plain)}, str(plain)),
+        'a directory': ({'mnc': str(tmp_path)}, str(tmp_path)),
+        'no site file': (None, 'could not be read')}[case]
+    if pythons is None:                                                   # the configuration loads the site file on import
+        monkeypatch.delitem(sys.modules, 'exopipe.phase3.config')
+    else:
+        monkeypatch.setattr(CFG.site, 'PYTHON', pythons)
+    with pytest.raises(U.MncLookupFailed) as e:
+        U.run_antenna_flagging('/x/a.ms', {}, '', LOG)
+    assert want in str(e.value) and (site in str(e.value) or case not in ('no key', 'no site file')), str(e.value)
+    assert calls['cmd'] == [] and calls['flagdata'] == [], calls
 
 
 def test_valid_record_flags_and_returns_the_lookup(monkeypatch):
