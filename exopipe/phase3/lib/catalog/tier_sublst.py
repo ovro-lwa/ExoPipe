@@ -1642,6 +1642,21 @@ def _admitted(U):
 # =====================================================================================================================
 
 def st_preflight(ctx, s, plan):
+    """_preflight. When it refuses, a build directory that it made goes again if it is still empty: the step that places a
+    staged build (place_staged.target_state) refuses a production directory that it did not place, an empty one too."""
+    absent = not os.path.lexists(ctx.U)
+    try:
+        return _preflight(ctx, s, plan)
+    except BaseException:
+        if absent and os.path.isdir(ctx.U):
+            try:
+                os.rmdir(ctx.U)                                              # an empty directory only
+            except OSError:
+                pass
+        raise
+
+
+def _preflight(ctx, s, plan):
     c, u = ctx.c, s.u
     ok, detail = search_complete(ctx)
     plan.append(f'S-G1 search complete: {ok} - {detail}')
@@ -1683,6 +1698,9 @@ def st_preflight(ctx, s, plan):
                     f'.gen.json) in {ctx.parents}; md5 against the masters at run: {ctx.py["default"]} {__file__} pcheck '
                     f'{ctx.lst} {ctx.ops} > {ctx.pcheck_txt}')
     else:
+        # the child runs in the build's directory, which preflight is the first stage to need: a build that starts from an
+        # absent directory (the switch's all-nights rebuild) has none yet, and the launch ended in FileNotFoundError
+        os.makedirs(ctx.U, exist_ok=True)
         res = call(ctx, s, os.path.abspath(__file__), ['pcheck', ctx.lst, ctx.ops], 'default',
                    env={'P3_PARENT_DIR': ctx.parents, 'P3_COADD_ROOT': ctx.coadd}, log=ctx.pcheck_txt, cwd=ctx.U)
         line = last_line(res.tail, r'^PARENT-CHECK')

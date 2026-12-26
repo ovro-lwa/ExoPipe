@@ -55,6 +55,7 @@ Run it as a script or under pytest (each test then asserts its own checks):
     env TMPDIR=<scratch> python -m pytest -q tests/test_served_removals.py
 """
 import contextlib
+import json
 import os
 import shutil
 import sys
@@ -75,13 +76,37 @@ LABEL = 'P3SX'                       # the deep run the gate switches
 TABLE_SOURCES = dict(V=23, I=153, V_fsb=2, V_fwb=0, I_fsb=44, I_fwb=5, V_multi=2, I_multi=49)
 TABLE_ROWS = dict(I=184, V=23)
 SIZE_SOURCES = dict(V=22, I=0, V_fsb=1, V_fwb=0, I_fsb=0, I_fwb=0, V_multi=1, I_multi=0)     # deep_v_size_limits_20261225.csv
-SIZE_ROWS = 125
-# which detections and sources the two approvals files name, not only how many: the sha256 of the sorted keys, one a line
+SIZE_ROWS = 124
+TABLE2_SOURCES = dict(V=0, I=2, V_fsb=0, V_fwb=0, I_fsb=60, I_fwb=10, V_multi=0, I_multi=70)    # deep_table_removals_20261225.csv
+TABLE2_ROWS = dict(I=396, V=295)
+# which detections and sources the deep approvals files name, not only how many: the sha256 of the sorted keys, one a line
 KEYS_SHA256 = dict(elevation_rows='66fa4bae7383cc37fe7d3704cc4f616fd228400494818c7b6d69dd323a85dccd',
                    table_rows='638af29d9ba1230c956d057bd39f3e94a5f219256b02653d33004d567c884d86',
                    table_sources='6d5866f7cd8d1a3eaca3478babfc940db5737a50b29021f11cbf17b93ec2381f',
-                   size_rows='a496c7bf798a28a739efb81af1371e8357890a14d579910094978b23abe99240',
-                   size_sources='4460b343fd1f63f4b71abc995511ec4750d670ba82836e50cb1735c46e3cd43c')
+                   size_rows='22f80b4f2d0a2d639ed0d8d6bb3f111213681fccb5f5306d39eb12fec5f35e2a',
+                   size_sources='4460b343fd1f63f4b71abc995511ec4750d670ba82836e50cb1735c46e3cd43c',
+                   table2_rows='fb2d8c56e41934f7f6e73bf61048ea8c17061ff4a88ca478741240244bcc3db7',
+                   table2_sources='6aa1ba0bcfbff61ac5629637e7f14654deccbedfc15eb1095ba37d7347a49d75')
+# the approvals prepared for Gregg's answer on the deep multiples that disappear, entered or not: its parts, each (detections,
+# sources, the sha256 of its sorted 'key,cause' lines), the ruling column until he answers, the page row with an entry of its own, and the
+# detections that the pass keeps
+MULTIPLES = 'approvals/deep_multiples_rows_20261225.csv'
+MULTIPLES_PARTS = {'part-1-noise-test': (1383, 1382, 'c58580a492a0fb78c2b5b701e608c7e6c1c216595f62ff49edfd625c0515c957'),
+                   'part-2-table': (999, 914, '4336ab8a8c7511dc6a497d321cdac9d670ed8855be54e4bca8ed07f748d44411'),
+                   'part-3-both': (426, 356, '9128e928bf53298c24ff8042c1f794437625062582e5c0de39d7147c70d697d7'),
+                   'part-4-other-rows': (802, 532, '2c4ba71e1e1a68c09135061ee189a94dba8e8ea5db3ad399185dc56ad477626e'),
+                   'part-5-main-rows-not-shown': (72, 67, 'b44fdc87c5363b0c2b2f1809f3d0dc6639c41dd48dcd9883e068c2cc2181d045')}
+# what the page he accepted from (2026-12-22) showed as going: on rows marked as going, and on rows marked as staying
+ACCEPTED = 'approvals/deep_singles_accepted_20261225.csv'
+ACCEPTED_PARTS = {'row-shown-as-going': (733, 495, '56da357a1a5bde18563e788ef2b56f4a036e56cf10edb9304ac67d2cad0e046a'),
+                  'detections-shown-as-going': (279, 243, '85f690e7ef83122cc6c55657ee4918cfc7c3c3c57cdc5ba93f408be7d6f9f9e0')}
+ANSWERS = ('R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-'
+           'SOURCE-MOTION')
+WAITING, LABELED = 'AWAITING-GREGG-ANSWER', ('V/Blue:J1842+4256', 'V/Green:J1316+1326')      # (two rows he labeled lean-real)
+LABELED_DETECTIONS = ('VD_10h_2025-04-09_Green_0309', 'VD_13h_2025-04-14_Green_0103', 'VD_14h_2025-05-05_Green_0196',
+                      'VD_15h_2025-04-05_Blue_0036', 'VD_17h_2025-05-01_Blue_0252', 'VD_18h_2025-05-06_Blue_0331', 'VD_21h_2025-09-01_Blue_0312')
+STAY = ('ID_21h_2025-09-09_32MHz_0424', 'ID_14h_2025-05-05_36MHz_0253', 'ID_20h_2025-08-17_18MHz_0045')
+STAY_SOURCES = ('I_multi/32MHz:J0135+3814', 'I_multi/36MHz:J1115+3314', 'I_multi/18MHz:J2252+4049')
 RUNS = ('P3SX', 'P3SY', 'P3S5', 'SLSTB')     # the runs of the scratch served-run root (the approvals name them: the
 #                                               committed files name Run_P3S5 and the 10-minute Run_SLSTB)
 
@@ -206,6 +231,15 @@ SOURCES = [('source_catalogs_V', '23MHz', 'J0001+0001', 'J0001+0001', ['VD_1', '
 SNR = {'VD_3': -7.02}           # the S/N column of the member files; the other detections have none
 
 
+WHERE = 'rank,source_id,identity_id,review_dir,band,ra,dec,pos_err_arcsec,best_snr,best_cand_id\n'      # a survivors file's columns
+
+
+def position(sid):
+    """'<ra>,<dec>' (deg) that the source name gives, '0.0,0.0' for another text"""
+    h = sid[1:5] + sid[6:10]
+    return f'{15 * int(h[:2]) + int(h[2:4]) / 4},{int(h[4:6]) + int(h[6:8]) / 60}' if len(h) == 8 and h.isdigit() else '0.0,0.0'
+
+
 def served_run(d, rows=ROWS, sources=SOURCES, selected=None, queues=None, removed=('ID_99',)):
     """A run directory: the row files, each catalog's survivors and members, its page index; every page directory; the
     main catalogs' directories always (a served version holds them); ``queues`` {name: [page ids]} under judgements/;
@@ -222,8 +256,9 @@ def served_run(d, rows=ROWS, sources=SOURCES, selected=None, queues=None, remove
     for sub, band, sid, ident, members, rd in sources:
         by.setdefault((sub, band), []).append((sid, ident, members, rd))
     for (sub, band), lst in by.items():
-        write(f'{d}/{sub}/{band}_sources_survivors.csv', 'rank,source_id,identity_id,review_dir\n'
-              + ''.join(f'r{i},{sid},{ident},{rd}\n' for i, (sid, ident, _, rd) in enumerate(lst)))
+        write(f'{d}/{sub}/{band}_sources_survivors.csv', WHERE + ''.join(
+            f'r{i},{sid},{ident},{rd},{band},{position(sid)},60.0,'
+            f'{SNR.get((m or [""])[0], 7.5)},{(m or [""])[0]}\n' for i, (sid, ident, m, rd) in enumerate(lst)))
         write(f'{d}/{sub}/{band}_source_members.csv', 'source_id,band,cand_id,det_snr\n'
               + ''.join(f'{sid},{band},{c},{SNR.get(c, "")}\n' for sid, _, members, _ in lst for c in members))
         for sid, _, _, rd in lst:
@@ -545,7 +580,7 @@ def test_removed_before():
           and sum(f'(of 3); removed from the served catalog before: {F}' in x for x in lines) == 2
           and not any(x.startswith(f'  row {F}') for x in lines), (ok, why, lines))
     check('... the report and the seal\'s own text say how many, of how many sources (the fork\'s catalog and its page\'s '
-          'view hold one source, counted once), and what judged those', ok and lines[1] == '  ' + said(1, 1)
+          'view hold one source, counted once), and what judged those', ok and lines[2] == '  ' + said(1, 1)
           and ok.endswith('; ' + said(1, 1)), (ok, lines[:3]))
     for what, new, e in (('its source gone', [], ent), ('its source kept', fork(TWO), [])):
         ok, why, _ = run(S, new, e, rows=rows if new else ROWS, retired=False)
@@ -648,8 +683,9 @@ def test_per_run_approvals():
           ok and why is None, why)
     ok, why, _ = gate(U, served_run(f'{TMP}/pr/U3'), CFG.catalog_conform.APPROVED_SERVED_REMOVALS, label='P3S5',
                       checked=SR.reason_checked())
-    check('the same entries at a P3S5 switch that serves none of the 7: refused as 7 stale approvals', ok is None
-          and '7 STALE OR MISTYPED approvals' in (why or ''), why)
+    n = len(CFG.catalog_conform.APPROVED_SERVED_REMOVALS)
+    check('the same entries at a P3S5 switch that serves none of them: refused, each as a stale approval', ok is None and n >= 7
+          and f'{n} STALE OR MISTYPED approvals' in (why or ''), why)
     ok, why, _ = gate(S, W, [A('ID_5')], label='')
     check('no deep run label: refused', ok is None and 'no deep run label' in (why or ''), why)
 
@@ -1184,6 +1220,9 @@ def test_dry_form():
     CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
     try:
         passed = deep.removals_describe('U', LABEL)
+        label_refusals, SR.label_refusals = SR.label_refusals, lambda *a: ['  a label that finds no page row']
+        labeled = deep.removals_describe('U', LABEL)
+        SR.label_refusals = label_refusals
         CFG.catalog_conform.APPROVED_SERVED_REMOVALS = (A('V/23MHz:J9'),)       # J9 is served by no catalog
         stale = deep.removals_describe('U', LABEL)
         CFG.catalog_conform.APPROVED_SERVED_REMOVALS = ()
@@ -1210,6 +1249,9 @@ def test_dry_form():
     finally:
         versions.served, versions.work_path, CFG.catalog_conform.APPROVED_SERVED_REMOVALS, \
             CFG.catalog_conform.APPROVALS_REASON_CHECKED = old
+    check('the dry form: nothing unapproved, a real-type label without a page row beside a row that loses detections - WOULD REFUSE',
+          f'WOULD REFUSE THE SWITCH - a {SR.LABELED}' in labeled[0] and 'the switch would pass' not in labeled[0]
+          and labeled[1] == '    a label that finds no page row', labeled[:3])
     check('the dry form refuses as the gate: U exists but serves no version; a served version without '
           'master_catalog.csv (never "would pass"); U absent: not compared (a first publish)',
           'the switch would pass' not in ' '.join(broken + nomaster) and
@@ -1550,6 +1592,429 @@ def test_per_entry_causes():
         check(f'an approvals file with a cause column, {what}: refused', why and words in why, why)
 
 
+def test_regrouped_off_the_pages():
+    """What the one multiples rule regroups off the pages passes by no rule (review of #336): a lost source whose detections are still
+    in the catalog refuses without an entry, whatever test took them off; the report gives what a ruling needs - each detection with
+    its test, how many page rows disappear and how many stay, and Gregg's real-type labels of them, also one given under an older
+    name of the row. With an entry for each detection and source the same version passes, but not over a real-type label."""
+    n1, n2 = '2030-01-01', '2030-01-02'
+    vd = lambda k, n=n1, b='23MHz', S='V': f'{S}D_05h_{n}_{b}_{k:04d}'                                  # noqa: E731
+    A1, A2, B1, B2, C1, D1, D2, E1, E2 = (vd(k, n) for k, n in enumerate((n1, n2, n1, n2, n1, n1, n2, n1, n2), 1))
+    F1, F2, G1, G2 = vd(11, S='I'), vd(12, n2, S='I'), vd(13, b='27MHz'), vd(14, b='27MHz', S='I')
+    every = [A1, A2, B1, B2, C1, D1, D2, E1, E2, F1, F2, G1]
+    P = {k: f'J000{i}+000{i}' for i, k in enumerate('ABCDEFG', 1)}
+    src = lambda k, m, sub='source_catalogs_V', b='23MHz': (sub, b, P[k], P[k], list(m), f'candidates/I/{P[k]}_05h')   # noqa: E731
+    served = [src('A', (A1, A2)), src('B', (B1, B2)), src('C', (C1,)), src('D', (D1, D2)), src('E', (E1, E2)),
+              src('F', (F1,), 'source_catalogs_I'), src('F', (F1, F2), 'source_catalogs_I_fsb')]    # F: on both pages of Stokes I
+    page = lambda *ks, i='F': {'queue_p3s3_V.txt': [f'{P[k]}_05h_{n1}_{b}' for k, b in ks],                    # noqa: E731
+                               'queue_p3s3_I.txt': [f'{P[k]}_05h_{n1}_23MHz' for k in i]}
+    vq = page(*((k, '23MHz') for k in 'ABCDE'))
+    SNR[B2] = -5.4                      # (below 7 sigma on the MAIN page: no exemption from naming a test)
+    S = served_run(f'{TMP}/rg/S', rows=every, sources=served, queues=vq)
+
+    def new(name, keep=(), rows=every, drop_test=(), queue=None):
+        """A new version: the sources ``keep`` on its pages; the builder's records name a test for every other detection:
+        A1, A2, C1 the sigma-stack test, B's source below 7 sigma, D's the size test, E, F below 7; ``drop_test``: not for these."""
+        W = served_run(f'{TMP}/rg/{name}', rows=rows, sources=list(keep), queues=queue or page(*((k, '23MHz') for k in 'ABCDE')))
+        judged_again(W, [])                                               # (nothing left the catalog by a rule)
+        for ST in 'VI':
+            shown = {c for s_ in keep for c in s_[4]}
+            write(f'{W}/selected_{ST}_sb.csv', 'cand_id,lst\n' + ''.join(f'{c},05h\n' for c in rows if c[0] == ST and c not in drop_test))
+            write(f'{W}/selected_{ST}_wb.csv', 'cand_id,lst\n')
+            stack = [c for c in (A1, A2, C1) if c[0] == ST and c in rows and c not in shown and c not in drop_test]
+            d = f'{W}/source_catalogs_{ST}_sb'
+            write(f'{d}/23MHz_sigma_stack_singleton_removed.csv', 'cand_id,snr,sstack,thr\n' + ''.join(f'{c},7.10,1.2,8.4\n' for c in stack))
+            mem = {'B': (B1, B2), 'D': (D1, D2), 'E': (E1, E2)} if ST == 'V' else {'F': (F1, F2)}
+            write(f'{d}/23MHz_source_members.csv', 'source_id,band,cand_id\n'
+                  + ''.join(f'{P[k]},23MHz,{c}\n' for k, m in mem.items() for c in m if c not in shown))
+            write(f'{d}/23MHz_sources_master.csv', 'source_id,band,lst_cells,best_snr,promotion\n'
+                  + ''.join(f'{P[k]},23MHz,05h,{7.5 if k == "D" else 6.2},\n' for k in mem))
+            write(f'{d}/23MHz_sources_removed_gate78.csv', 'source_id,band,lst_cells,best_snr,gate_7_8\n'
+                  + (f'{P["D"]},23MHz,05h,7.5,size 1.9 beams\n' if ST == 'V' else ''))
+        return W
+    key = lambda k, cat='V': f'{cat}/23MHz:{P[k]}'                                                       # noqa: E731
+    E = {RULING_PE: SR.PER_ENTRY, **CHECKED}
+    pe = lambda k, cause: ('P3SX', k, RULING_PE, cause)                                                  # noqa: E731
+    test = lambda *cs: [pe(c, 'singles') for c in cs]                                                    # noqa: E731
+    every_one = test(A1, A2, B1, B2, C1, D1, D2, E1, E2, F1, F2) + [pe(key(k), 'detections') for k in 'ABCDE'] + [
+        pe(key('F', c), 'detections') for c in ('I', 'I_fsb')]
+    W = new('all')
+    ok, why, _ = gate(S, W)
+    check('off the pages by a test for singles, no entry: refused, every source named with its detections and their tests, the page '
+          'rows counted', ok is None and why and why.count(') NOT APPROVED') == 7
+          and 'page rows of these sources: Stokes I: 1 disappear, 0 stay with fewer detections, Stokes V: 5 disappear, 0 stay' in why
+          and f'not approved: {key("A")} (page row {P["A"]}): {A1} sigma-stack singleton (S/N 7.10, limit 8.4' in why
+          and f'not approved: {key("B")} (page row {P["B"]}): {B1} source below 7 sigma, unpromoted (best S/N 6.2)' in why
+          and f'{D1} 7-8 sigma size/axis (source): size 1.9 beams (best S/N 7.5)' in why and 'BY RULE' not in why, why)
+    ok, why, lines = gate(S, W, every_one, checked=E)
+    check('... each detection and source with an entry: passed, none of them called not approved', ok and why is None
+          and 'not approved:' not in '\n'.join(lines) and 'Stokes V: 5 disappear' in '\n'.join(lines), (why, lines))
+    for what, drop in (('a detection', f'{A1}'), ('a source', key('A')), ('a detection of a Stokes I row', F2)):
+        ok, why, _ = gate(S, W, [x for x in every_one if x[1] != drop], checked=E)
+        check(f'... {what} off the list: refused, named', ok is None and why and drop in why, why)
+    ok, why, _ = gate(S, new('untested', drop_test=(B2,)))
+    W_ = new('other_side')
+    write(f'{W_}/source_catalogs_V_sb/23MHz_sigma_stack_singleton_removed.csv', 'cand_id,snr,sstack,thr\n' + ''.join(
+        f'{c},{snr},1.2,8.4\n' for c, snr in ((A1, 7.1), (A2, 9.1), (C1, 7.1))))
+    ok_, why_, _ = gate(S, W_, test(A1, A2, B1, B2, C1, D1, D2, E1, E2, F1, F2) + [pe(key(k), 'detections') for k in 'ABCDE'] + [
+        pe(key('F', c), 'detections') for c in ('I', 'I_fsb')], checked=E)
+    check('a record whose S/N is above the limit of its test: the detection is not taken as one that the test removed, refused', ok_ is None
+          and why_ and f"{A2} left not by 'singles': still in the catalog, sigma-stack singleton (S/N 9.1, limit 8.4" in why_
+          and 'whose values do not fail that test' in why_ and A1 not in why_.split('REASON NOT', 1)[1].split('\n', 1)[0], why_)
+    check('a detection for which the builder names no test: the report says so', ok is None and why
+          and f'{B2} no record of a test for singles (builder outcome: unaccounted)' in why, why)
+    ok, why, _ = gate(S, new('gone', rows=[c for c in every if c != D1]))
+    check('a detection that left the catalog: the report says so, its row refuses too', ok is None and why
+          and f'{D1} left the catalog; {D2} 7-8 sigma' in why and f'row {D1}' in why, why)
+    # the real-type labels of a page row (one identity, every band)
+    j = f'{S}/judgements_V/judgements.jsonl'
+    line = lambda sid, c, act='classify', **kw: json.dumps(dict(action=act, scope='source', source_id=sid, judge_confidence=c, **kw)) + '\n'   # noqa: E731
+    labeled = f"REASON NOT 'detections': its page row {P['A']} is labeled "
+    for what, text, page_, want in (
+            ('lean-real, after FP', line(P['A'], 'fp') + line(P['A'], 'lean-real'), 'V', 'lean-real (judgements_V) and'),
+            ('real on the multiples page', line(P['A'], 'real'), 'V_multi', 'real (judgements_V_multi) and'),
+            ('probably-real in a false-positive sample', line(P['A'], 'probably-real'), 'fpsample_V_20261022',
+             'probably-real (judgements_fpsample_V_20261022) and'),
+            ('lean-real, retracted since', line(P['A'], 'lean-real') + line(P['A'], 'lean-real', 'retract'), 'V', None),
+            ('lean-real, FP since', line(P['A'], 'lean-real') + line(P['A'], 'fp'), 'V', None)):
+        write(f'{S}/judgements_{page_}/judgements.jsonl', text)
+        ok, why, _ = gate(S, W, every_one, checked=E)
+        check(f'a listed row labeled {what}: ' + ('passed' if want is None else 'would disappear - refused, the label named'),
+              (ok and why is None) if want is None else ok is None and why and labeled + want in why and why.count('REASON NOT') == 1, why)
+        write(f'{S}/judgements_{page_}/judgements.jsonl', '')
+    # the same row under an older name: the review's case, V J1316+1326 labeled lean-real as J1316+1327. A's position 0.3 deg, 1.98 arcmin
+    write(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', WHERE + ''.join(
+        f'r{i},{P[k]},{P[k]},candidates/I/{P[k]}_05h,23MHz,{ra},{dec},60.0,7.5,{c}\n' for i, (k, ra, dec, c) in enumerate(
+            (('A', 0.30, 0.033, A1), ('B', 0.6, 0.04, B1), ('C', 0.8, 0.05, C1), ('D', 1.1, 0.07, D1), ('E', 1.3, 0.09, E1)))))
+    lists = f'{S}/TRANSIENT_LIST_P3SX_20300102T0304.csv'
+    write(lists, LIST + f"J0001+0002,V,{P['A']}x,23MHz,0.301,0.0335,7.5\nJ0001+0002,V,J0001+0002,23MHz,0.301,0.0335,7.5\n")
+    for what, rec in (('its position in a published list', {}), ('with its position', dict(src_ra=0.301, src_dec=0.0335))):
+        write(j, line('J0001+0002', 'lean-real', **rec))
+        ok, why, _ = gate(S, W, every_one, checked=E)
+        check(f'a listed row labeled lean-real under an older name, {what}: refused, both names given', ok is None and why
+              and labeled + 'lean-real (judgements_V, stored as J0001+0002) and would disappear' in why
+              and f'page row {P["A"]} (Stokes V), labeled lean-real (judgements_V, stored as J0001+0002), disappears' in why, why)
+        ok, why, _ = gate(S, W, [x for x in every_one if x[1] not in (key('A'), A1, A2)] + [pe(key('A'), 'singles')], checked=E)
+        check('... approved by an entry of its own: passed', ok and why is None, why)
+        write(j, line('J0001+0002', 'fp', **rec))
+        ok, why, _ = gate(S, W, every_one, checked=E)
+        check('... labeled FP under the older name: passed', ok and why is None, why)
+        write(j, line('J0001+0002', 'fp', **rec) + line(P['A'], 'real') + line('J0001+0002', 'fp', note_correction_ts='2026-12-02', **rec))
+        ok, why, _ = gate(S, W, every_one, checked=E)
+        check('... labeled real under its own name since, and the older FP written again with a corrected note: refused, the label named',
+              ok is None and why and labeled + 'real (judgements_V) and would disappear' in why, why)
+    own = [x for x in every_one if x[1] not in (key('A'), A1, A2)] + [pe(key('A'), 'singles')]
+    # a real-type label of no row: every row within one beam (23 MHz: 13.1 arcmin) that loses a detection refuses, whatever approves its
+    # source: A (13.02 arcmin from dec 0.25), not B (22 arcmin); none within a beam: named
+    for dec, near in ((0.25, True), (0.26, False)):
+        for v in ('lean-real', 'probably-real', 'real', 'fp'):
+            write(j, line('J0300+4000', v, src_ra=0.3, src_dec=dec))
+            for listed_ in (every_one, own):
+                ok, why, lines = gate(S, W, listed_, checked=E)
+                text = '\n'.join(lines)
+                if v == 'fp' or not near:
+                    check(f'a label {v} of no row, {(dec - 0.033) * 60:.1f} arcmin from the nearest: passed, counted, a real-type one named',
+                          ok and why is None and 'finds no page row' not in text and '  labels that belong to no served page row: 1 (0 of them '
+                          f'without a known position); real, probably-real or lean-real: {int(v != "fp")}' in lines
+                          and (f'    Stokes V J0300+4000, {v} (judgements_V): the nearest page row is {P["A"]}, 13.62' in text) == (v != 'fp'), (why, lines))
+                    continue
+                check(f'a label {v} of no row, a row within one beam disappears: refused, both named, also with an entry of its own', ok is None
+                      and why and 'REASON NOT' not in why and 'that a real, probably-real or lean-real label without a page row may belong to' in why
+                      and f'  Stokes V label {v} (judgements_V), stored as J0300+4000, finds no page row; {P["A"]}, 13.020 arcmin away (one beam '
+                      f'at 23MHz: 13.1 arcmin), loses {A1}, {A2}\n' in why and why.count('finds no page row') == 1, why)
+    # a label without a position that no list has either: it may be any row's of its Stokes
+    for v, page_, passes in (('real', 'V', False), ('fp', 'V', True), ('real', 'fpsample_V_1', False)):
+        write(j, '')
+        write(f'{S}/judgements_{page_}/judgements.jsonl', line('J0300+4000', v))
+        ok, why, lines = gate(S, W, every_one, checked=E)
+        check(f'a label {v} ({page_}) without a known position: ' + ('passed, counted' if passes else 'refused, named'),
+              (ok and why is None and '  labels that belong to no served page row: 1 (1 of them without a known position); real, probably-real '
+               'or lean-real: 0' in lines) if passes else ok is None and why and f'  Stokes V label {v} (judgements_{page_}), stored as J0300+4000, '
+              'finds no page row, and no record gives its position' in why and f'    Stokes V J0300+4000, {v} (judgements_{page_}): no record gives '
+              'its position' in why, (why, lines))
+        write(f'{S}/judgements_{page_}/judgements.jsonl', '')
+    whole = served_run(f'{TMP}/rg/whole', rows=every, sources=served, queues=page(*((k, '23MHz') for k in 'ABCDE')))
+    judged_again(whole, [])
+    # two rows within one beam of it: each refuses, a third one beyond it does not
+    two = '\n'.join(open(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv').read().splitlines()[:1] + [
+        f'r{i},{P[k]},{P[k]},x,23MHz,{ra},0.03,60.0,7.5,{c}' for i, (k, ra, c) in enumerate((('A', 0.3, A1), ('B', 0.52, B1), ('C', 0.7, C1)))]) + '\n'
+    keep_ = open(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv').read()
+    write(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', two)
+    write(j, line('J0300+4000', 'real', src_ra=0.41, src_dec=0.03))
+    ok, why, _ = gate(S, W, every_one, checked=E)
+    check('a real-type label of no row with two rows within one beam that disappear: refused, both named, not the third', ok is None and why
+          and why.count('stored as J0300+4000, finds no page row; ') == 2 and all(f'finds no page row; {P[k]}, ' in why for k in 'AB'), why)
+    write(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', keep_)
+    onlyI = [x for x in every_one if x[1] in (F1, F2) or x[1].startswith('I')]
+    write(j, line('J0300+4000', 'real') + line('J0301+4000', 'real', src_ra=0.3, src_dec=0.25))
+    ok, why, _ = gate(S, new('V_stays', keep=[x for x in served if x[0] == 'source_catalogs_V']), onlyI, checked=E)
+    check('... no row of its Stokes loses a detection: passed, also one beside a row that stays whole', ok and why is None, why)
+    write(f'{S}/judgements_I/judgements.jsonl', line('J0300+4000', 'real'))
+    ok, why, _ = gate(S, new('V_stays2', keep=[x for x in served if x[0] == 'source_catalogs_V']), onlyI, checked=E)
+    check('... a Stokes I one, and a row of the former multiples pages alone loses its detections: refused', ok is None and why
+          and 'Stokes I label real (judgements_I), stored as J0300+4000, finds no page row, and no record' in why, why)
+    write(f'{S}/judgements_I/judgements.jsonl', line('J0300+4000', 'real', src_ra=1.51, src_dec=0.2))
+    ok, why, _ = gate(S, new('V_stays3', keep=[x for x in served if x[0] == 'source_catalogs_V']), onlyI, checked=E)
+    check('... with its position, beside that row: refused, the row named', ok is None and why
+          and f'stored as J0300+4000, finds no page row; {P["F"]}, ' in why and f'loses {F1}, {F2}\n' in why, why)
+    write(f'{S}/judgements_I/judgements.jsonl', '')
+    write(j, line(P['A'], 'probably-real'))
+    S2 = served_run(f'{TMP}/rg/S2', rows=every, sources=served + [src('A', (G1,), b='27MHz')],
+                    queues=page(*([(k, '23MHz') for k in 'ABCDE'] + [('A', '27MHz')])))
+    write(f'{S2}/judgements_V/judgements.jsonl', line(P['A'], 'probably-real'))
+    W2 = new('band', keep=[src('A', (G1,), b='27MHz')], queue=page(*([(k, '23MHz') for k in 'ABCDE'] + [('A', '27MHz')])))
+    ok, why, lines = gate(S2, W2, every_one, checked=E)
+    check('a listed row that loses its source of one band and stays by another: passed, named with its label', ok and why is None
+          and f'  page row {P["A"]} (Stokes V), labeled probably-real (judgements_V), stays and loses {A1}, {A2}' in lines
+          and 'Stokes V: 4 disappear, 1 stay with fewer detections' in lines[0], (why, lines))
+    shutil.copy(f'{S}/source_catalogs_V/23MHz_sources_survivors.csv', f'{S2}/source_catalogs_V/')
+    write(f'{S2}/source_catalogs_V/27MHz_sources_survivors.csv', WHERE + f'r1,{P["A"]},{P["A"]},candidates/I/{P["A"]}_05h,27MHz,0.3,0.03,60.0,7.5,{G1}\n')
+    write(f'{S2}/judgements_V/judgements.jsonl', line('J0300+4000', 'lean-real', src_ra=0.3, src_dec=0.2))
+    ok, why, _ = gate(S2, W2, every_one, checked=E)
+    check('... with a label of no row beside it: the row stays and loses detections - refused', ok is None and why
+          and f'stored as J0300+4000, finds no page row; {P["A"]}, 10.020 arcmin away (one beam at 23MHz: 13.1 arcmin), loses {A1}, {A2}\n' in why
+          and f'page row {P["A"]} (Stokes V), labeled' not in why, why)
+    write(f'{S2}/judgements_V/judgements.jsonl', line(P['A'], 'probably-real'))
+    ok, why, _ = gate(S2, new('band_unshown', keep=[src('A', (G1,), b='27MHz')]), every_one + [A(f'V/27MHz:{P["A"]}')], checked=E)
+    check('... that other band\'s source in the catalog but not in the page\'s queue: the row disappears - refused', ok is None and why
+          and labeled + 'probably-real (judgements_V) and would disappear' in why, why)
+    # the former multiples chain: a member below 7 sigma needs no entry (Gregg 2026-10-27), one above it does
+    for snr, passes in ((6.9, True), (-6.9, True), (7.0, False)):
+        SNR.update({F1: 9.0, F2: snr})
+        S3 = served_run(f'{TMP}/rg/S3{snr}', rows=every, sources=served[-2:], queues=page())
+        ok, why, _ = gate(S3, new(f'below{snr}'), [x for x in every_one if x[1] in (F1, key('F', 'I'), key('F', 'I_fsb'))], checked=E)
+        check(f'a detection of the former multiples chain at {snr} sigma without an entry ' + ('passes' if passes else 'refuses'),
+              (ok and why is None) if passes else ok is None and why and f'{F2} has no entry of its own (singles)' in why, (ok, why))
+    for c in (B2, F1, F2):
+        SNR.pop(c)
+
+
+LIST = '# a deep transient list, as published\n# columns:\nsource_id,stokes,identity_id,band,ra_deg,dec_deg,best_snr\n'
+
+
+def test_labels_on_deep_rows():
+    """tenmin_page_losses.labels of a deep run: its catalogs (journals.deep_catalogs), and the positions of the published transient
+    lists for labels that store none (journals.deep_positions)."""
+    from exopipe.phase3.lib.serve import journals, tenmin_page_losses as PL
+    R = f'{TMP}/dl/Run_P3SX'
+    n = iter(range(1, 99))
+
+    def cat(sub, *rr, run=R):
+        write(f'{run}/{sub}/23MHz_sources_survivors.csv', WHERE + ''.join(
+            f'r,{name},{name},x,23MHz,{ra},{dec},60.0,8.0,VD_05h_2030-01-01_23MHz_{next(n):04d}\n' for name, ra, dec in rr))
+
+    def labels(*rr, page_='V'):
+        """{row: {label: [journal]}} and [(name, label, True with a position)] of the journal's records ``rr``"""
+        shutil.rmtree(f'{R}/judgements_{page_}', ignore_errors=True)
+        write(f'{R}/judgements_{page_}/judgements.jsonl', ''.join(json.dumps(dict(
+            action='classify', scope='source', source_id=sid, judge_confidence=c, **k)) + '\n' for sid, c, k in rr))
+        on, off = PL.labels(R, journals.deep_catalogs, journals.deep_positions)
+        shutil.rmtree(f'{R}/judgements_{page_}')
+        return {f'{S} {row}': v for (S, row), v in on.items()}, [(S, name, v, near['at']) for S, name, v, _j, near in off]
+    cat('source_catalogs_V', ('J1000+1000', 150.0, 10.0), ('J1100+1000', 165.0, 10.0))
+    cat('source_catalogs_V_fsb', ('J1200+1000', 180.0, 10.0))
+    cat('source_catalogs_V_fwb', ('J1300+1000', 195.0, 10.0))
+    cat('views/source_catalogs_V_multi', ('J1400+1000', 210.0, 10.0))
+    cat('source_catalogs_I', ('J1500+1000', 225.0, 10.0))
+    at = lambda ra, dec=10.001: dict(src_ra=str(ra), src_dec=str(dec))                                    # noqa: E731
+    for name, ra, row in (('main', 150, 'J1000+1000'), ('fork, subbands', 180, 'J1200+1000'), ('fork, wide bands', 195, 'J1300+1000'),
+                          ('multiples view', 210, 'J1400+1000')):
+        got = labels(('J0001+0001', 'real', at(ra)))
+        check(f'deep labels: one stored under an older name, at a row of the {name} catalog', got == (
+            {f'V {row}': {'real': ['judgements_V, stored as J0001+0001']}}, []), got)
+    got = labels(('J0001+0001', 'real', at(225)))
+    check('... at a row of the other Stokes: on none', got == ({}, [('V', 'J0001+0001', 'real', True)]), got)
+    # the lists: the newest that has the name in the label's Stokes, and there the band of the largest |S/N|
+    write(f'{R}/TRANSIENT_LIST_P3SX_20300101T0000.csv', LIST + 'J0001+0001,V,J0001+0001,23MHz,210.0,10.0,9.0\n'
+          'J0002+0002,V,J0002+0002,23MHz,165.0,10.0,9.0\nJ1000+1000,V,J1000+1000,23MHz,165.0,10.0,9.0\n')
+    write(f'{R}/TRANSIENT_LIST_P3SX_20300102T0000.csv', LIST + 'J0001+0001,I,J0001+0001,23MHz,165.0,10.0,99.0\n'
+          'J0001+0001,V,J0001+0001,27MHz,180.0,10.0,7.0\nJ0009+0009,V,J0001+0001,23MHz,150.0,10.0,-8.0\n'
+          'J0001+0001,V,J0009+0009,23MHz,195.0,10.0,20.0\nJ0003+0003,V,,23MHz,195.0,10.0,7.0\n')
+    write(f'{R}/TRANSIENT_LIST_P3SX_latest.csv', LIST + 'J0001+0001,V,J0001+0001,23MHz,165.0,10.0,9.0\n')
+    got = labels(('J0001+0001', 'real', {}), ('J0002+0002', 'FP', {}), ('J0003+0003', 'lean-real', dict(src_ra='', src_dec=None)))
+    check('deep labels without a position: that of their row in the newest list that names it, by its page name, its band of the largest '
+          '|S/N|, else in an older list', got == ({'V J1000+1000': {'real': ['judgements_V, stored as J0001+0001']},
+                                                   'V J1100+1000': {'FP': ['judgements_V, stored as J0002+0002']},
+                                                   'V J1300+1000': {'lean-real': ['judgements_V, stored as J0003+0003']}}, []), got)
+    recs = [json.dumps(dict(action=a, source_id=sid, **k)) for a, sid, k in (('classify', 'J1000+1000', {}), ('classify', 'J0001+0001', at(210)),
+                                                                             ('retract', 'J0001+0001', {}), ('classify', 'J0001+0001', {}))]
+    got = journals.deep_positions(R, 'V', recs, {'J1000+1000'})
+    check('... one under its row\'s name, one with a position and a retraction are left as they are', got[:3] == recs[:3]
+          and json.loads(got[3]) == dict(json.loads(recs[3]), src_ra='150.0', src_dec='10.0'), got)
+    got = labels(('J0004+0004', 'real', {}), ('J0001+0001', 'FP', at(210)), ('J1000+1000', 'lean-real', {}))
+    check('... in no list: on no row, without a position; a stored position stays, and so does a label under its row\'s name', got == (
+        {'V J1400+1000': {'FP': ['judgements_V, stored as J0001+0001']}, 'V J1000+1000': {'lean-real': ['judgements_V']}},
+        [('V', 'J0004+0004', 'real', False)]), got)
+    got = labels(('J1000+1000', 'FP', {}), ('J0001+0001', 'real', {})), labels(('J0001+0001', 'real', {}), ('J1000+1000', 'FP', {}))
+    check('... of two labels of one row the last given counts', [x[0] for x in got] == [
+        {'V J1000+1000': {'real': ['judgements_V, stored as J0001+0001']}}, {'V J1000+1000': {'FP': ['judgements_V']}}], got)
+    got = labels(('J0001+0001', 'probably-real', {}), page_='fpsample_V_20261022')
+    check('... of a false-positive sample too', got == (
+        {'V J1000+1000': {'probably-real': ['judgements_fpsample_V_20261022, stored as J0001+0001']}}, []), got)
+    cat('source_catalogs_V', ('J1000+1000', 150.0, 10.0), ('J1000+1001', 150.0, 10.02))
+    got = labels(('J0001+0001', 'real', at(150.0, 10.011)))
+    check('... beside two rows: it counts for both, and says so', got == ({f'V J1000+{k}': {'real': [
+        'judgements_V, stored as J0001+0001, one of several possible rows']} for k in (1000, 1001)}, []), got)
+    # an earlier version of the run says on which detections it was given: the row that holds them now, far from its position
+    cat('views/source_catalogs_V_multi', ('J0001+0001', 170.0, 12.0), run=f'{R}.prev_20291231T000000')
+    member = 'source_id,band,cand_id,det_ra,det_dec,det_date\n{},23MHz,VD_05h_2030-01-01_23MHz_0077,{},10.0,2030-01-01\n'
+    write(f'{R}.prev_20291231T000000/views/source_catalogs_V_multi/23MHz_source_members.csv', member.format('J0001+0001', 180.0))
+    write(f'{R}/source_catalogs_V_fsb/23MHz_source_members.csv', member.format('J1200+1000', 180.0))
+    got = labels(('J0001+0001', 'real', at(170.0, 12.0)))
+    check('... given on detections that an earlier version names: the row that holds them now', got == (
+        {'V J1200+1000': {'real': ['judgements_V, stored as J0001+0001']}}, []), got)
+
+
+def test_off_page_causes():
+    """The two causes of a list of rows shown to Gregg (served_removals.OFF_PAGE), under the one multiples rule: a detection that
+    the catalog keeps and a test for single detections took off the page ('singles'), and a source whose every detection off
+    the page has an entry of its own ('detections'). An entry removes nothing: what the new version still shows is a note, and
+    what the list leaves out refuses when it is lost."""
+    from exopipe.phase3.config import CFG
+    E = {RULING_PE: SR.PER_ENTRY, **CHECKED}
+    pe = lambda k, cause: ('P3SX', k, RULING_PE, cause)                                                  # noqa: E731
+    vd = lambda k, S='I', n='2030-01-01', b='23MHz': f'{S}D_05h_{n}_{b}_{k:04d}'                          # noqa: E731
+    F1, F2, F3, G1, G2, M1, M2, A1, A2 = [vd(k) for k in range(1, 8)] + [vd(k, 'V') for k in (8, 9)]
+    every, P = [F1, F2, F3, G1, G2, M1, M2, A1, A2], dict(F='J0011+0011', G='J0012+0012', M='J0013+0013', A='J0014+0014')
+    src = lambda k, m, sub='source_catalogs_I': (sub, '23MHz', P[k], P[k], list(m), f'candidates/I/{P[k]}_05h')   # noqa: E731
+    page = lambda V='', I='', mI='': {f'queue_p3s3_{q}.txt': [f'{P[k]}_05h_2030-01-01_23MHz' for k in ks]       # noqa: E731,E741
+                                      for q, ks in (('V', V), ('I', I), ('I_multi', mI))}
+    SNR.update({F1: 9.0, F2: 8.0, F3: 6.5, G1: 8.5, G2: 7.5, M1: 9.0, M2: 8.0, A1: 7.5, A2: -7.5})
+    multi = 'views/source_catalogs_I_multi'
+    # F and G: rows of the multiples page alone; M: also on the main page; A: a row of the main page of Stokes V
+    S = served_run(f'{TMP}/op/S', rows=every, queues=page('A', 'M', 'FGM'), sources=[
+        src('F', (F1, F2, F3), multi), src('F', (F1, F2, F3), 'source_catalogs_I_fsb'), src('G', (G1, G2), multi), src('M', (M1, M2), multi),
+        src('M', (M1,)), src('A', (A1, A2), 'source_catalogs_V')])
+
+    def new(name, judged=((F1, 'table'),), keep=(), untested=()):
+        """A new version: ``judged`` left the catalog by those rules, ``keep`` is on the main page, and the builder's records
+        name the sigma-stack test for every other detection but ``untested``."""
+        out, shown = {c for c, _ in judged}, {c for x in keep for c in x[4]}
+        rows, where = [c for c in every if c not in out], {x[2]: x[0][-1] for x in keep}
+        W = served_run(f'{TMP}/op/{name}', rows=rows, sources=list(keep), queues=page(*(
+            [k for k in P if where.get(P[k]) == ST] for ST in 'VI')))
+        os.unlink(f'{W}/source_catalogs/23MHz_pages_index_I_fsb.csv')     # no product of the retired fork
+        os.unlink(f'{W}/judgements/queue_p3s3_I_multi.txt')
+        judged_again(W, judged)
+        for ST in 'VI':
+            sel = [c for c in rows if c[0] == ST and c not in untested]
+            write(f'{W}/selected_{ST}_sb.csv', 'cand_id,lst\n' + ''.join(f'{c},05h\n' for c in sel))
+            write(f'{W}/selected_{ST}_wb.csv', 'cand_id,lst\n')
+            write(f'{W}/source_catalogs_{ST}_sb/23MHz_sigma_stack_singleton_removed.csv', 'cand_id,snr,sstack,thr\n'
+                  + ''.join(f'{c},7.10,1.2,8.4\n' for c in sel if c not in shown))
+            write(f'{W}/source_catalogs_{ST}_sb/23MHz_source_members.csv', 'source_id,band,cand_id\n'
+                  + ''.join(f'{x[2]},23MHz,{c}\n' for x in keep if x[0][-1] == ST for c in x[4]))
+            write(f'{W}/source_catalogs_{ST}_sb/23MHz_sources_master.csv', 'source_id,band,lst_cells,best_snr,promotion\n')
+            write(f'{W}/source_catalogs_{ST}_sb/23MHz_sources_removed_gate78.csv', 'source_id,band,lst_cells,best_snr,gate_7_8\n')
+        return W
+    key = lambda k, cat='I_multi': f'{cat}/23MHz:{P[k]}'                                                  # noqa: E731
+    on = src('M', (M1, M2))                                                        # M stays whole, whatever becomes of the others
+    F, G, one = [pe(key('F'), 'detections'), pe(F1, 'table'), pe(F2, 'singles')], [pe(key('G'), 'detections'), pe(G1, 'singles'),
+                                                                                pe(G2, 'singles')], pe(key('A', 'V'), 'singles')
+    j = f'{S}/judgements_V/judgements.jsonl'
+    line = lambda k, c: json.dumps(dict(action='classify', scope='source', source_id=P[k], judge_confidence=c)) + '\n'   # noqa: E731
+    write(j, line('A', 'lean-real'))
+    rule = CFG.catalog_grouping.MULTIPLES_RULE
+    CFG.catalog_grouping.MULTIPLES_RULE = 'one-rule'
+    try:
+        g = lambda W, ent: gate(S, W, ent, checked=E)                                                       # noqa: E731
+        W = new('all', keep=[on])
+        ok, why, lines = g(W, F + G + [one])
+        text = '\n'.join(lines)
+        check('listed: two rows of the multiples page with every detection named by its cause (table, a test for singles; one below 7 sigma '
+              'needs none) and a row labeled lean-real approved by name: passed, no listed detection called unused', ok and why is None and 'unused' not in text
+              and f'source {key("F")} (identity {P["F"]}) approved ({RULING_PE})' in text, (ok, why, lines))
+        for what, ent, words in (
+                ('no entry at all', (), f'source {key("F")}'),
+                ('the row approved by name left out: its label keeps it', F + G, f'page row {P["A"]} (Stokes V), labeled lean-real (judgements_V), disappears'),
+                ('a detection left out', F[:2] + G + [one], f"approval {key('F')} ({RULING_PE}) REASON NOT 'detections': {F2} has no entry of its own (singles)"),
+                ('a table removal left out', F[::2] + G + [one], f'{F1} has no entry of its own (table)'),
+                ('the source left out, its detections named', F[1:] + G + [one], f'source {key("F")} (identity {P["F"]}) NOT APPROVED'),
+                ('a table removal listed as a test for singles', [F[0], pe(F1, 'singles'), F[2]] + G + [one], f"{F1} left not by 'singles': table"),
+                ('a test for singles listed as a table removal', F[:2] + [pe(F2, 'table')] + G + [one], f"{F2} left not by 'table': singles"),
+                ('the source key under a test for singles, one detection removed by the table', [pe(key('F'), 'singles')] + G + [one],
+                 f"approval {key('F')} ({RULING_PE}) REASON NOT 'singles': {F1} left not by 'singles': table")):
+            ok, why, _ = g(W, ent)
+            check(f'listed: {what} - refused, naming it', ok is None and why and words in why, why)
+        W = new('unnamed', keep=[on], untested=(G2,))
+        ok, why, _ = g(W, F + G + [one])
+        check('listed: the builder names no test for a detection off the page - refused', ok is None and why
+              and f"{G2} left not by 'singles': still in the catalog, no record of a test for singles" in why, why)
+        W = new('noise', judged=((F1, 'noise'),), keep=[on])
+        ok, why, _ = g(W, F + G + [one])
+        check('listed: a table removal that another rule made this time - refused', ok is None and why and f"{F1} left not by 'table': noise" in why, why)
+        # what the new version still shows
+        W = new('stays', keep=[on, src('G', (G1,))])
+        ok, why, lines = g(W, F + G + [one])
+        text = '\n'.join(lines)
+        check('listed: one of the listed detections stays on the page - passed, its entry and its source\'s named as unused, the other '
+              'detection of the row approved by its own', ok and why is None
+              and all(f'note: approval {k} ({RULING_PE}) names something served that the new version still serves: unused' in text for k in (key('G'), G1))
+              and f'approval {G2}' not in text and f'row {G2} ({multi}) approved ({RULING_PE})' in text, (ok, why, lines))
+        ok, why, _ = g(W, F + G[2:] + [one])
+        check('left out of the list because it stays: passed when it stays', ok and why is None, why)
+        ok, why, _ = g(f'{TMP}/op/all', F + G[2:] + [one])
+        check('... refused when it is lost all the same, its source named', ok is None and why and f'source {key("G")} (identity {P["G"]}) NOT APPROVED' in why, why)
+        W = new('row_of_stay', judged=((F1, 'table'), (G2, 'table')), keep=[on, src('G', (G1,))])
+        ok, why, _ = g(W, F + G[2:] + [one])
+        check('... the other detection of its row lost by another cause than listed: refused', ok is None and why
+              and f"approval {G2} ({RULING_PE}) REASON NOT 'singles': table" in why, why)
+        # a detection that is not on the list, of a row of the main page
+        W = new('main', judged=((F1, 'table'), (M1, 'table')))
+        Lm = F + G + [one, pe(key('M', 'I'), 'detections'), pe(key('M'), 'detections'), pe(M1, 'table')]
+        ok, why, _ = g(W, Lm)
+        check('listed: a row of the main page, one more detection of it off the page by a test for singles: refused, the detection named',
+              ok is None and why and f'{M2} has no entry of its own (singles)' in why, why)
+        ok, why, _ = g(W, Lm + [pe(M2, 'singles')])
+        check('... with its entry: passed', ok and why is None, why)
+        # a real-type label given after the list was made
+        write(f'{S}/judgements_I_multi/judgements.jsonl', line('F', 'real'))
+        ok, why, _ = g(f'{TMP}/op/all', F + G + [one])
+        check('listed: a row labeled real since would disappear - refused', ok is None and why
+              and f"REASON NOT 'detections': its page row {P['F']} is labeled real (judgements_I_multi) and would disappear" in why, why)
+        write(f'{S}/judgements_I_multi/judgements.jsonl', line('G', 'real'))
+        ok, why, _ = g(f'{TMP}/op/stays', F + G[2:] + [one])
+        check('... a row labeled real that keeps a detection on its page: passed', ok and why is None, why)
+        write(f'{S}/judgements_I_multi/judgements.jsonl', '')
+        W = new('main_table', judged=((F1, 'table'), (M1, 'table'), (M2, 'table')))
+        ok, why, _ = g(W, Lm)
+        check('listed: ... one more detection of it removed by the table: refused, the detection named', ok is None
+              and why and f'{M2} has no entry of its own (table)' in why, why)
+        # one row over two sources (one identity), a source that keeps a detection on the page, and one without a recorded detection
+        other = ('source_catalogs_I', '23MHz', 'J0015+0015', P['F'], [M1], 'candidates/I/J0015+0015_05h')
+        two = ('source_catalogs_I', '23MHz', P['G'], P['G'], [G1, G2], 'candidates/I/x')
+        q = {'queue_p3s3_I.txt': [f'{sid}_05h_2030-01-01_23MHz' for sid in ('J0015+0015', P['G'])]}
+        S2 = served_run(f'{TMP}/op/S2', rows=every, sources=[src('F', (F1, F2, F3), multi), other, two], queues=dict(page('', '', 'F'), **q))
+        write(f'{S2}/judgements_I/judgements.jsonl', line('F', 'real'))
+        W = new('kept_one', keep=[other, two[:4] + ([G1],) + two[5:]])
+        write(f'{W}/judgements/queue_p3s3_I.txt', '# selection: test\n' + ''.join(f'{i}\n' for i in q['queue_p3s3_I.txt']))
+        own = [pe(key('G', 'I'), 'detections'), pe(G2, 'singles')]
+        ok, why, _ = gate(S2, W, F + own, checked=E)
+        check('listed: a row labeled real loses one source and stays by another, and a source keeps one detection on the page, which the list '
+              'does not name: passed', ok and why is None, why)
+        S3 = served_run(f'{TMP}/op/S3', rows=every, sources=[src('F', ())], queues=page('', 'F'))
+        ok, why, _ = gate(S3, W, [pe(key('F', 'I'), 'detections')], checked=E)
+        check('listed: a source without a recorded detection: refused', ok is None and why and 'no detection of it left the page' in why, why)
+    finally:
+        CFG.catalog_grouping.MULTIPLES_RULE = rule
+        for c in every:
+            SNR.pop(c)
+    try:
+        SR.causes([pe(F1, 'detections')], LABEL, E)
+        why = None
+    except Refusal as e:
+        why = str(e)
+    check("the cause 'detections' on a detection: every switch refuses", why and 'is of a source key alone' in why and 'every switch refuses' in why, why)
+    from exopipe.phase3.lib.serve import tenmin_removals as TR
+    for cause in SR.OFF_PAGE:
+        try:
+            TR.causes([('SLSTB', 'I_multi/23MHz:J0001+0001', RULING_PE, cause)], checked=E)
+            why = None
+        except Refusal as e:
+            why = str(e)
+        check(f'the cause {cause!r} is not one of the 10-minute tier: refused', why and f'the cause {cause!r} is not one of' in why, why)
+
+
 def test_approvals_files():
     """catalog_conform.APPROVED_SERVED_REMOVALS_FILES: committed CSV files of entries, each pinned by its sha256
     (served_removals.file_entries; entries() adds them to the config's tuple). A file that differs from its pin, is
@@ -1621,18 +2086,87 @@ def test_approvals_files():
     check('a key approved twice in the entries handed to approvals(): refused', why and 'approved twice' in why, why)
 
 
+def multiples_file(c):
+    """The checks of the approvals prepared for Gregg's answer on the deep multiples that disappear (catalog.py, the comment of
+    APPROVED_SERVED_REMOVALS_FILES), as they are now: not entered, or entered, each part whole or left out. Returns the
+    entries that are in force: ([those of the file], [the two rows' with a label])."""
+    import csv
+    import hashlib
+    path = os.path.join(SR._config_dir(), MULTIPLES)
+    with open(path, 'rb') as f:
+        raw = f.read()
+    got = SR.file_entries([(MULTIPLES, hashlib.sha256(raw).hexdigest())])
+    item = {r['key']: r['item'] for r in csv.DictReader(raw.decode().splitlines())}
+    keys, cause = set(item), {e[1]: e[3] for e in got}
+    entered = MULTIPLES in dict(c.APPROVED_SERVED_REMOVALS_FILES)
+    parts = {}
+    for i in sorted(set(item.values())):
+        ks = sorted(k for k in item if item[k] == i)
+        parts[i] = (sum('/' not in k for k in ks), sum('/' in k for k in ks),
+                    hashlib.sha256('\n'.join(f'{k},{cause[k]}' for k in ks).encode()).hexdigest())
+    check('the prepared approvals: exactly the pinned detections and sources of each part, with their causes; once entered, a part whole or left out',
+          (parts == MULTIPLES_PARTS or entered) and parts and all(MULTIPLES_PARTS.get(i) == v for i, v in parts.items()), parts)
+    check('the prepared approvals: a source by its detections, a detection by its own cause, of the deep run',
+          {e[0] for e in got} == {'P3S5'} and {v for k, v in cause.items() if '/' in k} == {SR.DETECTIONS}
+          and {v for k, v in cause.items() if '/' not in k} <= {'table', 'elevation', SR.SINGLES}, sorted(set(cause.values())))
+    check('the prepared approvals name neither the three detections that the pass keeps nor their sources nor those of the '
+          'two rows he labeled lean-real', not keys & set(STAY + STAY_SOURCES + LABELED_DETECTIONS)
+          and not [k for k in keys if 'J1842+4256' in k or 'J1316+13' in k], sorted(keys & set(STAY + STAY_SOURCES + LABELED_DETECTIONS)))
+    others = {e[1] for e in tuple(c.APPROVED_SERVED_REMOVALS) + tuple(SR.file_entries(
+        [f for f in c.APPROVED_SERVED_REMOVALS_FILES if f[0] != MULTIPLES]))}
+    check('the prepared approvals: no key of another entry', not keys & others, sorted(keys & others)[:5])
+    rulings, one = {e[2] for e in got}, [e for e in c.APPROVED_SERVED_REMOVALS if e[1] in LABELED]
+    if entered:
+        check('the entered approvals: one ruling, not the word that stands for a missing answer', len(rulings) == 1
+              and WAITING not in rulings and c.APPROVALS_REASON_CHECKED.get(*rulings) == SR.PER_ENTRY, rulings)
+    else:
+        try:
+            SR.causes(got, 'P3S5', SR.reason_checked())
+            why = None
+        except Refusal as e:
+            why = str(e)
+        check('the prepared approvals before his answer: no ruling, so that every switch refuses if they are entered as they are',
+              rulings == {WAITING} and why and 'does not name its ruling' in why and 'every switch refuses' in why, (rulings, why))
+    check('the two rows he labeled lean-real: no entry before his answer, else one each, by a test for singles', len(set(one)) == len(one)
+          and all(e[0] == 'P3S5' and e[3:] == (SR.SINGLES,) and e[2] != WAITING for e in one), one)
+    return got if entered else [], one
+
+
+def accepted_file(c):
+    """The pinned list of what Gregg accepted on 2026-12-25 (answer 1), as the page he was shown listed it: its entries."""
+    import csv
+    import hashlib
+    files = dict(c.APPROVED_SERVED_REMOVALS_FILES)
+    got = SR.file_entries([(ACCEPTED, files[ACCEPTED])])
+    with open(os.path.join(SR._config_dir(), ACCEPTED), newline='') as f:
+        lines = [(r['item'], f"{r['key']},{r['cause']}") for r in csv.DictReader(f)]
+    parts = {}
+    for i in sorted({i for i, _ in lines}):
+        ks = sorted(k for j, k in lines if j == i)
+        parts[i] = (sum('/' not in k for k in ks), sum('/' in k for k in ks), hashlib.sha256('\n'.join(ks).encode()).hexdigest())
+    check('the accepted list: exactly the pinned detections and sources that his page of 2026-12-22 showed as going, with their causes',
+          parts == ACCEPTED_PARTS, parts)
+    check('the accepted list: Run_P3S5, one ruling; a detection by a test for singles, a source by its detections; neither the two rows '
+          'labeled lean-real nor the detections that the pass keeps', {e[0] for e in got} == {'P3S5'} and {e[2] for e in got} == {ANSWERS}
+          and all(e[3] == (SR.DETECTIONS if '/' in e[1] else SR.SINGLES) for e in got)
+          and not {e[1] for e in got} & set(LABELED + LABELED_DETECTIONS + STAY + STAY_SOURCES), sorted({e[2:] for e in got}))
+    return got
+
+
 def test_config():
     from exopipe.phase3.config import CFG
     from exopipe.phase3.steps import serve
     c, OPTB = CFG.catalog_conform, 'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED'
+    fm, one = multiples_file(c)             # the approvals prepared for the deep multiples: none before Gregg answers
+    listed = tuple(e for e in c.APPROVED_SERVED_REMOVALS if e not in one)
     seven = ('VD_03h_2025-10-14_18MHz_0046', 'ID_03h_2024-12-22_18MHz_0016', 'VD_08h_2024-12-20_18MHz_0005',
              'VD_08h_2025-01-03_18MHz_0013', 'VD_08h_2025-01-07_18MHz_0026', 'ID_18h_2025-04-22_23MHz_0102',
              'ID_18h_2025-05-01_23MHz_0119')
     check('APPROVED_SERVED_REMOVALS: exactly the 7 approved rows (OPTB_CATALOG_PLAN item 4 T4), each with '
           'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED; ID_08h_2025-01-06_18MHz_0418 not approved',
-          SR.approvals(c.APPROVED_SERVED_REMOVALS, 'P3S5') == dict.fromkeys(seven, OPTB)
-          and SR.approvals(c.APPROVED_SERVED_REMOVALS, 'Run_P3S5') == dict.fromkeys(seven, OPTB)
-          and len(c.APPROVED_SERVED_REMOVALS) == 7 and {e[0] for e in c.APPROVED_SERVED_REMOVALS} == {'P3S5'},
+          SR.approvals(listed, 'P3S5') == dict.fromkeys(seven, OPTB)
+          and SR.approvals(listed, 'Run_P3S5') == dict.fromkeys(seven, OPTB)
+          and len(listed) == 7 and {e[0] for e in c.APPROVED_SERVED_REMOVALS} == {'P3S5'},
           c.APPROVED_SERVED_REMOVALS)
     check('APPROVED_SERVED_REMOVALS: no entry for another deep run (the 7 are Run_P3S5\'s)',
           SR.approvals(c.APPROVED_SERVED_REMOVALS, 'P3S6') == {}, c.APPROVED_SERVED_REMOVALS)
@@ -1643,12 +2177,11 @@ def test_config():
     EL = 'R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED'
     TB = ('R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-'
           'MEASUREMENTS')
-    LV = ('R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-'
-          'SOURCE-MOTION')
+    LV, fa = ANSWERS, accepted_file(c)
     every = SR.file_entries(c.APPROVED_SERVED_REMOVALS_FILES)     # the 10-minute files' (run SLSTB): test_tenmin_removals.py
     files = {os.path.basename(p): (p, sha) for p, sha in c.APPROVED_SERVED_REMOVALS_FILES}
-    fe, fd, fv = (SR.file_entries([files[x]]) for x in ('elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv',
-                                                        'deep_v_size_limits_20261225.csv'))
+    fe, fd, fv, ft = (SR.file_entries([files[x]]) for x in ('elevation_exact_20261219.csv', 'deep_table_removals_20261222.csv',
+                                                            'deep_v_size_limits_20261225.csv', 'deep_table_removals_20261225.csv'))
     eight = {'V/59MHz:J1010-2311', 'V/69MHz:J1417+5737', 'V/69MHz:J2215+0756', 'V/69MHz:J2319+0555', 'V/73MHz:J1130+6023',
              'V/78MHz:J0953+1011', 'V/Blue:J2319+0553', 'V/Full:J2319+0551'}
     keys = [e[1] for e in fe]
@@ -1658,10 +2191,12 @@ def test_config():
           len(fe) == 263 and {e[0] for e in fe} == {'P3S5'} and {e[2] for e in fe} == {EL}
           and set(k for k in keys if '/' in k) == eight and sum(k.startswith('VD_') for k in keys) == 255
           and len(set(keys)) == 263 and SR.reason_checked() == c.APPROVALS_REASON_CHECKED
-          and c.APPROVALS_REASON_CHECKED == {OPTB: 'table', EL: 'elevation', TB: SR.PER_ENTRY, LV: SR.PER_ENTRY}
+          and c.APPROVALS_REASON_CHECKED == {OPTB: 'table', EL: 'elevation', TB: SR.PER_ENTRY, LV: SR.PER_ENTRY,
+                                             **{e[2]: SR.PER_ENTRY for e in fm + one}}
           and {'APPROVED_SERVED_REMOVALS_FILES', 'APPROVALS_REASON_CHECKED'} <= set(c.PROTECTED_KEYS)
-          and SR.entries() == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(every)
-          and [e for e in every if SR.run_label(e[0]) != 'SLSTB'] == fe + fd + fv, (len(fe), keys[:10]))
+          and SR.entries(c) == tuple(c.APPROVED_SERVED_REMOVALS) + tuple(every)      # the deep switch's; the 10-minute's:
+          and SR.entries() == SR.entries(c) + tuple(SR.file_entries(CFG.serve.SUBLST_REMOVALS_FILES))   # the serve section's too
+          and [e for e in every if SR.run_label(e[0]) != 'SLSTB'] == fe + fd + fv + ft + fa + fm, (len(fe), keys[:10]))
     kd = [e[1] for e in fd]
     by = {x: sum(k.startswith(f'{x}/') for k in kd) for x, _, _ in SR.SOURCE_DIRS}
     check('the table removals\' file (answer 8 of 2026-12-22): Run_P3S5, one ruling, each entry with its own cause '
@@ -1680,28 +2215,41 @@ def test_config():
           {e[0] for e in fv} == {'P3S5'} and {e[2] for e in fv} == {LV} and {e[3] for e in fv} == {'size'}
           and byv == SIZE_SOURCES and sum(k.startswith('VD_') for k in kv) == SIZE_ROWS and len(set(kv)) == len(kv)
           and len(kv) == sum(byv.values()) + SIZE_ROWS and not set(kv) & (set(kd) | set(keys) | set(seven)), (len(fv), byv, kv[:5]))
+    kt = [e[1] for e in ft]
+    byt = {x: sum(k.startswith(f'{x}/') for k in kt) for x, _, _ in SR.SOURCE_DIRS}
+    check('the further table removals\' file (answers 3 and 4 of 2026-12-25): Run_P3S5, one ruling, each entry with the cause table; '
+          'the rows still lost and the sources they leave without a detection; no key of the other entries',
+          {e[0] for e in ft} == {'P3S5'} and {e[2] for e in ft} == {LV} and {e[3] for e in ft} == {'table'}
+          and byt == TABLE2_SOURCES and {S: sum(k.startswith(f'{S}D_') for k in kt) for S in 'IV'} == TABLE2_ROWS and len(set(kt)) == len(kt)
+          and len(kt) == sum(byt.values()) + sum(TABLE2_ROWS.values())
+          and not set(kt) & (set(kv) | set(kd) | set(keys) | set(seven)), (len(ft), byt, kt[:5]))
     import hashlib
     named = {n: hashlib.sha256('\n'.join(sorted(k for k in ks if ('/' in k) == src)).encode()).hexdigest() for n, ks, src in
-             (('elevation_rows', keys, False), ('table_rows', kd, False), ('table_sources', kd, True), ('size_rows', kv, False), ('size_sources', kv, True))}
+             (('elevation_rows', keys, False), ('table_rows', kd, False), ('table_sources', kd, True), ('size_rows', kv, False), ('size_sources', kv, True),
+              ('table2_rows', kt, False), ('table2_sources', kt, True))}
     check('the approvals files name exactly the pinned detections and sources: a swapped entry fails here even when the '
           'file\'s own sha256 is pinned again', named == KEYS_SHA256, named)
     fi5 = [f'{cat}/{x}' for cat in ('I_fsb', 'I_multi')
               for x in ('27MHz:J1049+6547', '27MHz:J1107+3617', '41MHz:J0200+8119', '46MHz:J0807+7846')]
     check('no entry for the 8 fork and multiples sources that show 5 to 7 sigma detections Gregg was not shown (FI5_*)',
-          not set(kd) & set(fi5), sorted(set(kd) & set(fi5)))
+          not (set(kd) | set(kt)) & set(fi5), sorted((set(kd) | set(kt)) & set(fi5)))
     check('causes() of the config\'s entries: elevation for the 263, table for the table removals\' file and the 7, size for '
           'the V size limits\' file',
           SR.causes(SR.entries(), 'P3S5', SR.reason_checked()) == {**dict.fromkeys(keys, 'elevation'),
                                                                    **dict.fromkeys(kd, 'table'),
                                                                    **dict.fromkeys(kv, 'size'),
+                                                                   **dict.fromkeys(kt, 'table'),
+                                                                   **{e[1]: e[3] for e in fa + fm + one},
                                                                    **dict.fromkeys(seven, 'table')})
     from exopipe.phase3.lib.serve import deep as DP
     import inspect
     src = inspect.getsource(DP)
+    check('no approval by rule in the config or the gate: a loss passes by an entry alone', not hasattr(c, 'APPROVED_SINGLES_TESTS')
+          and not hasattr(SR, 'with_rules') and not hasattr(SR, 'BY_RULE'))
     check('the deep switch and its dry form take every entry (the config\'s and the files\') and the reason check',
           src.count('SR.entries(_C())') == 2 and 'checked=SR.reason_checked(_C())' in src
           and 'SR.causes(ent, label, SR.reason_checked(_C()))' in src
-          and 'SR.reason_failures(res, approved, new, W, rules)' in src
+          and 'SR.reason_failures(res, approved, new, W, rules, st)' in src
           and '_C().APPROVED_SERVED_REMOVALS' not in src, 'deep.py')
 
 
@@ -1848,6 +2396,9 @@ def main():
         test_dry_form_reason_checked()
         test_reason_checked()
         test_per_entry_causes()
+        test_regrouped_off_the_pages()
+        test_labels_on_deep_rows()
+        test_off_page_causes()
         test_approvals_files()
         test_config()
     finally:

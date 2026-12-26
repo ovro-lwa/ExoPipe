@@ -279,7 +279,8 @@ def test_check():
     CC = K.CC
     T0, base = K.T, os.environ.get('EXOPIPE3_TEST_SCRATCH') or '/tmp'
     K.T = os.path.join(base, f'exopipe3_tests_deep_key_clamp_{os.getpid()}')
-    keep = CC._deps, CC.cell_base
+    keep, multi = (CC._deps, CC.cell_base), CFG.catalog_grouping.MULTIPLES_TABLES
+    CFG.catalog_grouping.MULTIPLES_TABLES = ()      # the singles' tables alone: every call of the table is a row's own band
     try:
         def at_risk(run):
             """(night, x, y): a free pixel at exact elevation >= 25 deg and formula elevation < 25 deg."""
@@ -394,6 +395,7 @@ def test_check():
     finally:
         import shutil
         CC._deps, CC.cell_base = keep
+        CFG.catalog_grouping.MULTIPLES_TABLES = multi
         shutil.rmtree(K.T, ignore_errors=True)
         K.T = T0
 

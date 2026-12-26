@@ -742,6 +742,78 @@ def test_the_gates_until_it_is_done():
         assert 'not as placed' in look()['detail'] and not look()['passed'], look()
 
 
+def test_an_all_nights_build_starts_from_an_absent_directory():
+    """The preflight stage's parents check runs in the build's directory: absent at the start of the switch's all-nights
+    rebuild (allnights_out_refusal admits it), so the stage makes it before the launch; a dry run makes nothing."""
+    class Launched(Exception):
+        pass
+
+    top = tempfile.mkdtemp()
+    seen = []
+
+    def call(ctx, s, target, args, python='default', env=None, log=None, cwd=None, **k):
+        seen.append((args[0], cwd, os.path.isdir(cwd)))
+        r = subprocess.run([sys.executable, '-c', 'import os; print(os.getcwd())'], cwd=cwd, stdout=subprocess.PIPE,
+                           universal_newlines=True)                          # the launch itself: FileNotFoundError without it
+        raise Launched(r.stdout.strip())
+    stub = dict(search_complete=lambda ctx: (True, ''), tables_present=lambda *a: (True, 1), binding_check=lambda *a: [],
+                k_binding=lambda *a: [], binding_gate=lambda *a: None, call=call)
+    real = {k: getattr(TS, k) for k in stub}
+    U = os.path.join(top, 'catalogs', 'catalog_10h_B')
+    ctx = types.SimpleNamespace(
+        U=U, lst='10h', arm='B', tree='t', flux='baked', dry=False, tables=top, ops=top, coadd=top, parents=top,
+        prod=True, pcheck_txt=os.path.join(top, 'ops', 'sublst_parentcheck_10h.txt'), opsc=lambda n: n, flux_table=lambda: None,
+        c=types.SimpleNamespace(FLUX_V1_TABLE='', TABLES_REQUIRED_METRIC=''), py={'default': 'python'},
+        cfg=types.SimpleNamespace(allow_key=TS.ALLNIGHTS_KEY, catalog_sublst_tie=types.SimpleNamespace(PINNED_TABLES={})))
+    unit = types.SimpleNamespace(check=lambda *a, **k: None, meta={})
+    s = types.SimpleNamespace(u=unit, inp=lambda *a: None, code=lambda *a: None)
+    try:
+        for k, v in stub.items():
+            setattr(TS, k, v)
+        assert TS.allnights_out_refusal(ctx) is None and not os.path.exists(U)
+        try:
+            TS.st_preflight(ctx, s, [])
+            assert False, 'the parents check was not launched'
+        except Launched as e:
+            assert os.path.realpath(U) == str(e) and seen == [('pcheck', U, True)], (str(e), seen)
+        assert not os.path.exists(U) and TS.allnights_out_refusal(ctx) is None, 'a rerun after it still starts'
+        # the parents check refuses: the directory this run made does not stay, or the placing would refuse the production path
+        def stale(ctx, s, *a, cwd=None, **k):
+            assert os.path.isdir(cwd)
+            if left:
+                open(os.path.join(cwd, left), 'w').close()
+            return types.SimpleNamespace(ok=False, tail='PARENT-CHECK 2 stale')
+        TS.call, lay = stale, dict(J=os.path.join(top, 'journal'), final={k: U for k in PS.KINDS},
+                                   temp={k: U + '.placing' for k in PS.KINDS})
+        for there, left, stays in ((False, '', False), (False, 'a.log', True), (True, '', True)):
+            shutil.rmtree(U, ignore_errors=True)
+            if there:
+                os.makedirs(U)
+            try:
+                TS.st_preflight(ctx, s, [])
+                assert False, 'stale parents pass'
+            except record.Refusal as e:
+                assert 'S-G2: PARENT-CHECK 2 stale' in str(e), e
+            assert os.path.isdir(U) == stays, 'only an empty directory that this run made goes'
+            try:
+                PS.target_state(lay, 'staged')
+                assert not stays, 'a directory that this run did not make, or that holds a file, is not placed over'
+            except record.Refusal as e:
+                assert stays and 'this stage did not place it' in str(e), e
+        shutil.rmtree(U)
+        TS.call = call
+        ctx.dry = True
+        try:
+            TS.st_preflight(ctx, s, [])
+        except Exception:                                                    # noqa: BLE001 - later stubs are not needed here
+            pass
+        assert not os.path.exists(U) and len(seen) == 1, 'a dry run makes no directory and starts nothing'
+    finally:
+        for k, v in real.items():
+            setattr(TS, k, v)
+        shutil.rmtree(top, ignore_errors=True)
+
+
 def test_the_names():
     m = PS.mapper([('/a/catalog_B', '/P/catalog_B'), ('/a/catalog_B/_side/collect_B', '/P/collect_B')])
     for s, want in (('/a/catalog_B', '/P/catalog_B'), ('x /a/catalog_B/f;/a/catalog_B/_side/collect_B/g', 'x /P/catalog_B/f;/P/collect_B/g'),

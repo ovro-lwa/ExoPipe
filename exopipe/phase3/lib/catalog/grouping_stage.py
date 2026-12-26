@@ -55,7 +55,7 @@ WHERE IT RUNS
              tables (report: what remains).
 PRODUCTS (per Stokes S, directory grouping_<S>/ of the stage's output)
   detections.csv   one row per detection of the input (DET_COLS): its catalog fingerprint, identity and multiples-level IDs and
-                   display names, the multiples group's multiplicity (10-minute windows / deep nights) and multiple flag
+                   display names, the multiples group's multiplicity (10-minute windows / deep images) and multiple flag
   identities.csv   one row per identity (IDENT_COLS): its multiples-level link, counts, bands, best detection, name position
   multiples.csv    one row per multiples-level group (MULT_COLS): its identities, counts, multiplicity, multiple flag
   summary.json     the module's run summary + the inputs and the mode;   events.jsonl  this run's events (grouping.append_events)
@@ -67,7 +67,8 @@ LABELS (carry_judgements): a journal of Gregg's judgements keyed by the OLD page
   (carried_* fields record from where); disagreement is a CONFLICT - reported, never carried; an old judgement that reaches no
   detection is reported. Output: judgements.jsonl (refuses to write over a non-empty journal) + carry_report.csv - the
   preview's mechanism (grouping_20261026/preview/build_preview.py carry_labels), generalised. A judgement under an id that is
-  no page row of the old version (rows renamed since) is first placed on the page row at its stored position (rows_at).
+  no page row of the old version (rows renamed since) is first placed on a page row of it (rows_at): the one that holds the
+  detections of the row it was given on, else the one at its stored position.
 """
 import collections
 import csv
@@ -98,10 +99,12 @@ MULT_COLS = ('multiples_id', 'multiples_name', 'multiple', 'multiplicity', 'n_id
 # the builder's extra source columns under design B (lib/catalog/wraps/builder_grouping.py writes them; tests read them)
 SOURCE_COLS = ('group_identity_id', 'multiples_id', 'multiples_name', 'multiple', 'multiples_multiplicity',
                'multiples_n_identities', 'multiples_identities')
-# production's carry report (deep_carry_judgements.py) + the stable identity ID + how a judgement was placed by its position
+# production's carry report (deep_carry_judgements.py) + the stable identity ID + how a judgement was placed (rows_at)
 CARRY_COLS = ('new_source', 'new_identity_id', 'n_detections', 'old_sources', 'outcome', 'verdicts', 'position_row',
-              'position_band', 'sep_arcmin', 'offset_sigma', 'offset_percentile', 'p_one_source', 'p_chance')
+              'position_band', 'sep_arcmin', 'offset_sigma', 'offset_percentile', 'p_one_source', 'p_chance', 'row_detections',
+              'position_test')
 REAL_VERDICTS = ('real', 'probably-real', 'lean-real')         # Gregg's labels that a rebuild must not drop
+SAME_DEG = 1.5e-5              # two stored coordinates (5 decimals of a degree) this near are one and the same
 TIER_OF = {'deep': 'deep', 'sublst': '10min', '10min': '10min'}
 csv.field_size_limit(1 << 30)
 
@@ -979,27 +982,41 @@ def page_members(cat_dirs):
     return dict(out)
 
 
-def rows_at(labels, cat_dirs, P=None):
-    """The page rows of the catalogue directories at the stored positions of judgements: {id: (rows, nearest)} for ``labels``
-    {id: record with src_ra, src_dec (deg)}. ``rows``: the page rows the label may belong to, [] = none, two or more =
-    ambiguous; each a dict of CARRY_COLS' position fields.
-    The review page stored the position of ONE band row of the page (its largest S/N), so a page row is compared band row by
-    band row, with the grouping's own test of one source (core/astrometry.identity_association: probability >= P_IDENTITY
-    0.97 against the density of the other page rows there, stokes_link.background, and offset <= U_CAP 4 sigma). The record
-    holds no position error: the label takes the error of the band row it is compared with. A page row belongs to the label
-    when one of its band rows passes; the page row whose band row lies nearest is always among the candidates, so a label
-    beside its own row, which fails the density test, is ambiguous and not another row's. ``nearest``: the fields of the
-    nearest page row (for the report), {} without one within the search radius."""
+def rows_at(labels, cat_dirs, P=None, given=None):
+    """The page rows of the catalogue directories that judgements belong to: {id: (rows, nearest)} for ``labels`` {id: record
+    with src_ra, src_dec (deg)}. ``rows``: the page rows the label may belong to, [] = none, two or more = ambiguous; each a
+    dict of CARRY_COLS' position fields.
+    (1) BY DETECTIONS, for an id of ``given`` {id: the detections of the page row it was given on, in the version it was given
+    on (dicts as page_members')}: the page row that holds the most of them now (_Matcher; ``row_detections`` 'held/all'); a tie
+    is ambiguous. (2) BY POSITION, for any other id and for one whose detections no page row holds. The stored position is a
+    copy of the coordinate of ONE band row of the page (its largest S/N), not a measurement of its own, so the grouping's test
+    of one source, which weighs two measurements against the density of rows, is not enough: at zero offset it fails where rows
+    are dense. A page row, compared band row by band row, belongs to the label when the offset is at most the grouping's U_CAP (4
+    sigma: in a sparse field a chance row is improbable also where the offset says that it is another source) and one of two
+    tests passes: the probability that an unrelated page row lies as near (core/astrometry.p_chance_ellipse, against the density
+    of the other page rows there, stokes_link.background) is at most serve.LABEL_CHANCE_MAX, or the grouping's own test of one
+    source does (its probability at least P_IDENTITY, 0.97: the rule before 2026-12-25). ``position_test`` says which: 'same
+    coordinate', 'chance', 'one source', 'chance and one source'; '' for the nearest row that passes neither and for a row
+    found by its detections. The record holds no position error:
+    the label takes the error of the band row it is compared with. The page row whose band row lies nearest is always among
+    the candidates; a row whose coordinate IS the stored one (to SAME_DEG, the digits stored) is the only one.
+    Each row carries the offset, the probability of one source and that of a chance coincidence, whichever way it was found.
+    ``nearest``: the fields of the nearest page row (for the report), {} without one within the search radius."""
     import numpy as np
     from scipy.spatial import cKDTree
     from exopipe.phase3.core import astrometry as A
     from exopipe.phase3.lib.catalog import stokes_link
-    P = P or G.Params()
-    seen = {}
+    P, limit = P or G.Params(), _cfg().serve.LABEL_CHANCE_MAX
+    seen, held = {}, {}
     for d in cat_dirs:
         for k, r in _survivor_rows(d).items():
             seen.setdefault(k, r)
     rr = list(seen.values())
+    if given:
+        match = _Matcher([dict(d, page=pg) for pg, dets in page_members(cat_dirs).items() for d in dets])
+        for s0, dets in given.items():
+            n = collections.Counter(pg for d in dets for pg in {x['page'] for x in match(d)})
+            held[s0] = {pg: '%d/%d' % (k, len(dets)) for pg, k in n.items() if k == max(n.values())}
     try:
         ra, dec, err, snr = (np.array([float(r[k]) for r in rr]) for k in ('ra', 'dec', 'pos_err_arcsec', 'best_snr'))
         at = {s0: (float(j['src_ra']), float(j['src_dec'])) for s0, j in labels.items()
@@ -1007,7 +1024,9 @@ def rows_at(labels, cat_dirs, P=None):
     except (KeyError, ValueError) as e:
         raise StageRefusal(f'carry: a page row or a judgement without a usable position ({type(e).__name__}: {e}) - '
                            f'REFUSING') from None
-    out = {s0: ([], {}) for s0 in labels}
+    blank = dict.fromkeys(CARRY_COLS[CARRY_COLS.index('position_row'):], '')
+    out = {s0: ([dict(blank, position_row=pg, row_detections=n) for pg, n in sorted(held.get(s0, {}).items())], {})
+           for s0 in labels}
     if not rr or not at:
         return out
     pages = np.array([_page_id(r) for r in rr])
@@ -1023,20 +1042,30 @@ def rows_at(labels, cat_dirs, P=None):
         a = A.identity_association(ra[k], dec[k], cov[k], np.full(len(k), ra0), np.full(len(k), de0), cov[k], rho, P.prof_ws,
                                    P.floor, P.p_thr, P.u_cap)
 
-        def fields(i):
+        chance = np.array([A.p_chance_ellipse(rho[i], a['u'][i], a['detS'][i]) for i in range(len(k))])
+
+        def fields(i, n=''):
             return dict(position_row=str(pages[k[i]]), position_band=str(band[k[i]]),
                         sep_arcmin='%.3f' % (a['offset_arcsec'][i] / 60.0), offset_sigma='%.3f' % a['u'][i],
                         offset_percentile='%.2f' % A.offset_pct_profile(a['u'][i], P.prof_ws), p_one_source='%.6f' % a['p'][i],
-                        p_chance='%.3g' % A.p_chance_ellipse(rho[i], a['u'][i], a['detS'][i]))
-        best = {}                                        # page row -> its band row: the one of highest probability
-        for i in np.flatnonzero(a['associated']):
-            pg = pages[k[i]]
-            if pg not in best or a['p'][i] > a['p'][best[pg]]:
-                best[pg] = i
+                        p_chance='%.3g' % chance[i], row_detections=n, position_test='')
+        own, near_ = a['offset_arcsec'] <= SAME_DEG * 3600.0, a['u'] <= P.u_cap
+        by_chance, by_one = near_ & (chance <= limit), near_ & (a['p'] >= P.p_thr)
+        order = np.lexsort((a['offset_arcsec'], chance, ~(by_chance | by_one)))
+        best = {}                                        # page row -> its band row: of those that pass, else of all, the one
+        for i in order:                                  # least likely there by chance
+            best.setdefault(str(pages[k[i]]), i)
         near = int(np.argmin(a['offset_arcsec']))
-        if best:
-            best.setdefault(pages[k[near]], near)
-        out[s0] = ([fields(best[pg]) for pg in sorted(best)], fields(near))
+        rows = held.get(s0)
+        if rows:
+            out[s0] = ([fields(best[pg], rows[pg]) if pg in best else x for x in out[s0][0] for pg in [x['position_row']]],
+                       fields(near))
+            continue
+        some = {str(pages[k[i]]) for i in np.flatnonzero(own if own.any() else by_chance | by_one)}
+        if some:
+            some.add(str(pages[k[near]]))
+        out[s0] = ([dict(fields(best[pg]), position_test='same coordinate' if own[best[pg]] else ' and '.join(
+            t for t, ok in (('chance', by_chance), ('one source', by_one)) if ok[best[pg]])) for pg in sorted(some)], fields(near))
     return out
 
 
@@ -1176,19 +1205,25 @@ def _latest_state(path):
     return st
 
 
-def _placed_judgements(raw, J, old_members, cat_dirs):
+def _placed_judgements(raw, J, old_members, cat_dirs, given_on=None):
     """The judgements J of a journal (its lines ``raw``) with every one whose id is no page row of the old version moved to the
-    page row at its stored position (rows_at): (J, at, row_of, newest) - ``at`` rows_at's answer for each such id, ``row_of``
+    page row it belongs to (rows_at; ``given_on``: a function {id: record} -> {id: the detections of the row it was given on},
+    where they are known): (J, at, row_of, newest) - ``at`` rows_at's answer for each such id, ``row_of``
     {id: its one page row} (also for an id whose judgement was retracted), ``newest`` {page row: the id whose judgement it now
-    holds}: of the row's own and the moved ones the last given (the journal's lines are in order of time)."""
+    holds}: of the row's own and the moved ones the last given (the journal's lines are in order of time; a line with
+    ``note_correction_ts`` repeats a label that the journal holds, with its note corrected, and does not give it anew - unless the
+    label was retracted in between)."""
     line_no, given = {}, {}
     for i, ln in enumerate(raw):
         r = json.loads(ln) if ln.strip() else {}
-        if r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
-            line_no[r['source_id']] = i
+        if r.get('action') == 'retract':
+            line_no.pop(r.get('source_id'), None)
+        elif r.get('action') == 'classify' and r.get('scope', 'source') == 'source':
+            if not (r.get('note_correction_ts') and r['source_id'] in line_no):
+                line_no[r['source_id']] = i
             if r['source_id'] not in old_members:
                 given[r['source_id']] = r
-    at = rows_at(given, cat_dirs) if given else {}
+    at = rows_at(given, cat_dirs, given=given_on(given) if given_on else None) if given else {}
     row_of = {s0: rows[0]['position_row'] for s0, (rows, _near) in at.items() if len(rows) == 1}
     ids = collections.defaultdict(list)
     for s0 in J:
@@ -1208,7 +1243,7 @@ WAYS_OUT_CONFLICT = ('. A merge conflict is kept in %s beside that journal: to R
 
 
 def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', carried_from_run='', on_page=None,
-                     lines=None, append=False, since=0, old_catalogs=None, check=False, explain=None):
+                     lines=None, append=False, since=0, old_catalogs=None, check=False, explain=None, given_on=None):
     """Carry the judgements of ``journal`` (judgements.jsonl, keyed by the OLD page ids) to the NEW identities by member
     detections - the existing carry rule (exopipe_ops deep_carry_judgements.py; the preview's carry_labels): ``old_members`` =
     {old page id: [detection dicts: cand_id, band, lst, date, ra, dec]} (the membership the judgements were made on, e.g.
@@ -1238,7 +1273,8 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     no judged page left (all retracted) -> a retract of its carried judgement. An identity judged directly on the new page (a
     record without carried_from_run) is never overridden ('not carried: judged on the new page'). Returns the counts.
     ``old_catalogs`` (the catalogue directories of the old pages): a judgement whose id is no key of old_members - the page
-    renamed its rows after it was given - counts as one of the page row at its stored position (rows_at) and goes on from
+    renamed its rows after it was given - counts as one of the page row that holds the detections it was given on
+    (``given_on``, a function {id: record} -> {id: [detection]}), else of the one at its stored position (rows_at), and goes on from
     there by that row's detections; of a row's own and the so placed judgements the newest line of the journal is carried
     (carried_by_position names the id it was given under), the report names the others. One that fits no page row or more
     than one is not carried: reported with the row(s) and the numbers. And no real-type judgement (REAL_VERDICTS) is
@@ -1254,7 +1290,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
     old_conf = _open_conflicts(journal, J)               # old page -> its unsettled merge-conflict record
     J0, at, row_of, newest, placed_conf = J, {}, {}, {}, []
     if old_catalogs is not None:
-        J, at, row_of, newest = _placed_judgements(raw, J, old_members, old_catalogs)
+        J, at, row_of, newest = _placed_judgements(raw, J, old_members, old_catalogs, given_on)
         placed_conf = sorted(set(old_conf) & set(row_of))
         old_conf = _placed_conflicts(old_conf, row_of)
     touched_pages = set()
@@ -1334,7 +1370,8 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
         if s0 in old_members:
             return 'old judgement reached no new detection', [{}]
         if len(rows_) > 1:
-            return 'old judgement AMBIGUOUS: %d page rows at its stored position - not carried' % len(rows_), rows_
+            return 'old judgement AMBIGUOUS: %d page rows %s - not carried' % (len(rows_), 'hold as many of its detections (%s)' % (
+                rows_[0]['row_detections'],) if rows_[0]['row_detections'] else 'at its stored position'), rows_
         return 'old judgement reached no new detection' + (
             ': no page row at its stored position' if near else ': no page row has its id, none lies near a stored position'
             if s0 in at else ''), [near]
@@ -1345,8 +1382,8 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
             len(dets), journal, '; '.join('%s (%s): %s%s%s' % (
                 newest.get(s0, s0), '|'.join(v.get('judge_confidence') or '' for v in old_conf[s0]['verdicts'])
                 if s0 in real_conf else J[s0]['judge_confidence'], why_unmatched(s0)[0], ''.join(
-                    ' [%s %s: %s arcmin, %s sigma, probability of one source %s]' % tuple(c[k] for k in (
-                        'position_row', 'position_band', 'sep_arcmin', 'offset_sigma', 'p_one_source'))
+                    ' [%s %s: %s arcmin, %s sigma, probability of one source %s, of a chance coincidence %s]' % tuple(
+                        c[k] for k in ('position_row', 'position_band', 'sep_arcmin', 'offset_sigma', 'p_one_source', 'p_chance'))
                     for c in why_unmatched(s0)[1] if c),
                 ' - page row %s: %s' % (s0, ', '.join('%s %s' % (c, left.get(c, 'reason not read')) for c in dets[s0]))
                 if dets[s0] else '') for s0 in dets),
@@ -1423,6 +1460,10 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                              verdicts=J[s0].get('judge_confidence', '')))
     by_position = [s0 for s0 in sorted(J0) if s0 in row_of and (not append or {s0, row_of[s0]} & touched_pages)]
 
+    def placed_by(s0):
+        n = at[s0][0][0]['row_detections']
+        return f'its detections ({n})' if n else f'its position ({at[s0][0][0]["position_test"]})'
+
     def newer(s0, row):               # why the judgement s0 of page row ``row`` is not carried; a real-type one is named
         won, was = newest[row], J0[s0].get('judge_confidence', '')
         return 'not carried: the row has a newer judgement' + (
@@ -1430,10 +1471,10 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
             else '')
     for s0 in by_position:
         rows.append(dict(at[s0][0][0], new_source='', new_identity_id='', n_detections=0, old_sources=s0,
-                         outcome='placed on page row %s by its position' % row_of[s0] + (
+                         outcome='placed on page row %s by %s' % (row_of[s0], placed_by(s0)) + (
                              '' if newest[row_of[s0]] == s0 else ', ' + newer(s0, row_of[s0])),
                          verdicts=J0[s0].get('judge_confidence', '')))
-    # a page row's own judgement that a newer one, placed on the row by its position, replaces: every one, by name
+    # a page row's own judgement that a newer one, placed on the row, replaces: every one, by name
     own_lost = [row for row, s0 in sorted(newest.items()) if s0 != row and row in J0 and (not append or row in touched_pages)]
     for row in own_lost:
         rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=row, outcome=newer(row, row),
@@ -1442,7 +1483,7 @@ def carry_judgements(journal, old_members, new, out_dir, run_id, queue_name='', 
                         and J0[s0].get('judge_confidence') in REAL_VERDICTS)
     for s0 in placed_conf if not append else ():
         rows.append(dict(at[s0][0][0], new_source='', new_identity_id='', n_detections=0, old_sources=s0,
-                         outcome='old merge conflict placed on page row %s by its position' % row_of[s0], verdicts=''))
+                         outcome='old merge conflict placed on page row %s by %s' % (row_of[s0], placed_by(s0)), verdicts=''))
     for s0 in lost_conf:
         rows.append(dict(new_source='', new_identity_id='', n_detections=0, old_sources=s0, outcome=LOST_CONFLICT,
                          verdicts='|'.join('/'.join(_vnorm(v)) for v in old_conf[s0].get('verdicts', []))))

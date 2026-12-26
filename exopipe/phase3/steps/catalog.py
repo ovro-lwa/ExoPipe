@@ -34,6 +34,9 @@ Deep stages (--stages / --from / --until; default preflight..fork because `force
   merge      merge gate + staleness gate (ops/p3s3_merge.py, ops/p3s3_stale_exclusions.py)
   conform    publish-side conformance (ops/p3s2_conform.py, P3_CONFORM_SIZE=0, the parent snapshot)
   fitpos     fitted detection positions on the searched frames (ops/deep_fit_positions.py; P3S* labels)
+  multiples  the bright-source tables of sources detected more than once (lib/catalog/multiples_tables.py): a detection only
+             the singles' table removes joins the catalog when the multiples' table keeps it and its group holds a repeat in
+             its own band; no-input unless catalog_grouping.MULTIPLES_TABLES names 'deep' (the parity file runs production's fork)
   select     selection (ops/select_v3.py, verdicts from master_catalog.csv), ephemeris filter (ops/p3s2_ephem_filter.py),
              split by Stokes and tier (ported)
   group      item F.3: design B grouping of every detection of each Stokes (lib/catalog/grouping_stage.py; units
@@ -60,7 +63,7 @@ Outputs (deep, in the run dir = --out, production relative paths): master_catalo
   (union, localizations), TRANSIENT_LIST_*.csv; records <out>/_records/catalog/<label>.<stage>.json and stage
   directories <out>/_records/catalog/<label>/stage_<stage>/ (fresh each run; previous products moved aside, never
   deleted). Product classes: parent_snapshot, harvest_manifest, merged_record, conformant_catalog, frame_table,
-  fitted_catalog, selection, grouping_table, grouping_state, source_catalog, fork_catalog, union_catalog, identity_table,
+  fitted_catalog, multiples_catalog, selection, grouping_table, grouping_state, source_catalog, fork_catalog, union_catalog, identity_table,
   localization_table, transient_list (+ candidate_catalog; the sub-LST and snapshot classes come with their tier modules).
   Grouping (design B): grouping_<S>/ (detections, identities, multiples, summary, events) and the state <run>/_grouping_state/.
 Failure modes: exit 2 = refused by a gate, named in the record: binding check (a config literal the in-place module does

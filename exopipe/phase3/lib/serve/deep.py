@@ -16,7 +16,7 @@ views  (unit deep_<run>_views)  the parity mirror (parity only); the pages merge
        (G4, p3s3_serve_multiples.sh:136-137). Outputs: served_queue, served_view (content tests run on write).
 test   (unit deep_<run>_test)   G1, G17 per page (serve.EXCLUSION_GATE_TIERS), the content tests again, the
        App probe of every page (expected index sources; an unexplained 404 refuses the page).
-carry  (unit deep_<run>_carry, only with --carry-from)  deep_carry_judgements.py OLD U in place (G18).
+carry  (unit deep_<run>_carry, only with --carry-from)  journals.deep_carry(OLD, U), in process (G18).
 start  (unit deep_<run>_register, then one unit per page, then deep_<run>_register_warm)  the ONE registration of the pages
        that passed (flow.register_pages: G16 / G13 server check, the publish marker removed, register.write - class
        page_registration; the retired pages leave the registry in the same change), then each page's build state (G24 build
@@ -257,7 +257,7 @@ def carry_stage(run, plan, args):
     with run.unit(f'deep_{plan.run_name}_carry', stage='carry', tier='deep') as u:
         old = journals.resolve_carry_from(plan, spec)
         u.note(f'carry from {old}')
-        lines = journals.deep_carry(old, plan.U, log_path=plan.log_path, unit=u)
+        lines = journals.deep_carry(old, plan.U)
         for l in lines:
             u.note(l)
         n = 0
@@ -887,14 +887,16 @@ def removals_describe(U, label):
         if not os.path.isdir(W):
             return [f'  served removals: not compared (no work directory {W})']
         new = SR.read_state(W, derive=True)
-        res = SR.assess(st, new, approved)
-        bad = SR.reason_failures(res, approved, new, W, rules)
+        res = SR.assess(st, new, approved, rules=rules)
+        bad = SR.reason_failures(res, approved, new, W, rules, st)
+        near = SR.label_refusals(res, st, new)
+        lines = near + SR.page_lines(res, approved, st, new, W)
     except Refusal as e:
         return [f'  served removals: WOULD REFUSE THE SWITCH - {e}']
     if bad:
         return [f'  served removals of the work directory {W}: WOULD REFUSE THE SWITCH - {len(bad)} approvals under a '
                 f'reason-checked ruling (catalog_conform.APPROVALS_REASON_CHECKED) whose loss that rule did not make'] + \
-            ['  ' + x for x in bad] + ['  ' + x for x in SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
+            ['  ' + x for x in bad + lines + SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
     rows, srcs, qs = SR.unapproved(res, approved)
     stale = res['stale']
     head = (f'  served removals of the work directory {W} (its main catalogs, multiples views and their queues as the '
@@ -902,8 +904,8 @@ def removals_describe(U, label):
             + (f'WOULD REFUSE THE SWITCH - {len(rows)} rows and {len(srcs)} sources and {len(qs)} queue entries '
                f'without an approved entry, {len(stale)} stale or mistyped approvals '
                f'(catalog_conform.APPROVED_SERVED_REMOVALS of run {SR.run_label(label)})'
-               if SR.refuses(res, approved) else 'the switch would pass'))
-    return [head] + ['  ' + x for x in SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
+               if SR.refuses(res, approved) else f'WOULD REFUSE THE SWITCH - a {SR.LABELED}' if near else 'the switch would pass'))
+    return [head] + ['  ' + x for x in lines + SR.report(res, approved, SR.approvals_elsewhere(ent, label))]
 
 
 def describe(plan, stages, args):

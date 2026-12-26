@@ -176,14 +176,36 @@ def test_perhour_done_rules():
             assert done(now=lambda: (None, [cube, dd, master])) is None, 'a Master installed since: an input more'
             assert done(now=lambda: (None, [cube])) is None, 'an input fewer'
             _touch(dd, 'x,y\n')
-            assert done() == why, 'data_decisions.csv changed: the gates read it now, not its fingerprint'
+            now = done()                                  # data_decisions.csv changed: the gates read it now, not its fingerprint
+            assert now == why.replace('unchanged', f'unchanged, except {dd} (its rows for this unit are read again by the gates, '
+                                      'which pass), edited since and not compared'), now
             _record(root, name, step='masters', finished='2026-12-16T04:00:00Z', outputs=prods)
-            assert done() == why, 'an older batch record'
+            assert done() == now, 'an older batch record'
             _record(root, name, step='masters', finished='2026-12-16T06:00:00Z', outputs=prods)
             assert done() is None, 'a newer batch record (a restack): the hour\'s record is not the unit\'s record'
             os.unlink(os.path.join(root, '_records', 'masters', f'{name}.json'))
             _touch(cube, 'changed')
             assert done() is None, 'an input changed'
+            _touch(cube)
+            code = _touch(os.path.join(root, 'clv15', 'phase3_sublst_stack.py'), 'v1')     # the stack unit's own script
+            other = _touch(os.path.join(root, 'clv15', 'phase3_sublst_stack.py.csv'), 'v1')
+            _record(root, name, outputs=prods, inputs=[cube, dd, code, other])
+            assert done(now=lambda: (None, [cube, dd, code, other])) == why
+            _touch(code, 'edited between the hour and its retry')
+            said = done(now=lambda: (None, [cube, dd, code, other]))               # code identity is not compared, and it is said
+            assert 'its inputs are unchanged - a rerun' in why and said == why.replace(
+                'its inputs are unchanged', f'its inputs are unchanged, except {code} (the stacking script, which is code and '
+                'not data), edited since and not compared'), (why, said)
+            _touch(dd, 'a row added since')
+            both = done(now=lambda: (None, [cube, dd, code, other]))
+            assert f'except {code} (' in both and f' and {dd} (its rows for this unit are read again by the gates' in both, both
+            assert done(now=lambda: (None, [cube, dd, other])) is None, 'the input set still is'
+            _touch(cube, 'changed')
+            assert done(now=lambda: (None, [cube, dd, code, other])) is None, 'an input changed beside the edited script'
+            _touch(cube)
+            _touch(other, 'changed')
+            assert done(now=lambda: (None, [cube, dd, code, other])) is None, 'only the script itself is code'
+            _touch(cube, 'changed')
             _record(root, name, outputs=prods, inputs=[cube, dd])
             assert done() == why
             for status in ('refused', 'error', 'running'):
