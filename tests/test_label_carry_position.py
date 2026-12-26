@@ -10,6 +10,7 @@ rows, on none, without a position; the refusal of a carry that would drop a real
 detections left and the ways out; the labels given between the carry and the switch, and the switch's question before it
 (sublst_carry_between(check=True)). Standard library, numpy, scipy; a scratch directory of its own."""
 import argparse
+import contextlib
 import csv
 import json
 import os
@@ -25,7 +26,7 @@ from exopipe.phase3.lib.catalog import grouping_stage as GS        # noqa: E402
 from exopipe.phase3.lib.serve import journals                      # noqa: E402
 from exopipe.phase3.lib.serve import label_identity as LI          # noqa: E402
 from exopipe.phase3.lib.serve import served_removals as SR         # noqa: E402
-from exopipe.phase3.lib.serve import tenmin_page_losses as PL      # noqa: E402
+from exopipe.phase3.lib.serve import page_labels as PL             # noqa: E402
 from exopipe.phase3.lib.serve import tenmin_removals as TR         # noqa: E402
 from exopipe.phase3.lib.serve import tests as ST                   # noqa: E402
 from exopipe.phase3.lib.serve import versions                      # noqa: E402
@@ -210,6 +211,20 @@ def outcomes(rows):
 BOTH, SAME = 'by its position (chance and one source)', 'its position (same coordinate)'         # how a row was found
 
 
+SOFT = 'probably-real', 'lean-real'                       # never asked about (Gregg 2026-12-25)
+
+
+@contextlib.contextmanager
+def may_go(run, *keys):
+    """while it holds, the configuration has an approval of each of ``keys`` for the run ``run``, and no other"""
+    C = CFG.catalog_conform
+    was, C.APPROVED_SERVED_REMOVALS = C.APPROVED_SERVED_REMOVALS, tuple((run, k, 'R-TEST') for k in keys)
+    try:
+        yield
+    finally:
+        C.APPROVED_SERVED_REMOVALS = was
+
+
 def close(got, want, what):
     assert abs(float(got) - want) <= 0.02 * abs(want), (what, got, want)
 
@@ -293,8 +308,8 @@ def test_a_repeated_line_gives_no_label():
     # 2026-12-02 (the served journals hold 55 such lines; this pair of labels is constructed)
     own, old = label('J1000+1000', 'real', ts='2026-11-20T00:00:00Z'), label('J0959+1000', 'FP', ra='150.0', dec='10.001')
     run, U = deep_world(dict(V=[old, own, again(old)]))
-    on, off = PL.labels(run, journals.deep_catalogs, journals.deep_positions)
-    assert on == {('V', 'J1000+1000'): {'real': ['judgements_V']}} and off == [], (on, off)
+    on = PL.labels(run, journals.deep_catalogs, journals.deep_positions)
+    assert on == [PL.Label('V', 'J1000+1000', 'real', 'judgements_V', 'J1000+1000', True, None)], on
     assert '0 labels of real type replaced' in journals.deep_carry(run, U)[-1] and carried(U, 'V') == {
         'NJ1000+1000': ('real', None)}, carried(U, 'V')
 
@@ -312,9 +327,13 @@ def test_two_page_rows():
     assert set(w.state('I')) == {'J0212+5222'}, w.state('I')
     c = w.counts['judgements_I']
     assert (c['unmatched'], c['real_unmatched'], c['carried'], c['placed_by_position']) == (1, 0, 1, 1), c
-    for conf in ('real', 'probably-real', 'lean-real'):
-        why = World(I=[dict(fp, judge_confidence=conf), I1]).refused('I')
-        assert f'J0837+0603 ({conf}): old judgement AMBIGUOUS' in why and '[J0836+0605 ' in why and '[J0837+0602 ' in why, why
+    for conf in SOFT:
+        assert World(I=[dict(fp, judge_confidence=conf), I1]).seed().counts['judgements_I']['unmatched'] == 1
+    why = World(I=[dict(fp, judge_confidence='real'), I1]).refused('I')
+    assert 'J0837+0603 (real; the key of an approval judgements_I:J0837+0603): old judgement AMBIGUOUS' in why and '[J0836+0605 ' in why \
+        and '[J0837+0602 ' in why, why
+    with may_go('SLSTB', 'judgements_I:J0837+0603'):
+        assert World(I=[dict(fp, judge_confidence='real'), I1]).seed().counts['judgements_I']['real_unmatched'] == 0
 
 
 def test_the_position_is_a_copy():
@@ -348,7 +367,7 @@ def test_a_judgement_carried_before():
 
 
 def test_no_page_row():
-    """a label at whose position the version has no page row, or without a position: listed; a real-type one refuses"""
+    """a label at whose position the version has no page row, or without a position: listed; one "real" refuses"""
     for what, a in (('no page row at its stored position', ('140.73207', '51.10')),       # 27 arcmin from J0922+5039
                     ('no page row has its id, none lies near a stored position', ('200.0', '10.0')),
                     ('no page row has its id, none lies near a stored position', ('', '')),
@@ -360,10 +379,10 @@ def test_no_page_row():
         row = [r for r in w.report('V') if r['old_sources'] == 'J0922+5106'][0]
         assert row['position_row'] == ('J0922+5039' if a[1] == '51.10' else ''), row
         assert set(w.state('V')) == {'J1047+3527', 'J1049+3545'} and w.counts['judgements_V']['unmatched'] == 1
-        why = World(V=[label('J0922+5106', 'lean-real', '', *a), V2]).refused('V')
-        assert f'J0922+5106 (lean-real): old judgement reached no new detection: {what}' in why and 'nothing written' in why, why
+        why = World(V=[label('J0922+5106', 'real', '', *a), V2]).refused('V')
+        assert f'J0922+5106 (real; the key of an approval judgements_V:J0922+5106): old judgement reached no new detection: {what}' in why and 'nothing written' in why, why
     # the rows of the other Stokes are not looked at
-    assert 'J2215+5134 (real)' in World(V=[I2]).refused('V')
+    assert 'J2215+5134 (real; ' in World(V=[I2]).refused('V')
     # a position of 0 deg is a position, as a number or as text
     for zero in (0.0, '0.0'):
         w = World(I=[label('J0000-0000', 'real', '', zero, zero)], more=ZERO).seed()
@@ -375,9 +394,10 @@ def test_real_label_whose_detections_are_gone():
     gone = ['V1_09h_2025-01-10T03_50MHz_0041']
     own = label('J0922+5039', 'real')
     why = World(V=[own], drop=gone).refused('V')
-    assert 'J0922+5039 (real): old judgement reached no new detection' in why, why
-    why = World(V=[V1], drop=gone).refused('V')
-    assert '1 real-type judgement(s)' in why and 'J0922+5038 (probably-real): old judgement reached no new detection' in why, why
+    assert 'J0922+5039 (real; the key of an approval judgements_V:J0922+5039): old judgement reached no new detection' in why, why
+    why = World(V=[dict(V1, judge_confidence='real')], drop=gone).refused('V')
+    assert '1 judgement(s) "real"' in why and 'J0922+5038 (real; the key of an approval judgements_V:J0922+5039): old judgement reached' in why, why
+    assert outcomes(World(V=[V1], drop=gone).seed().report('V'))[0][0] == 'J0922+5038'              # (probably-real)
     w = World(V=[dict(own, judge_confidence='FP')], drop=gone).seed()
     assert outcomes(w.report('V')) == [('J0922+5039', 'old judgement reached no new detection')] and not w.state('V')
     # without the old catalogues (the deep tier's carry) nothing changes: listed, not placed, not refused
@@ -393,7 +413,7 @@ def test_real_label_whose_detections_are_gone():
 
 
 def test_the_refusal_says_why_and_the_ways_out():
-    """the id the label was given under, its page row, each detection of the row with the reason it left, the two ways out; a
+    """the id the label was given under, its page row, each detection of the row with the reason it left, the ways out; a
     reason that cannot be read never stands in the refusal's place"""
     four = [c for c, _a, _b in V_ROWS[1][7]] + [V_ROWS[2][7][0][0]]            # the four detections of page row J1049+3540
     asked, real = [], TR.why_left
@@ -401,20 +421,23 @@ def test_the_refusal_says_why_and_the_ways_out():
     def stand_in(served, new, S, cands):
         asked.append((os.path.basename(served), os.path.basename(new), S, sorted(cands)))
         return {c: f'left for reason {i}' for i, c in enumerate(sorted(cands)[:-1])}           # none for the last
-    lost = [dict(V2, judge_confidence='lean-real')]
+    lost = [dict(V2, judge_confidence='real')]
     try:
         TR.why_left = stand_in
         why = World(V=lost, drop=four).refused('V')
         assert asked == [('Run_OLD', 'Run_NEW', 'V', sorted(four))], asked
-        assert 'J1049+3542 (lean-real): old judgement reached no new detection' in why, why
+        assert 'J1049+3542 (real; the key of an approval judgements_V:J1049+3540): old judgement reached no new detection' in why, why
         assert ' - page row J1049+3540: ' in why and why.count(' left for reason ') == 3, why
         assert all(f'{c} left for reason {i}' in why for i, c in enumerate(sorted(four)[:-1])), why
         assert f'{sorted(four)[-1]} reason not read' in why, why
-        assert GS.WAYS_OUT in why and 'RETRACT it' in why and 'MOVE it' in why, why
+        assert GS.WAYS_OUT in why and all(x in why for x in ('APPROVE that it goes', 'RETRACT it', 'MOVE it')), why
         # a carry that refuses nothing, and a label that lies on no page row, ask for no reasons
         del asked[:]
         World(V=lost).seed()
-        World(V=[dict(V2, judge_confidence='FP')], drop=four).seed()
+        for conf in ('FP', *SOFT):
+            World(V=[dict(V2, judge_confidence=conf)], drop=four).seed()
+        with may_go('SLSTB', 'judgements_V:J1049+3540'):
+            World(V=lost, drop=four).seed()
         why = World(V=[label('J1300+1000', 'real', '', '195.0', '10.0')]).refused('V')
         assert asked == [] and ' - page row ' not in why and GS.WAYS_OUT in why, (asked, why)
     finally:
@@ -425,7 +448,7 @@ def test_the_refusal_says_why_and_the_ways_out():
 
 
 def test_the_switch_asks_first():
-    """a line given since the carry that leaves a real-type label without a page row refuses the switch, and nothing is written;
+    """a line given since the carry that leaves a label "real" without a page row refuses the switch, and nothing is written;
     every other line passes, and nothing is written either"""
     lost = label('J1300+1000', 'real', '', '195.0', '10.0')
     own = label('J0922+5039', 'real')
@@ -433,19 +456,21 @@ def test_the_switch_asks_first():
     w = World(V=[V1]).seed()
     assert w.asked('V', []) == ''
     why = w.asked('V', [lost])
-    assert 'judgements_V' in why and '1 real-type judgement(s)' in why and 'J1300+1000 (real): ' in why and GS.WAYS_OUT in why, why
-    assert 'J1300+1000 (real)' in w.asked('V', [])                              # it refuses until the label is taken back
+    assert 'judgements_V' in why and '1 judgement(s) "real"' in why and 'J1300+1000 (real; ' in why and GS.WAYS_OUT in why, why
+    assert 'J1300+1000 (real; ' in w.asked('V', [])                             # it refuses until the label is taken back
+    with may_go('SLSTB', 'judgements_V:J1300+1000'):                            # or until it is approved
+        assert w.asked('V', []) == ''
+    with may_go('P3S5', 'judgements_V:J1300+1000'):
+        assert 'J1300+1000 (real; ' in w.asked('V', [])
     assert w.asked('V', [retract('J1300+1000')]) == ''
-    for conf in ('probably-real', 'lean-real'):
-        assert f'J1300+1000 ({conf})' in World().seed().asked('V', [dict(lost, judge_confidence=conf)])
     # the lines that pass: a verdict of another type that reaches nothing; a real one on a row, by its id or by its position
-    for rec in (dict(lost, judge_confidence='FP'), dict(lost, judge_confidence='unsure'), own, V1):
+    for rec in (*(dict(lost, judge_confidence=c) for c in ('FP', 'unsure', *SOFT)), own, V1):
         assert World().seed().asked('V', [rec]) == '', rec
     # its page row's detections are all gone, and the carry listed the row's FP as unmatched: relabeled real, it refuses
     w = World(V=[dict(own, judge_confidence='FP')], drop=gone).seed()
     assert outcomes(w.report('V')) == [('J0922+5039', 'old judgement reached no new detection')]
     why = w.asked('V', [own])
-    assert 'J0922+5039 (real): ' in why and f' - page row J0922+5039: {gone[0]} reason not read (' in why, why
+    assert 'J0922+5039 (real; ' in why and f' - page row J0922+5039: {gone[0]} reason not read (' in why, why
     # a label that the carry itself had to refuse is not asked about again: only the lines since the carry
     w = World(V=[V1]).seed()
     w.marks['judgements_V'] = 2
@@ -505,7 +530,7 @@ def test_conflicts_beside_placed_labels():
     assert verdicts(w.state('V')) == placed and carried(w) == both, (w.state('V'), carried(w))
     # a conflict record and a real label that reaches nothing, both since the carry: the question refuses for the label
     conflict(w, 'J1049+3540')
-    assert w.asked('V', []) == '' and 'J1300+1000 (real)' in w.asked('V', [lost])
+    assert w.asked('V', []) == '' and 'J1300+1000 (real; ' in w.asked('V', [lost])
     w.between('V', [retract('J1300+1000')])
     assert carried(w) == both + [(n, ['FP', 'real']) for n in ('J1047+3527', 'J1049+3545')], carried(w)
     # a labels directory with a conflict record and no journal
@@ -520,7 +545,7 @@ def test_conflicts_beside_placed_labels():
 
 def test_a_conflict_whose_row_was_renamed():
     """a conflict record kept under a former name goes with the label of that name to its page row: none of its verdicts is
-    carried as the source's. One that lists a real-type verdict and reaches nothing refuses, as such a label does, in the
+    carried as the source's. One that lists the verdict "real" and reaches nothing refuses, as such a label does, in the
     carry and in the switch's question; both ways out of the refusal work"""
     of_v1 = dict(judge_confidence='probably-real', judge_fp_reason='low-significance', source='J0922+5038', ts=V1['ts'])
     two = [of_v1, dict(judge_confidence='FP', judge_fp_reason='bilobe', source='X', ts='2026-11-20T00:00:00Z')]
@@ -535,14 +560,18 @@ def test_a_conflict_whose_row_was_renamed():
     conflict(w, 'J0922+5039', two[:1])
     w.seed()
     assert w.state('V') == {} and conflicts_of(w) == [('J0922+5039', ['FP', 'probably-real'])], (w.state('V'), conflicts_of(w))
-    # a record that has no row: with a real-type verdict it refuses, without one it is reported
+    # a record that has no row: with the verdict "real" it refuses, without one it is reported
     lost = 'old merge conflict reached no new detection'
-    for conf in ('real', 'probably-real', 'lean-real'):
+    for conf in (*SOFT, 'real'):
         w = World(V=[V1])
         conflict(w, 'J1300+1000', [dict(judge_confidence=conf), dict(judge_confidence='FP')])
-        why = w.refused('V')
-        assert f'1 real-type judgement(s)' in why and f'J1300+1000 ({conf}|FP): {lost}' in why, why
-        assert GS.WAYS_OUT + GS.WAYS_OUT_CONFLICT in why, why
+        with may_go('SLSTB', *['judgements_V:J1300+1000'] * (conf == 'real')):
+            assert ('J1300+1000', lost) in outcomes(w.seed().report('V')), conf
+    w = World(V=[V1])
+    conflict(w, 'J1300+1000')
+    why = w.refused('V')
+    assert '1 judgement(s) "real"' in why and f'J1300+1000 (real|FP; the key of an approval judgements_V:J1300+1000): {lost}' in why, why
+    assert GS.WAYS_OUT + GS.WAYS_OUT_CONFLICT in why, why
     conflict(w, 'J1300+1000', [])                                               # RETRACT it
     w.seed()
     assert ('J1300+1000', lost) in outcomes(w.report('V')) and conflicts_of(w) == []
@@ -563,11 +592,11 @@ def test_a_conflict_whose_row_was_renamed():
     w = World(V=[V1], drop=(gone,))
     conflict(w, 'J1048+3524')
     why = w.refused('V')
-    assert f'J1048+3524 (real|FP): {lost}' in why and f' - page row J1048+3524: {gone} reason not read (' in why, why
+    assert f'J1048+3524 (real|FP; the key of an approval judgements_V:J1048+3524): {lost}' in why and f' - page row J1048+3524: {gone} reason not read (' in why, why
     # written since the carry, with no label line: the switch's question refuses, the append after the switch reports
     w = World(V=[V1]).seed()
     conflict(w, 'J1300+1000')
-    assert f'J1300+1000 (real|FP): {lost}' in w.asked('V', [])
+    assert f'J1300+1000 (real|FP; the key of an approval judgements_V:J1300+1000): {lost}' in w.asked('V', [])
     w.between('V', [])
     assert w.counts['judgements_V']['conflicts_lost'] == 1 and ('J1300+1000', lost) in outcomes(w.report('V'))
 
@@ -779,7 +808,7 @@ def test_the_way_back_same_name():
     for conf in GS.REAL_VERDICTS:                          # the source of that name in R is 3 arcmin away: another one
         state, _r, lost, got, P, _R = way_back([given('J1200+1000', conf, dec='10.05')])
         assert state == OLD_ROW and got == [] and lost == [
-            f'J1200+1000 ({conf}) of {P}/judgements_I/judgements.jsonl: no page row'], (state, lost)
+            f'J1200+1000 ({conf}) of {P}/judgements_I/judgements.jsonl: no page row'] * (conf == 'real'), (state, lost)
 
 
 def test_the_way_back_renamed_row():
@@ -793,12 +822,13 @@ def test_the_way_back_renamed_row():
 
 
 def test_the_way_back_ambiguous_or_nowhere():
-    """a label whose detections two rows of R hold, or that no row of R shows: a real-type one refuses, by name; another is kept
+    """a label whose detections two rows of R hold, or that no row of R shows: one "real" refuses, by name; another is kept
     in R's journal, on no page; what the next build's carry wrote and what is older than the version stay behind"""
     for sid, words in (('J1400+1000', '2 page rows (J1400+0959, J1400+1001)'), ('J1600+1000', 'no page row')):
-        x = given(sid, 'lean-real')
+        x = given(sid, 'real')
         state, report, lost, _got, P, _R = way_back([x])
-        assert lost == [f'{sid} (lean-real) of {P}/judgements_I/judgements.jsonl: {words}'], lost
+        assert lost == [f'{sid} (real) of {P}/judgements_I/judgements.jsonl: {words}'], lost
+        assert not any(way_back([given(sid, conf)])[2] for conf in SOFT)
         y = given(sid, 'FP', 'y')
         state, report, lost, got, _P, _R = way_back([x, y])  # the last label counts
         assert not lost and got == [x, y] and state == {sid: ('FP', 'y'), **OLD_ROW}, (lost, got)
@@ -814,11 +844,11 @@ def test_the_way_back_ambiguous_or_nowhere():
 
 
 def test_the_way_back_two_pages_one_row():
-    """two page rows of P that are one row of R: different verdicts with a real-type one refuse, whichever came last and also when
+    """two page rows of P that are one row of R: different verdicts, "real" among them, refuse, whichever came last and also when
     the real one was carried to P; the way out, a retraction of one of them, leaves the other; equal ones pass"""
     a, b, Y = 'J1700+1000', 'J1700+0959', 'J1700+1000'
     carried = lambda s: given(s, 'real', carried_from_run='Run_OLD')                          # noqa: E731
-    for labels in ([given(a, 'real'), given(b, 'FP')], [given(b, 'FP'), given(a, 'real')], [given(a, 'FP'), given(b, 'lean-real')],
+    for labels in ([given(a, 'real'), given(b, 'FP')], [given(b, 'FP'), given(a, 'real')], [given(a, 'FP'), given(b, 'real')],
                    [carried(a), carried(b), given(b, 'FP')], [given(a, 'real'), given(b, 'lean-real')]):
         lost = way_back(labels)[2]
         assert lost and all('the page row J1700+1000, with another label than J1700+' in x for x in lost), (labels, lost)
@@ -835,8 +865,9 @@ def test_the_way_back_two_pages_one_row():
     for v in ('real', 'FP'):
         state, report, lost, _got, _P, _R = way_back([given(a, v), given(b, v)])
         assert state == {Y: (v, ''), **OLD_ROW} and not lost and report[b]['rows'] == [Y], (state, lost)
-    state, _r, lost, _got, _P, _R = way_back([given(a, 'FP', 'x'), given(b, 'FP', 'y')])          # no real-type one: the later
+    state, _r, lost, _got, _P, _R = way_back([given(a, 'FP', 'x'), given(b, 'FP', 'y')])          # none is "real": the later
     assert state[Y] == ('FP', 'y') and not lost, (state, lost)
+    assert not any(way_back([given(a, 'FP'), given(b, conf)])[2] for conf in SOFT)
 
 
 def test_the_way_back_far_from_its_page():
@@ -907,20 +938,25 @@ def test_a_deep_carry():
 
 
 def test_a_deep_carry_drops_no_real_label():
-    """a real-type label that reaches no new detection refuses, and then neither Stokes is written: under an older name without a
-    row, without a position, and on a row whose detections all left"""
+    """a label "real" that reaches no new detection refuses, and then neither Stokes is written: under an older name without a
+    row, without a position, and on a row whose detections all left; not when it is approved for that run, nor one of another verdict"""
     fine = [label('J1000+1000', 'real')]
-    for rec, new, words in ((label('J1701+1000', 'lean-real'), DEEP_ROWS, 'J1701+1000 (lean-real)'),
+    for conf in SOFT:
+        old, U = deep_world(dict(V=fine, I=[label('J1701+1000', conf)]))
+        assert journals.deep_carry(old, U) and carried(U, 'I') == {}
+    for rec, new, words in ((label('J1701+1000', 'real'), DEEP_ROWS, 'J1701+1000 (real; '),
                             (label('J1702+1000', 'real'), DEEP_ROWS, 'none lies near a stored position'),
                             (label('J1200+1000', 'real'), DEEP_ROWS, 'page row J1200+1000')):
         old, U = deep_world(dict(V=fine, I=[rec]), new)
         try:
             journals.deep_carry(old, U)
         except Refusal as e:
-            assert 'G18 deep carry, Stokes I: 1 real-type judgement(s)' in str(e) and words in str(e), e
+            assert 'G18 deep carry, Stokes I: 1 judgement(s) "real"' in str(e) and words in str(e), e
         else:
             raise AssertionError(f'not refused: {rec}')
         assert carried(U, 'V') is None and carried(U, 'I') is None, (carried(U, 'V'), carried(U, 'I'))
+        with may_go('P3SX', f'judgements_I:{rec["source_id"]}'):
+            assert journals.deep_carry(old, U) and carried(U, 'I') == {}
 
 
 def test_a_deep_carry_by_an_earlier_version():
@@ -1221,49 +1257,34 @@ def test_the_later_label_of_a_row():
 
 def test_a_label_at_the_position_of_a_labeled_row():
     """a label under an id of no row that lies at the position of a row with a label of its own never takes its place: a later one, or
-    one of real type beside none of real type, is reported by name and kept, and the second refuses until it is approved by its own key;
-    an older one is ended"""
+    one of real type beside none of real type, is reported by name and kept: no page row shows it, so none is lost; an older one is
+    ended"""
     X, Y = 'J1000+1000', 'J1000+1001'                      # (X is called Y in the next version)
     park, back = f'{Y} (no page row, line %d)', dict(retract(X), ts='2026-12-02T00:00:00Z')
 
     def beside(verdict):
         return label(Y, verdict, ra='150.0', dec='10.0')
-    for own, other, first, kept, asks in (
-            ([label(X, 'FP')], 'real', False, True, True), ([label(X, 'FP')], 'uncertain', False, True, False),
-            ([label(X, 'real')], 'FP', False, True, False), ([label(X, 'lean-real')], 'real', False, True, False),
-            ([label(X, 'FP')], 'real', True, True, True), ([label(X, 'FP')], 'uncertain', True, False, False),
-            ([label(X, 'real')], 'lean-real', True, False, False),
-            ([label(X, 'FP'), back], 'real', True, True, True), ([label(X, 'FP'), back], 'uncertain', True, False, False)):
+    for own, other, first, kept in (
+            ([label(X, 'FP')], 'real', False, True), ([label(X, 'FP')], 'uncertain', False, True),
+            ([label(X, 'real')], 'FP', False, True), ([label(X, 'lean-real')], 'real', False, True),
+            ([label(X, 'FP')], 'real', True, True), ([label(X, 'FP')], 'uncertain', True, False),
+            ([label(X, 'real')], 'lean-real', True, False),
+            ([label(X, 'FP'), back], 'real', True, True), ([label(X, 'FP'), back], 'uncertain', True, False)):
         what = [r.get('judge_confidence') for r in own], other, first
         old = version('Run_P3SX', WAS, {JV: [beside(other)] * first + own + [beside(other)] * (not first)})
         new, moved = passed(old, NOW)
         own_line, line = len(own) + first, 1 if first else len(own) + 1
         want = {} if own[-1] is back else {Y: (own[0]['judge_confidence'], X, own_line)}
         assert on_rows(new) == {**want, **({park % line: (other, Y, line)} if kept else {})}, (what, on_rows(new))
-        named = moved['lost' if asks else 'off']
-        assert [(x['id'], x['row']) for x in moved['lost'] + moved['off']] == [(Y, '')] * kept and len(named) == kept, (what, moved)
+        named = moved['off']
+        assert [(x['id'], x['row']) for x in named] == [(Y, '')] * kept and not moved['lost'], (what, moved)
         why = f'it lies at the position of the page row {X}, which shows ' + (
             f'its own label {own[0]["judge_confidence"]}' if want else 'nothing, its own label was taken back later')
         assert all(x['why'] == why for x in named), (what, named)
-        key = f'{JV}:{Y}'
-        assert journals.moved_refusals(moved, {}) == [f'{Y} ({other}, {JV}): {why}: not approved (the key of an approval: {key})'] * asks, what
-        assert not journals.moved_refusals(moved, {key: 'R-TEST'}) or not kept, what
         assert (why in '\n'.join(journals.moved_text(moved))) == kept, (what, journals.moved_text(moved))
-        again = passed(new, NOW)[1]                        # asked about once; its approval may stay
-        assert not again['lost'] and not journals.moved_refusals(again, {key: 'R-TEST'}), (what, again)
     # taken back before the other was given: the row has no label of its own
     old = version('Run_P3SX', WAS, {JV: [label(X, 'FP'), back, beside('real')]})
     assert on_rows(passed(old, NOW)[0]) == {Y: ('real', None, None)}
-    # an approval that names no label; one of another journal; one whose ruling waits for the answer
-    old = version('Run_P3SX', WAS, {JV: [label(X, 'FP'), beside('real')]})
-    moved = passed(old, NOW)[1]
-    for approved, words in (({f'{JV}:J1': 'R-TEST'}, ['not approved', f'{JV}:J1 (R-TEST): an approval of a label that no journal has']),
-                            ({f'judgements_I:{Y}': 'R-TEST'}, ['not approved', f'judgements_I:{Y} (R-TEST): an approval of a label']),
-                            ({f'{JV}:{Y}': PL.AWAITING}, ["waits for Gregg's answer"])):
-        bad = journals.moved_refusals(moved, approved)
-        assert len(bad) == len(words) and all(w in x for w, x in zip(words, bad)), bad
-        assert 'approved to leave' not in '\n'.join(bad + journals.moved_text(moved)), bad
-    assert SR.is_label_key(f'{JV}:{Y}') and not SR.is_label_key('V/23MHz:J1000+1000') and not SR.is_label_key('VD_05h_2025-01-01_23MHz_0001')
 
 
 def test_an_approval_of_the_other_stokes():
@@ -1274,9 +1295,9 @@ def test_an_approval_of_the_other_stokes():
     new = version('Run_P3SX', NOW[2:], of=old)
     catalogs(f'{new}/source_catalogs_I', [row('J1100+1000', (I_[0], 165.0, 10.0))], 'identity_id')
     moved = journals.moved_labels(old, new, (J, JV))
-    assert [(x['journal'], x['keys']) for x in moved['lost']] == [(J, [f'I/23MHz:{sid}']), (JV, [f'V/23MHz:{sid}'])], moved['lost']
+    assert [(x['journal'], x['row']) for x in moved['lost']] == [(J, sid), (JV, sid)], moved['lost']
     for S, other in (('V', J), ('I', JV)):
-        bad = journals.moved_refusals(moved, {f'{S}/23MHz:{sid}': 'R-TEST'})
+        bad = journals.moved_refusals(moved, {f'judgements_{S}:{sid}': ('R-TEST', None)})
         assert len(bad) == 1 and f'{sid} (real, {other}): ' in bad[0], (S, bad)
 
 
@@ -1296,29 +1317,29 @@ def test_a_corrected_note_given_during_a_pass():
     assert list(r) == ['J1000+1002'] and r['J1000+1002']['judge_note'] == 'seen again' and not journals.lacking(old, new, (JV,)), r
 
 
-def test_the_dry_form_and_an_approval_that_waits():
-    """the dry form of a publish: while the ruling of an approval says that Gregg's answer is awaited, the label counts as not approved,
-    and the words say so; the parts of a labeled source are printed with it"""
+def test_the_dry_form():
+    """the dry form of a publish: a label "real" whose row disappears refuses until it is approved; the parts of a labeled source are
+    printed with it"""
     from exopipe.phase3.lib.serve import deep
     old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real'), label('J1300+1000', 'real')]})
     W = f'{tempfile.mkdtemp(dir=TOP)}/work'
     catalogs(f'{W}/source_catalogs_V_wb', NOW[1:], 'identity_id')
-    CC_, real = CFG.catalog_conform, (versions.served, versions.work_path, SR.unknown_runs, CFG.catalog_conform.APPROVED_SERVED_REMOVALS)
-    versions.served, versions.work_path, SR.unknown_runs = lambda U: argparse.Namespace(run=old), lambda U: W, lambda entries: []
+    real = versions.served, versions.work_path
+    versions.served, versions.work_path = lambda U: argparse.Namespace(run=old), lambda U: W
     try:
-        for ruling, says in ((None, 'not approved'), (PL.AWAITING, "waits for Gregg's answer"), ('R-TEST', 'approved to leave (R-TEST)')):
-            CC_.APPROVED_SERVED_REMOVALS = (('Run_P3SX', 'V/23MHz:J1000+1000', ruling),) if ruling else ()
-            lines = deep.labels_describe('U', 'Run_P3SX')
+        for keys, says in (((), 'not approved'), ((f'{JV}:J1000+1000',), 'approved to leave (R-TEST)')):
+            with may_go('P3SX', *keys):
+                lines = deep.labels_describe('U', 'Run_P3SX')
             text = '\n'.join(lines)
-            assert text.count(says) == (1 if ruling == 'R-TEST' else 2) and ('WOULD REFUSE THE SWITCH' in lines[0]) == (
-                ruling != 'R-TEST') and ('approved to leave' in text) == (ruling == 'R-TEST'), (ruling, lines)
+            assert text.count(says) == (1 if keys else 2) and ('WOULD REFUSE THE SWITCH' in lines[0]) == (not keys) \
+                and ('approved to leave' in text) == bool(keys), (keys, lines)
             assert 'Not on J1300+1000 (1 detection, RA 195.0000 Dec +10.0000 deg): was part of a source labeled real' in text, lines
         with open(f'{old}/{JV}/judgements.jsonl', 'a') as f:                     # a page is writing its line, or was stopped then
             f.write('{"action": "classi')
         lines = deep.labels_describe('U', 'Run_P3SX')
         assert len(lines) == 1 and 'WOULD REFUSE THE SWITCH' in lines[0] and 'line 3 (the last): not a whole record' in lines[0], lines
     finally:
-        versions.served, versions.work_path, SR.unknown_runs, CC_.APPROVED_SERVED_REMOVALS = real
+        versions.served, versions.work_path = real
 
 
 def test_the_parts_of_a_labeled_source():
@@ -1387,7 +1408,7 @@ def test_a_line_that_is_not_whole():
         judged(new, label('J1000+1001', 'FP'))
         for cut, ask in ((old, lambda: journals.moved_labels(old, new, (JV,))), (new, lambda: journals.moved_labels(old, new, (JV,))),
                          (new, lambda: journals.returned_labels(old, [new], (JV,))), (old, lambda: journals.returned_labels(old, [new], (JV,))),
-                         (old, lambda: PL.placed(old, 'V', [f'{old}/{J}/{name}'], journals.deep_catalogs))):
+                         (old, lambda: PL.labels(old, journals.deep_catalogs))):
             path = f'{cut}/{J}/{name}'
             before = journals._lines(path)
             with open(path, 'a') as f:
@@ -1469,7 +1490,7 @@ def test_a_parked_label_has_the_place_of_its_last_row():
 
 
 def test_a_parked_label_and_the_row_that_holds_its_detections():
-    """a parked label does not come back onto a row that holds detections its own source did not have: reported with the numbers. Onto a
+    """a parked label does not come back onto a row that holds detections of another source too: reported with the numbers. Onto a
     part of its source it does, unless what that part shows is later or AMBIGUOUS"""
     X, Y, Z, W_ = 'J1200+1000', 'J1100+1000', 'J1300+1000', 'J1200+1005'
     real, park = label(X, 'real', ra='180.0', dec='10.0'), X + ' (no page row, line %d)'
@@ -1480,7 +1501,7 @@ def test_a_parked_label_and_the_row_that_holds_its_detections():
         two, _ = passed(one, [row(X, B_, D1)])
         three, moved = passed(two, [row(X, B_, D1, C1)])
         assert on_rows(three)[park % n] == ('real', X, n) and [(x['id'], x['why']) for x in moved['off']] == [
-            (park % n, f'the page row {X} holds 1/2 of its detections and 2 that it did not have')], (on_rows(three), moved)
+            (park % n, f'the page row {X} holds 1/2 of its detections and 2 that other page rows showed before')], (on_rows(three), moved)
         assert any(f'{park % n} (real: the page row {X} holds 1' in x for x in journals.moved_text(moved)), journals.moved_text(moved)
         return three
     three = parked([real, label(Y, 'FP')], 1)
@@ -1497,11 +1518,32 @@ def test_a_parked_label_and_the_row_that_holds_its_detections():
     # and no parked label settles, or is added to, rows that disagree
     back, moved = passed(parked([label(Y, 'FP'), label(Z, 'uncertain'), real], 3), [row(W_, C1)])
     assert ambiguous(back) == {W_: ['FP', 'uncertain']} and [x['id'] for x in moved['off']] == [park % 3], (ambiguous(back), moved)
-    # a part of its source with a detection of a new night is not all of its own either
+    # its source again, all of it or a part, with a detection that no version has shown before: a new night takes no label away
     one = served_first([row(X, C1, C2), row(Y, B_)], {JV: [real]})
     two, _ = passed(one, [row(X, B_)])
-    last, moved = passed(two, [row(W_, C1, C2, D1)])
-    assert on_rows(last) == {park % 1: ('real', X, 1)} and 'holds 2/2 of its detections and 1 that' in moved['off'][0]['why'], moved
+    for back_, n in ((row(W_, C1, C2, D1), 2), (row(W_, C1, D1), 1)):
+        last, moved = passed(two, [back_])
+        assert on_rows(last) == {W_: ('real', X, 1)} and not moved['off'] and GS._latest_state(f'{last}/{JV}/judgements.jsonl')[W_][
+            'shared_detections'] == f'{park % 1}:{n}/2', (on_rows(last), moved)
+    # ... but one that another source showed, in the version served or in an earlier one, does
+    for back_ in (row(W_, C1, C2, B_), row(W_, C1, C2, D1, B_)):
+        last, moved = passed(two, [back_])
+        assert on_rows(last)[park % 1] == ('real', X, 1) and W_ not in on_rows(last) and moved['off'][0]['why'] == (
+            f'the page row {W_} holds 2/2 of its detections and 1 that other page rows showed before'), (on_rows(last), moved)
+    three, _ = passed(two, [row('J1500+1000', D2)])
+    last, moved = passed(three, [row(W_, C1, C2, B_)])
+    assert on_rows(last) == {park % 1: ('real', X, 1)} and 'and 1 that other page rows showed before' in moved['off'][0]['why'], moved
+
+
+def test_a_source_that_comes_back_under_its_own_name():
+    """a source that left and is back with its detections and one of a new night shows its label again, under its own old name too"""
+    X, Y = 'J1300+1000', 'J1100+1000'
+    one = served_first([row(X, D1, D2, D3), row(Y, B_)], {JV: [label(X, 'real', ra='195.0', dec='10.0')]})
+    two, moved = passed(one, [row(Y, B_)])
+    assert on_rows(two) == {X: ('real', None, None)} and [x['row'] for x in moved['lost']] == [X], (on_rows(two), moved)
+    for name in (X, 'J1300+1001'):
+        new, moved = passed(two, [row(Y, B_), row(name, D1, D2, D3, det(9, 195.0, night='2025-01-09'))])
+        assert {k: v[0] for k, v in on_rows(new).items()} == {name: 'real'} and not moved['off'] + moved['lost'], (on_rows(new), moved)
 
 
 def test_labels_without_a_row_that_disagree():
@@ -1576,20 +1618,25 @@ def test_rows_that_became_one():
 
 
 def test_a_real_label_without_a_row():
-    """a label of real type whose row has no successor refuses, by name, unless the removal of the row is approved and the label was
-    there when that was asked; one of another type, and one that had no row before, are reported"""
+    """a label "real" whose row has no successor refuses, by name, unless it is approved and was there when that was asked; one of
+    another verdict, lean-real and probably-real too, and one that had no row before, are reported"""
     old = version('Run_P3SX', WAS, {JV: [label('J1000+1000', 'real'), label('J1100+1000', 'FP'), label('J1700+1000', 'lean-real')]})
     new, moved = passed(old, NOW[2:])
     why = journals.moved_refusals(moved, ())
     assert len(why) == 1 and why[0].startswith(f'J1000+1000 (real, {JV}): no page row'), why
-    ok = {'V/23MHz:J1000+1000': 'R-TEST'}
+    ok = {f'{JV}:J1000+1000': ('R-TEST', None)}
     assert not journals.moved_refusals(moved, ok) and not journals.moved_refusals(moved, ok, known=moved)
-    assert journals.moved_refusals(moved, {'V/23MHz:J1100+1000': 'R-TEST'}) == why
+    for other in ('V/23MHz:J1000+1000', f'{JV}:J1100+1000', 'judgements_I:J1000+1000'):
+        assert journals.moved_refusals(moved, {other: ('R-TEST', None)}) == why, other
     late = journals.moved_refusals(moved, ok, known=dict(moved, lost=[]))
     assert len(late) == 1 and 'approved before this label was given' in late[0], late
     text = '\n'.join(journals.moved_text(moved))
     assert '1 of rows that leave the pages: 1 FP; J1100+1000' in text, text
     assert '1 shown by no page row before either: 1 lean-real; J1700+1000 (lean-real)' in text, text
+    for conf in SOFT:
+        _new, moved = passed(version('Run_P3SX', WAS, {JV: [label('J1000+1000', conf)]}), NOW[2:])
+        assert not moved['lost'] and not journals.moved_refusals(moved, ()) and f'1 of rows that leave the pages: 1 {conf}; J1000+1000 ({conf})' \
+            in '\n'.join(journals.moved_text(moved)), (conf, moved)
     os.rename(f'{old}/{JV}', f'{old}/judgements_other')
     try:
         journals.moved_labels(old, new, ('judgements_other',))
@@ -1815,8 +1862,8 @@ def test_readers_of_a_journal_with_a_parked_label():
     old = version('Run_P3SX', [row(X, A), row(Y, B_)], {JV: [label(X, 'real', ra='150.0', dec='10.0'), label(Y, 'FP')]})
     new, _ = passed(old, [row(X, B_), row(Y, det(9, 150.0, night='2025-01-09'))])       # Y is at the position of the parked label now
     assert park in on_rows(new), on_rows(new)
-    on, off = PL.placed(new, 'V', [f'{new}/{JV}/judgements.jsonl'], journals.deep_catalogs, journals.deep_positions)[0]
-    assert (on, off) == ([(X, 'FP', X, True)], []), (on, off)
+    on = PL.labels(new, journals.deep_catalogs, journals.deep_positions)
+    assert on == [PL.Label('V', X, 'FP', JV, X, True, None)], on
     pattern = '{run}/judgements_{S}/judgements.jsonl'
     want = {('V', park): 'real', ('V', X): 'FP'}
     assert cuts.judgements(new, pattern, ('V',)) == cuts.judged_labels(new, pattern, ('V',)) == want, cuts.judgements(new, pattern, ('V',))

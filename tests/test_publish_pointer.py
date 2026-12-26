@@ -575,7 +575,7 @@ def gate_passes(U, served_run):
     tested in tests/test_tenmin_removals.py (whose switch test runs the real one)."""
     def check(run):
         return True, 'stand-in: nothing compared'
-    check.lines = []
+    check.lines, check.record = [], {}
     return check
 
 

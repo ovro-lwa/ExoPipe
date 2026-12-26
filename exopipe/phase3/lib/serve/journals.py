@@ -132,9 +132,17 @@ def deep_positions(run, S, lines, have):
             {r.get('src_ra'), r.get('src_dec')} & {None, ''} else x for x, r in zip(lines, recs)]
 
 
+def _may_leave(label, J):
+    """the ids of the journal directory ``J`` whose label "real" may go without a page row by an approval of the configuration for the
+    run ``label`` (served_removals.label_key)"""
+    from exopipe.phase3.lib.serve import served_removals as SR
+    key = SR.label_key(J, '')
+    return {k[len(key):] for k in SR.approvals(SR.entries(), label) if k.startswith(key)}
+
+
 def deep_carry(old, U):
     """Carry the labels of the main pages of the deep run ``old`` to the run ``U`` (module text). Refusal (G18), nothing written, on
-    a journal of U that is not empty, without the new catalogs, and when a label of real type would be dropped (GS.carry_judgements).
+    a journal of U that is not empty, without the new catalogs, and when a label "real" would be dropped (GS.carry_judgements).
     Returns the report's lines, one per Stokes; the labels one by one are in carry_report.csv beside each journal."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     for S_ in ('V', 'I'):
@@ -156,7 +164,7 @@ def deep_carry(old, U):
         members = GS.page_members(dirs)
         todo.append((S_, (J, members, new, os.path.join(U, f'judgements_{S_}'), os.path.basename(U.rstrip('/'))), dict(
             carried_from_run=os.path.basename(old.rstrip('/')), lines=deep_positions(old, S_, lines, members), old_catalogs=dirs,
-            given_on=_sublst_given_on(old, S_, deep_catalogs))))
+            given_on=_sublst_given_on(old, S_, deep_catalogs), approved=_may_leave(os.path.basename(U.rstrip('/')), f'judgements_{S_}'))))
     for check in (True, False):                     # both Stokes pass before one is written
         for S_, args, kw in todo:
             try:
@@ -327,10 +335,10 @@ def _corrections(lines, conflicts, want, place, rows, run, settled=False):
 
 def _journal_stokes(J):
     """The Stokes of a deep run's journal directory. Refusal when its name gives none."""
-    from exopipe.phase3.lib.serve import tenmin_page_losses as PL
-    S = next((S for S in 'IV' for x in PL.JOURNALS if fnmatch.fnmatchcase(J, x.format(S=S))), None)
+    from exopipe.phase3.lib.serve.page_labels import JOURNALS
+    S = next((S for S in 'IV' for x in JOURNALS if fnmatch.fnmatchcase(J, x.format(S=S))), None)
     if S is None:
-        raise Refusal(f'the labels of {J}: the name of the directory gives no Stokes ({", ".join(PL.JOURNALS)}), so the page rows they '
+        raise Refusal(f'the labels of {J}: the name of the directory gives no Stokes ({", ".join(JOURNALS)}), so the page rows they '
                       f'belong to are not known')
     return S
 
@@ -473,32 +481,25 @@ def moved_labels(old, new, journal_dirs, at=None, catalogs=deep_catalogs):
     A label under an id that is no row of ``old``: when no pass has been through old's journals (_been_through) it goes with the row that
     the served-removals gate puts it on (grouping_stage._placed_judgements), where the last given counts; not when that is by the
     position alone and the row is several now, or shows a label of its own (_own_first). Without a row there it goes to the row of
-    ``new`` that rows_at finds, if that is one: by the detections it was given on, unless the row holds others too, shows a later label
-    or retraction, or is AMBIGUOUS; or by its position (at most 4 sigma away, the probability of a chance coincidence at most
-    serve.LABEL_CHANCE_MAX), a row that holds no detection of any row of old.
+    ``new`` that rows_at finds, if that is one: by the detections it was given on, unless the row shows a later label or retraction, is
+    AMBIGUOUS, or holds others too that some version has shown as another source's (_others); or by its position (at most 4 sigma away,
+    the probability of a chance coincidence at most serve.LABEL_CHANCE_MAX), a row that holds no detection of any row of old.
     A label left without a row keeps its line; if its id names a row of new, another source's, it is parked (_left).
     ``at``: the run whose journals are read (default ``new``); ``catalogs``: the function giving new's catalogue directories.
     Returns dict(given={journal: [line of old that new lacks]}, given_conflicts: those of the conflicts file, copies={journal: [record]},
-    conflicts={journal: [record]}, lost=[a label of real type that needs an approval to go without a row: its row of ``old`` has none in
-    ``new``, or shows a label of its own that is of no real type], off=[any other label without a row], parts=[a label of real type whose
-    source is several rows of ``new``, _Pages.split], ids={the key of an approval (served_removals.label_key) of every id that the journals
-    name}); lost and off dict(journal, id, label, row, keys: those of an approval, why)."""
+    conflicts={journal: [record]}, lost=[a label "real" that a row of ``old`` shows, alone or among others, and whose row has none in
+    ``new``: it needs an approval, moved_refusals], off=[any other label without a row], parts=[a label of real type whose source is
+    several rows of ``new``, _Pages.split]); lost and off dict(journal, id, label, row, why)."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
-    from exopipe.phase3.lib.serve import retired, served_removals as SR
     out, pages, through = _nothing(), {}, _been_through(old)
+    served = functools.lru_cache(None)(lambda S: [_Pages(v, S) for v in [old, *_sublst_earlier(old, later=True)]])
     for J in journal_dirs:
         (theirs, theirs_c), (lines, conflicts) = _files(old, J), _files(at or new, J)
         if not _of_sources((theirs, theirs_c)):
             continue
         S = _journal_stokes(J)
-        out['ids'] |= {SR.label_key(J, json.loads(x).get('source_id')) for x in theirs}
-        if S not in pages:
-            keys = collections.defaultdict(list)
-            for cat, sub, _ in SR.SOURCE_DIRS:
-                for r in GS._survivor_rows(os.path.join(old, sub)).values() if retired.CATALOGS.get(cat, cat) == S else ():
-                    keys[GS._page_id(r)].append(SR.source_key(cat, r['band'], r['source_id']))
-            pages[S] = _Pages(old, S), _Pages(new, S, catalogs), keys
-        was, now, keys = pages[S]
+        pages[S] = pages.get(S) or (_Pages(old, S), _Pages(new, S, catalogs))
+        was, now = pages[S]
         given, given_c = _lacks(J, theirs, lines), _lacks(J, theirs_c, conflicts)
         lines, conflicts = lines + given, conflicts + given_c
         shown, placed, given_on = _states(theirs, theirs_c, was.place), deep_positions(old, S, theirs, was.rows), _deep_given_on(old, S, J)
@@ -526,9 +527,9 @@ def moved_labels(old, new, journal_dirs, at=None, catalogs=deep_catalogs):
             if len(where) != 1:                            # nowhere, or rows that could each be its source's: reported
                 continue
             pg, held = where[0]['position_row'], where[0]['row_detections']
-            more = len(now.rows[pg]) - len(now.known(pg, dets[s0])) if held else 0
-            if more:                                       # that row may be another source's as well
-                why[s0] = f'the page row {pg} holds {held} of its detections and {more} that it did not have'
+            others = _others(now, pg, dets[s0], served(S)) if held else []
+            if others:                                     # that row may be another source's as well
+                why[s0] = f'the page row {pg} holds {held} of its detections and {len(others)} that other page rows showed before'
             elif where[0]['position_test'] != 'one source' and not was.holding(now.rows[pg]) if not held else not any(
                     shown[row].verdicts or shown[row].since > shown[s0].since for row in rows_of.get(pg, ())):
                 back[s0] = pg, held and f'{s0}:{held}'
@@ -543,17 +544,15 @@ def moved_labels(old, new, journal_dirs, at=None, catalogs=deep_catalogs):
                 out['parts'] += now.split(J, s0, shown[s0], was.rows.get(s0) or dets.get(s0, ()), want)
         for s0 in sorted((s0 for s0, x in shown.items() if not to.get(s0) and not _taken_back(x)), key=lambda s0: (s0 in was.rows, s0)):
             said, row = _kinds(shown[s0]), s0 if s0 in was.rows else row_of.get(s0, '')
-            x = dict(journal=J, id=json.loads(shown[s0].line)['source_id'] if (row or s0 in apart) and shown[s0].line else s0, row=row,
-                     keys=keys.get(row, []), label='|'.join(said), why=why.get(s0, ''))
-            asks = row and set(said) & set(GS.REAL_VERDICTS)
             if row:
-                x['why'] = f'no page row of the new version holds a detection of its page row {row}'
+                why[s0] = f'no page row of the new version holds a detection of its page row {row}'
             elif s0 in apart:
                 beside, own = apart[s0][0], _kinds(apart[s0][1])
-                x.update(keys=[SR.label_key(J, x['id'])], why=f'it lies at the position of the page row {beside}, which shows '
-                         + (f'its own label {"|".join(own)}' if own else 'nothing, its own label was taken back later'))
-                asks = set(said) & set(GS.REAL_VERDICTS) and not set(own) & set(GS.REAL_VERDICTS)
-            out['lost' if asks else 'off'].append(x)
+                why[s0] = f'it lies at the position of the page row {beside}, which shows ' + (
+                    f'its own label {"|".join(own)}' if own else 'nothing, its own label was taken back later')
+            out['lost' if row and 'real' in said else 'off'].append(dict(
+                journal=J, id=json.loads(shown[s0].line)['source_id'] if (row or s0 in apart) and shown[s0].line else s0, row=row,
+                label='|'.join(said), why=why.get(s0, '')))
             _left(want, place, s0, shown[s0], label.get(s0), lines, now.rows)
         copies, records = _corrections(lines, conflicts, _once(want, now.rows), place, now.rows, os.path.basename(new.rstrip('/')))
         for k, x in (('given', given), ('given_conflicts', given_c), ('copies', copies), ('conflicts', records)):
@@ -562,7 +561,14 @@ def moved_labels(old, new, journal_dirs, at=None, catalogs=deep_catalogs):
 
 
 def _nothing():
-    return dict(given={}, given_conflicts={}, copies={}, conflicts={}, lost=[], off=[], parts=[], ids=set())
+    return dict(given={}, given_conflicts={}, copies={}, conflicts={}, lost=[], off=[], parts=[])
+
+
+def _others(now, pg, dets, served):
+    """the detections of the page row ``pg`` of ``now`` (_Pages) beyond the label's own ``dets`` that one of the versions ``served``
+    ([_Pages]) showed on a page row without any of ``dets``: another source's. One that no version has shown yet is none."""
+    more = [d for d in now.rows[pg] if d not in now.known(pg, dets)]
+    return [d for d in more if any(set(v.parts([d])) - set(v.parts(dets)) for v in served)]
 
 
 def returned_labels(run, served, journal_dirs):
@@ -634,7 +640,7 @@ def returned_labels(run, served, journal_dirs):
             if any(pg in want and _shown_in([want[pg]], x) for pg in at):              # not replaced on a version served later
                 out['parts'] += now.split(J, row, x, dets, want)
         for (s0, w), x in left.items():
-            out['off'].append(dict(journal=J, id=s0, row=s0, keys=[], label='|'.join(_kinds(x)), why=''))
+            out['off'].append(dict(journal=J, id=s0, row=s0, label='|'.join(_kinds(x)), why=''))
             _left(want, place, s0, x, lives[(s0, w)], base + given, now.rows)
         name, utc = os.path.basename(run.rstrip('/')), time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
         copies, records = _corrections(base + given, base_c + given_c, _once(want, now.rows), place, now.rows, name, settled=True)
@@ -646,32 +652,27 @@ def returned_labels(run, served, journal_dirs):
 
 
 def moved_refusals(moved, approved, known=None):
-    """[line] for each label of real type that needs an approval to go without a row (``lost`` of ``moved``, moved_labels) and has none in
-    ``approved`` {key: ruling} (served_removals.approvals): the removal of its page row, or for a label beside another the label itself
-    (served_removals.label_key). None is an approval whose ruling says that Gregg's answer is awaited, nor, with ``known`` (the
-    ``moved`` that the gate's pass saw), one of a label that was not there then: given since, it was not weighed by it. Each such label
-    gets the word for its state, ``approval``. Also a line for each approval of a label whose id no journal names."""
-    from exopipe.phase3.lib.serve import served_removals as SR
-    from exopipe.phase3.lib.serve import tenmin_page_losses as PL
-    seen = None if known is None else {(x['journal'], x['id'], x['label']) for x in known['lost']}
-    approved, bad = dict(approved or ()), []
+    """[line] for each label "real" whose page row the new version does not have (``lost`` of ``moved``, moved_labels) and that no entry
+    of ``approved`` (served_removals.approvals) names by its journal directory and page row (served_removals.label_key). With ``known``
+    (the ``moved`` that the seal's check saw) an entry does not count for a label that was not there then: it was given since. Each such
+    label gets the word for its state, ``approval``."""
+    from exopipe.phase3.lib.serve.served_removals import label_key
+    seen, bad = None if known is None else {(x['journal'], x['id'], x['label']) for x in known['lost']}, []
     for x in moved['lost']:
-        rulings = sorted({approved[k] for k in x['keys'] if k in approved})
+        key = label_key(x['journal'], x['row'])
         new = seen is not None and (x['journal'], x['id'], x['label']) not in seen
-        x['approval'] = ('not approved' if not rulings else "waits for Gregg's answer" if PL.AWAITING in rulings else
-                         'approved before this label was given' if new else f'approved to leave ({", ".join(rulings)})')
-        if not rulings or PL.AWAITING in rulings or new:
-            bad.append(f'{x["id"]} ({x["label"]}, {x["journal"]}): {x["why"]}: {x["approval"]}'
-                       + (f' (the key of an approval: {x["keys"][0]})' if not x['row'] and not rulings else ''))
-    return bad + [f'{k} ({approved[k]}): an approval of a label that no journal has, mistyped'
-                  for k in sorted(approved) if SR.is_label_key(k) and k not in moved['ids']]
+        x['approval'] = ('not approved' if key not in approved else 'approved before this label was given' if new else
+                         f'approved to leave ({approved[key][0]})')
+        if key not in approved or new:
+            bad.append(f'{x["id"]} ({x["label"]}, {x["journal"]}): {x["why"]}: {x["approval"]} (the key of an approval: {key})')
+    return bad
 
 
 def moved_text(moved, back=False):
     """[line] of what moved_labels found (``back``: returned_labels), one or more a journal: how many labels go to a row of another name,
     how many ids say nothing any more, and by name those of real type, every other page row that holds detections of the source of one,
-    the labels that have no row and the rows that become AMBIGUOUS. What of the labels of real type without a row is approved it says
-    once moved_refusals has asked."""
+    the labels that have no row and the rows that become AMBIGUOUS. What of the labels "real" without a row is approved it says once
+    moved_refusals has asked."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
 
     def kinds(xs):
@@ -907,11 +908,12 @@ def sublst_carry_journals(src_run, B, snapshot=None, maps=None):
     carry_judgements; production's carry report beside each journal: carried, CONFLICT - not carried, reached no new
     detection), with the unsettled conflicts beside it - also when the journal itself is empty. A judgement whose id is no
     page row of src_run is placed on one first, by the detections it was given on (_sublst_given_on) or its stored position, and
-    a real-type one that would be dropped refuses (its ``old_catalogs``). ``snapshot``: the journals' lines read under the
+    one "real" that would be dropped refuses (its ``old_catalogs``). ``snapshot``: the journals' lines read under the
     journal locks (sublst_journal_snapshot; default: read here); ``maps``: sublst_carry_maps(src_run, B) (default: loaded
     here). Returns ({journal: counts}, {journal: number of source lines carried}) - the second is where sublst_carry_between
     starts."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.serve import served_removals as SR
     out, marks, cache = {}, {}, dict(maps or {})
     for J in _S().SUBLST_JOURNALS:
         os.makedirs(os.path.join(B, J), exist_ok=True)
@@ -929,7 +931,8 @@ def sublst_carry_journals(src_run, B, snapshot=None, maps=None):
             out[J] = GS.carry_judgements(a, cache[S][0], cache[S][1], os.path.join(B, J), os.path.basename(B.rstrip('/')),
                                          carried_from_run=os.path.basename(src_run.rstrip('/')), lines=lines,
                                          old_catalogs=_sublst_old_catalogs(src_run, S),
-                                         explain=_sublst_why_left(src_run, B, S), given_on=_sublst_given_on(src_run, S))
+                                         explain=_sublst_why_left(src_run, B, S), given_on=_sublst_given_on(src_run, S),
+                                         approved=_may_leave(SR.TENMIN, J))
         except GS.StageRefusal as e:
             raise Refusal(f'G18 design-B journal carry {J}: {e}') from None
         marks[J] = len(lines)
@@ -944,9 +947,10 @@ def sublst_carry_between(P, U, marks, maps=None, check=False):
     carry_judgements(append=True), which also carries the unsettled conflicts of P's conflicts file: a journal without new
     lines is therefore skipped only when that file is empty too (a conflict U already holds is not written twice). ``maps``:
     sublst_carry_maps(P, U's version) loaded before the journal locks (default: loaded here, only for a journal that is
-    carried). ``check``: write nothing; Refusal when one of those lines leaves a real-type label that reaches no page row of
+    carried). ``check``: write nothing; Refusal when one of those lines leaves a label "real" that reaches no page row of
     U (the switch asks this before it switches, under the same locks). Returns {journal: counts}."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.serve import served_removals as SR
     out, maps = {}, dict(maps or {})
     for J in _S().SUBLST_JOURNALS:
         a = os.path.join(P, J, 'judgements.jsonl')
@@ -961,7 +965,8 @@ def sublst_carry_between(P, U, marks, maps=None, check=False):
             out[J] = GS.carry_judgements(a, maps[S][0], maps[S][1], os.path.join(U, J),
                                          os.path.basename(U.rstrip('/')), carried_from_run=os.path.basename(P.rstrip('/')),
                                          lines=lines, append=True, since=since, old_catalogs=_sublst_old_catalogs(P, S),
-                                         check=check, explain=_sublst_why_left(P, U, S), given_on=_sublst_given_on(P, S))
+                                         check=check, explain=_sublst_why_left(P, U, S), given_on=_sublst_given_on(P, S),
+                                         approved=_may_leave(SR.TENMIN, J))
         except GS.StageRefusal as e:
             raise Refusal(f'G18 design-B journal carry {J}: {e}') from None
     return out
@@ -1010,11 +1015,11 @@ def place_posted(P, R, since, journals):
     line keeps its text when that row has the same id, else it takes the row's id and says where it comes from. A label that
     reaches no row of R, or several, is not placed: its line is kept in R's journal when its id is no page row of R (it shows
     on no page, and the next build's carry looks for its row by position), else only in the report, for there it would show on
-    another source. Several page rows of P can be one row of R, which shows one label: verdicts that differ, a real-type one
-    among them (carried to P or given there), are not placed for the later to replace the other, they are reported as
+    another source. Several page rows of P can be one row of R, which shows one label: verdicts that differ, "real" among
+    them (carried to P or given there), are not placed for the later to replace the other, they are reported as
     unplaced; and a retraction on one of those pages takes no label of another away.
     Returns ({journal: {line: the line R gets, or None}}, {journal: {page id: dict(label, rows, lines not kept)} of those not
-    simply kept}, [the real-type labels among the unplaced ones, in words]). A detection both pages hold can lie far from the
+    simply kept}, [the labels "real" among the unplaced ones, in words]). A detection both pages hold can lie far from the
     position either page shows: a label that lands on a row more than APART_ARCMIN from its page is in the report, whatever its
     id, with ``apart``: dict(label_at, row_at: the two positions, RA and Dec in deg; arcmin; detections: those they share, []
     when the row was found by position)."""
@@ -1080,10 +1085,10 @@ def place_posted(P, R, since, journals):
             report.setdefault(J, {})[s0] = dict(label=label, rows=rows[s0], lines=[x for x, r in recs.items()
                                                                                   if r.get('source_id') == s0 and not out[J][x]],
                                                  **({'apart': apart[s0]} if s0 in apart else {}))
-            if beside[s0] and held[s0] and len(said) > 1 and said & set(GS.REAL_VERDICTS):
+            if beside[s0] and held[s0] and len(said) > 1 and 'real' in said:
                 lost.append(f'{s0} ({label}) of {path}: the page row {rows[s0][0]}, with another label than '
                             + ', '.join(f'{s} ({label_of[s]})' for s in beside[s0]))
-            if len(rows[s0]) != 1 and any(v.get('judge_confidence') in GS.REAL_VERDICTS for v in held[s0]):
+            if len(rows[s0]) != 1 and any(v.get('judge_confidence') == 'real' for v in held[s0]):
                 lost.append(f'{s0} ({label}) of {path}: ' + (f'{len(rows[s0])} page rows ({", ".join(rows[s0])})' if rows[s0]
                                                              else 'no page row'))
     return out, report, lost

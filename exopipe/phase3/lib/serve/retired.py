@@ -19,21 +19,11 @@ runs no multiples fork (lib/catalog/deep_chain._fork_one), so a deep publish tha
 
 THE FORMER MULTIPLES CHAIN is the retired page AND one of the two samples of the main page: its "multiples chain" sample read
 the same queue and view (serve.PAGES mchain_queue, mchain_catalog) beside the page's own catalog, the "main chain". So a
-source of the fork that the new main page does not show leaves the main page as well as the retired page, and none moves to
-the main page: it was there. What a reader loses of it is judged for the served-removals gate (split; served_removals.assess),
-each source of the fork once: the fork's tier catalog and the pages' view of it hold the same source under two keys (united). A
-main page SHOWS a source of its catalog that its queue names (Shown). By its detections (classify):
-  'main'    a source that the main page of its Stokes shows in the same band holds at least one of them: it stays, under that
-            source's name, whatever its own was (a source without a recorded detection: under its own name). A detection of it
-            that no source on the page holds is a LOST DETECTION: at serve.DEEP_RETIRED_SNR_FLOOR (7 sigma) or more, or without
-            a measured S/N, the gate refuses it as a row until an approval names its cand_id; below, it leaves by the ruling.
-  'below'   none is on the page, and every one is below the floor: Gregg's "dropping <7-sigma is fine". Not refused.
-  'other'   none is on the page, and one is at the floor or above, or has no measured S/N: the gate refuses the source until an
-            approval names it.
-Every renamed source, every lost detection and every source that leaves is named in the gate's report (report), which also
-counts the rows of the served main pages, of both samples, that stay and that leave (page_rows: a row is one identity over its
-bands), and an old link is answered with where its source was when the page was retired (placements, registry_pages), from the
-same judgement.
+detection that only the fork showed leaves the main page as well as the retired page, and none moves to the main page: it was
+there. The served-removals gate judges it as shown by the main page (served_removals.Pages); one below
+serve.DEEP_RETIRED_SNR_FLOOR (7 sigma) leaves by this rule, Gregg's "dropping <7-sigma is fine" (served_removals.deep_causes). An
+old link is answered with where its source was when the page was retired (placements, registry_pages): a main page SHOWS a source
+of its catalog that its queue names (Shown), and the link names each one that holds a detection of the old source.
 
 THE WAY BACK is two commands, printed by the publish (rollback): `serve --tier deep --run <run> --switch-to <version id>`
 (deep.switch_to) names the version served before again, with the labels posted since then, and `--stages restore-pages`
@@ -300,152 +290,6 @@ def placements(before, pos, state):
         s['bands'][band] = now.placement(ST, band, sid, u['members'])
         if 'ra' not in s and (ST, band, sid) in pos:
             s['ra'], s['dec'] = pos[(ST, band, sid)]
-    return out
-
-
-def page_rows(served, now):
-    """{Stokes: {sample: [rows that stay, rows that leave]}} of the served main pages (read_state) over both their samples
-    (module text): a row is one identity over its bands (without an identity: its name), in the sample 'main', 'multiples' or
-    'both'; it stays when the new main pages ``now`` (Shown) show one of its detections."""
-    out = {}
-    for ST in STOKES:
-        rows = {}
-        for sample, cat, name in (('main', ST, f'queue_p3s3_{ST}.txt'), ('multiples', f'{ST}_multi', f'queue_p3s3_{ST}_multi.txt')):
-            named = served['queues'].get(name, ())
-            for (c, band, sid), s in served['sources'].items():
-                if c == cat and (sid, band) in named:
-                    r = rows.setdefault(s['identity'] or sid, [set(), False])
-                    r[0].add(sample)
-                    r[1] = r[1] or bool(now.names(ST, band, sid, s['members']))
-        out[ST] = {k: [0, 0] for k in ('both', 'main', 'multiples')}
-        for samples, stays in rows.values():
-            out[ST]['both' if len(samples) > 1 else min(samples)][0 if stays else 1] += 1
-    return out
-
-
-def _at_floor(snr, floor):
-    """True for a detection the ruling does not drop: at the floor or above, or without a measured S/N."""
-    return snr is None or abs(snr) >= floor
-
-
-def _sigma(v):
-    return 'no S/N' if v is None else f'{v:+.2f} sigma'
-
-
-def _named(u):
-    """The detections of ``u`` (united) with their S/N."""
-    return ', '.join(f'{m} {_sigma(u["snr"].get(m))}' for m in sorted(u['members'])) or 'no recorded detection'
-
-
-def classify(key, u, now, floor):
-    """('main' | 'below' | 'other', its names on the page, words) of the fork's source ``key`` ((Stokes, band, source_id):
-    ``u`` of united) on the main pages ``now`` (Shown): module text."""
-    names = now.names(*key, u['members'])
-    vals = [u['snr'].get(c) for c in u['members']]
-    known = [abs(v) for v in vals if v is not None]
-    words = (f'{len(vals)} detections' + (f', highest |S/N| {max(known):.2f}' if known else '')
-             + (f', {len(vals) - len(known)} without an S/N' if len(known) < len(vals) else ''))
-    if names:
-        return 'main', names, words
-    if key in now.sources:
-        words += f'; the page\'s source of the name {key[2]} holds none of them'
-    return 'below' if vals and not any(_at_floor(v, floor) for v in vals) else 'other', names, words
-
-
-def split(result, served, new):
-    """Judge the losses of the retired pages in ``result`` (served_removals.compare) by the module text, each source of the
-    fork once (united; its other keys under 'also': an approval of any of them approves it):
-    - 'sources' keeps the fork's sources of 'other'; 'queues' the chain entries of such a source, and the entry of a source
-      that is served nowhere and that the new page does not name;
-    - 'rows' refuses, beside the lost rows of served_removals.ROW_FILES, each lost detection of a source of 'main' at the
-      floor or above (or without an S/N), whether only the fork showed it, the served catalog had removed it before, or the
-      new catalog holds it in no source on the page: its value is the fork's catalog directories that showed it;
-    - 'n_sources' counts each source once; a source of 'other' says under 'why' which detections the chain showed, and the
-      ones of them that the new catalog holds in no source on the page;
-    - result['retired'] = {'main', 'below', 'other': [{'key', 'keys' (that one and its others), 'words', 'page', 'names'}],
-      'lost': [{'cand_id', 'snr', 'key', 'band', 'names', 'how', 'refused'}] (the detections of a source of 'main' or 'below'
-      that no source on the page holds), 'n_chain': sources of 'main' in the multiples chain, 'queues': entries covered,
-      'rows': page_rows}."""
-    from exopipe.phase3.lib.serve import served_removals as SR
-    S = _CFG().serve
-    floor, now, old = S.DEEP_RETIRED_SNR_FLOOR, Shown(new), united(served['sources'])
-    subdir = {cat: sub for cat, sub, _ in SR.SOURCE_DIRS}
-    rows, in_new, was = result['rows'], new['rows']['master_catalog.csv'], served['rows']['master_catalog.csv']
-    lost, fork = {s['key']: s for s in result['sources']}, {subdir[c] for c in CATALOGS}
-    for m in [m for m, files in rows.items() if set(files) <= fork]:
-        del rows[m]                                     # compare: only the fork showed it - judged below, with its source
-    got = {'main': [], 'below': [], 'other': [], 'lost': [], 'n_chain': 0, 'queues': 0, 'rows': page_rows(served, now)}
-    kind, keys, gone, sources = {}, {}, [], [s for s in result['sources'] if s['catalog'] not in CATALOGS]
-    for (ST, band, sid), u in sorted(old.items()):
-        ks = [SR.source_key(c, band, sid) for c in u['cats']]
-        k, names, words = classify((ST, band, sid), u, now, floor)
-        kind[(ST, band, sid)] = k
-        keys.update(dict.fromkeys(ks, ks))
-        got[k].append({'key': ks[0], 'keys': ks, 'words': words, 'page': f'p{S.PAGES[("deep", ST)]["port"]}', 'names': names})
-        got['n_chain'] += any((n, band) in now.chain[ST] for n in names)
-        if k == 'other':
-            ls, held = [lost[x] for x in ks], sorted(u['members'] & in_new)
-            sources.append(dict(ls[0], also=ks[1:], members=sorted(u['members']),
-                                members_gone=sorted(set().union(*(x['members_gone'] for x in ls))),
-                                why=f'the former multiples chain showed {_named(u)} ({words})'
-                                    + (f'; the new catalog holds {", ".join(held)}, in no source on the page' if held else '')))
-            continue
-        for m in sorted(m for m in u['members'] if (ST, band, m) not in now.by):
-            if k == 'main' and _at_floor(u['snr'].get(m), floor) and m not in rows:
-                rows[m] = [subdir[c] for c in u['cats']]
-            gone.append({'cand_id': m, 'snr': u['snr'].get(m), 'key': ks[0], 'band': band, 'names': names, 'how':
-                         'the new catalog holds it, in no source on the page' if m in in_new else
-                         'its row left the catalog' if m in was else
-                         'removed from the served catalog before' if m in served.get('removed', ()) else
-                         'only the former multiples chain showed it'})
-    got['lost'] = [dict(x, refused=x['cand_id'] in rows) for x in gone]
-    result['removed_before'] = {m: ks for m, ks in result['removed_before'].items() if m not in rows}
-    result['n_source_only'] = SR._source_only(rows)
-    queues = []
-    for q in result['queues']:
-        cat, band, sid = SR.key_parts(q['key'])
-        k = kind.get((CATALOGS.get(cat), band, sid))
-        if cat not in CATALOGS or k == 'other' or (k is None and (sid, band) not in now.page[CATALOGS[cat]]):
-            queues.append(dict(q, also=keys.get(q['key'], [q['key']])[1:]))
-        else:
-            got['queues'] += 1                          # its page left; the source is on the main page, or the ruling covers it
-    result['sources'], result['queues'], result['retired'] = sources, queues, got
-    result['n_sources'] -= sum(len(u['cats']) - 1 for u in old.values())
-    return result
-
-
-def report(got):
-    """The lines of served_removals.report for result['retired'] (split): the counts by source and by page row, then by name
-    every renamed source, every lost detection and every source that leaves by the ruling (those of 'other' are named with the
-    lost sources)."""
-    if not got:
-        return []
-    floor = _CFG().serve.DEEP_RETIRED_SNR_FLOOR
-    n = {k: len(got[k]) for k in ('main', 'below', 'other')}
-    lost = [x for x in got['lost'] if x['names']]
-    high = sum(x['refused'] for x in lost)
-    renamed = [x for x in got['main'] if x['names'] != [x['key'].split(':', 1)[1]]]
-    out = [f'  former multiples chain (the retired pages, and the "multiples chain" sample of the main pages before this '
-           f'version): {sum(n.values())} sources, each counted once per Stokes, band and name; {n["main"]} '
-           f'stay on the main pages ({got["n_chain"]} of them in the multiples chain sample, {n["main"] - got["n_chain"]} '
-           f'outside it; {len(renamed)} under another name); {n["below"]} leave with every detection below {floor:g} sigma '
-           f'(Gregg 2026-10-27: "dropping <7-sigma is fine"); {n["other"]} leave with one at {floor:g} sigma or more, or '
-           f'without an S/N (refused unless approved); {got["queues"]} entries of the former multiples queues covered with them',
-           f'  of the {n["main"]} sources that stay, {len({x["key"] for x in lost})} lose {len(lost)} detections: {high} '
-           f'refused unless approved ({floor:g} sigma or more, without an S/N, or a lost catalog row) and {len(lost) - high} '
-           f'below {floor:g} sigma, which leave by the ruling']
-    for ST, rows in got['rows'].items():
-        stay, leave = map(sum, zip(*rows.values()))
-        out.append(f'  page p{_CFG().serve.PAGES[("deep", ST)]["port"]}, its rows (one per identity over its bands, both samples '
-                   f'of the served page): {stay + leave}; {stay} stay (one of their detections is on the new page) and {leave} '
-                   'leave; ' + ', '.join('{}: {} stay, {} leave'.format(w, *rows[k]) for k, w in (
-                       ('both', 'in both samples'), ('main', 'main chain only'), ('multiples', 'multiples chain only'))))
-    out += [f'  former multiples chain, renamed: {x["key"]} is on page {x["page"]} as {", ".join(x["names"])}' for x in renamed]
-    out += [f'  former multiples chain, lost detection: {x["cand_id"]} ({_sigma(x["snr"])}, {x["band"]}) of {x["key"]}'
-            + (f', on the page as {", ".join(x["names"])}' if x['names'] else '') + f': {x["how"]}; '
-            + ('refused unless approved' if x['refused'] else f'below {floor:g} sigma, leaves by the ruling')
-            for x in got['lost']]
-    out += [f'  former multiples chain, below {floor:g} sigma: {x["key"]} leaves ({x["words"]})' for x in got['below']]
     return out
 
 
