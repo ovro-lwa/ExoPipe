@@ -1209,6 +1209,13 @@ def test_lists_of_one_build():
         for at in (cat, run) if n == 'rejected.csv' else (cat,):
             write(f'{at}/{n}', open(f'{at}/{n}').read() + '\n')
         said(f'{n} is not the file that its stage')
+        world()                                                          # another byte, the same size and time
+        for at in (cat, run) if n == 'rejected.csv' else (cat,):
+            text, t = open(f'{at}/{n}').read(), os.stat(f'{at}/{n}')
+            write(f'{at}/{n}', text[:-2] + '#' + text[-1:])
+            os.utime(f'{at}/{n}', ns=(t.st_atime_ns, t.st_mtime_ns))
+            assert os.stat(f'{at}/{n}')[6:9:2] == t[6:9:2] and open(f'{at}/{n}').read() != text, n
+        said(f'{n} is not the file that its stage')
     for n in lists:
         world()
         os.remove(f'{cat}/{n}')
