@@ -227,6 +227,15 @@ def _exclusions(item, d, own, pop):
     return out, own, {i: dict(e, excluded=_excluded(i, e['subbands'], now)) for i, e in pop.items()}, late
 
 
+def _left_out(h, source, status):
+    """The subbands that a refit leaves out; each with what is wrong with it where these are bad subbands."""
+    from exopipe.phase1 import diffractive_scale as ds
+    from exopipe.phase3.lib.peelqa import stages
+    if status != ds.MEASURED_GOOD:
+        return ', '.join(h['subbands_left_out'][source])
+    return ', '.join(f'{", ".join(bands)} ({why})' for bands, why in stages.by_reason(h['left_out_reasons'][source]))
+
+
 def _span(bands):
     return f'{bands[0][:-len("MHz")]}-{bands[-1][:-len("MHz")]} MHz'
 
@@ -243,10 +252,13 @@ def _values(item, rec, pop, CFG):
     if x40:
         out.append(_limit_text(x40, d))
     elif d['refit']:
-        left = '; '.join(f'{", ".join(b)} for {n}' for n, b in h['subbands_left_out'].items() if b)
+        left = '; '.join(f'{_left_out(h, n, d["status"])} for {n}' for n, b in h['subbands_left_out'].items() if b)
         out.append(f'<b>This is a refit</b>: {_quote(d["status"])}. The fit leaves out {_quote(left)}.')
     else:
         out.append(f'Status: {_quote(d["status_text"])}.')
+    far = d.get('outer_antennas_missing')                       # (an older record has no such key)
+    if far:
+        out.append(f'The outer antennas are missing at {esc(", ".join(far))}: the longest baselines there are {max(far.values()):.0f} m.')
     if not h['fit']:
         rec_file = next((p['file'] for p in d['products'] if p['class'] == 'peelqa_diffscale_record'), '')
         out.append(f'The reasons for each source are in <code>{esc(rec_file)}</code>.')
@@ -260,7 +272,7 @@ def _values(item, rec, pop, CFG):
     def lim(r):
         return x40 if r[0] == 'above_40MHz' else None
     if d['refit']:
-        titles['above_40MHz'] += ' (refit without the highest)'
+        titles['above_40MHz'] += f' (refit without the {"bad" if d["status"] == ds.MEASURED_GOOD else "highest"})'
     tab = table([('fit', lambda r: esc(titles[r[0]])), ('sources', lambda r: esc(', '.join(r[2] or [])) or '&ndash;'),
                  ('diffractive scale, 60 MHz (m)', lambda r: _scale(r[1], 60, lim(r))),
                  ('diffractive scale, 150 MHz (m)', lambda r: _scale(r[1], 150, lim(r))),

@@ -248,6 +248,7 @@ def test_an_hour_with_four_subbands_missing():
         tool = json.load(f)
     assert d['refit'] is True and d['status'] == tool['status'] == ds.MEASURED_CENSORED, d['status_text']
     assert d['headline'] == tool['headline'] and d['headline']['subbands_left_out'] == {'Cas A': ['78MHz', '82MHz']}
+    assert d['headline']['left_out_reasons'] == {'Cas A': dict.fromkeys(['78MHz', '82MHz'], ds.BELOW_FLOOR)} and d['outer_antennas_missing'] == {}
     assert d['all_subbands']['r_diff_60MHz_m'] is None and d['all_subbands']['status'] == ds.NO_MEASUREMENT, d['all_subbands']
     assert sorted(s['band'] for s in tool['subbands']) == sorted(BANDS)
     b = r['beam_response']
@@ -846,8 +847,17 @@ def test_the_content_tests_refuse():
                    lambda b: b['headline'].update(r_diff_60MHz_m=h['r_diff_150MHz_m'], r_diff_150MHz_m=h['r_diff_60MHz_m']),
                    lambda b: b['headline'].update(r_diff_60MHz_err_widened_jackknife_m=-1.0),
                    lambda b: b.update(status=ds.NO_MEASUREMENT), lambda b: b.update(lst='04h'),
-                   lambda b: b['headline'].update(lower_limit=LIMIT)):              # a measured hour has no limit
+                   lambda b: b['headline'].update(lower_limit=LIMIT),               # a measured hour has no limit
+                   # this hour's status names a refit without the highest subbands, 78 and 82 MHz
+                   lambda b: b.update(status=ds.MEASURED), lambda b: b['headline'].update(subbands_left_out={'Cas A': []}, left_out_reasons={'Cas A': {}}),
+                   lambda b: b['headline'].update(subbands={'Cas A': BANDS[:ds.CENSORED_MIN_SUBBANDS - 1]}),
+                   lambda b: b['headline'].update(left_out_reasons={}), lambda b: b['headline']['left_out_reasons']['Cas A'].pop('82MHz')):
         assert not record_with(change)
+
+    def bad_ones(b, n=ds.GOOD_MIN_SUBBANDS):                                        # and one without its bad subbands
+        b.update(status=ds.MEASURED_GOOD)
+        b['headline'].update(subbands={'Cas A': BANDS[:n]})
+    assert record_with(bad_ones) and not record_with(lambda b: bad_ones(b, ds.GOOD_MIN_SUBBANDS - 1))
 
     def limited(b, **x):
         b.update(status=ds.LOWER_LIMIT)
@@ -1438,6 +1448,38 @@ def test_the_email_of_an_hour_that_gives_no_measurement():
     assert 'Status: no measurement.' in html and 'The reasons for each source are in <code>diffscale_' in html, html
     assert 'The fit over all subbands gives no measurement.' in html and 'not measured (no source below 40 MHz)' in html, html
     assert _row(html, 'subbands above 40 MHz')[1:] == ['&ndash;'] * 6 and 'refit</b>' not in html, html
+
+
+def test_the_email_of_an_hour_with_bad_subbands():
+    """A value from the good subbands is told as a refit: the bad subbands are named, each with what is wrong with it, and so are the
+    subbands without the outer antennas, in an hour with a value and in one without.  It is not ranked, as the other refits."""
+    t = full_hour()
+    rec = copy.deepcopy(t.rec())
+    d = rec['diffractive_scale']
+    outer = 'outer antennas missing: no baselines of 1 km, the longest are 852 m'
+    text = 'measured, bad subbands left out (subbands above 40 MHz: Cas A 6, left out 59MHz, 78MHz, 82MHz)'
+    d['headline'].update(status=ds.MEASURED_GOOD, fit=ds.HEADLINE_FIT_GOOD, subbands_left_out={'Cas A': ['59MHz', '78MHz', '82MHz']},
+                         left_out_reasons={'Cas A': {'59MHz': ds.BELOW_FLOOR, '78MHz': outer, '82MHz': outer}})
+    d.update(status=ds.MEASURED_GOOD, status_text=text, refit=True, outer_antennas_missing={'78MHz': 852.4, '82MHz': 851.0})
+    root = tempfile.mkdtemp(dir=SCRATCH)
+    os.makedirs(os.path.join(root, LST, DATE))
+
+    def mailed():
+        with open(stages.hour_record_path(root, ITEM), 'w') as f:
+            json.dump(rec, f)
+        return _mail(root, _chain())
+    html = mailed()
+    assert ('<b>This is a refit</b>: measured, bad subbands left out. The fit leaves out 59MHz (D(1 km) is not above the noise floor), '
+            f'78MHz, 82MHz ({outer}) for Cas A.') in html, html
+    where = 'The outer antennas are missing at 78MHz, 82MHz: the longest baselines there are 852 m.'
+    assert where in html and 'beam' not in html.lower(), html
+    c = _row(html, 'subbands above 40 MHz (refit without the bad)')
+    assert c[1] == 'Cas A' and c[2].startswith(f'{d["headline"]["r_diff_60MHz_m"]:,.0f} ') and c[-1] == 'not ranked: a refit', c
+    d.update(status=ds.NO_MEASUREMENT, status_text='no measurement', refit=False)
+    d['headline'].update({k: None for k in ds.HEADLINE_VALUES}, sources=[], status=ds.NO_MEASUREMENT, fit=None, subbands={}, subbands_left_out={})
+    assert where in mailed()
+    d.pop('outer_antennas_missing')                                                 # a record of an earlier version
+    assert 'outer antennas are missing' not in mailed()
 
 
 def test_the_email_of_an_hour_with_a_lower_limit():

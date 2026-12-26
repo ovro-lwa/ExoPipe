@@ -67,9 +67,11 @@ PINNED = {
 }
 # 'module.NAME' -> (its value, the result file of the calibration that set it): values whose origin is a calibration and not a
 # ruling (the module's CALIBRATED map).  The fewest subbands of a censored hour's refit: the approved design asks for a minimum
-# set on synthetic screens and does not name the number.
+# set on synthetic screens and does not name the number.  The fewest good subbands of an hour with bad ones: Gregg's "yes" of
+# 2026-12-25 names no number, it is justified from the archive.
 PINNED_CALIBRATED = {
     "diffractive_scale.CENSORED_MIN_SUBBANDS": (7, "tests/fixtures/diffractive_scale_censored_calibration.json"),
+    "diffractive_scale.GOOD_MIN_SUBBANDS": (5, "tests/fixtures/diffractive_scale_good_subbands.json"),
 }
 # The known-bad list, list_version 2 (Gregg 2026-12-16, R-GREGG-20261216-PEEL-FLAG-TIER1-AC-HOT-BASELINES-AND-ADJACENT-ARX-
 # LINES-KNOWN-BAD-LIST-V2: "Flag the tier 1 hot baselines and the adjacent ARX lines. It's good practice."; flagged early,
