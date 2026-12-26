@@ -1221,6 +1221,13 @@ class catalog_grouping(_Section):
     # ---- operating points (ruled 2026-10-26)
     P_IDENTITY = 0.97                                     # posterior an assignment / merge needs at the identity level; B:506, :611
     U_CAP = 4.0                                           # sigma, uniform Mahalanobis cap against the leave-one-out mean (both levels); B:506
+    SAME_WINDOW_AFTER = (('10min', 'I'), ('deep', 'I'))   # RULED 2026-12-25 (Gregg: "yes to all"): the (tier, Stokes) pairs whose multiples
+                                                          # level ends with the same-window step; () = the design of 2026-10-26 alone.
+                                                          # After that level has ended, two of its groups that hold one window may join by
+                                                          # the same test (P_MULTIPLES, U_CAP), unless they hold two detections of one
+                                                          # image more than half a beam apart (lib/catalog/grouping.py, THE SAME-WINDOW
+                                                          # STEP). A change needs a regroup: an incremental run REFUSES a state made with
+                                                          # another setting
     P_MULTIPLES = {('10min', 'I'): 0.85, ('10min', 'V'): 0.85, ('deep', 'I'): 0.85,
                    ('deep', 'V'): None}                   # merge-only multiples level per (tier, Stokes); None = identity level only
                                                           # (deep V until the 3+ group acceptance is calibrated on scrambled skies); B:619
@@ -1302,6 +1309,9 @@ class catalog_grouping(_Section):
         'CDELT_DEG', 'ELEVATION_GAMMA', 'ELEVATION_FLOOR_DEG', 'DEEP_STAT_SCALE', 'DEEP_SYS_SCALE')}
     RULED['MULTIPLE_MIN'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING,
                              _THIRTEEN_ANSWERS)           # deep: the (LST, night) cell (its answer 1)
+    RULED['SAME_WINDOW_AFTER'] = ('R-GREGG-20261225-YES-TO-ALL-AND-ASK-ABOUT-RULES-NOT-SOURCES-ONLY-LABELED-REAL-IS-ASKED',
+                                  _GROUPING_RULING)       # "(4) different bands of the same 10-minute window join at P 0.85 / 4 errors
+                                                          # after the approved grouping, Stokes I only, both tiers"
     RULED['GROUPING'] = _GROUPING_RULING
     RULED['MULTIPLES_RULE'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING)
     RULED['MULTIPLES_TABLES'] = ('R-FORKED-CHAIN-V1-ON-TODAYS-DATA-CUSTOM-MULTIPLES-TABLES',
