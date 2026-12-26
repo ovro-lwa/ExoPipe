@@ -87,30 +87,30 @@
    },
    "6": {
     "D1km": {
-     "difference_68_percent": 0.02286355308547685,
-     "difference_95_percent": 0.19605145687948827,
-     "median_difference": -0.003536697852475794,
-     "median_quoted_error": 0.3150296742031307,
-     "within_quoted_error": 0.9824561403508771
+     "difference_68_percent": 0.022887623650977598,
+     "difference_95_percent": 0.20018003311467242,
+     "median_difference": -0.003566164920130597,
+     "median_quoted_error": 0.31898997830471854,
+     "within_quoted_error": 0.9821428571428571
     },
     "alpha_outside_two_sided_test": 4,
     "alphas": 70,
     "beta": {
-     "difference_68_percent": 0.014162424345348082,
-     "difference_95_percent": 0.05322765126315363,
-     "median_difference": -0.0046986900779417695,
-     "median_quoted_error": 0.061264974690662756,
-     "within_quoted_error": 0.9473684210526315
+     "difference_68_percent": 0.014234445530176955,
+     "difference_95_percent": 0.05422838091997073,
+     "median_difference": -0.004583295642776264,
+     "median_quoted_error": 0.05990819579723683,
+     "within_quoted_error": 0.9464285714285714
     },
     "hours": 60,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.028438794954679304,
-     "difference_95_percent": 0.10945338646710204,
-     "median_difference": 0.005857549594333252,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9649122807017544
+     "difference_68_percent": 0.028517844768650717,
+     "difference_95_percent": 0.1114418631614186,
+     "median_difference": 0.005732713330433816,
+     "median_quoted_error": 0.19994925160129778,
+     "within_quoted_error": 0.9642857142857143
     },
-    "same_sources_admitted": 57,
+    "same_sources_admitted": 56,
     "subsets": 60
    },
    "7": {
@@ -143,172 +143,172 @@
    },
    "8": {
     "D1km": {
-     "difference_68_percent": 0.008651801196407315,
-     "difference_95_percent": 0.022253223297548284,
-     "median_difference": -0.00394597479649152,
-     "median_quoted_error": 0.3156571028271318,
+     "difference_68_percent": 0.008424145174162945,
+     "difference_95_percent": 0.022340575085135518,
+     "median_difference": -0.003931811750457041,
+     "median_quoted_error": 0.3229502824063064,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 5,
     "alphas": 228,
     "beta": {
-     "difference_68_percent": 0.008841192417709766,
-     "difference_95_percent": 0.027071014137725932,
-     "median_difference": 0.0012069253189272988,
+     "difference_68_percent": 0.008692519336856504,
+     "difference_95_percent": 0.027255640145427848,
+     "median_difference": 0.0009833798219269774,
      "median_quoted_error": 0.05350226437240398,
-     "within_quoted_error": 0.9742268041237113
+     "within_quoted_error": 0.9735449735449735
     },
     "hours": 69,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.01304908696942704,
-     "difference_95_percent": 0.03435371573153918,
-     "median_difference": 0.0004692968454503601,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9896907216494846
+     "difference_68_percent": 0.013011393781398255,
+     "difference_95_percent": 0.03435724839997117,
+     "median_difference": 0.0006604824226918637,
+     "median_quoted_error": 0.20315733935823257,
+     "within_quoted_error": 0.9894179894179894
     },
-    "same_sources_admitted": 194,
+    "same_sources_admitted": 189,
     "subsets": 194
    },
    "9": {
     "D1km": {
-     "difference_68_percent": 0.004916110309156846,
-     "difference_95_percent": 0.02165573756412713,
+     "difference_68_percent": 0.004862450282405072,
+     "difference_95_percent": 0.021766650687569066,
      "median_difference": -0.0019381093588042879,
-     "median_quoted_error": 0.3121827966798191,
+     "median_quoted_error": 0.3136062354414749,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 2,
     "alphas": 132,
     "beta": {
-     "difference_68_percent": 0.007158934466247279,
-     "difference_95_percent": 0.018182446793501377,
-     "median_difference": 0.0015253515011017793,
+     "difference_68_percent": 0.0071443234413811115,
+     "difference_95_percent": 0.018278186814484086,
+     "median_difference": 0.0013850769168676225,
      "median_quoted_error": 0.05729730653742101,
-     "within_quoted_error": 0.9912280701754386
+     "within_quoted_error": 0.9910714285714286
     },
     "hours": 57,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.010312455719370965,
-     "difference_95_percent": 0.026533290013834646,
-     "median_difference": -0.0009665080416468509,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9912280701754386
+     "difference_68_percent": 0.010201803949164385,
+     "difference_95_percent": 0.02664183684523418,
+     "median_difference": -0.0009611184760965869,
+     "median_quoted_error": 0.20176517843336772,
+     "within_quoted_error": 0.9910714285714286
     },
-    "same_sources_admitted": 114,
+    "same_sources_admitted": 112,
     "subsets": 114
    }
   },
   "highest": {
    "3": {
     "D1km": {
-     "difference_68_percent": 0.05607682354260939,
-     "difference_95_percent": 0.7322394749113337,
-     "median_difference": -0.004268917568524905,
-     "median_quoted_error": 0.3162845314511329,
-     "within_quoted_error": 0.8461538461538461
+     "difference_68_percent": 0.05328648955922831,
+     "difference_95_percent": 0.700167462581968,
+     "median_difference": -0.0067694053719735865,
+     "median_quoted_error": 0.31961740692871965,
+     "within_quoted_error": 0.8709677419354839
     },
     "alpha_outside_two_sided_test": 11,
     "alphas": 87,
     "beta": {
-     "difference_68_percent": 0.028933434232163623,
-     "difference_95_percent": 0.2527855401518905,
-     "median_difference": -0.002644138093370607,
+     "difference_68_percent": 0.027601939689144327,
+     "difference_95_percent": 0.24088113920661292,
+     "median_difference": -0.004249341515717653,
+     "median_quoted_error": 0.05374594129387236,
+     "within_quoted_error": 0.7741935483870968
+    },
+    "hours": 73,
+    "r_diff_60MHz": {
+     "difference_68_percent": 0.06582627902589776,
+     "difference_95_percent": 0.4149441526140427,
+     "median_difference": 0.0035020122213111466,
+     "median_quoted_error": 0.20561229588140256,
+     "within_quoted_error": 0.8709677419354839
+    },
+    "same_sources_admitted": 62,
+    "subsets": 73
+   },
+   "4": {
+    "D1km": {
+     "difference_68_percent": 0.046419309734214556,
+     "difference_95_percent": 0.5797845665650356,
+     "median_difference": -0.005725642188631146,
+     "median_quoted_error": 0.3229502824063064,
+     "within_quoted_error": 0.8769230769230769
+    },
+    "alpha_outside_two_sided_test": 8,
+    "alphas": 87,
+    "beta": {
+     "difference_68_percent": 0.029623866342513475,
+     "difference_95_percent": 0.1593025698202141,
+     "median_difference": -0.0008583222543272484,
      "median_quoted_error": 0.05350226437240398,
      "within_quoted_error": 0.7538461538461538
     },
     "hours": 73,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.06624485850926078,
-     "difference_95_percent": 0.427572689227651,
-     "median_difference": 0.0029378728696851045,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.8461538461538461
+     "difference_68_percent": 0.06018154307801007,
+     "difference_95_percent": 0.3145976286927442,
+     "median_difference": 0.0016197246256019686,
+     "median_quoted_error": 0.20315733935823257,
+     "within_quoted_error": 0.8923076923076924
     },
     "same_sources_admitted": 65,
     "subsets": 73
    },
-   "4": {
-    "D1km": {
-     "difference_68_percent": 0.04735267078187248,
-     "difference_95_percent": 0.5738474710065864,
-     "median_difference": -0.00529617253259935,
-     "median_quoted_error": 0.3162845314511329,
-     "within_quoted_error": 0.8695652173913043
-    },
-    "alpha_outside_two_sided_test": 8,
-    "alphas": 87,
-    "beta": {
-     "difference_68_percent": 0.03067507156362791,
-     "difference_95_percent": 0.15618983809186032,
-     "median_difference": -0.0008583222543272484,
-     "median_quoted_error": 0.05350226437240398,
-     "within_quoted_error": 0.7391304347826086
-    },
-    "hours": 73,
-    "r_diff_60MHz": {
-     "difference_68_percent": 0.06246163108836122,
-     "difference_95_percent": 0.31231658469358364,
-     "median_difference": 0.001866589630349527,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.8840579710144928
-    },
-    "same_sources_admitted": 69,
-    "subsets": 73
-   },
    "5": {
     "D1km": {
-     "difference_68_percent": 0.03986133135890267,
-     "difference_95_percent": 0.3436672724483658,
-     "median_difference": -0.004769088436455962,
-     "median_quoted_error": 0.3162845314511329,
-     "within_quoted_error": 0.9436619718309859
+     "difference_68_percent": 0.03970492926212373,
+     "difference_95_percent": 0.3647630182726612,
+     "median_difference": -0.004800867047476379,
+     "median_quoted_error": 0.31961740692871965,
+     "within_quoted_error": 0.9393939393939394
     },
     "alpha_outside_two_sided_test": 6,
     "alphas": 86,
     "beta": {
-     "difference_68_percent": 0.018111802107866427,
-     "difference_95_percent": 0.1250613868786622,
-     "median_difference": -0.003559253372644511,
-     "median_quoted_error": 0.05350226437240398,
-     "within_quoted_error": 0.8450704225352113
+     "difference_68_percent": 0.01643524663102137,
+     "difference_95_percent": 0.128781873136751,
+     "median_difference": -0.003135055767210182,
+     "median_quoted_error": 0.05234132355895191,
+     "within_quoted_error": 0.8636363636363636
     },
     "hours": 72,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.03946010902410526,
-     "difference_95_percent": 0.2234473407819441,
-     "median_difference": 0.009923984447365116,
-     "median_quoted_error": 0.19952548569409273,
-     "within_quoted_error": 0.9295774647887324
+     "difference_68_percent": 0.039315785634943284,
+     "difference_95_percent": 0.2238312890327453,
+     "median_difference": 0.009470307400870397,
+     "median_quoted_error": 0.19863018437938745,
+     "within_quoted_error": 0.9393939393939394
     },
-    "same_sources_admitted": 71,
+    "same_sources_admitted": 66,
     "subsets": 72
    },
    "6": {
     "D1km": {
-     "difference_68_percent": 0.02603004546957997,
-     "difference_95_percent": 0.26658914944877016,
-     "median_difference": -0.004239790849445573,
-     "median_quoted_error": 0.32428634796866734,
-     "within_quoted_error": 0.9705882352941176
+     "difference_68_percent": 0.027198527225641825,
+     "difference_95_percent": 0.26693380120310406,
+     "median_difference": -0.004883949711105746,
+     "median_quoted_error": 0.3256224135310283,
+     "within_quoted_error": 0.9701492537313433
     },
     "alpha_outside_two_sided_test": 5,
     "alphas": 86,
     "beta": {
-     "difference_68_percent": 0.013959135778678192,
-     "difference_95_percent": 0.07527286146918634,
-     "median_difference": -0.004583295642776264,
-     "median_quoted_error": 0.05528635976908151,
-     "within_quoted_error": 0.9117647058823529
+     "difference_68_percent": 0.014123156570449262,
+     "difference_95_percent": 0.07573697959972173,
+     "median_difference": -0.004467901207610758,
+     "median_quoted_error": 0.05398961821534075,
+     "within_quoted_error": 0.9104477611940298
     },
     "hours": 72,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.02940480152835207,
-     "difference_95_percent": 0.13573903778094115,
-     "median_difference": 0.008009391046948908,
-     "median_quoted_error": 0.20176517843336772,
-     "within_quoted_error": 0.9705882352941176
+     "difference_68_percent": 0.029764278459338885,
+     "difference_95_percent": 0.13652903432311586,
+     "median_difference": 0.007713677618255515,
+     "median_quoted_error": 0.20037301750850284,
+     "within_quoted_error": 0.9701492537313433
     },
-    "same_sources_admitted": 68,
+    "same_sources_admitted": 67,
     "subsets": 72
    },
    "7": {
@@ -369,426 +369,426 @@
    },
    "9": {
     "D1km": {
-     "difference_68_percent": 0.003115631751000901,
-     "difference_95_percent": 0.010199719607282857,
-     "median_difference": -0.001141626275384606,
-     "median_quoted_error": 0.3121827966798191,
+     "difference_68_percent": 0.0030891092362080167,
+     "difference_95_percent": 0.010506898098507756,
+     "median_difference": -0.00105045655164228,
+     "median_quoted_error": 0.3136062354414749,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 1,
     "alphas": 66,
     "beta": {
-     "difference_68_percent": 0.003252353537372104,
-     "difference_95_percent": 0.00921738314714462,
-     "median_difference": -0.0005062572615641692,
-     "median_quoted_error": 0.05729730653742101,
-     "within_quoted_error": 0.9824561403508771
+     "difference_68_percent": 0.0033143509059682763,
+     "difference_95_percent": 0.009217396173797132,
+     "median_difference": -0.00048710283286068634,
+     "median_quoted_error": 0.055643462376380876,
+     "within_quoted_error": 0.9821428571428571
     },
     "hours": 57,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.004953011204387391,
-     "difference_95_percent": 0.014672833935662486,
-     "median_difference": 0.0017240368936572933,
-     "median_quoted_error": 0.20037301750850284,
+     "difference_68_percent": 0.005095074094112342,
+     "difference_95_percent": 0.014688387296414604,
+     "median_difference": 0.0016851481437765595,
+     "median_quoted_error": 0.20176517843336772,
      "within_quoted_error": 1.0
     },
-    "same_sources_admitted": 57,
+    "same_sources_admitted": 56,
     "subsets": 57
    }
   },
   "lowest": {
    "3": {
     "D1km": {
-     "difference_68_percent": 0.14655192490250568,
-     "difference_95_percent": 0.2308620506629804,
-     "median_difference": 0.11554349954203222,
-     "median_quoted_error": 0.3156571028271318,
-     "within_quoted_error": 0.9375
+     "difference_68_percent": 0.13781461756874921,
+     "difference_95_percent": 0.22167101655535448,
+     "median_difference": 0.10781001581318472,
+     "median_quoted_error": 0.32428634796866734,
+     "within_quoted_error": 0.9347826086956522
     },
     "alpha_outside_two_sided_test": 29,
     "alphas": 87,
     "beta": {
-     "difference_68_percent": 0.1669240926024389,
-     "difference_95_percent": 0.3758464751819681,
-     "median_difference": 0.03606161585847123,
-     "median_quoted_error": 0.05694020393012164,
-     "within_quoted_error": 0.25
+     "difference_68_percent": 0.16352400351142138,
+     "difference_95_percent": 0.365980219448662,
+     "median_difference": 0.012735422959893938,
+     "median_quoted_error": 0.05792436172061596,
+     "within_quoted_error": 0.30434782608695654
     },
     "hours": 73,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.17533302084254382,
-     "difference_95_percent": 0.46377894366515987,
-     "median_difference": -0.07009662823948132,
-     "median_quoted_error": 0.20176517843336772,
-     "within_quoted_error": 0.734375
+     "difference_68_percent": 0.16673193325786817,
+     "difference_95_percent": 0.44748282562290503,
+     "median_difference": -0.04416807453677045,
+     "median_quoted_error": 0.19894114467820173,
+     "within_quoted_error": 0.7608695652173914
     },
-    "same_sources_admitted": 64,
+    "same_sources_admitted": 46,
     "subsets": 73
    },
    "4": {
     "D1km": {
-     "difference_68_percent": 0.1165469087306361,
-     "difference_95_percent": 0.17864892384663372,
-     "median_difference": 0.08182772733436106,
-     "median_quoted_error": 0.3156571028271318,
-     "within_quoted_error": 0.9696969696969697
+     "difference_68_percent": 0.09934852893094084,
+     "difference_95_percent": 0.1691465188161776,
+     "median_difference": 0.07652087573730573,
+     "median_quoted_error": 0.32847140136202885,
+     "within_quoted_error": 0.9782608695652174
     },
     "alpha_outside_two_sided_test": 28,
     "alphas": 87,
     "beta": {
-     "difference_68_percent": 0.09622224782122227,
-     "difference_95_percent": 0.2401012445447443,
-     "median_difference": 0.014610792720128885,
-     "median_quoted_error": 0.05374594129387236,
-     "within_quoted_error": 0.45454545454545453
+     "difference_68_percent": 0.07722932107922025,
+     "difference_95_percent": 0.1501068151469767,
+     "median_difference": -0.004035031921467924,
+     "median_quoted_error": 0.049811337385102905,
+     "within_quoted_error": 0.4782608695652174
     },
     "hours": 73,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.10888367458972108,
-     "difference_95_percent": 0.2663749139338484,
-     "median_difference": -0.035998231563809255,
-     "median_quoted_error": 0.19921452539527845,
-     "within_quoted_error": 0.8787878787878788
+     "difference_68_percent": 0.08973878508639793,
+     "difference_95_percent": 0.17067861132244833,
+     "median_difference": -0.018596069271267515,
+     "median_quoted_error": 0.19994925160129778,
+     "within_quoted_error": 0.9565217391304348
     },
-    "same_sources_admitted": 66,
+    "same_sources_admitted": 46,
     "subsets": 73
    },
    "5": {
     "D1km": {
-     "difference_68_percent": 0.10278938804415501,
-     "difference_95_percent": 0.1571736774241314,
-     "median_difference": 0.06556200608977529,
-     "median_quoted_error": 0.31961740692871965,
+     "difference_68_percent": 0.09160116525382958,
+     "difference_95_percent": 0.15701233941844378,
+     "median_difference": 0.06264908116651255,
+     "median_quoted_error": 0.3391398022838985,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 21,
     "alphas": 86,
     "beta": {
-     "difference_68_percent": 0.07331216315398578,
-     "difference_95_percent": 0.18446537281333372,
-     "median_difference": 0.0009607138256589876,
-     "median_quoted_error": 0.05374594129387236,
-     "within_quoted_error": 0.5735294117647058
+     "difference_68_percent": 0.07338379242656627,
+     "difference_95_percent": 0.1709430577453533,
+     "median_difference": -0.00472725376846117,
+     "median_quoted_error": 0.05234132355895191,
+     "within_quoted_error": 0.5576923076923077
     },
     "hours": 72,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.09268198087726351,
-     "difference_95_percent": 0.2422952180696924,
-     "median_difference": -0.02557822025792959,
-     "median_quoted_error": 0.19994925160129778,
-     "within_quoted_error": 0.8970588235294118
+     "difference_68_percent": 0.08828046147341839,
+     "difference_95_percent": 0.22640730745937063,
+     "median_difference": -0.021955451519632463,
+     "median_quoted_error": 0.20384970346254594,
+     "within_quoted_error": 0.9038461538461539
     },
-    "same_sources_admitted": 68,
+    "same_sources_admitted": 52,
     "subsets": 72
    },
    "6": {
     "D1km": {
-     "difference_68_percent": 0.07863047775368069,
-     "difference_95_percent": 0.13314033450667975,
-     "median_difference": 0.05514698686877667,
-     "median_quoted_error": 0.3256224135310283,
+     "difference_68_percent": 0.073676549155325,
+     "difference_95_percent": 0.1347640622415131,
+     "median_difference": 0.0521706484953426,
+     "median_quoted_error": 0.3391398022838985,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 18,
     "alphas": 86,
     "beta": {
-     "difference_68_percent": 0.07299720674650681,
-     "difference_95_percent": 0.15574424393934508,
-     "median_difference": -0.008535129099514815,
-     "median_quoted_error": 0.05350226437240398,
-     "within_quoted_error": 0.5714285714285714
+     "difference_68_percent": 0.06934632593581119,
+     "difference_95_percent": 0.146992359714664,
+     "median_difference": -0.019050286865809674,
+     "median_quoted_error": 0.053460808524355946,
+     "within_quoted_error": 0.5892857142857143
     },
     "hours": 72,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.07287646694159398,
-     "difference_95_percent": 0.19365143778068214,
-     "median_difference": -0.007707381160704659,
-     "median_quoted_error": 0.19890356509646417,
-     "within_quoted_error": 0.9365079365079365
+     "difference_68_percent": 0.06835786147057663,
+     "difference_95_percent": 0.1917693127104516,
+     "median_difference": -0.005303433185766846,
+     "median_quoted_error": 0.1996382913024835,
+     "within_quoted_error": 0.9464285714285714
     },
-    "same_sources_admitted": 63,
+    "same_sources_admitted": 56,
     "subsets": 72
    },
    "7": {
     "D1km": {
-     "difference_68_percent": 0.05986110585493987,
-     "difference_95_percent": 0.0974958610214768,
-     "median_difference": 0.04004413062463817,
-     "median_quoted_error": 0.3229502824063064,
+     "difference_68_percent": 0.05653725090962245,
+     "difference_95_percent": 0.09810973174721958,
+     "median_difference": 0.039412506145649395,
+     "median_quoted_error": 0.33017773422168006,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 7,
     "alphas": 82,
     "beta": {
-     "difference_68_percent": 0.05111450714151102,
-     "difference_95_percent": 0.10899861393734615,
-     "median_difference": -0.011913010251596745,
-     "median_quoted_error": 0.05126329444159591,
-     "within_quoted_error": 0.6417910447761194
+     "difference_68_percent": 0.0497439368349393,
+     "difference_95_percent": 0.10827311779587018,
+     "median_difference": -0.012832548953051304,
+     "median_quoted_error": 0.05114752421034312,
+     "within_quoted_error": 0.6612903225806451
     },
     "hours": 69,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.053858684437859954,
-     "difference_95_percent": 0.14637619077178188,
-     "median_difference": -0.0033385429518127323,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9552238805970149
+     "difference_68_percent": 0.05341257387945604,
+     "difference_95_percent": 0.1481348202275771,
+     "median_difference": -0.0027985264537866575,
+     "median_quoted_error": 0.20384970346254594,
+     "within_quoted_error": 0.9516129032258065
     },
-    "same_sources_admitted": 67,
+    "same_sources_admitted": 62,
     "subsets": 69
    },
    "8": {
     "D1km": {
-     "difference_68_percent": 0.03920150822068265,
-     "difference_95_percent": 0.0724359477956245,
-     "median_difference": 0.022103123596791115,
-     "median_quoted_error": 0.3229502824063064,
+     "difference_68_percent": 0.037823660094552417,
+     "difference_95_percent": 0.07179675138935557,
+     "median_difference": 0.02176318914784058,
+     "median_quoted_error": 0.32465661526595757,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 7,
     "alphas": 82,
     "beta": {
-     "difference_68_percent": 0.03480780080541793,
-     "difference_95_percent": 0.07399111519009677,
-     "median_difference": -0.008195594565576947,
-     "median_quoted_error": 0.05126329444159591,
-     "within_quoted_error": 0.8059701492537313
+     "difference_68_percent": 0.03142293332311022,
+     "difference_95_percent": 0.07634760366826313,
+     "median_difference": -0.00834189050714107,
+     "median_quoted_error": 0.04997367916230564,
+     "within_quoted_error": 0.8064516129032258
     },
     "hours": 69,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.032474991883078966,
-     "difference_95_percent": 0.09084256591854721,
-     "median_difference": 0.0023416397295097048,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9701492537313433
+     "difference_68_percent": 0.03178099581868878,
+     "difference_95_percent": 0.08559933674060076,
+     "median_difference": 0.0027805580776991924,
+     "median_quoted_error": 0.20384970346254594,
+     "within_quoted_error": 0.967741935483871
     },
-    "same_sources_admitted": 67,
+    "same_sources_admitted": 62,
     "subsets": 69
    },
    "9": {
     "D1km": {
-     "difference_68_percent": 0.023738480811100412,
-     "difference_95_percent": 0.044244745981804987,
-     "median_difference": 0.01588991013185922,
-     "median_quoted_error": 0.3121827966798191,
+     "difference_68_percent": 0.022059106871821242,
+     "difference_95_percent": 0.045336063428919916,
+     "median_difference": 0.015329364605519154,
+     "median_quoted_error": 0.3150296742031307,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 2,
     "alphas": 66,
     "beta": {
-     "difference_68_percent": 0.015931894327310316,
-     "difference_95_percent": 0.03373472046200802,
-     "median_difference": -0.005071184598877343,
+     "difference_68_percent": 0.01662061070624595,
+     "difference_95_percent": 0.034016811180512196,
+     "median_difference": -0.005697738693982046,
      "median_quoted_error": 0.05729730653742101,
-     "within_quoted_error": 0.9473684210526315
+     "within_quoted_error": 0.9454545454545454
     },
     "hours": 57,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.017584713568272292,
-     "difference_95_percent": 0.046121130042257256,
-     "median_difference": 0.0013362482609017654,
-     "median_quoted_error": 0.20037301750850284,
+     "difference_68_percent": 0.01607628660818739,
+     "difference_95_percent": 0.04616187923906167,
+     "median_difference": 0.0020097489912895418,
+     "median_quoted_error": 0.20315733935823257,
      "within_quoted_error": 1.0
     },
-    "same_sources_admitted": 57,
+    "same_sources_admitted": 55,
     "subsets": 57
    }
   },
   "random": {
    "3": {
     "D1km": {
-     "difference_68_percent": 0.04904671822654322,
-     "difference_95_percent": 0.1570745189466197,
-     "median_difference": 0.013273215667535806,
-     "median_quoted_error": 0.3256224135310283,
-     "within_quoted_error": 0.9903614457831326
+     "difference_68_percent": 0.04699770111178814,
+     "difference_95_percent": 0.15000458182934612,
+     "median_difference": 0.012532040919471674,
+     "median_quoted_error": 0.3263629481256088,
+     "within_quoted_error": 0.9923076923076923
     },
     "alpha_outside_two_sided_test": 49,
     "alphas": 522,
     "beta": {
-     "difference_68_percent": 0.0552581436551694,
-     "difference_95_percent": 0.1765096831214983,
-     "median_difference": -0.00543117506908497,
+     "difference_68_percent": 0.0523346739229612,
+     "difference_95_percent": 0.163992581443629,
+     "median_difference": -0.006413567613529514,
      "median_quoted_error": 0.0534193526763079,
-     "within_quoted_error": 0.6674698795180722
+     "within_quoted_error": 0.6794871794871795
     },
     "hours": 73,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.07276695761610995,
-     "difference_95_percent": 0.22100416062525965,
-     "median_difference": 0.005745807535550539,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9204819277108434
+     "difference_68_percent": 0.07026004564176938,
+     "difference_95_percent": 0.2157772441118208,
+     "median_difference": 0.008606421487135273,
+     "median_quoted_error": 0.20315733935823257,
+     "within_quoted_error": 0.9307692307692308
     },
-    "same_sources_admitted": 415,
+    "same_sources_admitted": 390,
     "subsets": 438
    },
    "4": {
     "D1km": {
-     "difference_68_percent": 0.03024570520911792,
-     "difference_95_percent": 0.11062375414736206,
-     "median_difference": 0.008198422225697668,
-     "median_quoted_error": 0.3256224135310283,
-     "within_quoted_error": 0.9952153110047847
+     "difference_68_percent": 0.029337681132963277,
+     "difference_95_percent": 0.09999094573383828,
+     "median_difference": 0.007955730884101373,
+     "median_quoted_error": 0.3263629481256088,
+     "within_quoted_error": 0.9949494949494949
     },
     "alpha_outside_two_sided_test": 42,
     "alphas": 521,
     "beta": {
-     "difference_68_percent": 0.039510621859692265,
-     "difference_95_percent": 0.14377376469457998,
-     "median_difference": -0.006215196151586055,
+     "difference_68_percent": 0.03805161929442616,
+     "difference_95_percent": 0.13497234981702333,
+     "median_difference": -0.006575922404743029,
      "median_quoted_error": 0.0534193526763079,
-     "within_quoted_error": 0.7248803827751196
+     "within_quoted_error": 0.7373737373737373
     },
     "hours": 73,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.05288706732098662,
-     "difference_95_percent": 0.17461640016709593,
-     "median_difference": 0.0069880612754297695,
-     "median_quoted_error": 0.19952548569409273,
-     "within_quoted_error": 0.9449760765550239
+     "difference_68_percent": 0.0514460767960983,
+     "difference_95_percent": 0.16696553836225675,
+     "median_difference": 0.007757272876987383,
+     "median_quoted_error": 0.20037301750850284,
+     "within_quoted_error": 0.946969696969697
     },
-    "same_sources_admitted": 418,
+    "same_sources_admitted": 396,
     "subsets": 437
    },
    "5": {
     "D1km": {
-     "difference_68_percent": 0.022243582126834773,
-     "difference_95_percent": 0.09533164588960247,
-     "median_difference": 0.004275469605994668,
-     "median_quoted_error": 0.3229502824063064,
+     "difference_68_percent": 0.021871061902398105,
+     "difference_95_percent": 0.09516834003224989,
+     "median_difference": 0.0035257926253656137,
+     "median_quoted_error": 0.3256224135310283,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 29,
     "alphas": 516,
     "beta": {
-     "difference_68_percent": 0.02999350158294574,
-     "difference_95_percent": 0.09110027277447283,
-     "median_difference": -0.004504018135473964,
-     "median_quoted_error": 0.05350226437240398,
-     "within_quoted_error": 0.8443396226415094
+     "difference_68_percent": 0.027591708524721682,
+     "difference_95_percent": 0.08304442026026584,
+     "median_difference": -0.004574624753087009,
+     "median_quoted_error": 0.0534193526763079,
+     "within_quoted_error": 0.8557213930348259
     },
     "hours": 72,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.03668364112868079,
-     "difference_95_percent": 0.11573097733755885,
-     "median_difference": 0.0041282092822187725,
-     "median_quoted_error": 0.19952548569409273,
-     "within_quoted_error": 0.9716981132075472
+     "difference_68_percent": 0.0356326176006443,
+     "difference_95_percent": 0.10827777118367367,
+     "median_difference": 0.004271644125365707,
+     "median_quoted_error": 0.20037301750850284,
+     "within_quoted_error": 0.9751243781094527
     },
-    "same_sources_admitted": 424,
+    "same_sources_admitted": 402,
     "subsets": 432
    },
    "6": {
     "D1km": {
-     "difference_68_percent": 0.016260117430703328,
-     "difference_95_percent": 0.05646249372065535,
-     "median_difference": 0.0012453371366078787,
+     "difference_68_percent": 0.015876945924787198,
+     "difference_95_percent": 0.05619796394433677,
+     "median_difference": 0.0011976507896093171,
      "median_quoted_error": 0.3229502824063064,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 17,
     "alphas": 516,
     "beta": {
-     "difference_68_percent": 0.021590353632738105,
-     "difference_95_percent": 0.07970327937252182,
-     "median_difference": -0.003039839772530417,
-     "median_quoted_error": 0.05374594129387236,
-     "within_quoted_error": 0.8813953488372093
+     "difference_68_percent": 0.020568054794461565,
+     "difference_95_percent": 0.08065450902690086,
+     "median_difference": -0.003132177296731431,
+     "median_quoted_error": 0.05350226437240398,
+     "within_quoted_error": 0.8819277108433735
     },
     "hours": 72,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.027964640739570466,
-     "difference_95_percent": 0.09753311832009398,
-     "median_difference": 0.0033353546739930697,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9837209302325581
+     "difference_68_percent": 0.027176883774900996,
+     "difference_95_percent": 0.0971282176704051,
+     "median_difference": 0.0036717524788816842,
+     "median_quoted_error": 0.20315733935823257,
+     "within_quoted_error": 0.983132530120482
     },
-    "same_sources_admitted": 430,
+    "same_sources_admitted": 415,
     "subsets": 432
    },
    "7": {
     "D1km": {
-     "difference_68_percent": 0.012594368791953978,
-     "difference_95_percent": 0.047047486982164745,
-     "median_difference": 0.0009308174222880526,
-     "median_quoted_error": 0.3162845314511329,
+     "difference_68_percent": 0.012433032807272025,
+     "difference_95_percent": 0.04633217811152518,
+     "median_difference": 0.0009292349468071721,
+     "median_quoted_error": 0.3229502824063064,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 15,
     "alphas": 492,
     "beta": {
-     "difference_68_percent": 0.015755341047555164,
-     "difference_95_percent": 0.05391069304638424,
-     "median_difference": -0.00236630773432156,
+     "difference_68_percent": 0.015370735438676498,
+     "difference_95_percent": 0.052666797739324735,
+     "median_difference": -0.0026408049619983665,
      "median_quoted_error": 0.0534193526763079,
-     "within_quoted_error": 0.9271844660194175
+     "within_quoted_error": 0.9348370927318296
     },
     "hours": 69,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.020564992409287216,
-     "difference_95_percent": 0.06209870926718372,
-     "median_difference": 0.0030873652610524,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9854368932038835
+     "difference_68_percent": 0.020107129160122986,
+     "difference_95_percent": 0.06177093827730496,
+     "median_difference": 0.0035126525277125726,
+     "median_quoted_error": 0.20315733935823257,
+     "within_quoted_error": 0.9849624060150376
     },
-    "same_sources_admitted": 412,
+    "same_sources_admitted": 399,
     "subsets": 414
    },
    "8": {
     "D1km": {
-     "difference_68_percent": 0.00886714810076471,
-     "difference_95_percent": 0.03549249292634116,
-     "median_difference": 0.00010874707488754462,
-     "median_quoted_error": 0.3162845314511329,
+     "difference_68_percent": 0.008556343443698924,
+     "difference_95_percent": 0.0339084781646902,
+     "median_difference": 2.1607889580740432e-05,
+     "median_quoted_error": 0.3229502824063064,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 13,
     "alphas": 492,
     "beta": {
-     "difference_68_percent": 0.010161149755883682,
-     "difference_95_percent": 0.037856646566079476,
-     "median_difference": -0.0019580715519680325,
-     "median_quoted_error": 0.0534193526763079,
-     "within_quoted_error": 0.9541062801932367
+     "difference_68_percent": 0.0099376267216021,
+     "difference_95_percent": 0.03739637779615945,
+     "median_difference": -0.0020291246705927968,
+     "median_quoted_error": 0.05126329444159591,
+     "within_quoted_error": 0.9526184538653366
     },
     "hours": 69,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.014481013615691365,
-     "difference_95_percent": 0.04590719107484356,
-     "median_difference": 0.00262296389290915,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9975845410628019
+     "difference_68_percent": 0.013900512375855162,
+     "difference_95_percent": 0.04551753971595043,
+     "median_difference": 0.0027241888827447746,
+     "median_quoted_error": 0.20315733935823257,
+     "within_quoted_error": 0.9975062344139651
     },
-    "same_sources_admitted": 414,
+    "same_sources_admitted": 401,
     "subsets": 414
    },
    "9": {
     "D1km": {
-     "difference_68_percent": 0.005038689947164345,
-     "difference_95_percent": 0.023404408875050225,
+     "difference_68_percent": 0.004977979724360059,
+     "difference_95_percent": 0.023397907562138102,
      "median_difference": -0.0005665978035254429,
-     "median_quoted_error": 0.3121827966798191,
+     "median_quoted_error": 0.3136062354414749,
      "within_quoted_error": 1.0
     },
     "alpha_outside_two_sided_test": 6,
     "alphas": 396,
     "beta": {
-     "difference_68_percent": 0.007634180809571784,
-     "difference_95_percent": 0.027020949776006716,
+     "difference_68_percent": 0.007630378995166103,
+     "difference_95_percent": 0.02574590022058959,
      "median_difference": -0.0003455366646039071,
      "median_quoted_error": 0.05729730653742101,
-     "within_quoted_error": 0.9707602339181286
+     "within_quoted_error": 0.9702380952380952
     },
     "hours": 57,
     "r_diff_60MHz": {
-     "difference_68_percent": 0.010520126207911788,
-     "difference_95_percent": 0.029165900124639068,
+     "difference_68_percent": 0.01050520613833983,
+     "difference_95_percent": 0.028697491200354697,
      "median_difference": 0.0013573832991271306,
-     "median_quoted_error": 0.20037301750850284,
-     "within_quoted_error": 0.9970760233918129
+     "median_quoted_error": 0.20176517843336772,
+     "within_quoted_error": 0.9970238095238095
     },
-    "same_sources_admitted": 342,
+    "same_sources_admitted": 336,
     "subsets": 342
    }
   }
@@ -796,198 +796,198 @@
  "by_number_of_subbands": {
   "3": {
    "D1km": {
-    "difference_68_percent": 0.06242005010337042,
-    "difference_95_percent": 0.20491740697619137,
-    "median_difference": 0.015520691343262099,
-    "median_quoted_error": 0.3229502824063064,
-    "within_quoted_error": 0.9669724770642202
+    "difference_68_percent": 0.05615475724300736,
+    "difference_95_percent": 0.19169047773033335,
+    "median_difference": 0.012903193134952176,
+    "median_quoted_error": 0.3263629481256088,
+    "within_quoted_error": 0.9719438877755511
    },
    "alpha_outside_two_sided_test": 89,
    "alphas": 697,
    "beta": {
-    "difference_68_percent": 0.06086836496604877,
-    "difference_95_percent": 0.22609900119339282,
-    "median_difference": -0.003664096018842544,
+    "difference_68_percent": 0.05619397880069472,
+    "difference_95_percent": 0.2035612509810513,
+    "median_difference": -0.0058545449380646986,
     "median_quoted_error": 0.05350226437240398,
-    "within_quoted_error": 0.6293577981651376
+    "within_quoted_error": 0.657314629258517
    },
    "hours": 73,
    "r_diff_60MHz": {
-    "difference_68_percent": 0.08100336244242738,
-    "difference_95_percent": 0.2713112500235307,
-    "median_difference": 0.002108627380245385,
+    "difference_68_percent": 0.07425930788504992,
+    "difference_95_percent": 0.26122322923968944,
+    "median_difference": 0.006039767516343395,
     "median_quoted_error": 0.20037301750850284,
-    "within_quoted_error": 0.8899082568807339
+    "within_quoted_error": 0.9078156312625251
    },
-   "same_sources_admitted": 545,
+   "same_sources_admitted": 499,
    "subsets": 585
   },
   "4": {
    "D1km": {
-    "difference_68_percent": 0.039082990092436994,
-    "difference_95_percent": 0.15472083009017487,
-    "median_difference": 0.0102747272252925,
-    "median_quoted_error": 0.3229502824063064,
-    "within_quoted_error": 0.9765342960288809
+    "difference_68_percent": 0.03472262135160209,
+    "difference_95_percent": 0.14482789703141738,
+    "median_difference": 0.008050556734365309,
+    "median_quoted_error": 0.3263629481256088,
+    "within_quoted_error": 0.9783464566929134
    },
    "alpha_outside_two_sided_test": 78,
    "alphas": 696,
    "beta": {
-    "difference_68_percent": 0.04591459987599961,
-    "difference_95_percent": 0.1608092992068519,
-    "median_difference": -0.004844933504199012,
+    "difference_68_percent": 0.03968152196505595,
+    "difference_95_percent": 0.1481889346403081,
+    "median_difference": -0.006120776465151967,
     "median_quoted_error": 0.0534193526763079,
-    "within_quoted_error": 0.6931407942238267
+    "within_quoted_error": 0.7145669291338582
    },
    "hours": 73,
    "r_diff_60MHz": {
-    "difference_68_percent": 0.06069614009578002,
-    "difference_95_percent": 0.22180960511821018,
-    "median_difference": 0.004077466670330401,
-    "median_quoted_error": 0.19952548569409273,
-    "within_quoted_error": 0.9296028880866426
+    "difference_68_percent": 0.055502582278497394,
+    "difference_95_percent": 0.18267063075776652,
+    "median_difference": 0.005799345910937743,
+    "median_quoted_error": 0.20037301750850284,
+    "within_quoted_error": 0.9409448818897638
    },
-   "same_sources_admitted": 554,
+   "same_sources_admitted": 508,
    "subsets": 584
   },
   "5": {
    "D1km": {
-    "difference_68_percent": 0.028372844326647856,
-    "difference_95_percent": 0.13239720824415505,
-    "median_difference": 0.005339981869714548,
-    "median_quoted_error": 0.3229502824063064,
-    "within_quoted_error": 0.9929328621908127
+    "difference_68_percent": 0.02651666631405501,
+    "difference_95_percent": 0.12898187632602057,
+    "median_difference": 0.003970672803003417,
+    "median_quoted_error": 0.3256224135310283,
+    "within_quoted_error": 0.9923518164435946
    },
    "alpha_outside_two_sided_test": 56,
    "alphas": 692,
    "beta": {
-    "difference_68_percent": 0.03143453416502279,
-    "difference_95_percent": 0.11515252351484839,
-    "median_difference": -0.003925249515337681,
-    "median_quoted_error": 0.05350226437240398,
-    "within_quoted_error": 0.8127208480565371
+    "difference_68_percent": 0.029488974144513243,
+    "difference_95_percent": 0.10934042024216438,
+    "median_difference": -0.0044549446192134745,
+    "median_quoted_error": 0.0534193526763079,
+    "within_quoted_error": 0.8279158699808795
    },
    "hours": 72,
    "r_diff_60MHz": {
-    "difference_68_percent": 0.04114061219621063,
-    "difference_95_percent": 0.1594307482362361,
-    "median_difference": 0.0026323304032640016,
-    "median_quoted_error": 0.19952548569409273,
-    "within_quoted_error": 0.9575971731448764
+    "difference_68_percent": 0.03945283612710531,
+    "difference_95_percent": 0.1307720800421713,
+    "median_difference": 0.003979115923657607,
+    "median_quoted_error": 0.20037301750850284,
+    "within_quoted_error": 0.9636711281070746
    },
-   "same_sources_admitted": 566,
+   "same_sources_admitted": 523,
    "subsets": 579
   },
   "6": {
    "D1km": {
-    "difference_68_percent": 0.019730038233058553,
-    "difference_95_percent": 0.10026863430031621,
-    "median_difference": 0.0012453371366078787,
-    "median_quoted_error": 0.3229502824063064,
-    "within_quoted_error": 0.9951456310679612
+    "difference_68_percent": 0.019200967468362883,
+    "difference_95_percent": 0.09623434194629177,
+    "median_difference": 0.0010990664615966482,
+    "median_quoted_error": 0.3256224135310283,
+    "within_quoted_error": 0.9949494949494949
    },
    "alpha_outside_two_sided_test": 44,
    "alphas": 758,
    "beta": {
-    "difference_68_percent": 0.022264366155575033,
-    "difference_95_percent": 0.095213664067495,
-    "median_difference": -0.0035937829479377736,
-    "median_quoted_error": 0.05398961821534075,
-    "within_quoted_error": 0.8592233009708737
+    "difference_68_percent": 0.02186000852272534,
+    "difference_95_percent": 0.09482688574146678,
+    "median_difference": -0.003597563947368876,
+    "median_quoted_error": 0.05350226437240398,
+    "within_quoted_error": 0.8636363636363636
    },
    "hours": 72,
    "r_diff_60MHz": {
-    "difference_68_percent": 0.031439199463994205,
-    "difference_95_percent": 0.1224066723179921,
-    "median_difference": 0.003848125668985866,
+    "difference_68_percent": 0.030752134580622797,
+    "difference_95_percent": 0.11895557832304841,
+    "median_difference": 0.004254255109699028,
     "median_quoted_error": 0.20037301750850284,
-    "within_quoted_error": 0.9757281553398058
+    "within_quoted_error": 0.9764309764309764
    },
-   "same_sources_admitted": 618,
+   "same_sources_admitted": 594,
    "subsets": 636
   },
   "7": {
    "D1km": {
-    "difference_68_percent": 0.01587568754250902,
-    "difference_95_percent": 0.07547025243274384,
-    "median_difference": 0.0011862368445258217,
+    "difference_68_percent": 0.01549925739985758,
+    "difference_95_percent": 0.07283517306814524,
+    "median_difference": 0.0009744452562756999,
     "median_quoted_error": 0.3229502824063064,
-    "within_quoted_error": 0.9982788296041308
+    "within_quoted_error": 0.9982238010657194
    },
    "alpha_outside_two_sided_test": 23,
    "alphas": 700,
    "beta": {
-    "difference_68_percent": 0.016755266989226004,
-    "difference_95_percent": 0.07509861901190917,
-    "median_difference": -0.0024147707765935778,
-    "median_quoted_error": 0.05126329444159591,
-    "within_quoted_error": 0.8967297762478486
+    "difference_68_percent": 0.016401492764471136,
+    "difference_95_percent": 0.07268376603432812,
+    "median_difference": -0.0026153119484166876,
+    "median_quoted_error": 0.05103175397909032,
+    "within_quoted_error": 0.9058614564831261
    },
    "hours": 69,
    "r_diff_60MHz": {
-    "difference_68_percent": 0.023038902039934542,
-    "difference_95_percent": 0.08720708087050083,
-    "median_difference": 0.0030784720732643087,
-    "median_quoted_error": 0.20037301750850284,
-    "within_quoted_error": 0.9827882960413081
+    "difference_68_percent": 0.02251370254989187,
+    "difference_95_percent": 0.08079550397013166,
+    "median_difference": 0.0035085347164774466,
+    "median_quoted_error": 0.20315733935823257,
+    "within_quoted_error": 0.9822380106571936
    },
-   "same_sources_admitted": 581,
+   "same_sources_admitted": 563,
    "subsets": 586
   },
   "8": {
    "D1km": {
-    "difference_68_percent": 0.00943410453915179,
-    "difference_95_percent": 0.04624635689707072,
-    "median_difference": -0.0005421492245864944,
-    "median_quoted_error": 0.3162845314511329,
+    "difference_68_percent": 0.00914342297079239,
+    "difference_95_percent": 0.04085763338822816,
+    "median_difference": -0.0007755528574565899,
+    "median_quoted_error": 0.3229502824063064,
     "within_quoted_error": 1.0
    },
    "alpha_outside_two_sided_test": 25,
    "alphas": 884,
    "beta": {
-    "difference_68_percent": 0.010161807476069207,
-    "difference_95_percent": 0.040596454601905446,
-    "median_difference": -0.000891230484642902,
+    "difference_68_percent": 0.009823844004871896,
+    "difference_95_percent": 0.03871143142450251,
+    "median_difference": -0.000935805289876912,
     "median_quoted_error": 0.0534193526763079,
-    "within_quoted_error": 0.9489247311827957
+    "within_quoted_error": 0.9486823855755895
    },
    "hours": 69,
    "r_diff_60MHz": {
-    "difference_68_percent": 0.0146058201112801,
-    "difference_95_percent": 0.050607120063182805,
-    "median_difference": 0.0020039719265412927,
-    "median_quoted_error": 0.20037301750850284,
-    "within_quoted_error": 0.9932795698924731
+    "difference_68_percent": 0.01416777967213531,
+    "difference_95_percent": 0.04781082738290194,
+    "median_difference": 0.002185855795602231,
+    "median_quoted_error": 0.20315733935823257,
+    "within_quoted_error": 0.9930651872399445
    },
-   "same_sources_admitted": 744,
+   "same_sources_admitted": 721,
    "subsets": 746
   },
   "9": {
    "D1km": {
-    "difference_68_percent": 0.005577397923154842,
+    "difference_68_percent": 0.005526633429404808,
     "difference_95_percent": 0.02756928063927502,
-    "median_difference": -0.0005876329936880561,
-    "median_quoted_error": 0.3121827966798191,
+    "median_difference": -0.0005882342051669303,
+    "median_quoted_error": 0.3150296742031307,
     "within_quoted_error": 1.0
    },
    "alpha_outside_two_sided_test": 11,
    "alphas": 660,
    "beta": {
-    "difference_68_percent": 0.007620570155919844,
-    "difference_95_percent": 0.027439066766724952,
-    "median_difference": -0.0003455366646039071,
+    "difference_68_percent": 0.00760253722542803,
+    "difference_95_percent": 0.027948961529467423,
+    "median_difference": -0.00036165057395676214,
     "median_quoted_error": 0.05729730653742101,
-    "within_quoted_error": 0.9736842105263158
+    "within_quoted_error": 0.9731663685152058
    },
    "hours": 57,
    "r_diff_60MHz": {
-    "difference_68_percent": 0.01073614168147329,
-    "difference_95_percent": 0.03150543208437393,
-    "median_difference": 0.0009689351368961207,
-    "median_quoted_error": 0.20037301750850284,
-    "within_quoted_error": 0.9964912280701754
+    "difference_68_percent": 0.010546416035954471,
+    "difference_95_percent": 0.03025959356308396,
+    "median_difference": 0.001073087697758096,
+    "median_quoted_error": 0.20315733935823257,
+    "within_quoted_error": 0.9964221824686941
    },
-   "same_sources_admitted": 570,
+   "same_sources_admitted": 559,
    "subsets": 570
   }
  },
@@ -995,7 +995,7 @@
  "criterion": {
   "bias_limit": 0.25,
   "coverage_limit": 0.95,
-  "text": "written down on 2026-12-26 01:14 UTC after one of the hours had been looked at. The smallest n such that for n and every larger number, of the subsets that pass the step's tests, for D(1 km), beta and r_diff(60 MHz): the median of the difference is below a quarter of the median quoted error, and at least 95% lie within the quoted error of the value from all subbands. GOOD_MIN_SUBBANDS may be larger than that, never smaller: see 'found' in the result file."
+  "text": "written down on 2026-12-26 01:14 UTC after one of the hours had been looked at. The smallest n such that for n and every larger number, of the subsets that pass the step's tests, for D(1 km), beta and r_diff(60 MHz): the median of the difference is below a quarter of the median quoted error, and at least 95% lie within the quoted error of the value from all subbands. REFIT_MIN_SUBBANDS_NO_OUTER may be larger than that, never smaller. By itself no kind of subset has to meet it: 'by_kind' says how the subsets without the highest subbands do, the case of hours without the outer antennas. BOTH SIDES OF THE ALPHA TEST. The rows of 2026-12-26 were made while only its shallow side refused this fit; the summary leaves out the subsets that its steep side refuses too, by the exponents that every row holds (passes)."
  },
  "hours": 73,
  "hours_without_a_value": [
@@ -1005,10 +1005,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.006861864843172918,
    "admitted": true,
    "alpha": -2.3440819904719556,
+   "bad_subbands": 2,
    "date": "2024-12-21",
    "elevation_mean_deg": 27.625799680511182,
    "good_subbands": 8,
    "lst": "01h",
+   "outer_antennas_missing": 0,
    "source": "Cyg A"
   },
   {
@@ -1017,10 +1019,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.009486888494633415,
    "admitted": false,
    "alpha": 8.442962312803106,
+   "bad_subbands": 4,
    "date": "2024-12-21",
    "elevation_mean_deg": 36.148837060702874,
    "good_subbands": 6,
    "lst": "01h",
+   "outer_antennas_missing": 0,
    "source": "Tau A"
   },
   {
@@ -1029,10 +1033,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.19618265806677515,
    "admitted": false,
    "alpha": 3.120794197724941,
+   "bad_subbands": 1,
    "date": "2024-12-21",
    "elevation_mean_deg": 51.12634536741214,
    "good_subbands": 9,
    "lst": "01h",
+   "outer_antennas_missing": 0,
    "source": "Per B"
   },
   {
@@ -1041,10 +1047,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.014333041169902786,
    "admitted": true,
    "alpha": -1.9771930528637374,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 53.089824581005594,
    "good_subbands": 6,
    "lst": "02h",
+   "outer_antennas_missing": 4,
    "source": "Cas A"
   },
   {
@@ -1053,10 +1061,12 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": -0.2693279414612223,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 62.3105810055866,
    "good_subbands": 6,
    "lst": "02h",
+   "outer_antennas_missing": 4,
    "source": "Per B"
   },
   {
@@ -1065,10 +1075,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.025625602902463355,
    "admitted": false,
    "alpha": -14.63947711925838,
+   "bad_subbands": 3,
    "date": "2024-12-24",
    "elevation_mean_deg": 9.441217318435754,
    "good_subbands": 3,
    "lst": "03h",
+   "outer_antennas_missing": 4,
    "source": "Cyg A"
   },
   {
@@ -1077,10 +1089,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.00738082251952851,
    "admitted": true,
    "alpha": -1.794516898974095,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 45.48048659217877,
    "good_subbands": 6,
    "lst": "03h",
+   "outer_antennas_missing": 4,
    "source": "Cas A"
   },
   {
@@ -1089,10 +1103,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.007814005986534558,
    "admitted": true,
    "alpha": -1.807716719358961,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 37.80730865921788,
    "good_subbands": 6,
    "lst": "04h",
+   "outer_antennas_missing": 4,
    "source": "Cas A"
   },
   {
@@ -1101,10 +1117,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.010838744704509752,
    "admitted": false,
    "alpha": -2.225592780681523,
+   "bad_subbands": 2,
    "date": "2024-12-24",
    "elevation_mean_deg": 69.11467625698324,
    "good_subbands": 4,
    "lst": "04h",
+   "outer_antennas_missing": 4,
    "source": "Tau A"
   },
   {
@@ -1113,10 +1131,12 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": -0.21399330397541474,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 6.273759776536313,
    "good_subbands": 6,
    "lst": "04h",
+   "outer_antennas_missing": 4,
    "source": "Hya A"
   },
   {
@@ -1125,10 +1145,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.012080929761565946,
    "admitted": false,
    "alpha": -10.943553999383852,
+   "bad_subbands": 3,
    "date": "2024-12-24",
    "elevation_mean_deg": 81.6931938547486,
    "good_subbands": 3,
    "lst": "04h",
+   "outer_antennas_missing": 4,
    "source": "Per B"
   },
   {
@@ -1137,10 +1159,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.012700959693903915,
    "admitted": true,
    "alpha": -2.450062728506006,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 30.425685474860334,
    "good_subbands": 6,
    "lst": "05h",
+   "outer_antennas_missing": 4,
    "source": "Cas A"
   },
   {
@@ -1149,10 +1173,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.007320788433079384,
    "admitted": false,
    "alpha": -3.069515081037711,
+   "bad_subbands": 2,
    "date": "2024-12-24",
    "elevation_mean_deg": 74.47259245810055,
    "good_subbands": 4,
    "lst": "05h",
+   "outer_antennas_missing": 4,
    "source": "Tau A"
   },
   {
@@ -1161,10 +1187,12 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": 0.7592192346103641,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 17.053387709497205,
    "good_subbands": 6,
    "lst": "05h",
+   "outer_antennas_missing": 4,
    "source": "Hya A"
   },
   {
@@ -1173,22 +1201,26 @@
    "D1km_60MHz_vertical_upper_rad2": 0.018422390715376682,
    "admitted": false,
    "alpha": -3.430817220016717,
+   "bad_subbands": 3,
    "date": "2024-12-24",
    "elevation_mean_deg": 76.84466061452514,
    "good_subbands": 3,
    "lst": "05h",
+   "outer_antennas_missing": 4,
    "source": "Per B"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": null,
    "D1km_60MHz_vertical_rad2": 0.004600467241555666,
    "D1km_60MHz_vertical_upper_rad2": 0.00789544451552324,
-   "admitted": true,
+   "admitted": false,
    "alpha": -3.644761310116734,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 23.61182569832402,
    "good_subbands": 6,
    "lst": "06h",
+   "outer_antennas_missing": 3,
    "source": "Cas A"
   },
   {
@@ -1197,10 +1229,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.007159319672715203,
    "admitted": false,
    "alpha": -2.803393290584394,
+   "bad_subbands": 2,
    "date": "2024-12-24",
    "elevation_mean_deg": 70.73501508379888,
    "good_subbands": 4,
    "lst": "06h",
+   "outer_antennas_missing": 3,
    "source": "Tau A"
   },
   {
@@ -1209,10 +1243,12 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": 0.33720838338746895,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 6.972003351955308,
    "good_subbands": 6,
    "lst": "06h",
+   "outer_antennas_missing": 3,
    "source": "Vir A"
   },
   {
@@ -1221,10 +1257,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.001844714514887174,
    "admitted": true,
    "alpha": -1.9391014286513204,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 17.61335446927374,
    "good_subbands": 6,
    "lst": "07h",
+   "outer_antennas_missing": 3,
    "source": "Cas A"
   },
   {
@@ -1233,10 +1271,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.0030821203782367924,
    "admitted": true,
    "alpha": -1.8457734968053683,
+   "bad_subbands": 1,
    "date": "2024-12-24",
    "elevation_mean_deg": 61.104518994413404,
    "good_subbands": 5,
    "lst": "07h",
+   "outer_antennas_missing": 3,
    "source": "Tau A"
   },
   {
@@ -1245,10 +1285,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.01670730182306833,
    "admitted": false,
    "alpha": -8.57503322987435,
+   "bad_subbands": 2,
    "date": "2024-12-24",
    "elevation_mean_deg": 18.86300502793296,
    "good_subbands": 4,
    "lst": "07h",
+   "outer_antennas_missing": 3,
    "source": "Vir A"
   },
   {
@@ -1257,10 +1299,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.013842131268779282,
    "admitted": true,
    "alpha": -1.7898036847670982,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 12.665786033519552,
    "good_subbands": 6,
    "lst": "08h",
+   "outer_antennas_missing": 4,
    "source": "Cas A"
   },
   {
@@ -1269,34 +1313,40 @@
    "D1km_60MHz_vertical_upper_rad2": 0.0026983314291329297,
    "admitted": false,
    "alpha": -3.0123511660490037,
+   "bad_subbands": 2,
    "date": "2024-12-24",
    "elevation_mean_deg": 49.6606687150838,
    "good_subbands": 4,
    "lst": "08h",
+   "outer_antennas_missing": 4,
    "source": "Tau A"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": 0.0051333501798558915,
    "D1km_60MHz_vertical_rad2": 0.004463154660663599,
    "D1km_60MHz_vertical_upper_rad2": 0.006808820789702426,
-   "admitted": true,
+   "admitted": false,
    "alpha": -2.530879314403388,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 30.790166759776536,
    "good_subbands": 6,
    "lst": "08h",
+   "outer_antennas_missing": 4,
    "source": "Vir A"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": null,
    "D1km_60MHz_vertical_rad2": 0.005822695207655182,
    "D1km_60MHz_vertical_upper_rad2": 0.011818449821273426,
-   "admitted": true,
+   "admitted": false,
    "alpha": -4.633883488853622,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 8.99197086834734,
    "good_subbands": 6,
    "lst": "09h",
+   "outer_antennas_missing": 3,
    "source": "Cas A"
   },
   {
@@ -1305,10 +1355,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.005978588338824018,
    "admitted": true,
    "alpha": -1.7347610037588799,
+   "bad_subbands": 1,
    "date": "2024-12-24",
    "elevation_mean_deg": 37.76716274509804,
    "good_subbands": 5,
    "lst": "09h",
+   "outer_antennas_missing": 3,
    "source": "Tau A"
   },
   {
@@ -1317,10 +1369,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.005400394749002389,
    "admitted": true,
    "alpha": -1.684510118608584,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 42.377708123249306,
    "good_subbands": 6,
    "lst": "09h",
+   "outer_antennas_missing": 3,
    "source": "Vir A"
   },
   {
@@ -1329,10 +1383,12 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": -1.504682137161426,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 30.217670588235293,
    "good_subbands": 6,
    "lst": "09h",
+   "outer_antennas_missing": 3,
    "source": "Per B"
   },
   {
@@ -1341,10 +1397,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.02126163090222408,
    "admitted": false,
    "alpha": -2.2370499214924386,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 6.768079608938547,
    "good_subbands": 4,
    "lst": "10h",
+   "outer_antennas_missing": 5,
    "source": "Cas A"
   },
   {
@@ -1353,10 +1411,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.00911738327136323,
    "admitted": false,
    "alpha": -0.06029155671044323,
+   "bad_subbands": 1,
    "date": "2024-12-24",
    "elevation_mean_deg": 25.87284720670391,
    "good_subbands": 3,
    "lst": "10h",
+   "outer_antennas_missing": 5,
    "source": "Tau A"
   },
   {
@@ -1365,10 +1425,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.0034567694492868804,
    "admitted": false,
    "alpha": -1.6409502381591043,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 53.013959217877094,
    "good_subbands": 4,
    "lst": "10h",
+   "outer_antennas_missing": 5,
    "source": "Vir A"
   },
   {
@@ -1377,10 +1439,12 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": -0.4084753905526343,
+   "bad_subbands": 0,
    "date": "2024-12-24",
    "elevation_mean_deg": 18.98223240223464,
    "good_subbands": 4,
    "lst": "10h",
+   "outer_antennas_missing": 5,
    "source": "Per B"
   },
   {
@@ -1389,22 +1453,26 @@
    "D1km_60MHz_vertical_upper_rad2": 0.02798350565325751,
    "admitted": false,
    "alpha": 0.19542434618011292,
+   "bad_subbands": 7,
    "date": "2024-12-24",
    "elevation_mean_deg": 14.226048044692737,
    "good_subbands": 3,
    "lst": "11h",
+   "outer_antennas_missing": 0,
    "source": "Tau A"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": 0.0014158404244041856,
    "D1km_60MHz_vertical_rad2": 0.0015893729180573009,
    "D1km_60MHz_vertical_upper_rad2": 0.002168059459008921,
-   "admitted": true,
+   "admitted": false,
    "alpha": -3.294702170424167,
+   "bad_subbands": 3,
    "date": "2024-12-24",
    "elevation_mean_deg": 61.36180279329609,
    "good_subbands": 7,
    "lst": "11h",
+   "outer_antennas_missing": 0,
    "source": "Vir A"
   },
   {
@@ -1413,10 +1481,12 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": 0.7398525507590867,
+   "bad_subbands": 1,
    "date": "2024-12-24",
    "elevation_mean_deg": 6.646145669291339,
    "good_subbands": 9,
    "lst": "12h",
+   "outer_antennas_missing": 0,
    "source": "Cyg A"
   },
   {
@@ -1425,22 +1495,26 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": 3.6150991673089496,
+   "bad_subbands": 1,
    "date": "2024-12-24",
    "elevation_mean_deg": 18.55613464566929,
    "good_subbands": 9,
    "lst": "12h",
+   "outer_antennas_missing": 0,
    "source": "Her A"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": null,
    "D1km_60MHz_vertical_rad2": 0.026679743726700837,
    "D1km_60MHz_vertical_upper_rad2": null,
-   "admitted": true,
+   "admitted": false,
    "alpha": -2.7427855222609585,
+   "bad_subbands": 0,
    "date": "2024-12-27",
    "elevation_mean_deg": 25.625836842105265,
    "good_subbands": 5,
    "lst": "01h",
+   "outer_antennas_missing": 4,
    "source": "Cyg A"
   },
   {
@@ -1449,10 +1523,12 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": true,
    "alpha": -2.19151942890749,
+   "bad_subbands": 0,
    "date": "2024-12-27",
    "elevation_mean_deg": 58.40469064327485,
    "good_subbands": 5,
    "lst": "01h",
+   "outer_antennas_missing": 4,
    "source": "Cas A"
   },
   {
@@ -1461,22 +1537,26 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": 0.11347056498736284,
+   "bad_subbands": 0,
    "date": "2024-12-27",
    "elevation_mean_deg": 53.47749239766082,
    "good_subbands": 5,
    "lst": "01h",
+   "outer_antennas_missing": 4,
    "source": "Per B"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": 0.003699274874346348,
    "D1km_60MHz_vertical_rad2": 0.0024344484248854676,
    "D1km_60MHz_vertical_upper_rad2": 0.005280081890930571,
-   "admitted": true,
+   "admitted": false,
    "alpha": -3.181123951963323,
+   "bad_subbands": 2,
    "date": "2024-12-27",
    "elevation_mean_deg": 30.431464525139663,
    "good_subbands": 7,
    "lst": "05h",
+   "outer_antennas_missing": 1,
    "source": "Cas A"
   },
   {
@@ -1485,10 +1565,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.004799612816857996,
    "admitted": false,
    "alpha": -8.172472076598286,
+   "bad_subbands": 5,
    "date": "2024-12-27",
    "elevation_mean_deg": 74.47180726256983,
    "good_subbands": 4,
    "lst": "05h",
+   "outer_antennas_missing": 1,
    "source": "Tau A"
   },
   {
@@ -1497,22 +1579,26 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": 0.38195170720186333,
+   "bad_subbands": 0,
    "date": "2024-12-27",
    "elevation_mean_deg": 17.045041061452515,
    "good_subbands": 9,
    "lst": "05h",
+   "outer_antennas_missing": 1,
    "source": "Hya A"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": null,
    "D1km_60MHz_vertical_rad2": 0.0006796372069381406,
    "D1km_60MHz_vertical_upper_rad2": 0.0017117226490624266,
-   "admitted": true,
+   "admitted": false,
    "alpha": -4.210619349151046,
+   "bad_subbands": 3,
    "date": "2024-12-27",
    "elevation_mean_deg": 17.617890502793298,
    "good_subbands": 7,
    "lst": "07h",
+   "outer_antennas_missing": 0,
    "source": "Cas A"
   },
   {
@@ -1521,22 +1607,26 @@
    "D1km_60MHz_vertical_upper_rad2": 0.00958500742655779,
    "admitted": false,
    "alpha": 9.432731782859122,
+   "bad_subbands": 5,
    "date": "2024-12-27",
    "elevation_mean_deg": 18.853135195530726,
    "good_subbands": 5,
    "lst": "07h",
+   "outer_antennas_missing": 0,
    "source": "Vir A"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": 0.005299659037060594,
    "D1km_60MHz_vertical_rad2": 0.00483778075558349,
    "D1km_60MHz_vertical_upper_rad2": 0.009617908509126883,
-   "admitted": true,
+   "admitted": false,
    "alpha": -3.36961499225421,
+   "bad_subbands": 5,
    "date": "2024-12-27",
    "elevation_mean_deg": 30.780339106145256,
    "good_subbands": 5,
    "lst": "08h",
+   "outer_antennas_missing": 0,
    "source": "Vir A"
   },
   {
@@ -1545,10 +1635,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.028206128905325648,
    "admitted": false,
    "alpha": 13.891139018015606,
+   "bad_subbands": 5,
    "date": "2024-12-27",
    "elevation_mean_deg": 39.24785111731843,
    "good_subbands": 5,
    "lst": "08h",
+   "outer_antennas_missing": 0,
    "source": "Hya A"
   },
   {
@@ -1557,46 +1649,54 @@
    "D1km_60MHz_vertical_upper_rad2": 0.12579010786358338,
    "admitted": false,
    "alpha": 3.8000251310184328,
+   "bad_subbands": 3,
    "date": "2024-12-27",
    "elevation_mean_deg": 41.879726815642464,
    "good_subbands": 7,
    "lst": "08h",
+   "outer_antennas_missing": 0,
    "source": "Per B"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": 0.00045641126701670334,
    "D1km_60MHz_vertical_rad2": 0.0006610772481944135,
    "D1km_60MHz_vertical_upper_rad2": 0.0008116348718024786,
-   "admitted": true,
+   "admitted": false,
    "alpha": -2.5542997933366363,
+   "bad_subbands": 2,
    "date": "2024-12-27",
    "elevation_mean_deg": 61.366418767507,
    "good_subbands": 8,
    "lst": "11h",
+   "outer_antennas_missing": 0,
    "source": "Vir A"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": null,
    "D1km_60MHz_vertical_rad2": 0.0013920860520892076,
    "D1km_60MHz_vertical_upper_rad2": 0.0021684932607565544,
-   "admitted": true,
+   "admitted": false,
    "alpha": -3.994629571575612,
+   "bad_subbands": 1,
    "date": "2024-12-28",
    "elevation_mean_deg": 12.666571229050279,
    "good_subbands": 9,
    "lst": "08h",
+   "outer_antennas_missing": 0,
    "source": "Cas A"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": null,
    "D1km_60MHz_vertical_rad2": 0.0050454849512447325,
    "D1km_60MHz_vertical_upper_rad2": 0.010408583548475693,
-   "admitted": true,
+   "admitted": false,
    "alpha": -2.4252799768500326,
+   "bad_subbands": 5,
    "date": "2024-12-28",
    "elevation_mean_deg": 49.66273910614525,
    "good_subbands": 5,
    "lst": "08h",
+   "outer_antennas_missing": 0,
    "source": "Tau A"
   },
   {
@@ -1605,10 +1705,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.0159418698462076,
    "admitted": false,
    "alpha": 3.0136767537840936,
+   "bad_subbands": 5,
    "date": "2024-12-28",
    "elevation_mean_deg": 39.24993156424581,
    "good_subbands": 5,
    "lst": "08h",
+   "outer_antennas_missing": 0,
    "source": "Hya A"
   },
   {
@@ -1617,22 +1719,26 @@
    "D1km_60MHz_vertical_upper_rad2": 0.17084789078270415,
    "admitted": false,
    "alpha": 2.7784336308974145,
+   "bad_subbands": 4,
    "date": "2024-12-28",
    "elevation_mean_deg": 41.87200111731843,
    "good_subbands": 6,
    "lst": "08h",
+   "outer_antennas_missing": 0,
    "source": "Per B"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": 0.0012332989787412676,
    "D1km_60MHz_vertical_rad2": 0.0010083003431882401,
    "D1km_60MHz_vertical_upper_rad2": 0.0017550230372237873,
-   "admitted": true,
+   "admitted": false,
    "alpha": -3.4990400415805856,
+   "bad_subbands": 2,
    "date": "2026-11-04",
    "elevation_mean_deg": 30.443404189944133,
    "good_subbands": 7,
    "lst": "05h",
+   "outer_antennas_missing": 0,
    "source": "Cas A"
   },
   {
@@ -1641,10 +1747,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.054098275464160135,
    "admitted": false,
    "alpha": 1.3186565539420878,
+   "bad_subbands": 4,
    "date": "2026-11-04",
    "elevation_mean_deg": 26.61979860335196,
    "good_subbands": 5,
    "lst": "06h",
+   "outer_antennas_missing": 0,
    "source": "Hya A"
   },
   {
@@ -1653,10 +1761,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.027620167267588792,
    "admitted": false,
    "alpha": 10.380501936197728,
+   "bad_subbands": 2,
    "date": "2026-11-04",
    "elevation_mean_deg": 18.83590279329609,
    "good_subbands": 7,
    "lst": "07h",
+   "outer_antennas_missing": 0,
    "source": "Vir A"
   },
   {
@@ -1665,22 +1775,26 @@
    "D1km_60MHz_vertical_upper_rad2": 0.010566421916199116,
    "admitted": false,
    "alpha": 3.2217292782792306,
+   "bad_subbands": 4,
    "date": "2026-11-04",
    "elevation_mean_deg": 34.32596201117318,
    "good_subbands": 5,
    "lst": "07h",
+   "outer_antennas_missing": 0,
    "source": "Hya A"
   },
   {
    "D1km_60MHz_vertical_from_18_to_32MHz_rad2": null,
    "D1km_60MHz_vertical_rad2": 0.00123405240329739,
    "D1km_60MHz_vertical_upper_rad2": 0.0030358394111501177,
-   "admitted": true,
+   "admitted": false,
    "alpha": -4.642968791216404,
+   "bad_subbands": 1,
    "date": "2026-11-07",
    "elevation_mean_deg": 49.66758659217877,
    "good_subbands": 9,
    "lst": "23h",
+   "outer_antennas_missing": 0,
    "source": "Cyg A"
   },
   {
@@ -1689,10 +1803,12 @@
    "D1km_60MHz_vertical_upper_rad2": null,
    "admitted": false,
    "alpha": 0.826387208833885,
+   "bad_subbands": 1,
    "date": "2026-11-07",
    "elevation_mean_deg": 11.941634916201117,
    "good_subbands": 9,
    "lst": "23h",
+   "outer_antennas_missing": 0,
    "source": "Tau A"
   },
   {
@@ -1701,10 +1817,12 @@
    "D1km_60MHz_vertical_upper_rad2": 0.1289010563546913,
    "admitted": false,
    "alpha": 1.3347053507554476,
+   "bad_subbands": 3,
    "date": "2026-11-07",
    "elevation_mean_deg": 26.937382122905028,
    "good_subbands": 7,
    "lst": "23h",
+   "outer_antennas_missing": 0,
    "source": "Per B"
   }
  ],

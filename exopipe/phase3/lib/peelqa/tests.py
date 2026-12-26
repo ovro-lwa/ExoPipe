@@ -104,18 +104,25 @@ def record_values(path, **ctx):
         if not h.get('sources'):
             bad.append('measured from no source')
         left = h.get('subbands_left_out') or {}
-        few = {n: len(b) for n, b in (h.get('subbands') or {}).items() if left.get(n)}
-        least = {ds.MEASURED_CENSORED: ds.CENSORED_MIN_SUBBANDS, ds.MEASURED_GOOD: ds.GOOD_MIN_SUBBANDS}.get(st)
-        if bool(few) != (st in ds.REFITS) or any(n < least for n in few.values()):
+        why = {n: (h.get('left_out_reasons') or {}).get(n, {}) for n, b in left.items() if b}
+        used = {n: len((h.get('subbands') or {}).get(n, [])) for n in why}
+        if bool(why) != (st in ds.REFITS) or any(used[n] < ds.refit_minimum(w) for n, w in why.items()):
             bad.append(f'{st}: subbands used {h.get("subbands")}, left out {left}')
-        if any(set(b) != set((h.get('left_out_reasons') or {}).get(n, {})) for n, b in left.items()):
+        if any(set(left[n]) != set(w) for n, w in why.items()):
             bad.append(f'subbands left out without a reason: {left}, {h.get("left_out_reasons")}')
+        if st == ds.MEASURED_GOOD and any(len(ds.bad_subbands(w)) > ds.MAX_BAD_SUBBANDS for w in why.values()):
+            bad.append(f'more than {ds.MAX_BAD_SUBBANDS} bad subbands left out: {why}')
     elif any(v is not None for v in vals):
         bad.append(f'{st}, with values {dict(zip(keys, vals))}')
-    x = h.get('lower_limit')
+    x, beside = h.get('lower_limit'), h.get('limit_beside_value')
     if (st == ds.LOWER_LIMIT) != bool(x):
         bad.append(f'{st}, with the limit {x}')
-    elif x:
+    needs = st in ds.MEASURED_ALL and vals[1] is not None and ds.needs_limit_beside(h)
+    if (beside and not needs) or (needs and not beside and not h.get('no_limit_reason')):
+        bad.append(f'{st}, r_diff(60 MHz) {vals[1]} with the error {errs[1]}, and beside it the limit {beside}')
+    for x in (x, beside):
+        if not x:
+            continue
         d, r60, r150 = (x.get(k) for k in ('D1km_60MHz_vertical_upper_rad2', 'r_diff_60MHz_lower_m', 'r_diff_150MHz_lower_m'))
         if any(v is None or not np.isfinite(v) or v <= 0 for v in (d, r60, r150)) or r150 <= r60 or not x.get('source'):
             bad.append(f'not a limit: {x}')

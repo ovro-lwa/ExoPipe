@@ -325,8 +325,9 @@ def fit_values(rec):
            'fixed_slope': {'beta': ds.FIXED_BETA, 'r_diff_60MHz_m': comb.get('r_diff_60MHz_fixed_beta_m'),
                            'r_diff_150MHz_m': comb.get('r_diff_150MHz_fixed_beta_m')},
            'low_band_excess': rec['low_band_excess'], 'exclusion': rec['exclusion'], 'subbands_missing': rec['subbands_missing'],
-           'outer_antennas_missing': rec.get('outer_antennas_missing') or {},
            'subbands_excluded': rec['subbands_excluded'], 'input_sha256': {b['band']: b['reduced_sha256'] for b in rec['subbands']}}
+    if 'outer_antennas_missing' in rec:                     # since record schema 9: the block of an older record has no such key either
+        out['outer_antennas_missing'] = rec['outer_antennas_missing']
     return ds._clean(out)
 
 

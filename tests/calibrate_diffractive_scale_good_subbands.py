@@ -1,5 +1,5 @@
 """How many good subbands does a value need?  Check of the fit without the bad subbands (exopipe/phase1/diffractive_scale.py,
-_good_subbands_fit, GOOD_MIN_SUBBANDS; Gregg 2026-12-25, "yes" to: an hour with one or two bad subbands, or without the outer
+_good_subbands_fit, REFIT_MIN_SUBBANDS_NO_OUTER; Gregg 2026-12-25, "yes" to: an hour with one or two bad subbands, or without the outer
 antennas, gets a measured value from its good subbands, the bad ones named).
 
 WHAT IS COMPARED.  (1) Good hours of the archive (status 'measured'): every admitted source is fitted again from subsets of 3 to 9 of
@@ -10,8 +10,11 @@ value: the value from the good subbands against D(1 km) of the same source from 
 
 THE CRITERION, written down on 2026-12-26 01:14 UTC after one of the hours had been looked at.  The smallest n such that for n and every
 larger number, of the subsets that pass the step's tests, for D(1 km), beta and r_diff(60 MHz): the median of the difference is below a
-quarter of the median quoted error, and at least 95% lie within the quoted error of the value from all subbands.  GOOD_MIN_SUBBANDS may
-be larger than that, never smaller: see 'found' in the result file.
+quarter of the median quoted error, and at least 95% lie within the quoted error of the value from all subbands.  REFIT_MIN_SUBBANDS_NO_OUTER
+may be larger than that, never smaller.  By itself no kind of subset has to meet it: 'by_kind' says how the subsets without the highest
+subbands do, the case of hours without the outer antennas.
+BOTH SIDES OF THE ALPHA TEST.  The rows of 2026-12-26 were made while only its shallow side refused this fit; the summary leaves out the
+subsets that its steep side refuses too, by the exponents that every row holds (passes).
 
 Run, one hour at a time, then the summary:
     python tests/calibrate_diffractive_scale_good_subbands.py --raw RAW.jsonl diffscaleReduced_*_LST02h_*.npz
@@ -79,8 +82,8 @@ def one_hour(files):
             idx = [i for i, x in enumerate(sub) if x['band'] in a40['subbands'] and x['band'] not in left]
             if len(idx) < 3:
                 continue
-            e = {'source': s['source'], 'slant_factor_sq_mean': s['slant_factor_sq_mean'], 'reasons': [], 'alpha': ds._dispersive(per, idx)[1]}
-            e['reasons'].extend(ds._falls_too_slowly(e['alpha']))
+            law, alpha = ds._dispersive(per, idx)
+            e = {'source': s['source'], 'slant_factor_sq_mean': s['slant_factor_sq_mean'], 'reasons': list(law), 'alpha': alpha}
             ds._joint_above(e, idx, 'subset', sub, *rest)
             e['admitted'] = not e['reasons']
             entries.append(e)
@@ -98,9 +101,14 @@ def difference(row, q):
     return (a - b, s) if q == 'beta' else (math.log(a / b), s / b)
 
 
+def passes(row):
+    """Whether the subset admits every source of the hour's value: by the gate and by both sides of the alpha test."""
+    return row['sources'] == row['sources_all'] and all(abs(row['alpha'][n] - ds.ALPHA_EXPECTED) <= ds.ALPHA_TOLERANCE for n in row['sources'])
+
+
 def of_rows(rows):
     """What the subsets say, over all of them."""
-    same = [r for r in rows if r['sources'] == r['sources_all']]
+    same = [r for r in rows if passes(r)]
     out = {'subsets': len(rows), 'hours': len({(r['date'], r['lst']) for r in rows}), 'same_sources_admitted': len(same),
            'alpha_outside_two_sided_test': sum(abs(a - ds.ALPHA_EXPECTED) > ds.ALPHA_TOLERANCE for r in rows for a in r['alpha'].values() if a is not None),
            'alphas': sum(len(r['alpha']) for r in rows)}
@@ -132,7 +140,9 @@ def limited_hours(records, low):
         for s in r.get('sources', []):
             g = s.get('good_above_40MHz') or {}
             if len(g.get('subbands', [])) >= 3 and g.get('D1km_60MHz_vertical_rad2'):
-                out.append({'lst': r['lst'], 'date': r['date'], 'source': s['source'], 'good_subbands': len(g['subbands']), 'alpha': g['alpha'], 'admitted': g['admitted'],
+                out.append({'lst': r['lst'], 'date': r['date'], 'source': s['source'], 'good_subbands': len(g['subbands']), 'bad_subbands': len(ds.bad_subbands(g['left_out_reasons'])),
+                            'outer_antennas_missing': len(g['left_out_reasons']) - len(ds.bad_subbands(g['left_out_reasons'])),
+                            'alpha': g['alpha'], 'admitted': g['admitted'],
                             'D1km_60MHz_vertical_rad2': g['D1km_60MHz_vertical_rad2'], 'elevation_mean_deg': s['limit_above_40MHz']['elevation_mean_deg'],
                             'D1km_60MHz_vertical_upper_rad2': s['limit_above_40MHz'].get('D1km_60MHz_vertical_upper_rad2'),
                             'D1km_60MHz_vertical_from_18_to_32MHz_rad2': x.get('D1km_low') if x.get('source') == s['source'] else None})
@@ -161,7 +171,7 @@ def main():
            'hours': len({(r['date'], r['lst']) for r in rows}), 'subsets': len(rows), 'smallest_number_by_criterion': {q: smallest(by, q) for q in VALUES},
            'by_number_of_subbands': by, 'by_kind': {k: {n: of_rows([r for r in rows if r['kind'] == k and r['n'] == n]) for n in by if any(r['kind'] == k and r['n'] == n for r in rows)}
                                                     for k in ('highest', 'lowest', 'random', 'archive')},
-           'minimum_subbands': ds.GOOD_MIN_SUBBANDS}
+           'minimum_subbands': ds.REFIT_MIN_SUBBANDS_NO_OUTER}
     if a.records:
         with open(a.low) as f:
             res['hours_without_a_value'] = limited_hours(a.records, json.load(f)['hours'])

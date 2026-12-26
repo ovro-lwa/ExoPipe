@@ -1,4 +1,4 @@
-"""Calibration of the refit of censored hours (exopipe/phase1/diffractive_scale.py, _censored_fit, CENSORED_MIN_SUBBANDS; Gregg
+"""Calibration of the refit of censored hours (exopipe/phase1/diffractive_scale.py, _censored_fit, REFIT_MIN_SUBBANDS; Gregg
 2026-12-22, ledger R-GREGG-20261222-ELEVEN-ANSWERS-SWITCH-ROWS-SIZE-RULE-AUDIT-PASS-DEEP-REMOVALS-SNAPSHOT-SERVE-PEEL-
 MEASUREMENTS; design PEEL_QA_IN_V2 3.3: "The minimum number of subbands for such a refit, and whether leaving out subbands by
 their own measured value shifts D(1 km), are set on the synthetic screens of the tool's calibration").
@@ -171,7 +171,7 @@ def one(job):
     ic, i = job
     c = CONDITIONS[ic]
     rng = np.random.default_rng([20261222, ic, i])
-    ds.CENSORED_MIN_SUBBANDS = FEWEST                                        # every number of subbands is tried here
+    ds.REFIT_MIN_SUBBANDS = FEWEST                                        # every number of subbands is tried here
     sub, x_true, E, solved = synthetic_subbands(c['D1km_rad2'], c['top_floor_rad2'], OUTER_VARIANCE[c['noise']],
                                                 SCREENS[i % len(SCREENS)], rng)
     L = J.layout()

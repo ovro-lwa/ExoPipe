@@ -167,14 +167,14 @@ def _pm(v, k, err, fmt):
     return num(v.get(k), fmt) + (f' &plusmn; {num(e, fmt)}' if e is not None else '')
 
 
-def _scale(v, mhz, limit=None):
+def _scale(v, mhz, limit=None, beside=None):
     """The table cell of a diffractive scale at 60 or 150 MHz: the value with its error, or the lower limit; marked where it is
-    longer than the array."""
+    longer than the array.  ``beside``: the lower limit that a value with a large error has beside it."""
     from exopipe.phase1 import diffractive_scale as ds
     k = f'r_diff_{mhz}MHz'
     m = v.get(k + '_m') if limit is None else limit[k + '_lower_m']
     cell = f'&ge; {num(m, ",.0f")}' if limit else _pm(v, k + '_m', k + '_err_widened_jackknife_m', ',.0f')
-    return cell + (' (extrapolated)' if ds.extrapolated(m) else '')
+    return cell + (' (extrapolated)' if ds.extrapolated(m) else '') + (f'; {_scale(v, mhz, beside)}' if beside else '')
 
 
 def _limit_text(x, d):
@@ -259,6 +259,11 @@ def _values(item, rec, pop, CFG):
     far = d.get('outer_antennas_missing')                       # (an older record has no such key)
     if far:
         out.append(f'The outer antennas are missing at {esc(", ".join(far))}: the longest baselines there are {max(far.values()):.0f} m.')
+    beside = h.get('limit_beside_value')                        # (nor this one)
+    if beside:
+        out.append(f'The error of the diffractive scale is more than {ds.LIMIT_BESIDE_ABOVE_ERROR:.0%} of its value, so the lower limit stands '
+                   f'beside it: at 60 MHz at least {beside["r_diff_60MHz_lower_m"]:,.0f} m toward {esc(beside["source"])} '
+                   f'({beside["r_diff_of_the_hour_confidence"]:.0%} confidence).')
     if not h['fit']:
         rec_file = next((p['file'] for p in d['products'] if p['class'] == 'peelqa_diffscale_record'), '')
         out.append(f'The reasons for each source are in <code>{esc(rec_file)}</code>.')
@@ -274,8 +279,8 @@ def _values(item, rec, pop, CFG):
     if d['refit']:
         titles['above_40MHz'] += f' (refit without the {"bad" if d["status"] == ds.MEASURED_GOOD else "highest"})'
     tab = table([('fit', lambda r: esc(titles[r[0]])), ('sources', lambda r: esc(', '.join(r[2] or [])) or '&ndash;'),
-                 ('diffractive scale, 60 MHz (m)', lambda r: _scale(r[1], 60, lim(r))),
-                 ('diffractive scale, 150 MHz (m)', lambda r: _scale(r[1], 150, lim(r))),
+                 ('diffractive scale, 60 MHz (m)', lambda r: _scale(r[1], 60, lim(r), beside if r[0] == 'above_40MHz' else None)),
+                 ('diffractive scale, 150 MHz (m)', lambda r: _scale(r[1], 150, lim(r), beside if r[0] == 'above_40MHz' else None)),
                  ('slope', lambda r: _pm(r[1], 'beta', 'beta_err_widened_jackknife', '.2f')),
                  ('D(1 km, 60 MHz) (rad\u00b2)', lambda r: f'&le; {num(x40["D1km_60MHz_vertical_upper_rad2"], ".2g")}' if lim(r) else
                   _pm(r[1], 'D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_widened_jackknife_rad2', '.2g')),
