@@ -198,6 +198,56 @@ def test_all_nights(tier, det, d):
     return off, on
 
 
+def test_probability(tier, det, on):
+    """the step joins at the multiples level's probability (0.85), not at the identities' (0.97)"""
+    P, held = G.operating_point(tier, 'I'), G._merge_pass
+
+    def strict(M, prof, p, *a, **k):
+        may = a[4] if len(a) > 4 else k.get('may_share')
+        return held(M, prof, p if may is None else P[0], *a, **k)
+    try:
+        G._merge_pass = strict
+        lab = G.group_fork(det, tier=tier, stokes='I', same_window=True)[1]
+    finally:
+        G._merge_pass = held
+    a, b = on.summary['multiples_groups'], len(set(lab[lab >= 0].tolist()))
+    check(f'{tier}: the step joins at probability {P[1]}: {a} groups, {b} if it asked {P[0]} as the identities do', P[1] < P[0] and a < b,
+          (P, a, b))
+
+
+def test_image_rule():
+    """_SameWindow by itself: two groups of two windows, one image each window; the second group's place in one window is 0.6 beam away"""
+    for far in (None, 0, 1):
+        ra = np.array([90.0, 90.0, 90.0, 90.0]); dec = np.full(4, 40.0); beam = np.full(4, 24.0)     # arcmin
+        if far is not None:
+            dec[2 + far] += 0.6 * beam[0] / 60.0
+        may = G._SameWindow(dict(ra=ra, dec=dec, beam=beam), np.arange(4), np.array([0, 1, 0, 1]))
+        M = type('M', (), dict(slots=[{0: {0}, 1: {1}}, {0: {2}, 1: {3}}]))
+        check('the image rule looks at every shared window: ' + ('both groups at one place, they may join' if far is None else
+              f'two places in the {("first", "second")[far]} of two windows, they may not join'),
+              [may(M, 0, 1), may(M, 1, 0)] == [far is None] * 2)
+
+
+def test_rejoin(tier, det, off):
+    """an append that would bring two approved groups of one earlier group together again keeps them apart when they now hold two
+    detections of one image more than half a beam apart"""
+    lab = np.asarray(off.multiples); by = collections.defaultdict(list)
+    for j, x in enumerate(zip(det['key'].tolist(), det['band'].tolist())):
+        by[x].append(j)
+    pair = next(((lab[i], lab[j]) for ii in by.values() for n, i in enumerate(ii) for j in ii[:n] if lab[i] != lab[j]
+                 and two_places(take(det, np.array([i, j])), [0, 0])), None)
+    if not check(f'{tier}: the sky has two approved groups with one image at two places', pair is not None):
+        return
+    one = lab.copy(); one[one == pair[0]] = pair[1]
+    ident = np.asarray(off.identity)
+    _i, final, info = G.group_fork(det, tier=tier, stokes='I', same_window=True, frozen=ident, frozen_fork=lab, frozen_same_window=one,
+                                   return_info=True)
+    a, b = (set(final[lab == x].tolist()) for x in pair)
+    check(f'{tier}: append - an earlier group whose parts now hold one image at two places is not joined again ({two_places(det, one)} such '
+          f'pair(s) if it were)', G.same_partition(info['approved'], lab) and len(a) == len(b) == 1 and a != b and two_places(det, final) == 0
+          and info['same_window_forced'] == 0, (a, b, two_places(det, final), info['same_window_forced']))
+
+
 def test_append(tier, det, d, off, on):
     late = det['night'] == NIGHTS[-1]; early = take(det, np.nonzero(~late)[0]); new = set(det['cand_id'][late].tolist())
     e0 = G.group_catalog(early, tier, 'I', run_label='early'); a0 = G.group_catalog(det, tier, 'I', state=e0.state, run_label='night')
@@ -301,10 +351,13 @@ def main():
     d = tempfile.mkdtemp(prefix='exopipe3_same_window_')
     try:
         test_key()
+        test_image_rule()
         with Key(()):                                          # "off" below, whatever config says
             for tier in ('10min', 'deep'):
                 det = sky(tier)
                 off, on = test_all_nights(tier, det, d)
+                test_probability(tier, det, on)
+                test_rejoin(tier, det, off)
                 test_append(tier, det, d, off, on)
                 test_stage(tier, det, d)
             test_damaged_state(tier, d, on)

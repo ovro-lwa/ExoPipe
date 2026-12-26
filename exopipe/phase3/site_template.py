@@ -6,7 +6,8 @@ they live in exopipe/phase3/config/. The site file's sha1 is written into every 
 """
 NODE_POOLS = {}            # pool name -> [host, ...] or [(host, lanes), ...] ('exopipe3 run submit --nodes <pool>')
 GPU_HOSTS = []             # hosts whose GPU runs the flow batch ('run submit --gpu' refuses any other host)
-PYTHON = {}                # keys: 'default' (most steps), 'flow' (JAX flows), 'py36' (legacy scripts on Python 3.6), 'casa', 'tess'
+PYTHON = {}                # keys: 'default' (most steps), 'flow' (JAX flows), 'py36' (legacy scripts on Python 3.6), 'casa', 'tess',
+                           # 'mnc' (Phase 1's bad-antenna lookup, tools/get_bad_antennas_mnc.py)
 SCRATCH_ROOT = {}          # host -> node-local scratch root (never Lustre)
 NODE_LOCAL_ROOTS = {}      # host -> [roots of node-local product trees], for data locality
 LEGACY_CODE_ROOTS = []     # refactor window only: roots of clv15 / exopipe_ops code the steps call in place

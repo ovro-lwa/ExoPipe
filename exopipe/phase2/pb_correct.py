@@ -1,8 +1,10 @@
+import glob
 import os
-import re
 import sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 from astropy.io import fits
+from astropy.time import Time, TimeDelta
 from astropy.wcs import WCS
 from exopipe.phase2.extractor_pb_75 import BeamModel, BEAM_PATH
 from exopipe.common import phase2_config as cfg
@@ -21,13 +23,34 @@ def _get_beam():
 from exopipe.common.image_frequency import FrequencyRefused, image_frequency_hz  # noqa: E402,F401
 
 
-def apply_pb_correction(fits_path):
+BEAM_TIME_KEY = 'PBTIME'         # the time (UTC) at which the primary beam of a corrected image was evaluated
+BEAM_TIME_TOLERANCE_S = 1.0      # a corrected image whose PBTIME is further than this from its own middle is refused
+
+
+class BeamCorrectionRefused(RuntimeError):
+    """An image of the hour cannot be corrected at its middle time, or was corrected at another time."""
+
+
+def middle_time(header):
+    """The middle of the image's time span as an ISO string (UTC), from the time block that Phase 2's header step writes
+    (validate_fits_headers._stamp_times: DATE-OBS = start of the first integration, DURATION = wall-clock span). Refuses a
+    header without it: WSClean's own header holds the start only."""
+    start, span = header.get('DATE-OBS'), header.get('DURATION')
+    if not start or isinstance(span, (bool, str)) or span is None or not np.isfinite(span) or span <= 0:
+        raise BeamCorrectionRefused(f"no middle time: DATE-OBS={start!r}, DURATION={span!r} (the header step writes both)")
+    return (Time(start, scale='utc') + TimeDelta(float(span) / 2.0, format='sec')).isot
+
+
+def apply_pb_correction(fits_path, obs_time=None):
     """
     Applies PB correction and saves a NEW file with suffix .pbcorr.fits
     Does NOT overwrite the original.
     SAFEGUARD: Checks header for 'PBCORR' to prevent double application.
     REFUSES (raises FrequencyRefused, nothing written) an image whose header names no usable frequency; every other
-    failure is printed and the image skipped, as before.
+    failure is printed and the image skipped, as before, but raised when obs_time is given (Phase 2). The corrected image
+    gets its name only once it is completely written: a failed write (disk full) leaves none.
+    obs_time (ISO, UTC): the time at which the beam is evaluated, written as PBTIME; None = the header's DATE-OBS, the
+    start of the image (Phase 1's own copies).
     """
     if not os.path.exists(fits_path):
         print(f"Error: {fits_path} not found.")
@@ -53,7 +76,7 @@ def apply_pb_correction(fits_path):
             data_sq = data.squeeze()
             
             wcs = WCS(header).celestial
-            obs_date = header.get('DATE-OBS')
+            obs_date = obs_time or header.get('DATE-OBS')
             
             # Grid & Response
             h, w = data_sq.shape
@@ -72,18 +95,108 @@ def apply_pb_correction(fits_path):
             # Save to NEW filename
             final_data = corrected_data.reshape(original_shape)
             header['PBCORR'] = (True, 'Applied OVRO-LWA Beam')
+            if obs_time:
+                header[BEAM_TIME_KEY] = (obs_time, 'Time of the primary beam (UTC)')
             
             # Insert .pbcorr before .fits
             base, ext = os.path.splitext(fits_path)
             out_name = f"{base}.pbcorr{ext}"
             
-            fits.writeto(out_name, final_data, header, overwrite=True)
+            part = out_name + '.part'       # matches no *.fits pattern
+            try:
+                fits.writeto(part, final_data, header, overwrite=True)
+                os.replace(part, out_name)
+            finally:
+                if os.path.exists(part):
+                    os.remove(part)
             print(f"[PB-Correct] Saved corrected image to {os.path.basename(out_name)}")
             
     except FrequencyRefused as e:
         raise FrequencyRefused(f"[PB-Correct] {fits_path}: {e}") from None
     except Exception as e:
+        if obs_time:
+            raise
         print(f"[PB-Correct] Failed on {fits_path}: {e}")
+
+
+def _uncorrected(sb_dir):
+    """The images of one subband that Phase 2 corrects: every Stokes I and V hour and 10-minute image of the header step."""
+    return sorted(f for pol in ('I', 'V') for cat in ('deep', '10min')
+                  for f in glob.glob(os.path.join(sb_dir, pol, cat, '*-image*.fits'))
+                  if 'pbcorr' not in os.path.basename(f) and '_dewarped' not in os.path.basename(f))
+
+
+def _corrected_name(path):
+    base, ext = os.path.splitext(path)
+    return f"{base}.pbcorr{ext}"
+
+
+def _correct_at_middle(path):
+    """Correct one image at its middle time; returns its name, or raises."""
+    out = _corrected_name(path)
+    if os.path.exists(out):
+        os.remove(out)          # a copy corrected at another time: a failure below must not leave it to be read
+    obs_time = middle_time(fits.getheader(path, memmap=False))
+    apply_pb_correction(path, obs_time=obs_time)
+    if not os.path.isfile(out):
+        raise BeamCorrectionRefused("no corrected image was written")
+    return os.path.basename(out)
+
+
+def check_beam_times(work_dir, subbands):
+    """Refuse unless every corrected image of the subbands, dewarped copies included, names the middle of its own time span
+    as the time of its beam, and every subband has one. A working folder made before 2026-12-26 (beam at the start) is
+    refused. Returns the count."""
+    bad, n = [], 0
+    for sb in subbands:
+        paths = sorted(glob.glob(os.path.join(work_dir, sb, '[IV]', '*', '*pbcorr*.fits')))
+        if not paths:
+            raise BeamCorrectionRefused(f"{sb}: no beam-corrected image in {work_dir}")
+        for path in paths:
+            n += 1
+            h = fits.getheader(path, memmap=False)
+            try:
+                off = abs((Time(h[BEAM_TIME_KEY], scale='utc') - Time(middle_time(h), scale='utc')).sec)
+                if off <= BEAM_TIME_TOLERANCE_S:
+                    continue
+                why = f"beam {off:.0f} s from the middle"
+            except KeyError:
+                why = f"no {BEAM_TIME_KEY}: beam at the start of the image"
+            except BeamCorrectionRefused as e:
+                why = str(e)
+            bad.append(f"{sb}/{os.path.basename(path)}: {why}")
+    if bad:
+        raise BeamCorrectionRefused(f"{len(bad)} of {n} corrected images do not have the beam of their middle time, e.g. "
+                                    + "; ".join(bad[:3]))
+    return n
+
+
+def correct_hour_at_middle(work_dir, subbands, logger, max_workers=8):
+    """Phase 2's primary-beam step (Gregg 2026-12-13: "PB correction is part of Phase 2, not Phase 1"; 2026-12-26, beam at
+    the middle of each image: "approved"). Writes <image>.pbcorr.fits beside every Stokes I and V hour and 10-minute image of
+    the working folder, with the beam at that image's middle time, after the header step and before the dewarping, which
+    extracts its sources from these images. Works on the working copies only. Refuses the hour when an image cannot be
+    corrected or a subband has none. Returns the number of images corrected."""
+    todo = []
+    for sb in subbands:
+        mine = _uncorrected(os.path.join(work_dir, sb))
+        if not mine:
+            raise BeamCorrectionRefused(f"{sb}: no image to correct in {work_dir}")
+        todo += mine
+    failed = []
+    with ProcessPoolExecutor(max_workers=max(1, min(max_workers, len(todo)))) as pool:
+        jobs = {pool.submit(_correct_at_middle, p): p for p in todo}
+        for job in as_completed(jobs):
+            try:
+                job.result()
+            except Exception as e:
+                failed.append(f"{os.path.relpath(jobs[job], work_dir)}: {e}")
+    if failed:
+        raise BeamCorrectionRefused(f"{len(failed)} of {len(todo)} images not corrected, e.g. " + "; ".join(sorted(failed)[:3]))
+    check_beam_times(work_dir, subbands)
+    logger.info(f"Primary beam at the middle of each image: {len(todo)} images in {len(subbands)} subbands")
+    return len(todo)
+
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:

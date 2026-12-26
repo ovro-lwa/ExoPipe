@@ -476,7 +476,7 @@ def test_an_interrupted_copy_is_never_taken_as_copied():
                 with open(os.path.join(src, pol, cat, n), 'wb') as f:
                     f.write(b'F' * (2880 * (i + 1)))
         wanted = sorted(os.path.join(pol, cat, n) for (pol, cat), files in names.items() for n in files
-                        if '-image' in n and '.pybdsf' not in n)
+                        if '-image' in n and '.pybdsf' not in n and 'pbcorr' not in n)   # Phase 2 makes its own (2026-12-26)
 
         def images(work):
             return sorted(os.path.relpath(p, os.path.join(work, '73MHz'))
