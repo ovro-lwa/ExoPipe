@@ -39,12 +39,12 @@ checks, runnable with python, under a minute. Scratch under $TMPDIR.
    a first label - in the served version, the old version unchanged), a journal begun on the old version across the switch
    merged with its lines first, G33 refuses an HTML page naming the work directory and an absolute link into it, G32 in a
    publish refuses and frees the coalescing slot, the served-removals gate (a served catalog row the work directory
-   lost refuses the seal, named, the snapshot discarded; the dry form says so; approved, it switches), a refused stage
+   lost without a cause refuses the seal, named, the snapshot discarded; the dry form says so; with one it switches), a refused stage
    discards the snapshot, a switch of U by another serve during the publish refuses, a
    failed catch-up is owed and completed by the next serve, a partial stage selection refuses, convert twice is no-input, a
    parity convert refuses, retire runs for deep (a dry run; with --retire-apply its own plan applied, the served version kept).
    Page rows with new names: each label is served under its row's present id by a carried copy, of both Stokes, also one given
-   during the publish; a label of real type without a row refuses at the seal, and under the journal locks when it was given
+   during the publish; a label "real" without a row refuses at the seal, and under the journal locks when it was given
    after it; the next publish of the same rows adds no line.
    The switch to an earlier version (serve --switch-to): U names it again with every label of the version left (posted
    during the switch, on a page first labelled since, included), the work directory and the version left unchanged, what is
@@ -112,9 +112,9 @@ def make_world():
 
 
 def scratch_root():
-    """SR.deep_root(), REFUSED (AssertionError, before the caller writes anything) unless its real path lies under
+    """versions._deep_root(), REFUSED (AssertionError, before the caller writes anything) unless its real path lies under
     TMP's: every test that makes runs in the deep served-run root takes the root from here (M1)."""
-    root = SR.deep_root()
+    root = versions._deep_root()
     real, tmp = os.path.realpath(root), os.path.realpath(TMP)
     if not real.startswith(tmp + os.sep):
         raise AssertionError(f'the deep served-run root {root} (real path {real}) is not under the test scratch {tmp}: '
@@ -883,19 +883,13 @@ def test_deep():
              (flow, 'test_stage', test_stage), (flow, 'start_stage', start),
              (flow, 'hub_stage', lambda run, p, s, remove=(): calls.append(('hub',) + tuple(remove))),
              (flow, 'verify_stage', lambda run, p: calls.append(('verify',)))]
-    # the production config's APPROVED_SERVED_REMOVALS stay in force: they are Run_P3S5's, ignored by this run's switch;
-    # the deep served-run root the approvals' run labels are checked against (R3-5) holds Run_P3S5 and Run_TEST
+    # the production config's APPROVED_SERVED_REMOVALS stay in force: they are Run_P3S5's, ignored by this run's switch
     stubs.append((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot'))
     # the publishes below run under the configured MULTIPLES_RULE 'one-rule' (the views stage is stubbed; the retirement of
     # the multiples pages it makes is tests/test_retired_multiples.py's)
-    # the ruling of this test's approvals is one the configuration names (an approval under any other refuses)
-    stubs.append((CFG.catalog_conform, 'APPROVALS_REASON_CHECKED',
-                  {**CFG.catalog_conform.APPROVALS_REASON_CHECKED, 'R-TEST-GATE': None}))
     default = [s for s in deep.STAGES if s not in deep.DEFAULT_OFF]
     with patch(*stubs):
-        root = scratch_root()                       # M1: the root under TMP before a run is made in it
-        for lab in ('P3S5', 'SLSTB', plan.label):   # the approvals' run labels (the 10-minute files': SLSTB)
-            os.makedirs(f'{root}/Run_{lab}')
+        os.makedirs(scratch_root())                 # M1: the root under TMP before a run is made in it
         # THE DEEP TIER PUBLISHES ONLY THROUGH VERSIONS: a production (non-parity) serve of the unconverted run refuses,
         # naming the convert, nothing done; the dry form says so; a parity serve runs in place as before
         before = sorted(os.listdir(real))
@@ -1028,9 +1022,9 @@ def test_deep():
                   any(x.status == 'refused' and 'G33' in (x.reason or '') for x in run.units)
                   and versions.served(U).vid == cur and len(versions.all_versions(U)) == n,
                   [(x.name, x.status, (x.reason or '')[:160]) for x in run.units])
-        # THE SERVED-REMOVALS GATE (OPTB_CATALOG_PLAN 2c): the work directory serves two catalog rows; a publish
-        # without one of them refuses at the seal, naming it, the snapshot discarded, U unchanged, and the dry form says
-        # so; with an approved entry it switches, its unit naming the removal with the ruling
+        # THE SERVED-REMOVALS GATE: the work directory serves two catalog rows; a publish without one of them, which no record names,
+        # refuses at the seal, naming it, the snapshot discarded, U unchanged, and the dry form says so; once the judge-again's report
+        # names the rule it switches, its unit with the counts
         hooks.pop('views', None)
         write(f'{W}/master_catalog.csv', 'cand_id\nVD_0\nVD_1\nVD_2\n')
         write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\nVD_2\n')
@@ -1047,6 +1041,7 @@ def test_deep():
                                                                    for x in run.units])
         write(f'{W}/master_catalog.csv', 'cand_id\nVD_0\nVD_1\n')
         write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\n')
+        write(f'{W}/{SR.REASON_REPORT}', 'rule,cand_id\n')
         gn, dry = len(versions.all_versions(U)), deep.removals_describe(U, plan.label)
         buf = io.StringIO()
         try:
@@ -1054,59 +1049,36 @@ def test_deep():
                 deep.describe(types.SimpleNamespace(**dict(vars(plan), pages=[])), default, args)
         except Exception as e:                      # noqa: BLE001 - reported by the check
             buf.write(f'describe raised {type(e).__name__}: {e}')
+        fault = 'on no page : VD_2 (): unexplained - '
         check('serve --dry-run (describe) prints the dry form: it would refuse the switch, naming the row',
-              'WOULD REFUSE THE SWITCH - 1 rows and 0 sources' in buf.getvalue()
-              and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in buf.getvalue(), buf.getvalue())
+              'REFUSES: 1 losses without an approved rule' in buf.getvalue() and fault in buf.getvalue(), buf.getvalue())
         run = serve(default)
         sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
-        check('a served row the work directory lost: the switch refused at the seal (served_removals_approved), the '
+        check('a served row the work directory lost without a cause: the switch refused at the seal (served_removals_approved), the '
               'row named, the snapshot discarded, U unchanged; the dry form would refuse, naming it',
-              sw.status == 'refused'
-              and (sw.reason or '').startswith('served_removals_approved: the version')
-              and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in sw.reason
+              sw.status == 'refused' and (sw.reason or '').startswith('served_removals_approved: the version') and fault in sw.reason
               and versions.served(U).vid == gcur.vid and len(versions.all_versions(U)) == gn
-              and 'WOULD REFUSE THE SWITCH - 1 rows and 0 sources' in dry[0]
-              and any('row VD_2' in x and 'NOT APPROVED' in x for x in dry), (sw.status, sw.reason, dry))
-        # an approval of the same row for another deep run approves nothing here
-        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', (('P3S5', 'VD_2', 'R-TEST-GATE'),))):
-            dry = deep.removals_describe(U, plan.label)
-            run = serve(default)
+              and 'REFUSES: 1 losses without' in dry[0] and fault in dry[0], (sw.status, sw.reason, dry))
+        write(f'{W}/{SR.REASON_REPORT}', 'rule,cand_id\ntable,VD_2\n')
+        dry = deep.removals_describe(U, plan.label)
+        run = serve(default)
         sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
-        check('the row approved for another run (P3S5): refused here, the dry form too', sw.status == 'refused'
-              and 'row VD_2 (master_catalog.csv and selected_all.csv) NOT APPROVED' in (sw.reason or '')
-              and versions.served(U).vid == gcur.vid and 'WOULD REFUSE THE SWITCH - 1 rows' in dry[0],
-              (sw.status, (sw.reason or '')[:300], dry[:1]))
-        # R3-5: the same approval beside an entry whose run label names no deep run (a mistyped label): refused
-        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ((plan.label, 'VD_2', 'R-TEST-GATE'),
-                                                                      ('P3S55', 'VD_2', 'R-TEST-GATE')))):
-            dry = deep.removals_describe(U, plan.label)
-            run = serve(default)
-        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
-        check('R3-5: an approval entry whose run label (P3S55) names no deep run under the deep root: the switch '
-              'refused at the seal (its own approval beside it notwithstanding), the dry form too, U unchanged',
-              sw.status == 'refused' and 'run label(s) P3S55 name no deep run under ' in (sw.reason or '')
-              and versions.served(U).vid == gcur.vid and 'WOULD REFUSE THE SWITCH' in dry[0]
-              and 'P3S55 name no deep run' in dry[0], (sw.status, (sw.reason or '')[:300], dry[:1]))
-        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ((plan.label, 'VD_2', 'R-TEST-GATE'),))):
-            dry = deep.removals_describe(U, plan.label)
-            run = serve(default)
-        sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
-        check('the removal approved: the dry form would pass; the publish switches, its unit naming the removal with '
-              'its ruling', 'the switch would pass' in dry[0] and sw.status == 'done'
-              and versions.served(U).vid != gcur.vid
-              and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_1']
-              and 'row VD_2 (master_catalog.csv and selected_all.csv) approved (R-TEST-GATE)' in '\n'.join(sw.notes)
-              and 'each approved' in str(sw.meta.get('served_removals')), (dry, sw.status, sw.reason, sw.notes[-1:]))
+        count = f'  table: 1 detections ({SR.RULES["table"]}: {", ".join(CFG.ruled(SR.RULES["table"]))})'
+        check('its rule named by the judge-again: the dry form says that the switch passes; it switches, its unit with the counts',
+              'the switch passes this check' in dry[0] and f'  {count}' in dry and sw.status == 'done'
+              and versions.served(U).vid != gcur.vid and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_1']
+              and count in '\n'.join(sw.notes) and os.path.isfile(f'{os.path.dirname(versions.served(U).run)}/{SR.LIST_FILE}')
+              and sw.meta.get('served_removals')['pages']['catalog, Stokes V']['causes'] == {'table': [1, 0]},
+              (dry, sw.status, sw.reason, sw.notes[-1:], sw.meta.get('served_removals')))
         # a served queue's source the new queue no longer names (its catalog source kept): refused at the seal, named
         gq, gn = versions.served(U), len(versions.all_versions(U))
         hooks['queue'] = 'J2_05h_2025-01-01_23MHz\n'
         run = serve(default)
         hooks.pop('queue')
         sw = [x for x in run.units if x.name == 'deep_Run_P3SX_switch'][0]
-        check('a source the served queue names that the new queue drops: the switch refused at the seal, the queue and '
-              'the served page named, the snapshot discarded, U unchanged', sw.status == 'refused'
-              and '  queue queue_p3s3_V.txt: source V/23MHz:J1 (served pages J1_05h_2025-01-01_23MHz) NOT APPROVED'
-              in (sw.reason or '') and versions.served(U).vid == gq.vid and len(versions.all_versions(U)) == gn,
+        check('a source the served queue names that the new queue drops: the switch refused at the seal, the page and the source '
+              'named, the snapshot discarded, U unchanged', sw.status == 'refused'
+              and '  V J1: J1 (23MHz): unexplained - ' in (sw.reason or '') and versions.served(U).vid == gq.vid and len(versions.all_versions(U)) == gn,
               (sw.status, (sw.reason or '')[:600]))
         for p in gin:
             os.remove(p)
@@ -1300,23 +1272,19 @@ def test_switch_to():
              (flow, 'hub_stage', lambda *a, **k: None), (flow, 'verify_stage', lambda *a: None),
              (exclusion_gate, 'fresh_exclusions', lambda tier=None: ex),
              (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot'),
-             (CFG.catalog_grouping, 'MULTIPLES_RULE', 'production'),
-             (CFG.catalog_conform, 'APPROVALS_REASON_CHECKED',          # this test's approvals: a ruling that names no cause
-              {**CFG.catalog_conform.APPROVALS_REASON_CHECKED, 'R-TEST-GATE': None})]
+             (CFG.catalog_grouping, 'MULTIPLES_RULE', 'production')]
     J = 'judgements_V/judgements.jsonl'
     with patch(*stubs):
-        for lab in ('P3S5', 'SLSTB', plan.label):   # the approvals' run labels (the 10-minute files': SLSTB)
-            os.makedirs(f'{scratch_root()}/Run_{lab}')
+        os.makedirs(scratch_root())
         why = refuses(back, '20260101T000000Z')
         check('--switch-to on a run that is not versioned: refused (convert first), nothing done', why
               and 'is not a versioned run, it has no earlier version - convert first' in why and os.readlink(U) == real, why)
         runs_as(lambda run: deep.convert_stage(run, plan))
         v1, W = versions.served(U), versions.work_path(U)
-        # the newer state: J2 and its row gone (approved), VD_2 and J3 new; a label on a page first labelled since
+        # the newer state: J2 and its row gone (by the tables), VD_2 and J3 new; a label on a page first labelled since
         catalogs(W, ('VD_0', 'VD_2'), ('J1', 'J3'))
-        ok = tuple((plan.label, x, 'R-TEST-GATE') for x in ('VD_1', 'V/23MHz:J2'))
-        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ok)):
-            pub = publish()
+        write(f'{W}/{SR.REASON_REPORT}', 'rule,cand_id\ntable,VD_1\ntable,J2\n')
+        pub = publish()
         v2 = versions.served(U)
         check('the fixture: a second version is served, without J2 and VD_1', v2.vid != v1.vid
               and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_2'],
@@ -1479,9 +1447,8 @@ def test_switch_to():
               and 'was requested while the switch' in err.getvalue(), err.getvalue())
         slot._take()
 
-        # ---- the next publish serves the work directory again (approved as before), every label with it
-        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', ok)):
-            pub = publish()
+        # ---- the next publish serves the work directory again, every label with it
+        pub = publish()
         v3 = versions.served(U)
         check('the next publish serves the work directory\'s newer state again, the labels with it', v3.vid not in (
               v1.vid, v2.vid) and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_2']
@@ -1713,8 +1680,7 @@ def test_killed_switch():
                (flow, 'hub_stage', lambda *a, **k: None), (flow, 'verify_stage', lambda *a: None),
                (deep.exclusion_gate, 'fresh_exclusions', lambda tier=None: ex),
                (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{TMP}/killed/deeproot')):
-        for lab in ('P3S5', 'SLSTB', 'TEST'):       # the approvals' run labels, and this test's run
-            os.makedirs(f'{scratch_root()}/Run_{lab}')
+        os.makedirs(scratch_root())
         w = world('switch')
         w.convert()
         first = versions.served(w.U)
@@ -1777,7 +1743,7 @@ LATE = ''
 def test_labels_on_their_rows():
     """A deep publish whose pass gave page rows new names: the served version shows each label under its row's present id only, by a
     carried copy; the way back (--switch-to) ends "done" and shows what the earlier version showed, with the labels given since; a label
-    of real type whose row has no successor refuses, also one given after the seal; both Stokes or neither."""
+    "real" whose row has no successor refuses, also one given after the seal; both Stokes or neither."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.lib.serve import deep, flow, journals
     d = f'{TMP}/on_their_rows'
@@ -1797,7 +1763,10 @@ def test_labels_on_their_rows():
             # the tier catalogs the views are made of
             shutil.rmtree(f'{R}/source_catalogs_{S}_wb', ignore_errors=True)
             shutil.copytree(f'{R}/source_catalogs_{S}', f'{R}/source_catalogs_{S}_wb')
-        write(f'{R}/judgements/queue_p3s3_V.txt', ''.join(f'{n}_05h_2025-01-01_23MHz\n' for n in names['V']))
+            for q in (S, f'{S}_wb'):
+                write(f'{R}/judgements/queue_p3s3_{q}.txt', ''.join(f'{n}_05h_2025-01-01_23MHz\n' for n in rows))
+        write(f'{R}/source_catalogs/23MHz_sources_survivors.csv', 'source_id,band,stokes,multiple\n' + ''.join(
+            f'{n},23MHz,{S},0\n' for S, rows in names.items() for n in rows))
 
     def label(R, S, sid, verdict, **more):
         write(f'{R}/judgements_{S}/judgements.jsonl', json.dumps(dict(dict(
@@ -1830,8 +1799,11 @@ def test_labels_on_their_rows():
             release_writers()
         return run.units[-1] if stages == ['convert'] else [u for u in run.units if u.name.endswith('_switch')][0]
 
-    def publish(*keys, standing=('judgements_I:J0301+1000',)):
-        with approved(*standing, *keys):
+    def approved(*keys):
+        return patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', tuple((plan.label, k, 'R-TEST-GATE') for k in keys)))
+
+    def publish(*keys):
+        with approved(*keys):
             return run_stages([s for s in deep.STAGES if s not in deep.DEFAULT_OFF])
 
     def switch_back(vid):
@@ -1853,35 +1825,20 @@ def test_labels_on_their_rows():
             hooks.pop('sealed')()
         return got
 
-    beside, parked = 'judgements_I:J0301+1000', {'J0301+1000 (no page row, line 3)': ('real', 'J0301+1000', 3)}
-
-    def approved(*keys, ruling='R-TEST-GATE'):
-        return patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', tuple((plan.label, k, ruling) for k in keys)))
+    parked = {'J0301+1000 (no page row, line 3)': ('real', 'J0301+1000', 3)}
     ex = types.SimpleNamespace(is_excluded=lambda lst, band, date: False)
     with patch((flow, 'build_page_index', lambda u, R, publisher=False: write(f'{R}/page_index/manifest.json', '{}')),
                (flow, '_index_current', lambda R: '' if os.path.isfile(f'{R}/page_index/manifest.json') else 'no index'),
                (deep, 'views_stage', views), (flow, 'test_stage', lambda *a, **k: None), (flow, 'start_stage', lambda *a: None),
                (flow, 'hub_stage', lambda *a, **k: None), (flow, 'verify_stage', lambda *a: None), (versions, 'seal', seal),
                (deep.exclusion_gate, 'fresh_exclusions', lambda tier=None: ex),
-               (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot'),
-               (CFG.catalog_conform, 'APPROVALS_REASON_CHECKED',
-                {**CFG.catalog_conform.APPROVALS_REASON_CHECKED, 'R-TEST-GATE': None})):
-        for lab in ('P3S5', 'SLSTB', plan.label):
-            os.makedirs(f'{scratch_root()}/Run_{lab}')
+               (CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{d}/deeproot')):
+        os.makedirs(scratch_root())
         run_stages(['convert'])
         v1, W = versions.served(U), versions.work_path(U)
         # the pass renames all three rows; a label is given on the served page of J0200+1000 while the publish runs
         catalogs(W, {'V': {'J0101+1000': 1, 'J0201+1000': 2}, 'I': {'J0301+1000': 3}})
-        dry, sw = deep.labels_describe(U, plan.label), publish(standing=())
-        check('a label of real type at the position of a row that shows its own FP: refused, by name and the key of its approval; the dry '
-              'form too, beside what goes where', sw.status == 'refused' and versions.served(U).vid == v1.vid
-              and all('J0301+1000 (real, judgements_I): it lies at the position of the page row J0300+1000, which shows its own label FP: '
-                      f'not approved (the key of an approval: {beside})' in x for x in (sw.reason, dry[0]))
-              and 'WOULD REFUSE THE SWITCH' in dry[0] and len(dry) > 1, (sw.status, sw.reason, dry))
-        with approved(beside, ruling='AWAITING-GREGG-ANSWER'):
-            waits = '\n'.join(deep.labels_describe(U, plan.label))
-        check('its approval prepared, the answer awaited: the dry form still refuses and says so', 'WOULD REFUSE THE SWITCH' in waits
-              and "waits for Gregg's answer" in waits and 'approved to leave' not in waits, waits)
+        dry = deep.labels_describe(U, plan.label)
         hooks['views'] = lambda: label(v1.run, 'V', 'J0200+1000', 'lean-real')
         sw = publish()
         v2 = versions.served(U)
@@ -1922,39 +1879,50 @@ def test_labels_on_their_rows():
         check('and the publish after that puts it on the row\'s present name', sw.status == 'done'
               and {k: x[0] for k, x in shown(U, 'V').items()} == {'J0101+1000': 'real', 'J0201+1000': 'uncertain'},
               (sw.status, sw.reason, shown(U, 'V')))
-        label(U, 'V', 'J0201+1000', 'lean-real')
-        # the row of a label of real type leaves with its detection: the removal approved, the label too is approved to go; given
-        # after the seal it is not, and no journal of either Stokes is written
+        label(U, 'V', 'J0201+1000', 'real')
+        # the row of a label "real" leaves with its detection, by the tables: refused until an entry names the label; given after the
+        # seal the entry does not count for it, and no journal of either Stokes is written
         catalogs(W, {'V': {'J0102+1000': 1}, 'I': {'J0302+1000': 3, 'J0401+1000': 0}})
-        n, cur = len(versions.all_versions(U)), versions.served(U)
-        gone = dets['V'][2], 'V/23MHz:J0201+1000'
+        write(f'{W}/{SR.REASON_REPORT}', f'rule,cand_id\ntable,{dets["V"][2]}\n')
+        n, cur, key = len(versions.all_versions(U)), versions.served(U), 'judgements_V:J0201+1000'
+        sw, dry = publish(), deep.removals_describe(U, plan.label) + deep.labels_describe(U, plan.label)
+        check('a page row labeled real would disappear: refused at the seal, by name with the key, U unchanged, the snapshot discarded; '
+              'the dry forms of the removals and of the labels too', sw.status == 'refused' and versions.served(U).vid == cur.vid
+              and len(versions.all_versions(U)) == n and all(
+                  '1 page rows with the label "real" would disappear' in x and f'the key of an approval: {key}' in x
+                  for x in (sw.reason, dry[0])) and any('labels on their rows: WOULD REFUSE THE SWITCH' in x and key in x for x in dry),
+              (sw.status, sw.reason, dry))
+        with approved(key):
+            dry = deep.removals_describe(U, plan.label) + deep.labels_describe(U, plan.label)
+        check('... with an entry that names the label: the dry forms pass', dry[0].endswith('the switch passes this check')
+              and any(f'labeled real, approved to leave: {key} (R-TEST-GATE)' in x for x in dry) and 'WOULD REFUSE' not in ''.join(dry), dry)
         with patch((journals, 'moved_refusals', lambda *a, **k: ['J9 (stand-in)'])):
             hooks['sealed'] = lambda: None
-            sw, dry = publish(*gone), deep.labels_describe(U, plan.label)
-        check('a label of real type without a row: refused at the seal, by name, U unchanged, the snapshot discarded; the dry form too',
-              hooks.pop('sealed', None) and sw.status == 'refused'
-              and (sw.reason or '').startswith('labels_on_their_rows: 1 labels of real type of ')
+            sw, dry = publish(key), deep.labels_describe(U, plan.label)
+        check('a label "real" without a row, by the labels\' own check: refused at the seal, by name; its dry form too',
+              hooks.pop('sealed', None) and sw.status == 'refused' and (sw.reason or '').startswith('labels_on_their_rows: ')
               and 'J9 (stand-in)' in sw.reason and versions.served(U).vid == cur.vid and len(versions.all_versions(U)) == n
-              and 'WOULD REFUSE THE SWITCH - labels_on_their_rows' in dry[0], (sw.status, sw.reason, dry))
-        label(cur.run, 'V', 'J0201+1000', 'uncertain')         # (its label of real type taken back by a later one)
+              and 'WOULD REFUSE THE SWITCH' in dry[0] and 'J9 (stand-in)' in dry[0], (sw.status, sw.reason, dry))
+        label(cur.run, 'V', 'J0201+1000', 'probably-real')         # (its label "real" replaced by a later one)
         text = {S: read(f'{cur.run}/judgements_{S}/judgements.jsonl') for S in 'VI'}
-        hooks['sealed'] = lambda: label(cur.run, 'V', 'J0201+1000', 'probably-real')
-        sw = publish(*gone)
-        check('a label of real type given after the seal on a row that leaves: refused under the journal locks, U unchanged, the '
-              'served journals as they were but for that label', sw.status == 'refused'
-              and 'J0201+1000 (probably-real, judgements_V)' in (sw.reason or '')
+        hooks['sealed'] = lambda: label(cur.run, 'V', 'J0201+1000', 'real')
+        sw = publish(key)
+        check('a label "real" given after the seal on a row that leaves: refused under the journal locks, U unchanged, the '
+              'served journals as they were but for that label', sw.status == 'refused' and 'J0201+1000 (real, judgements_V)' in (sw.reason or '')
               and 'approved before this label was given' in sw.reason and versions.served(U).vid == cur.vid
               and len(versions.all_versions(U)) == n and read(f'{U}/judgements_I/judgements.jsonl') == text['I']
               and read(f'{U}/judgements_V/judgements.jsonl').splitlines()[:-1] == text['V'].splitlines(),
               (sw.status, sw.reason, shown(U, 'V')))
         hooks['sealed'] = lambda: label(cur.run, 'I', 'J0301+1000', 'uncertain')
-        sw = publish(*gone)
+        sw = publish(key)
         check('the same publish again, the label there from the start: it switches, the label named as approved to leave; a label of '
               'another row given after the seal shows under that row\'s next name', sw.status == 'done'
               and versions.served(U).vid != cur.vid and shown(U, 'V')['J0102+1000'] == ('real', 'J0100+1000', 1)
               and shown(U, 'I') == {'J0302+1000': ('uncertain', 'J0301+1000', len(text['I'].splitlines()) + 1), **parked}
-              and any('J0201+1000 (probably-real): no page row of the new version holds a detection of its page row J0201+1000: approved '
-                      'to leave (R-TEST-GATE)' in x for x in sw.notes), (sw.status, sw.reason, sw.notes, shown(U, 'V'), shown(U, 'I')))
+              and any('J0201+1000 (real): no page row of the new version holds a detection of its page row J0201+1000: approved '
+                      'to leave (R-TEST-GATE)' in x for x in sw.notes)
+              and any(f'labeled real, approved to leave: {key} (R-TEST-GATE)' in x for x in sw.notes),
+              (sw.status, sw.reason, sw.notes, shown(U, 'V'), shown(U, 'I')))
 
 
 def test_slot_held():
@@ -2166,7 +2134,7 @@ def test_root_entries():
 
 
 def test_scratch_root_guard():
-    """M1 (round 4): with the deep served-run root outside TMP (deep_root patched elsewhere), a test that makes runs in
+    """M1 (round 4): with the deep served-run root outside TMP (_deep_root patched elsewhere), a test that makes runs in
     the root refuses before any write - no check run, nothing written under TMP or the outside root; a root under TMP
     that is a link out of it refuses too."""
     out = f'{TMP}_outside'               # outside TMP; a scratch path still, never a production one
@@ -2174,17 +2142,17 @@ def test_scratch_root_guard():
     os.makedirs(f'{out}/deeproot')
     tree = lambda: sorted((os.path.join(dp, f), os.lstat(os.path.join(dp, f)).st_mtime_ns)
                           for top in (TMP, out) for dp, ds, fs in os.walk(top) for f in fs + ds)
-    real_deep_root = SR.deep_root
+    real_deep_root = versions._deep_root
     t0, n0, f0 = tree(), N[0], len(FAILS)
     try:
-        SR.deep_root = lambda: f'{out}/deeproot'
+        versions._deep_root = lambda: f'{out}/deeproot'
         try:
             test_aliases()
             why = 'ran'
         except AssertionError as e:
             why = str(e)
         finally:
-            SR.deep_root = real_deep_root
+            versions._deep_root = real_deep_root
         same = tree() == t0 and N[0] == n0 and len(FAILS) == f0
         os.symlink(f'{out}/deeproot', f'{TMP}/linkroot')
         with patch((CFG.paths, CFG.serve.RUN_ROOT_KEY['deep'], f'{TMP}/linkroot')):
@@ -2196,7 +2164,7 @@ def test_scratch_root_guard():
         os.remove(f'{TMP}/linkroot')
         listed = os.listdir(f'{out}/deeproot')
     finally:
-        SR.deep_root = real_deep_root
+        versions._deep_root = real_deep_root
         shutil.rmtree(out, ignore_errors=True)
     check('M1: the deep served-run root outside TMP: the test refuses before any write (no check run, nothing written '
           'in TMP or the outside root); a root under TMP linked out of it refuses',
@@ -2206,15 +2174,15 @@ def test_scratch_root_guard():
     # review of #278, NIT 3: the per-test guard itself refuses a root outside TMP, and under pytest the autouse fixture
     # _each ran it for this test (a missing _each, or one that skips the guard, fails here - asserted, since a check
     # failure surfaces under pytest only through _each)
-    keep = SR.deep_root
-    SR.deep_root = lambda: f'{TMP}_outside/deeproot'
+    keep = versions._deep_root
+    versions._deep_root = lambda: f'{TMP}_outside/deeproot'
     try:
         each_test_guard('probe')
         why_each = 'ran'
     except AssertionError as e:
         why_each = str(e)
     finally:
-        SR.deep_root = keep
+        versions._deep_root = keep
     check('NIT 3: each_test_guard (run by the autouse fixture _each) refuses a deep served-run root outside TMP',
           'is not under the test scratch' in why_each and 'probe' not in EACH, why_each)
     if os.environ.get('PYTEST_CURRENT_TEST'):
