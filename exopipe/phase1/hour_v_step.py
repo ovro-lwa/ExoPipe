@@ -45,6 +45,7 @@ import time
 import numpy as np
 
 from exopipe.common.exclusions import SubbandRefusal     # a refusal here refuses the subband (process_subband records it)
+from exopipe.phase1 import image_grid
 
 # the gates' names in a refused subband's record (exclusions.SubbandRefusal.step)
 FRAME_STEP, SIGN_STEP, MEAN_STEP = ("hour V input-frame check", "chgcentre sign measurement", "hour V own-hour mean step")
@@ -91,7 +92,8 @@ W_SPREAD_TOL_M = 1e-3               # m: the largest spread of a baseline's w ov
 # that is its outputs, two 4096 x 4096 FITS files (image and horizon mask), 67,115,520 bytes each.  WSCLEAN_OUTPUT_BYTES is
 # their measured size: the peak growth of the run's folder, sampled every 0.5 s during V-Taper-Deep on 10 archived 50 MHz
 # sets of 2024-12-28 (lwacalim07, 2026-11-29; the dry run of PR #201's test 3, which measures it again on full hours).
-# Re-measure it if V-Taper-Deep's -size changes.
+# On the subbands' own grids (image_grid, at most 3122 x 3122) the two files are smaller, 77,990,400 bytes at 82 MHz in the
+# archive, so the value asks for up to 0.12 GB more than the run needs.
 FREE_FACTOR = 1.25
 WSCLEAN_OUTPUT_BYTES = 134238208
 _statvfs = os.statvfs               # (tests replace it)
@@ -102,10 +104,10 @@ def selected(step):
     return step['pol'] == 'V' and step['category'] == 'deep'
 
 
-def imaging_args(step):
-    """The wsclean arguments of an IMAGING_STEPS entry: the hour V step reads COLUMN when the step is on; every other step
-    keeps its arguments (and so wsclean's default column)."""
-    args = list(step['args'])
+def imaging_args(step, subband):
+    """The wsclean arguments of an IMAGING_STEPS entry on the subband's image grid (image_grid.grid_args): the hour V step
+    reads COLUMN when the step is on; every other step keeps its other arguments (and so wsclean's default column)."""
+    args = image_grid.grid_args(step['args'], subband)
     if not (HOUR_V_OWN_MEAN_SUBTRACT and selected(step)):
         return args
     if '-data-column' in args:

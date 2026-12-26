@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""A wideband band, and Full, is formed only from EVERY one of its member subbands, never from a subset, in Phase 1's science
-aggregation (post_process_science) and in Phase 2's wideband formation (phase2_science_agg). Gregg 2026-10-23: "If a subband
+"""A wideband band is formed only from EVERY one of its member subbands, never from a subset, in Phase 1's science
+aggregation (post_process_science) and in Phase 2's wideband formation (phase2_science_agg), and so is Phase 2's Full. Gregg 2026-10-23: "If a subband
 is missing the wideband does not get created" (and 2026-07-09: a wideband product is formed only when all of its constituent
 subbands exist).
 
 1. Phase 1: a member that crashed (no image, no refusal record) or never ran blocks its band and Full; the night record
    QA/missing_subbands.csv names each missing member with the reason "missing: no images and no refusal record" and the bands
    it blocked (a refused member stays in QA/refused_subbands.csv; a member re-imaged after a refusal, or 13 MHz, is not
-   named); every member present forms every band and Full, and QA/wideband_not_formed.csv is the header alone; a member
-   without one product's image (or one 10-minute interval's) blocks that product of its band and of Full, and nothing else.
+   named); every member present forms every band, and QA/wideband_not_formed.csv is the header alone; a member without
+   one product's image (or one 10-minute interval's) blocks that product of its band, and nothing else. Phase 1 makes no
+   Full (the bands are on three pixel grids; Phase 2 regrids them), images on different grids are never stacked, and the
+   driver's front end accepts the step's own records (front._command's check).
 2. Phase 2: a member without a valid V deep image (its inverse-variance weight) blocks its band and Full; a member without
    one product's image or one interval's blocks that product; Full is made only from all three bands' products (a variant
    two bands have, or a band image that cannot be read, is not formed).
 3. The one exception, 18 MHz (Gregg 2026-10-17: "Red can be built without 18 MHz, i.e. using just the 4 other subbands";
    "Henceforth, Full can also exist if 18 MHz is excluded"): refused, missing, or without a product's image or an interval's,
-   Red forms from the other 4 members and Full from the other 14 (Phase 2: Red-without-18 + Green + Blue), no 18 MHz file
+   Red forms from the other 4 members and Phase 2's Full from the other 14 (Red-without-18 + Green + Blue), no 18 MHz file
    read; each such product is named in QA/wideband_carveout.csv with the reason "formed without 18 MHz (carve-out, Gregg
    2026-10-17)", carries that HISTORY card, and its NSTACK counts the members stacked. 18 MHz with another Red member absent
    still blocks Red and Full. The constant equals Phase 3's (frames_sublst.WIDEBAND_OPTIONAL, exclusions.SUBBAND_ONLY,
@@ -25,6 +27,7 @@ import csv
 import json
 import os
 import sys
+import time
 import types
 
 import pytest
@@ -117,8 +120,6 @@ P1_FILES = ('V/deep/{sb}-V-Taper-Deep-Robust-0-image_dewarped.fits',
 P1_BAND = ('I_deep_Taper_Robust-0', 'I_10min_Taper_Robust-0_t0001', 'I_10min_Taper_Robust-0_t0002', 'V_deep_Taper_Robust-0',
            'V_10min_Taper_Robust-0_t0001', 'V_10min_Taper_Robust-0_t0002', 'I_deep_NoTaper_Robust-0',
            'I_deep_NoTaper_Robust-0.75', 'I_deep_Taper_Robust-0.75')
-P1_FULL = ('V_deep_Taper_Robust-0', 'I_deep_Taper_Robust-0', 'I_deep_Taper_Robust-0.75', 'I_deep_NoTaper_Robust-0',
-           'I_deep_NoTaper_Robust-0.75')
 
 
 def _p1_run_dir(tmp_path, without=()):
@@ -157,23 +158,22 @@ def _p1_stack(monkeypatch, run_dir, seen=None):
     return PPS, dict(stacked), rows
 
 
-def _formed(bands, full=True):
-    return {f'{b}_{p}' for b in bands for p in P1_BAND} | ({f'Full_{p}' for p in P1_FULL} if full else set())
+def _formed(bands):
+    """the names of Phase 1's products of the bands (Full is Phase 2's)"""
+    return {f'{b}_{p}' for b in bands for p in P1_BAND}
 
 
-def test_every_member_present_forms_every_band_and_full(tmp_path, monkeypatch):
+def test_every_member_present_forms_every_band(tmp_path, monkeypatch):
     run_dir = _p1_run_dir(tmp_path)
     seen = {}
     PPS, stacked, rows = _p1_stack(monkeypatch, run_dir, seen)
     assert seen['history']['Red_I_deep_Taper_Robust-0'] == 'Wideband Stack: Red (18-41 MHz), I deep Taper Robust-0'
-    assert seen['history']['Full_I_deep_Taper_Robust-0'] == 'Wideband Stack: Full (18-82 MHz), I deep Taper Robust-0'
     assert seen['history']['Blue_V_10min_Taper_Robust-0_t0002'] == (
         f'Wideband Stack: Blue (64-85 MHz), V 10min Taper Robust-0 t0002 (slot 2 of LST 07h on 2024-12-28, centered '
         f'{_center(2)})')
     assert set(stacked) == _formed(BANDS), sorted(set(stacked) ^ _formed(BANDS))
     for name, imgs in stacked.items():
-        members = ALL if name.startswith('Full_') else BANDS[name.split('_')[0]]
-        assert sorted(p.split(os.sep)[-4] for p in imgs) == sorted(members), (name, imgs)
+        assert sorted(p.split(os.sep)[-4] for p in imgs) == sorted(BANDS[name.split('_')[0]]), (name, imgs)
     assert rows == [] and PPS.WIDEBAND_NOT_FORMED == []
     assert open(os.path.join(run_dir, 'QA', 'wideband_not_formed.csv')).read().strip() == 'band,product,reason'
     assert _csv(os.path.join(run_dir, 'QA', 'missing_subbands.csv')) == [] and PPS.MISSING_SUBBANDS == {}
@@ -184,7 +184,7 @@ def test_a_crashed_member_blocks_its_band_and_full(tmp_path, monkeypatch):
     run_dir = _p1_run_dir(tmp_path, without=(('50MHz', '*'), ('55MHz', '*')))
     _touch(os.path.join(run_dir, '50MHz', 'process_subband.log'), text='Traceback (most recent call last):\n')
     PPS, stacked, rows = _p1_stack(monkeypatch, run_dir)
-    assert set(stacked) == _formed(('Red', 'Blue'), full=False), sorted(stacked)
+    assert set(stacked) == _formed(('Red', 'Blue')), sorted(stacked)
     assert not any('/50MHz/' in p or '/55MHz/' in p for imgs in stacked.values() for p in imgs)
     assert [(b, p) for b, p, _ in rows] == [('Green', 'every product'), ('Full', 'every product')], rows
     for _, _, why in rows:
@@ -215,11 +215,10 @@ def test_a_member_without_one_product_blocks_that_product_only(tmp_path, monkeyp
     """73 MHz has no I deep NoTaper Briggs 0 image; 82 MHz has no second V 10-minute interval"""
     run_dir = _p1_run_dir(tmp_path, without=(('73MHz', P1_FILES[3]), ('82MHz', P1_FILES[8])))
     PPS, stacked, rows = _p1_stack(monkeypatch, run_dir)
-    gone = {'Blue_I_deep_NoTaper_Robust-0', 'Blue_V_10min_Taper_Robust-0_t0002', 'Full_I_deep_NoTaper_Robust-0'}
+    gone = {'Blue_I_deep_NoTaper_Robust-0', 'Blue_V_10min_Taper_Robust-0_t0002'}
     assert set(stacked) == _formed(BANDS) - gone, sorted(set(stacked) ^ (_formed(BANDS) - gone))
     assert rows == [('Blue', 'V 10min Taper Robust-0 t0002', f'no interval t0002 ({_center(2)}) image from member(s) 82MHz'),
-                    ('Blue', 'I deep NoTaper Robust-0', 'no image from member(s) 73MHz'),
-                    ('Full', 'I deep NoTaper Robust-0', 'no image from member(s) 73MHz')], rows
+                    ('Blue', 'I deep NoTaper Robust-0', 'no image from member(s) 73MHz')], rows
 
 
 def test_the_aggregation_records_missing_members_before_stacking():
@@ -397,7 +396,7 @@ def test_only_18mhz_is_optional():
     assert EX.wideband_left_out('Red', BANDS['Red']) == [] and EX.wideband_left_out('Green', BANDS['Green'][1:]) == []
 
 
-def test_a_refused_18mhz_leaves_red_from_4_and_full_from_14(tmp_path, monkeypatch):
+def test_a_refused_18mhz_leaves_red_from_4(tmp_path, monkeypatch):
     """18 MHz refused: its REFUSED.json is newer than its images, which an earlier attempt left in place"""
     run_dir = _p1_run_dir(tmp_path)
     _touch(os.path.join(run_dir, '18MHz', EX.REFUSAL_RECORD), 2000,
@@ -407,19 +406,17 @@ def test_a_refused_18mhz_leaves_red_from_4_and_full_from_14(tmp_path, monkeypatc
     assert set(stacked) == _formed(BANDS) and rows == [], (sorted(set(stacked) ^ _formed(BANDS)), rows)
     for name, imgs in stacked.items():
         band = name.split('_')[0]
-        want = ALL[1:] if band == 'Full' else BANDS[band][1:] if band == 'Red' else BANDS[band]
+        want = BANDS[band][1:] if band == 'Red' else BANDS[band]
         assert sorted(p.split(os.sep)[-4] for p in imgs) == sorted(want), (name, imgs)
-        assert _carved(seen['history'][name]) == (band in ('Red', 'Full')), (name, seen['history'][name])
+        assert _carved(seen['history'][name]) == (band == 'Red'), (name, seen['history'][name])
     assert seen['rms'] and not any('18MHz' in p for p in seen['rms'])     # not even read for its weight
-    assert seen['carveout'] == ([('Red', n.replace('_', ' '), R18) for n in P1_BAND]
-                                + [('Full', n.replace('_', ' '), R18) for n in P1_FULL]), seen['carveout']
+    assert seen['carveout'] == [('Red', n.replace('_', ' '), R18) for n in P1_BAND], seen['carveout']
     assert [(r['subband'], r['bands_not_formed']) for r in _csv(os.path.join(run_dir, 'QA', 'refused_subbands.csv'))] == [
         ('18MHz', '')]
     # the HISTORY band label states the span stacked
     for name, history in seen['history'].items():
         label, band = history[0] if isinstance(history, list) else history, name.split('_')[0]
-        want = {'Red': 'Red without 18 MHz (23-41 MHz), ', 'Full': 'Full without 18 MHz (23-82 MHz), ',
-                'Green': 'Green (41-64 MHz), ', 'Blue': 'Blue (64-85 MHz), '}[band]
+        want = {'Red': 'Red without 18 MHz (23-41 MHz), ', 'Green': 'Green (41-64 MHz), ', 'Blue': 'Blue (64-85 MHz), '}[band]
         assert label.startswith('Wideband Stack: ' + want), (name, label)
 
 
@@ -427,7 +424,7 @@ def test_18mhz_and_another_red_member_missing_block_red_and_full(tmp_path, monke
     run_dir = _p1_run_dir(tmp_path, without=(('18MHz', '*'), ('23MHz', '*')))
     seen = {}
     PPS, stacked, rows = _p1_stack(monkeypatch, run_dir, seen)
-    assert set(stacked) == _formed(('Green', 'Blue'), full=False), sorted(stacked)
+    assert set(stacked) == _formed(('Green', 'Blue')), sorted(stacked)
     assert [(b, p) for b, p, _ in rows] == [('Red', 'every product'), ('Full', 'every product')], rows
     assert all(f'23MHz {MISSING}' in why for _, _, why in rows) and seen['carveout'] == [], (rows, seen['carveout'])
     assert [(r['subband'], r['bands_not_formed']) for r in _csv(os.path.join(run_dir, 'QA', 'missing_subbands.csv'))] == [
@@ -437,27 +434,25 @@ def test_18mhz_and_another_red_member_missing_block_red_and_full(tmp_path, monke
 def test_a_missing_23mhz_blocks_red_with_18mhz_present(tmp_path, monkeypatch):
     seen = {}
     PPS, stacked, rows = _p1_stack(monkeypatch, _p1_run_dir(tmp_path, without=(('23MHz', '*'),)), seen)
-    assert set(stacked) == _formed(('Green', 'Blue'), full=False), sorted(stacked)
+    assert set(stacked) == _formed(('Green', 'Blue')), sorted(stacked)
     assert [(b, p) for b, p, _ in rows] == [('Red', 'every product'), ('Full', 'every product')], rows
     assert seen['carveout'] == []
 
 
 def test_18mhz_without_one_product_or_interval_leaves_that_product_without_it(tmp_path, monkeypatch):
-    """18 MHz has no I deep NoTaper Briggs 0 image and no second V 10-minute interval: those products of Red and Full form
+    """18 MHz has no I deep NoTaper Briggs 0 image and no second V 10-minute interval: those products of Red form
     without it; every other product holds it"""
     run_dir = _p1_run_dir(tmp_path, without=(('18MHz', P1_FILES[3]), ('18MHz', P1_FILES[8])))
     seen = {}
     PPS, stacked, rows = _p1_stack(monkeypatch, run_dir, seen)
-    carved = {'Red_I_deep_NoTaper_Robust-0', 'Red_V_10min_Taper_Robust-0_t0002', 'Full_I_deep_NoTaper_Robust-0'}
+    carved = {'Red_I_deep_NoTaper_Robust-0', 'Red_V_10min_Taper_Robust-0_t0002'}
     assert set(stacked) == _formed(BANDS) and rows == [], (sorted(set(stacked) ^ _formed(BANDS)), rows)
     for name, imgs in stacked.items():
         band = name.split('_')[0]
-        want = ALL if band == 'Full' else BANDS[band]
-        want = [sb for sb in want if sb != '18MHz' or name not in carved]
+        want = [sb for sb in BANDS[band] if sb != '18MHz' or name not in carved]
         assert sorted(p.split(os.sep)[-4] for p in imgs) == sorted(want), (name, imgs)
         assert _carved(seen['history'][name]) == (name in carved), name
-    assert seen['carveout'] == [('Red', 'V 10min Taper Robust-0 t0002', R18), ('Red', 'I deep NoTaper Robust-0', R18),
-                                ('Full', 'I deep NoTaper Robust-0', R18)], seen['carveout']
+    assert seen['carveout'] == [('Red', 'V 10min Taper Robust-0 t0002', R18), ('Red', 'I deep NoTaper Robust-0', R18)], seen['carveout']
 
 
 def test_phase2_full_is_formed_from_red_without_18mhz_and_green_and_blue(tmp_path, monkeypatch):
@@ -539,6 +534,83 @@ def test_the_product_header_says_18mhz_is_absent(tmp_path):
     assert PA._create_one_full_product(task) is not None
     h = header(str(tmp_path / 'Full' / 'I' / 'deep' / 'Full_x.fits'))
     assert h['NSTACK'] == 14 and EX.CARVEOUT_HISTORY in [str(x) for x in h['HISTORY']], repr(h)
+
+
+T0 = time.time()          # the start of the wideband step of _front_wideband_check
+GRID_SHRINK = 20          # the images of _p1_grid_run are this much smaller than the archived ones (1508, 2358, 3122 pixels)
+
+
+def _p1_grid_run(tmp_path, refused=(), other_grid=None):
+    """A Phase 1 run directory whose 15 subbands hold noise images on their own grids (image_grid.GRID, even sizes as wsclean
+    writes them, GRID_SHRINK times smaller); refused: subbands with a REFUSED.json newer than their images; other_grid:
+    {subband: the subband whose grid it is on}"""
+    import numpy as np
+    from astropy.io import fits
+    from exopipe.phase1 import image_grid
+    run_dir = _p1_run_dir(tmp_path)
+    for k, sb in enumerate(ALL):
+        npix = image_grid.GRID[(other_grid or {}).get(sb, sb)][0]
+        n = (npix + npix % 2) // GRID_SHRINK
+        noise = np.random.RandomState(k).normal(0, 0.01, (n, n)).astype('f4')
+        for pat in P1_FILES:
+            path = os.path.join(run_dir, sb, pat.format(sb=sb))
+            fits.PrimaryHDU(noise).writeto(path, overwrite=True)
+            os.utime(path, (1000, 1000))
+        if sb in refused:
+            _touch(os.path.join(run_dir, sb, EX.REFUSAL_RECORD), 2000,
+                   json.dumps(dict(status='refused', step='hot-baseline step', reason='test', time_utc='2025-11-01T12:00:00Z')))
+    return run_dir
+
+
+def _p1_real_step(monkeypatch, run_dir):
+    """main's record-writing steps with nothing of them replaced: the records, the noise weights, the stacks and the deferred
+    email. Returns ({product name}, rows of QA/wideband_not_formed.csv)"""
+    from exopipe.phase1 import post_process_science as PPS
+    monkeypatch.setattr(PPS, 'trans_tools', None)
+    monkeypatch.setattr(PPS, 'SECRETS_FILE', os.path.join(run_dir, 'no_secrets.json'))
+    monkeypatch.setattr(PPS, 'DEFER_EMAIL', True)
+    refused = PPS.record_refused_subbands(run_dir)
+    PPS.run_wideband_stacking(run_dir, None, refused, PPS.record_missing_subbands(run_dir, refused))
+    PPS.send_email_report(run_dir)
+    made = {f[len('Wideband_'):-len('.fits')] for f in os.listdir(os.path.join(run_dir, 'Wideband')) if f.endswith('.fits')}
+    return made, [(r['band'], r['product'], r['reason'])
+                  for r in _csv(os.path.join(run_dir, 'QA', 'wideband_not_formed.csv'))]
+
+
+def _front_wideband_check(run_dir):
+    """The driver's front end's own judgment (front._command's check) of a wideband step that exited 0 with these records"""
+    from exopipe.phase3.core import front
+    root = os.path.dirname(os.path.dirname(os.path.dirname(run_dir)))
+    spec = dict(epoch=f'{NIGHT_LST}_{NIGHT_DATE}', lst=NIGHT_LST, date=NIGHT_DATE, run_label=os.path.basename(run_dir),
+                entry='wideband', subbands=list(ALL), python=sys.executable, pkg_root=REPO, roots={'phase1': root},
+                wideband={'program': ['exopipe/phase1/post_process_science.py'], 'flags': []})
+    assert front.phase1_run_dir(spec) == run_dir
+    return front._command(spec, 'wb', T0)[2](0)
+
+
+@pytest.mark.parametrize('refused,not_formed', [((), []), (('46MHz',), ['Full', 'Green']), (('18MHz',), [])])
+def test_the_front_end_accepts_the_real_steps_records(tmp_path, monkeypatch, refused, not_formed):
+    """15 subbands on their three grids: the hour is done, and only an absent required member leaves bands not formed, Full
+    with them. Before: Phase 1 tried a Full across the three grids, recorded it as not formed on every hour, and the front
+    end called every hour without a refused subband an error"""
+    run_dir = _p1_grid_run(tmp_path, refused)
+    made, rows = _p1_real_step(monkeypatch, run_dir)
+    assert made == _formed([b for b in BANDS if b not in not_formed]), sorted(made)
+    assert sorted((b, p) for b, p, _ in rows) == [(b, 'every product') for b in not_formed], rows
+    status, why, out = _front_wideband_check(run_dir)
+    assert (status, why, out['bands_not_formed']) == ('done', None, not_formed), (status, why, out)
+
+
+def test_images_on_different_grids_are_never_stacked(tmp_path, monkeypatch):
+    """36 MHz on the grid of 41 MHz: no Red product is formed from the other four under a header naming all five; each is
+    recorded, and the front end calls the step an error, since no member of Red was refused"""
+    from exopipe.phase1 import post_process_science as PPS
+    run_dir = _p1_grid_run(tmp_path, other_grid={'36MHz': '41MHz'})
+    made, rows = _p1_real_step(monkeypatch, run_dir)
+    assert made == _formed(('Green', 'Blue')), sorted(made)
+    assert sorted(rows) == sorted(('Red', p.replace('_', ' '), PPS.STACK_FAILED) for p in P1_BAND), rows
+    status, why, _ = _front_wideband_check(run_dir)
+    assert status == 'error' and "names ['Red'] not formed" in why, (status, why)
 
 
 # 1b. 10-minute intervals are the canonical slots of the LST hour --------------------------------------------------------------
@@ -964,12 +1036,14 @@ def test_a_re_aggregation_never_reuses_an_earlier_aggregations_products(tmp_path
     assert open(os.path.join(run_dir, '41_64MHz', 'Wideband_Green_I_deep_Taper_Robust-0.fits')).read() == 'aggregation 1'
     date_dir = os.path.dirname(run_dir)
     assert os.listdir(date_dir) == ['Run_test']                          # nothing earlier to quarantine the first time
+    # Phase 1 made Full until 2026-12-26: a run aggregated before then holds one
+    _touch(os.path.join(run_dir, '18_85MHz', 'Wideband_Full_I_deep_Taper_Robust-0.fits'), text='aggregation 1')
     _touch(os.path.join(run_dir, '46MHz', EX.REFUSAL_RECORD), 2000,
            json.dumps(dict(status='refused', step='hot-baseline step', reason='test', time_utc='2025-11-01T12:00:00Z')))
     _p1_aggregate(monkeypatch, run_dir, 'aggregation 2')
     wb = os.listdir(os.path.join(run_dir, 'Wideband'))
     assert not any(n.startswith(('Wideband_Green_', 'Wideband_Full_')) for n in wb), sorted(wb)
-    assert {n[:-5] for n in wb if n.endswith('.fits')} == {f'Wideband_{n}' for n in _formed(('Red', 'Blue'), full=False)}
+    assert {n[:-5] for n in wb if n.endswith('.fits')} == {f'Wideband_{n}' for n in _formed(('Red', 'Blue'))}
     assert not [d for d in os.listdir(run_dir) if 'superseded' in d.lower()], os.listdir(run_dir)
     qruns = [d for d in os.listdir(date_dir) if d != 'Run_test']
     assert len(qruns) == 1 and qruns[0].startswith('Quarantine_superseded_'), qruns
@@ -991,7 +1065,7 @@ def test_a_re_aggregation_never_reuses_an_earlier_aggregations_products(tmp_path
         assert m['sha256'] == hashlib.sha256(b'aggregation 1').hexdigest(), m
         assert m['reason'].startswith('superseded at the start of the science aggregation of '), m
     want_rows = set()
-    for freq, band, names in (('41_64MHz', 'Green', P1_BAND), ('18_85MHz', 'Full', P1_FULL)):
+    for freq, band, names in (('41_64MHz', 'Green', P1_BAND), ('18_85MHz', 'Full', ('I_deep_Taper_Robust-0',))):
         band_dir = os.path.join(run_dir, freq)
         assert os.listdir(band_dir) == [], os.listdir(band_dir)
         archived = sorted(m['path'] for m in manifest if os.path.dirname(m['path']) == band_dir)
@@ -1265,7 +1339,7 @@ def test_a_member_whose_latest_attempt_did_not_complete_is_not_stacked(tmp_path,
     seen = {}
     PPS, stacked, rows = _p1_stack(monkeypatch, run_dir, seen)
     want = "missing: latest attempt B did not complete; earlier attempt's images not used"
-    assert set(stacked) == _formed(('Red', 'Blue'), full=False), sorted(stacked)
+    assert set(stacked) == _formed(('Red', 'Blue')), sorted(stacked)
     assert not any('/46MHz/' in p for p in seen['rms']) and any('/50MHz/' in p for p in seen['rms']), seen['rms']
     assert [(b, p) for b, p, _ in rows] == [('Green', 'every product'), ('Full', 'every product')], rows
     assert all(f'46MHz {want}' in why for _, _, why in rows), rows

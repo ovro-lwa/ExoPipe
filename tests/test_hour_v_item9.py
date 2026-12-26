@@ -23,6 +23,7 @@ sys.path.insert(0, ROOT)
 
 from exopipe.common import pipeline_config as config   # noqa: E402
 from exopipe.phase1 import hour_v_step as hv            # noqa: E402
+from exopipe.phase1 import image_grid                   # noqa: E402
 
 LOG = logging.getLogger("test_hour_v_item9")
 NA, NT, NC = 5, 12, 3                                    # antennas (15 baselines with the autocorrelations), integrations, channels
@@ -371,24 +372,26 @@ def test_off_wrong_correlations_and_errors():
 def test_only_the_hour_v_step_reads_the_column():
     seen = 0
     for step in config.IMAGING_STEPS:
-        args = hv.imaging_args(step)
+        args = hv.imaging_args(step, "50MHz")
+        on_grid = image_grid.grid_args(step["args"], "50MHz")       # the grid itself: tests/test_image_grid.py
         if step["pol"] == "V" and step["category"] == "deep":
-            assert args == list(step["args"]) + ["-data-column", hv.COLUMN]
+            assert args == on_grid + ["-data-column", hv.COLUMN]
             seen += 1
         else:
-            assert args == list(step["args"]), step["suffix"]
+            assert args == on_grid, step["suffix"]
     assert seen == 1, f"{seen} hour V steps"
     old = hv.HOUR_V_OWN_MEAN_SUBTRACT
     try:
         hv.HOUR_V_OWN_MEAN_SUBTRACT = False
-        assert all(hv.imaging_args(s) == list(s["args"]) for s in config.IMAGING_STEPS)
+        assert all(hv.imaging_args(s, "50MHz") == image_grid.grid_args(s["args"], "50MHz") for s in config.IMAGING_STEPS)
     finally:
         hv.HOUR_V_OWN_MEAN_SUBTRACT = old
     try:
-        hv.imaging_args({"pol": "V", "category": "deep", "suffix": "x", "args": ["-data-column", "DATA"]})
+        hv.imaging_args({"pol": "V", "category": "deep", "suffix": "x",
+                         "args": ["-size", "1", "1", "-scale", "1", "-data-column", "DATA"]}, "50MHz")
         raise AssertionError("a step naming its own column was not refused")
-    except ValueError:
-        pass
+    except ValueError as e:
+        assert "already name a data column" in str(e), e
 
 
 def test_process_subband_images_every_step_through_the_step():
@@ -425,7 +428,7 @@ def test_process_subband_images_every_step_through_the_step():
            and n.func.attr == "run_step" and isinstance(n.func.value, ast.Name) and n.func.value.id == "hot_baseline_step"]
     assert len(hot) == 1 and hot[0] < loops[0].lineno < in_loop[0], (hot, loops[0].lineno, in_loop)
     adds = [n for n in ast.walk(stage) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add)]
-    assert sum(ast.dump(n.right) == expr("hour_v_step.imaging_args(step)") for n in adds) == 1
+    assert sum(ast.dump(n.right) == expr("hour_v_step.imaging_args(step, subband_val)") for n in adds) == 1
     assert not any(expr("step['args']") in (ast.dump(n.left), ast.dump(n.right)) for n in adds), "step['args'] added to a command"
     # the frame record: one statement, after the field fix and right before chgcentre, in the same block
     guard = expr("not skip_to_science")

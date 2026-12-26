@@ -33,6 +33,7 @@ from exopipe.phase2 import pipeline_utils as utils
 from exopipe.phase1 import aoflagger_step   # step 3's AOFlagger strategy (light imports; tested in CI)
 from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested in CI)
 from exopipe.phase1 import hour_v_step   # the hour V step's column, peel-port item 9 (light imports; tested in CI)
+from exopipe.phase1 import image_grid   # each subband's image size and pixel scale (light imports; tested in CI)
 from exopipe.phase1 import line_channel_flag   # listed line channels flagged before the peel (light imports; tested in CI)
 from exopipe.phase1 import known_bad_flag   # the known-bad baselines flagged before the peel (light imports; tested in CI)
 from exopipe._safe_copy import checked_copy
@@ -888,7 +889,7 @@ def run_stage_image(args):
             cmd_pilot = (
                 [os.environ.get('WSCLEAN_BIN', 'wsclean')]
                 + ['-j', str(wsclean_j_pilot)]
-                + config.SNAPSHOT_PARAMS['args']
+                + image_grid.grid_args(config.SNAPSHOT_PARAMS['args'], subband_val)
                 + ['-name', pilot_path, '-intervals-out', str(n_ints), concat_ms]
             )
             run_subprocess(cmd_pilot, "Pilot Snapshot Imaging")
@@ -950,7 +951,7 @@ def run_stage_image(args):
                 cmd = (
                     [os.environ.get('WSCLEAN_BIN', 'wsclean')]
                     + ['-j', str(wsclean_j)]
-                    + hour_v_step.imaging_args(step)
+                    + hour_v_step.imaging_args(step, subband_val)
                     + ['-name', full_path]
                 )
 
