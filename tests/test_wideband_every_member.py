@@ -541,6 +541,32 @@ def test_the_product_header_says_18mhz_is_absent(tmp_path):
     assert h['NSTACK'] == 14 and EX.CARVEOUT_HISTORY in [str(x) for x in h['HISTORY']], repr(h)
 
 
+def test_images_on_different_grids_are_never_stacked(tmp_path, monkeypatch):
+    """The three bands are on three pixel grids: each band's own stack is formed from all its members, and Full, which would
+    keep only the images of the first one's size under a header naming every member, is not formed and is recorded"""
+    import numpy as np
+    from astropy.io import fits
+    from exopipe.phase1 import post_process_science as PPS
+    run_dir = _p1_run_dir(tmp_path)
+    for n, (band, members) in enumerate(BANDS.items()):
+        for sb in members:
+            for pat in P1_FILES:
+                fits.PrimaryHDU(np.full((8 + 2 * n,) * 2, float(sb[:-3]), dtype='f4')).writeto(
+                    os.path.join(run_dir, sb, pat.format(sb=sb)), overwrite=True)
+    real = PPS._stack_images
+    _, _, rows = _p1_stack(monkeypatch, run_dir)                  # the stack replaced: every product formed
+    assert rows == []
+    monkeypatch.setattr(PPS, '_stack_images', real)
+    PPS.run_wideband_stacking(run_dir, None, {}, {})
+    rows = {(r['band'], r['product'], r['reason']) for r in _csv(os.path.join(run_dir, 'QA', 'wideband_not_formed.csv'))}
+    assert rows == {('Full', p.replace('_', ' '), PPS.STACK_FAILED) for p in P1_FULL}, rows
+    made = {f[len('Wideband_'):-len('.fits')] for f in os.listdir(os.path.join(run_dir, 'Wideband')) if f.endswith('.fits')}
+    assert made == _formed(BANDS, full=False), made ^ _formed(BANDS, full=False)
+    for band, members in BANDS.items():
+        with fits.open(os.path.join(run_dir, 'Wideband', f'Wideband_{band}_I_deep_Taper_Robust-0.fits'), memmap=False) as h:
+            assert np.allclose(h[0].data, np.mean([float(sb[:-3]) for sb in members])), band
+
+
 # 1b. 10-minute intervals are the canonical slots of the LST hour --------------------------------------------------------------
 def _p1_tenmin(stacked):
     """{(band, pol, tag): the set of name times of the images stacked} of Phase 1's 10-minute products"""

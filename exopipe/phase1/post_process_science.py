@@ -71,6 +71,7 @@ ATTACHMENT_FILES = []
 REFUSED_SUBBANDS = {}      # {subband: reason}: the night's refused subbands (record_refused_subbands), named in the email
 MISSING_SUBBANDS = {}      # {subband: reason}: the wideband members with no image and no refusal record (record_missing_subbands)
 WIDEBAND_NOT_FORMED = []   # (band, product, reason): the wideband products not formed (run_wideband_stacking), in the email
+STACK_FAILED = "the stack failed: images on different pixel grids, or one that could not be read (see the log)"
 WIDEBAND_CARVEOUT = []     # (band, product, exclusions.CARVEOUT_REASON): products formed without 18 MHz, in the email
 TENMIN_SLOTS = []          # the slot record: each 10-minute image's slot or why none, and its interval length
                            # (exclusions.TENMIN_SLOT_FIELDS), QA/tenmin_slots.csv
@@ -392,7 +393,9 @@ def _weighted_center_freq_hz(freqs_mhz, weights):
 
 
 def _stack_images(img_list, weights, out_path, history_str, center_freq_hz=None):
-    """Inverse-variance weighted co-add of FITS images. Returns True on success.
+    """Inverse-variance weighted co-add of FITS images. Returns True on success. Images of different pixel sizes are not
+    stacked (logged, False): the three bands are on three grids (phase1/image_grid), and leaving out the images unlike the
+    first gave a 'Full' of Red alone under a header that names every member. Phase 2 regrids and forms Full.
 
     Parameters
     ----------
@@ -423,7 +426,8 @@ def _stack_images(img_list, weights, out_path, history_str, center_freq_hz=None)
                     data_sum = np.zeros_like(data, dtype=np.float64)
                     ref_header = hdul[0].header.copy()
                 if data.shape != data_sum.shape:
-                    continue
+                    raise ValueError(f"{os.path.basename(img)} is {data.shape}, {os.path.basename(img_list[0])} is"
+                                     f" {data_sum.shape}: images on different grids are not stacked")
                 data_sum += (data * w)
                 weight_sum += w
 
@@ -1049,6 +1053,8 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
                         wideband_files[(b_name, pol, cat, taper_str, robust_str, int_key)] = out_path
                         if int_left_out:
                             carved(b_name, f"{product} {int_key}")
+                    else:
+                        not_formed(b_name, f"{product} {int_key}", STACK_FAILED)
             else:
                 out_name = f"Wideband_{b_name}_{pol}_{cat}_{taper_str}_{robust_str}.fits"
                 out_path = os.path.join(wb_dir, out_name)
@@ -1060,6 +1066,8 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
                     wideband_files[(b_name, pol, cat, taper_str, robust_str)] = out_path
                     if left_out:
                         carved(b_name, f"{pol} {cat} {taper_str} {robust_str}")
+                else:
+                    not_formed(b_name, f"{pol} {cat} {taper_str} {robust_str}", STACK_FAILED)
 
         # B) Science products (dewarped, not PB-corrected)
         for pol, cat, taper_kw, suffix_kw, file_ext, is_raw, robust_label in science_targets:
@@ -1124,6 +1132,8 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
                 wideband_files[(b_name, pol, cat, taper_str, robust_str)] = out_path
                 if left_out:
                     carved(b_name, f"{pol} {cat} {taper_str} {robust_str}")
+            else:
+                not_formed(b_name, f"{pol} {cat} {taper_str} {robust_str}", STACK_FAILED)
 
     # ----------------------------------------------------------------
     # 3b. Full-band co-adds (all subbands, inverse-variance weighted)
@@ -1218,6 +1228,8 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
             wideband_files[('Full', pol, 'deep', taper_str, robust_label)] = out_path
             if left_out:
                 carved('Full', f"{pol} deep {taper_str} {robust_label}")
+        else:
+            not_formed('Full', f"{pol} deep {taper_str} {robust_label}", STACK_FAILED)
 
     phase1_exclusions.write_wideband_not_formed(not_formed_csv, WIDEBAND_NOT_FORMED)
     phase1_exclusions.write_wideband_not_formed(carveout_csv, WIDEBAND_CARVEOUT)
