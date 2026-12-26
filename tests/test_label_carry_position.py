@@ -948,13 +948,15 @@ def test_a_deep_carry_drops_no_real_label():
                             (label('J1702+1000', 'real'), DEEP_ROWS, 'none lies near a stored position'),
                             (label('J1200+1000', 'real'), DEEP_ROWS, 'page row J1200+1000')):
         old, U = deep_world(dict(V=fine, I=[rec]), new)
-        try:
-            journals.deep_carry(old, U)
-        except Refusal as e:
-            assert 'G18 deep carry, Stokes I: 1 judgement(s) "real"' in str(e) and words in str(e), e
-        else:
-            raise AssertionError(f'not refused: {rec}')
-        assert carried(U, 'V') is None and carried(U, 'I') is None, (carried(U, 'V'), carried(U, 'I'))
+        for run_, journal_ in (('P3SX', 'judgements_V'), ('P3SY', 'judgements_I')):     # an approval of the other Stokes, of another run
+            with may_go(run_, f'{journal_}:{rec["source_id"]}'):
+                try:
+                    journals.deep_carry(old, U)
+                except Refusal as e:
+                    assert 'G18 deep carry, Stokes I: 1 judgement(s) "real"' in str(e) and words in str(e), e
+                else:
+                    raise AssertionError(f'not refused: {rec}, {run_}, {journal_}')
+            assert carried(U, 'V') is None and carried(U, 'I') is None, (carried(U, 'V'), carried(U, 'I'))
         with may_go('P3SX', f'judgements_I:{rec["source_id"]}'):
             assert journals.deep_carry(old, U) and carried(U, 'I') == {}
 
@@ -1557,6 +1559,9 @@ def test_labels_without_a_row_that_disagree():
     assert [(x['id'], x['label']) for x in moved['lost']] == [('J1000+1000', 'real|FP')], moved
     four, moved = passed(three, [row('J1200+1000', C1)])
     assert ambiguous(four) == {park: ['FP', 'real']} and [x['id'] for x in moved['off']] == [park], (ambiguous(four), moved)
+    from exopipe.phase3.lib.serve import page_labels as PL              # it is no label of a page row that the gate has to ask about
+    assert ambiguous(two) and {x.row for x in PL.labels(two, journals.deep_catalogs, journals.deep_positions)} == {'J1000+1000'}
+    assert PL.labels(three, journals.deep_catalogs, journals.deep_positions) == [], three
 
 
 def test_the_gates_placing_only_at_the_first_pass():
@@ -1629,6 +1634,11 @@ def test_a_real_label_without_a_row():
     for other in ('V/23MHz:J1000+1000', f'{JV}:J1100+1000', 'judgements_I:J1000+1000'):
         assert journals.moved_refusals(moved, {other: ('R-TEST', None)}) == why, other
     late = journals.moved_refusals(moved, ok, known=dict(moved, lost=[]))
+    # one stored under an older name: its approval names the page row that shows it, as the gate's does (served_removals.judge)
+    under = version('Run_P3SX', WAS, {JV: [label('J0959+1000', 'real', ra='150.0', dec='10.0')]})
+    _new, moved_ = passed(under, NOW[2:])
+    assert [(x['id'], x['row']) for x in moved_['lost']] == [('J0959+1000', 'J1000+1000')], moved_['lost']
+    assert not journals.moved_refusals(moved_, ok) and len(journals.moved_refusals(moved_, {f'{JV}:J0959+1000': ('R-TEST', None)})) == 1, moved_
     assert len(late) == 1 and 'approved before this label was given' in late[0], late
     text = '\n'.join(journals.moved_text(moved))
     assert '1 of rows that leave the pages: 1 FP; J1100+1000' in text, text

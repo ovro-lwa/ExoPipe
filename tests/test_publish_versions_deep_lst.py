@@ -1799,8 +1799,11 @@ def test_labels_on_their_rows():
             release_writers()
         return run.units[-1] if stages == ['convert'] else [u for u in run.units if u.name.endswith('_switch')][0]
 
+    def approved(*keys):
+        return patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', tuple((plan.label, k, 'R-TEST-GATE') for k in keys)))
+
     def publish(*keys):
-        with patch((CFG.catalog_conform, 'APPROVED_SERVED_REMOVALS', tuple((plan.label, k, 'R-TEST-GATE') for k in keys))):
+        with approved(*keys):
             return run_stages([s for s in deep.STAGES if s not in deep.DEFAULT_OFF])
 
     def switch_back(vid):
@@ -1889,6 +1892,10 @@ def test_labels_on_their_rows():
                   '1 page rows with the label "real" would disappear' in x and f'the key of an approval: {key}' in x
                   for x in (sw.reason, dry[0])) and any('labels on their rows: WOULD REFUSE THE SWITCH' in x and key in x for x in dry),
               (sw.status, sw.reason, dry))
+        with approved(key):
+            dry = deep.removals_describe(U, plan.label) + deep.labels_describe(U, plan.label)
+        check('... with an entry that names the label: the dry forms pass', dry[0].endswith('the switch passes this check')
+              and any(f'labeled real, approved to leave: {key} (R-TEST-GATE)' in x for x in dry) and 'WOULD REFUSE' not in ''.join(dry), dry)
         with patch((journals, 'moved_refusals', lambda *a, **k: ['J9 (stand-in)'])):
             hooks['sealed'] = lambda: None
             sw, dry = publish(key), deep.labels_describe(U, plan.label)

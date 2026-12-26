@@ -670,11 +670,13 @@ def test_no_cause():
         put(d, N)
         why, _ = run_gate(d, (), N)
         assert isinstance(why, str) and f'  V {J2}: {LOST} (23MHz): {words}' in why and '1 losses without an approved rule' in why, (name, why)
-        # an entry of an earlier ruling passes it for the very cause it records, for no other
+        # an entry of an earlier ruling passes it for the very cause it records, for no other; 'unexplained' is the lack of one
         cause = words.split(' - ')[0]
-        ok, _ = run_gate(d, (('SLSTB', LOST, RULING, cause),), N)
-        assert ok[0] is True and (losses(d)[('V', LOST)]['rule'], losses(d)[('V', LOST)]['ruling']) == ('approved by name', RULING), (name, ok)
-        for e in (('SLSTB', LOST, RULING, 'envelope'), ('SLSTB', LOST, RULING), ('P3S5', LOST, RULING, cause), ('SLSTB', f'V/23MHz:{J2}', RULING, cause)):
+        named = ('SLSTB', LOST, RULING, cause)
+        if cause != SR.UNEXPLAINED:
+            ok, _ = run_gate(d, (named,), N)
+            assert ok[0] is True and (losses(d)[('V', LOST)]['rule'], losses(d)[('V', LOST)]['ruling']) == ('approved by name', RULING), (name, ok)
+        for e in (*(named,) * (cause == SR.UNEXPLAINED), ('SLSTB', LOST, RULING, 'envelope'), ('SLSTB', LOST, RULING), ('P3S5', LOST, RULING, cause), ('SLSTB', f'V/23MHz:{J2}', RULING, cause)):
             why, _ = run_gate(d, (e,), N)
             assert isinstance(why, str) and '1 losses without an approved rule' in why, (name, e, why)
     # a builder's record whose values contradict its test
@@ -1098,7 +1100,13 @@ def test_switch():
              (CFG.serve, 'SUBLST_REMOVALS_FILES', ()), (CFG.serve, 'SUBLST_REMOVALS_MATCH_ARCMIN', RAD), (TR, '_grid', grid), (TR, '_frame_header', frame_header)]
     with patch(*stubs):
         dry = SB.removals_describe(plan)
-        assert f'the switch REFUSES: 2 losses without' in dry[0] and LOST in dry[0], dry
+        assert 'the switch REFUSES: 2 losses without' in dry[0] and LOST in dry[0], dry
+        os.rename(f'{B}/source_catalogs_V', f'{B}/V')                    # a build that cannot be compared
+        write(f'{B}/source_catalogs_V/23MHz_sources_survivors.csv', 'no_source_id\n')
+        dry = SB.removals_describe(plan)
+        assert len(dry) == 1 and 'WOULD REFUSE THE SWITCH - ' in dry[0], dry
+        shutil.rmtree(f'{B}/source_catalogs_V')
+        os.rename(f'{B}/V', f'{B}/source_catalogs_V')
         run = Run('serve', ['test'], f'{d}/out', CFG, config_sections=None)
         state = flow.new_state()
         state.update(version=versions.place(U, B), carry_src=U, design_b=False, marks={})

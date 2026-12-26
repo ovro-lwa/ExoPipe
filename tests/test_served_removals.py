@@ -329,8 +329,9 @@ def test_each_cause():
               '  table: 2 detections of 2 page rows (catalog_conform.TABLE_XM_EXEMPT: ')
           and g.record['pages']['I'] == dict(detections=3, rows_that_disappear=1, rows_that_stay=0, causes={
               SR.FORMER_CHAIN: [1, 1], BELOW7: [1, 1], 'table': [1, 1]}), (why, g.lines, g.record))
-    ok, why, _ = gate(S, version(lose=[C2], judged=[(C2, 'table'), (C2, 'elevation'), (C2, 'size')], **GONE))
-    check('several rules judged one row: the first in production\'s order counts', ok and why is None and 'V: 1, 0 rows disappear' in ok, why)
+    ok, why, g = gate(S, version(lose=[C2], judged=[(C2, 'table'), (C2, 'elevation'), (C2, 'size')], **GONE))
+    check('several rules judged one row: the first in production\'s order counts', ok and why is None and 'V: 1, 0 rows disappear' in ok
+          and g.record['pages']['V']['causes'] == {'elevation': [1, 1]}, (why, g.lines))
 
 
 def test_no_cause():
@@ -383,7 +384,7 @@ def test_real_labels():
           and 'without an approved rule' not in why, why)
     ok, why, g = run([(key, RULING)], judgements_V=line(a, 'real'))
     check('... with an entry that names it: passed, named with the ruling', ok and why is None and g.record['real_approved'] == [key]
-          and f'labeled real, approved to leave: {key} ({RULING})' in g.lines and 'unused' not in '\n'.join(g.lines), (why, g.lines))
+          and [x for x in g.lines if x.startswith(('labeled', 'approval'))] == [f'labeled real, approved to leave: {key} ({RULING})'], (why, g.lines))
     for what, e in (('of another run', ('P3SY', key, RULING)), ('of the row beside it', (LABEL, f'judgements_V:{b}', RULING)),
                     ('of its source', (LABEL, f'V/23MHz:{a}', RULING)), ('of its journal of the multiples', (LABEL, f'judgements_V_multi:{a}', RULING))):
         with labeled(S, judgements_V=line(a, 'real')):
@@ -426,11 +427,32 @@ def test_real_labels():
     ok, why, _ = run(judgements_V=line('J0009+0009', 'real'))
     check('a label "real" of no page row without a position: it could be any row of its Stokes that disappears, refused', ok is None
           and '2 page rows with the label' in (why or '') and 'It could be the row of a label whose position no record gives, "real"' in why, why)
+    lst = f'{S}/TRANSIENT_LIST_P3SX_20300101T0000.csv'              # ... and with one that a published list of the run gives: on that row
+    write(lst, LIST + f'J0009+0009,V,J0009+0009,23MHz,{at[0]},{at[1]},9.0\n')
+    ok, why, _ = run(judgements_V=line('J0009+0009', 'real'))
+    os.remove(lst)
+    check('... whose position a list of the run gives: the label of that row, refused for it alone', ok is None and '1 page rows' in (why or '')
+          and f'  {a} on page V disappears' in why and 'Its label "real" (judgements_V, stored as J0009+0009)' in why, why)
+    f_at = position(NAME['F']).split(',')
+    ok, why, _ = run(judgements_I=line('J0009+0009', 'real', src_ra=f_at[0], src_dec=f_at[1]))
+    check('a label "real" at the position of a row of the former multiples pages alone: the label of that row, refused', ok is None
+          and '1 page rows' in (why or '') and f'  {NAME["F"]} on page I disappears' in why
+          and f'Its label "real" (judgements_I, stored as J0009+0009); the key of an approval: judgements_I:{NAME["F"]}' in why, why)
     ok, why, _ = run(judgements_I=line('J0009+0009', 'real'))
     check('... and none of the other Stokes but that of the former multiples pages', ok is None and '1 page rows with the label' in (why or '')
           and f'  {NAME["F"]} on page I disappears (3 detections, lost: ' in why, why)
-    ok, why, _ = run(judgements_V=line('J0009+0009', 'lean-real'))
-    check('a label lean-real of no page row: passed', ok and why is None, why)
+    ok, why, g = run(judgements_V=line('J0009+0009', 'lean-real'))
+    check('a label lean-real of no page row: passed, no row named for it', ok and why is None and 'labeled' not in '\n'.join(g.lines), (why, g.lines))
+    # whether the row goes is said by its detections, not by its name
+    rest = [s for s in MAIN if s[2] != a]
+    ok, why, g = run(W=version(lose=[A1], judged=[(A1, 'table')], sources=rest + [(V, '23MHz', 'J0001+0009', 'J0001+0009', [A2])],
+                               **GONE), judgements_V=line(a, 'real'))
+    check('a row labeled real, one detection lost and the other on the page under another name: it stays, passed', ok and why is None
+          and f'labeled real, {a} on page V stays with fewer detections: 2 detections, lost: 1 table' in g.lines, (why, g.lines))
+    ok, why, _ = run(W=version(lose=[A1, A2], judged=[(A1, 'table'), (A2, 'table')], rows=[c for c in ROWS if c not in (A1, A2)] + [vd(20)],
+                               sources=rest + [src('A', (vd(20),))], **GONE), judgements_V=line(a, 'real'))
+    check('... all lost, its name on a row of another detection: it disappears, refused', ok is None and f'{a} on page V disappears (2 detections'
+          in (why or ''), why)
     # it stays with fewer detections
     few = version(lose=[A1, C2], judged=[(A1, 'table'), (C2, 'elevation')], **GONE)
     ok, why, g = run(W=few, judgements_V=line(a, 'real') + line(NAME['C'], 'real') + line(b, 'real'))
@@ -463,8 +485,9 @@ def test_entries():
               ok is None and f': {B1} (23MHz): duplicate' in (why or ''), (why, g.lines))
     ok, why, _ = gate(S, version(lose=[B1], judged=[], **GONE), [(LABEL, B1, RULING, SR.UNEXPLAINED)])
     check('an entry whose cause is "unexplained" passes nothing: a loss without a cause refuses', ok is None and f': {B1} (23MHz): ' in (why or ''), why)
-    ok, why, _ = gate(S, version(**GONE), [(LABEL, B1, RULING), ('Q1', 'nothing', RULING)])
-    check('an entry of an earlier ruling that names something the version still shows, or nothing: read, no word of it', ok and why is None, why)
+    ok, why, g = gate(S, version(**GONE), [(LABEL, B1, RULING), ('Q1', 'nothing', RULING)])
+    check('an entry of an earlier ruling that names something the version still shows, or nothing: read, no word of it', ok and why is None
+          and g.record['unused_approvals'] == [] and 'approval' not in '\n'.join(g.lines), (why, g.lines))
     for bad, words in (([('VD_1', RULING)], 'is not (run label'), ([(LABEL, 'VD_1', '')], 'is not (run label'), ([('', 'VD_1', RULING)], 'is not (run label'),
                        (['VD_1'], 'is not (run label'), ([(LABEL, 'VD_1', RULING, 'table', 'x')], 'is not (run label'),
                        ([('OTHER', 'VD_1', 'AWAITING-GREGG-ANSWER')], 'is not (run label'),
@@ -1034,6 +1057,8 @@ def test_config():
           sorted({k.split('.')[0] for k in keys} - set(serve.CONFIG)))
     check('the deep causes: every rule of the judge-again but the two that remove no served row, the three tests for single detections, the '
           'former chain', set(SR.RULES) == {*CC.JUDGE_AGAIN_ORDER, *SR.SINGLE_TESTS, SR.FORMER_CHAIN} - {'duplicate'}, sorted(SR.RULES))
+    check('the size limits: of each Stokes its own', SR.RULES['size'] == dict(I='search_detect.SIZE_RULE', V='search_detect.SIZE_ENVELOPE_V')
+          and TR.RULES['envelope'] == dict(I='search_sublst.SIZE_RULE_BY_LST', V='search_sublst.SIZE_ENVELOPE_V'), (SR.RULES['size'], TR.RULES['envelope']))
     every = SR.entries()
     n = {r: sum(SR.run_label(e[0]) == r for e in every) for r in ('P3S5', SR.TENMIN)}
     check('the entries of earlier rulings: read, each file at its pin, each run\'s own', len(every) == sum(n.values()) and n == ENTRIES
