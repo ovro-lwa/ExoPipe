@@ -16,17 +16,19 @@ WHAT REFUSES
   2. a night's append (mode 'incremental') refuses only for the windows it adds. An append keeps the identities of the earlier
      windows and seldom joins their groups, so an earlier split window would stop every later hour, and hardly any could mend
      it. It is recorded; the next grouping of all nights refuses it;
-  3. a grouping of at least KNOWN_SOURCE_ALL_NIGHTS (LST hour, night) pairs that is not an append and has no tested window: the
-     test itself has failed (a wrong list, wrong positions, lost detections).
+  3. a grouping of all 24 LST hours that is not an append and has no tested window: every listed source is overhead in some of
+     them, so the test itself has failed (a wrong list, wrong positions, lost detections). A grouping of fewer hours (a subset
+     run by hand) may hold no listed source: it passes, and its record says that nothing was tested.
 
 DEEP STOKES V has no multiples level (P_MULTIPLES None, ruled 2026-10-26): its groups are the identities, and those are tested.
 
 NOT TESTED: whether the windows of a source are in one group. The test sees one window at a time; a source whose windows lie in
 several groups passes.
 
-THE RECORD, summary.json 'known_sources': the limit, the level, the pairs of LST hour and night, the tested windows (all, those an
-append adds, per source) and every split window with its bands and groups. The count of tested windows is also in the summary's
-'counts' (known_source_windows), which every caller of run_group writes into its unit record."""
+THE RECORD, summary.json 'known_sources': the limit, the level, the LST hours, the pairs of LST hour and night, the tested
+windows (all, those an append adds, per source) and every split window with its bands and groups. The count of tested windows is
+also in the summary's 'counts' (known_source_windows), and the units of run_group's callers carry words() as a note: every split
+window that did not refuse is named there."""
 import collections
 
 import numpy as np
@@ -89,10 +91,10 @@ def measure(det, group_ids, tier, stokes, mode, earlier=frozenset()):
     """The record of the test (module docstring). group_ids: the multiples-level group of each detection of det; mode: the run mode
     of grouping.group_catalog; earlier: the windows (det['key']) that the state held before an append."""
     g = _cfg(); ids = np.asarray(group_ids).astype(str); unit = G._unit(det['ra'], det['dec'])
-    n_pairs = len({(str(x)[:3], str(n)) for x, n in zip(det['lst'], det['night'])})
-    append = mode == 'incremental'
+    hours = {str(x)[:3] for x in det['lst']}; append = mode == 'incremental'
     rec = dict(errors=float(g.KNOWN_SOURCE_ERRORS), level='multiples' if G.operating_point(tier, stokes)[1] is not None else 'identity',
-               mode=mode, lst_nights=n_pairs, all_nights=not append and n_pairs >= int(g.KNOWN_SOURCE_ALL_NIGHTS),
+               mode=mode, lst_hours=len(hours), lst_nights=len({(str(x)[:3], str(n)) for x, n in zip(det['lst'], det['night'])}),
+               must_test=not append and len(hours) == 24,
                listed=0, windows=0, windows_added=0, kept_apart=0, by_source={}, split=[])
     for name, ra, dec, neighbors in listed():
         rec['listed'] += 1
@@ -129,9 +131,9 @@ def failures(rec):
                        + (f"10-minute window {s['window']}" if s['window'] else 'the hour')
                        + f", within {rec['errors']:g} of their position errors of its catalog position, are in {len(s['groups'])} groups: "
                        + ', '.join(f"{x} ({' '.join(b)})" for x, b in s['groups'].items()))
-    if rec['all_nights'] and not rec['windows']:
+    if rec['must_test'] and not rec['windows']:
         out.append(f"known sources: none of the {rec['listed']} listed sources has two agreeing detections in any window of "
-                   f"{rec['lst_nights']} pairs of LST hour and night - the test has tested nothing (config "
+                   f"all 24 LST hours ({rec['lst_nights']} pairs of LST hour and night) - the test has tested nothing (config "
                    f"catalog_grouping.KNOWN_SOURCES, or lost detections)")
     return out
 
@@ -141,5 +143,6 @@ def words(rec):
     seen = [s for s in rec['split'] if not s['refuses']]
     return (f"known sources: {rec['windows']} windows of {len(rec['by_source'])} of {rec['listed']} listed sources tested at the "
             f"{rec['level']} level" + (f", {rec['windows_added']} of them added by this run" if rec['mode'] == 'incremental' else '')
+            + (f" - NOTHING WAS TESTED ({rec['lst_hours']} of 24 LST hours in the input)" if not rec['windows'] else '')
             + (''.join(f"; split and not refused: {s['source']} {s['lst']} {s['date']}{s['window']} "
                        f"({'an earlier window' if not s['added'] else 'two places in one image'})" for s in seen) if seen else ''))

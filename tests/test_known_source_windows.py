@@ -8,8 +8,9 @@ On a synthetic sky (no data needed; both tiers, both Stokes) with detections of 
   - a window whose bands are in two groups refuses every kind of run in both Stokes, names source, LST, date, window, bands and
     groups, saves no state and leaves the present products; an append is not refused for an earlier night's window;
   - a detection that a bright neighbor explains better does not count; two groups that one image shows at two places do not refuse;
-  - a grouping of all nights without one tested window refuses; a list that cannot be used refuses.
-Where the site's data are mounted: the list's positions are those of the files it names, and J0409+4640 of 2024-12-23 (06h, third
+  - a grouping of all 24 LST hours without one tested window refuses, one of fewer hours says so in its record; a list that cannot be
+    used refuses; every position of the list, and of the neighbors, is the one written down here.
+Where the site's data are mounted: the list's positions are also those of the files it names, and J0409+4640 of 2024-12-23 (06h, third
 10-minute window; same_window_detections_06h_20261225.npz) refuses without the step and passes with it.
 
 Run: python3 tests/test_known_source_windows.py
@@ -43,6 +44,15 @@ FOUR = (('10min', 'I'), ('10min', 'V'), ('deep', 'I'), ('deep', 'V'))
 REFR = 110.0                                                              # arcsec, the shift at 36 MHz (one standard deviation)
 SEED = 4                                                                  # one window of Stokes I is in two groups without the step, none with it
 LOW, HIGH = ('27MHz', '32MHz', '36MHz'), ('41MHz', '46MHz', '50MHz')
+# the list as it was measured: (right ascension, declination) in deg J2000 of every source and of every bright neighbor
+SOURCES = {'J0409+4640': (62.49690528, 46.67334974), 'J2303+6523': (345.862083, 65.383111), 'J0034-0534': (8.590976, -5.576867),
+           'J0205+6449': (31.408010, 64.828148), 'J0218+4232': (34.526494, 42.538160), 'J0814+7429': (123.747917, 74.484917),
+           'J0953+0755': (148.288790, 7.926597), 'J1810+1744': (272.655353, 17.743717), 'J1816+4510': (274.149726, 45.176073),
+           'J1921+2153': (290.436729, 21.883958), 'J1939+2134': (294.910666, 21.583090), 'J1959+2048': (299.903208, 20.804201),
+           'J2215+5135': (333.886202, 51.593428), 'J1904-0707': (286.20023, -7.1293), 'J0832+2919': (128.06998, 29.32065),
+           'J2332+1952': (352.96319, 19.93574)}
+NEIGHBORS = {'J0218+4232': ((34.7854, 42.5435),), 'J0953+0755': ((148.7702, 7.9521),), 'J1816+4510': ((274.0167, 44.7100),),
+             'J1939+2134': ((295.2297, 21.7041),), 'J2303+6523': ((346.3500, 65.6449), (346.1639, 65.6231), (345.8393, 65.5813))}
 FAILS, N = [], [0]
 
 
@@ -160,12 +170,13 @@ class Stage:
 def test_list():
     check('config: 16 sources, named once, each with where its position is from', len(KEY.KNOWN_SOURCES) == len(POS) == 16
           and all(len(s) == 4 and s[3] for s in KEY.KNOWN_SOURCES))
-    check('config: the four keys are ruled ones', all(CFG.ruled(f'catalog_grouping.{k}') for k in (
-        'KNOWN_SOURCES', 'KNOWN_SOURCE_NEIGHBORS', 'KNOWN_SOURCE_ERRORS', 'KNOWN_SOURCE_ALL_NIGHTS')))
+    check('config: the three keys are ruled ones', all(CFG.ruled(f'catalog_grouping.{k}') for k in (
+        'KNOWN_SOURCES', 'KNOWN_SOURCE_NEIGHBORS', 'KNOWN_SOURCE_ERRORS')))
+    check('config: the position of every source, and of every neighbor, is the one it was measured with', POS == SOURCES
+          and dict(KEY.KNOWN_SOURCE_NEIGHBORS) == NEIGHBORS, (POS, KEY.KNOWN_SOURCE_NEIGHBORS))
     far = [G._sep_arcsec(*POS[n], *p) / 60 for n, v in KEY.KNOWN_SOURCE_NEIGHBORS.items() for p in v]
-    check('config: every neighbor lies 3 to 30 arcmin from its source', far and all(3 <= x <= 30 for x in far), far)
-    check('config: the test uses the limit it was measured with, 3 errors, and 200 pairs of LST hour and night',
-          (KEY.KNOWN_SOURCE_ERRORS, KEY.KNOWN_SOURCE_ALL_NIGHTS) == (3.0, 200))
+    check('config: every neighbor lies 10 to 30 arcmin from its source', far and all(10 <= x <= 30 for x in far), far)
+    check('config: the test uses the limit it was measured with, 3 errors', KEY.KNOWN_SOURCE_ERRORS == 3.0)
     two = KEY.KNOWN_SOURCES[:2]
     for what, kw in (('an empty list', dict(KNOWN_SOURCES=(), KNOWN_SOURCE_NEIGHBORS={})),
                      ('a name twice', dict(KNOWN_SOURCES=two + two[:1], KNOWN_SOURCE_NEIGHBORS={})),
@@ -244,13 +255,16 @@ def test_measure():
         check(f'append: {what} in two groups: ' + ('REFUSES' if refuses else 'recorded and named, not refused'), len(bad) == refuses and len(rec['split']) == 1
               and rec['windows_added'] == refuses and (refuses or 'J0409+4640 04h' in KW.words(rec)), (bad, KW.words(rec)))
         check('   a regroup REFUSES it', len(m(det, ['A', 'A', 'B', 'A'], mode='regroup', earlier=earlier)[1]) == 1)
-    # no window to test
-    x = det_of([(L, d, 2, '41MHz', a, dd, 9.0) for d in SW.NIGHTS for _b, L, a, dd in four[:1]], '10min', 'I'); ids = ['A'] * len(x['ra'])
-    for limit, mode, refuses in ((8, 'batch', 1), (8, 'regroup', 1), (8, 'audit', 1), (9, 'batch', 0), (8, 'incremental', 0)):
-        with Set(KNOWN_SOURCE_ALL_NIGHTS=limit):
-            rec, bad = m(x, ids, mode=mode)
-        check(f'no tested window in 8 pairs of LST hour and night, limit {limit}, mode {mode}: ' + ('REFUSES' if refuses else 'passes'),
-              len(bad) == refuses and rec['lst_nights'] == 8 and (not refuses or 'tested nothing' in bad[0]), (rec, bad))
+    # no window to test: the detections of no listed source, in all LST hours or in 23 of them on 210 nights
+    empty = lambda hours, nights: det_of([(f'{h:02d}h', f'2025-{1 + k // 28:02d}-{1 + k % 28:02d}', 2, '41MHz', 15.0 * h + 7, 80.0, 9.0)   # noqa: E731
+                                          for h in range(hours) for k in range(nights)], '10min', 'I')
+    for hours, nights, mode, refuses in ((24, 1, 'batch', 1), (24, 2, 'regroup', 1), (24, 1, 'audit', 1), (23, 210, 'batch', 0),
+                                         (1, 210, 'regroup', 0), (24, 1, 'incremental', 0)):
+        x = empty(hours, nights); rec, bad = m(x, ['A'] * len(x['ra']), mode=mode)
+        check(f'no tested window, {hours} LST hours on {nights} nights, mode {mode}: ' + ('REFUSES' if refuses else 'passes, and the record says so'),
+              len(bad) == refuses and (rec['lst_hours'], rec['lst_nights']) == (hours, hours * nights) and (not refuses or 'tested nothing' in bad[0])
+              and f'NOTHING WAS TESTED ({hours} of 24 LST hours' in KW.words(rec), (rec, bad))
+    check('... with a tested window the record does not say so', 'NOTHING' not in KW.words(m(det, ['A'] * 4)[0]))
 
 
 def test_stage(tier, S, d):
@@ -271,10 +285,11 @@ def test_stage(tier, S, d):
             off = Stage(d, tier, S); r, _ = off.run(det, new=True); k = off.refused()
         check(f'{tag}: POSITIVE CONTROL - without the same-window step the grouping REFUSES ({len(k["split"]) if k else 0} of '
               f'{k["windows"] if k else 0} windows split)', 'known source J' in r and k and k['split'] and not glob.glob(f'{off.d}/state/*.json'), r)
-    away = det_of([x[:4] + (x[4] + 1.0,) + x[5:] for x in rows], tier, S); pairs = len({x[:2] for x in rows})
-    with Set(KNOWN_SOURCE_ALL_NIGHTS=pairs):
-        r, _ = Stage(d, tier, S).run(away, new=True)
-    check(f'{tag}: a grouping of all nights in which no listed source has a window REFUSES', 'tested nothing' in r, r)
+    away = [x[:4] + (x[4] + 1.0,) + x[5:] for x in rows]; r, s = Stage(d, tier, S).run(det_of(away, tier, S), new=True)
+    check(f'{tag}: a grouping of a few LST hours without a listed source passes', r == '' and s['known_sources']['windows'] == 0, r)
+    away += [(f'{h:02d}h', SW.NIGHTS[0], 0, '41MHz', 15.0 * h + 7, 80.0, 6.0) for h in range(24)]
+    r, _ = Stage(d, tier, S).run(det_of(away, tier, S), new=True)
+    check(f'{tag}: a grouping of all LST hours in which no listed source has a window REFUSES', 'tested nothing' in r, r)
 
 
 def test_split(tier, S, d):
