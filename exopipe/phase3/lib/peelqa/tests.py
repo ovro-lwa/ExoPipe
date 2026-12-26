@@ -88,13 +88,13 @@ def record_values(path, **ctx):
         return False, r.get('schema'), f'schema {r.get("schema")!r}, not {ds.RECORD_SCHEMA}'
     bad = [f'{k} {r.get(k)}, not {ctx[k]}' for k in ('lst', 'date') if k in ctx and r.get(k) != ctx[k]]
     h, st = r['headline'], r['status']
-    if st not in (ds.MEASURED, ds.MEASURED_CENSORED, ds.LOWER_LIMIT, ds.NO_MEASUREMENT, ds.NO_MEASUREMENT_DATA_PROBLEM):
+    if st not in ds.MEASURED_ALL + (ds.LOWER_LIMIT, ds.NO_MEASUREMENT, ds.NO_MEASUREMENT_DATA_PROBLEM):
         bad.append(f'status {st!r}')
     keys = ('D1km_60MHz_vertical_rad2', 'r_diff_60MHz_m', 'r_diff_150MHz_m')
     vals = [h.get(k) for k in keys]
     errs = [h.get(k) for k in ('D1km_60MHz_vertical_err_widened_jackknife_rad2', 'r_diff_60MHz_err_widened_jackknife_m',
                                'r_diff_150MHz_err_widened_jackknife_m')]
-    if st in (ds.MEASURED, ds.MEASURED_CENSORED):
+    if st in ds.MEASURED_ALL:
         if any(v is None or not np.isfinite(v) or v <= 0 for v in vals):
             bad.append(f'measured with {dict(zip(keys, vals))}')
         elif vals[2] <= vals[1]:
@@ -103,12 +103,26 @@ def record_values(path, **ctx):
             bad.append(f'negative error in {errs}')
         if not h.get('sources'):
             bad.append('measured from no source')
+        left = h.get('subbands_left_out') or {}
+        why = {n: (h.get('left_out_reasons') or {}).get(n, {}) for n, b in left.items() if b}
+        used = {n: len((h.get('subbands') or {}).get(n, [])) for n in why}
+        if bool(why) != (st in ds.REFITS) or any(used[n] < ds.refit_minimum(w) for n, w in why.items()):
+            bad.append(f'{st}: subbands used {h.get("subbands")}, left out {left}')
+        if any(set(left[n]) != set(w) for n, w in why.items()):
+            bad.append(f'subbands left out without a reason: {left}, {h.get("left_out_reasons")}')
+        if st == ds.MEASURED_GOOD and any(len(ds.bad_subbands(w)) > ds.MAX_BAD_SUBBANDS for w in why.values()):
+            bad.append(f'more than {ds.MAX_BAD_SUBBANDS} bad subbands left out: {why}')
     elif any(v is not None for v in vals):
         bad.append(f'{st}, with values {dict(zip(keys, vals))}')
-    x = h.get('lower_limit')
+    x, beside = h.get('lower_limit'), h.get('limit_beside_value')
     if (st == ds.LOWER_LIMIT) != bool(x):
         bad.append(f'{st}, with the limit {x}')
-    elif x:
+    needs = st in ds.MEASURED_ALL and vals[1] is not None and ds.needs_limit_beside(h)
+    if (beside and not needs) or (needs and not beside and not h.get('no_limit_reason')):
+        bad.append(f'{st}, r_diff(60 MHz) {vals[1]} with the error {errs[1]}, and beside it the limit {beside}')
+    for x in (x, beside):
+        if not x:
+            continue
         d, r60, r150 = (x.get(k) for k in ('D1km_60MHz_vertical_upper_rad2', 'r_diff_60MHz_lower_m', 'r_diff_150MHz_lower_m'))
         if any(v is None or not np.isfinite(v) or v <= 0 for v in (d, r60, r150)) or r150 <= r60 or not x.get('source'):
             bad.append(f'not a limit: {x}')

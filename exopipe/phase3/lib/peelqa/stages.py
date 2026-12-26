@@ -317,7 +317,7 @@ def fit_values(rec):
     """What the hour record keeps of the diffractive-scale record: the headline (the fit above 40 MHz), the all-subband fit, its
     value with the slope held fixed, and the low-band excess."""
     comb, h = rec['combined'], rec['headline']
-    out = {'status': rec['status'], 'status_text': rec['status_text'], 'refit': rec['status'] == ds.MEASURED_CENSORED,
+    out = {'status': rec['status'], 'status_text': rec['status_text'], 'refit': rec['status'] in ds.REFITS,
            'headline': h, 'no_measurement_reasons': rec.get('no_measurement_reasons'),
            'all_subbands': dict({k: comb.get(k) for k in ds.HEADLINE_VALUES}, status=rec['status_all_subbands'],
                                 sources=comb.get('sources') or [],
@@ -326,6 +326,8 @@ def fit_values(rec):
                            'r_diff_150MHz_m': comb.get('r_diff_150MHz_fixed_beta_m')},
            'low_band_excess': rec['low_band_excess'], 'exclusion': rec['exclusion'], 'subbands_missing': rec['subbands_missing'],
            'subbands_excluded': rec['subbands_excluded'], 'input_sha256': {b['band']: b['reduced_sha256'] for b in rec['subbands']}}
+    if 'outer_antennas_missing' in rec:                     # since record schema 9: the block of an older record has no such key either
+        out['outer_antennas_missing'] = rec['outer_antennas_missing']
     return ds._clean(out)
 
 

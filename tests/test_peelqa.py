@@ -74,29 +74,31 @@ def decisions_file(rows=(), path=None):
 CFG.paths.DATA_DECISIONS = decisions_file()               # of the email outside a Tree: no hour is excluded
 
 
-def library():
+def library(sources=SOURCES):
     """{subband: solution file} of the synthetic hour, written once: Cas A a quiet hour (below the noise floor at 78 and 82 MHz),
-    Tau A at 59 and 82 MHz."""
-    if not _LIB:
+    Tau A at 59 and 82 MHz; or of an hour with some of these sources."""
+    lib = _LIB.setdefault(sources, {})
+    if not lib:
         enu = D.positions()[1]
         core = np.hypot(*(enu[:, :2] - np.median(enu[:, :2], axis=0)).T) < 150.0
         buried = {'Cas A': D.QUIET_LEFT_OUT, 'Tau A': D.SCATTERED}
 
         def noise(name, band):
             return np.where(core, 0.3, 0.003)[:, None, None] if band in buried[name] else 0.003
-        h = D.Hour(BANDS, [dict(name=n, screen=dict(beta=1.8, r_diff60_m=25e3, seed=k)) for n, k in zip(SOURCES, (61, 62))],
+        h = D.Hour(BANDS, [dict(name=n, screen=dict(beta=1.8, r_diff60_m=25e3, seed=k)) for n, k in zip(SOURCES, (61, 62)) if n in sources],
                    seed=12, noise=noise)
-        el = np.array([br.azimuth_elevation(n, D.times_mjd_s())[1] for n in SOURCES])
+        el = np.array([br.azimuth_elevation(n, D.times_mjd_s())[1] for n in sources])
         for b in BANDS:
-            _LIB[b] = D.write_peel_file(os.path.join(SCRATCH, 'library'), b, dict(h.arrays(b), elevation_deg=el))
-    return _LIB
+            lib[b] = D.write_peel_file(os.path.join(SCRATCH, 'library', '_'.join(sources).replace(' ', '')), b, dict(h.arrays(b), elevation_deg=el))
+    return lib
 
 
 class Tree:
     """One test's Phase 1 runs, Phase 2 logs, exclusion table and output root, with the step pointed at them."""
     last_second = None                                        # the second in which the last run of this process ended
 
-    def __init__(self, bands=(), run=RUN):
+    def __init__(self, bands=(), run=RUN, sources=SOURCES):
+        self.sources = sources
         self.d = tempfile.mkdtemp(dir=SCRATCH)
         self.p1, self.p2, self.out = (os.path.join(self.d, x) for x in ('phase1', 'phase2', 'out'))
         self.hour = os.path.join(self.out, LST, DATE)
@@ -115,7 +117,7 @@ class Tree:
     def put(self, bands, run=RUN):
         for b in bands:
             os.makedirs(os.path.dirname(self.path(b, run)), exist_ok=True)
-            os.link(library()[b], self.path(b, run))
+            os.link(library(self.sources)[b], self.path(b, run))
 
     def write(self, band, raw, run=RUN):
         """Another file at the path (never through the link to the library)."""
@@ -194,13 +196,13 @@ def names(paths):
     return [os.path.basename(p).split('_')[0] for p in paths]
 
 
-_HOUR, _CLEAN = {}, {}
+_HOUR, _CLEAN, _BAD = {}, {}, {}
 
 
-def full_hour(kept=_HOUR, bands=BANDS):
+def full_hour(kept=_HOUR, bands=BANDS, sources=SOURCES):
     """The tree of the 11-subband hour (a refit) after one run, kept for the later tests, which only read it."""
     if not kept:
-        t = Tree(bands)
+        t = Tree(bands, sources=sources)
         with t:
             kept.update(tree=t, rc=t.go(), text=t.text, read=list(t.read))
     return kept['tree']
@@ -209,6 +211,11 @@ def full_hour(kept=_HOUR, bands=BANDS):
 def clean_hour():
     """The same hour without the noisy subbands 59, 78 and 82 MHz: no refit, and the fit over all subbands is a measurement."""
     return full_hour(_CLEAN, [b for b in BANDS if b not in ('59MHz', '78MHz', '82MHz')])
+
+
+def hour_with_bad_subbands():
+    """The same hour with Tau A alone, which is below the noise floor at 59 and 82 MHz: measured without these two."""
+    return full_hour(_BAD, sources=('Tau A',))
 
 
 # =================================================================================================================================
@@ -248,6 +255,7 @@ def test_an_hour_with_four_subbands_missing():
         tool = json.load(f)
     assert d['refit'] is True and d['status'] == tool['status'] == ds.MEASURED_CENSORED, d['status_text']
     assert d['headline'] == tool['headline'] and d['headline']['subbands_left_out'] == {'Cas A': ['78MHz', '82MHz']}
+    assert d['headline']['left_out_reasons'] == {'Cas A': dict.fromkeys(['78MHz', '82MHz'], ds.BELOW_FLOOR)} and d['outer_antennas_missing'] == {}
     assert d['all_subbands']['r_diff_60MHz_m'] is None and d['all_subbands']['status'] == ds.NO_MEASUREMENT, d['all_subbands']
     assert sorted(s['band'] for s in tool['subbands']) == sorted(BANDS)
     b = r['beam_response']
@@ -513,6 +521,49 @@ def test_a_refused_attempt_replaces_nothing():
         assert d['products'] == [] and d['refused'] == 'no two subbands agree' and 'headline' not in d, d
         assert any(f.startswith('diffscale_') for f in t.superseded()), t.superseded()
         assert _value(_mail(t.out, _chain('refused', rc=2))) is None
+
+
+def test_a_fit_of_version_1_8_outlives_a_refused_one():
+    """Review 2026-12-26: the block of an hour record that version 1.8 wrote (record schema 8, without outer_antennas_missing) is read by
+    its own rule.  On the real record of LST 03h 2024-12-22 and the block that version 1.8's code quoted from it: no fault, a fault
+    when a value differs, and an attempt to fit the hour again that is refused leaves it in place."""
+    with open(os.path.join(ROOT, 'tests', 'fixtures', 'diffractive_scale_record_schema8.json')) as f:
+        old = json.load(f)
+    assert old['record']['schema'] == 8 and old['step_version'].startswith('diffractive_scale 1.8 ') and 'outer_antennas_missing' not in old['block']
+    with Tree(FEW) as t:
+        assert t.go() == 0, t.text
+        r = t.rec()
+        d, p = r['diffractive_scale'], os.path.join(t.hour, old['name'])
+        gone = {x['file'] for x in d['products']}
+        for x in gone:
+            os.remove(os.path.join(t.hour, x))
+        with open(p, 'w') as f:
+            json.dump(old['record'], f)
+        product = dict(stages._file(p), **{'class': 'peelqa_diffscale_record', 'ctx': {'lst': LST, 'date': DATE}})
+        kept = {k: d[k] for k in ('key', 'phase1_runs', 'made_utc', 'reused', 'refused', 'kept')}
+        b = dict(kept, **old['block'], products=[product], version=old['step_version'], key='0' * 64)     # another version, another key
+        assert stages.block_faults('diffractive_scale', b, t.hour) == []
+        for change in (dict(refit=True), dict(subbands_missing=['82MHz']), dict(headline=dict(b['headline'], r_diff_60MHz_m=1.0))):
+            assert stages.block_faults('diffractive_scale', dict(b, **change), t.hour) == [f'{next(iter(change))} is not that of {old["name"]}'], change
+        r.update(diffractive_scale=b, files=sorted(set(r['files']) - gone | {old['name']}))
+        with open(stages.hour_record_path(t.out, ITEM), 'w') as f:
+            json.dump(r, f)
+        fit = ds.fit_hour
+
+        def refuse(*a, **k):
+            raise ds.DiffScaleRefusal('no two subbands agree')
+        ds.fit_hour = refuse
+        try:
+            assert t.go() == 2, t.text
+        finally:
+            ds.fit_hour = fit
+        d = t.rec()['diffractive_scale']
+        assert d['kept'] == 'no two subbands agree', (d['kept'], d['refused'], t.text)
+        assert d['products'] == [product], (d['products'], product)
+        assert d['headline'] == old['block']['headline'], d['headline']
+        assert _passes('peelqa_hour_record', stages.hour_record_path(t.out, ITEM)) and not t.superseded()
+        assert os.path.isfile(p) and _value(_mail(t.out, _chain('refused', rc=2))) == f'{b["headline"]["r_diff_60MHz_m"]:,.0f}', t.text
+        assert t.go() == 0 and t.rec()['diffractive_scale']['version'] == ds.STEP_VERSION and 'outer_antennas_missing' in t.rec()['diffractive_scale']
 
 
 def test_a_truncated_file_is_refused_and_the_hour_is_fitted_from_the_others():
@@ -846,8 +897,30 @@ def test_the_content_tests_refuse():
                    lambda b: b['headline'].update(r_diff_60MHz_m=h['r_diff_150MHz_m'], r_diff_150MHz_m=h['r_diff_60MHz_m']),
                    lambda b: b['headline'].update(r_diff_60MHz_err_widened_jackknife_m=-1.0),
                    lambda b: b.update(status=ds.NO_MEASUREMENT), lambda b: b.update(lst='04h'),
-                   lambda b: b['headline'].update(lower_limit=LIMIT)):              # a measured hour has no limit
+                   lambda b: b['headline'].update(lower_limit=LIMIT),               # a measured hour has no limit
+                   # this hour's status names a refit without the highest subbands, 78 and 82 MHz
+                   lambda b: b.update(status=ds.MEASURED), lambda b: b['headline'].update(subbands_left_out={'Cas A': []}, left_out_reasons={'Cas A': {}}),
+                   lambda b: b['headline'].update(subbands={'Cas A': BANDS[:ds.REFIT_MIN_SUBBANDS - 1]}),
+                   lambda b: b['headline'].update(left_out_reasons={}), lambda b: b['headline']['left_out_reasons']['Cas A'].pop('82MHz')):
         assert not record_with(change)
+
+    floor, outer = ds.BELOW_FLOOR, ds.OUTER_MISSING + ': no baselines of 1 km, the longest are 852 m'
+
+    def bad_ones(b, n=ds.REFIT_MIN_SUBBANDS, **why):                                # and one without its bad subbands
+        why = why or {'59MHz': floor, '82MHz': floor}
+        b.update(status=ds.MEASURED_GOOD)
+        b['headline'].update(subbands={'Cas A': BANDS[:n]}, subbands_left_out={'Cas A': list(why)}, left_out_reasons={'Cas A': why})
+    off = {'73MHz': outer, '78MHz': outer, '82MHz': outer}
+    for n, why, ok in ((7, {}, True), (6, {}, False), (7, dict.fromkeys(('55MHz', '59MHz', '82MHz'), floor), False), (5, off, True), (4, off, False),
+                       (5, dict(off, **{'55MHz': floor, '59MHz': floor}), True), (5, dict(off, **dict.fromkeys(('50MHz', '55MHz', '59MHz'), floor)), False)):
+        assert record_with(lambda b: bad_ones(b, n, **why)) is ok, (n, why)
+
+    def uncertain(b, share=0.51, limit=LIMIT, why=None):                            # a value with a large error has the limit beside it
+        b['headline'].update(r_diff_60MHz_err_widened_jackknife_m=share * h['r_diff_60MHz_m'], limit_beside_value=limit, no_limit_reason=why)
+    assert h['limit_beside_value'] is None and record_with(uncertain) and record_with(lambda b: uncertain(b, 0.49, None))
+    assert record_with(lambda b: uncertain(b, limit=None, why='no source is high enough'))
+    for x in (dict(share=0.49), dict(limit=None), dict(limit=dict(LIMIT, r_diff_60MHz_lower_m=None)), dict(limit=dict(LIMIT, minutes_used=5.0))):
+        assert not record_with(lambda b: uncertain(b, **x)), x
 
     def limited(b, **x):
         b.update(status=ds.LOWER_LIMIT)
@@ -1438,6 +1511,75 @@ def test_the_email_of_an_hour_that_gives_no_measurement():
     assert 'Status: no measurement.' in html and 'The reasons for each source are in <code>diffscale_' in html, html
     assert 'The fit over all subbands gives no measurement.' in html and 'not measured (no source below 40 MHz)' in html, html
     assert _row(html, 'subbands above 40 MHz')[1:] == ['&ndash;'] * 6 and 'refit</b>' not in html, html
+
+
+def test_the_email_of_an_hour_with_bad_subbands():
+    """A value from the good subbands is told as a refit: the bad subbands are named, each with what is wrong with it, and so are the
+    subbands without the outer antennas, in an hour with a value and in one without.  It is not ranked and not counted, as the other
+    refits: tested on the record that the step writes of such an hour."""
+    t = hour_with_bad_subbands()
+    rec = copy.deepcopy(t.rec())
+    d = rec['diffractive_scale']
+    assert _BAD['rc'] == 0 and d['status'] == ds.MEASURED_GOOD and d['headline']['subbands_left_out'] == {'Tau A': D.SCATTERED}, t.text
+    assert d['refit'] is True and d['outer_antennas_missing'] == {} and len(d['headline']['subbands']['Tau A']) == 7, d
+    own, clean = (dict(mail._entry(x), excluded=False) for x in (t.rec(), clean_hour().rec()))
+    assert own['refit'] is True and own['above_40MHz'] == d['headline']['r_diff_60MHz_m'] > 0 and clean['refit'] is False, own
+    assert mail.percentile('above_40MHz', own, {'x': own, 'y': clean}, False) == 'not ranked: a refit'
+    assert mail.percentile('above_40MHz', clean, {'x': own, 'y': clean}, False).endswith('(among 1 hours)')
+    html = _mail(t.out, _chain())
+    assert ('<b>This is a refit</b>: measured, bad subbands left out. The fit leaves out 59MHz, 82MHz (D(1 km) is not above the noise floor) for '
+            'Tau A.') in html and 'outer antennas' not in html, html
+    c = _row(html, 'subbands above 40 MHz (refit without the bad)')
+    assert c[1] == 'Tau A' and c[2].startswith(f'{d["headline"]["r_diff_60MHz_m"]:,.0f} ') and c[-1] == 'not ranked: a refit', c
+    # the same hour without the outer antennas at 78 and 82 MHz
+    outer = 'outer antennas missing: no baselines of 1 km, the longest are 852 m'
+    text = 'measured, bad subbands left out (subbands above 40 MHz: Tau A 6, left out 59MHz, 78MHz, 82MHz)'
+    d['headline'].update(subbands_left_out={'Tau A': ['59MHz', '78MHz', '82MHz']},
+                         left_out_reasons={'Tau A': {'59MHz': ds.BELOW_FLOOR, '78MHz': outer, '82MHz': outer}})
+    d.update(status_text=text, outer_antennas_missing={'78MHz': 852.4, '82MHz': 851.0})
+    root = tempfile.mkdtemp(dir=SCRATCH)
+    os.makedirs(os.path.join(root, LST, DATE))
+
+    def mailed():
+        with open(stages.hour_record_path(root, ITEM), 'w') as f:
+            json.dump(rec, f)
+        return _mail(root, _chain())
+    html = mailed()
+    assert ('<b>This is a refit</b>: measured, bad subbands left out. The fit leaves out 59MHz (D(1 km) is not above the noise floor), '
+            f'78MHz, 82MHz ({outer}) for Tau A.') in html, html
+    where = 'The outer antennas are missing at 78MHz, 82MHz: the longest baselines there are 852 m.'
+    assert where in html and 'beam' not in html.lower(), html
+    c = _row(html, 'subbands above 40 MHz (refit without the bad)')
+    assert c[1] == 'Tau A' and c[2].startswith(f'{d["headline"]["r_diff_60MHz_m"]:,.0f} ') and c[-1] == 'not ranked: a refit', c
+    d.update(status=ds.NO_MEASUREMENT, status_text='no measurement', refit=False)
+    d['headline'].update({k: None for k in ds.HEADLINE_VALUES}, sources=[], status=ds.NO_MEASUREMENT, fit=None, subbands={}, subbands_left_out={})
+    assert where in mailed()
+    d.pop('outer_antennas_missing')                                                 # a record of an earlier version
+    assert 'outer antennas are missing' not in mailed()
+
+
+def test_the_email_of_a_value_with_a_large_error():
+    """Where the error of the scale exceeds half of it, the lower limit stands beside the value, in the text and in the table; it takes the
+    place of nothing, and the row is ranked as without it."""
+    t = clean_hour()
+    rec = copy.deepcopy(t.rec())
+    h = rec['diffractive_scale']['headline']
+    root = tempfile.mkdtemp(dir=SCRATCH)
+    os.makedirs(os.path.join(root, LST, DATE))
+
+    def mailed():
+        with open(stages.hour_record_path(root, ITEM), 'w') as f:
+            json.dump(rec, f)
+        return _mail(root, _chain())
+    plain = _row(mailed(), 'subbands above 40 MHz')
+    assert h['limit_beside_value'] is None and '&ge;' not in ''.join(plain) and 'stands beside it' not in mailed(), plain
+    h['limit_beside_value'] = LIMIT
+    html = mailed()
+    assert ('The error of the diffractive scale is more than 50% of its value, so the lower limit stands beside it: at 60 MHz at least 11,640 m '
+            'toward Cas A (95% confidence).') in html and 'A lower limit, not a measurement' not in html, html
+    c = _row(html, 'subbands above 40 MHz')
+    assert c[2] == plain[2] + '; &ge; 11,640 (extrapolated)' and c[3] == plain[3] + '; &ge; 29,100 (extrapolated)', c
+    assert c[:2] + c[4:] == plain[:2] + plain[4:] and '&ge;' not in ''.join(_row(html, 'all subbands')), c
 
 
 def test_the_email_of_an_hour_with_a_lower_limit():

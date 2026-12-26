@@ -15,7 +15,7 @@ class peelqa(_Section):
     # here points the step at them. The chain's own command takes the committed value only (a run that can write production
     # never re-points a path); a scratch run can --set it.
     SOLUTIONS_ROOT = None
-    # Does an hour measured without its highest subbands, because these are below the noise floor ("a refit"), count in
+    # Does an hour measured without its highest subbands, because these are below the noise floor, or without its bad ones ("a refit"), count in
     # averages and percentiles? False is the recommendation put to Gregg on 2026-12-22; his answer is open, and this one value
     # carries it. Such an hour is always measured, recorded and shown, labeled as a refit.
     REFITS_IN_AVERAGES_AND_PERCENTILES = False
