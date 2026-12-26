@@ -73,6 +73,8 @@ def judgements(run_dir):
                 continue
             if j.get('action') == 'classify':
                 out[(S, j.get('source_id'))] = j.get('label') or j.get('judge_confidence') or 'judged'
+            elif j.get('action') == 'retract':             # (a deep pass ends so what an id says of another source)
+                out.pop((S, j.get('source_id')), None)
     return out
 
 
