@@ -1078,7 +1078,18 @@ def test_labels_on_deep_rows():
         {'V J1200+1000': {'real': ['judgements_V, stored as J0001+0001']}}, []), got)
 
 
-ENTRIES = dict(P3S5=3486, SLSTB=2409)     # the entries of earlier rulings, per run
+# the entries of the rulings before 2026-12-26, all of them history: how many per run, their ruling in the configuration itself, their files
+ENTRIES = dict(P3S5=3486, SLSTB=2409)
+SETTLED = ('R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED', *(f'approvals/{f}.csv' for f in (
+    'elevation_exact_20261219', 'deep_table_removals_20261222', 'deep_v_size_limits_20261225', 'deep_table_removals_20261225',
+    'deep_singles_accepted_20261225', 'tenmin_envelope_20261219', 'tenmin_search_tier_20261219', 'tenmin_row_line_20261219',
+    'tenmin_elevation_exact_20261219', 'tenmin_items_20261222', 'tenmin_v_size_limits_20261225', 'tenmin_answers_20261225')))
+
+
+def history_faults(past, names):
+    """What is wrong with the list ``past`` of the entries that are history: a name that is no entry of ``names`` (the pinned files and the
+    rulings of the entries that stand in the configuration), a settled one that it lacks. A new file is no fault."""
+    return [f'{x}: no entry' for x in past if x not in names] + [f'{x}: settled, not in the list' for x in SETTLED if x not in past]
 
 
 def test_config():
@@ -1098,18 +1109,28 @@ def test_config():
     check('the size limits: of each Stokes its own', SR.RULES['size'] == dict(I='search_detect.SIZE_RULE', V='search_detect.SIZE_ENVELOPE_V')
           and TR.RULES['envelope'] == dict(I='search_sublst.SIZE_RULE_BY_LST', V='search_sublst.SIZE_ENVELOPE_V'), (SR.RULES['size'], TR.RULES['envelope']))
     every = SR.entries()
-    n = {r: sum(SR.run_label(e[0]) == r for e in every) for r in ('P3S5', SR.TENMIN)}
-    check('the entries of earlier rulings: read, each file at its pin, each run\'s own', len(every) == sum(n.values()) and n == ENTRIES
-          and len(SR.approvals(every, 'Run_P3S5')) == n['P3S5'] and len(SR.approvals(every, SR.TENMIN)) == n[SR.TENMIN]
-          and not SR.approvals(every, 'P3S6'), (len(every), n))
-    past = CFG.serve.SERVED_REMOVALS_HISTORY
-    files = [f for f, _sha in (*c.APPROVED_SERVED_REMOVALS_FILES, *CFG.serve.SUBLST_REMOVALS_FILES)]
-    check('... all of them are history by its list, which names nothing else', all(isinstance(e, SR.Past) for e in every)
-          and sorted(past) == sorted({*files, *(e[2] for e in c.APPROVED_SERVED_REMOVALS)}) and 'SERVED_REMOVALS_HISTORY' in CFG.serve.PROTECTED_KEYS, past)
-    with setting('serve', SERVED_REMOVALS_HISTORY=tuple(x for x in past if x not in (files[0], files[-1]))):
-        new = [e for e in SR.entries() if not isinstance(e, SR.Past)]
-    check('... a file that the list does not name holds entries that count', new == list(SR.file_entries(
-        [f for f in (*c.APPROVED_SERVED_REMOVALS_FILES, *CFG.serve.SUBLST_REMOVALS_FILES) if f[0] in (files[0], files[-1])])) and new, len(new))
+    past, pins = CFG.serve.SERVED_REMOVALS_HISTORY, (*c.APPROVED_SERVED_REMOVALS_FILES, *CFG.serve.SUBLST_REMOVALS_FILES)
+    names = {*(f for f, _sha in pins), *(e[2] for e in c.APPROVED_SERVED_REMOVALS)}
+    settled = [*(e for e in c.APPROVED_SERVED_REMOVALS if e[2] in SETTLED), *SR.file_entries([p for p in pins if p[0] in SETTLED])]
+    n = {r: sum(SR.run_label(e[0]) == r for e in settled) for r in ('P3S5', SR.TENMIN)}
+    check('the entries of earlier rulings: read, each file at its pin, each run\'s own', len(settled) == sum(n.values()) and n == ENTRIES
+          and len(SR.approvals(settled, 'Run_P3S5')) == n['P3S5'] and len(SR.approvals(settled, SR.TENMIN)) == n[SR.TENMIN]
+          and not SR.approvals(every, 'P3S6'), (len(settled), n))
+    check('... each name of the history is an entry, and those settled by 2026-12-26 are history', not history_faults(past, names)
+          and 'SERVED_REMOVALS_HISTORY' in CFG.serve.PROTECTED_KEYS, history_faults(past, names))
+    check('... the check sees a name that is no entry and a settled file that the list lacks, and takes a new file for no fault', (
+        history_faults((*past, 'approvals/none.csv'), names), history_faults([x for x in past if x != SETTLED[1]], names),
+        history_faults(past, {*names, 'approvals/new.csv'})) == (['approvals/none.csv: no entry'], [f'{SETTLED[1]}: settled, not in the list'], []))
+    count = lambda: [e for e in SR.entries() if not isinstance(e, SR.Past)]                                 # noqa: E731
+    current = count()
+    check('... every entry that the list does not name counts, and no other', current == [
+        *(e for e in c.APPROVED_SERVED_REMOVALS if e[2] not in past), *SR.file_entries([p for p in pins if p[0] not in past])]
+        and len(every) == len(c.APPROVED_SERVED_REMOVALS) + len(SR.file_entries(pins)), len(current))
+    some = (SETTLED[0], SETTLED[1], SETTLED[-1])                              # the inline entries' ruling, a file of each tier
+    with setting('serve', SERVED_REMOVALS_HISTORY=tuple(x for x in past if x not in some)):
+        new = [e for e in count() if e not in current]
+    check('... a ruling or a file that the list does not name has entries that count', len({e[2] in some for e in new}) == 2 and new == [
+        *(e for e in c.APPROVED_SERVED_REMOVALS if e[2] in some), *SR.file_entries([p for p in pins if p[0] in some])], len(new))
     check('... changed only by a commit; no name of an answer that is awaited, no other list of approvals', {
         'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES'} <= set(c.PROTECTED_KEYS) and 'SUBLST_REMOVALS_FILES' in CFG.serve.PROTECTED_KEYS
         and not [k for sec in (c, CFG.serve) for k in vars(sec) if 'REASON_CHECKED' in k or 'REMOVALS_RECORD' in k])

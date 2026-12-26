@@ -592,8 +592,9 @@ first finds the served detection that it is, by position, time and S/N, because 
    the records of the version, and finds these: the 25 deg elevation; the size limits; the limits on size and axis at S/N 7 to 8; S/N
    below 7 sigma without promotion; the test for single detections (7 x the local noise ratio); the row line; the new search's
    refusal of a night and band; the checks of a search measurement (local S/N, structure in the image); the bright-source tables; the
-   exclusions; the daytime samples; the deep-omission rule; the track of Jupiter; the grouping; and the rule that a source of the
-   multiples page holds two 10-minute windows. Such a loss passes. The report gives the counts per page and rule.
+   exclusions; the daytime samples; the deep-omission rule; the deep search's refusal of a night that the deep omission did not keep;
+   a failed flux scale; the track of a bright source's ghost image on 2024-12-28; the track of Jupiter; the grouping; and the rule that
+   a source of the multiples page holds two 10-minute windows. Such a loss passes. The report gives the counts per page and rule.
    SERVED_REMOVALS.csv, beside the sealed version, lists every loss with its page row, its cause, the rule and the ruling.
 2. **A loss without such a cause refuses the switch.** That is a fault of the code or a missing file, and the refactor chat
    repairs it; it is no question to Gregg. A rule without a ruling in the configuration (`RULED`) is no cause.
@@ -620,6 +621,30 @@ The search's record of a lost detection is the row of the search job's gate ledg
 with its veto) near its position. A row that passed the search and that neither the new catalog nor the record of a later step holds
 is asked for first: when one lies within the match radius, the loss has no cause and refuses, whatever other records lie there. So
 a neighbor's veto cannot hide a detection that was lost without a rule.
+
+The catalog step of an LST removes detections before the conformance and writes them to four files beside its catalog. The gate reads
+all four and names a loss by the file that holds it. It reads them, and the two files of the elevation floor, in the catalog directory
+CAT/catalog_<SFX>, because the pages step copies none of them into the published run Run_SLST<hh>B. The directory must be of the build
+that the run was published from, or the gate refuses:
+
+- rejected.csv and detection_ts.csv, which the pages step does copy, are the run's byte for byte;
+- each of the six files, and rejected.csv, is the one that its stage of the catalog step recorded (the sha1 in
+  CAT/catalog_<SFX>/_records/catalog), and each of these stages (merge, tier-rules, fitpos, build) began after the ones before it
+  ended. A rebuild from an earlier stage writes new lists and leaves the old rejected.csv in place until the stage build;
+- only where such a record is missing, no list is newer than rejected.csv.
+
+This does not end with step 12: every later cumulative serve runs this gate. Whoever rebuilds the catalog of an LST in place must bring
+it through the stage build and the pages step before the next cumulative serve. Until then that serve refuses when it would lose a
+detection of this LST on a night that is not excluded.
+
+A removal without a rule behind it refuses, and so does a row that does not give its reason:
+
+| File | What it holds | The gate |
+|---|---|---|
+| master_catalog_refused.csv | refused by the merge: no gate-ledger row that passes stands behind the detection, or it is a second copy | refuses: no ruling covers it |
+| master_catalog_deepsearch_refused.csv | a night, band and Stokes parameter that the deep search refused | passes when the refusing gate is one of `catalog_omission.PROPAGATE` and the deep omission's table gives the night the verdict OMIT; refuses for a night with the verdict ABSENT (this tier had no admitted window, so nobody judged it), for the deep search's own processing failures (stale input, extraction), which Gregg ruled on 2026-10-24 do not carry over, and for a catalog without the column deep_omission (the 15 LSTs that are not rebuilt), which does not say that the night was judged |
+| master_catalog_fluxscale_refused.csv | a night whose flux scale failed | passes (`catalog_sublst.TIER_RULE4_RANGE`) |
+| master_catalog_ghost_removed.csv | on the track of a bright source's ghost image | passes on the nights of `serve.SUBLST_GHOST_NIGHTS` (2024-12-28; Gregg 2026-11-04, "Everything as you recommend."); refuses on another night |
 
 **The version of 2026-12-24, judged on 2026-12-26.** No page row labeled "real" would leave either page.
 

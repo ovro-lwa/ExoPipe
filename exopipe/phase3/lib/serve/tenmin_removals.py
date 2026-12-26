@@ -25,10 +25,21 @@ THE REMOVAL'S REASON (removal_reasons) - read from the records of the version's 
 row the version no longer serves, in this order, the first record within the match radius of its search position in the
 same LST, window, band and Stokes:
   'unexplained'    first of all, whatever other records lie there: the search job's gate ledger (below) has a row that passes the search
-                   and that neither the new catalog nor one of the next three records holds (_Records.held: the same S/N as written,
-                   within the radius). The served detection may be this one, and then it was lost without a rule: another row's veto
-                   must not hide it (the review of PR 343, 2026-12-26). Not where the search-tier gate refused the whole window;
-  'elevation'      a row of the LST run's master_catalog_elevation_floor(_fitted).csv (the exact-elevation floors,
+                   and that neither the new catalog nor a record of a later step (the catalog step's four below, 'elevation',
+                   'deep_omission', rejected.csv) holds (_Records.held: the same S/N as written, within the radius). The served
+                   detection may be this one, and then it was lost without a rule: another row's veto must not hide it (the review
+                   of PR 343, 2026-12-26). Not where the search-tier gate refused the whole window;
+  then a row of the four records that the catalog step writes before the conformance (CATALOG_RECORDS, in the order of its steps; in the
+  LST's catalog directory, _Records.step_dir):
+  'merge_refused'  master_catalog_refused.csv: refused by the merge (no ledger row that passes backs it, or a second copy). No rule;
+  'deep_search'    master_catalog_deepsearch_refused.csv: the deep search refused the night, by a gate of catalog_omission.PROPAGATE, and
+                   the deep omission's table judged the night OMIT (_omitted); else 'deep_search/<gate>', which is no rule (the
+                   deep search's own processing failures, stale_input and extraction, do not propagate; ABSENT, no row, and a build
+                   before the column deep_omission mean that nobody judged the night in this tier);
+  'flux_scale'     master_catalog_fluxscale_refused.csv: the night's flux scale failed (catalog_sublst.TIER_RULE4_RANGE);
+  'ghost_track'    master_catalog_ghost_removed.csv: on the track of a bright source's ghost, on a night of serve.SUBLST_GHOST_NIGHTS;
+                   else 'ghost_track/<night>', which is no rule. A row of any of the four without its reason: '<cause>/no <column>', no rule;
+  'elevation'      a row of the LST's master_catalog_elevation_floor(_fitted).csv (also of the catalog step; the exact-elevation floors,
                    tier_sublst.elevation_floor / elevation_floor_fitted) or of the version's own deep_omission_floor.csv (the
                    below-floor list: the detections of an LST catalog taken in as it was, deep_omission.floor_list); else
                    - a row the new search did not find - the new search's own horizon mask at the served search position:
@@ -63,7 +74,8 @@ main page does not show: the builder's test for single detections, with values t
 the main page still shows and the multiples page does not: 'grouping' when the detections that its former row still has on the main page
 lie in two or more 10-minute windows (the grouping separated them), else 'two-window rule'; neither when the one multiples rule
 (queues.sublst_multiples) names its source, or its main-page row holds two windows: that page would be incomplete.
-'search_veto', 'unexplained' and 'not_redetected' are no rules: such a loss refuses.
+'merge_refused', any cause with a '/' of the catalog step's records, 'search_veto', 'unexplained' and 'not_redetected' are no rules:
+such a loss refuses.
 
 THE NIGHTS LEFT OUT (describe_left_out): the switch's regroup leaves the nights of search_sublst.SWITCH_NIGHTS_LEFT_OUT out of
 the grouping until the first audit judges them again; the report names each one and its detections as absent. One of them that
@@ -74,6 +86,7 @@ radius; an ambiguous match; a reason record unreadable or lacking its columns.
 """
 import collections
 import csv
+import filecmp
 import functools
 import glob
 import hashlib
@@ -102,7 +115,16 @@ ELEVATION_FILES = ('master_catalog_elevation_floor.csv', 'master_catalog_elevati
 LEFT_OUT = 'nights_left_out.csv'                 # the detections of the nights the switch left out (serve/sublst_build.LEFT_OUT)
 BELOW_FLOOR = 'deep_omission_floor.csv'          # the version's below-floor list (serve/sublst_build.FLOOR_COPY)
 DROPPED = 'deep_omission_dropped.csv'
-REJECTED = 'rejected.csv'
+REJECTED, DETECTION_TS = 'rejected.csv', 'detection_ts.csv'
+# the catalog step's removals before the conformance, in the order of its steps (lib/catalog/tier_sublst): (record in the LST's
+# catalog directory, the columns that say why)
+MERGE_REFUSED, GHOST_REMOVED = 'master_catalog_refused.csv', 'master_catalog_ghost_removed.csv'
+DEEP_REFUSED, FLUX_REFUSED = 'master_catalog_deepsearch_refused.csv', 'master_catalog_fluxscale_refused.csv'
+CATALOG_RECORDS = ((MERGE_REFUSED, ('refusal_reason',)), (DEEP_REFUSED, ('deep_search_gate', 'deep_omission')),
+                   (FLUX_REFUSED, ('flux_scale_rule',)), (GHOST_REMOVED, ('parent', 'offset_arcmin', 'radius_arcmin')))
+# the stages of the catalog step that write its lists of removals, in their order, and the one that writes rejected.csv
+LIST_STAGES = (('merge', (MERGE_REFUSED,)), ('tier-rules', (DEEP_REFUSED, FLUX_REFUSED, ELEVATION_FILES[0])),
+               ('fitpos', (ELEVATION_FILES[1], GHOST_REMOVED)), ('build', (REJECTED,)))
 LEDGER = 'v_deep_ledger.csv'
 SEARCHTIER = '_searchtier_excluded.csv'
 SEARCHTIER_COLS = ('lst', 'band', 'date', 'stokes', 'value', 'threshold', 'rule', 'utc')   # no header (refusals/COLUMNS.csv)
@@ -110,7 +132,9 @@ ENVELOPE_VETOES = ('axis-ratio', 'gaussfit-size')
 MEASUREMENT_VETOES = ('reject_local_snr', 'mstruct', 'mstruct_I')
 # the causes: the configuration key of the rule (by Stokes where they have one each), as served_removals.RULES
 RULES = {'exclusion': 'serve.EXCLUSION_GATE_TIERS', 'elevation': 'catalog_sublst.ELEV_FLOOR_DEG',
-         'deep_omission': 'catalog_omission.PROPAGATE', 'table': 'catalog_sublst.TABLES_REQUIRED_METRIC',
+         'deep_omission': 'catalog_omission.PROPAGATE', 'deep_search': 'catalog_omission.PROPAGATE',
+         'flux_scale': 'catalog_sublst.TIER_RULE4_RANGE', 'ghost_track': 'serve.SUBLST_GHOST_NIGHTS',
+         'table': 'catalog_sublst.TABLES_REQUIRED_METRIC',
          'daytime': 'catalog_conform.DAYTIME_SAMPLES', 'jupiter-track': 'catalog_conform.JUPITER_TRACK_RADIUS_DEG',
          'search_tier': 'search_sublst.SEARCH_TIER_RATIO',
          'envelope': {'I': 'search_sublst.SIZE_RULE_BY_LST', 'V': 'search_sublst.SIZE_ENVELOPE_V'}, 'row_line': 'search_sublst.SANITY_I_X',
@@ -329,12 +353,15 @@ def translate(state, mapping):
 # ---- the removal's reason ---------------------------------------------------------------------------------------------
 class Evidence:
     """Where the reason records are: lst_run(lst) - the LST run the merge read (serve.SUBLST_LST_RUN under the sublst runs
-    root); search_job(lst, band, S) - the search job (catalog_sublst.SEARCH_DIR/<lst>_<band>_<S>/transients/Run_<label>);
+    root); catalog_dir(lst) - the LST's catalog directory, which keeps the catalog step's records of what it removed
+    (catalog_sublst.CAT_ROOT/catalog_<SFX>; with an lst_run of the caller's, that directory unless it gives this one too);
+    search_job(lst, band, S) - the search job (catalog_sublst.SEARCH_DIR/<lst>_<band>_<S>/transients/Run_<label>);
     grid(lst, band) - the band's master grid, a function (ras, decs) -> [(x, y)] (serve.SUBLST_REMOVALS_GRID_FILE under
     catalog_sublst.COADD_DIR); frame_header(image) - the header of a window frame the served frame_times.csv names;
     search_floor(lst, band, S) - (deg, where) the elevation floor of the search job's horizon mask. Tests give their own."""
-    def __init__(self, lst_run=None, search_job=None, grid=None, frame_header=None, search_floor=None):
+    def __init__(self, lst_run=None, search_job=None, grid=None, frame_header=None, search_floor=None, catalog_dir=None):
         self.lst_run = lst_run or _lst_run
+        self.catalog_dir = catalog_dir or lst_run or _catalog_dir
         self.search_job = search_job or _search_job
         self.grid = grid or _grid
         self.frame_header = frame_header or _frame_header
@@ -344,6 +371,57 @@ class Evidence:
 def _lst_run(lst):
     from exopipe.phase3.lib.serve import sublst_build as SB
     return SB.lst_run(lst)
+
+
+def _omitted(note):
+    """The deep omission judged the night and did not keep it: ``note`` (tier rule 3's column deep_omission, omission_keep.KeepTable.keeps)
+    gives the verdict OMIT, alone or beside KEEP. ABSENT, alone or beside OMIT: this tier had no admitted window that night, so nobody
+    judged it (catalog_omission.ABSENT_WITH_SERVED 'refuse')."""
+    head, _, said = note.partition('deep omission verdict ')
+    return not head and 'OMIT' in said.split(';') and set(said.split(';')) <= {'OMIT', 'KEEP'}
+
+
+def lists_problem(cat, lst, alone=False):
+    """Why the lists of removals in the catalog directory ``cat`` are not those of the build that wrote its rejected.csv; None when they
+    are. Each stage of the catalog step records the fingerprint of every file it wrote (LIST_STAGES; <cat>/_records/catalog;
+    record.fingerprint: the sha1 up to 16 MiB): a list, and rejected.csv, must be the file that its stage wrote, and each stage must
+    have begun after the ones before it ended. A rebuild from
+    an earlier stage leaves the old rejected.csv in place until the stage build, and its lists are of the new build already; its stage
+    ended after build began. Only where no record can say it - the list's stage or build has none - the time of the file does: a list
+    newer than rejected.csv is of a later build. ``alone``: the directory is no published run's (it may have no rejected.csv yet), so
+    a list without a record is compared with nothing."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import record
+    from exopipe.phase3.lib.catalog import tier_sublst as CT
+    recs, at = {}, lambda n: os.path.join(cat, n)
+    for stage, names in LIST_STAGES:
+        try:
+            r = CT.stage_record(cat, f'{lst}_{CFG.catalog_sublst.ARM}.{stage}')
+        except (OSError, ValueError) as e:
+            return f'the record of its stage {stage} cannot be read ({type(e).__name__}: {e})'
+        if r is None:
+            continue
+        if r.get('status') != 'done':
+            return f'its stage {stage} is {r.get("status")}, not done'
+        wrote = {os.path.basename(p): fp for p, fp in ((r.get('meta') or {}).get('output_fingerprints') or {}).items()}
+        for n in names:
+            if (n in wrote or os.path.isfile(at(n))) and not record.same_fingerprint(wrote.get(n, {'missing': True}), record.fingerprint(at(n))):
+                return f'{n} is not the file that its stage {stage} recorded'
+        late = [w for w in (CT.out_of_order(e, r) for e in recs.values()) if w]
+        if late:
+            return f'its stage {stage} {late[0]}: that stage ran again since'
+        recs[stage] = r
+    for stage, names in () if alone else LIST_STAGES[:-1]:
+        for n in names:
+            if not {stage, 'build'} <= set(recs) and os.path.isfile(at(n)) and os.stat(at(n)).st_mtime_ns > os.stat(at(REJECTED)).st_mtime_ns:
+                return f'{n} is newer than {REJECTED}, and no record of the stages {stage} and build ties the two'
+    return None
+
+
+def _catalog_dir(lst):
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.catalog import tier_sublst as CT
+    return CT.lst_catalog_dir(lst, CFG.catalog_sublst.ARM)
 
 
 def _search_job(lst, band, S):
@@ -463,7 +541,7 @@ class _Records:
     def __init__(self, run, ev, served_run=None, new=None):
         self.run, self.ev, self._c, self.served_run, self.new = run, ev, {}, served_run, new
         self.dropped_cand = {}          # {record label of dropped(): the dropped cand_id}
-        self.vetoed_by = {}             # {record label of rejected(): the cause of its veto}
+        self.vetoed_by = {}             # {record label of rejected() and catalog_step(): its cause}
 
     def search_floor(self, lst, band, S):
         return self._memo(('floor', lst, band, S), lambda: self.ev.search_floor(lst, band, S))
@@ -537,11 +615,31 @@ class _Records:
         return self._memo('below_floor', lambda: list(SR._rows(p, KEY_COLS + ('elevation_deg', 'elevation_peak_deg')))
                           if os.path.isfile(p) else [])
 
+    def step_dir(self, lst):
+        """The directory of the catalog step's records of the LST. The pages step copies none of them into the LST run, but it copies
+        rejected.csv and detection_ts.csv byte for byte (sublst_pages_prep.py), which the catalog's stage build writes: a catalog
+        directory where one of them is another file, or absent, is of another build than the run. lists_problem ties the lists of
+        removals to that build, by the stages' records; only without such a record by the files' times."""
+        def f():
+            run, cat = self.ev.lst_run(lst), self.ev.catalog_dir(lst)
+            alone = os.path.realpath(run) == os.path.realpath(cat)
+            for n in () if alone else (REJECTED, DETECTION_TS):
+                a, b = (os.path.join(d, n) for d in (run, cat))
+                if not (os.path.isfile(a) and os.path.isfile(b) and filecmp.cmp(a, b, shallow=False)):
+                    raise Refusal(f'served_removals_approved: {b} is not the {n} of the LST run {run}: the catalog directory {cat} '
+                                  f'is not the build that the run was published from, so the removals of {lst} have no record to read')
+            why = lists_problem(cat, lst, alone)
+            if why:
+                raise Refusal(f'served_removals_approved: the catalog directory {cat} holds more than one build ({why}), so the removals '
+                              f'of {lst} have no record to read')
+            return cat
+        return self._memo(('step', lst), f)
+
     def floor_records(self, lst):
         def f():
             out = collections.defaultdict(list)
             for name in ELEVATION_FILES:
-                p = os.path.join(self.ev.lst_run(lst), name)
+                p = os.path.join(self.step_dir(lst), name)
                 if os.path.isfile(p):
                     for r in SR._rows(p, ('cand_id', 'lst', 'date', 'band', 'stokes')):
                         ra, dec = _pos(r, f'{p} {r["cand_id"]}')
@@ -595,16 +693,46 @@ class _Records:
             return out
         return self._memo(('rej', lst), f)
 
+    def catalog_step(self, lst, name):
+        """The rows of the LST's record ``name`` (CATALOG_RECORDS), as rejected(); {} without the file. The ghost gate has columns of
+        its own and writes S/N without its sign: a Stokes V row stands with both."""
+        def f():
+            from exopipe.phase3.config import CFG
+            p, why, ghost = os.path.join(self.step_dir(lst), name), dict(CATALOG_RECORDS)[name], name == GHOST_REMOVED
+            out = collections.defaultdict(list)
+            if not os.path.isfile(p):
+                return out
+            place = ('cell', 'subband', 'ra_deg', 'dec_deg') if ghost else ('lst', 'date', 'band', 'ra', 'dec')
+            for r in SR._rows(p, ('cand_id', 'stokes', 'snr', *place, *(c for c in why if c != 'deep_omission'))):
+                said = {c: (r.get(c) or '').strip() for c in why}                       # deep_omission: not in a build before that column
+                label = f'{name} {r["cand_id"]}: ' + ', '.join(v or f'no {c}' for c, v in said.items())
+                if ghost:
+                    cell = (r['cell'].split('_')[0], _window(r['cand_id']), r['subband'], r['stokes'])
+                    at, night = (_float(r['ra_deg'], p), _float(r['dec_deg'], p)), cell[1].split('T')[0]
+                    cause, no = 'ghost_track', '' if night in CFG.serve.SUBLST_GHOST_NIGHTS else night
+                else:
+                    cell, at = (r['lst'], r['date'], r['band'], r['stokes']), _pos(r, f'{p} {r["cand_id"]}')
+                    cause, no = {MERGE_REFUSED: 'merge_refused', FLUX_REFUSED: 'flux_scale', DEEP_REFUSED: 'deep_search'}[name], ''
+                    if name == DEEP_REFUSED and not (said['deep_search_gate'] in CFG.catalog_omission.PROPAGATE and _omitted(said['deep_omission'])):
+                        no = said['deep_search_gate']
+                no = no or next((f'no {c}' for c, v in said.items() if not v), '')      # a row that does not say why is no rule's
+                self.vetoed_by[label] = f'{cause}/{no}' if no else cause
+                snr = _finite(r['snr'])
+                out[cell] += [(*at, label, s) for s in ((snr, -snr) if ghost and r['stokes'] == 'V' else (snr,))]
+            return out
+        return self._memo((name, lst), f)
+
     def held(self, cell):
         """[(ra, dec, S/N)] of the ``cell`` (LST, window, band, Stokes): the rows of the new catalog, at their search and their catalog
-        position, and the detections that a later step removed with a record (floor_records, dropped, rejected)."""
+        position, and the detections that a later step removed with a record (catalog_step, floor_records, dropped, rejected)."""
         def f():
             out = collections.defaultdict(list)
             for r in (catalog_rows(self.run) if self.new is None else self.new).values():
                 out[r[:4]] += [(*p, r[6]) for p in (r[4:6], r[7:9])]
             return out
         return self._memo('new', f).get(cell, []) + [(ra, dec, snr) for records in (
-            self.floor_records(cell[0]), self.dropped(), self.rejected(cell[0])) for ra, dec, _record, snr in records.get(cell, ())]
+            *(self.catalog_step(cell[0], name) for name, _why in CATALOG_RECORDS), self.floor_records(cell[0]), self.dropped(),
+            self.rejected(cell[0])) for ra, dec, _record, snr in records.get(cell, ())]
 
     def job(self, lst, band, S):
         def f():
@@ -698,6 +826,11 @@ def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, serv
         if passed:
             out[c] = ('unexplained', f'{LEDGER} row at {passed[0]:.2f} arcmin, S/N {passed[1]["snr"]} passes the search; neither the new '
                                      'catalog nor a record of a later step holds it')
+            continue
+        hit = next(filter(None, (_nearest(row, rec.catalog_step(L, name).get(row[:4], ()), h, pix, pixels)
+                                 for name, _why in CATALOG_RECORDS)), None)
+        if hit:
+            out[c] = (rec.vetoed_by[hit[1]], f'{hit[1]} at {hit[0]:.2f} arcmin')
             continue
         hit = _nearest(row, rec.floor_records(L).get(row[:4], ()), h, pix, pixels)
         if hit:
