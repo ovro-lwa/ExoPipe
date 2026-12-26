@@ -605,10 +605,21 @@ first finds the served detection that it is, by position, time and S/N, because 
 4. A page row labeled "real" that stays with fewer detections passes, and the report names it with the numbers. The labels lean-real
    and probably-real stop nothing. The report names the rows that go with one in one line.
 
-The entries of earlier rulings (config/approvals) stay as history and need no upkeep: one that names something still served, or
-nothing any more, is read and has no effect. One kind still counts: a detection that leaves for a cause that is no rule of the
-configuration passes when an entry names it for that very cause. Three Stokes V detections of J2110+4028, J0106+3619 and
-J0612+6209 pass so (not found again by the new search, tenmin_items_20261222.csv).
+The entries of earlier rulings (config/approvals) stay as history. `serve.SERVED_REMOVALS_HISTORY` names their files, and they need
+no upkeep: one that names something still served, or nothing any more, is read and has no effect. One kind still counts: a
+detection that leaves for a cause that is no rule of the configuration passes when an entry names it for that very cause. Three
+Stokes V detections of J2110+4028, J0106+3619 and J0612+6209 pass so (not found again by the new search, tenmin_items_20261222.csv).
+
+An entry of a new file is not history. The report names each one that approves nothing, with the reason. The dry form refuses
+while an entry matches nothing in the served version, neither a detection nor a label: its name is most likely mistyped. The switch
+itself only reports such an entry, since a mistyped entry approves nothing and the loss that it was meant for refuses by itself.
+After its switch, an entry for a detection matches nothing any more; the dry form then refuses until its file is entered in
+`serve.SERVED_REMOVALS_HISTORY`.
+
+The search's record of a lost detection is the row of the search job's gate ledger (v_deep_ledger.csv, every detection of the search
+with its veto) near its position. A row that passed the search and that neither the new catalog nor the record of a later step holds
+is asked for first: when one lies within the match radius, the loss has no cause and refuses, whatever other records lie there. So
+a neighbor's veto cannot hide a detection that was lost without a rule.
 
 **The version of 2026-12-24, judged on 2026-12-26.** No page row labeled "real" would leave either page.
 

@@ -39,6 +39,7 @@ class serve(_Section):
                       'SUBLST_REMOVALS_MATCH_ARCMIN', 'SUBLST_REMOVALS_MATCH_PIXELS',   # the 10-minute served-removals
                       'SUBLST_REMOVALS_GRID_FILE',                                      # gate's match (tenmin_removals),
                       'SUBLST_REMOVALS_FILES',                                          # and its approvals since 2026-12-25
+                      'SERVED_REMOVALS_HISTORY',                                        # the entries of both tiers that are settled
                       'LABEL_CHANCE_MAX')                           # how a label of a renamed page row finds its row
 
     # ---- served runs (production product roots, from config.paths; PROTECTED) ----------------------------------------
@@ -71,7 +72,7 @@ class serve(_Section):
     # PR 295, 2026-12-22)
     SUBLST_REMOVALS_MATCH_PIXELS = 2.0
     SUBLST_REMOVALS_GRID_FILE = '{lst}_{band}/coadd_final/I_deep_Taper_R0_{band}.fits'
-    # its entries made since 2026-12-25, in the form of catalog_conform.APPROVED_SERVED_REMOVALS_FILES and as little needed now. They are
+    # its entries made since 2026-12-25, in the form of catalog_conform.APPROVED_SERVED_REMOVALS_FILES and history now. They are
     # pinned here and not in the catalog section: the staged LST builds' control judges the catalog step's configuration
     # (lib/catalog/place_staged.not_current), so a pin there would void it. tenmin_answers_20261225.csv holds
     #   J1906+1835, J1434-2358 and J0400+7151 (Stokes V, one detection each, S/N below 7 in the search again): answer 7 of Gregg
@@ -83,6 +84,17 @@ class serve(_Section):
     #     detection: each is one detection now, near a Master source that is not the pulsar)
     SUBLST_REMOVALS_FILES = (
         ('approvals/tenmin_answers_20261225.csv', '59a609b421c438a3c5cb0cf140cf4f6a6ad055e617ea9cfd02baddea869a0acc'),)
+    # the approval entries of both tiers that are history: a file of catalog_conform.APPROVED_SERVED_REMOVALS_FILES or of
+    # SUBLST_REMOVALS_FILES, or the ruling ID of entries that stand in catalog_conform.APPROVED_SERVED_REMOVALS itself. They were given
+    # detection by detection before Gregg's rule of 2026-12-25 (served_removals, module text). The gates' reports name every other entry
+    # that is not needed, and their dry forms refuse for one that matches nothing served
+    SERVED_REMOVALS_HISTORY = (
+        'R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED', 'approvals/elevation_exact_20261219.csv',
+        'approvals/deep_table_removals_20261222.csv', 'approvals/deep_v_size_limits_20261225.csv',
+        'approvals/deep_table_removals_20261225.csv', 'approvals/deep_singles_accepted_20261225.csv',
+        'approvals/tenmin_envelope_20261219.csv', 'approvals/tenmin_search_tier_20261219.csv', 'approvals/tenmin_row_line_20261219.csv',
+        'approvals/tenmin_elevation_exact_20261219.csv', 'approvals/tenmin_items_20261222.csv',
+        'approvals/tenmin_v_size_limits_20261225.csv', 'approvals/tenmin_answers_20261225.csv')
     # Gregg's label under a name that no page row has now (grouping_stage.rows_at) goes to the row that holds the detections it
     # was given on; where those are not known, to the row at its stored position within the grouping's 4 sigma, when an unrelated
     # row lies as near with at most this probability, or the grouping's test of one source passes (its probability at least 0.97);
