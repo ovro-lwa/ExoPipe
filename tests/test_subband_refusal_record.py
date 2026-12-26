@@ -666,6 +666,8 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
         return real_discover(*a, **k)
     monkeypatch.setattr(PC, 'copy_to_nvme', copy)
     monkeypatch.setattr(PC, 'validate_subband', lambda *a, **k: [])
+    from exopipe.phase2 import pb_correct
+    monkeypatch.setattr(pb_correct, 'check_beam_times', lambda *a, **k: 0)      # this tree holds no images
     monkeypatch.setattr(PC, 'discover_subbands', discover)
     monkeypatch.setattr(EX, 'excluded_subbands_for_night', lambda lst, date, sbs: {sb for sb in sbs if sb in dd})
     monkeypatch.setattr(EX, 'dirty_gated_subbands', lambda lst, dirs: {sb: v for sb, v in (dirty or {}).items() if sb in dirs})
