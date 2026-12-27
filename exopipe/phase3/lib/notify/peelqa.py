@@ -17,11 +17,14 @@ NOTE = ('<p><small>The diffractive scale is the distance between two antennas ov
         'function (the mean square of that difference) at 1 km and 60 MHz, and the slope is the power of the distance it grows '
         'with (5/3 = 1.67 for Kolmogorov turbulence). The scale is D(1 km) extrapolated with the slope, so an uncertain slope '
         'makes it uncertain without bound: the last row holds the slope at {beta} instead, and no error is computed for it. '
+        'It is given at {freqs} MHz by the one fitted power law; above 40 MHz the fit has no subband as low as 23 MHz, so its value '
+        'at 23 MHz is carried outside the band it was fitted in. '
         '&ldquo;Extrapolated&rdquo; marks a scale longer than the longest baselines ({array:.1f} km): the power law measured '
         'inside the array, carried beyond it. '
         'Errors are 1 sigma, from leaving out one 10-minute block at a time and widened as calibrated on synthetic hours. '
-        'Percentile: among the processed hours measured this way, 0 = the calmest, 100 = the most disturbed{refits}; a lower '
+        'Percentile: by the scale at 60 MHz, among the processed hours measured this way, 0 = the calmest, 100 = the most disturbed{refits}; a lower '
         'limit is not a measurement, and is neither ranked nor counted.</small></p>\n')
+OLDER_CELL = 'not given by the older version'         # a scale at a frequency that the fit's version of the tool did not quote
 BY_HAND = 'To measure the hour by hand: <code>exopipe3 peelqa --epochs {item}</code>.'
 POPULATION_FORMAT = 2       # of an hour's line in the population file (_entry): a line of another one is made again
 # the three rows: the key in the population file, and its title
@@ -168,13 +171,25 @@ def _pm(v, k, err, fmt):
 
 
 def _scale(v, mhz, limit=None, beside=None):
-    """The table cell of a diffractive scale at 60 or 150 MHz: the value with its error, or the lower limit; marked where it is
-    longer than the array.  ``beside``: the lower limit that a value with a large error has beside it."""
+    """A diffractive scale at ``mhz`` MHz: the value with its error, or the lower limit; marked where it is longer than the array.
+    ``beside``: the lower limit that a value with a large error has beside it.  Where the bound on D(1 km) allows no limit at this
+    frequency the cell says so, and it says so where the fit is of an older version that gives no value here."""
     from exopipe.phase1 import diffractive_scale as ds
     k = f'r_diff_{mhz}MHz'
-    m = v.get(k + '_m') if limit is None else limit[k + '_lower_m']
+    if (k + '_m' if limit is None else k + '_lower_m') not in (v if limit is None else limit):
+        return OLDER_CELL
+    m = v[k + '_m'] if limit is None else limit[k + '_lower_m']
+    if limit and m is None:
+        return 'no lower limit: may be below 1 km'
     cell = f'&ge; {num(m, ",.0f")}' if limit else _pm(v, k + '_m', k + '_err_widened_jackknife_m', ',.0f')
     return cell + (' (extrapolated)' if ds.extrapolated(m) else '') + (f'; {_scale(v, mhz, beside)}' if beside else '')
+
+
+def _freqs():
+    """The frequencies the diffractive scale is quoted at, in MHz: '23, 46 and 73'."""
+    from exopipe.phase1 import diffractive_scale as ds
+    *some, last = [f'{f / 1e6:.0f}' for f in ds.QUOTED_FREQS_HZ]
+    return f'{", ".join(some)} and {last}'
 
 
 def _limit_text(x, d):
@@ -251,7 +266,7 @@ def _limit_above_value(h, beside, x):
 
     def seen(n):
         return esc(n) + (' (elevation not in the hour\'s record)' if el.get(n) is None else f' (mean elevation {el[n]:.0f} deg)')
-    return [f'<b>The value lies below this limit</b>: the value, {value:,.0f} m, is from {" and ".join(map(seen, h["sources"]))}, the limit, '
+    return [f'<b>The value lies below this limit</b>: at 60 MHz the value, {value:,.0f} m, is from {" and ".join(map(seen, h["sources"]))}, the limit, '
             f'{limit:,.0f} m, from {seen(beside["source"])}; the error of the value, {err:,.0f} m, '
             f'{"covers" if err >= limit - value else "does not cover"} the difference of {limit - value:,.0f} m.']
 
@@ -264,6 +279,7 @@ def _values(item, rec, pop, CFG):
     excluded, own, pop, late = _exclusions(item, d, _entry(rec), pop)
     if late:                                        # an excluded cell gives no number (data_decisions.csv is absolute)
         return '<p>' + ' '.join(excluded) + '</p>\n'
+    titles = {k: t.format(beta=ds.FIXED_BETA) for k, t in FITS}
     out, x40 = [], h.get('lower_limit')                         # (a record of an older version of the tool has no such key)
     if x40:
         out.append(_limit_text(x40, d))
@@ -277,27 +293,30 @@ def _values(item, rec, pop, CFG):
         out.append(f'The outer antennas are missing at {esc(", ".join(far))}: the longest baselines there are {max(far.values()):.0f} m.')
     beside = h.get('limit_beside_value')                        # (nor this one)
     if beside:
-        out.append(f'The error of the diffractive scale is more than {ds.LIMIT_BESIDE_ABOVE_ERROR:.0%} of its value, so the lower limit stands '
-                   f'beside it: at 60 MHz at least {beside["r_diff_60MHz_lower_m"]:,.0f} m toward {esc(beside["source"])} '
+        out.append(f'The error of the diffractive scale at 60 MHz is more than {ds.LIMIT_BESIDE_ABOVE_ERROR:.0%} of its value, so the lower limit '
+                   f'stands beside it: at 60 MHz at least {beside["r_diff_60MHz_lower_m"]:,.0f} m toward {esc(beside["source"])} '
                    f'({beside["r_diff_of_the_hour_confidence"]:.0%} confidence).')
         out += _limit_above_value(h, beside, d['low_band_excess'])
     if not h['fit']:
         rec_file = next((p['file'] for p in d['products'] if p['class'] == 'peelqa_diffscale_record'), '')
         out.append(f'The reasons for each source are in <code>{esc(rec_file)}</code>.')
     a, x = d['all_subbands'], d['fixed_slope']
+    if not all(f'{q}_m' in h for q in ds.QUOTED_SCALES):
+        out.append(f'<b>This fit is of an older version</b>, {_quote(d["version"])}, which does not give the diffractive scale at {_freqs()} MHz. '
+                   f'At 60 MHz it is, in m: {titles["above_40MHz"]}, {_scale(h, 60, x40, beside)}; {titles["all_subbands"]}, {_scale(a, 60)}; '
+                   f'{titles["fixed_slope"]}, {_scale(x, 60)}.')
     if a['status'] != 'measured':
         out.append('The fit over all subbands gives no measurement.')
     rows = [('above_40MHz', h, [x40['source']] if x40 else h.get('sources')), ('all_subbands', a, a['sources']),
             ('fixed_slope', dict(x, beta=None), a['sources'])]
-    titles = {k: t.format(beta=ds.FIXED_BETA) for k, t in FITS}
 
     def lim(r):
         return x40 if r[0] == 'above_40MHz' else None
     if d['refit']:
         titles['above_40MHz'] += f' (refit without the {"bad" if d["status"] == ds.MEASURED_GOOD else "highest"})'
     tab = table([('fit', lambda r: esc(titles[r[0]])), ('sources', lambda r: esc(', '.join(r[2] or [])) or '&ndash;'),
-                 ('diffractive scale, 60 MHz (m)', lambda r: _scale(r[1], 60, lim(r), beside if r[0] == 'above_40MHz' else None)),
-                 ('diffractive scale, 150 MHz (m)', lambda r: _scale(r[1], 150, lim(r), beside if r[0] == 'above_40MHz' else None)),
+                 *[(f'diffractive scale, {f / 1e6:.0f} MHz (m)', lambda r, mhz=f'{f / 1e6:.0f}':
+                    _scale(r[1], mhz, lim(r), beside if r[0] == 'above_40MHz' else None)) for f in ds.QUOTED_FREQS_HZ],
                  ('slope', lambda r: _pm(r[1], 'beta', 'beta_err_widened_jackknife', '.2f')),
                  ('D(1 km, 60 MHz) (rad\u00b2)', lambda r: f'&le; {num(x40["D1km_60MHz_vertical_upper_rad2"], ".2g")}' if lim(r) else
                   _pm(r[1], 'D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_widened_jackknife_rad2', '.2g')),
@@ -310,7 +329,7 @@ def _values(item, rec, pop, CFG):
            f'Low-band excess: not measured ({_quote(lb.get("reason") or "no value")}).')
     out += excluded
     return '<p>' + ' '.join(out) + '</p>\n' + tab + f'\n<p>{low}</p>\n' + NOTE.format(
-        beta=ds.FIXED_BETA, array=ds.BIN_MAX_M / 1e3, refits='' if refits else '; a refit is not ranked and not counted')
+        beta=ds.FIXED_BETA, freqs=_freqs(), array=ds.BIN_MAX_M / 1e3, refits='' if refits else '; a refit is not ranked and not counted')
 
 
 def _none(rec):

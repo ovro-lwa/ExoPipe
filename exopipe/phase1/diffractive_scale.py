@@ -323,7 +323,7 @@ JACKKNIFE_WIDENING = {'D1km_60MHz': JACKKNIFE_WIDENING_D1KM, 'beta': JACKKNIFE_W
 JACKKNIFE_CALIBRATION = {
     'id': 'diffractive-scale jackknife widening of D(1 km), beta and r_diff at 60, 23, 46 and 73 MHz, synthetic von Karman screens, 2026-12-27',
     'file': 'tests/fixtures/diffractive_scale_jackknife_calibration.json',
-    'sha256': 'faa92ba82be9968cc46a6ad032e64c7bf8a2ae8ea05cfdbc698470917a7f2dcc'}
+    'sha256': '52df4a0cad297a300165a6e733115739751c79071735f1979523191401820330'}
 JACKKNIFE_CALIBRATION_COVERS = (
     'ONE source at the zenith in the first fit (the fit over all subbands): each synthetic hour is one direction, its fitted '
     'dT series the screen at the antennas plus white noise, with a slant factor of 1 and six 10-minute blocks.  The '
@@ -2391,7 +2391,6 @@ NO_MEASUREMENT_DATA_PROBLEM = 'no measurement: data problem'
 LOWER_LIMIT = 'lower limit'                  # no measured value, but a limit (_hour_limit): never counted as a measurement
 
 
-
 def headline_values(scales=SCALES):
     """The values of a combination (combine_sources) that the headline quotes; ``scales``: those of an earlier record (scales_of)."""
     return ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
@@ -3223,10 +3222,12 @@ SOURCE_COLUMNS = ['date', 'lst', 'source', 'admitted', 'reasons', 'elevation_min
                   'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
                   'D1km_60MHz_vertical_err_widened_jackknife_rad2',
                   'beta', 'beta_err_formal', 'beta_err_jackknife', 'beta_err_widened_jackknife', 'r_diff_60MHz_slant_m',
-                  *_keys('{}_vertical_m', '{}_vertical_err_formal_m', '{}_vertical_err_jackknife_m', '{}_vertical_err_widened_jackknife_m'),
-                  'r_diff_60MHz_fixed_beta_vertical_m',
+                  'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_formal_m', 'r_diff_60MHz_vertical_err_jackknife_m',
+                  'r_diff_60MHz_vertical_err_widened_jackknife_m',
+                  *_keys('{}_vertical_m', '{}_vertical_err_formal_m', scales=QUOTED_SCALES), 'r_diff_60MHz_fixed_beta_vertical_m',
                   'noise_floor_60MHz_rad2', 'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'fit_n_bins', 'q',
                   'psi_deg', 'field_angle_deg', 'nondispersive_D1km_60MHz_rad2', 'D1km_60MHz_slant_blockmean_subtracted_rad2',
+                  *_keys('{}_vertical_err_jackknife_m', '{}_vertical_err_widened_jackknife_m', scales=QUOTED_SCALES),
                   'third_order_term']
 
 

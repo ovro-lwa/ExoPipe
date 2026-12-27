@@ -270,8 +270,8 @@ def test_an_hour_with_four_subbands_missing():
         c = json.load(f)['combined']
     assert _CLEAN['rc'] == 0 and d['refit'] is False and d['status'] == ds.MEASURED, d['status_text']
     assert d['all_subbands']['r_diff_60MHz_m'] == c['r_diff_60MHz_m'] is not None
-    assert d['fixed_slope'] == {'beta': 1.89, 'r_diff_60MHz_m': c['r_diff_60MHz_fixed_beta_m'],
-                                'r_diff_150MHz_m': c['r_diff_150MHz_fixed_beta_m']} and c['r_diff_60MHz_fixed_beta_m'] > 0
+    assert d['fixed_slope'] == {'beta': 1.89, **{f'r_diff_{f}MHz_m': c[f'r_diff_{f}MHz_fixed_beta_m'] for f in (23, 46, 60, 73)}}
+    assert 0 < d['fixed_slope']['r_diff_23MHz_m'] < d['fixed_slope']['r_diff_46MHz_m'] < d['fixed_slope']['r_diff_73MHz_m'], d['fixed_slope']
 
 
 def test_a_retry_measures_nothing_again():
@@ -381,8 +381,8 @@ def test_what_is_measured_again():
 
 
 def _value(html, title='subbands above 40 MHz'):
-    """The scale at 60 MHz that the email's table shows, without its error; None = no table."""
-    return _row(html, title)[2].split(' ')[0] if '<table' in html else None
+    """The scale at 46 MHz that the email's table shows, without its error; None = no table."""
+    return _row(html, title)[3].split(' ')[0] if '<table' in html else None
 
 
 def test_a_valid_measurement_outlives_its_solution_file():
@@ -523,6 +523,67 @@ def test_a_refused_attempt_replaces_nothing():
         assert _value(_mail(t.out, _chain('refused', rc=2))) is None
 
 
+def _the_older_version_is_named(html, b):
+    """Whether the email says of the block ``b``, whose version gave the scale at 60 and 150 MHz, that it is of an older version: once,
+    with that version and its values at 60 MHz, and in every cell of a scale, never as a value that is missing."""
+    h, a, x = b['headline'], b['all_subbands'], b['fixed_slope']
+
+    def at_60(v, e=None):
+        return f'{v:,.0f}' + (f' &plusmn; {e:,.0f}' if e else '') + (' (extrapolated)' if v > 2400 else '')
+    said = (f'<b>This fit is of an older version</b>, {b["version"]}, which does not give the diffractive scale at 23, 46 and 73 MHz. '
+            f'At 60 MHz it is, in m: subbands above 40 MHz, {at_60(h["r_diff_60MHz_m"], h["r_diff_60MHz_err_widened_jackknife_m"])}')
+    limit = h.get('limit_beside_value')
+    said += f'; &ge; {at_60(limit["r_diff_60MHz_lower_m"])}' if limit else ''
+    said += (f'; all subbands, {at_60(a["r_diff_60MHz_m"], a["r_diff_60MHz_err_widened_jackknife_m"]) if a["r_diff_60MHz_m"] else "&ndash;"}; '
+             f'all subbands, slope held at 1.89, {at_60(x["r_diff_60MHz_m"]) if x["r_diff_60MHz_m"] else "&ndash;"}.')
+    assert html.count('This fit is of an older version') == 1 and said in html, (said, html)
+    for title in ('subbands above 40 MHz', 'all subbands', 'all subbands, slope held'):
+        assert _row(html, title)[2:5] == ['not given by the older version'] * 3, _row(html, title)
+    assert '150 MHz' not in html
+    return True
+
+
+def test_a_record_of_version_1_9_is_named_or_refused():
+    """Gregg 2026-12-27: version 1.9 (record schema 9) gave the scale at 60 and 150 MHz.  Its record of LST 08h 2024-12-24 is refused as a
+    new product, and the block that the hour record keeps from it is read with its own frequencies: no fault, and the email names the
+    version where a cell has no value."""
+    with open(os.path.join(ROOT, 'tests', 'fixtures', 'diffractive_scale_record_schema9.json')) as f:
+        old = json.load(f)
+    r, d = old['record'], tempfile.mkdtemp(dir=SCRATCH)
+    assert r['schema'] == 9 and r['code']['step_version'].startswith('diffractive_scale 1.9 ') and r['headline']['r_diff_150MHz_m'] > 0
+    p = os.path.join(d, old['name'])
+    with open(p, 'w') as f:
+        json.dump(r, f)
+    said = {t['name'].split('.')[-1]: t for t in validate.run('peelqa_diffscale_record', p, lst=r['lst'], date=r['date'])}['record_values']
+    assert not said['passed'] and said['detail'] == f'schema 9, not {ds.RECORD_SCHEMA}', said
+    block = stages.product_values('diffractive_scale', p)
+    assert block['headline'] == r['headline'] and block['all_subbands'].get('r_diff_150MHz_m', 'absent') == r['combined'].get('r_diff_150MHz_m')
+    assert block['fixed_slope'] == {'beta': 1.89, 'r_diff_60MHz_m': r['combined'].get('r_diff_60MHz_fixed_beta_m'),
+                                    'r_diff_150MHz_m': r['combined'].get('r_diff_150MHz_fixed_beta_m')}, block['fixed_slope']
+    assert not [k for part in ('headline', 'all_subbands', 'fixed_slope') for k in block[part] if '23MHz' in k or '46MHz' in k or '73MHz' in k]
+    rec = copy.deepcopy(clean_hour().rec())
+    b = rec['diffractive_scale'] = dict(rec['diffractive_scale'], **block, version=r['code']['step_version'])
+    os.makedirs(os.path.join(d, LST, DATE))
+
+    def mailed():
+        with open(stages.hour_record_path(d, ITEM), 'w') as f:
+            json.dump(rec, f)
+        return _mail(d, _chain())
+    html = mailed()
+    assert b['headline']['limit_beside_value'] and _the_older_version_is_named(html, b)
+    assert _row(html, 'subbands above 40 MHz')[-1] == 'not ranked: a refit', html
+    # a lower limit of that version
+    b['headline'].update({k: None for k in b['headline'] if k.startswith(('r_diff', 'beta', 'D1km'))}, fit=None, status=ds.LOWER_LIMIT,
+                         lower_limit=b['headline']['limit_beside_value'], limit_beside_value=None, no_value_status=ds.NO_MEASUREMENT,
+                         data_problem_subbands={})
+    b.update(status=ds.LOWER_LIMIT)
+    html = mailed()
+    assert 'At 60 MHz it is, in m: subbands above 40 MHz, &ge; 12,119 (extrapolated); all subbands, ' in html, html
+    assert _row(html, 'subbands above 40 MHz')[2:5] == ['not given by the older version'] * 3 and 'A lower limit, not a measurement' in html, html
+    # a fit of this version says nothing of the kind
+    assert 'older version' not in _mail(clean_hour().out, _chain())
+
+
 def test_a_fit_of_version_1_8_outlives_a_refused_one():
     """Review 2026-12-26: the block of an hour record that version 1.8 wrote (record schema 8, without outer_antennas_missing) is read by
     its own rule.  On the real record of LST 03h 2024-12-22 and the block that version 1.8's code quoted from it: no fault, a fault
@@ -562,7 +623,7 @@ def test_a_fit_of_version_1_8_outlives_a_refused_one():
         assert d['products'] == [product], (d['products'], product)
         assert d['headline'] == old['block']['headline'], d['headline']
         assert _passes('peelqa_hour_record', stages.hour_record_path(t.out, ITEM)) and not t.superseded()
-        assert os.path.isfile(p) and _value(_mail(t.out, _chain('refused', rc=2))) == f'{b["headline"]["r_diff_60MHz_m"]:,.0f}', t.text
+        assert os.path.isfile(p) and _the_older_version_is_named(_mail(t.out, _chain('refused', rc=2)), b), t.text
         assert t.go() == 0 and t.rec()['diffractive_scale']['version'] == ds.STEP_VERSION and 'outer_antennas_missing' in t.rec()['diffractive_scale']
 
 
@@ -894,8 +955,13 @@ def test_the_content_tests_refuse():
     h = good['headline']
     for change in (lambda b: b.update(schema=1), lambda b: b.update(status='fine'), lambda b: b['headline'].update(sources=[]),
                    lambda b: b['headline'].update(r_diff_60MHz_m=None), lambda b: b['headline'].update(r_diff_60MHz_m=-1.0),
-                   lambda b: b['headline'].update(r_diff_60MHz_m=h['r_diff_150MHz_m'], r_diff_150MHz_m=h['r_diff_60MHz_m']),
-                   lambda b: b['headline'].update(r_diff_60MHz_err_widened_jackknife_m=-1.0),
+                   # r_diff(23 MHz) < r_diff(46 MHz) < r_diff(60 MHz) < r_diff(73 MHz), and each of them there
+                   *[lambda b, x=x, y=y: b['headline'].update({f'r_diff_{x}MHz_m': h[f'r_diff_{y}MHz_m'], f'r_diff_{y}MHz_m': h[f'r_diff_{x}MHz_m']})
+                     for x, y in ((23, 46), (46, 60), (60, 73))],
+                   lambda b: b['headline'].update(r_diff_46MHz_m=h['r_diff_23MHz_m']),
+                   *[lambda b, x=x: b['headline'].update({f'r_diff_{x}MHz_m': None}) for x in (23, 46, 73)],
+                   *[lambda b, x=x: b['headline'].pop(f'r_diff_{x}MHz_m') for x in (23, 46, 73)],
+                   *[lambda b, x=x: b['headline'].update({f'r_diff_{x}MHz_err_widened_jackknife_m': -1.0}) for x in (23, 46, 60, 73)],
                    lambda b: b.update(status=ds.NO_MEASUREMENT), lambda b: b.update(lst='04h'),
                    lambda b: b['headline'].update(lower_limit=LIMIT),               # a measured hour has no limit
                    # this hour's status names a refit without the highest subbands, 78 and 82 MHz
@@ -926,7 +992,13 @@ def test_the_content_tests_refuse():
         b.update(status=ds.LOWER_LIMIT)
         b['headline'].update({k: None for k in ds.HEADLINE_VALUES}, lower_limit=dict(LIMIT, **x))
     assert record_with(limited)
-    for change in (lambda b: limited(b, r_diff_60MHz_lower_m=None), lambda b: limited(b, r_diff_150MHz_lower_m=9e3),
+    # a limit is empty at the frequencies at which its bound on D(1 km) exceeds 1 rad^2, and at no other: 23 MHz from 0.147, 46 MHz from 0.588
+    for bound, there, ok in ((0.14, (23, 46, 60, 73), True), (0.15, (46, 60, 73), True), (0.6, (60, 73), True), (0.15, (23, 46, 60, 73), False),
+                             (0.14, (46, 60, 73), False), (0.6, (46, 60, 73), False), (0.58, (60, 73), False), (0.6, (60,), False)):
+        scales = {f'r_diff_{f}MHz_lower_m': (f / 60 * 1000 * bound ** -0.5 if f in there else None) for f in (23, 46, 60, 73)}
+        assert record_with(lambda b: limited(b, D1km_60MHz_vertical_upper_rad2=bound, **scales)) is ok, (bound, there)
+    for change in (lambda b: limited(b, r_diff_60MHz_lower_m=None), lambda b: limited(b, r_diff_73MHz_lower_m=9e3),
+                   lambda b: limited(b, r_diff_23MHz_lower_m=9e3), lambda b: (limited(b), b['headline']['lower_limit'].pop('r_diff_46MHz_lower_m')),
                    lambda b: limited(b, D1km_60MHz_vertical_upper_rad2=float('nan')), lambda b: limited(b, source=''),
                    lambda b: limited(b, D1km_60MHz_vertical_upper_rad2=ds.LIMIT_MAX_BOUND_RAD2 * 1.01),
                    lambda b: limited(b, minutes_used=ds.LIMIT_MIN_MINUTES - 0.1), lambda b: limited(b, minutes_used=None),
@@ -1090,7 +1162,7 @@ def _mail(root, chain, item=ITEM, out=None):
 # the lower limit of an hour's headline, as the tool writes it (ds._hour_limit)
 LIMIT = {'source': 'Cas A', 'subband': '46MHz', 'elevation_mean_deg': 45.0, 'read_at_m': 1000.0, 'D1km_60MHz_vertical_with_noise_rad2': 0.005,
          'ln_err_widened_jackknife': 0.24, 'D1km_60MHz_vertical_upper_rad2': 0.00738, 'r_diff_60MHz_lower_m': 11640.0,
-         'r_diff_150MHz_lower_m': 29100.0, 'minutes_used': 59.0, 'noise_60MHz_vertical_rad2': 0.001, 'r_diff_of_the_hour_confidence': 0.95,
+         'r_diff_23MHz_lower_m': 4462.0, 'r_diff_46MHz_lower_m': 8924.0, 'r_diff_73MHz_lower_m': 14162.0, 'minutes_used': 59.0, 'noise_60MHz_vertical_rad2': 0.001, 'r_diff_of_the_hour_confidence': 0.95,
          'sources_without_noise_value': []}
 
 
@@ -1116,13 +1188,20 @@ def test_the_email_of_a_measured_hour():
     c = _row(html, 'subbands above 40 MHz (refit without the highest)')
     assert c[1] == 'Cas A' and c[-1] == 'not ranked: a refit', c
     far = lambda r: ' (extrapolated)' if r > 2400 else ''                     # longer than the array      # noqa: E731
-    assert c[2] == f'{h["r_diff_60MHz_m"]:,.0f} &plusmn; {h["r_diff_60MHz_err_widened_jackknife_m"]:,.0f}{far(h["r_diff_60MHz_m"])}', c
-    assert c[3] == f'{h["r_diff_150MHz_m"]:,.0f} &plusmn; {h["r_diff_150MHz_err_widened_jackknife_m"]:,.0f}{far(h["r_diff_150MHz_m"])}', c
-    assert far(h['r_diff_150MHz_m']) and 'longer than the longest baselines (2.4 km)' in html, html
-    assert c[4] == f'{h["beta"]:.2f} &plusmn; {h["beta_err_widened_jackknife"]:.2f}', c
-    assert c[5].startswith(f'{h["D1km_60MHz_vertical_rad2"]:.2g}'), c
-    assert 'The fit over all subbands gives no measurement.' in html and _row(html, 'all subbands')[1:] == ['&ndash;'] * 6, html
-    assert ('diffractive scale, 60 MHz (m)' in html) and '(rad\u00b2)' in html
+    for i, f in ((2, 23), (3, 46), (4, 73)):
+        r, e = h[f'r_diff_{f}MHz_m'], h[f'r_diff_{f}MHz_err_widened_jackknife_m']
+        assert c[i] == f'{r:,.0f} &plusmn; {e:,.0f}{far(r)}', (f, c)
+    assert far(h['r_diff_73MHz_m']) and 'longer than the longest baselines (2.4 km)' in html, html
+    assert c[5] == f'{h["beta"]:.2f} &plusmn; {h["beta_err_widened_jackknife"]:.2f}', c
+    assert c[6].startswith(f'{h["D1km_60MHz_vertical_rad2"]:.2g}'), c
+    assert 'The fit over all subbands gives no measurement.' in html and _row(html, 'all subbands')[1:] == ['&ndash;'] * 7, html
+    # the scale at three frequencies of the band (Gregg 2026-12-27), no longer at 60 and 150 MHz; D(1 km) stays at 60 MHz
+    import re
+    head = [re.sub(r'<[^>]*>', '', x) for x in re.findall(r'<th[^>]*>(.*?)</th>', html, re.S)]
+    assert head[2:7] == [f'diffractive scale, {f} MHz (m)' for f in (23, 46, 73)] + ['slope', 'D(1 km, 60 MHz) (rad\u00b2)'], head
+    assert '150 MHz' not in html and 'It is given at 23, 46 and 73 MHz by the one fitted power law; above 40 MHz the fit has no subband as low as '\
+        '23 MHz, so its value at 23 MHz is carried outside the band it was fitted in.' in html, html
+    assert 'Percentile: by the scale at 60 MHz, among the processed hours' in html, html
     # the hour without the noisy subbands: no refit, every fit has its values
     t = clean_hour()
     html, d = _mail(t.out, _chain()), t.rec()['diffractive_scale']
@@ -1130,13 +1209,14 @@ def test_the_email_of_a_measured_hour():
     assert 'refit' not in _row(html, 'subbands above 40 MHz')[0] and 'This is a refit' not in html and '8 of 15' in html, html
     assert _row(html, 'subbands above 40 MHz')[-1] == '50 (among 1 hours)'
     c = _row(html, 'all subbands')
-    assert c[2].startswith(f'{a["r_diff_60MHz_m"]:,.0f} ') and c[-1] == '50 (among 1 hours)', c
+    assert c[2].startswith(f'{a["r_diff_23MHz_m"]:,.0f} ') and c[-1] == '50 (among 1 hours)', c
     c = _row(html, 'all subbands, slope held at 1.89')
-    assert c[2] == f'{x["r_diff_60MHz_m"]:,.0f}{far(x["r_diff_60MHz_m"])}' and c[4] == '&ndash;', c
+    assert c[2:6] == [f'{x[k]:,.0f}{far(x[k])}' for k in ('r_diff_23MHz_m', 'r_diff_46MHz_m', 'r_diff_73MHz_m')] + ['&ndash;'], c
 
 
 def _population(t, scales):
-    """A copy of the hour record per entry of ``scales`` ({item: (scale of every fit, m; changes of the record)}) in a new root."""
+    """A copy of the hour record per entry of ``scales`` ({item: (scale of every fit at 60 MHz, by which the hours are ranked, m; changes
+    of the record)}) in a new root."""
     root = tempfile.mkdtemp(dir=SCRATCH)
     for item, (r60, change) in scales.items():
         r = copy.deepcopy(t.rec())
@@ -1211,8 +1291,8 @@ def test_an_hour_excluded_after_it_was_measured():
         text = _mail(root, _chain(), f'00h_{day}', out)
     finally:
         CFG.paths.DATA_DECISIONS = was
-    c = _row(text, 'all subbands')
-    assert c[2].startswith('1,000 ') and c[-1] == 'not ranked: data_decisions.csv cannot be read', c
+    c, shown = _row(text, 'all subbands'), t.rec()['diffractive_scale']['all_subbands']['r_diff_23MHz_m']
+    assert c[2].startswith(f'{shown:,.0f} ') and c[-1] == 'not ranked: data_decisions.csv cannot be read', c
     assert '<b>data_decisions.csv cannot be read</b> (' in text and 'never proceed with an empty exclusion set' in text, text
 
 
@@ -1398,7 +1478,7 @@ def test_the_email_dates_an_earlier_runs_values():
     for chain in (_chain(None), None):
         html = _mail(t.out, chain)
         assert f'<p>Measured in an earlier run, at {r["written_utc"]}. 8 of 15 subbands measured.' in html, html
-        assert _value(html) == f'{r["diffractive_scale"]["headline"]["r_diff_60MHz_m"]:,.0f}', html
+        assert _value(html) == f'{r["diffractive_scale"]["headline"]["r_diff_46MHz_m"]:,.0f}', html
     assert 'in an earlier run' not in _mail(t.out, _chain())
     with Tree() as t:
         assert t.go() == 0
@@ -1500,8 +1580,8 @@ def test_the_email_of_an_hour_that_gives_no_measurement():
     for part in ('headline', 'all_subbands'):
         d[part].update({k: None for k in ds.HEADLINE_VALUES}, sources=[], status=ds.NO_MEASUREMENT)
     d['headline'].update(fit=None, subbands={}, subbands_left_out={})
-    d.update(status=ds.NO_MEASUREMENT, status_text='no measurement', refit=False, fixed_slope={'beta': 1.89, 'r_diff_60MHz_m': None,
-                                                                                            'r_diff_150MHz_m': None})
+    d.update(status=ds.NO_MEASUREMENT, status_text='no measurement', refit=False, fixed_slope=dict(
+        {f'{q}_m': None for q in ds.SCALES}, beta=1.89))
     d['low_band_excess'] = {'ratio': None, 'reason': 'no source below 40 MHz'}
     root = tempfile.mkdtemp(dir=SCRATCH)
     os.makedirs(os.path.join(root, LST, DATE))
@@ -1510,7 +1590,7 @@ def test_the_email_of_an_hour_that_gives_no_measurement():
     html = _mail(root, _chain())
     assert 'Status: no measurement.' in html and 'The reasons for each source are in <code>diffscale_' in html, html
     assert 'The fit over all subbands gives no measurement.' in html and 'not measured (no source below 40 MHz)' in html, html
-    assert _row(html, 'subbands above 40 MHz')[1:] == ['&ndash;'] * 6 and 'refit</b>' not in html, html
+    assert _row(html, 'subbands above 40 MHz')[1:] == ['&ndash;'] * 7 and 'refit</b>' not in html, html
 
 
 def test_the_email_of_an_hour_with_bad_subbands():
@@ -1530,7 +1610,7 @@ def test_the_email_of_an_hour_with_bad_subbands():
     assert ('<b>This is a refit</b>: measured, bad subbands left out. The fit leaves out 59MHz, 82MHz (D(1 km) is not above the noise floor) for '
             'Tau A.') in html and 'outer antennas' not in html, html
     c = _row(html, 'subbands above 40 MHz (refit without the bad)')
-    assert c[1] == 'Tau A' and c[2].startswith(f'{d["headline"]["r_diff_60MHz_m"]:,.0f} ') and c[-1] == 'not ranked: a refit', c
+    assert c[1] == 'Tau A' and c[2].startswith(f'{d["headline"]["r_diff_23MHz_m"]:,.0f} ') and c[-1] == 'not ranked: a refit', c
     # the same hour without the outer antennas at 78 and 82 MHz
     outer = 'outer antennas missing: no baselines of 1 km, the longest are 852 m'
     text = 'measured, bad subbands left out (subbands above 40 MHz: Tau A 6, left out 59MHz, 78MHz, 82MHz)'
@@ -1550,7 +1630,7 @@ def test_the_email_of_an_hour_with_bad_subbands():
     where = 'The outer antennas are missing at 78MHz, 82MHz: the longest baselines there are 852 m.'
     assert where in html and 'beam' not in html.lower(), html
     c = _row(html, 'subbands above 40 MHz (refit without the bad)')
-    assert c[1] == 'Tau A' and c[2].startswith(f'{d["headline"]["r_diff_60MHz_m"]:,.0f} ') and c[-1] == 'not ranked: a refit', c
+    assert c[1] == 'Tau A' and c[2].startswith(f'{d["headline"]["r_diff_23MHz_m"]:,.0f} ') and c[-1] == 'not ranked: a refit', c
     d.update(status=ds.NO_MEASUREMENT, status_text='no measurement', refit=False)
     d['headline'].update({k: None for k in ds.HEADLINE_VALUES}, sources=[], status=ds.NO_MEASUREMENT, fit=None, subbands={}, subbands_left_out={})
     assert where in mailed()
@@ -1575,12 +1655,12 @@ def test_the_email_of_a_value_with_a_large_error():
     assert h['limit_beside_value'] is None and '&ge;' not in ''.join(plain) and 'stands beside it' not in mailed(), plain
     h['limit_beside_value'] = LIMIT
     html = mailed()
-    assert ('The error of the diffractive scale is more than 50% of its value, so the lower limit stands beside it: at 60 MHz at least 11,640 m '
+    assert ('The error of the diffractive scale at 60 MHz is more than 50% of its value, so the lower limit stands beside it: at 60 MHz at least 11,640 m '
             'toward Cas A (95% confidence).') in html and 'A lower limit, not a measurement' not in html, html
     assert 'lies below this limit' not in html, html                # (the value is 44,918 m)
     c = _row(html, 'subbands above 40 MHz')
-    assert c[2] == plain[2] + '; &ge; 11,640 (extrapolated)' and c[3] == plain[3] + '; &ge; 29,100 (extrapolated)', c
-    assert c[:2] + c[4:] == plain[:2] + plain[4:] and '&ge;' not in ''.join(_row(html, 'all subbands')), c
+    assert c[2:5] == [p + f'; &ge; {x} (extrapolated)' for p, x in zip(plain[2:5], ('4,462', '8,924', '14,162'))], c
+    assert c[:2] + c[5:] == plain[:2] + plain[5:] and '&ge;' not in ''.join(_row(html, 'all subbands')), c
 
 
 def test_the_email_of_a_value_below_its_lower_limit():
@@ -1602,7 +1682,7 @@ def test_the_email_of_a_value_below_its_lower_limit():
         with open(stages.hour_record_path(root, ITEM), 'w') as f:
             json.dump(rec, f)
         return _mail(root, _chain())
-    said = ('at 60 MHz at least 12,119 m toward Vir A (95% confidence). <b>The value lies below this limit</b>: the value, 8,717 m, is from Cas A '
+    said = ('at 60 MHz at least 12,119 m toward Vir A (95% confidence). <b>The value lies below this limit</b>: at 60 MHz the value, 8,717 m, is from Cas A '
             '(mean elevation 13 deg), the limit, 12,119 m, from Vir A (mean elevation 31 deg); the error of the value, 6,727 m, covers the '
             'difference of 3,402 m.')
     html = mailed()
@@ -1665,7 +1745,11 @@ def test_the_email_of_an_hour_with_a_lower_limit():
         f'in {held["all"]:.0%} of the hours ({held["at_0.1_to_0.5_rad2"]:.0%} at 0.1 to 0.5 rad\u00b2)') in html, html
     assert f'rad\u00b2, {held["hours_of_30_minutes"]:.0%} with 30 minutes of an hour)' in mailed(minutes_used=35.0)
     assert _row(html, 'subbands above 40 MHz')[1:] == [
-        'Cas A', '&ge; 11,640 (extrapolated)', '&ge; 29,100 (extrapolated)', '&ndash;', '&le; 0.0074', 'not ranked: a lower limit'], html
+        'Cas A', '&ge; 4,462 (extrapolated)', '&ge; 8,924 (extrapolated)', '&ge; 14,162 (extrapolated)', '&ndash;', '&le; 0.0074',
+        'not ranked: a lower limit'], html
+    # a bound that allows no limit at the lowest frequency: the cell says so, and does not look like a value that is missing
+    c = _row(mailed(r_diff_23MHz_lower_m=None, r_diff_46MHz_lower_m=1980.0), 'subbands above 40 MHz')
+    assert c[2:4] == ['no lower limit: may be below 1 km', '&ge; 1,980'], c
     assert 'neither ranked nor counted' in html and '(2.4 km)' in html and 'beam' not in html.lower(), html
     e = mail._entry(rec)
     assert e['above_40MHz'] is None
@@ -1673,7 +1757,7 @@ def test_the_email_of_an_hour_with_a_lower_limit():
     assert mail.percentile('above_40MHz', own, dict(one, y=dict(e, excluded=False)), True) == mail.percentile('above_40MHz', own, one, True)
     # a measured value: marked only where it is longer than the array
     assert mail._scale({'r_diff_60MHz_m': 2100.0}, 60) == '2,100' and mail._scale({'r_diff_60MHz_m': 2500.0}, 60) == '2,500 (extrapolated)'
-    assert mail._scale({'r_diff_150MHz_m': None}, 150) == '&ndash;'
+    assert mail._scale({'r_diff_73MHz_m': None}, 73) == '&ndash;' and mail._scale({'r_diff_60MHz_m': 2100.0}, 73) == mail.OLDER_CELL
 
 
 def test_the_section_in_the_email_of_notify():
@@ -1707,7 +1791,8 @@ def test_the_section_in_the_email_of_notify():
         for m, k, v in stubs:
             setattr(m, k, v)
         html = email(_chain(), os.path.join(d, 'out1'))
-        assert mail.TITLE.strip() in html and _row(html, 'subbands above 40 MHz')[2].startswith('4,321 '), html
+        shown = t.rec()['diffractive_scale']['headline']['r_diff_23MHz_m']
+        assert mail.TITLE.strip() in html and _row(html, 'subbands above 40 MHz')[2].startswith(f'{shown:,.0f} '), html
         assert os.path.isfile(os.path.join(d, 'out1', 'notify', CFG.peelqa.POPULATION))
         html = email(_chain('error', rc=-9, started='2099-01-01T00:00:00Z'), os.path.join(d, 'out2'))
         assert 'Peel measurement failed</b>: killed by signal 9' in html, html

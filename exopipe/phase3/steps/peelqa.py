@@ -2,7 +2,7 @@
 
 Phase 1 peels the bright sources and saves the solutions: a gain per source, antenna, channel and 10-second snapshot. Two
 quantities are measured from them. The DIFFRACTIVE SCALE of the ionosphere (exopipe/phase1/diffractive_scale.py): the distance
-between two antennas over which its phase differs by 1 rad rms, in meters at 60 and 150 MHz. The BEAM RESPONSE of every antenna
+between two antennas over which its phase differs by 1 rad rms, in meters at 23, 46 and 73 MHz. The BEAM RESPONSE of every antenna
 relative to the median of the core antennas (exopipe/phase1/beam_response.py). Each solution file (about 0.6 GB per subband) is
 read once and gives a reduction for each of the two; a night's solution files may be deleted later, its reductions stay.
 

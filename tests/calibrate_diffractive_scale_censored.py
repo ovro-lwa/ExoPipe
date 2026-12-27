@@ -102,7 +102,7 @@ AMENDED = (
     'minimum of the step, the standard errors do not enter')
 NOT_COVERED = (
     'one source at the zenith (slant factor 1) with the antennas and the snapshots of one real hour; a combined value of '
-    'several refitted sources; r_diff at 150 MHz (extrapolated with the same beta); phase that is not dispersive; an excess at '
+    'several refitted sources; r_diff at 23, 46 and 73 MHz (the same power law); phase that is not dispersive; an excess at '
     'short baselines in the 41-50 MHz subbands (the low-band excess of the real hours, where it reaches above 40 MHz)')
 
 
