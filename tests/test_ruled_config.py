@@ -40,7 +40,7 @@ PINNED = {
     # the diffractive-scale design's values (plan/designs/DIFFRACTIVE_SCALE_STEP_DESIGN_20261208.md, approved 2026-12-08)
     "diffractive_scale.K_RAD_HZ_PER_TECU": 8.448e9,
     "diffractive_scale.REFERENCE_FREQ_HZ": 60.0e6,
-    "diffractive_scale.COMPARISON_FREQ_HZ": 150.0e6,
+    "diffractive_scale.QUOTED_FREQS_HZ": (23.0e6, 46.0e6, 73.0e6),
     "diffractive_scale.FIXED_BETA": 1.89,
     "diffractive_scale.LAYER_HEIGHT_M": 300.0e3,
     "diffractive_scale.MIN_SOLVED_FRACTION": 0.9,
@@ -56,7 +56,7 @@ PINNED = {
     "diffractive_scale.JACKKNIFE_WIDENING_D1KM": 1.16,
     "diffractive_scale.JACKKNIFE_WIDENING_BETA": 1.11,
     "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_60MHZ": 1.13,
-    "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_150MHZ": 1.13,
+    "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_QUOTED": (1.13, 1.13, 1.13),
     "diffractive_scale.WINDOW_HOURS": 6,
     # Gregg's approval of 2026-12-22 (plan/designs/PEEL_QA_IN_V2_DESIGN_20261217.md 3.1, 3.3, 3.4): the headline fit's lowest
     # frequency; the low-band excess ratio's baseline and subbands
