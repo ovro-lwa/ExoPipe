@@ -149,8 +149,8 @@ exceeds LIMIT_BESIDE_ABOVE_ERROR of the value has the limit beside it (limit_bes
 phase that changes within the hour.  Its test on synthetic hours is tests/calibrate_diffractive_scale_limit.py (LIMIT_CALIBRATION).
 EXTRAPOLATED: a scale longer than the array (BIN_MAX_M), measured or a limit, is a power law carried beyond the baselines;
 r_diff_<f>MHz_extrapolated says so in the headline for each frequency, and every scale of the source and night tables
-has its own column ..._extrapolated.  This is about the baselines; that the value at 23 MHz lies outside the BAND of a fit above
-40 MHz is in SCALE_DEFINITION (scale_definition of every record and of the CSV files' provenance), with no mark or gate of its own.
+has its own column ..._extrapolated.  This is about the baselines; that a value at a frequency outside the subbands used is carried
+outside their BAND is in SCALE_DEFINITION (scale_definition of every record and of the CSV files' provenance), with no mark or gate of its own.
 LOW-BAND EXCESS (Gregg 2026-12-22; _low_band_excess): per source, the structure function at the baseline bin nearest
 LOW_BAND_EXCESS_AT_M scaled to 60 MHz by (nu / 60 MHz)^2, its median over 18-32 MHz divided by its median over 36-50 MHz; the
 hour's is that of the first source of the headline, with the source's and Jupiter's elevation.  About 1 for turbulence alone.
@@ -295,8 +295,9 @@ SCALE_DEFINITION = (
     f'r_diff_<f>MHz_...: the diffractive scale at f = {", ".join(f"{f / 1e6:.1f}" for f in sorted(SCALES.values()))} MHz.  D(r) is fitted '
     f'at {REFERENCE_FREQ_HZ / 1e6:.0f} MHz; at any other f the value is that power law evaluated there, r_diff(60 MHz) x (f / 60 MHz)^(2 / beta), and a '
     'lower limit is r_diff(60 MHz) x (f / 60 MHz)^(2 / its slope), empty where D(1 km) at f may exceed 1 rad^2 (the scale may then be '
-    'below 1 km).  In the fits above 40 MHz (the headline, the columns with _above40MHz, _censored and _goodSubbands, and every lower '
-    'limit) 23 MHz lies below all subbands of the fit: the value at 23 MHz is carried outside the band it was fitted in')
+    'below 1 km).  At any f outside the subbands that a value or a limit comes from (the record lists them), it is carried outside the band '
+    'it was fitted in by the same law.  23 MHz always is outside in the fits above 40 MHz (the headline, the columns with _above40MHz, '
+    '_censored and _goodSubbands, and every lower limit), and 73 MHz is where the subbands used end below it')
 
 # ---- Gregg's rulings of 2026-12-08 on the errors and the 6-hour window ---------------------------------------------------------
 _DEFAULTS_RULING = ('R-GREGG-20261208-DIFFRACTIVE-DEFAULTS-NU3-OFF-HOURLY-TERMS-WIDENED-JK-6H',)
@@ -1796,7 +1797,7 @@ def _lower_limit(sub, per, dphi, r, block, m2, el, used_t, grid):
 
 def _limit_scales(d1):
     """r_diff at the frequencies of SCALES (m) that an upper bound d1 (rad^2 at 60 MHz) on D(1 km) allows at least; None where d1 at that
-    frequency is above 1 rad^2: the scale is then below 1 km, and the smallest one would follow from the shallowest slope."""
+    frequency is above 1 rad^2: the scale may then be below 1 km, and the smallest one would follow from the shallowest slope."""
     out = {}
     for q, f in SCALES.items():
         d = d1 * (REFERENCE_FREQ_HZ / f) ** 2

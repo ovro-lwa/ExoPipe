@@ -1199,8 +1199,9 @@ def test_the_email_of_a_measured_hour():
     import re
     head = [re.sub(r'<[^>]*>', '', x) for x in re.findall(r'<th[^>]*>(.*?)</th>', html, re.S)]
     assert head[2:7] == [f'diffractive scale, {f} MHz (m)' for f in (23, 46, 73)] + ['slope', 'D(1 km, 60 MHz) (rad\u00b2)'], head
-    assert '150 MHz' not in html and 'It is given at 23, 46 and 73 MHz by the one fitted power law; above 40 MHz the fit has no subband as low as '\
-        '23 MHz, so its value at 23 MHz is carried outside the band it was fitted in.' in html, html
+    assert '150 MHz' not in html and 'It is given at 23, 46 and 73 MHz by the one fitted power law. At a frequency outside the subbands used, the '\
+        'value or limit is carried outside the band it was fitted in: always at 23 MHz for the fit above 40 MHz, and at 73 MHz where the '\
+        'subbands used end below it. ' in html, html
     assert 'Percentile: by the scale at 60 MHz, among the processed hours' in html, html
     # the hour without the noisy subbands: no refit, every fit has its values
     t = clean_hour()

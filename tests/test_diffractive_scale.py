@@ -928,7 +928,7 @@ def test_the_scale_is_quoted_at_frequencies_of_the_band():
     """Gregg 2026-12-27: the diffractive scale at 23, 46 and 73 MHz, no longer at 150 MHz.  Every place that holds r_diff at 60 MHz -
     of a source, of the combination, of the second fit, of the refits, of the 6-hour window, slant and vertical, with the slope fitted or
     held, a value or a limit - holds it at the three frequencies too, by the fitted power law, each with the same errors; and the record
-    and the tables say where the value at 23 MHz lies outside the band of its fit."""
+    and the tables say that a value at a frequency outside the subbands used is carried outside the band of its fit."""
     assert ds.QUOTED_FREQS_HZ == (23.0e6, 46.0e6, 73.0e6) and ds.REFERENCE_FREQ_HZ == 60.0e6
     names = ('r_diff_23MHz', 'r_diff_46MHz', 'r_diff_73MHz')
     assert tuple(ds.QUOTED_SCALES) == names and ds.SCALES == dict(ds.QUOTED_SCALES, r_diff_60MHz=60.0e6)
@@ -945,6 +945,17 @@ def test_the_scale_is_quoted_at_frequencies_of_the_band():
     for kind in ('formal', 'jackknife', 'widened_jackknife'):
         rel = [c[f'{q}_err_{kind}_m'] / c[f'{q}_m'] for q in ds.SCALES]
         assert all(e > 0 for e in rel) and len({f'{e:.6f}' for e in rel}) == 4, (kind, rel)
+    # of one source: (relative formal error)^2 is a parabola in ln(f^2 m2) (rdiff_at), with the squared slant factor m2 = 1 for the slant
+    # scale, so the errors of the vertical scale at the four frequencies follow from those of the slant one
+    ln_f2 = 2 * np.log([f / 60.0e6 for f in ds.SCALES.values()])
+    for d in (s, s['above_40MHz']):
+        slant, vertical = ([(d[f'{q}_{to}_err_formal_m'] / d[f'{q}_{to}_m']) ** 2 for q in ds.SCALES] for to in ('slant', 'vertical'))
+        ln_m2 = d['beta'] * math.log(d['r_diff_60MHz_vertical_m'] / d['r_diff_60MHz_slant_m'])
+        want = np.polyval(np.polyfit(ln_f2, slant, 2), ln_f2 + ln_m2)
+        assert ln_m2 > 0.05 and np.allclose(vertical, want, rtol=1e-6, atol=0), ('formal error of the vertical scale', vertical, want)
+        for kind in ('jackknife', 'widened_jackknife'):
+            rel = [d[f'{q}_vertical_err_{kind}_m'] / d[f'{q}_vertical_m'] for q in ds.SCALES]
+            assert all(e > 0 for e in rel) and len({f'{e:.6f}' for e in rel}) == 4, ('vertical', kind, rel)
     # a limit: r_diff grows as f^(2 / LIMIT_SLOPE), and is empty where the bound on D(1 km) at that frequency exceeds 1 rad^2
     h, red, recs = quiet_hour()
     limits = [x['limit_above_40MHz'] for x in recs['SynQuiet', 'SynScattered', 'SynGood']['sources'] if x['limit_above_40MHz'].get('subband')]
@@ -967,7 +978,9 @@ def test_the_scale_is_quoted_at_frequencies_of_the_band():
         assert len(scales) >= 6 and not [k for k in have if '150MHz' in k], what
         assert not [k.replace('r_diff_60MHz', q) for k in scales for q in names if k.replace('r_diff_60MHz', q) not in have], what
     said = rec['scale_definition']
-    assert said == ds.SCALE_DEFINITION and '23.0, 46.0, 60.0, 73.0 MHz' in said and 'carried outside the band it was fitted in' in said, said
+    assert said == ds.SCALE_DEFINITION and '23.0, 46.0, 60.0, 73.0 MHz' in said, said
+    assert 'At any f outside the subbands that a value or a limit comes from (the record lists them), it is carried outside the band it was fitted in' in said, said
+    assert '23 MHz always is outside in the fits above 40 MHz' in said and '73 MHz is where the subbands used end below it' in said, said
     # which frequencies a record of this version, or of the one before, has: from its own settings
     assert ds.scales_of(rec['settings']) == ds.SCALES and ds.HEADLINE_VALUES == ds.headline_values(ds.scales_of(rec['settings']))
     old = ds.scales_of({'REFERENCE_FREQ_HZ': 60.0e6, 'COMPARISON_FREQ_HZ': 150.0e6})
@@ -2129,7 +2142,8 @@ def test_the_error_of_the_lower_limit():
 
 
 def test_the_scales_of_the_tables_are_marked_extrapolated():
-    """Every diffractive scale of the source and night tables has a mark beside it: longer than the array (2.4 km), or not."""
+    """Every diffractive scale of the headline and of the source and night tables has a mark beside it: longer than the array (2.4 km), or
+    not.  Each mark is of the scale at its own frequency."""
     h, red, recs = quiet_hour()
     rec = recs['SynQuiet', 'SynScattered', 'SynGood']
     q = next(r for r in ds.source_rows(rec) if r['source'] == 'SynGood')
@@ -2144,7 +2158,8 @@ def test_the_scales_of_the_tables_are_marked_extrapolated():
     out = tempfile.mkdtemp(dir=_SCRATCH)
     row = ds.night_row(dict(rec), 'x.json')
     import csv
-    for r, want in ((dict(row), 'true'), (dict(row, r_diff_60MHz_m=2300.0, r_diff_60MHz_above40MHz_m=2300.0), 'false')):
+
+    def tabled(r):
         orig = ds.night_row
         ds.night_row = lambda *a, r=r: r
         try:
@@ -2152,9 +2167,41 @@ def test_the_scales_of_the_tables_are_marked_extrapolated():
         finally:
             ds.night_row = orig
         with open(dst) as f:
-            got = next(csv.DictReader(x for x in f if not x.startswith('#')))
+            return next(csv.DictReader(x for x in f if not x.startswith('#')))
+    for r, want in ((dict(row), 'true'), (dict(row, r_diff_60MHz_m=2300.0, r_diff_60MHz_above40MHz_m=2300.0), 'false')):
+        got = tabled(r)
         assert got['r_diff_60MHz_extrapolated'] == got['r_diff_60MHz_above40MHz_extrapolated'] == want, got
         assert got['r_diff_60MHz_window6h_extrapolated'] == '', got
+    # scales that grow as the frequency f, r60 x f / 60 MHz, on both sides of 2.4 km: which of 23, 46, 60 and 73 MHz are longer
+    import copy
+    import re
+
+    def at(k, r60):
+        return r60 * int(re.search(r'r_diff_(\d+)MHz', k).group(1)) / 60
+
+    def put(d, columns, r60):
+        d.update({k: at(k, r60) for k in columns if 'r_diff_' in k and k.endswith('_m') and '_err_' not in k})
+    none = dict(rec['combined_above_40MHz'], n_sources=0, sources=[])
+    for r60, longer in ((1900.0, ()), (2100.0, (73,)), (2500.0, (60, 73)), (4000.0, (46, 60, 73)), (7000.0, (23, 46, 60, 73))):
+        want = {f'r_diff_{f}MHz_extrapolated': f in longer for f in (23, 46, 60, 73)}
+        assert {k: at(k, r60) > 2400 for k in want} == want
+        changed, value = copy.deepcopy(rec), dict(rec['combined_above_40MHz'])
+        put(value, ds.HEADLINE_VALUES, r60)
+        for s in changed['sources']:
+            for d in (s, s['above_40MHz'], s['censored_above_40MHz'], s['good_above_40MHz']):
+                put(d, ds.SOURCE_COLUMNS, r60)
+            put(s['limit_above_40MHz'], ds.LIMIT_VALUES, r60)
+        h = ds._headline(changed['sources'], value, none, none)
+        assert h['status'] == 'measured' and {k: h[k] for k in want} == want, ('marks of the headline value', r60, {k: h[k] for k in want})
+        h = ds._headline(changed['sources'], none, none, none)
+        assert h['status'] == ds.LOWER_LIMIT and {k: h[k] for k in want} == want, ('marks of the headline limit', r60, {k: h[k] for k in want})
+        for q in ds.source_rows(changed):
+            wrong = {k: v for k, v in q.items() if k.endswith('_extrapolated') and v is not (at(k, r60) > 2400)}
+            assert len([k for k in q if k.endswith('_extrapolated')]) >= 20 and not wrong, ('marks of the source table', r60, wrong)
+        put(row, [k for k in ds.NIGHT_COLUMNS if k.startswith('r_diff_')], r60)
+        marks = {k: v for k, v in tabled(dict(row)).items() if k.startswith('r_diff_') and k.endswith('_extrapolated')}      # (the headline's: above)
+        wrong = {k: v for k, v in marks.items() if v != str(at(k, r60) > 2400).lower()}
+        assert len(marks) >= 12 and not wrong, ('marks of the night table', r60, wrong)
 
 
 def test_the_limit_calibration():
