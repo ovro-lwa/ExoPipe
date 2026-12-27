@@ -280,7 +280,8 @@ def test_same_verdicts_as_production():
         print(f'UNTESTED-PRODUCTION: {PRODUCTION} not present (CI); checked on the cluster')
         return
     for attr in ('PROC_ORDER', 'CADENCES', 'SCOPES', 'STOKES_VALUES', 'TAPERS'):
-        assert getattr(P, attr) == getattr(PM, attr), f'{attr}: refactor {getattr(P, attr)} != production {getattr(PM, attr)}'
+        new = ['Diffuse'] if attr == 'TAPERS' else []       # v2 only: the hour's diffuse images (names approved, Gregg 2026-12-03)
+        assert getattr(P, attr) == getattr(PM, attr) + new, f'{attr}: refactor {getattr(P, attr)} != production {getattr(PM, attr)}'
     names = list(REAL) + [ONE_MIN] + [_mutate(b, o, w) for b, o, w, _ in REFUSED + OUT_OF_ORDER]
     diff = [(n, _verdict(P, n), _verdict(PM, n)) for n in names if _verdict(P, n) != _verdict(PM, n)]
     assert not diff, f'{len(diff)} verdicts differ (name, refactor, production): {diff[:3]}'

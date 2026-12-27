@@ -464,9 +464,9 @@ def _find_subband_image(sb_dir, pol, category, taper_kw, suffix_kw,
                   if ".pybdsf" not in os.path.basename(f)]
 
     # Taper filter
-    if taper_kw == 'NoTaper':
+    if taper_kw in ('NoTaper', 'Diffuse'):
         candidates = [f for f in candidates
-                      if 'NoTaper' in os.path.basename(f)]
+                      if taper_kw in os.path.basename(f)]
     else:
         candidates = [f for f in candidates
                       if 'NoTaper' not in os.path.basename(f)]
@@ -477,7 +477,7 @@ def _find_subband_image(sb_dir, pol, category, taper_kw, suffix_kw,
                     if suffix_kw in os.path.basename(f)]
         if filtered:
             candidates = filtered
-        elif suffix_kw.startswith('Robust-') and any('Robust-' in os.path.basename(f) for f in candidates):
+        elif suffix_kw.startswith('Robust') and any('Robust' in os.path.basename(f) for f in candidates):
             # the images here name their weighting and none is this one: another weighting's image never stands in for
             # it (the member lacks this product, which blocks the wideband product); V and 10-minute images name no
             # weighting and keep every candidate
@@ -775,6 +775,10 @@ def run_wideband_stacking(run_dir, skip_bands=()):
         ('V', '10min', 'Taper', 'Robust-0-',    'Robust-0'),
     ]
 
+    # The hour's diffuse images, stacked as the NoTaper ones (Gregg 2026-12-03). Only an hour imaged with the recipe has them.
+    if any(glob.glob(os.path.join(run_dir, f"{int(f)}MHz", 'I', 'diffuse', '*-image*.fits')) for f in df_noise['freq']):
+        science_targets += [('I', 'diffuse', 'Diffuse', f'{r}-', r) for r in ('Robust-0', 'Robust-0.75', 'Robust+0.75')]
+
     # Shared regridding cache: avoids redundant reprojection when the
     # same subbands are stacked into multiple products at the same grid
     regrid_cache = {}
@@ -882,12 +886,12 @@ def _stamp_subband_thermnoi(run_dir, deep_rms, tenmin_rms):
     for sb_dir in sorted(glob.glob(os.path.join(run_dir, "*MHz"))):
         sb = os.path.basename(sb_dir)
         for pol in ['I', 'V']:
-            for cat in ['deep', '10min']:
+            for cat in ['deep', 'diffuse', '10min']:
                 d = os.path.join(sb_dir, pol, cat)
                 if not os.path.isdir(d):
                     continue
                 for f in glob.glob(os.path.join(d, "*-image*.fits")):
-                    if cat == 'deep':
+                    if cat != '10min':
                         rms = deep_rms.get(sb)
                     else:
                         m = re.search(r'\d{8}_\d{6}', os.path.basename(f))
@@ -929,9 +933,10 @@ def _stamp_wideband_thermnoi(run_dir, skip_bands=()):
                     pref = ('pbcorr' not in bn, '_dewarped' in bn)
                     if tkey not in v_rms or pref > v_rms[tkey][0]:
                         v_rms[tkey] = (pref, rms)
-            i_dir = os.path.join(run_dir, band, 'I', cat)
-            if os.path.isdir(i_dir) and v_rms:
-                for f in sorted(glob.glob(os.path.join(i_dir, "*.fits"))):
+            i_files = [f for d in ([cat, 'diffuse'] if cat == 'deep' else [cat])
+                       for f in sorted(glob.glob(os.path.join(run_dir, band, 'I', d, "*.fits")))]
+            if v_rms:
+                for f in i_files:
                     m = re.search(r'_t(\d{4})', os.path.basename(f))
                     tkey = m.group(1) if m else 'deep'
                     if tkey in v_rms:
@@ -1004,7 +1009,7 @@ def _stack_for_band(run_dir, band_name, noise_subset,
                 all_dewarped = False
         picked.append((row, candidates))
 
-    product = (f"{pol} {category} {'Taper' if taper_kw != 'NoTaper' else 'NoTaper'} {robust_label}"
+    product = (f"{pol} {category} {taper_kw} {robust_label}"
                f"{' pbcorr' if include_pbcorr else ''}")
     have = [f"{int(row['freq'])}MHz" for row, _ in picked]
     gaps = wideband_gaps(band_name, have)
@@ -1039,21 +1044,20 @@ def _stack_for_band(run_dir, band_name, noise_subset,
 
     if not img_list:
         pbcorr_str = " (pbcorr)" if include_pbcorr else ""
-        tl = "Taper" if taper_kw != 'NoTaper' else "NoTaper"
         logger.warning(f"  No images found for {band_name} {pol} {category} "
-                       f"{tl} {suffix_kw}{pbcorr_str}  skipping")
+                       f"{taper_kw} {suffix_kw}{pbcorr_str}  skipping")
         return
 
-    taper_label = "Taper" if taper_kw != 'NoTaper' else "NoTaper"
     pbcorr_tag = "_pbcorr" if include_pbcorr else ""
     dewarped_tag = "_dewarped" if all_dewarped else ""
-    out_name = (f"{band_name}_{pol}_{category}_{taper_label}_{robust_label}"
+    cadence = 'deep' if category == 'diffuse' else category      # the folder is diffuse, the image an hour's (core.products)
+    out_name = (f"{band_name}_{pol}_{cadence}_{taper_kw}_{robust_label}"
                 f"{pbcorr_tag}{dewarped_tag}_{file_tag}.fits")
     out_dir = os.path.join(run_dir, band_name, pol, category)
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, out_name)
 
-    history = (f"{band_name} {pol} {category} {taper_label} {robust_label}: "
+    history = (f"{band_name} {pol} {cadence} {taper_kw} {robust_label}: "
                f"inverse-variance stack of {len(img_list)} subbands"
                f"{' (all dewarped)' if all_dewarped else ' (WARNING: some not dewarped)'}")
 

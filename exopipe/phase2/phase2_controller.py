@@ -292,6 +292,10 @@ def copy_to_nvme(subband_map, work_dir):
 
     Copies only the *image* FITS files of each subband, not Phase 1's beam-corrected copies (STEP 2c makes them).
     Skips wsclean auxiliary products (dirty, model, psf, residual, mask).
+
+    The hour's diffuse images (compact sources subtracted from the visibilities) are in a folder of their own, <subband>/I/diffuse,
+    since the image finders of Phase 2 and Phase 3 take every name in I/deep without "NoTaper" for a tapered image. Only an hour
+    imaged with the recipe has it. The images go through Phase 2 as the NoTaper ones (Gregg 2026-12-03).
     """
     logger.info(f"\nCopying to NVMe: {work_dir}")
 
@@ -325,7 +329,7 @@ def copy_to_nvme(subband_map, work_dir):
             src_pol = os.path.join(src_dir, pol)
             if not os.path.isdir(src_pol):
                 continue
-            for cat in ['deep', '10min']:
+            for cat in ['deep', 'diffuse', '10min']:
                 src_cat = os.path.join(src_pol, cat)
                 if not os.path.isdir(src_cat):
                     continue
@@ -339,6 +343,8 @@ def copy_to_nvme(subband_map, work_dir):
                         continue
                     if "pbcorr" in bn:
                         continue    # Phase 1's beam is that of the start of the image; STEP 2c makes this run's own
+                    if cat == 'diffuse' and '-I-Deep-Diffuse-' not in bn:
+                        continue    # Phase 1 keeps other images there (the second tapered CLEAN): nothing here reads them
                     pairs.append((f, os.path.join(dest_cat, bn)))
         n_copied = _copy_files(pairs)
 
@@ -573,7 +579,7 @@ def dewarp_imaged_only(work_dir, subbands, results, args, logger):
         catalog = cd._recall_catalog(image)                    # kept by the cascade
         if catalog is None:
             catalog = cd.extract_sources(image, logger)
-        cd._run_cascade_arm(work_dir, subbands, catalog, below[0], diag, results, logger, **how)
+        cd._run_cascade_arm(work_dir, subbands, catalog, below[0], diag, results, logger, warp_categories=['deep', 'diffuse'], **how)
         done = [sb for sb in subbands if results.get(sb)]
         if done:
             cd.dewarp_10min_intervals(work_dir, done, diag, logger, **how)
@@ -1884,6 +1890,7 @@ def main():
             rbf_epsilon=args.rbf_epsilon,
             snr_weighting=args.rbf_snr_weighting,
             anchor_only=args.dewarp_anchor_only,
+            warp_categories=['deep', 'diffuse'],
         )
         _also = [sb for sb in args.imaged_only if sb in subband_list]
         if _also:
