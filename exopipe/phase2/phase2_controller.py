@@ -80,12 +80,14 @@ def _glob_prefer_dewarped(pattern, exclude_pbcorr=True):
 # STEP 1: DISCOVERY
 # =====================================================================
 
-def subband_exclusions(lst, date, subband_map, untested=None):
+def subband_exclusions(lst, date, subband_map, untested=None, flux_rows=None):
     """{subband: reason} for the subbands of {subband: Phase 1 directory} excluded from this night's Phase 2: data_decisions
     (exclusions.excluded_subbands_for_night), Phase 1's refusal (exclusions.phase1_refused_subbands: its REFUSED.json newer
-    than all of its images) or the dirty-rms gate (exclusions.dirty_gated_subbands; a subband of v2's own Phase 1 whose
-    dirty image is missing or blank too, exclusions.dirty_untested_refused). untested (a dict, when given) receives
-    {subband: why} for the subbands used without that test. main applies it at the first discovery
+    than all of its images), the dirty-rms gate (exclusions.dirty_gated_subbands; a subband of v2's own Phase 1 whose
+    dirty image is missing or blank too, exclusions.dirty_untested_refused) or the flux-scale test against the deep Master
+    (flux_window.refused_subbands, on the subbands none of the others excludes). untested (a dict, when given) receives
+    {subband: why} for the subbands used without the dirty-rms gate, flux_rows (a dict, when given) {subband: row} of the
+    flux-scale test. main applies it at the first discovery
     and again, to every subband not already excluded, on the discovery after the wait: exclusion is absolute, and no path
     re-admits an excluded subband (review round 1 of PR #208)."""
     from exopipe.common.exclusions import (excluded_subbands_for_night, dirty_gated_subbands, dirty_untested_refused,
@@ -103,6 +105,8 @@ def subband_exclusions(lst, date, subband_map, untested=None):
             out.setdefault(sb, f'dirty-rms gate: {why}')
         elif sb not in out and untested is not None:
             untested[sb] = why
+    from exopipe.phase2 import flux_window
+    out.update(flux_window.refused_subbands(lst, {sb: d for sb, d in subband_map.items() if sb not in out}, flux_rows))
     return out
 
 
@@ -1559,7 +1563,9 @@ def main():
     # product with an excluded subband. Maintain that policy.'). Subbands excluded in
     # data_decisions for this night, or whose Stokes I Taper Robust-0.75 DIRTY image is
     # corrupt (central rms > 5x the healthy baseline; R-REEXCLUDE-81-DIRTY-CORRUPT-
-    # APPROVED), are removed from the subband set BEFORE dewarp and stacking: they are
+    # APPROVED), or whose flux scale against the deep Master is outside Phase 3's ratified
+    # window (exopipe/phase2/flux_window.py; Gregg 2026-12-27),
+    # are removed from the subband set BEFORE dewarp and stacking: they are
     # never a cascade member or reference, and every wideband band containing one is
     # NOT formed (Full is not formed when any band is not formed). Recorded in
     # {work_dir}/excluded_subbands.csv. Phase-1-incomplete gaps keep the wait/refuse
@@ -1579,11 +1585,19 @@ def main():
     # again on the discovery after the wait (subband_exclusions): no path re-admits an excluded subband.
     from exopipe.common.exclusions import wideband_bands_not_formed
     _held = hold_incomplete_attempts(subband_map)
-    _untested = {}
-    _excluded = subband_exclusions(args.lst, args.date, subband_map, _untested)
+    _untested, _flux_rows = {}, {}
+    _excluded = subband_exclusions(args.lst, args.date, subband_map, _untested, _flux_rows)
 
     def _record_untested():
-        """The subbands used without the dirty-rms test, each logged, and {work_dir}/dirty_test_not_made.csv written."""
+        """The subbands used without the dirty-rms test, each logged, and {work_dir}/dirty_test_not_made.csv written; the
+        flux-scale test of every subband in {work_dir}/flux_scale_test.csv, those used without it logged."""
+        from exopipe.phase2 import flux_window
+        if _flux_rows:
+            os.makedirs(work_dir, exist_ok=True)
+            flux_window.write_rows(os.path.join(work_dir, 'flux_scale_test.csv'), _flux_rows)
+        for sb in sorted((sb for sb in _flux_rows if sb not in _excluded and _flux_rows[sb][1] != 'inside'),
+                         key=lambda x: int(x.replace('MHz', ''))):
+            logger.warning(f"Subband {sb} used WITHOUT the flux-scale test: {_flux_rows[sb][1]}")
         if not _untested:
             return
         for sb in sorted(_untested, key=lambda x: int(x.replace('MHz', ''))):
@@ -1644,11 +1658,12 @@ def main():
                 logger.info(f"Phase 1 complete after "
                             f"{(time.time()-t0)/60:.0f} min wait; proceeding.")
             # discovery again: the excluded subbands are back in subband_map, and every exclusion
-            # (data_decisions, Phase 1's refusal, the dirty-rms gate) is applied again to each
+            # (data_decisions, Phase 1's refusal, the dirty-rms gate, the flux-scale test) is applied again to each
             # subband not already excluded, a subband that appeared during the wait included
             _untested.clear()                                   # judged again, every subband not excluded
             for sb, why in sorted(subband_exclusions(
-                    args.lst, args.date, {sb: d for sb, d in subband_map.items() if sb not in _excluded}, _untested).items()):
+                    args.lst, args.date, {sb: d for sb, d in subband_map.items() if sb not in _excluded}, _untested,
+                    _flux_rows).items()):
                 logger.warning(f"Subband {sb} excluded at the discovery after the wait: {why}")
                 _excluded[sb] = why
             for sb, why in sorted(_held.items()):
