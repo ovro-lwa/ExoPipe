@@ -682,10 +682,11 @@ def test_a_science_only_rerun_of_a_refused_hour_is_refused(tmp_path, monkeypatch
 
 
 # 5. Phase 2's collector ----------------------------------------------------------------------------------------------------
-def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=(), formation=False):
+def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=(), formation=False, flux=None):
     """phase2_controller.main on a synthetic Phase 1 tree up to its copy step (stopped there). make(sb, sb_dir) builds each
     subband directory; late = (subband, builder) builds one only after Phase 2 starts waiting; dd: the subbands
-    data_decisions excludes; dirty: {subband: (rms, baseline)} the dirty-rms gate refuses; argv: more arguments. Returns
+    data_decisions excludes; dirty: {subband: (rms, baseline)} the dirty-rms gate refuses; flux: stands in for the flux-scale
+    test (flux_window.refused_subbands; none: it refuses nothing); argv: more arguments. Returns
     (exit status, or the subband map handed to the copy; log text; Phase 2 work directory). formation: the copy goes on and
     main runs (header correction and dewarping skipped) to its wideband formation, stopped there: the status is then the
     set of bands it was told to skip; with --skip_wideband in argv it runs to the photometry (step 6), stopped there: the
@@ -742,6 +743,8 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
     if dirty != 'real':
         monkeypatch.setattr(EX, 'dirty_gated_subbands',
                             lambda lst, dirs, untested=None: {sb: v for sb, v in (dirty or {}).items() if sb in dirs})
+    from exopipe.phase2 import flux_window
+    monkeypatch.setattr(flux_window, 'refused_subbands', flux or (lambda lst, dirs, rows=None: {}))
     monkeypatch.setattr(sys, 'argv', ['phase2_controller', '--lst', '05h', '--date', '2025-11-01', '--run_label',
                                       'Science_test', '--phase1_wait_max', '5' if late else '0', '--phase1_poll', '0']
                         + (['--skip_header_correction'] if formation else []) + (['--skip_dewarp'] if formation is True else []) + list(argv))
