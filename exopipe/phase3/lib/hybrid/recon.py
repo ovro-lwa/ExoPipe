@@ -186,13 +186,20 @@ def mmode_temperature(f_mhz, peeled=PEELED_ARCHIVE):
 
 
 SKY_MAPS = dict(mmode=mmode_temperature, survey=sky_temperature)
+SKY_MAP = 'mmode'                                 # the map of every new reconstruction; one made with another map is not a finished unit
+                                                  # (content test recon_sky_map, lib/hybrid/tests_sky_map.py) and enters no new product
+
+
+def sky_map_of(prior):
+    """The sky map a reconstruction's record names (its 'prior'); a record without a name is from before 2026-12-27: the survey."""
+    return (prior or {}).get('sky_map', 'survey')
 
 
 def set_sky_map(h, what, priors):
     """Card LSSKYMAP in the header h of a product made from the reconstructions with these priors ({band: the record's 'prior'}), and the
-    map's name. Reconstructions with different maps in one product refuse. A record without a name is from before 2026-12-27: the
-    survey, whose products get no card (their headers stay as archived)."""
-    maps = {b: (p or {}).get('sky_map', 'survey') for b, p in priors.items()}
+    map's name. Reconstructions with different maps in one product refuse. Products of the survey get no card (their headers stay as
+    archived)."""
+    maps = {b: sky_map_of(p) for b, p in priors.items()}
     if len(set(maps.values())) != 1:
         raise ReconRefusal(f'{what}: reconstructions with different sky maps as the prior {maps} - REFUSING')
     name = next(iter(maps.values()))
@@ -201,7 +208,7 @@ def set_sky_map(h, what, priors):
     return name
 
 
-def diffuse_prior(band, ind, freq_mhz=None, sky_map='mmode'):
+def diffuse_prior(band, ind, freq_mhz=None, sky_map=SKY_MAP):
     """Prior model image [Jy per pixel, apparent] on the cell's master grid (the Robust -0.75 master and PB map copied into the
     inputs directory ind), defined to the true horizon; returns (prior, sky = diffuse PB >= 0.1 (the prior fit and the level test),
     horizon = every pixel with l^2 + m^2 < 1 (CLEAN and the step), record)."""
@@ -519,7 +526,7 @@ def lscaveat_cards(level, small=None):
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ recon
-def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, maxcyc=None, clean_region='horizon', escalation=(), sky_map='mmode'):
+def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, maxcyc=None, clean_region='horizon', escalation=(), sky_map=SKY_MAP):
     """CLEAN + step + products for one cell and weighting, from the stack files and copied inputs in workdir. Where the installed files
     are visible (the node holding coadd_sb), they must still match the copies (a master rebuilt since the stack refuses)."""
     bind(); niter = NITER if niter is None else niter; maxcyc = MAXCYC if maxcyc is None else maxcyc      # v2: config constants

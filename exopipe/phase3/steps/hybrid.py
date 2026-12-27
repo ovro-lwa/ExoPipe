@@ -435,6 +435,22 @@ def _upstream_problem(out_root, unit, paths):
     return f"unit {unit} refused {os.path.basename(hit[0]['path'])}: {hit[0]['reason'][:200]}" if hit else None
 
 
+def _sky_map_problem(out_root, lst, bands, w):
+    """Why the reconstructions of these subbands may not be combined, else None: one was made with another sky map than this code
+    uses (recon.SKY_MAP), e.g. an earlier run's in the same --out when the recon stage is left out (--from wideband)."""
+    import json
+    from exopipe.phase3.lib.hybrid import recon as REC
+    bad = []
+    for b in bands:
+        p = os.path.join(out_root, f'{lst}_{b}', f'{w}_lsrecon.json')
+        if os.path.exists(p):                     # a missing record: the stage's own refusal
+            with open(p) as f:
+                have = REC.sky_map_of(json.load(f).get('prior'))
+            if have != REC.SKY_MAP:
+                bad.append(f'{b} {have}')
+    return f'reconstructions made with another sky map than {REC.SKY_MAP}: {", ".join(bad)} (run stage recon again)' if bad else None
+
+
 def _stack_inputs(wd, w):
     return ([os.path.join(wd, f'{w}_{k}.fits') for k in ('dirty_stack', 'dirty_halfA', 'dirty_halfB', 'psf_stack')]
             + [os.path.join(wd, f'{w}_stack.json')])
@@ -551,6 +567,9 @@ def wideband_unit(u, lst, scope, w, out_root):
         why = _upstream_problem(out_root, f'recon.{lst}_{b}_{w}', [os.path.join(out_root, f'{lst}_{b}', f'{w}_lsrecon.json')])
         if why:
             u.refuse(f'member {b} may not be used: {why} - REFUSED')
+    why = _sky_map_problem(out_root, lst, members, w)
+    if why:
+        u.refuse(f'{why} - REFUSED')
     REC.READS.clear()
     try:
         rec = WB.combine_wideband(lst, scope, w, out_root)
@@ -664,6 +683,9 @@ def hybrid_master_unit(u, lst, scope, w, out_root):
         why = _upstream_problem(out_root, f'stack.{lst}_{b}_{w}', [])
         if why:
             u.refuse(f'the stacks of {b} may not be used: {why} - REFUSED')
+    why = _sky_map_problem(out_root, lst, members or (scope,), w)
+    if why:
+        u.refuse(f'{why} - REFUSED')
     plan = hybrid_plan(out_root, lst, scope, w)
     for p, c in plan:
         u.plan(p, c)

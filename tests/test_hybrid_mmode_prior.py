@@ -1,10 +1,14 @@
 """The m-mode map as the prior of the hybrid route's large-scale step (phase3/lib/hybrid/recon.mmode_temperature and the sky_map argument),
 on small synthetic HEALPix maps: the map chosen by frequency, the sources taken out, the scaling, the files on record, refusals, the
-choice of the map.  Runs as a script or under pytest; needs healpy, no archive data."""
+choice of the map, and that a unit made with another map is neither finished nor combined.  Runs as a script or under pytest; needs healpy, no archive data."""
+import ast
 import hashlib
+import inspect
+import json
 import os
 import sys
 import tempfile
+import textwrap
 from unittest import mock
 
 import numpy as np
@@ -13,7 +17,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exopipe.common import phase2_config as cfg                                                       # noqa: E402
 from exopipe.phase1 import sky_prior as S                                                             # noqa: E402
 from exopipe.phase1.beam_response import SOURCES                                                      # noqa: E402
-from exopipe.phase3.lib.hybrid import recon as REC                                                    # noqa: E402
+from exopipe.phase3.config import CFG                                                                 # noqa: E402
+from exopipe.phase3.core import record, validate                                                      # noqa: E402
+from exopipe.phase3.lib.hybrid import master as M, recon as REC, wideband as WB                       # noqa: E402
+from exopipe.phase3.steps import hybrid as HS                                                         # noqa: E402
 
 NS, BETA = 256, -2.5
 
@@ -121,6 +128,92 @@ def test_choice_of_the_map():
     assert asked == [('mmode', 47.84), ('survey', 50.0)] and rec['sky_map'] == 'mmode' and old['sky_map'] == 'survey'
     assert sky.any() and abs(np.median(b[sky] / a[sky]) / (3.0 * (50.0 / 47.84) ** 2) - 1) < 1e-6
     assert REC.sky_temperature is not REC.mmode_temperature
+
+
+def test_recon_variant_passes_the_map():
+    """The run's map is the m-mode map, by default in both functions, and recon_variant hands the one it was given to diffuse_prior."""
+    assert REC.SKY_MAP == 'mmode' and set(REC.SKY_MAPS) == {'mmode', 'survey'}
+    for f in (REC.recon_variant, REC.diffuse_prior):
+        assert inspect.signature(f).parameters['sky_map'].default == 'mmode', f.__name__
+    assert REC.SKY_MAPS['mmode'] is REC.mmode_temperature and REC.SKY_MAPS['survey'] is REC.sky_temperature
+
+    class Asked(Exception):
+        pass
+
+    def prior(band, ind, freq_mhz=None, sky_map='not given'):
+        raise Asked(band, freq_mhz, sky_map)
+    with tempfile.TemporaryDirectory() as wd, mock.patch.multiple(
+            REC, bind=lambda: None, rd=lambda p: np.zeros((4, 4)), test_psf2x=lambda *a: {}, splice_psf=lambda a, b: a, diffuse_prior=prior,
+            create=True), mock.patch.object(REC.fits, 'getheader', lambda p: {}):
+        with open(os.path.join(wd, 'R075_stack.json'), 'w') as f:
+            json.dump(dict(inputs={}), f)
+        for kw, want in (({}, 'mmode'), (dict(sky_map='survey'), 'survey'), (dict(sky_map='mmode'), 'mmode')):
+            try:
+                REC.recon_variant('18h', '46MHz', 'R075', wd, 'psf2x.fits', 47.84, 1, 1, **kw)
+            except Asked as e:
+                assert e.args == ('46MHz', 47.84, want), (kw, e.args)
+            else:
+                raise AssertionError('diffuse_prior was not asked')
+
+
+def test_every_product_checks_its_maps():
+    """Each function that writes a product calls set_sky_map once, unconditionally, on the product's header and with the priors of all
+    its subbands: the call's own arguments are evaluated here on stand-ins for the function's variables."""
+    P = {'41MHz': dict(sky_map='mmode'), '46MHz': dict(sky_map='survey')}; h = object()
+    value = lambda node, **names: eval(compile(ast.fix_missing_locations(ast.Expression(node)), 'source', 'eval'), names)
+    subs = [dict(band=b, prior=p) for b, p in P.items()]
+    for f, names, want in ((REC.write_master, dict(band='46MHz', rec=dict(prior=P['46MHz'])), {'46MHz': P['46MHz']}),
+                           (WB.combine_wideband, dict(subs=subs), P), (M.hybrid_full, dict(subs=subs), P),
+                           (M.hybrid_unit, dict(recs={b: dict(prior=p) for b, p in P.items()}), P)):
+        fn = ast.parse(textwrap.dedent(inspect.getsource(f))).body[0]
+        is_call = lambda n: isinstance(n, ast.Call) and getattr(n.func, 'attr', getattr(n.func, 'id', None)) == 'set_sky_map'
+        calls = [n for n in ast.walk(fn) if is_call(n)]
+        assert len(calls) == 1 and any(calls[0] in ast.walk(s) for s in fn.body if isinstance(s, (ast.Expr, ast.Assign))), (f.__name__, len(calls))
+        got = value(ast.Tuple(calls[0].args, ast.Load()), **dict(dict(h=h, lst='18h', scope='Green', v='R075'), **names))
+        assert got[0] is h and got[2] == want, (f.__name__, got)
+        for d in [n for n in ast.walk(fn) if isinstance(n, ast.Call) and any(k.arg == 'thermnoi_source' for k in n.keywords)
+                  and any(k.arg == 'hdr' or k.arg == 'H' for k in n.keywords)]:                             # the rows of subs
+            v = {k.arg: k.value for k in d.keywords}['prior']; rec = dict(prior=P['41MHz'])
+            assert value(v, r=rec, rr=rec) is P['41MHz'], f.__name__
+    src = ast.parse(textwrap.dedent(inspect.getsource(M.hybrid_unit)))                                      # and recs of hybrid_unit
+    recs = [n.value for n in ast.walk(src) if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) == 'recs']; seen = []
+    got = value(recs[0], run_dir='/w', lst='18h', v='R0', subs=[('41MHz', 0.4), ('46MHz', 0.6)], _json=lambda p: seen.append(p) or p)
+    assert len(recs) == 1 and seen == ['/w/18h_41MHz/R0_lsrecon.json', '/w/18h_46MHz/R0_lsrecon.json'] and list(got) == ['41MHz', '46MHz'], seen
+
+
+def test_a_unit_made_with_another_map_is_not_finished():
+    """The record's content test asks for the map this code uses, also for a unit record written before the test existed; the later
+    stages refuse a reconstruction made with another map."""
+    def passed(prior):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'R075_lsrecon.json')
+            with open(p, 'w') as f:
+                json.dump(dict(prior=prior), f)
+            return [r['passed'] for r in validate.run('hybrid_recon_record', p) if r['name'] == 'hybrid_recon_record.recon_sky_map']
+    survey, new = dict(sky_T='LFSS 45 MHz'), dict(sky_map='mmode')
+    assert passed(new) == [True] and [passed(p) for p in (survey, None, dict(sky_map='survey'))] == [[False]] * 3
+    with mock.patch.object(REC, 'SKY_MAP', 'survey'):
+        assert passed(survey) == [True] and passed(new) == [False]
+    members = tuple(CFG.hybrid.WIDEBAND_MEMBERS['Green'])
+
+    def reached(*a):
+        raise REC.ReconRefusal('reached')
+    for stage, scope, fn, mod, name in (('wideband', 'Green', HS.wideband_unit, WB, 'combine_wideband'),
+                                        ('hybrid', 'Green', HS.hybrid_master_unit, M, 'hybrid_unit'),
+                                        ('hybrid', members[1], HS.hybrid_master_unit, M, 'hybrid_unit'),
+                                        ('full', 'Full', HS.hybrid_master_unit, M, 'hybrid_unit')):
+        for prior, why in ((new, 'reached'), (survey, f'reconstructions made with another sky map than mmode: {members[1]} survey (')):
+            with tempfile.TemporaryDirectory() as out, mock.patch.object(mod, name, reached):               # no unit record of another case
+                for b, rec in [(b, dict(lsrecon=dict(prior=prior if b == members[1] else new), hybrid={})) for b in CFG.hybrid_full.MEMBERS] \
+                        + [('Green', dict(lsrecon_wb={}))]:
+                    os.makedirs(os.path.join(out, f'18h_{b}'))
+                    for k, r in rec.items():
+                        with open(os.path.join(out, f'18h_{b}', f'R075_{k}.json'), 'w') as f:
+                            json.dump(r, f)
+                with record.Run('hybrid', ['test'], out, CFG).unit(f'{stage}.18h_{scope}_R075', stage=stage, lst='18h', scope=scope,
+                                                                   weighting='R075') as u:
+                    fn(u, '18h', scope, 'R075', out)
+                assert u.status == 'refused' and u.reason.startswith(why), (stage, scope, u.status, u.reason)
 
 
 if __name__ == '__main__':

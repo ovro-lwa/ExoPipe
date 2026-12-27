@@ -192,7 +192,7 @@ def test_hybrid_unit_outcomes():
     u = run()
     assert u.status == 'no-input' and 'no reconstruction record' in u.reason, (u.status, u.reason)
     with open(os.path.join(wd, 'R075_lsrecon.json'), 'w') as f:
-        json.dump({}, f)
+        json.dump(dict(prior=dict(sky_map='mmode')), f)
     plan = HS.hybrid_plan(out, '18h', '46MHz', 'R075')
     assert [os.path.basename(p) for p, _c in plan] == [
         'I_deep_Taper_R075_lsrecon_lsfill_46MHz.fits', 'I_deep_Taper_R075_lsrecon_lsfill_pbcorr_46MHz.fits',
