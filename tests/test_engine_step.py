@@ -4,9 +4,10 @@ No GPU and no real engine: the stand-in engine, or a few lines of Python in its 
 
 1. An attempt end to end: the engine's images in the attempt's own folder, records, nothing left on the node, no COMPLETED.json.
 2. The configuration: every value that v2 decides replaces the template's, in the peel settings of single subbands too.
-3. Refused before the engine starts: a changed table, two tables of one name, a switch that is on, no bad antennas, a cut flag file.
+3. Refused before the engine starts: a changed table, two tables of one name, a switch that is on, no bad antennas, a cut flag file,
+   a flag of the plan that the engine would ignore. A copied plan folder starts nothing.
 4. The engine fails, runs too long or changes a table: no success, and none of its processes survives, even in another session.
-5. Its copies are checked: a short move is refused and the original stays; without the safe copies no process starts.
+5. Its files in /dev/shm go with it, those of a running engine stay. Its copies are checked: a short move is refused and the original stays; without the safe copies no process starts.
 6. Sets stored as plain folders are staged by checked copy, after a look at the free space.
 7. Folders of killed attempts are removed, those in use and anything else are not; a second attempt starts from nothing.
 8. The GPU: free, locked, in use without its lock, missing. The real engine's command, environment and pinned checkouts.
@@ -56,7 +57,9 @@ class Bench(Site):
     def __init__(self, tmp_path, monkeypatch):
         super().__init__(tmp_path, monkeypatch)
         self.tmp, self.images, self.work = str(tmp_path), str(tmp_path / 'images'), str(tmp_path / 'work')
-        self.shm = str(tmp_path / 'shm')
+        self.dev_shm, self.shm = str(tmp_path / 'dev_shm'), str(tmp_path / 'dev_shm' / 'engine')
+        os.makedirs(self.shm)
+        monkeypatch.setattr(EN, 'DEV_SHM', self.dev_shm)
         monkeypatch.setattr(EN, 'SHM_ROOT', self.shm)
         self.source = os.path.join(self.tmp, 'archived', LST, DATE, 'Run_S', SB)
         for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'QA/q.json'):
@@ -120,7 +123,7 @@ class Bench(Site):
                 with open(os.path.join(p[:-4], f), 'w') as h:
                     h.write(os.path.basename(p) + f)
             with open(p.replace('_averaged.ms.tar', '_flagmeta.bin'), 'wb') as h:
-                h.write(b'\0' * flag_bytes)
+                h.write(os.path.basename(p)[:15].encode().ljust(flag_bytes, b'\0'))
 
 
 @pytest.fixture
@@ -240,6 +243,30 @@ def test_no_process_of_the_engine_survives(bench, monkeypatch, how):
     assert {'too long': 'did not end within 2 s', 'step ended': 'SystemExit'}.get(how, '') in bench.attempt()[1].get('error', '')
 
 
+def test_the_engine_s_shared_memory_is_freed(bench, monkeypatch):
+    """A stopped engine cannot remove its own files; those of a running engine, of another program and unknown names stay"""
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    monkeypatch.setattr(ES, 'TIMEOUT_S', 2)
+    ended = subprocess.Popen(['true'])
+    ended.wait()
+    stay = [f'gsi3_{os.getpid()}_0_1', f'gsi_aof_{os.getpid()}_41_b0', f'gsi3_mem_{ended.pid}_{os.getpid()}.json', 'aoflag_gpu_1008',
+            f'other_{ended.pid}', f'x_gsi3_{ended.pid}_0_1', f'gsi3_x{ended.pid}']
+    for name in stay + [f'gsi3_{ended.pid}_0_7']:                                # the last: from an engine killed earlier
+        open(os.path.join(bench.dev_shm, name), 'w').close()
+    bench.fake(f'''
+        shm, me = {bench.dev_shm!r}, os.getpid()
+        assert not os.path.exists(f'{{shm}}/gsi3_{ended.pid}_0_7')
+        os.makedirs(f'{{shm}}/gsi_aof_{{me}}_41_b0/slots'); os.makedirs(f'{{shm}}/gsi3_{{me}}_0_1.peelsol')
+        for name in (f'gsi3_{{me}}_0_1', f'gsi3_{{me}}_1', f'gsi3_mem_{{os.getuid()}}_{{me}}.json', f'ttcalx_{{me}}_0f3a', f'gsi_aof_{{me}}_41_b0/amp.f32'):
+            open(f'{{shm}}/{{name}}', 'w').write('x')
+        print('made', flush=True)
+        time.sleep(60)''')
+    assert bench.run() == 1
+    assert 'made' in open(os.path.join(bench.attempt()[0], 'engine.log')).read()
+    assert sorted(os.listdir(bench.dev_shm)) == sorted(stay + ['engine'])
+
+
 def test_the_engine_s_moves_are_checked(bench):
     bench.sets(SB, 300)
     bench.plan((SB,))
@@ -272,7 +299,11 @@ def test_plain_sets_are_staged_by_checked_copy(bench, monkeypatch):
     bench.fake(f"shutil.copytree(work + '/sets', {copy!r}); print(open(manifest).read())")
     assert bench.run() == 0
     files = EN.night_plan.load_plan(bench.night(), SB)['sets']['files']
-    assert len(files) == 3 and tree(copy) == {f'{os.path.basename(f)}/{k}': v for f in files for k, v in tree(f).items()}
+    want = {f'{os.path.basename(f)}/{k}': v for f in files for k, v in tree(f).items()}
+    for f in map(EN.night_plan.flagmeta_path, files):                            # the real-time flags beside their set
+        with open(f, 'rb') as h:
+            want[os.path.basename(f)] = h.read()
+    assert len(files) == 3 and len(want) == 9 and tree(copy) == want
     listed = open(os.path.join(bench.attempt()[0], 'engine.log')).read().split()
     assert [os.path.basename(p) for p in listed] == [os.path.basename(f) for f in files] and all(p.startswith(bench.work) for p in listed)
     usage = shutil.disk_usage(bench.tmp)
@@ -306,6 +337,25 @@ def test_the_engine_keeps_the_lock_of_its_folder(bench):
     assert open(os.path.join(bench.attempt()[0], 'engine.log')).read().split() == ['2']
 
 
+def test_a_copied_plan_folder_starts_nothing(bench):
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    here = os.path.dirname(bench.night())
+    other = here.replace(f'{os.sep}{LST}{os.sep}', f'{os.sep}02h{os.sep}')
+    shutil.copytree(here, other)
+    bench.night = lambda: os.path.join(other, 'night_plan.json')
+    assert bench.run() == 1 and not os.path.exists(bench.images)
+
+
+def test_a_refusal_that_cannot_be_recorded_is_a_failure(bench, monkeypatch):
+    bench.plan((SB,))                                                            # no sets: the subband is refused in the plan
+    assert bench.run() == REFUSED
+    write = exclusions.write_refusal_record
+    monkeypatch.setattr(exclusions, 'write_refusal_record',
+                        lambda dirs, rec, name=None: write(dirs, rec, name=name) if name else ({}, {dirs[0]: 'OSError: no space'}))
+    assert bench.run() == 1
+
+
 def test_the_stand_in_never_writes_into_the_production_archive(bench, monkeypatch):
     bench.sets(SB, 300)
     bench.plan((SB,))
@@ -335,6 +385,8 @@ def test_one_gpu(tmp_path, monkeypatch):
     assert pick() == 1                                                           # the site's GPU 0 is the driver's 1
     with EN.one_gpu(0) as a, EN.one_gpu(0) as b:
         assert (a, b) == (1, 0)
+        seen = subprocess.run(['bash', '-c', 'ls -l /proc/$$/fd'], close_fds=False, stdout=subprocess.PIPE, universal_newlines=True).stdout
+        assert [f'gpu{g}.lock' in seen for g in (0, 1)] == [True, True]          # an engine left alone keeps them locked
         with pytest.raises(EN.AttemptFailed, match='no free GPU'):
             pick()
     shown(first, '1, 00000000:21:00.0, 5000')
@@ -369,6 +421,11 @@ def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch):
     bench.sets(SB, 300)
     bench.plan((SB,), engine='gsi')
     both = ('--gsi', repos['gsi'], '--ttcalx', repos['ttcalx'])
+    for applied, ignored in (((), 'known_bad_baselines, line_channels'), (('line_channels', 'realtime_flags'), 'known_bad_baselines')):
+        monkeypatch.setattr(ES, 'FLAGS_APPLIED', {k: k in applied for k in ES.FLAGS_APPLIED})
+        assert bench.run(*both, source=False) == REFUSED                         # it would ignore a flag without a word
+        assert bench.archive('REFUSED.json')['reason'].endswith(f': {ignored}')
+    monkeypatch.setattr(ES, 'FLAGS_APPLIED', {'line_channels': True, 'known_bad_baselines': True, 'realtime_flags': False})
     assert bench.run(source=False) == 1 and bench.run(*both) == 1                # no checkouts; the stand-in for a real plan
     assert bench.run(*both, source=False) == 0
     out, rec = bench.attempt()

@@ -18,6 +18,10 @@ PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast':
 # Parts of the engine that stay off until Gregg turns them on.
 SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': False}
 
+# Which of the plan's flags before the peel the pinned engine applies, and records in its provenance.json: set together with the
+# commits. The step refuses to start the engine for a plan with a flag that it would ignore.
+FLAGS_APPLIED = {'line_channels': False, 'known_bad_baselines': False, 'realtime_flags': False}
+
 # Production's Phase 1 Sun limits (ORCA orca/utils/sun_cut.py): highest altitude of the Sun at a set's start, in degrees.
 SUN_MAX_ALT_RISING_DEG = -12.0
 SUN_MAX_ALT_SETTING_DEG = -18.0

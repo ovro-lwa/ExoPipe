@@ -17,6 +17,7 @@ The engine makes no choice of its own: its configuration is its own template wit
 - Copies and moves by the engine's worker are v2's safe ones (engine_sitecustomize).
 - GPU: one of this node's, by PCI bus number from the site file (GPU_PCI_BUS), under the lock that the other GPU programs take
   (GPU_LOCKS); a node that shows fewer GPUs than the site file names is an error, and a GPU in use without its lock is not taken.
+- Afterwards nothing of the engine is left on the node: no process, no folder, none of its files in /dev/shm.
 
 Exit status: 0 = the engine ended without an error (engine_run.json in the attempt's folder, for the gate); 3
 (exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 1 = the attempt failed and may be tried again."""
@@ -29,6 +30,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -51,7 +53,11 @@ STEP = 'GPU engine'
 ATTEMPTS_DIR = '_engine_attempts'
 RUN_RECORD = 'engine_run.json'
 COPY_THREADS = 2
-SHM_ROOT = f'/dev/shm/exopipe_engine_{os.getuid()}'      # the engine unpacks its sets here, in memory
+DEV_SHM = '/dev/shm'
+SHM_ROOT = f'{DEV_SHM}/exopipe_engine_{os.getuid()}'     # the engine unpacks its sets here, in memory
+# What the engine puts into /dev/shm itself, each name with the number of the process that owns it: the slots of its sets, its
+# memory reservation, the GPU flagger's buffers, and the imager's blocks. It removes them only when it ends by itself.
+SHM_NAMES = re.compile(r'(?:gsi3_mem_\d+_|gsi3_|gsi_aof_|ttcalx_)(\d+)(?:[_.].*)?')
 PR_SET_CHILD_SUBREAPER = 36          # linux/prctl.h
 logger = logging.getLogger('engine_step')
 
@@ -83,6 +89,9 @@ def check_settings(plan):
     on = [k for k, v in plan['engine']['switches'].items() if v]
     if on:
         raise SubbandRefusal(f'{", ".join(on)} is switched on in the plan; the engine step cannot switch it on yet', step=STEP)
+    ignored = sorted(k for k, v in plan['flags_before_peel'].items() if v and not engine_settings.FLAGS_APPLIED.get(k))
+    if ignored and plan['engine']['name'] != 'standin':
+        raise SubbandRefusal(f'the pinned engine does not apply the plan\'s flags before the peel: {", ".join(ignored)}', step=STEP)
     if not plan['antennas']['bad_correlator_numbers']:
         raise SubbandRefusal('the plan lists no bad antenna: the engine would look them up itself', step=STEP)
 
@@ -114,8 +123,9 @@ def check_placed(plan, work):
 
 
 def stage_sets(plan, work):
-    """The sets as the engine will read them: tar files where they are, plain folders as checked copies in <work>/sets."""
-    files = plan['sets']['files']
+    """The sets as the engine will read them: tar files where they are, plain folders as checked copies in <work>/sets. An
+    archived set's real-time flags (flagmeta.bin) lie beside the set in both cases: that is where the engine looks for them."""
+    files, flags = plan['sets']['files'], []
     if plan['sets']['archived']:
         flags = [night_plan.flagmeta_path(f) for f in files]
         cut = [f for f in flags if os.path.getsize(f) != engine_settings.FLAGMETA_BYTES]
@@ -132,7 +142,7 @@ def stage_sets(plan, work):
     if free < 1.1 * one * len(plain):
         raise AttemptFailed(f'{folder}: {free / 1e9:.0f} GB free, {1.1 * one * len(plain) / 1e9:.0f} GB needed for {len(plain)} sets')
     with concurrent.futures.ThreadPoolExecutor(COPY_THREADS) as pool:
-        list(pool.map(lambda f: checked_copy(f, os.path.join(folder, os.path.basename(f))), plain))
+        list(pool.map(lambda f: checked_copy(f, os.path.join(folder, os.path.basename(f))), plain + flags))
     return [os.path.join(folder, os.path.basename(f)) if f.endswith('.ms') else f for f in files]
 
 
@@ -229,6 +239,17 @@ def visible_gpus():
     return {bus: (int(i), int(used)) for i, bus, used in rows}
 
 
+def pass_on(locks):
+    """Lets the engine inherit this process's open lock files: should this step be killed outright, the GPU stays locked until
+    the engine has ended too."""
+    files = {(s.st_dev, s.st_ino) for s in map(os.stat, locks)}
+    for fd in map(int, os.listdir('/proc/self/fd')):
+        with contextlib.suppress(OSError):                       # the listing's own descriptor is closed by now
+            s = os.fstat(fd)
+            if (s.st_dev, s.st_ino) in files:
+                os.set_inheritable(fd, True)
+
+
 @contextlib.contextmanager
 def one_gpu(wait_s, pause_s=10.0):
     """The index of a free GPU of this node, held under its lock; waits up to wait_s seconds for one."""
@@ -243,10 +264,12 @@ def one_gpu(wait_s, pause_s=10.0):
         for gpu, bus in sorted(named.items()):
             with contextlib.ExitStack() as held:
                 try:
-                    held.enter_context(flow.hold_locks(flow.required_gpu_locks(gpu, STEP), 0))
+                    locks = flow.required_gpu_locks(gpu, STEP)
+                    held.enter_context(flow.hold_locks(locks, 0))
                 except flow.Refusal as e:
                     why.append(str(e))
                     continue
+                pass_on(locks)
                 shown = visible_gpus()
                 lost = sorted(set(named.values()) - set(shown))
                 if lost:
@@ -294,23 +317,57 @@ def end_descendants(term_s=20.0, kill_s=10.0):
     raise AttemptFailed(f'processes {descendants()} of the engine did not end')
 
 
+def clear_shared_memory():
+    """Removes this user's engine files in /dev/shm whose process has ended (the engine's own rule at its start, which covers
+    the slots only): one that was stopped leaves them, tens of GB of memory. Files of a running engine stay."""
+    for name in os.listdir(DEV_SHM):
+        m, path = SHM_NAMES.fullmatch(name), os.path.join(DEV_SHM, name)
+        with contextlib.suppress(FileNotFoundError):             # another engine's start removed it
+            if m and os.lstat(path).st_uid == os.getuid() and not os.path.exists(f'/proc/{m.group(1)}'):
+                logger.info(f'removing {path}, left by process {m.group(1)}')
+                shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
+
+
 def run_engine(cmd, env, log, timeout_s):
-    """Runs the engine, output to log; returns its exit status. Nothing it started outlives this call; should this process be
-    killed outright, the engine keeps the locks of the attempt's folders, so nobody removes them under it."""
+    """Runs the engine, output to log; returns its exit status. Nothing it started outlives this call, and its files in /dev/shm
+    go too; should this process be killed outright, the engine keeps the locks of the GPU and of the attempt's folders."""
     if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
         raise AttemptFailed(f'prctl: {os.strerror(ctypes.get_errno())}')          # orphans of the engine become our children
+    clear_shared_memory()
     with open(log, 'w') as f:
         p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
-                             close_fds=False)                                      # only own_folder's locks are inheritable
+                             close_fds=False)                                      # inheritable: the locks, nothing else
     try:
         return p.wait(timeout_s)
     except subprocess.TimeoutExpired:
         raise AttemptFailed(f'the engine did not end within {timeout_s} s (log {log})')
     finally:
         end_descendants()
+        clear_shared_memory()
 
 
 # ---- one attempt ---------------------------------------------------------------------------------------------------------
+def night_labels(night):
+    """(LST, date, run label) of a night_plan.json: its own, which must be the names of its folders. A copy that lies elsewhere
+    would otherwise have its records written under another hour."""
+    with open(night) as f:
+        own = json.load(f)
+    own, names = [own[k] for k in ('lst', 'date', 'run_label')], os.path.abspath(night).split(os.sep)[-4:-1]
+    if own != names:
+        raise AttemptFailed(f'{night} is the plan of {" ".join(own)}, not of its folder')
+    return own
+
+
+def refuse(archive, record, e):
+    """Writes REFUSED.json for the attempt; returns the exit status: refused, or failed when the record could not be written."""
+    logger.error(f"{record['subband']}: REFUSED ({e.step}): {e}")
+    _, failed = exclusions.write_refusal_record([archive], dict(record, status='refused', kind='gate', step=e.step, reason=str(e), time_utc=_now(),
+                                                                exit_code=REFUSED_EXIT_CODE, previous=exclusions.previous_refusal([archive])))
+    if failed:
+        logger.error(f'refusal record not written: {failed}')
+    return 1 if failed else REFUSED_EXIT_CODE
+
+
 def production_root(out_root):
     """The production archive of Phase 1 if out_root is, holds or lies in it, else None: no place for the stand-in."""
     from exopipe.phase3.config import CFG
@@ -382,7 +439,11 @@ def main(argv=None):
     if a.standin_source and production_root(a.out):
         logger.error(f'the stand-in engine never writes into the production archive {production_root(a.out)}')
         return 1
-    lst, date, run_label = os.path.abspath(a.night).split(os.sep)[-4:-1]
+    try:
+        lst, date, run_label = night_labels(a.night)
+    except (AttemptFailed, OSError, ValueError, KeyError) as e:
+        logger.error(f'no attempt: {type(e).__name__}: {e}')
+        return 1
     archive = os.path.join(a.out, lst, date, run_label, a.subband)
     record = {'attempt_id': exclusions.new_attempt_id(), 'subband': a.subband, 'stage': 'engine', 'run_label': run_label, 'lst': lst,
               'obs_date': date, 'host': socket.gethostname(), 'slurm_job_id': os.environ.get('SLURM_JOB_ID'), 'time_utc': _now()}
@@ -393,10 +454,7 @@ def main(argv=None):
     try:
         run_attempt(a.night, a.subband, a.out, a.work_root, record['attempt_id'], a.gsi, a.ttcalx, a.standin_source, a.gpu_wait_s)
     except SubbandRefusal as e:
-        logger.error(f'{a.subband}: REFUSED ({e.step}): {e}')
-        exclusions.write_refusal_record([archive], dict(record, status='refused', kind='gate', step=e.step, reason=str(e), time_utc=_now(),
-                                                        exit_code=REFUSED_EXIT_CODE, previous=exclusions.previous_refusal([archive])))
-        return REFUSED_EXIT_CODE
+        return refuse(archive, record, e)
     except Exception:
         logger.exception(f'{a.subband}: the attempt failed')
         return 1
