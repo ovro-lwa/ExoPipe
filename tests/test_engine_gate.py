@@ -138,6 +138,18 @@ def bench(tmp_path, monkeypatch):
     return b
 
 
+def test_the_engine_step_calls_the_gate(bench):
+    """--gate: one command from the plan to the archive, or to the gate's refusal; without an engine that ended well, no gate"""
+    assert bench.run('--gate') == 0
+    done = bench.archive('COMPLETED.json')
+    assert done['attempt_id'] == bench.archive('ATTEMPT.json')['attempt_id'] and bench.attempts() == []
+    bench.source = shutil.copytree(bench.source, os.path.join(bench.tmp, 'less', *bench.source.split(os.sep)[-4:]))
+    os.remove(glob.glob(f'{bench.source}/V/deep/*')[0])
+    assert bench.run('--gate') == REFUSED and bench.archive('REFUSED.json')['step'] == 'engine gate'
+    bench.fake('sys.exit(1)')
+    assert bench.run('--gate') == 1
+
+
 def test_a_sound_attempt_becomes_the_archive_s(bench):
     bench.provenance(lambda p: p['peeled_sources']['per_snapshot'].update({'sky:Cas A': {'selected': 12, 'subtracted': 11}}))
     made, name = {k: v for k, v in tree(bench.made()).items() if '.fits' in k}, os.path.basename(bench.attempt()[0])

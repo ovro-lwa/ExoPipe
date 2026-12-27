@@ -669,6 +669,8 @@ class Pass:
         self.code = code
         self.user = getpass.getuser()
         self.live = {}
+        self.hours = {}             # the hours in flight and waiting, as this pass has them (tick)
+        self.gpu_jobs = None        # {host: live GPU jobs of the front ends}, counted at first need (front.gpu_node)
         self.actions = []
         self.out = out or (lambda s: print(s, flush=True))
         self.changed = set()
@@ -1758,7 +1760,7 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
         ps.out('squeue failed: no hour is advanced or submitted in this pass')
         _save(ps, hours, applied)
         return ps
-    ps.live = live
+    ps.live, ps.hours = live, hours
     account(ps, hours)
     for h in [x for x in hours.values() if x['state'] == 'accounting']:
         settle(ps, h)
