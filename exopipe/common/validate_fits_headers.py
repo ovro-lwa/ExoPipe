@@ -556,6 +556,7 @@ def correct_interval_headers(work_dir, logger_in=None, subband_src_map=None,
         Re-copy V beams even when already set (repair mode).
     """
     from exopipe.common import phase2_config as cfg
+    from exopipe.common.imaged_subbands import IMAGED_SUBBANDS
 
     log = logger_in or logger
 
@@ -570,7 +571,7 @@ def correct_interval_headers(work_dir, logger_in=None, subband_src_map=None,
     # Collect all 10-min start times per subband for cross-check
     cross_subband = {}  # {interval_index: {subband: start_time_mjd}}
 
-    for subband in cfg.ALL_SUBBANDS:
+    for subband in IMAGED_SUBBANDS:
         nv = p1_nvalid.get(subband)
         for pol in ['I', 'V']:
             # --- 10-min images (also yields the interval solution) ---
@@ -629,9 +630,10 @@ def _correct_v_beam(work_dir, log, force=False):
     the old version copied from an arbitrary I variant).
     """
     from exopipe.common import phase2_config as cfg
+    from exopipe.common.imaged_subbands import IMAGED_SUBBANDS
 
     n_fixed = 0
-    for subband in cfg.ALL_SUBBANDS:
+    for subband in IMAGED_SUBBANDS:
         for cat in ['deep', '10min']:
             i_dir = os.path.join(work_dir, subband, 'I', cat)
             v_dir = os.path.join(work_dir, subband, 'V', cat)
@@ -715,9 +717,10 @@ def _correct_frequency_headers(work_dir, log):
     Applies to both raw and dewarped images.
     """
     from exopipe.common import phase2_config as cfg
+    from exopipe.common.imaged_subbands import IMAGED_SUBBANDS
 
     n_fixed = 0
-    for subband in cfg.ALL_SUBBANDS:
+    for subband in IMAGED_SUBBANDS:
         freq_info = cfg.SUBBAND_FREQ_HZ.get(subband)
         if not freq_info:
             continue
@@ -983,13 +986,14 @@ def _standardize_filenames(work_dir, log):
     Reads DURATION from the corrected headers. Writes a rename mapping file.
     """
     from exopipe.common import phase2_config as cfg
+    from exopipe.common.imaged_subbands import IMAGED_SUBBANDS
 
     log.info("\n--- Filename Standardization ---")
 
     renames = []
     n_renamed = 0
 
-    for subband in cfg.ALL_SUBBANDS:
+    for subband in IMAGED_SUBBANDS:
         for pol in ['I', 'V']:
             for cat in ['deep', 'diffuse', '10min', 'snapshots']:
                 img_dir = os.path.join(work_dir, subband, pol, cat)
@@ -1434,6 +1438,7 @@ def audit_phase1(lst, date, run_dir=None, logger_in=None):
     dict with keys: 'reports', 'cross_checks', 'summary'
     """
     from exopipe.common import phase2_config as cfg
+    from exopipe.common.imaged_subbands import IMAGED_SUBBANDS
     from astropy.time import Time
 
     log = logger_in or logger
@@ -1457,7 +1462,7 @@ def audit_phase1(lst, date, run_dir=None, logger_in=None):
     all_reports = []
     file_metadata = []  # for cross-file checks
 
-    for subband in cfg.ALL_SUBBANDS:
+    for subband in IMAGED_SUBBANDS:
         for pol in ['I', 'V']:
             for cat in ['deep', 'diffuse', '10min']:
                 img_dir = os.path.join(run_dir, subband, pol, cat)

@@ -77,10 +77,15 @@ def test_every_command_has_the_archived_grid(subband):
 
 
 def test_the_subbands_are_the_15_of_the_configuration():
-    assert set(image_grid.GRID) == set(ARCHIVE) == set(phase2_config.ALL_SUBBANDS) and len(ARCHIVE) == 15
+    assert set(image_grid.GRID) - {'13MHz'} == set(ARCHIVE) == set(phase2_config.ALL_SUBBANDS) and len(ARCHIVE) == 15
 
 
-@pytest.mark.parametrize('subband', ['13MHz', '60MHz', '18', '', None])
+def test_13mhz_has_the_grid_of_18mhz():
+    """No archived CPU image has 13 MHz; the size is that of production's GPU images (LST 00h, 2026-12-26: 1508 pixels, 0.0767 deg)"""
+    assert image_grid.GRID['13MHz'] == image_grid.GRID['18MHz'] == (1507, 0.0767)
+
+
+@pytest.mark.parametrize('subband', ['12MHz', '60MHz', '18', '', None])
 def test_a_subband_without_a_grid_is_refused(subband):
     builders = [lambda: image_grid.grid_args(config.SNAPSHOT_PARAMS['args'], subband)]
     builders += [lambda s=s: hour_v_step.imaging_args(s, subband) for s in config.IMAGING_STEPS]
@@ -98,7 +103,8 @@ def test_arguments_without_one_grid_are_an_error(args):
 
 
 def test_the_grids_are_those_phase2_is_written_for():
-    for subband, (npix, scale) in image_grid.GRID.items():
+    for subband in phase2_config.ALL_SUBBANDS:
+        npix, scale = image_grid.GRID[subband]
         p = phase2_config.NEW_IMAGE_PARAMS[phase2_config.SUBBAND_TO_BAND[subband]]
         assert (npix, scale) == (p['npix'], p['cdelt_deg']), subband
 

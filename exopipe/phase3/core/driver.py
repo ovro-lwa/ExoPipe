@@ -69,6 +69,7 @@ while sinfo does not list the partitions: partitions_refusal); the service that 
 import datetime
 import fcntl
 import getpass
+import glob
 import json
 import os
 import re
@@ -1104,6 +1105,28 @@ def unit_subbands(outcome):
 UNIT_DONE = ('done', 'skipped-valid')       # a unit that ended with its output (skipped-valid: done by an earlier attempt)
 
 
+def imaged_only_done(h):
+    """The subbands without a search (imaged_subbands.IMAGED_ONLY: 13 MHz) whose raw data went through the pipeline: their Phase 1
+    stage of this hour's front end ended done (images in the archive), Phase 2 was copied out and verified, and Phase 2 took
+    them: the run holds their hour images in Stokes I and V. Phase 2 can leave a subband out with no more than a line in its
+    log (an incomplete Phase 1 attempt); an excluded one is renamed <subband>.excluded and is in excluded_subbands.csv."""
+    from exopipe.common.imaged_subbands import IMAGED_ONLY
+    f, run = h.get('front') or {}, h.get('phase2_run')
+    if f.get('outcome') != 'done' or not run or not os.path.isdir(run):
+        return ()
+    path = os.path.join(run, 'excluded_subbands.csv')
+    excluded = set()
+    if os.path.lexists(path):
+        with open(path) as fh:
+            excluded = {line.split(',')[0] for line in fh}
+
+    def taken(sb):
+        return all(any(os.path.isfile(i) and os.path.getsize(i) > 0
+                       for i in glob.glob(os.path.join(run, sb, s, 'deep', f'{sb}-{s}-*.fits'))) for s in 'IV')
+    return tuple(sb for sb in IMAGED_ONLY
+                 if (f.get('stages') or {}).get(f'p1.{sb}') == 'done' and sb not in excluded and taken(sb))
+
+
 def retention_subbands(j, h, rec):
     """(subbands, None) of the hour whose raw data went through the pipeline BY EVIDENCE, or (None, why there are none).
     Fails closed: no record unless
@@ -1115,7 +1138,8 @@ def retention_subbands(j, h, rec):
     A subband is recorded when, in every evidence step, it has at least one unit and every unit of it ended done or
     skipped-valid (a no-input, refused or planned unit, or a subband the step did not name, is not recorded), it is a
     science subband (instrument.ALL_SUBBANDS), and no refused cell of the item names it (its subband, its band's members,
-    Full: all); a refused cell naming no subband or band gives no record at all."""
+    Full: all); a refused cell naming no subband or band gives no record at all. 13 MHz, which no chain step works on, is
+    added to a record on the front end's evidence (imaged_only_done)."""
     from exopipe.phase3.core import cells
     cfg = _cfg()
     allsb = tuple(cfg.instrument.ALL_SUBBANDS)
@@ -1157,7 +1181,7 @@ def retention_subbands(j, h, rec):
             return None, f'refused cell {c.get("cell")!r} names no subband or band'
         refused |= named
     keep = tuple(sb for sb in allsb if sb in (done or set()) and sb not in refused)
-    return (keep, None) if keep else (None, 'no science subband has done units in every evidence step')
+    return (imaged_only_done(h) + keep, None) if keep else (None, 'no science subband has done units in every evidence step')
 
 
 def retention_argv(ps, j, h, rec):
