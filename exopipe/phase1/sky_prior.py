@@ -8,9 +8,12 @@ per hour (by the imager, which records both in the header); the zero level is se
            --start 2025-01-10T07:32:43 --end 2025-01-10T08:32:25 --out prior_07h_73MHz.npz
 
 INPUT.  The maps of the m-mode pipeline 1.13 (nighttime, 190 h, large scales filled, positions corrected to VLSSr): HEALPix
-nside 2048, equatorial, K.  Below 36 MHz the 36 MHz map is scaled per pixel with the spectral index between the LWA1 surveys
-at 35 and 45 MHz (both smoothed to 5 deg first, index limited to -3.2 ... -2.0); the same index formula (38 MHz and the first
-survey at or above the image frequency) takes a same-band map from its own mean frequency to the image's.
+nside 2048, equatorial, K.  From the map's mean frequency to the image's, each pixel is multiplied by the ratio of the Low
+Frequency Sky Model (Dowell et al. 2017, 3-deg component maps) at the two frequencies, as Phase 3's large-scale step scales its
+survey.  This matters below 36 MHz.  Measured against the multi-night dirty stacks of 24 LST hours (Robust -0.75, 4 deg
+smoothing), the scaled map leaves a median of 0.17, 0.19, 0.17 and 0.13 of the data's rms at 18, 23, 27 and 32 MHz; a spectral
+index per pixel between the LWA1 surveys at 35 and 45 MHz left 0.57, 0.43, 0.28 and 0.19.  The spectral index is at most -1.5:
+below 22 MHz the model is negative in Cygnus X, where this limit fits the stacks best.
 
 STEPS. Phase 1 peels seven sources from the visibilities (beam_response.SOURCES), so in the map each is replaced, within 1
 deg, by a plane fitted to the ring 1.5-3 deg around it: the map holds only residues of them. A larger disc takes real
@@ -23,7 +26,7 @@ that beam is below 0.1 are outside the sky mask.
 OUTPUT. <out>.npz, the file of ttcalx_imager.largescale.Prior: map [Jy/pixel, as the array sees it], unit_K (the same for a
 sky of 1 K everywhere, for the fitted constant), sky (mask), meta (JSON: grid, field center, frequency, map, everything
 above). The imager refuses a file made for another grid, field center or frequency (image_frequency). meta names the map and
-the two surveys with their sha256; with the expected checksums given, any other file is refused. A missing map, an unreadable
+the sky model's two files with their sha256; with the expected checksums given, any other file is refused. A missing map, an unreadable
 map or one with blank pixels inside the sky mask is refused here; no other map is ever used in its place. No Lustre file is
 memory-mapped."""
 import argparse
@@ -41,13 +44,13 @@ from exopipe.phase1.beam_response import SOURCES as PEELED
 
 MAP_DIR = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'      # a copy that does not change; README.md and SHA256SUMS there
 MAP_NAME = '{band}-AB-053-clean-map-v4-auto-astrom.fits'
-LFSS = '/lustre/gh/main/catalogs/lwa1_lfss/healpix/healpix-all-sky-rav-rsclean-map-{mhz}.fits'      # LWA1 surveys, nside 256, K
+MODEL_DIR = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'                      # Low Frequency Sky Model, equatorial HEALPix nside 256, K
+MODEL_FILES = ('lfsm_component_maps_3.0deg.dat', 'lfsm_components.dat')    # maps (a column per component); frequency, scale, weights
 LOWEST_MAP_MHZ = 36                                        # decision 1: below this band, its map is scaled
 LOWEST_BAND_MHZ = 18                                       # the recipe was tested at 18-82 MHz; 13 MHz is refused until it is measured there
 MAP_BANDS = (36, 41, 46, 50, 55, 59, 64, 69, 73, 78, 82)
-LFSS_UP = (40, 45, 50, 60, 70, 74, 80)
-INDEX_FWHM_DEG, INDEX_LIMITS = 5.0, (-3.2, -2.0)
 PEELED_DISC_DEG, PEELED_RING_DEG = 1.0, (1.5, 3.0)         # around each peeled source (beam_response.SOURCES)
+INDEX_MAX = -1.5                                           # of the scaling from the map's frequency to the image's, per pixel
 BEAM_TIMES, BEAM_MIN, BEAM_STEP_PX = 7, 0.1, 4
 OVRO_DEC = '37d12m57.057s'                                 # orca's field center: <LST>h30m00s at the array's latitude
 K_B, C_LIGHT = 1.380649e-23, 2.99792458e8
@@ -75,11 +78,9 @@ def image_frequency(first_channel_hz, last_channel_hz):
     return 0.5 * (float(first_channel_hz) + float(last_channel_hz))
 
 
-def read_healpix(path, inputs=None, sha256=None):
-    """(map [float64], header) of a HEALPix table in RING order, equatorial.  inputs: list that gets the file's path and
-    sha256.  sha256: {file name: checksum}; a file that is not in it or differs is refused.  The bytes that are hashed are
-    the bytes that are read."""
-    from astropy.io import fits
+def read_bytes(path, inputs=None, sha256=None):
+    """The bytes of a file.  inputs: list that gets the file's path and sha256.  sha256: {file name: checksum}; a file that is
+    not in it or differs is refused.  The bytes that are hashed are the bytes that are read."""
     if not os.path.isfile(path):
         raise Refused(f'no map {path}')
     with open(path, 'rb') as f:
@@ -89,22 +90,22 @@ def read_healpix(path, inputs=None, sha256=None):
         raise Refused(f'{path}: sha256 {got}, expected {sha256.get(name, "none: the file is not listed")}')
     if inputs is not None:
         inputs.append(dict(path=path, sha256=got))
-    with fits.open(io.BytesIO(raw), memmap=False) as h:
+    return raw
+
+
+def read_healpix(path, **read):
+    """(map [float64], header) of a HEALPix table in RING order, equatorial.  read: inputs and sha256 of read_bytes."""
+    from astropy.io import fits
+    with fits.open(io.BytesIO(read_bytes(path, **read)), memmap=False) as h:
         hdr, v = h[1].header.copy(), np.asarray(h[1].data.field(0), dtype=np.float64).ravel()
     if str(hdr.get('ORDERING', 'RING')).strip().upper() != 'RING' or str(hdr.get('COORDSYS', 'C')).strip().upper() not in ('C', 'EQ', 'ICRS'):
         raise Refused(f'{path}: ORDERING {hdr.get("ORDERING")}, COORDSYS {hdr.get("COORDSYS")}; expected RING, equatorial')
     return v, hdr
 
 
-def survey_pair(freq_hz, map_hz):
-    """The two LWA1 surveys [MHz] whose ratio gives the spectral index from the map's frequency to the image's."""
-    return (38, next((f for f in LFSS_UP if f >= freq_hz / 1e6), LFSS_UP[-1])) if freq_hz >= map_hz else (35, 45)
-
-
-def input_files(band, freq_hz, map_dir=MAP_DIR, survey=LFSS):
-    """Paths of the files build() reads for a band and image frequency, for the night plan: the map, then the two surveys."""
-    mb = map_band(band)
-    return [os.path.join(map_dir, MAP_NAME.format(band=mb))] + [survey.format(mhz=f) for f in survey_pair(freq_hz, map_mean_hz(mb))]
+def input_files(band, map_dir=MAP_DIR, model_dir=MODEL_DIR):
+    """Paths of the files build() reads for a band, for the night plan: the map, then the sky model's two files."""
+    return [os.path.join(map_dir, MAP_NAME.format(band=map_band(band)))] + [os.path.join(model_dir, f) for f in MODEL_FILES]
 
 
 def read_sums(paths):
@@ -116,20 +117,26 @@ def read_sums(paths):
     return out
 
 
-def spectral_index(freq_hz, map_hz, survey=LFSS, **read):
-    """(index per pixel at nside 256, the two survey frequencies in MHz): log ratio of two LWA1 surveys smoothed to the same
-    resolution."""
-    import healpy as hp
-    lo, hi = survey_pair(freq_hz, map_hz)
+def frequency_factor(freq_hz, map_hz, model_dir=MODEL_DIR, **read):
+    """Ratio of the sky model at freq_hz to the sky model at map_hz per pixel (RING order, equatorial).  The model at a
+    frequency: the component maps summed with weights interpolated over log frequency (cubic), times a scale (a power law
+    between the table's frequencies), as phase3/lib/hybrid/recon._lfsm.  Where the spectral index is above INDEX_MAX or the
+    model at freq_hz is not positive, the index is INDEX_MAX."""
+    from scipy.interpolate import interp1d
+    maps, table = (read_bytes(os.path.join(model_dir, f), **read).decode() for f in MODEL_FILES)
+    rows = np.array([[float(v) for v in ln.split()] for ln in table.splitlines() if ln.strip() and not ln.startswith('#')])
+    maps = np.fromstring(maps, sep=' ').reshape(-1, rows.shape[1] - 2); x = np.log(rows[:, 0])
 
-    def to_common(f):
-        m, _ = read_healpix(survey.format(mhz=f), **read); ok = np.isfinite(m) & (m > 0)
-        k = np.radians(np.sqrt(max(INDEX_FWHM_DEG ** 2 - (4.7 * 35.0 / f) ** 2, 0.01)))          # the survey's own beam
-        a, w = hp.smoothing(np.where(ok, m, 0.0), fwhm=k), hp.smoothing(ok.astype(float), fwhm=k)
-        return np.where(w > 0.5, a / np.where(w > 0, w, 1), np.nan)
-    a, b = to_common(lo), to_common(hi); ok = np.isfinite(a) & np.isfinite(b) & (a > 0) & (b > 0)
-    beta = np.full(a.shape, -2.5); beta[ok] = np.clip(np.log(b[ok] / a[ok]) / np.log(hi / lo), *INDEX_LIMITS)
-    return beta, (lo, hi)
+    def model(f_hz):
+        y = np.log(f_hz / 1e6)
+        return np.exp(interp1d(x, np.log(rows[:, 1]), kind='slinear')(y)) * (maps @ interp1d(x, rows[:, 2:], kind='cubic', axis=0)(y))
+    at_map, limit = model(map_hz), (freq_hz / map_hz) ** INDEX_MAX
+    if not at_map.min() > 0:
+        raise Refused(f'{model_dir}: the sky model has no positive brightness everywhere at {map_hz / 1e6:.2f} MHz')
+    k = model(freq_hz) / at_map
+    if not np.isfinite(k).all():
+        raise Refused(f'{model_dir}: the sky model has blank pixels at {freq_hz / 1e6:.2f} MHz')
+    return np.maximum(k, limit) if freq_hz < map_hz else np.minimum(k, limit)
 
 
 def pixel_sky(size, scale_deg, ra_deg, dec_deg):
@@ -175,9 +182,9 @@ def hour_beam(beam, ra, dec, n, times_iso, freq_hz):
     return np.where(np.isfinite(n), map_coordinates(c, g, order=1, mode='nearest'), 0.0)
 
 
-def build(band, size, scale_deg, ra_deg, dec_deg, freq_hz, start, end, map_dir=MAP_DIR, survey=LFSS, beam=None, log=print, sha256=None):
+def build(band, size, scale_deg, ra_deg, dec_deg, freq_hz, start, end, map_dir=MAP_DIR, model_dir=MODEL_DIR, beam=None, log=print, sha256=None):
     """dict(map, unit_K, sky, meta) of one band-hour (see OUTPUT above).  start, end: UTC of the first and last integration.
-    sha256: {file name: checksum} of the map and the two surveys (input_files); given, any other file is refused."""
+    sha256: {file name: checksum} of the map and the sky model's files (input_files); given, any other file is refused."""
     import healpy as hp
     from astropy.time import Time, TimeDelta
     t0 = time.time(); say = lambda *a: log(f'[{time.time() - t0:5.1f} s]', *a)
@@ -187,12 +194,12 @@ def build(band, size, scale_deg, ra_deg, dec_deg, freq_hz, start, end, map_dir=M
     mb = map_band(band); path = os.path.join(map_dir, MAP_NAME.format(band=mb))
     read = dict(inputs=[], sha256=sha256)
     T, hdr = read_healpix(path, **read); map_hz = map_mean_hz(mb); say(f'{path}: nside {hp.npix2nside(T.size)}, {map_hz / 1e6:.4f} MHz')
-    beta, lohi = spectral_index(freq_hz, map_hz, survey, **read)
+    factor = frequency_factor(freq_hz, map_hz, model_dir, **read)
     T, peeled = without_peeled_sources(T); say('peeled sources replaced by planes')
     ra, dec, n = pixel_sky(size, scale_deg, ra_deg % 360.0, dec_deg); fin = np.isfinite(n)
-    K = np.zeros((size, size)); ix = np.zeros((size, size))
-    K[fin] = hp.get_interp_val(T, ra[fin], dec[fin], lonlat=True); ix[fin] = hp.get_interp_val(beta, ra[fin], dec[fin], lonlat=True)
-    K *= (freq_hz / map_hz) ** ix; say('map at the image\'s pixels')
+    K = np.zeros((size, size)); k = np.zeros((size, size))
+    K[fin] = hp.get_interp_val(T, ra[fin], dec[fin], lonlat=True); k[fin] = hp.get_interp_val(factor, ra[fin], dec[fin], lonlat=True)
+    K *= k; say('map at the image\'s pixels')
     if beam is None:
         from exopipe.phase2.extractor_pb_75 import BEAM_PATH, BeamModel
         beam = BeamModel(BEAM_PATH)
@@ -206,7 +213,8 @@ def build(band, size, scale_deg, ra_deg, dec_deg, freq_hz, start, end, map_dir=M
     unit = np.where(sky, 2 * K_B * (freq_hz / C_LIGHT) ** 2 * np.radians(scale_deg) ** 2 / 1e-26 * pb / np.where(fin, n, 1.0), 0.0)
     meta = dict(map=os.path.basename(path), map_path=path, inputs=read['inputs'], map_source=str(hdr.get('ASTRSDIR', '')), map_freq_hz=map_hz, band=str(band),
                 scale_deg=float(scale_deg), ra_deg=float(ra_deg % 360.0), dec_deg=float(dec_deg), freq_hz=float(freq_hz),
-                index_surveys_MHz=list(lohi), index_median=float(np.median(ix[sky])), frequency_factor_median=float(np.median(((freq_hz / map_hz) ** ix)[sky])),
+                frequency_model='Low Frequency Sky Model, 3.0 deg', frequency_factor_median=float(np.median(k[sky])),
+                frequency_factor_range=[float(k[sky].min()), float(k[sky].max())],
                 peeled_sources_replaced_by_plane=peeled, beam=str(getattr(beam, 'path', type(beam).__name__)), beam_times_utc=times, beam_min=BEAM_MIN,
                 total_Jy=float((K * unit)[sky].sum()), sky_pixels=int(sky.sum()), made_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
     say(f'total {meta["total_Jy"]:.0f} Jy as the array sees it, {meta["sky_pixels"]} pixels')
