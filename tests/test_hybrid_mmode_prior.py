@@ -1,0 +1,129 @@
+"""The m-mode map as the prior of the hybrid route's large-scale step (phase3/lib/hybrid/recon.mmode_temperature and the sky_map argument),
+on small synthetic HEALPix maps: the map chosen by frequency, the sources taken out, the scaling, the files on record, refusals, the
+choice of the map.  Runs as a script or under pytest; needs healpy, no archive data."""
+import hashlib
+import os
+import sys
+import tempfile
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from exopipe.common import phase2_config as cfg                                                       # noqa: E402
+from exopipe.phase1 import sky_prior as S                                                             # noqa: E402
+from exopipe.phase1.beam_response import SOURCES                                                      # noqa: E402
+from exopipe.phase3.lib.hybrid import recon as REC                                                    # noqa: E402
+
+NS, BETA = 256, -2.5
+
+
+def world(tmp, bright=1e5):
+    """Maps of the 36 and 46 MHz bands, 1000 K with a bright disc of 0.6 deg at each of the seven sources, a sky model with one
+    spectral index, and the two checksum lists; returns the patches that point sky_prior at them."""
+    import healpy as hp
+    from astropy.io import fits
+    m = np.full(hp.nside2npix(NS), 1000.0)
+    for ra, dec in SOURCES.values():
+        m[hp.query_disc(NS, hp.ang2vec(ra, dec, lonlat=True), np.radians(0.6))] = bright
+    maps, model = os.path.join(tmp, 'maps'), os.path.join(tmp, 'model'); os.makedirs(maps); os.makedirs(model)
+    for b in (36, 46):
+        h = fits.BinTableHDU.from_columns([fits.Column(name='T', format='E', array=m.astype(np.float32), unit='K')])
+        h.header.update(PIXTYPE='HEALPIX', ORDERING='RING', COORDSYS='C', NSIDE=NS)
+        fits.HDUList([fits.PrimaryHDU(), h]).writeto(os.path.join(maps, S.MAP_NAME.format(band=b)))
+    f = np.array([10.0, 22.0, 40.0, 50.0, 60.0, 80.0, 408.0]); c = np.zeros((hp.nside2npix(16), 2)); c[:, 0] = 1.0
+    np.savetxt(os.path.join(model, S.MODEL_FILES[0]), c, fmt='%12.6f')
+    with open(os.path.join(model, S.MODEL_FILES[1]), 'w') as o:
+        o.write(''.join(f'{v} {2000.0 * (v / 38.0) ** BETA!r} 1.0 0.0\n' for v in f))
+    for d in (maps, model):
+        sums = [(hashlib.sha256(open(os.path.join(d, n), 'rb').read()).hexdigest(), n) for n in sorted(os.listdir(d))]
+        with open(os.path.join(d, 'SHA256SUMS'), 'w') as o:
+            o.write(''.join(f'{x}  {n}\n' for x, n in sums))
+    return mock.patch.multiple(S, MAP_DIR=maps, MODEL_DIR=model)
+
+
+def refused(f, word):
+    try:
+        f()
+    except REC.ReconRefusal as e:
+        assert word in str(e), (word, str(e)); return
+    raise AssertionError(f'not refused ({word})')
+
+
+def test_map_for_frequency():
+    """At every subband's own frequency the map that the hourly images start from; between bands the nearest; none below 18 MHz."""
+    for b in cfg.ALL_SUBBANDS:
+        assert S.map_for_frequency(cfg.SUBBAND_FREQ_HZ[b]['center']) == S.map_band(b), b
+    assert [S.map_for_frequency(f * 1e6) for f in (25.0, 40.0, 48.0, 74.0, 90.0)] == [36, 36, 46, 73, 82]
+    try:
+        S.map_for_frequency(cfg.SUBBAND_FREQ_HZ['13MHz']['center'])
+    except S.Refused as e:
+        assert '18 MHz' in str(e)
+    else:
+        raise AssertionError('13 MHz is not refused')
+
+
+def test_temperature_and_peeled_sources():
+    """Only the sources peeled from the stack's nights leave the map; the rest of the sky is scaled by the sky model."""
+    import healpy as hp
+    with tempfile.TemporaryDirectory() as tmp, world(tmp):
+        for f_mhz, band in ((24.87, 36), (48.0, 46)):
+            k = (f_mhz * 1e6 / S.map_mean_hz(band)) ** BETA; REC.READS.clear(); T, rec = REC.mmode_temperature(f_mhz)
+            at = {n: T[hp.ang2pix(NS, ra, dec, lonlat=True)] for n, (ra, dec) in SOURCES.items()}
+            for n, v in at.items():
+                want = 1000.0 if n in ('Cyg A', 'Cas A', 'Vir A') else 1e5
+                assert abs(v / (want * k) - 1) < 1e-3, (f_mhz, n, v, want * k)
+            assert abs(np.median(T) / (1000.0 * k) - 1) < 1e-3 and sorted(rec['peeled']) == ['Cas A', 'Cyg A', 'Vir A']
+            files = [os.path.join(S.MAP_DIR, S.MAP_NAME.format(band=band))] + [os.path.join(S.MODEL_DIR, n) for n in S.MODEL_FILES]
+            assert REC.READS == set(files) and [i['path'] for i in rec['inputs']] == files
+            assert all(i['sha256'] == hashlib.sha256(open(i['path'], 'rb').read()).hexdigest() for i in rec['inputs'])
+            assert rec['sky_T'].startswith(S.MAP_NAME.format(band=band)) and len(rec['sky_T']) <= 68           # card LSPRIOR keeps 68
+        T, rec = REC.mmode_temperature(48.0, peeled=tuple(SOURCES))
+        assert len(rec['peeled']) == 7 and T.max() < 1100.0
+
+
+def test_refusals():
+    """No other map in place of the one asked for: a changed file, a missing one, a band below 18 MHz."""
+    with tempfile.TemporaryDirectory() as tmp, world(tmp):
+        refused(lambda: REC.mmode_temperature(15.68), '18 MHz')
+        refused(lambda: REC.mmode_temperature(75.4), '73-AB')                                           # no such map here
+        with open(os.path.join(S.MODEL_DIR, S.MODEL_FILES[1]), 'a') as o:
+            o.write('# changed\n')
+        REC.READS.clear(); refused(lambda: REC.mmode_temperature(48.0), 'sha256'); assert not REC.READS
+
+
+def test_one_map_per_product():
+    """A wideband, Full or hybrid product names its map, and takes no reconstructions made with two maps; archived records name none."""
+    from astropy.io import fits
+    new, old = dict(sky_map='mmode'), dict(sky_T='LFSS 45 MHz')
+    h = fits.Header(); assert REC.set_sky_map(h, 'x', {'41MHz': new, '46MHz': new}) == 'mmode' and h['LSSKYMAP'] == 'mmode'
+    h = fits.Header(); assert REC.set_sky_map(h, 'x', {'41MHz': old, '46MHz': dict(sky_map='survey'), '50MHz': None}) == 'survey' and not len(h)
+    refused(lambda: REC.set_sky_map(fits.Header(), '18h Green R075', {'41MHz': old, '46MHz': new}), '18h Green R075')
+
+
+def test_choice_of_the_map():
+    """diffuse_prior takes the m-mode map unless asked for the survey, passes on the frequency, and the record names the choice."""
+    import healpy as hp
+    from astropy.io import fits
+    n = 64; T = {'mmode': 1000.0, 'survey': 3000.0}; asked = []
+
+    def fake(name):
+        def f(f_mhz):
+            asked.append((name, round(f_mhz, 3))); return np.full(hp.nside2npix(64), T[name]), dict(sky_T=name)
+        return f
+    h = fits.Header(dict(CTYPE1='RA---SIN', CTYPE2='DEC--SIN', CRVAL1=112.5, CRVAL2=37.2, CRPIX1=n // 2 + 1, CRPIX2=n // 2 + 1, CDELT1=-1.5, CDELT2=1.5,
+                         CTYPE3='FREQ', CRVAL3=47.84e6, CRPIX3=1.0, CDELT3=4.6e6, CUNIT1='deg', CUNIT2='deg', CUNIT3='Hz', PBBMAJ=100.0))
+    with tempfile.TemporaryDirectory() as ind, mock.patch.dict(REC.SKY_MAPS, mmode=fake('mmode'), survey=fake('survey')), \
+            mock.patch.object(REC.PBA, 'chromatic_gain', lambda ph, shape, f, b: (np.ones(shape), None)):
+        for p in ('I_deep_NoTaper_R075_46MHz', 'PB_deep_R075_46MHz'):
+            fits.writeto(os.path.join(ind, f'{p}.fits'), np.ones((1, n, n), np.float32), h)
+        a, sky, horizon, rec = REC.diffuse_prior('46MHz', ind); b, _, _, old = REC.diffuse_prior('46MHz', ind, 50.0, sky_map='survey')
+    assert asked == [('mmode', 47.84), ('survey', 50.0)] and rec['sky_map'] == 'mmode' and old['sky_map'] == 'survey'
+    assert sky.any() and abs(np.median(b[sky] / a[sky]) / (3.0 * (50.0 / 47.84) ** 2) - 1) < 1e-6
+    assert REC.sky_temperature is not REC.mmode_temperature
+
+
+if __name__ == '__main__':
+    for name, f in sorted(globals().items()):
+        if name.startswith('test_'):
+            f(); print('ok', name)

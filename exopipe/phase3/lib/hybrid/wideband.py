@@ -59,7 +59,7 @@ def combine_wideband(lst, scope, v, run_dir):
         ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[b]['center']), float(ph['PBBMAJ']))
         subs.append(dict(band=b, hdr=h, span=s['span'], name=r['product']['prodname'], A=rd(r['product']['path']),
                          C=rd(f'{wd}/{v}_lsrecon_compact_restored.fits'), pbf=pb, pbd=pb / ch, w=1.0 / float(tn) ** 2, thermnoi=float(tn),
-                         thermnoi_source=tsrc, level=r.get('test_large_scale_level') or {}))
+                         thermnoi_source=tsrc, level=r.get('test_large_scale_level') or {}, prior=r.get('prior')))
     for k in WCS_KEYS:
         if len({s['hdr'][k] for s in subs}) != 1:
             raise ReconRefusal(f'{lst} {scope} {v}: subband grids differ in {k} {[s["hdr"][k] for s in subs]} - REFUSING')
@@ -83,6 +83,7 @@ def combine_wideband(lst, scope, v, run_dir):
             h[k] = (h0[k], h0.comments[k])
     h['NCOADD'] = (len(dates), 'distinct nights over the combined subbands'); h['COADDOP'] = ('lsrecon-sbcomb-v1', 'subband lsrecon combination')
     h['LSRECON'] = (True, 'NoTaper large-scale reconstruction (notaper_largescale)')
+    REC.set_sky_map(h, f'{lst} {scope} {v}', {s['band']: s['prior'] for s in subs})
     h['LSWBMETH'] = ('ivw mean of subband lsrecon masters', 'weights 1/THERMNOI^2 per subband')
     h['LSWBSB'] = (','.join(s['band'] for s in subs), 'combined subbands')
     h['LSWBW'] = (','.join(f'{x:.4f}' for x in Wn), 'normalized subband weights')

@@ -73,6 +73,14 @@ def map_band(band):
     return mhz
 
 
+def map_for_frequency(freq_hz):
+    """The band whose filled map starts an image at freq_hz: the map nearest in frequency (at a band's own frequency, map_band)."""
+    from exopipe.common import phase2_config as cfg
+    if freq_hz < cfg.SUBBAND_FREQ_HZ[f'{LOWEST_BAND_MHZ}MHz']['lo']:
+        raise Refused(f'{freq_hz / 1e6:.2f} MHz: the starting map has not been tested below the {LOWEST_BAND_MHZ} MHz band')
+    return min(MAP_BANDS, key=lambda b: abs(map_mean_hz(b) - freq_hz))
+
+
 def image_frequency(first_channel_hz, last_channel_hz):
     """The frequency a starting map is made for and the imager checks: the middle of the image's first and last channel."""
     return 0.5 * (float(first_channel_hz) + float(last_channel_hz))
@@ -149,11 +157,13 @@ def pixel_sky(size, scale_deg, ra_deg, dec_deg):
     return ra, dec, n
 
 
-def without_peeled_sources(sky_K):
-    """The map with each peeled source replaced by a plane fitted to the ring around it; (map, record)."""
+def without_peeled_sources(sky_K, sources=tuple(PEELED)):
+    """The map with each peeled source replaced by a plane fitted to the ring around it; (map, record).  sources: the names (of
+    beam_response.SOURCES) of those peeled from the data that the map is for."""
     import healpy as hp
     out, ns, rec = sky_K.copy(), hp.npix2nside(sky_K.size), {}
-    for name, (ra, dec) in PEELED.items():
+    for name in sources:
+        ra, dec = PEELED[name]
         v = hp.ang2vec(ra, dec, lonlat=True); r1, r2 = PEELED_RING_DEG
         inner = hp.query_disc(ns, v, np.radians(PEELED_DISC_DEG))
         ring = np.setdiff1d(hp.query_disc(ns, v, np.radians(r2)), hp.query_disc(ns, v, np.radians(r1)))
