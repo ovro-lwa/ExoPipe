@@ -384,7 +384,8 @@ def _omitted(note):
 def lists_problem(cat, lst, alone=False):
     """Why the lists of removals in the catalog directory ``cat`` are not those of the build that wrote its rejected.csv; None when they
     are. Each stage of the catalog step records the fingerprint of every file it wrote (LIST_STAGES; <cat>/_records/catalog;
-    record.fingerprint: the sha1 up to 16 MiB): a list, and rejected.csv, must be the file that its stage wrote, and each stage must
+    record.fingerprint: the sha1 up to 16 MiB, above that only size and time - of a larger rejected.csv the bytes are still compared
+    with the run's copy, _Records.step_dir): a list, and rejected.csv, must be the file that its stage wrote, and each stage must
     have begun after the ones before it ended. A rebuild from
     an earlier stage leaves the old rejected.csv in place until the stage build, and its lists are of the new build already; its stage
     ended after build began. Only where no record can say it - the list's stage or build has none - the time of the file does: a list
