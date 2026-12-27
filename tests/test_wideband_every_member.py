@@ -228,9 +228,59 @@ def test_the_aggregation_records_missing_members_before_stacking():
     main = [n for n in ast.parse(src).body if isinstance(n, ast.If) and 'name' in ast.dump(n.test)][-1]
     calls = [ast.dump(s.value) for s in main.body if isinstance(s, (ast.Expr, ast.Assign)) and isinstance(s.value, ast.Call)]
     want = ['record_missing_subbands(args.run_dir, refused)',
-            'run_wideband_stacking(args.run_dir, args.catalog, refused, missing)']
+            'run_wideband_stacking(args.run_dir, None if args.skip_science else args.catalog, refused, missing)']
     pos = [calls.index(ast.dump(ast.parse(w, mode='eval').body)) for w in want]
     assert pos == sorted(pos), want
+
+
+STACKS = ['supersede', 'refused', 'stop', 'missing', 'stacking', 'archive', 'not_formed', 'gather', 'email']
+
+
+@pytest.mark.parametrize('flags, steps, catalog', [
+    ((), STACKS[:4] + ['flux', 'stacking', 'solar', 'targets'] + STACKS[5:], 'c.csv'),
+    (('--skip_science',), STACKS, None)])
+def test_skip_science_leaves_only_the_stacks_the_archive_and_the_report(tmp_path, monkeypatch, flags, steps, catalog):
+    """post_process_science's __main__ block itself, each step it calls recorded instead of run"""
+    import ast
+    from exopipe.phase1 import post_process_science as PPS
+    path = os.path.join(REPO, 'exopipe', 'phase1', 'post_process_science.py')
+    body = ast.parse(open(path, encoding='utf-8').read()).body
+    main = [n for n in body if isinstance(n, ast.If) and 'name' in ast.dump(n.test)][-1]
+    ran, got = [], {}
+
+    def step(name, result=None):
+        return lambda *a, **k: ran.append(name) or got.update({name: a}) or result
+    ns = dict(vars(PPS), __name__='__main__', OUTPUT_CAT_DIR=str(tmp_path / 'catalogs'),
+              supersede_earlier_aggregation=step('supersede'), record_refused_subbands=step('refused', {'18MHz': 'r'}),
+              stop_if_every_subband_refused=step('stop'), record_missing_subbands=step('missing', {'23MHz': 'm'}),
+              run_flux_check=step('flux'), run_wideband_stacking=step('stacking'),
+              solar_system_cutout=types.SimpleNamespace(process_wideband_solar_system=step('solar')),
+              run_wideband_target_photometry=step('targets'), archive_wideband_products=step('archive'),
+              record_superseded_not_formed=step('not_formed'), gather_detections=step('gather'), send_email_report=step('email'))
+    monkeypatch.setattr(sys, 'argv', ['post_process_science', '--run_dir', str(tmp_path), '--catalog', 'c.csv', *flags])
+    before = list(PPS.logger.handlers)
+    try:
+        exec(compile(ast.Module(body=[main], type_ignores=[]), path, 'exec'), ns)
+    finally:
+        for h in [h for h in PPS.logger.handlers if h not in before]:
+            PPS.logger.removeHandler(h)
+            h.close()
+    assert ran == steps, ran
+    assert got['stacking'] == (str(tmp_path), catalog, {'18MHz': 'r'}, {'23MHz': 'm'}), got['stacking']
+    assert got['gather'] == (str(tmp_path), {'18MHz': 'r', '23MHz': 'm'}), got['gather']
+    assert ns['SEARCHED'] is ('--skip_science' not in flags)
+
+
+@pytest.mark.parametrize('searched', [True, False])
+def test_the_report_says_nothing_was_found_only_after_a_search(tmp_path, monkeypatch, searched):
+    from exopipe.phase1 import post_process_science as PPS
+    for k, v in {'DEFER_EMAIL': True, 'SEARCHED': searched, 'EMAIL_REPORT_LINES': [], 'ATTACHMENT_FILES': [], 'SECRETS_FILE': 'none',
+                 'REFUSED_SUBBANDS': {}, 'MISSING_SUBBANDS': {}, 'WIDEBAND_NOT_FORMED': [], 'WIDEBAND_CARVEOUT': []}.items():
+        monkeypatch.setattr(PPS, k, v)
+    (tmp_path / 'QA').mkdir()
+    PPS.send_email_report(str(tmp_path))
+    html = json.load(open(tmp_path / 'QA' / PPS.DEFERRED_EMAIL_FILE))['html']
+    assert ('No significant detections found' in html) is searched and ('are not searched' in html) is not searched, html
 
 
 # 2. Phase 2's wideband formation (phase2_science_agg) ----------------------------------------------------------------------

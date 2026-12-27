@@ -152,7 +152,7 @@ def discover_subbands(lst_label, date_str, quiet=False):
         run_label = os.path.basename(run_dir)
         for sb_dir in glob.glob(os.path.join(run_dir, "*MHz")):
             sb = os.path.basename(sb_dir)
-            if sb in cfg.SKIP_SUBBANDS:
+            if sb in cfg.SKIP_SUBBANDS or '_' in sb:      # the wideband step's band folders (18_41MHz) are no subbands
                 continue
             if sb in subband_map and not quiet:
                 logger.info(f"  {sb}: found in {run_label} "

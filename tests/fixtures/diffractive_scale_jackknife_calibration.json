@@ -1,10 +1,10 @@
 {
- "calibration": "diffractive-scale jackknife widening of D(1 km), beta and r_diff, synthetic von Karman screens, 2026-12-09",
- "created_utc": "2026-12-09T01:00:13Z",
+ "calibration": "diffractive-scale jackknife widening of D(1 km), beta and r_diff at 60, 23, 46 and 73 MHz, synthetic von Karman screens, 2026-12-27",
+ "created_utc": "2026-12-27T02:25:00Z",
  "script": "tests/calibrate_diffractive_scale_jackknife.py",
- "code_commit": "4e98139c2daab1f4d26d200babe27422bb6a5057",
- "step_version": "diffractive_scale 1.4 (2026-12-09)",
- "quantities_calibrated": "of one hour: D(1 km, 60 MHz), the fitted slope beta, r_diff at 60 MHz and at 150 MHz; raw error: the delete-one jackknife over the hour's six 10-minute blocks (in ln for D and r_diff)",
+ "code_commit": "ac400d89edb5a418de1ffa6f5eb6c4c9b78f0018",
+ "step_version": "diffractive_scale 1.10 (2026-12-27)",
+ "quantities_calibrated": "of one hour: D(1 km, 60 MHz), the fitted slope beta, r_diff at 60, 23, 46 and 73 MHz; raw error: the delete-one jackknife over the hour's six 10-minute blocks (in ln for D and r_diff)",
  "definition": "factor = the 68.27th percentile of |estimate - true| / sigma_jackknife over the synthetic hours (in ln for D and r_diff); true D = the expectation of the hour-mean-subtracted structure function of the screen (over the random phases of its modes) plus the noise floor, binned and interpolated as the step does; true beta and r_diff = the step's fit of that expected curve",
  "level": "the TEC series (the screen at the antennas plus white noise), the source at the zenith: the slant factor is 1 for the hour and for every delete-one sample",
  "delete_one_values": "Every delete-one value of a jackknife is the value of the remaining data by the same function as the full value (refactor chat 2026-12-09).  Hourly (delete one 10-minute block; _delete_block): from the remaining snapshots of the fitted dT series, with the antennas in use chosen among them, each antenna's mean taken over them, and the vertical values (D(1 km), r_diff) divided by the mean squared slant factor of the remaining snapshots; the joint fit across subbands that gives the dT series is not redone.  6-hour window (delete one hour; _window_series): the whole window method on the five remaining hours - their common antennas and subbands, the hour means about the five hours' mean, the fit of the hour means, the series and its mean squared slant factor.  Combined values: the delete-one value combines the sources' delete-one values as the full value combines the sources' values; a source without snapshots in the deleted block keeps its full value.  The admission of a source (its solved fraction and dispersive check) is the full sample's and is not redone per delete-one sample.  jackknife_delete_one lists the delete-one values and their slant factors.",
@@ -45,7 +45,9 @@
   "D1km_60MHz": 1.16,
   "beta": 1.11,
   "r_diff_60MHz": 1.13,
-  "r_diff_150MHz": 1.13
+  "r_diff_23MHz": 1.13,
+  "r_diff_46MHz": 1.13,
+  "r_diff_73MHz": 1.13
  },
  "quantities": {
   "D1km_60MHz": {
@@ -2760,32 +2762,32 @@
     }
    }
   },
-  "r_diff_150MHz": {
+  "r_diff_23MHz": {
    "factor": 1.13,
-   "factor_unrounded": 1.1254312665874167,
+   "factor_unrounded": 1.1347718186052091,
    "hours": 14400,
    "hours_measured": 14400,
-   "coverage_raw_jackknife": 0.6304166666666666,
-   "coverage_with_factor": 0.6852083333333333,
+   "coverage_raw_jackknife": 0.6261805555555555,
+   "coverage_with_factor": 0.6806944444444445,
    "factor_bootstrap_68": [
-    1.1155925428153666,
-    1.1330627747337416
+    1.125209267567604,
+    1.142840551207616
    ],
    "by_condition_factor_min_max": [
-    0.8846875228327803,
-    1.330588278445388
+    0.896693820993576,
+    1.3223908578431545
    ],
    "by_condition_coverage_with_factor_min_max": [
-    0.58125,
-    0.79375
+    0.6,
+    0.78125
    ],
    "by_condition_scatter": {
-    "sd": 0.09423242762755074,
-    "sd_if_sampling_alone": 0.09172886544481439,
-    "excess_sd": 0.0215769706119447,
+    "sd": 0.09624665882715858,
+    "sd_if_sampling_alone": 0.09427627496638562,
+    "excess_sd": 0.01937532745152745,
     "min_max_if_sampling_alone_median": [
-     0.9115637196488882,
-     1.3595016762923255
+     0.9235425295669594,
+     1.3752633665991387
     ]
    },
    "by": {
@@ -2793,99 +2795,99 @@
      "1.67": {
       "hours": 7200,
       "measured": 7200,
-      "factor": 1.1077998833061404,
-      "coverage_raw": 0.6372222222222222,
-      "coverage_with_factor": 0.6934722222222223
+      "factor": 1.1114647780285545,
+      "coverage_raw": 0.6327777777777778,
+      "coverage_with_factor": 0.6894444444444444
      },
      "1.89": {
       "hours": 7200,
       "measured": 7200,
-      "factor": 1.143854935188573,
-      "coverage_raw": 0.6236111111111111,
-      "coverage_with_factor": 0.6769444444444445
+      "factor": 1.1581830316774682,
+      "coverage_raw": 0.6195833333333334,
+      "coverage_with_factor": 0.6719444444444445
      }
     },
     "L0_m": {
      "100000.0": {
       "hours": 2880,
       "measured": 2880,
-      "factor": 1.0769229427390343,
-      "coverage_raw": 0.6503472222222222,
-      "coverage_with_factor": 0.7059027777777778
+      "factor": 1.0767997399926226,
+      "coverage_raw": 0.6506944444444445,
+      "coverage_with_factor": 0.7034722222222223
      },
      "300000.0": {
       "hours": 2880,
       "measured": 2880,
-      "factor": 1.1169760314758879,
-      "coverage_raw": 0.6270833333333333,
-      "coverage_with_factor": 0.6888888888888889
+      "factor": 1.1355593866629639,
+      "coverage_raw": 0.6260416666666667,
+      "coverage_with_factor": 0.6805555555555556
      },
      "1000000.0": {
       "hours": 2880,
       "measured": 2880,
-      "factor": 1.1312494253227356,
-      "coverage_raw": 0.628125,
-      "coverage_with_factor": 0.6819444444444445
+      "factor": 1.1482028874417867,
+      "coverage_raw": 0.6229166666666667,
+      "coverage_with_factor": 0.6753472222222222
      },
      "3000000.0": {
       "hours": 2880,
       "measured": 2880,
-      "factor": 1.1467937786564255,
-      "coverage_raw": 0.6243055555555556,
-      "coverage_with_factor": 0.6746527777777778
+      "factor": 1.139617393882369,
+      "coverage_raw": 0.6215277777777778,
+      "coverage_with_factor": 0.6774305555555555
      },
      "10000000.0": {
       "hours": 2880,
       "measured": 2880,
-      "factor": 1.147380086267169,
-      "coverage_raw": 0.6222222222222222,
-      "coverage_with_factor": 0.6746527777777778
+      "factor": 1.179850646253255,
+      "coverage_raw": 0.6097222222222223,
+      "coverage_with_factor": 0.6666666666666666
      }
     },
     "speed_mps": {
      "100.0": {
       "hours": 4800,
       "measured": 4800,
-      "factor": 1.1337647499420842,
-      "coverage_raw": 0.628125,
-      "coverage_with_factor": 0.68
+      "factor": 1.1381802587663186,
+      "coverage_raw": 0.6266666666666667,
+      "coverage_with_factor": 0.6797916666666667
      },
      "150.0": {
       "hours": 4800,
       "measured": 4800,
-      "factor": 1.1175644034170384,
-      "coverage_raw": 0.63125,
-      "coverage_with_factor": 0.6885416666666667
+      "factor": 1.1347901151691084,
+      "coverage_raw": 0.621875,
+      "coverage_with_factor": 0.6797916666666667
      },
      "200.0": {
       "hours": 4800,
       "measured": 4800,
-      "factor": 1.1198250355287247,
-      "coverage_raw": 0.631875,
-      "coverage_with_factor": 0.6870833333333334
+      "factor": 1.1308985950298103,
+      "coverage_raw": 0.63,
+      "coverage_with_factor": 0.6825
      }
     },
     "floor_fraction": {
      "0.0005": {
       "hours": 4800,
       "measured": 4800,
-      "factor": 1.1381899349163107,
+      "factor": 1.1569367089505551,
       "coverage_raw": 0.6227083333333333,
-      "coverage_with_factor": 0.6775
+      "coverage_with_factor": 0.6739583333333333
      },
      "0.007": {
       "hours": 4800,
       "measured": 4800,
-      "factor": 1.1266447731485412,
-      "coverage_raw": 0.6316666666666667,
-      "coverage_with_factor": 0.6845833333333333
+      "factor": 1.130756756530187,
+      "coverage_raw": 0.626875,
+      "coverage_with_factor": 0.6820833333333334
      },
      "0.09": {
       "hours": 4800,
       "measured": 4800,
-      "factor": 1.1102802113420553,
-      "coverage_raw": 0.636875,
-      "coverage_with_factor": 0.6935416666666666
+      "factor": 1.1239842361200427,
+      "coverage_raw": 0.6289583333333333,
+      "coverage_with_factor": 0.6860416666666667
      }
     }
    },
@@ -2893,703 +2895,2581 @@
     "beta 1.67, outer scale 100 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.059875354818159,
-     "coverage_raw": 0.6590277777777778,
-     "coverage_with_factor": 0.7090277777777778
+     "factor": 1.05984611496747,
+     "coverage_raw": 0.6541666666666667,
+     "coverage_with_factor": 0.7111111111111111
     },
     "beta 1.67, outer scale 300 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.1066320118106496,
-     "coverage_raw": 0.63125,
-     "coverage_with_factor": 0.6951388888888889
+     "factor": 1.1218121827337046,
+     "coverage_raw": 0.6298611111111111,
+     "coverage_with_factor": 0.6868055555555556
     },
     "beta 1.67, outer scale 1000 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.1271240271402265,
-     "coverage_raw": 0.6173611111111111,
-     "coverage_with_factor": 0.6833333333333333
+     "factor": 1.1498258342052308,
+     "coverage_raw": 0.6152777777777778,
+     "coverage_with_factor": 0.6736111111111112
     },
     "beta 1.67, outer scale 3000 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.0917547587235523,
+     "factor": 1.0805237808875159,
      "coverage_raw": 0.6430555555555556,
-     "coverage_with_factor": 0.6951388888888889
+     "coverage_with_factor": 0.6965277777777777
     },
     "beta 1.67, outer scale 10000 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.1269510851651565,
-     "coverage_raw": 0.6354166666666666,
-     "coverage_with_factor": 0.6847222222222222
+     "factor": 1.1352372192973106,
+     "coverage_raw": 0.6215277777777778,
+     "coverage_with_factor": 0.6791666666666667
     },
     "beta 1.89, outer scale 100 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.0917361445885159,
-     "coverage_raw": 0.6416666666666667,
-     "coverage_with_factor": 0.7027777777777777
+     "factor": 1.0870378213547813,
+     "coverage_raw": 0.6472222222222223,
+     "coverage_with_factor": 0.6958333333333333
     },
     "beta 1.89, outer scale 300 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.1293299535183405,
-     "coverage_raw": 0.6229166666666667,
-     "coverage_with_factor": 0.6826388888888889
+     "factor": 1.1443718496735313,
+     "coverage_raw": 0.6222222222222222,
+     "coverage_with_factor": 0.6743055555555556
     },
     "beta 1.89, outer scale 1000 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.1319635737095435,
-     "coverage_raw": 0.6388888888888888,
-     "coverage_with_factor": 0.6805555555555556
+     "factor": 1.1446420625759512,
+     "coverage_raw": 0.6305555555555555,
+     "coverage_with_factor": 0.6770833333333334
     },
     "beta 1.89, outer scale 3000 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.194947854106377,
-     "coverage_raw": 0.6055555555555555,
-     "coverage_with_factor": 0.6541666666666667
+     "factor": 1.1926150109422018,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.6583333333333333
     },
     "beta 1.89, outer scale 10000 km": {
      "hours": 1440,
      "measured": 1440,
-     "factor": 1.1749964750956476,
-     "coverage_raw": 0.6090277777777777,
-     "coverage_with_factor": 0.6645833333333333
+     "factor": 1.2003647231267596,
+     "coverage_raw": 0.5979166666666667,
+     "coverage_with_factor": 0.6541666666666667
     }
    },
    "by_condition": [
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.2180676968984696,
-     "coverage_raw": 0.58125,
-     "coverage_with_factor": 0.625
+     "factor": 1.257227611840437,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.63125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.0998190790979148,
-     "coverage_raw": 0.65625,
+     "factor": 1.070502590295821,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1418111059009475,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0204301370698161,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.73125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9988064489622688,
+     "coverage_raw": 0.68125,
+     "coverage_with_factor": 0.725
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.896693820993576,
+     "coverage_raw": 0.74375,
+     "coverage_with_factor": 0.78125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0931014070618548,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0931902533539624,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.725
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.01596224252114,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.73125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1284848284163533,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1433226255559867,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2394224978012776,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0275918230844174,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.71875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.115776973141501,
+     "coverage_raw": 0.60625,
      "coverage_with_factor": 0.6875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.104156358128705,
+     "factor": 1.0506330411174678,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.71875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1769607055066222,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9380341895254839,
+     "coverage_raw": 0.6875,
+     "coverage_with_factor": 0.71875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1474856320489148,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.179959209485431,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0482176225662365,
      "coverage_raw": 0.65,
-     "coverage_with_factor": 0.6875
+     "coverage_with_factor": 0.71875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.0381346687596502,
+     "factor": 1.0855930986773596,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1867504115619953,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2172565076057216,
+     "coverage_raw": 0.5625,
+     "coverage_with_factor": 0.6375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.077557904438852,
+     "coverage_raw": 0.65,
+     "coverage_with_factor": 0.71875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2113009718005072,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.64375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.128925580094736,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2266492434117786,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1863690348762752,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1809377636244607,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0383743743712235,
+     "coverage_raw": 0.6625,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1052296313513854,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.952649819748269,
+     "coverage_raw": 0.69375,
+     "coverage_with_factor": 0.71875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0516451335649897,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9522253847407066,
+     "coverage_raw": 0.69375,
+     "coverage_with_factor": 0.74375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2256802081301454,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0437942178054433,
      "coverage_raw": 0.65625,
      "coverage_with_factor": 0.725
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 0.8867524194947398,
-     "coverage_raw": 0.7,
-     "coverage_with_factor": 0.7375
+     "factor": 1.04497368170821,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.71875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 0.8846875228327803,
-     "coverage_raw": 0.75,
-     "coverage_with_factor": 0.79375
+     "factor": 1.1908806992893974,
+     "coverage_raw": 0.5875,
+     "coverage_with_factor": 0.6375
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.0788165028416028,
-     "coverage_raw": 0.63125,
-     "coverage_with_factor": 0.6875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1154506410128007,
-     "coverage_raw": 0.61875,
-     "coverage_with_factor": 0.6875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 0.9990552023774041,
-     "coverage_raw": 0.6875,
-     "coverage_with_factor": 0.75
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1289445281544117,
-     "coverage_raw": 0.6125,
-     "coverage_with_factor": 0.68125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.145327239630645,
-     "coverage_raw": 0.60625,
-     "coverage_with_factor": 0.66875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.210146607461651,
-     "coverage_raw": 0.6,
-     "coverage_with_factor": 0.65625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.0811025872873357,
-     "coverage_raw": 0.63125,
+     "factor": 1.097810770744643,
+     "coverage_raw": 0.6375,
      "coverage_with_factor": 0.7
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1115722931116205,
-     "coverage_raw": 0.63125,
-     "coverage_with_factor": 0.70625
+     "factor": 1.199742809283287,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.65625
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.0583922135972343,
+     "factor": 1.0781626615087658,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1122355684324903,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0778202931189478,
      "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.134714225346362,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.260015318039845,
+     "coverage_raw": 0.56875,
+     "coverage_with_factor": 0.63125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2105053161481394,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9117044860291641,
+     "coverage_raw": 0.725,
+     "coverage_with_factor": 0.7625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9351071273833101,
+     "coverage_raw": 0.7125,
      "coverage_with_factor": 0.7375
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1285113359804484,
+     "factor": 1.0629002080513061,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.100004319203926,
+     "coverage_raw": 0.65,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2135163182432172,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0648371305101925,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1127356054654771,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1838455280682754,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.054185776406167,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.7375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.091670604709262,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1047171147551058,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.217572687721886,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1559354851713248,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2341806973432699,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1934750677608577,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1422548496855711,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.258958027955622,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.6375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1523012122520457,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.3137713963542021,
+     "coverage_raw": 0.575,
+     "coverage_with_factor": 0.60625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.081383562925197,
+     "coverage_raw": 0.6625,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1498241542568288,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1216445208069712,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.173237351844743,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2063360480377465,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9364148547931839,
+     "coverage_raw": 0.71875,
+     "coverage_with_factor": 0.75
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.130708138268289,
      "coverage_raw": 0.61875,
      "coverage_with_factor": 0.68125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 0.9571414510077382,
+     "factor": 1.3151590037037209,
+     "coverage_raw": 0.55,
+     "coverage_with_factor": 0.6
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0618783340684186,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.71875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0846665466235093,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1493762982348532,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.3223908578431545,
+     "coverage_raw": 0.5625,
+     "coverage_with_factor": 0.6125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2839572598281621,
+     "coverage_raw": 0.5375,
+     "coverage_with_factor": 0.61875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2852376440274262,
+     "coverage_raw": 0.575,
+     "coverage_with_factor": 0.63125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2319365167648302,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0398320143188398,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1761839227806528,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.317791401441115,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.61875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1540433267781067,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2082753149310084,
+     "coverage_raw": 0.56875,
+     "coverage_with_factor": 0.6375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.254543442059646,
+     "coverage_raw": 0.5625,
+     "coverage_with_factor": 0.625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2527036877832927,
+     "coverage_raw": 0.575,
+     "coverage_with_factor": 0.625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1194179930321366,
+     "coverage_raw": 0.6625,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0686852114290297,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1220422682495406,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.6875
+    }
+   ],
+   "against_noise_free_fit": {
+    "what": "the same hours against the fit of the expected curve WITHOUT the noise floor (what a noise-free measurement of the screen would give over the fitted separations): error_median is estimate - that value (in ln for r_diff); the coverage is of the raw and of the widened jackknife error against it",
+    "pooled": {
+     "hours_measured": 14400,
+     "error_median": 0.050318957315677273,
+     "coverage_raw": 0.5639583333333333,
+     "coverage_with_factor": 0.6140277777777777,
+     "factor_needed": 1.326634287505586
+    },
+    "by_floor_fraction": {
+     "0.0005": {
+      "hours_measured": 4800,
+      "error_median": 0.032534271479109596,
+      "coverage_raw": 0.58625,
+      "coverage_with_factor": 0.6366666666666667,
+      "factor_needed": 1.2644466381802468
+     },
+     "0.007": {
+      "hours_measured": 4800,
+      "error_median": 0.04969695105395644,
+      "coverage_raw": 0.5702083333333333,
+      "coverage_with_factor": 0.6195833333333334,
+      "factor_needed": 1.32116442778967
+     },
+     "0.09": {
+      "hours_measured": 4800,
+      "error_median": 0.07331153595753913,
+      "coverage_raw": 0.5354166666666667,
+      "coverage_with_factor": 0.5858333333333333,
+      "factor_needed": 1.4077832701777833
+     }
+    },
+    "by_beta_and_outer_scale": {
+     "beta 1.67, outer scale 100 km": {
+      "hours_measured": 1440,
+      "error_median": 0.06268781833519374,
+      "coverage_raw": 0.5138888888888888,
+      "coverage_with_factor": 0.5638888888888889,
+      "factor_needed": 1.4899245441014013
+     },
+     "beta 1.67, outer scale 300 km": {
+      "hours_measured": 1440,
+      "error_median": 0.044356903567210906,
+      "coverage_raw": 0.5708333333333333,
+      "coverage_with_factor": 0.6277777777777778,
+      "factor_needed": 1.2742559706971044
+     },
+     "beta 1.67, outer scale 1000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.028634848165974187,
+      "coverage_raw": 0.5916666666666667,
+      "coverage_with_factor": 0.6479166666666667,
+      "factor_needed": 1.2231366900348923
+     },
+     "beta 1.67, outer scale 3000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.023867742632175358,
+      "coverage_raw": 0.6333333333333333,
+      "coverage_with_factor": 0.68125,
+      "factor_needed": 1.1345779273562455
+     },
+     "beta 1.67, outer scale 10000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.02600889894587422,
+      "coverage_raw": 0.6131944444444445,
+      "coverage_with_factor": 0.6583333333333333,
+      "factor_needed": 1.1796955232833375
+     },
+     "beta 1.89, outer scale 100 km": {
+      "hours_measured": 1440,
+      "error_median": 0.08840843035400954,
+      "coverage_raw": 0.45625,
+      "coverage_with_factor": 0.5097222222222222,
+      "factor_needed": 1.671729125010681
+     },
+     "beta 1.89, outer scale 300 km": {
+      "hours_measured": 1440,
+      "error_median": 0.06435797369030108,
+      "coverage_raw": 0.5465277777777777,
+      "coverage_with_factor": 0.6013888888888889,
+      "factor_needed": 1.3659096619163038
+     },
+     "beta 1.89, outer scale 1000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.04881295452271672,
+      "coverage_raw": 0.5854166666666667,
+      "coverage_with_factor": 0.6284722222222222,
+      "factor_needed": 1.280951534364819
+     },
+     "beta 1.89, outer scale 3000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.05645446026839898,
+      "coverage_raw": 0.5631944444444444,
+      "coverage_with_factor": 0.5993055555555555,
+      "factor_needed": 1.3409312294686309
+     },
+     "beta 1.89, outer scale 10000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.05608362021918899,
+      "coverage_raw": 0.5652777777777778,
+      "coverage_with_factor": 0.6222222222222222,
+      "factor_needed": 1.3239730391905633
+     }
+    }
+   }
+  },
+  "r_diff_46MHz": {
+   "factor": 1.13,
+   "factor_unrounded": 1.1291821435371558,
+   "hours": 14400,
+   "hours_measured": 14400,
+   "coverage_raw_jackknife": 0.6283333333333333,
+   "coverage_with_factor": 0.6828472222222223,
+   "factor_bootstrap_68": [
+    1.1170068175490244,
+    1.1380631396721583
+   ],
+   "by_condition_factor_min_max": [
+    0.8810550929486075,
+    1.345438194415115
+   ],
+   "by_condition_coverage_with_factor_min_max": [
+    0.6,
+    0.775
+   ],
+   "by_condition_scatter": {
+    "sd": 0.09824879911817001,
+    "sd_if_sampling_alone": 0.0930163922438674,
+    "excess_sd": 0.031635064439598175,
+    "min_max_if_sampling_alone_median": [
+     0.9172193810394911,
+     1.3778675984695483
+    ]
+   },
+   "by": {
+    "beta": {
+     "1.67": {
+      "hours": 7200,
+      "measured": 7200,
+      "factor": 1.1081234145640182,
+      "coverage_raw": 0.6363888888888889,
+      "coverage_with_factor": 0.6904166666666667
+     },
+     "1.89": {
+      "hours": 7200,
+      "measured": 7200,
+      "factor": 1.1495394166830497,
+      "coverage_raw": 0.6202777777777778,
+      "coverage_with_factor": 0.6752777777777778
+     }
+    },
+    "L0_m": {
+     "100000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.0729973652143128,
+      "coverage_raw": 0.6482638888888889,
+      "coverage_with_factor": 0.70625
+     },
+     "300000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.1289591707349698,
+      "coverage_raw": 0.625,
+      "coverage_with_factor": 0.6826388888888889
+     },
+     "1000000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.134855881615081,
+      "coverage_raw": 0.6267361111111112,
+      "coverage_with_factor": 0.6791666666666667
+     },
+     "3000000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.1386189301013923,
+      "coverage_raw": 0.6225694444444444,
+      "coverage_with_factor": 0.6798611111111111
+     },
+     "10000000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.1608761615200274,
+      "coverage_raw": 0.6190972222222222,
+      "coverage_with_factor": 0.6663194444444445
+     }
+    },
+    "speed_mps": {
+     "100.0": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1353015063829919,
+      "coverage_raw": 0.6272916666666667,
+      "coverage_with_factor": 0.6802083333333333
+     },
+     "150.0": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.126701808474194,
+      "coverage_raw": 0.6260416666666667,
+      "coverage_with_factor": 0.6835416666666667
+     },
+     "200.0": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1257207849739317,
+      "coverage_raw": 0.6316666666666667,
+      "coverage_with_factor": 0.6847916666666667
+     }
+    },
+    "floor_fraction": {
+     "0.0005": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1419159243149273,
+      "coverage_raw": 0.6216666666666667,
+      "coverage_with_factor": 0.6770833333333334
+     },
+     "0.007": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1303348536086184,
+      "coverage_raw": 0.6316666666666667,
+      "coverage_with_factor": 0.6822916666666666
+     },
+     "0.09": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1128148491250787,
+      "coverage_raw": 0.6316666666666667,
+      "coverage_with_factor": 0.6891666666666667
+     }
+    }
+   },
+   "by_beta_and_outer_scale": {
+    "beta 1.67, outer scale 100 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.0617539144864276,
+     "coverage_raw": 0.6569444444444444,
+     "coverage_with_factor": 0.7097222222222223
+    },
+    "beta 1.67, outer scale 300 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1091401802019905,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.6875
+    },
+    "beta 1.67, outer scale 1000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1345285022188847,
+     "coverage_raw": 0.6208333333333333,
+     "coverage_with_factor": 0.6777777777777778
+    },
+    "beta 1.67, outer scale 3000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.095047388338276,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.6951388888888889
+    },
+    "beta 1.67, outer scale 10000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1303978302411832,
+     "coverage_raw": 0.6291666666666667,
+     "coverage_with_factor": 0.6819444444444445
+    },
+    "beta 1.89, outer scale 100 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.0835876401773883,
+     "coverage_raw": 0.6395833333333333,
+     "coverage_with_factor": 0.7027777777777777
+    },
+    "beta 1.89, outer scale 300 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1483339582292098,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.6777777777777778
+    },
+    "beta 1.89, outer scale 1000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1370150949262379,
+     "coverage_raw": 0.6326388888888889,
+     "coverage_with_factor": 0.6805555555555556
+    },
+    "beta 1.89, outer scale 3000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1867106828853708,
+     "coverage_raw": 0.6013888888888889,
+     "coverage_with_factor": 0.6645833333333333
+    },
+    "beta 1.89, outer scale 10000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1882000996899078,
+     "coverage_raw": 0.6090277777777777,
+     "coverage_with_factor": 0.6506944444444445
+    }
+   },
+   "by_condition": [
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.251543619784192,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.63125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0720347803128898,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1180709389587067,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0283865095302014,
+     "coverage_raw": 0.6625,
+     "coverage_with_factor": 0.725
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9279091687649921,
      "coverage_raw": 0.7,
      "coverage_with_factor": 0.73125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.0981889553710242,
+     "factor": 0.8810550929486075,
+     "coverage_raw": 0.7375,
+     "coverage_with_factor": 0.775
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0867028528804905,
      "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1096827510331655,
+     "coverage_raw": 0.625,
      "coverage_with_factor": 0.69375
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.2137804737062763,
-     "coverage_raw": 0.6125,
-     "coverage_with_factor": 0.6625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.096513638000256,
-     "coverage_raw": 0.65,
-     "coverage_with_factor": 0.7125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.077463754503166,
-     "coverage_raw": 0.625,
+     "factor": 0.9950052553123826,
+     "coverage_raw": 0.6875,
      "coverage_with_factor": 0.74375
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.2424324550089794,
-     "coverage_raw": 0.6,
-     "coverage_with_factor": 0.65
+     "factor": 1.1278442496265433,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.68125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.2574925335599163,
-     "coverage_raw": 0.5375,
-     "coverage_with_factor": 0.625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 0.9351508741717383,
-     "coverage_raw": 0.70625,
-     "coverage_with_factor": 0.74375
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.2217759146196236,
+     "factor": 1.1360361982084497,
      "coverage_raw": 0.6,
      "coverage_with_factor": 0.675
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1152067853144576,
-     "coverage_raw": 0.625,
-     "coverage_with_factor": 0.6875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.2211190735848962,
-     "coverage_raw": 0.6,
-     "coverage_with_factor": 0.65
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.183699347424508,
-     "coverage_raw": 0.59375,
-     "coverage_with_factor": 0.65625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1822278931115913,
-     "coverage_raw": 0.625,
-     "coverage_with_factor": 0.65625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.068755689647906,
-     "coverage_raw": 0.66875,
-     "coverage_with_factor": 0.70625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.0849017192107786,
-     "coverage_raw": 0.6125,
-     "coverage_with_factor": 0.70625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.0070248668777626,
-     "coverage_raw": 0.675,
-     "coverage_with_factor": 0.7125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.098455121684772,
-     "coverage_raw": 0.65,
-     "coverage_with_factor": 0.7
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.0082529288596147,
-     "coverage_raw": 0.675,
-     "coverage_with_factor": 0.71875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1321221234394212,
-     "coverage_raw": 0.625,
-     "coverage_with_factor": 0.68125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.0536415126095113,
-     "coverage_raw": 0.6625,
-     "coverage_with_factor": 0.71875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.063910157651901,
-     "coverage_raw": 0.65625,
-     "coverage_with_factor": 0.7
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1831366108941512,
+     "factor": 1.2096795803541112,
      "coverage_raw": 0.60625,
      "coverage_with_factor": 0.64375
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1396063382483432,
+     "factor": 1.0616114556349654,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1204620700646326,
      "coverage_raw": 0.63125,
      "coverage_with_factor": 0.68125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1714042122106079,
-     "coverage_raw": 0.63125,
-     "coverage_with_factor": 0.6625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1010993776202878,
-     "coverage_raw": 0.63125,
+     "factor": 1.050064076725026,
+     "coverage_raw": 0.6375,
      "coverage_with_factor": 0.71875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.0883228497183137,
-     "coverage_raw": 0.64375,
-     "coverage_with_factor": 0.7
+     "factor": 1.165745749774064,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.65625
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 0.9990818702064502,
+     "factor": 0.9645482002620321,
+     "coverage_raw": 0.6875,
+     "coverage_with_factor": 0.725
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1035472664967323,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2017984499215042,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0790383934895558,
+     "coverage_raw": 0.65,
+     "coverage_with_factor": 0.725
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0851352942168,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2084160915743258,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.64375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.225622817750389,
+     "coverage_raw": 0.5625,
+     "coverage_with_factor": 0.6375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.018829066240814,
+     "coverage_raw": 0.675,
+     "coverage_with_factor": 0.73125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1838306735787694,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1292815419184006,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.244492124033991,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1976960818316893,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1903331769642345,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0050181780017295,
+     "coverage_raw": 0.68125,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1158871237218868,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9689689605022735,
+     "coverage_raw": 0.69375,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0779443645620135,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.991469259539518,
      "coverage_raw": 0.6875,
      "coverage_with_factor": 0.7375
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1716580947643027,
-     "coverage_raw": 0.6375,
-     "coverage_with_factor": 0.675
+     "factor": 1.1749268230596335,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.66875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.175803955239641,
-     "coverage_raw": 0.59375,
-     "coverage_with_factor": 0.64375
+     "factor": 1.0608754002087435,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.71875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.155849602151745,
-     "coverage_raw": 0.6,
-     "coverage_with_factor": 0.675
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 0.8901783759338895,
-     "coverage_raw": 0.7125,
-     "coverage_with_factor": 0.78125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 0.9363519978133507,
-     "coverage_raw": 0.7,
-     "coverage_with_factor": 0.7625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.0075196136992617,
-     "coverage_raw": 0.675,
+     "factor": 1.0345414088658293,
+     "coverage_raw": 0.6625,
      "coverage_with_factor": 0.70625
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.098135973715918,
+     "factor": 1.2159148035559375,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.64375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1343121012304436,
      "coverage_raw": 0.6375,
-     "coverage_with_factor": 0.69375
+     "coverage_with_factor": 0.68125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.318536152499386,
-     "coverage_raw": 0.5875,
-     "coverage_with_factor": 0.65
+     "factor": 1.1713040539420931,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.6625
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.0867732075862326,
+     "factor": 1.0946767891703768,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1075205114915911,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0137561336028549,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.725
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.132189679861971,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2343937353475762,
+     "coverage_raw": 0.56875,
+     "coverage_with_factor": 0.64375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1908901441660769,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.912110654819929,
+     "coverage_raw": 0.71875,
+     "coverage_with_factor": 0.775
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9225508908206048,
+     "coverage_raw": 0.70625,
+     "coverage_with_factor": 0.75
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0437500855698933,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0869455023651278,
      "coverage_raw": 0.64375,
      "coverage_with_factor": 0.7
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.127820101639716,
-     "coverage_raw": 0.6,
-     "coverage_with_factor": 0.6875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1752401417189144,
-     "coverage_raw": 0.61875,
-     "coverage_with_factor": 0.66875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.077903360625356,
-     "coverage_raw": 0.66875,
-     "coverage_with_factor": 0.74375
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1295645757337693,
-     "coverage_raw": 0.6625,
-     "coverage_with_factor": 0.68125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1334641919945794,
-     "coverage_raw": 0.6375,
-     "coverage_with_factor": 0.68125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1588130778054793,
-     "coverage_raw": 0.61875,
-     "coverage_with_factor": 0.66875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.0839642062490356,
-     "coverage_raw": 0.64375,
-     "coverage_with_factor": 0.70625
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.2362977587632087,
-     "coverage_raw": 0.6,
-     "coverage_with_factor": 0.64375
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1963653564398258,
+     "factor": 1.345438194415115,
      "coverage_raw": 0.5875,
-     "coverage_with_factor": 0.6625
+     "coverage_with_factor": 0.65625
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1243886421488403,
+     "factor": 1.06941476331098,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.116861477971161,
      "coverage_raw": 0.60625,
-     "coverage_with_factor": 0.6875
+     "coverage_with_factor": 0.69375
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.2375398632018275,
-     "coverage_raw": 0.58125,
+     "factor": 1.1827052387923445,
+     "coverage_raw": 0.6125,
      "coverage_with_factor": 0.66875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.127840892521931,
-     "coverage_raw": 0.625,
-     "coverage_with_factor": 0.6875
+     "factor": 1.0511834864260028,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.75
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.26338994491947,
-     "coverage_raw": 0.575,
-     "coverage_with_factor": 0.61875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1078029680726869,
-     "coverage_raw": 0.66875,
-     "coverage_with_factor": 0.6875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1120559976457958,
+     "factor": 1.0964843669481985,
      "coverage_raw": 0.65,
      "coverage_with_factor": 0.6875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1076729783209005,
-     "coverage_raw": 0.65625,
-     "coverage_with_factor": 0.7
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1580564625209044,
-     "coverage_raw": 0.65625,
+     "factor": 1.1294588235471883,
+     "coverage_raw": 0.65,
      "coverage_with_factor": 0.68125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1921638267570025,
+     "factor": 1.1991554222162946,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1381727824830645,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2380132312636083,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2096884365554001,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1421756875082159,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2443897787485887,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.64375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1398552408504226,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2953692677086113,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.6
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0937825907061764,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.106268026541074,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0796915363066835,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1432075767708678,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2122098711798912,
      "coverage_raw": 0.61875,
      "coverage_with_factor": 0.65
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 0.9592945255442256,
-     "coverage_raw": 0.6875,
-     "coverage_with_factor": 0.74375
+     "factor": 0.9445318824740019,
+     "coverage_raw": 0.7,
+     "coverage_with_factor": 0.75
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.159714326401032,
-     "coverage_raw": 0.6125,
-     "coverage_with_factor": 0.66875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.330588278445388,
-     "coverage_raw": 0.54375,
-     "coverage_with_factor": 0.58125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.0842264350892297,
-     "coverage_raw": 0.63125,
+     "factor": 1.1246207328303608,
+     "coverage_raw": 0.625,
      "coverage_with_factor": 0.6875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1088083177076633,
+     "factor": 1.3387066789375401,
+     "coverage_raw": 0.53125,
+     "coverage_with_factor": 0.60625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.086112171403564,
      "coverage_raw": 0.6375,
-     "coverage_with_factor": 0.6875
+     "coverage_with_factor": 0.7125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.152728303976133,
-     "coverage_raw": 0.6125,
-     "coverage_with_factor": 0.675
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.2293025641354847,
-     "coverage_raw": 0.56875,
-     "coverage_with_factor": 0.64375
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.2048498152615246,
-     "coverage_raw": 0.58125,
-     "coverage_with_factor": 0.63125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.298194418213751,
-     "coverage_raw": 0.5875,
-     "coverage_with_factor": 0.63125
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.2533362069591767,
-     "coverage_raw": 0.6125,
-     "coverage_with_factor": 0.64375
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.0270825484134645,
-     "coverage_raw": 0.675,
+     "factor": 1.0663063546168128,
+     "coverage_raw": 0.64375,
      "coverage_with_factor": 0.70625
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1869277613677112,
-     "coverage_raw": 0.6,
-     "coverage_with_factor": 0.6375
+     "factor": 1.1332723891082845,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.68125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.2891768437378095,
-     "coverage_raw": 0.59375,
+     "factor": 1.2877004916522004,
+     "coverage_raw": 0.55625,
      "coverage_with_factor": 0.625
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.0743978751765406,
-     "coverage_raw": 0.6125,
-     "coverage_with_factor": 0.69375
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.1341983201901336,
-     "coverage_raw": 0.5875,
-     "coverage_with_factor": 0.66875
-    },
-    {
-     "hours": 160,
-     "measured": 160,
-     "factor": 1.3067468648911702,
+     "factor": 1.2822342779871765,
      "coverage_raw": 0.56875,
+     "coverage_with_factor": 0.6375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.3034623384985882,
+     "coverage_raw": 0.5875,
+     "coverage_with_factor": 0.6375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2459310408079527,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.050762013762537,
+     "coverage_raw": 0.65625,
+     "coverage_with_factor": 0.71875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2076815105743994,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.6375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.3119515574912455,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.60625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1118849577918106,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1864501966853722,
+     "coverage_raw": 0.5875,
+     "coverage_with_factor": 0.6375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2752595958632662,
+     "coverage_raw": 0.575,
      "coverage_with_factor": 0.61875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1851132022465574,
+     "factor": 1.21164091747997,
+     "coverage_raw": 0.5875,
+     "coverage_with_factor": 0.625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1219547786489399,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0803374130623438,
+     "coverage_raw": 0.675,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1249393668936676,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.68125
+    }
+   ],
+   "against_noise_free_fit": {
+    "what": "the same hours against the fit of the expected curve WITHOUT the noise floor (what a noise-free measurement of the screen would give over the fitted separations): error_median is estimate - that value (in ln for r_diff); the coverage is of the raw and of the widened jackknife error against it",
+    "pooled": {
+     "hours_measured": 14400,
+     "error_median": 0.06273178494411802,
+     "coverage_raw": 0.5554861111111111,
+     "coverage_with_factor": 0.6072222222222222,
+     "factor_needed": 1.3469780115974899
+    },
+    "by_floor_fraction": {
+     "0.0005": {
+      "hours_measured": 4800,
+      "error_median": 0.03917595293933114,
+      "coverage_raw": 0.5820833333333333,
+      "coverage_with_factor": 0.6329166666666667,
+      "factor_needed": 1.2794493740452546
+     },
+     "0.007": {
+      "hours_measured": 4800,
+      "error_median": 0.06239905005633439,
+      "coverage_raw": 0.5583333333333333,
+      "coverage_with_factor": 0.6122916666666667,
+      "factor_needed": 1.3420621935794017
+     },
+     "0.09": {
+      "hours_measured": 4800,
+      "error_median": 0.09341500226160265,
+      "coverage_raw": 0.5260416666666666,
+      "coverage_with_factor": 0.5764583333333333,
+      "factor_needed": 1.4501520367715874
+     }
+    },
+    "by_beta_and_outer_scale": {
+     "beta 1.67, outer scale 100 km": {
+      "hours_measured": 1440,
+      "error_median": 0.08154025650647768,
+      "coverage_raw": 0.49027777777777776,
+      "coverage_with_factor": 0.5416666666666666,
+      "factor_needed": 1.5749536412498033
+     },
+     "beta 1.67, outer scale 300 km": {
+      "hours_measured": 1440,
+      "error_median": 0.05627701043818684,
+      "coverage_raw": 0.5569444444444445,
+      "coverage_with_factor": 0.6152777777777778,
+      "factor_needed": 1.3105142024742022
+     },
+     "beta 1.67, outer scale 1000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.036521238059394875,
+      "coverage_raw": 0.59375,
+      "coverage_with_factor": 0.6486111111111111,
+      "factor_needed": 1.2314525698585317
+     },
+     "beta 1.67, outer scale 3000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.0326570548728249,
+      "coverage_raw": 0.6256944444444444,
+      "coverage_with_factor": 0.68125,
+      "factor_needed": 1.1432036528693919
+     },
+     "beta 1.67, outer scale 10000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.0334961896478579,
+      "coverage_raw": 0.6145833333333334,
+      "coverage_with_factor": 0.6652777777777777,
+      "factor_needed": 1.1738288734807247
+     },
+     "beta 1.89, outer scale 100 km": {
+      "hours_measured": 1440,
+      "error_median": 0.10876330565920249,
+      "coverage_raw": 0.43194444444444446,
+      "coverage_with_factor": 0.48333333333333334,
+      "factor_needed": 1.7367369034663345
+     },
+     "beta 1.89, outer scale 300 km": {
+      "hours_measured": 1440,
+      "error_median": 0.07711579046308173,
+      "coverage_raw": 0.5375,
+      "coverage_with_factor": 0.5958333333333333,
+      "factor_needed": 1.4019286980036212
+     },
+     "beta 1.89, outer scale 1000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.05832629189054124,
+      "coverage_raw": 0.5833333333333334,
+      "coverage_with_factor": 0.6243055555555556,
+      "factor_needed": 1.2807938425322964
+     },
+     "beta 1.89, outer scale 3000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.06670339768929517,
+      "coverage_raw": 0.5534722222222223,
+      "coverage_with_factor": 0.5993055555555555,
+      "factor_needed": 1.352835147197042
+     },
+     "beta 1.89, outer scale 10000 km": {
+      "hours_measured": 1440,
+      "error_median": 0.06505263937096467,
+      "coverage_raw": 0.5673611111111111,
+      "coverage_with_factor": 0.6173611111111111,
+      "factor_needed": 1.3293233128342758
+     }
+    }
+   }
+  },
+  "r_diff_73MHz": {
+   "factor": 1.13,
+   "factor_unrounded": 1.1257123534254778,
+   "hours": 14400,
+   "hours_measured": 14400,
+   "coverage_raw_jackknife": 0.6285416666666667,
+   "coverage_with_factor": 0.6839583333333333,
+   "factor_bootstrap_68": [
+    1.1162091311361846,
+    1.136240453299289
+   ],
+   "by_condition_factor_min_max": [
+    0.8847952640036268,
+    1.3727582282094368
+   ],
+   "by_condition_coverage_with_factor_min_max": [
+    0.59375,
+    0.79375
+   ],
+   "by_condition_scatter": {
+    "sd": 0.09730522579817004,
+    "sd_if_sampling_alone": 0.09275688090289673,
+    "excess_sd": 0.029401836894974595,
+    "min_max_if_sampling_alone_median": [
+     0.9151852596895236,
+     1.364993500702897
+    ]
+   },
+   "by": {
+    "beta": {
+     "1.67": {
+      "hours": 7200,
+      "measured": 7200,
+      "factor": 1.1073256571137775,
+      "coverage_raw": 0.6359722222222223,
+      "coverage_with_factor": 0.6913888888888889
+     },
+     "1.89": {
+      "hours": 7200,
+      "measured": 7200,
+      "factor": 1.1477211800287028,
+      "coverage_raw": 0.6211111111111111,
+      "coverage_with_factor": 0.6765277777777777
+     }
+    },
+    "L0_m": {
+     "100000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.0737751987615147,
+      "coverage_raw": 0.646875,
+      "coverage_with_factor": 0.7055555555555556
+     },
+     "300000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.1241143208410165,
+      "coverage_raw": 0.6232638888888888,
+      "coverage_with_factor": 0.6836805555555555
+     },
+     "1000000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.132715476095841,
+      "coverage_raw": 0.6270833333333333,
+      "coverage_with_factor": 0.6815972222222222
+     },
+     "3000000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.1450500583601562,
+      "coverage_raw": 0.6256944444444444,
+      "coverage_with_factor": 0.6774305555555555
+     },
+     "10000000.0": {
+      "hours": 2880,
+      "measured": 2880,
+      "factor": 1.1594420309727682,
+      "coverage_raw": 0.6197916666666666,
+      "coverage_with_factor": 0.6715277777777777
+     }
+    },
+    "speed_mps": {
+     "100.0": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1341023581849428,
+      "coverage_raw": 0.6260416666666667,
+      "coverage_with_factor": 0.6810416666666667
+     },
+     "150.0": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1234475939603403,
+      "coverage_raw": 0.62875,
+      "coverage_with_factor": 0.6852083333333333
+     },
+     "200.0": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1214445446769523,
+      "coverage_raw": 0.6308333333333334,
+      "coverage_with_factor": 0.685625
+     }
+    },
+    "floor_fraction": {
+     "0.0005": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1414433635096264,
+      "coverage_raw": 0.6195833333333334,
+      "coverage_with_factor": 0.67625
+     },
+     "0.007": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1245438642508834,
+      "coverage_raw": 0.633125,
+      "coverage_with_factor": 0.684375
+     },
+     "0.09": {
+      "hours": 4800,
+      "measured": 4800,
+      "factor": 1.1096673986884855,
+      "coverage_raw": 0.6329166666666667,
+      "coverage_with_factor": 0.69125
+     }
+    }
+   },
+   "by_beta_and_outer_scale": {
+    "beta 1.67, outer scale 100 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.0622668248832785,
+     "coverage_raw": 0.6548611111111111,
+     "coverage_with_factor": 0.7083333333333334
+    },
+    "beta 1.67, outer scale 300 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.111768861395019,
+     "coverage_raw": 0.6298611111111111,
+     "coverage_with_factor": 0.6895833333333333
+    },
+    "beta 1.67, outer scale 1000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1326181135779874,
+     "coverage_raw": 0.6201388888888889,
+     "coverage_with_factor": 0.68125
+    },
+    "beta 1.67, outer scale 3000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.09470798614137,
+     "coverage_raw": 0.6444444444444445,
+     "coverage_with_factor": 0.6965277777777777
+    },
+    "beta 1.67, outer scale 10000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1323711572081137,
+     "coverage_raw": 0.6305555555555555,
+     "coverage_with_factor": 0.68125
+    },
+    "beta 1.89, outer scale 100 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.0856978308117844,
+     "coverage_raw": 0.6388888888888888,
+     "coverage_with_factor": 0.7027777777777777
+    },
+    "beta 1.89, outer scale 300 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1406250482602225,
+     "coverage_raw": 0.6166666666666667,
+     "coverage_with_factor": 0.6777777777777778
+    },
+    "beta 1.89, outer scale 1000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1335318456691608,
+     "coverage_raw": 0.6340277777777777,
+     "coverage_with_factor": 0.6819444444444445
+    },
+    "beta 1.89, outer scale 3000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1953378349360564,
+     "coverage_raw": 0.6069444444444444,
+     "coverage_with_factor": 0.6583333333333333
+    },
+    "beta 1.89, outer scale 10000 km": {
+     "hours": 1440,
+     "measured": 1440,
+     "factor": 1.1867359632987904,
+     "coverage_raw": 0.6090277777777777,
+     "coverage_with_factor": 0.6618055555555555
+    }
+   },
+   "by_condition": [
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2283901281251233,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0921453145857258,
+     "coverage_raw": 0.65,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0894907303693875,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0337854625357277,
+     "coverage_raw": 0.65,
+     "coverage_with_factor": 0.71875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.8964531558709247,
+     "coverage_raw": 0.70625,
+     "coverage_with_factor": 0.74375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.8847952640036268,
+     "coverage_raw": 0.7375,
+     "coverage_with_factor": 0.78125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0684327395498767,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1066744361032648,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9987443643182308,
+     "coverage_raw": 0.68125,
+     "coverage_with_factor": 0.74375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.128789615530691,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1511147737649277,
      "coverage_raw": 0.59375,
      "coverage_with_factor": 0.6625
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1398706544457329,
+     "factor": 1.201285520410576,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0779787915282097,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1203032705641847,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.063874512373244,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.7375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.146354818293434,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9771081491194328,
+     "coverage_raw": 0.69375,
+     "coverage_with_factor": 0.73125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.100722215378237,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2156210224887603,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0945182229935988,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.725
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0845277737768821,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2266567647794555,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2433270214344843,
+     "coverage_raw": 0.56875,
+     "coverage_with_factor": 0.63125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.956116012405989,
+     "coverage_raw": 0.69375,
+     "coverage_with_factor": 0.73125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1862748377234706,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1147463569085783,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2138122541415777,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1865047857039641,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.65625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1928461169240017,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0387067667575987,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.109135423848622,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.984332928248191,
+     "coverage_raw": 0.69375,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.091315963656447,
+     "coverage_raw": 0.65,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.011069755655403,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.73125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.169989793288211,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0401914232087783,
      "coverage_raw": 0.6625,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0518336641257875,
+     "coverage_raw": 0.6625,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2135137073459197,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1356698765763982,
+     "coverage_raw": 0.63125,
      "coverage_with_factor": 0.68125
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.0472022466505133,
+     "factor": 1.1689515589964905,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0904160065264554,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0936359941780556,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.001627089567273,
+     "coverage_raw": 0.68125,
+     "coverage_with_factor": 0.73125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1583025489999113,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2043351223949008,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1763102977801767,
+     "coverage_raw": 0.5875,
+     "coverage_with_factor": 0.675
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9019328769067524,
+     "coverage_raw": 0.71875,
+     "coverage_with_factor": 0.79375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9329664071595093,
+     "coverage_raw": 0.7,
+     "coverage_with_factor": 0.75
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0378657102995172,
+     "coverage_raw": 0.6625,
+     "coverage_with_factor": 0.7125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0766531412209768,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.3727582282094368,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0650506911965858,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.131065081624518,
+     "coverage_raw": 0.6,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1891464992847356,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0517668101220996,
+     "coverage_raw": 0.6625,
+     "coverage_with_factor": 0.74375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.111270585954878,
+     "coverage_raw": 0.65,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1294617965091969,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.163317682612626,
+     "coverage_raw": 0.6125,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0941265027458045,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2355347488078683,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.64375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1898858163261872,
+     "coverage_raw": 0.5875,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1212871457311735,
+     "coverage_raw": 0.60625,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2466576275291374,
+     "coverage_raw": 0.575,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1292204211253192,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.288975213090459,
+     "coverage_raw": 0.575,
+     "coverage_with_factor": 0.6125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0890545880019258,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1028778242449224,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.69375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0675200258163053,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1347989338699103,
+     "coverage_raw": 0.63125,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2012195046099232,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.64375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 0.9570035307915877,
+     "coverage_raw": 0.7,
+     "coverage_with_factor": 0.74375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.125177201700771,
+     "coverage_raw": 0.625,
+     "coverage_with_factor": 0.6875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.3418551778954997,
+     "coverage_raw": 0.5375,
+     "coverage_with_factor": 0.59375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1027104804522374,
+     "coverage_raw": 0.64375,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0764664820994134,
+     "coverage_raw": 0.6375,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1405868979295255,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.66875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2895400826388566,
+     "coverage_raw": 0.56875,
+     "coverage_with_factor": 0.63125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.238221974021689,
+     "coverage_raw": 0.575,
+     "coverage_with_factor": 0.63125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.3036473399780968,
+     "coverage_raw": 0.5875,
+     "coverage_with_factor": 0.6375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2353982472922242,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.65
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0196482826810407,
+     "coverage_raw": 0.675,
+     "coverage_with_factor": 0.70625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.182400994733259,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.64375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.3121899040033922,
+     "coverage_raw": 0.59375,
+     "coverage_with_factor": 0.6125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.080147680125139,
+     "coverage_raw": 0.61875,
+     "coverage_with_factor": 0.7
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1532773127260747,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.6625
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.2790076370234438,
+     "coverage_raw": 0.58125,
+     "coverage_with_factor": 0.61875
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.195069177287563,
+     "coverage_raw": 0.5875,
+     "coverage_with_factor": 0.64375
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.1278806382327664,
+     "coverage_raw": 0.66875,
+     "coverage_with_factor": 0.68125
+    },
+    {
+     "hours": 160,
+     "measured": 160,
+     "factor": 1.0761815270151591,
      "coverage_raw": 0.66875,
      "coverage_with_factor": 0.6875
     },
     {
      "hours": 160,
      "measured": 160,
-     "factor": 1.1007637640491446,
-     "coverage_raw": 0.59375,
+     "factor": 1.1075772981569827,
+     "coverage_raw": 0.5875,
      "coverage_with_factor": 0.70625
     }
    ],
@@ -3597,104 +5477,104 @@
     "what": "the same hours against the fit of the expected curve WITHOUT the noise floor (what a noise-free measurement of the screen would give over the fitted separations): error_median is estimate - that value (in ln for r_diff); the coverage is of the raw and of the widened jackknife error against it",
     "pooled": {
      "hours_measured": 14400,
-     "error_median": 0.08338890563351871,
-     "coverage_raw": 0.5466666666666666,
-     "coverage_with_factor": 0.598125,
-     "factor_needed": 1.3764441444692437
+     "error_median": 0.07086983008128733,
+     "coverage_raw": 0.5527777777777778,
+     "coverage_with_factor": 0.6027083333333333,
+     "factor_needed": 1.3598230712644825
     },
     "by_floor_fraction": {
      "0.0005": {
       "hours_measured": 4800,
-      "error_median": 0.0519104912749011,
-      "coverage_raw": 0.5760416666666667,
-      "coverage_with_factor": 0.625625,
-      "factor_needed": 1.2849367777545597
+      "error_median": 0.043738906530383426,
+      "coverage_raw": 0.5797916666666667,
+      "coverage_with_factor": 0.6304166666666666,
+      "factor_needed": 1.2834608689606999
      },
      "0.007": {
       "hours_measured": 4800,
-      "error_median": 0.08373470533694238,
-      "coverage_raw": 0.5497916666666667,
-      "coverage_with_factor": 0.60125,
-      "factor_needed": 1.3693925980795254
+      "error_median": 0.07106087698850061,
+      "coverage_raw": 0.5564583333333334,
+      "coverage_with_factor": 0.6058333333333333,
+      "factor_needed": 1.3493634334585471
      },
      "0.09": {
       "hours_measured": 4800,
-      "error_median": 0.12664381559647436,
-      "coverage_raw": 0.5141666666666667,
-      "coverage_with_factor": 0.5675,
-      "factor_needed": 1.4911457493720277
+      "error_median": 0.10660330864351056,
+      "coverage_raw": 0.5220833333333333,
+      "coverage_with_factor": 0.571875,
+      "factor_needed": 1.4695084517368175
      }
     },
     "by_beta_and_outer_scale": {
      "beta 1.67, outer scale 100 km": {
       "hours_measured": 1440,
-      "error_median": 0.11442718057826257,
-      "coverage_raw": 0.4618055555555556,
-      "coverage_with_factor": 0.5215277777777778,
-      "factor_needed": 1.6460138274921887
+      "error_median": 0.09323830731489299,
+      "coverage_raw": 0.48194444444444445,
+      "coverage_with_factor": 0.5354166666666667,
+      "factor_needed": 1.6046041946417011
      },
      "beta 1.67, outer scale 300 km": {
       "hours_measured": 1440,
-      "error_median": 0.07846656997841081,
-      "coverage_raw": 0.5534722222222223,
-      "coverage_with_factor": 0.6020833333333333,
-      "factor_needed": 1.3495920743463825
+      "error_median": 0.06407157929044163,
+      "coverage_raw": 0.5604166666666667,
+      "coverage_with_factor": 0.6055555555555555,
+      "factor_needed": 1.3324750201070934
      },
      "beta 1.67, outer scale 1000 km": {
       "hours_measured": 1440,
-      "error_median": 0.05025563827011322,
-      "coverage_raw": 0.5944444444444444,
-      "coverage_with_factor": 0.6479166666666667,
-      "factor_needed": 1.2225058631708543
+      "error_median": 0.04234428314817948,
+      "coverage_raw": 0.5951388888888889,
+      "coverage_with_factor": 0.64375,
+      "factor_needed": 1.2315914567811426
      },
      "beta 1.67, outer scale 3000 km": {
       "hours_measured": 1440,
-      "error_median": 0.04577537937641653,
-      "coverage_raw": 0.6194444444444445,
-      "coverage_with_factor": 0.66875,
-      "factor_needed": 1.1703375111962424
+      "error_median": 0.038415009434962746,
+      "coverage_raw": 0.6201388888888889,
+      "coverage_with_factor": 0.6736111111111112,
+      "factor_needed": 1.151509045557981
      },
      "beta 1.67, outer scale 10000 km": {
       "hours_measured": 1440,
-      "error_median": 0.044575902159824154,
-      "coverage_raw": 0.6173611111111111,
+      "error_median": 0.03679916248478052,
+      "coverage_raw": 0.6145833333333334,
       "coverage_with_factor": 0.6673611111111111,
-      "factor_needed": 1.1685553081279338
+      "factor_needed": 1.161613640454557
      },
      "beta 1.89, outer scale 100 km": {
       "hours_measured": 1440,
-      "error_median": 0.14429875504321996,
-      "coverage_raw": 0.39861111111111114,
-      "coverage_with_factor": 0.4527777777777778,
-      "factor_needed": 1.8264893090901482
+      "error_median": 0.12216661028549683,
+      "coverage_raw": 0.4166666666666667,
+      "coverage_with_factor": 0.47152777777777777,
+      "factor_needed": 1.7829020471723422
      },
      "beta 1.89, outer scale 300 km": {
       "hours_measured": 1440,
-      "error_median": 0.09988522941925199,
-      "coverage_raw": 0.5291666666666667,
-      "coverage_with_factor": 0.58125,
-      "factor_needed": 1.4176560099405515
+      "error_median": 0.08642063907080637,
+      "coverage_raw": 0.5381944444444444,
+      "coverage_with_factor": 0.5895833333333333,
+      "factor_needed": 1.414007223650019
      },
      "beta 1.89, outer scale 1000 km": {
       "hours_measured": 1440,
-      "error_median": 0.07648223237481581,
-      "coverage_raw": 0.5777777777777777,
+      "error_median": 0.06545609191624639,
+      "coverage_raw": 0.5805555555555556,
       "coverage_with_factor": 0.6284722222222222,
-      "factor_needed": 1.2978016819221736
+      "factor_needed": 1.2964599783180295
      },
      "beta 1.89, outer scale 3000 km": {
       "hours_measured": 1440,
-      "error_median": 0.0847501952589403,
-      "coverage_raw": 0.5465277777777777,
-      "coverage_with_factor": 0.5979166666666667,
-      "factor_needed": 1.3779364960412726
+      "error_median": 0.07332519379324601,
+      "coverage_raw": 0.55,
+      "coverage_with_factor": 0.5965277777777778,
+      "factor_needed": 1.3503762419692984
      },
      "beta 1.89, outer scale 10000 km": {
       "hours_measured": 1440,
-      "error_median": 0.08276406801247928,
-      "coverage_raw": 0.5680555555555555,
-      "coverage_with_factor": 0.6131944444444445,
-      "factor_needed": 1.346921018411267
+      "error_median": 0.07260342674057262,
+      "coverage_raw": 0.5701388888888889,
+      "coverage_with_factor": 0.6152777777777778,
+      "factor_needed": 1.3496733725526242
      }
     }
    }
@@ -3738,10 +5618,20 @@
      0.9886003483885016,
      1.0657746147867349
     ],
-    "r_diff_150MHz": [
-     1.02609524938301,
-     0.990512945191889,
-     1.0574642437962827
+    "r_diff_23MHz": [
+     1.0333506943004087,
+     0.98419898622909,
+     1.0796094144816497
+    ],
+    "r_diff_46MHz": [
+     1.0300687469435217,
+     0.9874499355777078,
+     1.0686190328266616
+    ],
+    "r_diff_73MHz": [
+     1.028342858883871,
+     0.98898160907654,
+     1.063812404067865
     ]
    },
    "quantities": {
@@ -3795,23 +5685,61 @@
       "factor_needed": 0.9295238860595744
      }
     },
-    "r_diff_150MHz": {
+    "r_diff_23MHz": {
      "error": "ln(estimate / true)",
-     "whole_step_error_median": -0.00489114021574899,
-     "whole_step_error_sd": 0.168824448207424,
-     "whole_step_raw_jackknife_median": 0.1445470797087367,
-     "tec_level_error_median": -0.023045009135128827,
-     "whole_step_coverage_raw": 0.71,
-     "whole_step_coverage_with_factor": 0.73,
-     "whole_step_factor_needed": 0.9620431419790186,
-     "tec_level_coverage_with_factor": 0.74,
-     "tec_level_factor_needed": 1.0330316951878549,
+     "whole_step_error_median": -0.0008002576728065327,
+     "whole_step_error_sd": 0.12637303481644332,
+     "whole_step_raw_jackknife_median": 0.1075376769327352,
+     "tec_level_error_median": -0.015134479745883691,
+     "whole_step_coverage_raw": 0.72,
+     "whole_step_coverage_with_factor": 0.72,
+     "whole_step_factor_needed": 0.8738268182049764,
+     "tec_level_coverage_with_factor": 0.77,
+     "tec_level_factor_needed": 0.9777164124157219,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
-      "error_median": 0.04788810307742433,
-      "coverage_raw": 0.7,
+      "error_median": 0.027969751001705838,
+      "coverage_raw": 0.69,
+      "coverage_with_factor": 0.72,
+      "factor_needed": 0.9560824814330126
+     }
+    },
+    "r_diff_46MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": -0.003883350103067544,
+     "whole_step_error_sd": 0.14192891044425715,
+     "whole_step_raw_jackknife_median": 0.12089193532667607,
+     "tec_level_error_median": -0.01704072851679953,
+     "whole_step_coverage_raw": 0.71,
+     "whole_step_coverage_with_factor": 0.73,
+     "whole_step_factor_needed": 0.9038541526736767,
+     "tec_level_coverage_with_factor": 0.75,
+     "tec_level_factor_needed": 0.9803740595645786,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.035103889924624,
+      "coverage_raw": 0.69,
+      "coverage_with_factor": 0.74,
+      "factor_needed": 0.922354773479038
+     }
+    },
+    "r_diff_73MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": -0.005262490699091208,
+     "whole_step_error_sd": 0.15239144980128294,
+     "whole_step_raw_jackknife_median": 0.12893242830673723,
+     "tec_level_error_median": -0.018711542620757776,
+     "whole_step_coverage_raw": 0.71,
+     "whole_step_coverage_with_factor": 0.73,
+     "whole_step_factor_needed": 0.9301164939922824,
+     "tec_level_coverage_with_factor": 0.75,
+     "tec_level_factor_needed": 1.0053443487643732,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.041595713477155516,
+      "coverage_raw": 0.71,
       "coverage_with_factor": 0.75,
-      "factor_needed": 0.9661790013329062
+      "factor_needed": 0.9414276561932088
      }
     }
    }
@@ -3852,10 +5780,20 @@
      0.9722362512080701,
      1.063068663808364
     ],
-    "r_diff_150MHz": [
-     1.023708763727647,
-     0.97692566373391,
-     1.0544568576634759
+    "r_diff_23MHz": [
+     1.0347008561747266,
+     0.9669628668114123,
+     1.0760520423841038
+    ],
+    "r_diff_46MHz": [
+     1.0292396044067034,
+     0.9711048174580051,
+     1.0657372726903325
+    ],
+    "r_diff_73MHz": [
+     1.0272503687626762,
+     0.9730766243743714,
+     1.0611966203071646
     ]
    },
    "quantities": {
@@ -3909,23 +5847,61 @@
       "factor_needed": 1.2699201281131853
      }
     },
-    "r_diff_150MHz": {
+    "r_diff_23MHz": {
      "error": "ln(estimate / true)",
-     "whole_step_error_median": -0.005987361802399704,
-     "whole_step_error_sd": 0.1694906410116047,
-     "whole_step_raw_jackknife_median": 0.13589808660688762,
-     "tec_level_error_median": -0.014739615257739517,
-     "whole_step_coverage_raw": 0.6,
-     "whole_step_coverage_with_factor": 0.63,
-     "whole_step_factor_needed": 1.2139555265249964,
-     "tec_level_coverage_with_factor": 0.64,
-     "tec_level_factor_needed": 1.2088412507551312,
+     "whole_step_error_median": -0.001590975030527665,
+     "whole_step_error_sd": 0.11949507279774094,
+     "whole_step_raw_jackknife_median": 0.09254136337089709,
+     "tec_level_error_median": -0.007973944333267381,
+     "whole_step_coverage_raw": 0.62,
+     "whole_step_coverage_with_factor": 0.66,
+     "whole_step_factor_needed": 1.1606159632816793,
+     "tec_level_coverage_with_factor": 0.68,
+     "tec_level_factor_needed": 1.1522309181573729,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
-      "error_median": 0.022073802982117988,
+      "error_median": 0.015889971290720336,
+      "coverage_raw": 0.61,
+      "coverage_with_factor": 0.67,
+      "factor_needed": 1.1692379762239413
+     }
+    },
+    "r_diff_46MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": -0.003591841422615327,
+     "whole_step_error_sd": 0.13785520694965703,
+     "whole_step_raw_jackknife_median": 0.10707654640694801,
+     "tec_level_error_median": -0.012289975083119131,
+     "whole_step_coverage_raw": 0.58,
+     "whole_step_coverage_with_factor": 0.66,
+     "whole_step_factor_needed": 1.2122492267488703,
+     "tec_level_coverage_with_factor": 0.68,
+     "tec_level_factor_needed": 1.1563429535754386,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.01669749407203728,
+      "coverage_raw": 0.61,
+      "coverage_with_factor": 0.65,
+      "factor_needed": 1.2532819677329936
+     }
+    },
+    "r_diff_73MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": -0.00492494387290862,
+     "whole_step_error_sd": 0.1501765487468599,
+     "whole_step_raw_jackknife_median": 0.11805545272758242,
+     "tec_level_error_median": -0.014442931254506294,
+     "whole_step_coverage_raw": 0.6,
+     "whole_step_coverage_with_factor": 0.65,
+     "whole_step_factor_needed": 1.2130945504292978,
+     "tec_level_coverage_with_factor": 0.67,
+     "tec_level_factor_needed": 1.179281462913643,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.01799553347723483,
       "coverage_raw": 0.6,
-      "coverage_with_factor": 0.64,
-      "factor_needed": 1.2842995201632632
+      "coverage_with_factor": 0.65,
+      "factor_needed": 1.2848616156542152
      }
     }
    }
@@ -3966,10 +5942,20 @@
      0.9832176916209296,
      1.0834932651087588
     ],
-    "r_diff_150MHz": [
-     1.0353193700511647,
-     0.9837643826423644,
-     1.0686889336048222
+    "r_diff_23MHz": [
+     1.0520388510952197,
+     0.9820124203916948,
+     1.095888490293772
+    ],
+    "r_diff_46MHz": [
+     1.0447979257541349,
+     0.9830461510738469,
+     1.0883011032860022
+    ],
+    "r_diff_73MHz": [
+     1.04006641858044,
+     0.9834129935791796,
+     1.0797614566498674
     ]
    },
    "quantities": {
@@ -4023,23 +6009,61 @@
       "factor_needed": 1.286898817542257
      }
     },
-    "r_diff_150MHz": {
+    "r_diff_23MHz": {
      "error": "ln(estimate / true)",
-     "whole_step_error_median": 0.026899264711248715,
-     "whole_step_error_sd": 0.11763740916016961,
-     "whole_step_raw_jackknife_median": 0.09763049597811173,
-     "tec_level_error_median": 0.02134229135319629,
-     "whole_step_coverage_raw": 0.61,
-     "whole_step_coverage_with_factor": 0.68,
-     "whole_step_factor_needed": 1.1286744072711568,
-     "tec_level_coverage_with_factor": 0.68,
-     "tec_level_factor_needed": 1.1271594617899188,
+     "whole_step_error_median": 0.022652142473006162,
+     "whole_step_error_sd": 0.08635588197995583,
+     "whole_step_raw_jackknife_median": 0.07412030503069497,
+     "tec_level_error_median": 0.02164463348154827,
+     "whole_step_coverage_raw": 0.64,
+     "whole_step_coverage_with_factor": 0.67,
+     "whole_step_factor_needed": 1.2408796139827827,
+     "tec_level_coverage_with_factor": 0.66,
+     "tec_level_factor_needed": 1.2373589385109744,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
-      "error_median": 0.0499047402276407,
+      "error_median": 0.03297881508370007,
+      "coverage_raw": 0.58,
+      "coverage_with_factor": 0.67,
+      "factor_needed": 1.1407906729741597
+     }
+    },
+    "r_diff_46MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.025968537266318495,
+     "whole_step_error_sd": 0.09774866478855222,
+     "whole_step_raw_jackknife_median": 0.08051782234256724,
+     "tec_level_error_median": 0.022123095190382393,
+     "whole_step_coverage_raw": 0.62,
+     "whole_step_coverage_with_factor": 0.68,
+     "whole_step_factor_needed": 1.1797775401029138,
+     "tec_level_coverage_with_factor": 0.68,
+     "tec_level_factor_needed": 1.1641815198400154,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.0406807311274547,
+      "coverage_raw": 0.59,
+      "coverage_with_factor": 0.65,
+      "factor_needed": 1.2364961204192888
+     }
+    },
+    "r_diff_73MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.02701002911744871,
+     "whole_step_error_sd": 0.10546286103383329,
+     "whole_step_raw_jackknife_median": 0.08661460634570195,
+     "tec_level_error_median": 0.022412276338366413,
+     "whole_step_coverage_raw": 0.62,
+     "whole_step_coverage_with_factor": 0.67,
+     "whole_step_factor_needed": 1.1662531235059137,
+     "tec_level_coverage_with_factor": 0.68,
+     "tec_level_factor_needed": 1.1421354629949654,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.04495892476735282,
       "coverage_raw": 0.6,
       "coverage_with_factor": 0.62,
-      "factor_needed": 1.2957496681669352
+      "factor_needed": 1.3223357642648383
      }
     }
    }
@@ -4080,10 +6104,20 @@
      0.9848955084858438,
      1.09838519374748
     ],
-    "r_diff_150MHz": [
-     1.0260423434090717,
-     0.9867875345263961,
-     1.0758179768852987
+    "r_diff_23MHz": [
+     1.0421026941657736,
+     0.9777272938099857,
+     1.1262378107591386
+    ],
+    "r_diff_46MHz": [
+     1.0358098614017068,
+     0.9842568285250761,
+     1.1074684973086661
+    ],
+    "r_diff_73MHz": [
+     1.0306243598450633,
+     0.9843919474371694,
+     1.0927973747245525
     ]
    },
    "quantities": {
@@ -4137,23 +6171,61 @@
       "factor_needed": 1.0152006819927333
      }
     },
-    "r_diff_150MHz": {
+    "r_diff_23MHz": {
      "error": "ln(estimate / true)",
-     "whole_step_error_median": 0.0076084790984039564,
-     "whole_step_error_sd": 0.10794788494500432,
-     "whole_step_raw_jackknife_median": 0.10816094089517517,
-     "tec_level_error_median": 0.0030216673874630244,
-     "whole_step_coverage_raw": 0.68,
-     "whole_step_coverage_with_factor": 0.74,
-     "whole_step_factor_needed": 1.0079898826830402,
-     "tec_level_coverage_with_factor": 0.74,
-     "tec_level_factor_needed": 1.046271160931075,
+     "whole_step_error_median": 0.013701921747296822,
+     "whole_step_error_sd": 0.07095895518826438,
+     "whole_step_raw_jackknife_median": 0.07040104720111481,
+     "tec_level_error_median": 0.012298989996568983,
+     "whole_step_coverage_raw": 0.64,
+     "whole_step_coverage_with_factor": 0.71,
+     "whole_step_factor_needed": 1.0928324394355906,
+     "tec_level_coverage_with_factor": 0.71,
+     "tec_level_factor_needed": 1.1080281450511327,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
-      "error_median": 0.015087934897466447,
+      "error_median": 0.017168208832929997,
+      "coverage_raw": 0.66,
+      "coverage_with_factor": 0.73,
+      "factor_needed": 1.0657388822405092
+     }
+    },
+    "r_diff_46MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.009362953470736379,
+     "whole_step_error_sd": 0.08434782642839486,
+     "whole_step_raw_jackknife_median": 0.08402850757900863,
+     "tec_level_error_median": 0.00415889541784147,
+     "whole_step_coverage_raw": 0.66,
+     "whole_step_coverage_with_factor": 0.71,
+     "whole_step_factor_needed": 1.0586230612997696,
+     "tec_level_coverage_with_factor": 0.72,
+     "tec_level_factor_needed": 1.0520104151781002,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.013100993871519773,
+      "coverage_raw": 0.67,
+      "coverage_with_factor": 0.75,
+      "factor_needed": 1.034616210670901
+     }
+    },
+    "r_diff_73MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.01003513432845267,
+     "whole_step_error_sd": 0.09348140138323509,
+     "whole_step_raw_jackknife_median": 0.09329252579725829,
+     "tec_level_error_median": 0.003447882603222913,
+     "whole_step_coverage_raw": 0.66,
+     "whole_step_coverage_with_factor": 0.72,
+     "whole_step_factor_needed": 1.0409325396654074,
+     "tec_level_coverage_with_factor": 0.73,
+     "tec_level_factor_needed": 1.058995914278981,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.014346691341412317,
       "coverage_raw": 0.68,
-      "coverage_with_factor": 0.74,
-      "factor_needed": 1.0003672012204137
+      "coverage_with_factor": 0.73,
+      "factor_needed": 1.0043395522136664
      }
     }
    }
@@ -4194,10 +6266,20 @@
      0.9809764540192817,
      1.067715475241248
     ],
-    "r_diff_150MHz": [
-     1.025875834471624,
-     0.98337240148892,
-     1.0568402405486446
+    "r_diff_23MHz": [
+     1.0342911000388795,
+     0.9773478316586508,
+     1.0810793742236027
+    ],
+    "r_diff_46MHz": [
+     1.0313158565789105,
+     0.9799212666085262,
+     1.071197808963698
+    ],
+    "r_diff_73MHz": [
+     1.029117583783511,
+     0.981716305924595,
+     1.0653213237876564
     ]
    },
    "quantities": {
@@ -4251,23 +6333,61 @@
       "factor_needed": 1.3695010365189484
      }
     },
-    "r_diff_150MHz": {
+    "r_diff_23MHz": {
      "error": "ln(estimate / true)",
-     "whole_step_error_median": 0.010840413705778963,
-     "whole_step_error_sd": 0.1487106016847061,
-     "whole_step_raw_jackknife_median": 0.14089644778499505,
-     "tec_level_error_median": -0.0003526463074479086,
-     "whole_step_coverage_raw": 0.63,
-     "whole_step_coverage_with_factor": 0.66,
-     "whole_step_factor_needed": 1.1661448616168197,
-     "tec_level_coverage_with_factor": 0.68,
-     "tec_level_factor_needed": 1.1477444504287906,
+     "whole_step_error_median": 0.013967358236622693,
+     "whole_step_error_sd": 0.11040277137390528,
+     "whole_step_raw_jackknife_median": 0.102708636454969,
+     "tec_level_error_median": 0.006635730177431608,
+     "whole_step_coverage_raw": 0.62,
+     "whole_step_coverage_with_factor": 0.67,
+     "whole_step_factor_needed": 1.1469470236672101,
+     "tec_level_coverage_with_factor": 0.69,
+     "tec_level_factor_needed": 1.1297772239481154,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
-      "error_median": 0.0744699851462701,
+      "error_median": 0.05048353671485731,
+      "coverage_raw": 0.59,
+      "coverage_with_factor": 0.64,
+      "factor_needed": 1.3037150789852345
+     }
+    },
+    "r_diff_46MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.01265981433947784,
+     "whole_step_error_sd": 0.12444077983587341,
+     "whole_step_raw_jackknife_median": 0.11589399063599888,
+     "tec_level_error_median": 0.0033434902977856323,
+     "whole_step_coverage_raw": 0.63,
+     "whole_step_coverage_with_factor": 0.67,
+     "whole_step_factor_needed": 1.1726254327465304,
+     "tec_level_coverage_with_factor": 0.67,
+     "tec_level_factor_needed": 1.1546132878202762,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.05696922342588797,
+      "coverage_raw": 0.6,
+      "coverage_with_factor": 0.63,
+      "factor_needed": 1.3696474380797532
+     }
+    },
+    "r_diff_73MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.01311156552619143,
+     "whole_step_error_sd": 0.13388229936684212,
+     "whole_step_raw_jackknife_median": 0.12566397383118275,
+     "tec_level_error_median": 0.0024424604381341882,
+     "whole_step_coverage_raw": 0.64,
+     "whole_step_coverage_with_factor": 0.66,
+     "whole_step_factor_needed": 1.1727024046044028,
+     "tec_level_coverage_with_factor": 0.66,
+     "tec_level_factor_needed": 1.1628291466977916,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.06474115947890705,
       "coverage_raw": 0.57,
-      "coverage_with_factor": 0.62,
-      "factor_needed": 1.311153246996105
+      "coverage_with_factor": 0.63,
+      "factor_needed": 1.3557116621022942
      }
     }
    }
@@ -4308,10 +6428,20 @@
      0.9947977092057197,
      1.0623823051973649
     ],
-    "r_diff_150MHz": [
-     1.0262315062796057,
-     0.9963230671656922,
-     1.0542869171607048
+    "r_diff_23MHz": [
+     1.0386306487413322,
+     0.9934005388166055,
+     1.0744738320578913
+    ],
+    "r_diff_46MHz": [
+     1.0321650625354013,
+     0.9943675486799033,
+     1.0651753556124546
+    ],
+    "r_diff_73MHz": [
+     1.0290168578425436,
+     0.9951471447858343,
+     1.0604623593831621
     ]
    },
    "quantities": {
@@ -4365,23 +6495,61 @@
       "factor_needed": 1.2383040183580714
      }
     },
-    "r_diff_150MHz": {
+    "r_diff_23MHz": {
      "error": "ln(estimate / true)",
-     "whole_step_error_median": 0.03986260702155606,
-     "whole_step_error_sd": 0.14398837377718507,
-     "whole_step_raw_jackknife_median": 0.14965448568127732,
-     "tec_level_error_median": 0.011255371305201996,
-     "whole_step_coverage_raw": 0.67,
-     "whole_step_coverage_with_factor": 0.72,
-     "whole_step_factor_needed": 1.040125358626831,
-     "tec_level_coverage_with_factor": 0.75,
-     "tec_level_factor_needed": 0.9861693590512057,
+     "whole_step_error_median": 0.023782407279660328,
+     "whole_step_error_sd": 0.10334750414647294,
+     "whole_step_raw_jackknife_median": 0.1120741663346479,
+     "tec_level_error_median": 0.005413611890573629,
+     "whole_step_coverage_raw": 0.66,
+     "whole_step_coverage_with_factor": 0.71,
+     "whole_step_factor_needed": 1.035469704780775,
+     "tec_level_coverage_with_factor": 0.73,
+     "tec_level_factor_needed": 1.0553073085149358,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
-      "error_median": 0.11693130441268368,
-      "coverage_raw": 0.58,
+      "error_median": 0.06947653940899819,
+      "coverage_raw": 0.6,
+      "coverage_with_factor": 0.65,
+      "factor_needed": 1.169757248048365
+     }
+    },
+    "r_diff_46MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.02994628065095999,
+     "whole_step_error_sd": 0.1181047898830563,
+     "whole_step_raw_jackknife_median": 0.12476344541907919,
+     "tec_level_error_median": 0.009843262789940946,
+     "whole_step_coverage_raw": 0.66,
+     "whole_step_coverage_with_factor": 0.72,
+     "whole_step_factor_needed": 1.071655061149034,
+     "tec_level_coverage_with_factor": 0.75,
+     "tec_level_factor_needed": 1.01582953011474,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.08662569061045128,
+      "coverage_raw": 0.59,
       "coverage_with_factor": 0.63,
-      "factor_needed": 1.308742329871807
+      "factor_needed": 1.226509778311196
+     }
+    },
+    "r_diff_73MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.034503162798157905,
+     "whole_step_error_sd": 0.12813102059747905,
+     "whole_step_raw_jackknife_median": 0.1353143851152657,
+     "tec_level_error_median": 0.010876852875417026,
+     "whole_step_coverage_raw": 0.67,
+     "whole_step_coverage_with_factor": 0.71,
+     "whole_step_factor_needed": 1.0586134987356497,
+     "tec_level_coverage_with_factor": 0.76,
+     "tec_level_factor_needed": 1.0160459128919963,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.09773931583317526,
+      "coverage_raw": 0.58,
+      "coverage_with_factor": 0.61,
+      "factor_needed": 1.2510980551324282
      }
     }
    }
@@ -4422,10 +6590,20 @@
      0.9923717402080021,
      1.06901642403658
     ],
-    "r_diff_150MHz": [
-     1.0263172702216894,
-     0.9944659576015394,
-     1.058135397592392
+    "r_diff_23MHz": [
+     1.0346644228744228,
+     0.9910490853839073,
+     1.0836231515144934
+    ],
+    "r_diff_46MHz": [
+     1.0310087977559206,
+     0.9920049090470001,
+     1.072742495264583
+    ],
+    "r_diff_73MHz": [
+     1.0290978794129064,
+     0.9926234496277508,
+     1.0664599279518767
     ]
    },
    "quantities": {
@@ -4479,23 +6657,61 @@
       "factor_needed": 1.2257145315747264
      }
     },
-    "r_diff_150MHz": {
+    "r_diff_23MHz": {
      "error": "ln(estimate / true)",
-     "whole_step_error_median": 0.016772647110181862,
-     "whole_step_error_sd": 0.19279435190600114,
-     "whole_step_raw_jackknife_median": 0.1657957010136844,
-     "tec_level_error_median": -0.019450932407288242,
-     "whole_step_coverage_raw": 0.64,
-     "whole_step_coverage_with_factor": 0.7,
-     "whole_step_factor_needed": 1.064830542184652,
+     "whole_step_error_median": 0.010146926534826373,
+     "whole_step_error_sd": 0.13327686112346226,
+     "whole_step_raw_jackknife_median": 0.11712789917707164,
+     "tec_level_error_median": -0.007940946494609373,
+     "whole_step_coverage_raw": 0.67,
+     "whole_step_coverage_with_factor": 0.71,
+     "whole_step_factor_needed": 1.061239572845235,
      "tec_level_coverage_with_factor": 0.71,
-     "tec_level_factor_needed": 1.051271252804771,
+     "tec_level_factor_needed": 1.02473678538829,
      "whole_step_against_noise_free_fit": {
       "hours_measured": 100,
-      "error_median": 0.092774386747835,
+      "error_median": 0.059045027279085796,
+      "coverage_raw": 0.59,
+      "coverage_with_factor": 0.67,
+      "factor_needed": 1.146789295663272
+     }
+    },
+    "r_diff_46MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.015353565307741181,
+     "whole_step_error_sd": 0.15502677739294207,
+     "whole_step_raw_jackknife_median": 0.13527316960428332,
+     "tec_level_error_median": -0.009277341662072794,
+     "whole_step_coverage_raw": 0.66,
+     "whole_step_coverage_with_factor": 0.7,
+     "whole_step_factor_needed": 1.0684679026579982,
+     "tec_level_coverage_with_factor": 0.73,
+     "tec_level_factor_needed": 1.056905652379862,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.07285579994668187,
       "coverage_raw": 0.58,
+      "coverage_with_factor": 0.63,
+      "factor_needed": 1.2015101327925792
+     }
+    },
+    "r_diff_73MHz": {
+     "error": "ln(estimate / true)",
+     "whole_step_error_median": 0.01494260320992245,
+     "whole_step_error_sd": 0.16970317650163996,
+     "whole_step_raw_jackknife_median": 0.14717183996077712,
+     "tec_level_error_median": -0.009655255114090253,
+     "whole_step_coverage_raw": 0.64,
+     "whole_step_coverage_with_factor": 0.7,
+     "whole_step_factor_needed": 1.068018332073974,
+     "tec_level_coverage_with_factor": 0.74,
+     "tec_level_factor_needed": 1.0771707621682023,
+     "whole_step_against_noise_free_fit": {
+      "hours_measured": 100,
+      "error_median": 0.08115234147015922,
+      "coverage_raw": 0.59,
       "coverage_with_factor": 0.62,
-      "factor_needed": 1.329536478600877
+      "factor_needed": 1.2488317156375814
      }
     }
    }
@@ -5763,5 +7979,5 @@
    "median_raw_jackknife_beta": 0.04442926770046303
   }
  ],
- "wall_s": 427
+ "wall_s": 486
 }

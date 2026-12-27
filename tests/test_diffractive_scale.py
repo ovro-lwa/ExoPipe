@@ -714,26 +714,29 @@ def test_errors_suited_to_a_median_and_from_the_full_covariance():
     # repeated fits of a power law with a floor and 5% log-normal scatter per bin
     r = np.sqrt(ds.bin_edges()[:-1] * ds.bin_edges()[1:])
     truth = (r / 12e3) ** 1.8 + 1e-4
-    lnD, lnR, eD, eR, sep = [], [], [], [], []
+    lnD, eD, sep = [], [], []
+    lnR, eR = ({q: [] for q in ds.SCALES} for _ in range(2))                  # r_diff at 60 MHz and at each quoted frequency
     for _ in range(300):
         D = truth * np.exp(rng.normal(0.0, 0.05, len(r)))
         f = ds.fit_power_law(r, D)
         v, e = ds.fit_D_at(f)
-        r150, e150 = ds.rdiff_at(f, ds.COMPARISON_FREQ_HZ)
         lnD.append(math.log(v))
-        lnR.append(math.log(r150))
         eD.append(e / v)
-        eR.append(e150)
+        for q, freq in ds.SCALES.items():
+            value, rel = ds.rdiff_at(f, freq)
+            lnR[q].append(math.log(value))
+            eR[q].append(rel)
         P = (1000.0 / f['r_diff_m']) ** f['beta']
         sep.append(math.hypot(f['beta'] * f['ln_r_diff_err'], math.log(1000.0 / f['r_diff_m']) * f['beta_err']) * P / v)
-    kD, kR = float(np.median(eD) / np.std(lnD)), float(np.median(eR) / np.std(lnR))
-    assert 0.7 <= kD <= 1.4 and 0.7 <= kR <= 1.4, (kD, kR)
+    kD, kR = float(np.median(eD) / np.std(lnD)), {q: float(np.median(eR[q]) / np.std(lnR[q])) for q in ds.SCALES}
+    assert 0.7 <= kD <= 1.4 and all(0.7 <= k <= 1.4 for k in kR.values()), (kD, kR)
     f = ds.fit_power_law(r, truth)
     assert f['beta_err'] != 0.0 and len(f['parameter_names']) == 3
     bad = dict(f, cov=np.full((3, 3), np.nan).tolist())
-    assert math.isnan(ds.rdiff_at(bad, ds.COMPARISON_FREQ_HZ)[1]) and math.isnan(ds.fit_D_at(bad)[1])
+    assert all(math.isnan(ds.rdiff_at(bad, freq)[1]) for freq in ds.SCALES.values()) and math.isnan(ds.fit_D_at(bad)[1])
     REPORT.append(f'errors: order-statistic median error / scatter of medians {ratio_med:.2f} (exponential, n 300); formal '
-                  f'error / scatter over 300 fits: D(1 km) {kD:.2f}, ln r_diff(150 MHz) {kR:.2f}; propagating one parameter at a '
+                  f'error / scatter over 300 fits: D(1 km) {kD:.2f}, ln r_diff at 23, 46, 60 and 73 MHz '
+                  f'{", ".join(f"{kR[q]:.2f}" for q in sorted(ds.SCALES, key=ds.SCALES.get))}; propagating one parameter at a '
                   f'time would give D(1 km) {np.median(sep) / np.std(lnD):.1f} times the scatter')
 
 
@@ -870,7 +873,6 @@ def test_slant_vertical_frequency_scaling_and_secondary_columns():
     assert abs(ds.slant_factor_sq(30.0) - 1 / (1 - sinchi ** 2)) < 1e-12
     b = s['beta']
     assert abs(s['r_diff_60MHz_vertical_m'] / (s['r_diff_60MHz_slant_m'] * m2 ** (1 / b)) - 1) < 1e-9
-    assert abs(s['r_diff_150MHz_slant_m'] / (s['r_diff_60MHz_slant_m'] * 2.5 ** (2 / b)) - 1) < 1e-9
     assert abs(s['D1km_60MHz_vertical_rad2'] * m2 / s['D1km_60MHz_slant_rad2'] - 1) < 1e-9
     assert np.isfinite(s['r_diff_60MHz_fixed_beta_vertical_m']) and s['field_angle_deg'] is None
     assert 'IGRF' in s['field_angle_reason']
@@ -912,8 +914,78 @@ def test_slant_vertical_frequency_scaling_and_secondary_columns():
     REPORT.append(f'one hour (isotropic screen): combined vertical D(1 km, 60 MHz) {c["D1km_60MHz_vertical_rad2"]:.3e} rad^2 '
                   f'(formal {c["D1km_60MHz_vertical_err_formal_rad2"]:.1e}, jackknife {c["D1km_60MHz_vertical_err_jackknife_rad2"]:.1e}), '
                   f'r_diff {c["r_diff_60MHz_m"] / 1e3:.2f} km at 60 MHz (jackknife {c["r_diff_60MHz_err_jackknife_m"] / 1e3:.2f} km), '
-                  f'{c["r_diff_150MHz_m"] / 1e3:.1f} km at 150 MHz, beta {c["beta"]:.3f}; fixed beta 1.89: '
+                  + ', '.join(f'{c[q + "_m"] / 1e3:.2f} km at {f / 1e6:.0f} MHz' for q, f in ds.QUOTED_SCALES.items()) + f', beta {c["beta"]:.3f}; fixed beta 1.89: '
                   f'{c["r_diff_60MHz_fixed_beta_m"] / 1e3:.2f} km')
+
+
+def _grows_as_the_power_law(d, beta, form):
+    """Whether the scales ``form`` (a key with {} for r_diff_<f>MHz) of ``d`` follow r(f) = r(60 MHz) x (f / 60 MHz)^(2 / beta)."""
+    r60 = d[form.format('r_diff_60MHz')]
+    return r60 > 0 and all(abs(d[form.format(f'r_diff_{f:.0f}MHz')] / (r60 * (f / 60) ** (2 / beta)) - 1) < 1e-9 for f in (23, 46, 73))
+
+
+def test_the_scale_is_quoted_at_frequencies_of_the_band():
+    """Gregg 2026-12-27: the diffractive scale at 23, 46 and 73 MHz, no longer at 150 MHz.  Every place that holds r_diff at 60 MHz -
+    of a source, of the combination, of the second fit, of the refits, of the 6-hour window, slant and vertical, with the slope fitted or
+    held, a value or a limit - holds it at the three frequencies too, by the fitted power law, each with the same errors; and the record
+    and the tables say that a value at a frequency outside the subbands used is carried outside the band of its fit."""
+    assert ds.QUOTED_FREQS_HZ == (23.0e6, 46.0e6, 73.0e6) and ds.REFERENCE_FREQ_HZ == 60.0e6
+    names = ('r_diff_23MHz', 'r_diff_46MHz', 'r_diff_73MHz')
+    assert tuple(ds.QUOTED_SCALES) == names and ds.SCALES == dict(ds.QUOTED_SCALES, r_diff_60MHz=60.0e6)
+    _, rec = hour_iso()
+    s, c = _src(rec, 'SynIso'), rec['combined']
+    for d in (s, s['above_40MHz']):
+        assert _grows_as_the_power_law(d, d['beta'], '{}_slant_m') and _grows_as_the_power_law(d, d['beta'], '{}_vertical_m'), d['beta']
+    for d in (c, rec['combined_above_40MHz'], rec['headline']):
+        assert _grows_as_the_power_law(d, d['beta'], '{}_m'), d['beta']
+    assert _grows_as_the_power_law(s, ds.FIXED_BETA, '{}_fixed_beta_vertical_m') and _grows_as_the_power_law(c, ds.FIXED_BETA, '{}_fixed_beta_m')
+    for k, one in c['jackknife_delete_one'].items():
+        assert _grows_as_the_power_law(one, one['beta'], '{}_m'), k
+    # the errors are of ln r_diff at each frequency, which holds the error of the slope with another weight: four different ones
+    for kind in ('formal', 'jackknife', 'widened_jackknife'):
+        rel = [c[f'{q}_err_{kind}_m'] / c[f'{q}_m'] for q in ds.SCALES]
+        assert all(e > 0 for e in rel) and len({f'{e:.6f}' for e in rel}) == 4, (kind, rel)
+    # of one source: (relative formal error)^2 is a parabola in ln(f^2 m2) (rdiff_at), with the squared slant factor m2 = 1 for the slant
+    # scale, so the errors of the vertical scale at the four frequencies follow from those of the slant one
+    ln_f2 = 2 * np.log([f / 60.0e6 for f in ds.SCALES.values()])
+    for d in (s, s['above_40MHz']):
+        slant, vertical = ([(d[f'{q}_{to}_err_formal_m'] / d[f'{q}_{to}_m']) ** 2 for q in ds.SCALES] for to in ('slant', 'vertical'))
+        ln_m2 = d['beta'] * math.log(d['r_diff_60MHz_vertical_m'] / d['r_diff_60MHz_slant_m'])
+        want = np.polyval(np.polyfit(ln_f2, slant, 2), ln_f2 + ln_m2)
+        assert ln_m2 > 0.05 and np.allclose(vertical, want, rtol=1e-6, atol=0), ('formal error of the vertical scale', vertical, want)
+        for kind in ('jackknife', 'widened_jackknife'):
+            rel = [d[f'{q}_vertical_err_{kind}_m'] / d[f'{q}_vertical_m'] for q in ds.SCALES]
+            assert all(e > 0 for e in rel) and len({f'{e:.6f}' for e in rel}) == 4, ('vertical', kind, rel)
+    # a limit: r_diff grows as f^(2 / LIMIT_SLOPE), and is empty where the bound on D(1 km) at that frequency exceeds 1 rad^2
+    h, red, recs = quiet_hour()
+    limits = [x['limit_above_40MHz'] for x in recs['SynQuiet', 'SynScattered', 'SynGood']['sources'] if x['limit_above_40MHz'].get('subband')]
+    assert len(limits) == 3 and all(_grows_as_the_power_law(x, ds.LIMIT_SLOPE, '{}_lower_m') for x in limits), limits
+    for d1, empty in ((0.146, ()), (0.148, ('r_diff_23MHz',)), (0.587, ('r_diff_23MHz',)), (0.589, ('r_diff_23MHz', 'r_diff_46MHz'))):
+        assert tuple(q for q in names if ds._limit_scales(d1)[f'{q}_lower_m'] is None) == empty, d1
+    # every key and column of 60 MHz has its three companions, and none of 150 MHz is left
+    w = ds.analyze_window(night_six().inputs)
+    assert _grows_as_the_power_law(w['combined'], w['combined']['beta'], '{}_m'), w['combined']['beta']
+
+    def keys(x):
+        return set().union(*(({str(k)} | keys(v)) for k, v in x.items())) if isinstance(x, dict) else (
+            set().union(set(), *map(keys, x)) if isinstance(x, (list, tuple)) else set())
+    # (the slant value with the slope held is of 60 MHz alone, and the tables hold the slant values and the values with the slope held at
+    # 60 MHz alone)
+    record_60, table_60 = ('r_diff_60MHz_fixed_beta_slant',), ('r_diff_60MHz_slant', 'r_diff_60MHz_fixed_beta')
+    for what, have, only_60 in (('hour', keys(rec), record_60), ('quiet hour', keys(recs['SynQuiet', 'SynScattered']), record_60),
+                                ('window', keys(w), record_60), ('source table', ds.SOURCE_COLUMNS, table_60), ('night table', ds.NIGHT_COLUMNS, table_60)):
+        scales = [k for k in have if 'r_diff_60MHz' in k and not k.startswith(only_60)]
+        assert len(scales) >= 6 and not [k for k in have if '150MHz' in k], what
+        assert not [k.replace('r_diff_60MHz', q) for k in scales for q in names if k.replace('r_diff_60MHz', q) not in have], what
+    said = rec['scale_definition']
+    assert said == ds.SCALE_DEFINITION and '23.0, 46.0, 60.0, 73.0 MHz' in said, said
+    assert 'At any f outside the subbands that a value or a limit comes from (the record lists them), it is carried outside the band it was fitted in' in said, said
+    assert '23 MHz always is outside in the fits above 40 MHz' in said and '73 MHz is where the subbands used end below it' in said, said
+    # which frequencies a record of this version, or of the one before, has: from its own settings
+    assert ds.scales_of(rec['settings']) == ds.SCALES and ds.HEADLINE_VALUES == ds.headline_values(ds.scales_of(rec['settings']))
+    old = ds.scales_of({'REFERENCE_FREQ_HZ': 60.0e6, 'COMPARISON_FREQ_HZ': 150.0e6})
+    assert old == {'r_diff_60MHz': 60.0e6, 'r_diff_150MHz': 150.0e6} and 'r_diff_150MHz_err_widened_jackknife_m' in ds.headline_values(old)
+    assert 'COMPARISON_FREQ_HZ' not in rec['settings'] and 'QUOTED_FREQS_HZ' not in ds._settings(), 'a reduction does not depend on them'
 
 
 def test_the_second_fit_has_its_own_admission():
@@ -1065,7 +1137,7 @@ def test_the_source_table_has_the_errors_of_the_vertical_D_and_the_record_what_t
 
 
 def test_the_widened_jackknife_and_its_calibration():
-    """D(1 km), beta and r_diff (60 and 150 MHz) of an hour carry their raw 10-minute-block jackknife times their own
+    """D(1 km), beta and r_diff (60, 23, 46 and 73 MHz) of an hour carry their raw 10-minute-block jackknife times their own
     constant (JACKKNIFE_WIDENING_...) in their own columns, the raw jackknife and the formal error beside them; the
     constants are the calibration file's factors, and the record names the calibration with the file's checksum.  What the
     factors do not cover is in the file too: against the noise-free fit the widened error of beta covers too rarely."""
@@ -1075,7 +1147,8 @@ def test_the_widened_jackknife_and_its_calibration():
     cal = json.loads(raw)
     F = ds.JACKKNIFE_WIDENING
     assert F == {'D1km_60MHz': ds.JACKKNIFE_WIDENING_D1KM, 'beta': ds.JACKKNIFE_WIDENING_BETA,
-                 'r_diff_60MHz': ds.JACKKNIFE_WIDENING_RDIFF_60MHZ, 'r_diff_150MHz': ds.JACKKNIFE_WIDENING_RDIFF_150MHZ}
+                 'r_diff_60MHz': ds.JACKKNIFE_WIDENING_RDIFF_60MHZ, **dict(zip(ds.QUOTED_SCALES, ds.JACKKNIFE_WIDENING_RDIFF_QUOTED))}
+    assert len(F) == 6 and len(ds.JACKKNIFE_WIDENING_RDIFF_QUOTED) == 3
     assert hashlib.sha256(raw).hexdigest() == ds.JACKKNIFE_CALIBRATION['sha256']
     assert cal['calibration'] == ds.JACKKNIFE_CALIBRATION['id'] and cal['factors'] == F
     g = cal['grid']
@@ -1099,7 +1172,7 @@ def test_the_widened_jackknife_and_its_calibration():
     # floor the estimate is low and the widened error covers in well under 68% of the hours (the PR's known limit)
     nf = cal['quantities']['beta']['against_noise_free_fit']
     assert nf['pooled']['error_median'] < -0.01 and nf['pooled']['coverage_with_factor'] < cal['coverage_target'] - 0.05, nf['pooled']
-    assert 'against_noise_free_fit' in cal['quantities']['r_diff_60MHz'] and 'against_noise_free_fit' in cal['quantities']['r_diff_150MHz']
+    assert all('against_noise_free_fit' in cal['quantities'][q] for q in ds.SCALES)
     assert 'against_noise_free_fit' not in cal['quantities']['D1km_60MHz']            # interpolated, not fitted
     # the whole step (Jones matrices, the reduction, the joint fit) against the TEC level of the calibration: D(1 km) and
     # its jackknife agree with the realistic instrument
@@ -1114,12 +1187,11 @@ def test_the_widened_jackknife_and_its_calibration():
     # to 62 deg, give the step's vertical jackknife (delete-one slant factors) over its slant jackknife
     assert cal['delete_one_values'] == ds.JACKKNIFE_RULE and 'zenith' in cal['level']
     vos = [e['vertical_over_slant_jackknife'] for e in ws]
-    assert all(set(v) == {'D1km_60MHz', 'r_diff_60MHz', 'r_diff_150MHz'} and all(0.9 < v[q][0] < 1.1 for q in v) for v in vos), vos
+    assert all(set(v) == {'D1km_60MHz', *ds.SCALES} and all(0.9 < v[q][0] < 1.1 for q in v) for v in vos), vos
     REPORT.append('widened jackknife, whole-step hours (source climbing 55-62 deg; these test screens do not follow the slant '
                   'factor): the vertical jackknife over the slant jackknife, median per condition: D(1 km) '
-                  f"{min(v['D1km_60MHz'][0] for v in vos):.3f}-{max(v['D1km_60MHz'][0] for v in vos):.3f}, r_diff at 60 MHz "
-                  f"{min(v['r_diff_60MHz'][0] for v in vos):.3f}-{max(v['r_diff_60MHz'][0] for v in vos):.3f}, at 150 MHz "
-                  f"{min(v['r_diff_150MHz'][0] for v in vos):.3f}-{max(v['r_diff_150MHz'][0] for v in vos):.3f}")
+                  + ', '.join(f'{"D(1 km)" if q == "D1km_60MHz" else q} {min(v[q][0] for v in vos):.3f}-{max(v[q][0] for v in vos):.3f}'
+                              for q in ('D1km_60MHz', *ds.SCALES)))
     h, rec = hour_iso()
     s, c = _src(rec, 'SynIso'), rec['combined']
     n = 0
@@ -1129,22 +1201,21 @@ def test_the_widened_jackknife_and_its_calibration():
             assert d[k] > 0 and abs(d[k.replace('_err_jackknife', '_err_widened_jackknife')] / (f * d[k]) - 1) < 1e-12, k
             assert d[k.replace('_err_jackknife', '_err_formal')] > 0, k
             n += 1
-    assert n == 5 + 4 + 5 + 4, n      # per source: D slant and vertical, beta, r_diff at 60 and 150 MHz; combined: four
+    assert n == 7 + 6 + 7 + 6, n      # per source: D slant and vertical, beta, r_diff at four frequencies; combined: six
     assert s['jackknife_blocks'] == c['jackknife_blocks'] == 6
     jw = rec['jackknife_widening']
     assert jw['factors'] == F and jw['calibration'] == ds.JACKKNIFE_CALIBRATION and 'not_covered' in jw
     assert rec['settings']['JACKKNIFE_CALIBRATION'] == ds.JACKKNIFE_CALIBRATION
-    assert [rec['settings'][k] for k in ('JACKKNIFE_WIDENING_D1KM', 'JACKKNIFE_WIDENING_BETA', 'JACKKNIFE_WIDENING_RDIFF_60MHZ',
-                                         'JACKKNIFE_WIDENING_RDIFF_150MHZ')] == list(F.values())
+    assert [rec['settings'][k] for k in ('JACKKNIFE_WIDENING_D1KM', 'JACKKNIFE_WIDENING_BETA', 'JACKKNIFE_WIDENING_RDIFF_60MHZ')] + list(
+        rec['settings']['JACKKNIFE_WIDENING_RDIFF_QUOTED']) == list(F.values())
     nr, row = ds.night_row(rec, 'x.json'), ds.source_rows(rec)[0]
     for k in ('D1km_60MHz_vertical_err_widened_jackknife_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2', 'beta_err_jackknife',
-              'beta_err_widened_jackknife', 'r_diff_60MHz_err_jackknife_m', 'r_diff_60MHz_err_widened_jackknife_m',
-              'r_diff_150MHz_err_jackknife_m', 'r_diff_150MHz_err_widened_jackknife_m'):
+              'beta_err_widened_jackknife', *(f'{q}_err_{kind}_m' for q in ds.SCALES for kind in ('jackknife', 'widened_jackknife'))):
         assert nr[k] == c[k] and nr[ds._a40(k)] == rec['combined_above_40MHz'][k], k
     assert {k: nr['jackknife_widening_factor_' + k] for k in F} == F
     assert ds.JACKKNIFE_CALIBRATION['sha256'] in nr['jackknife_calibration'] and nr['jackknife_blocks'] == 6
     for k in ('D1km_60MHz_slant_err_widened_jackknife_rad2', 'beta_err_widened_jackknife',
-              'r_diff_60MHz_vertical_err_widened_jackknife_m', 'r_diff_150MHz_vertical_err_widened_jackknife_m'):
+              *(f'{q}_vertical_err_widened_jackknife_m' for q in ds.SCALES)):
         assert row[k] == s[k] and row[ds._a40(k)] == s['above_40MHz'][k], k
     assert set(ds.SOURCE_COLUMNS) >= set(row) and set(ds.NIGHT_COLUMNS) >= set(nr)
     for name, f in F.items():
@@ -1376,7 +1447,7 @@ def test_a_quiet_hour_is_refitted_without_its_highest_subbands():
     assert all(hl[k] == rec['combined_censored_above_40MHz'][k] for k in ds.HEADLINE_VALUES) and abs(hl['beta'] - c['beta']) < 1e-3
     assert abs(hl['D1km_60MHz_vertical_err_widened_jackknife_rad2'] / hl['D1km_60MHz_vertical_err_jackknife_rad2']
                / ds.JACKKNIFE_WIDENING_D1KM - 1) < 1e-12
-    assert hl['r_diff_60MHz_m'] > 0 and hl['r_diff_150MHz_m'] > hl['r_diff_60MHz_m'] and hl['jackknife_blocks'] == 6
+    assert 0 < hl['r_diff_23MHz_m'] < hl['r_diff_46MHz_m'] < hl['r_diff_60MHz_m'] < hl['r_diff_73MHz_m'] and hl['jackknife_blocks'] == 6
     assert rec['status_text'] == ds.headline_text(rec) == ('measured, highest subbands below the noise floor (subbands above 40 MHz: '
                                                            'SynQuiet 7, left out 78MHz, 82MHz)'), rec['status_text']
     assert hl['reasons'] == hl['data_problem_subbands'] == {} and 'no_measurement_reasons' not in rec      # there is a value
@@ -1783,14 +1854,26 @@ def test_a_value_with_a_large_error_has_the_limit_beside_it():
 
 
 def test_the_columns_of_earlier_tables_come_first():
-    """The night and source tables begin with the columns of version 1.5 (record schema 6), in their order; every new column comes
-    after them.  Pinned as the checksum of the names joined by commas, taken from version 1.5's code."""
+    """The night and source tables begin with the columns of version 1.5 (record schema 6), in their order, with the scales at 23, 46 and
+    73 MHz where that version had the one at 150 MHz (Gregg 2026-12-27); every other new column comes after them.  Pinned as the checksum
+    of the names joined by commas, taken from version 1.5's code."""
     import hashlib
-    for columns, n, want in ((ds.NIGHT_COLUMNS, 87, 'b7ad2c842cd3179854e72bcdf2d2d1afb62171c8bd1698b47bb17f75de5414ff'),
-                             (ds.SOURCE_COLUMNS, 72, 'bc941118d12f29b921cee926a034c65b4111b29904c1ab7efeef9c3c886f71ca')):
+
+    def as_before(columns):
+        """``columns`` with the three scales, which stand together and in this order, taken back to the one at 150 MHz."""
+        out, quoted = [], [[c.replace('r_diff_23MHz', q) for c in columns if 'r_diff_23MHz' in c] for q in ds.QUOTED_SCALES]
+        for c in columns:
+            if not any(q in c for q in ds.QUOTED_SCALES):
+                out.append(c)
+            elif 'r_diff_23MHz' in c:
+                out.append(c.replace('r_diff_23MHz', 'r_diff_150MHz'))
+        assert [[c for c in columns if q in c] for q in ds.QUOTED_SCALES] == quoted and len(columns) == len(out) + 2 * len(quoted[0]) > len(out)
+        return out
+    for columns, n, want in ((as_before(ds.NIGHT_COLUMNS), 87, 'b7ad2c842cd3179854e72bcdf2d2d1afb62171c8bd1698b47bb17f75de5414ff'),
+                             (as_before(ds.SOURCE_COLUMNS), 72, 'bc941118d12f29b921cee926a034c65b4111b29904c1ab7efeef9c3c886f71ca')):
         assert hashlib.sha256(','.join(columns[:n]).encode()).hexdigest() == want, columns[:n]
         assert len(set(columns)) == len(columns) > n
-    assert {'status_text', 'headline_beta', 'status_all_subbands', 'reasons_all_subbands'} <= set(ds.NIGHT_COLUMNS[87:])
+    assert {'status_text', 'headline_beta', 'status_all_subbands', 'reasons_all_subbands'} <= set(as_before(ds.NIGHT_COLUMNS)[87:])
     assert not {'headline_status', 'headline_reasons'} & set(ds.NIGHT_COLUMNS)             # one status, the hour's
 
 
@@ -1884,7 +1967,7 @@ def test_an_hour_without_a_value_gives_a_lower_limit():
     assert t['D1km'] / m2 <= x['D1km_60MHz_vertical_upper_rad2'] < 3 * t['D1km'] / m2, (t['D1km'] / m2, x)
     true_r = t['r_diff_60MHz_slant_m'] * m2 ** (1 / t['beta'])
     assert 0.4 * true_r < x['r_diff_60MHz_lower_m'] <= true_r and hl['r_diff_60MHz_extrapolated'] is True, (true_r, x)
-    assert abs(x['r_diff_150MHz_lower_m'] / x['r_diff_60MHz_lower_m'] - 2.5) < 1e-9 and x['r_diff_of_the_hour_confidence'] == 0.95
+    assert abs(x['r_diff_73MHz_lower_m'] / x['r_diff_60MHz_lower_m'] - 73 / 60) < 1e-9 and x['r_diff_of_the_hour_confidence'] == 0.95
     # the bound: the smallest over the subbands, each D(1 km) as measured, no floor taken off, raised by 1.645 widened errors
     assert set(e['by_subband']) == {b for b in FEW_BANDS if band_channels(b).min() > 40e6} and x['subband'] not in SCATTERED
     for b, v in e['by_subband'].items():
@@ -1954,9 +2037,9 @@ def test_the_rules_of_the_lower_limit():
     assert limit([0.01], bands=('36MHz',))['refused'] == {} and limit([0.01], bands=('36MHz',))['reasons'], 'below 40 MHz'
     # from the bound to the scale
     x = ds._limit_scales(0.01)
-    assert abs(x['r_diff_60MHz_lower_m'] - 10e3) < 1e-6 and abs(x['r_diff_150MHz_lower_m'] - 25e3) < 1e-6, x
-    x = ds._limit_scales(2.0)
-    assert x['r_diff_60MHz_lower_m'] is None and 1000 < x['r_diff_150MHz_lower_m'] < 2500
+    assert abs(x['r_diff_60MHz_lower_m'] - 10e3) < 1e-6 and abs(x['r_diff_46MHz_lower_m'] - 46e3 / 6) < 1e-6, x
+    x = ds._limit_scales(1.4)
+    assert x['r_diff_60MHz_lower_m'] is None and 1000 < x['r_diff_73MHz_lower_m'] < 1100
     assert [ds.extrapolated(v) for v in (None, float('nan'), 2400.0, 2401.0)] == [None, None, False, True]
     # which source speaks for the hour
 
@@ -2059,12 +2142,13 @@ def test_the_error_of_the_lower_limit():
 
 
 def test_the_scales_of_the_tables_are_marked_extrapolated():
-    """Every diffractive scale of the source and night tables has a mark beside it: longer than the array (2.4 km), or not."""
+    """Every diffractive scale of the headline and of the source and night tables has a mark beside it: longer than the array (2.4 km), or
+    not.  Each mark is of the scale at its own frequency."""
     h, red, recs = quiet_hour()
     rec = recs['SynQuiet', 'SynScattered', 'SynGood']
     q = next(r for r in ds.source_rows(rec) if r['source'] == 'SynGood')
     assert q['r_diff_60MHz_vertical_m'] > 2400 and q['limit_r_diff_60MHz_lower_m'] > 2400
-    for k in ('r_diff_60MHz_vertical', 'r_diff_60MHz_vertical_above40MHz', 'limit_r_diff_60MHz_lower', 'r_diff_150MHz_vertical'):
+    for k in ('r_diff_60MHz_vertical', 'r_diff_60MHz_vertical_above40MHz', 'limit_r_diff_60MHz_lower', 'r_diff_73MHz_vertical'):
         assert q[k + '_extrapolated'] is True, k
     assert set(q) <= set(ds.SOURCE_COLUMNS) and q['r_diff_60MHz_vertical_censored_extrapolated'] is None
     scales = [k for k in ds.SOURCE_COLUMNS + ds.NIGHT_COLUMNS if 'r_diff_' in k and k.endswith('_m') and '_err_' not in k]
@@ -2074,7 +2158,8 @@ def test_the_scales_of_the_tables_are_marked_extrapolated():
     out = tempfile.mkdtemp(dir=_SCRATCH)
     row = ds.night_row(dict(rec), 'x.json')
     import csv
-    for r, want in ((dict(row), 'true'), (dict(row, r_diff_60MHz_m=2300.0, r_diff_60MHz_above40MHz_m=2300.0), 'false')):
+
+    def tabled(r):
         orig = ds.night_row
         ds.night_row = lambda *a, r=r: r
         try:
@@ -2082,9 +2167,41 @@ def test_the_scales_of_the_tables_are_marked_extrapolated():
         finally:
             ds.night_row = orig
         with open(dst) as f:
-            got = next(csv.DictReader(x for x in f if not x.startswith('#')))
+            return next(csv.DictReader(x for x in f if not x.startswith('#')))
+    for r, want in ((dict(row), 'true'), (dict(row, r_diff_60MHz_m=2300.0, r_diff_60MHz_above40MHz_m=2300.0), 'false')):
+        got = tabled(r)
         assert got['r_diff_60MHz_extrapolated'] == got['r_diff_60MHz_above40MHz_extrapolated'] == want, got
         assert got['r_diff_60MHz_window6h_extrapolated'] == '', got
+    # scales that grow as the frequency f, r60 x f / 60 MHz, on both sides of 2.4 km: which of 23, 46, 60 and 73 MHz are longer
+    import copy
+    import re
+
+    def at(k, r60):
+        return r60 * int(re.search(r'r_diff_(\d+)MHz', k).group(1)) / 60
+
+    def put(d, columns, r60):
+        d.update({k: at(k, r60) for k in columns if 'r_diff_' in k and k.endswith('_m') and '_err_' not in k})
+    none = dict(rec['combined_above_40MHz'], n_sources=0, sources=[])
+    for r60, longer in ((1900.0, ()), (2100.0, (73,)), (2500.0, (60, 73)), (4000.0, (46, 60, 73)), (7000.0, (23, 46, 60, 73))):
+        want = {f'r_diff_{f}MHz_extrapolated': f in longer for f in (23, 46, 60, 73)}
+        assert {k: at(k, r60) > 2400 for k in want} == want
+        changed, value = copy.deepcopy(rec), dict(rec['combined_above_40MHz'])
+        put(value, ds.HEADLINE_VALUES, r60)
+        for s in changed['sources']:
+            for d in (s, s['above_40MHz'], s['censored_above_40MHz'], s['good_above_40MHz']):
+                put(d, ds.SOURCE_COLUMNS, r60)
+            put(s['limit_above_40MHz'], ds.LIMIT_VALUES, r60)
+        h = ds._headline(changed['sources'], value, none, none)
+        assert h['status'] == 'measured' and {k: h[k] for k in want} == want, ('marks of the headline value', r60, {k: h[k] for k in want})
+        h = ds._headline(changed['sources'], none, none, none)
+        assert h['status'] == ds.LOWER_LIMIT and {k: h[k] for k in want} == want, ('marks of the headline limit', r60, {k: h[k] for k in want})
+        for q in ds.source_rows(changed):
+            wrong = {k: v for k, v in q.items() if k.endswith('_extrapolated') and v is not (at(k, r60) > 2400)}
+            assert len([k for k in q if k.endswith('_extrapolated')]) >= 20 and not wrong, ('marks of the source table', r60, wrong)
+        put(row, [k for k in ds.NIGHT_COLUMNS if k.startswith('r_diff_')], r60)
+        marks = {k: v for k, v in tabled(dict(row)).items() if k.startswith('r_diff_') and k.endswith('_extrapolated')}      # (the headline's: above)
+        wrong = {k: v for k, v in marks.items() if v != str(at(k, r60) > 2400).lower()}
+        assert len(marks) >= 12 and not wrong, ('marks of the night table', r60, wrong)
 
 
 def test_the_limit_calibration():
@@ -2319,7 +2436,7 @@ def test_six_hour_window_recovers_the_window_value():
     assert not [k for k in list(s) + list(c) if 'widened' in k]
     assert not [k for k in list(s) + list(c) if '_err_jackknife' in k and '_err_jackknife_raw' not in k]
     assert all(c[k] > 0 for k in ('D1km_60MHz_vertical_err_jackknife_raw_rad2', 'beta_err_jackknife_raw',
-                                  'r_diff_60MHz_err_jackknife_raw_m', 'r_diff_150MHz_err_jackknife_raw_m'))
+                                  *(f'{q}_err_jackknife_raw_m' for q in ds.SCALES)))
     assert 'raw' in w['jackknife']
     # the window's own admission: the solved fraction over all the window's snapshots, and the dispersive check on each
     # subband's phases about the WINDOW mean (D(1 km) minus the floor positive, falling as nu^-2)
@@ -2396,7 +2513,7 @@ def test_a_delete_one_value_is_the_value_of_the_remaining_data():
     wi = {}
     rec = ds.analyze_hour([h.reduced(b, h.arrays(b)) for b in h.bands], window_input=wi)
     s, c = _src(rec, 'SynJk'), rec['combined']
-    assert rec['status'] == 'measured' and rec['schema'] == ds.RECORD_SCHEMA == 9      # a change of the record's keys needs a new number
+    assert rec['status'] == 'measured' and rec['schema'] == ds.RECORD_SCHEMA == 10     # a change of the record's keys needs a new number
     assert rec['jackknife_widening']['delete_one_values'] == ds.JACKKNIFE_RULE
     one = s['jackknife_delete_one']
     six = [1, 2, 3, 4, 5, 6]
@@ -2408,7 +2525,7 @@ def test_a_delete_one_value_is_the_value_of_the_remaining_data():
     used_t = np.any(list(k0['solved'].values()), axis=0)
     block = ds.block_index(wi['grid'], LST, DATE)[0]
     r, _ = ds.pair_geometry(wi['enu'])
-    keys = ('D1km_60MHz_vertical_rad2', 'beta', 'r_diff_60MHz_vertical_m', 'r_diff_150MHz_vertical_m')
+    keys = ('D1km_60MHz_vertical_rad2', 'beta', *(f'{q}_vertical_m' for q in ds.SCALES))
     worst = 0.0
     for k in range(6):
         keep = block != k
@@ -2431,9 +2548,9 @@ def test_a_delete_one_value_is_the_value_of_the_remaining_data():
     assert abs(rel_v / jk([one[k]['D1km_60MHz_vertical_rad2'] for k in range(1, 7)]) - 1) < 1e-12
     assert abs(rel_s / jk([one[k]['D1km_60MHz_slant_rad2'] for k in range(1, 7)]) - 1) < 1e-12
     assert abs(s['beta_err_jackknife'] / jk([one[k]['beta'] for k in range(1, 7)], ln=False) - 1) < 1e-12
-    for f in ('60', '150'):
-        q = f'r_diff_{f}MHz_vertical_m'
-        assert abs(s[f'r_diff_{f}MHz_vertical_err_jackknife_m'] / (s[q] * jk([one[k][q] for k in range(1, 7)])) - 1) < 1e-12
+    for name in ds.SCALES:
+        q = f'{name}_vertical_m'
+        assert abs(s[f'{name}_vertical_err_jackknife_m'] / (s[q] * jk([one[k][q] for k in range(1, 7)])) - 1) < 1e-12
     # with the hour's slant factor in every delete-one value the vertical and the slant value had one relative error
     assert abs(rel_v / rel_s - 1) > 0.01, (rel_v, rel_s)
     # (b) the whole step on the remaining snapshots: the same screen, gains and noise with one block unsolved everywhere
@@ -2448,7 +2565,7 @@ def test_a_delete_one_value_is_the_value_of_the_remaining_data():
     for k in range(1, 7):
         assert abs(cj[k]['D1km_60MHz_vertical_rad2'] / one[k]['D1km_60MHz_vertical_rad2'] - 1) < 1e-12
         assert abs(cj[k]['beta'] - one[k]['beta']) < 1e-4
-        assert abs(cj[k]['r_diff_60MHz_m'] / one[k]['r_diff_60MHz_vertical_m'] - 1) < 1e-4
+        assert all(abs(cj[k][f'{q}_m'] / one[k][f'{q}_vertical_m'] - 1) < 1e-4 for q in ds.SCALES)
     assert abs(c['D1km_60MHz_vertical_err_jackknife_rad2'] / s['D1km_60MHz_vertical_err_jackknife_rad2'] - 1) < 1e-9
     # two sources: a second one made of the first (other slant factors, and no snapshots in block 6)
     o2 = {k: dict(one[k], slant_factor_sq_mean=1.5 * (1 + 0.01 * k) * one[k]['slant_factor_sq_mean']) for k in range(1, 6)}
@@ -3131,6 +3248,7 @@ def test_command_line_end_to_end():
         assert first.startswith('# provenance: ')
         prov = json.loads(first[len('# provenance: '):])
         assert 'code' in prov and 'settings' in prov and prov['record_schema'] == ds.RECORD_SCHEMA, csvp
+        assert prov['scale_definition'] == ds.SCALE_DEFINITION, csvp
         if not csvp.startswith('diffscaleNight'):
             assert {i['input_sha256'] for i in prov['inputs']} == {_sha(files[b]) for b in bands}
     with open(os.path.join(out1, 'reduced', red[0]), 'rb') as f:
@@ -3396,7 +3514,8 @@ TESTS = [test_a_constant_bandpass_phase_cancels_exactly, test_generator_matches_
          test_the_dispersive_admission, test_solved_fraction_missing_subband_and_no_measurement,
          test_the_second_fit_has_its_own_admission, test_the_second_fit_is_tried_whatever_the_all_subband_fit_gives,
          test_the_source_table_has_the_errors_of_the_vertical_D_and_the_record_what_the_calibration_covers,
-         test_slant_vertical_frequency_scaling_and_secondary_columns, test_the_widened_jackknife_and_its_calibration,
+         test_slant_vertical_frequency_scaling_and_secondary_columns, test_the_scale_is_quoted_at_frequencies_of_the_band,
+         test_the_widened_jackknife_and_its_calibration,
          test_the_censored_refit_calibration,
          test_the_check_of_the_fit_from_the_good_subbands,
          test_a_quiet_hour_is_refitted_without_its_highest_subbands, test_the_headline_is_the_fit_above_40_mhz,
@@ -3448,8 +3567,7 @@ def _ensemble_one(args):
                                              'r_diff_60MHz_slant_err_formal_m', 'D1km_60MHz_slant_rad2',
                                              'D1km_60MHz_slant_err_formal_rad2', 'D1km_60MHz_slant_err_jackknife_rad2',
                                              'noise_floor_60MHz_rad2', 'noise_floor_fraction_of_D1km',
-                                             'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_jackknife_m',
-                                             'r_diff_150MHz_vertical_m', 'r_diff_150MHz_vertical_err_jackknife_m')}
+                                             *(f'{q}_vertical{k}_m' for q in ds.SCALES for k in ('', '_err_jackknife')))}
         out['step'].update(q=an.get('q'), q_err_formal=an.get('q_err_formal'), q_err_jackknife=an.get('q_err_jackknife'),
                            psi_deg=an.get('psi_deg'), wrap_fraction=s['tec_fit']['residual_fraction_above_half_pi'])
     if sc.get('q', 1.0) > 1:
