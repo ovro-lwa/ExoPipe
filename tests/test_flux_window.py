@@ -12,7 +12,8 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.dirname(HERE), HERE]
 from exopipe.common import exclusions as EX
 from exopipe.phase2 import flux_window as FW
 from exopipe.phase3.config import CFG
