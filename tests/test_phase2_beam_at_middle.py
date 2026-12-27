@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""STANDING TEST - Phase 2 corrects every hour and 10-minute image with the primary beam at the image's own middle time
-(Gregg 2026-12-26: "approved"; until then Phase 1 took the beam at DATE-OBS, the start: 30 minutes early for an hour image).
+"""STANDING TEST - Phase 1 and Phase 2 correct every hour and 10-minute image with the primary beam at the image's own middle
+time (Gregg 2026-12-26: "approved"; 2026-12-27: "a clear error that needs to be fixed for ExoPipe V2"; until then Phase 1 took
+the beam at DATE-OBS, the start: 30 minutes early for an hour image).
 Asserts:
   (i)    middle_time = DATE-OBS + DURATION / 2 of the header step's time block; refused without a usable DURATION;
   (ii)   the step corrects the Stokes I and V hour and 10-minute images of the given subbands, each at its own middle, writes
@@ -10,7 +11,8 @@ Asserts:
          is written for it), a dewarped copy of an earlier run whose beam was at the start;
   (iv)   check_beam_times refuses a corrected image, dewarped or not, without PBTIME or with one off its middle, and a
          subband without any corrected image;
-  (v)    without obs_time (Phase 1) apply_pb_correction is as before: the beam at DATE-OBS, no PBTIME;
+  (v)    without obs_time (Phase 1) apply_pb_correction takes the middle time that Phase 1's own renaming step wrote into the
+         file name, never DATE-OBS, and writes PBTIME; a name without a time, or with two, is refused and nothing is written;
   (vi)   the controller: Phase 1's corrected copies are not staged; the step stands after the header step and before the
          cascade; --skip_dewarp checks the beam times instead.
 The beam model module (bdsf, h5py, the beam file on Lustre) is replaced by a stub, so this runs without cluster data.
@@ -193,11 +195,63 @@ def test_check_beam_times(PC, tmp_path):
         PC.check_beam_times(root, ['55MHz', '41MHz'])
 
 
-def test_phase1_call_is_unchanged(PC, tmp_path):
-    p = _image(f'{tmp_path}/a-image.fits', 700.0, 3590.0, block=False)
-    PC.apply_pb_correction(p)
-    out = PC._corrected_name(p)
-    assert abs(_beam_seconds(out) - 700.0) < 0.05 and 'PBTIME' not in fits.getheader(out)
+@pytest.fixture
+def PU(monkeypatch):
+    """pipeline_utils with CASA, casacore and the source finder stubbed: the renaming step needs none of them."""
+    import importlib
+    tables, tasks = types.ModuleType('casacore.tables'), types.ModuleType('casatasks')
+    tasks.casalog = tasks.concat = tasks.flagdata = None
+    casacore = types.ModuleType('casacore')
+    casacore.tables = tables
+    for name, mod in (('casacore', casacore), ('casacore.tables', tables), ('casatasks', tasks), ('bdsf', types.ModuleType('bdsf'))):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.delitem(sys.modules, 'exopipe.phase2.pipeline_utils', raising=False)
+    yield importlib.import_module('exopipe.phase2.pipeline_utils')
+    sys.modules.pop('exopipe.phase2.pipeline_utils', None)
+
+
+@pytest.mark.parametrize('n_out', [1, 6])
+def test_phase1_takes_the_middle_that_its_renaming_step_wrote(PC, PU, tmp_path, monkeypatch, n_out):
+    """The images as WSClean names them, renamed by Phase 1's own add_timestamps_to_images from the integration times (357
+    sets of 10.031 s, five missing in the first ten minutes), then corrected as process_subband does: without a time."""
+    dt = 10.031
+    t = T0.mjd * 86400.0 + dt * np.array([i for i in range(362) if not 20 <= i < 25])
+
+    class Table:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def getcol(self, name):
+            return {'TIME': np.repeat(t, 3), 'INTERVAL': np.full(3 * len(t), dt)}[name]
+    monkeypatch.setattr(PU.pt, 'table', Table, raising=False)
+    want = []
+    for i in range(n_out):
+        k0, k1 = i * len(t) // n_out, (i + 1) * len(t) // n_out
+        start, end = t[k0] - T0.mjd * 86400.0, t[k1 - 1] + dt - T0.mjd * 86400.0
+        want.append((start + end) / 2.0)
+        _image(f'{tmp_path}/55MHz-I-X' + (f'-t{i:04d}' if n_out > 1 else '') + '-image.fits', start, 0, block=False)
+    assert PU.add_timestamps_to_images(str(tmp_path), '55MHz-I-X', 'x.ms', n_out, logging.getLogger('t'))
+    names = sorted(glob.glob(f'{tmp_path}/*.fits'))
+    assert len(names) == n_out
+    for p, middle in zip(names, want):
+        PC.apply_pb_correction(p)
+        out = PC._corrected_name(p)
+        assert abs(_beam_seconds(out) - middle) < 1.05, (p, middle)                # names hold whole seconds
+        assert abs((Time(fits.getheader(out)['PBTIME']) - T0).sec - middle) < 1.0 and 'PBTIME' not in fits.getheader(p)
+
+
+@pytest.mark.parametrize('name', ['a-image.fits', 'a-image-20241229_114918-20241229_114919.fits', 'a-image-20241399_114918.fits'])
+def test_phase1_refuses_a_name_without_one_middle_time(PC, tmp_path, name):
+    p = _image(f'{tmp_path}/{name}', 700.0, 3590.0, block=False)
+    with pytest.raises(PC.BeamCorrectionRefused, match='no middle time in the name'):
+        PC.apply_pb_correction(p)
+    assert os.listdir(tmp_path) == [name]
 
 
 def test_controller_order_and_staging():
