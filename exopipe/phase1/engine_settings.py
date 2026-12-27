@@ -11,11 +11,16 @@ TTCALX_COMMIT = None
 TIME_CONVENTION = 'start'
 
 # The peel settings v2 insists on, by the engine's own names (pipeline.yaml, section peel); the others are those of the
-# engine's template at the pinned commit. The engine never starts without both guards (Gregg 2026-12-22).
-PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True}
+# engine's template at the pinned commit. The engine never starts without both guards (Gregg 2026-12-22). peel_fast is the
+# template's faster rearrangement of the peel; it has no uv-mask guard, and the engine refuses the two together.
+PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast': False}
 
 # Parts of the engine that stay off until Gregg turns them on.
 SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': False}
+
+# Which of the plan's flags before the peel the pinned engine applies, and records in its provenance.json: set together with the
+# commits. The step refuses to start the engine for a plan with a flag that it would ignore.
+FLAGS_APPLIED = {'line_channels': False, 'known_bad_baselines': False, 'realtime_flags': False}
 
 # Production's Phase 1 Sun limits (ORCA orca/utils/sun_cut.py): highest altitude of the Sun at a set's start, in degrees.
 SUN_MAX_ALT_RISING_DEG = -12.0
@@ -27,3 +32,18 @@ MAX_ANTENNA_RECORD_GAP_H = 30.0  # an antenna-health record further than this fr
 
 # The engine averages raw sets (192 channels) by 4 after the calibration, archived sets (48) not at all: chanbin per count.
 CHANBIN = {192: 4, 48: 1}
+
+# ---- how v2 runs the engine: one job per band-hour in folders of its own, nothing kept from one job to the next -------------
+# The engine's configuration comes from this folder of its repository at the pinned commit; the step (engine_step.py) writes the
+# plan's values and these over it, by the engine's own names (pipeline.yaml).
+TEMPLATE = 'gpu-subband-imaging/deploy/config-lst-v5.1-template'
+WORKER = 'gpu-subband-imaging/workers/run_worker.sh'
+RUN = {'hours': 'all', 'layout': 'lst', 'sun_cut': True, 'keep_ms_root': None, 'max_retries': 0, 'stream_hour_images': True,
+       'wideband_per_hour': False, 'calcache_cleanup': 'none', 'dispatch_band_order': None}
+RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node': False,
+          'checkpoint': 'local'}     # the engine needs a record file beside the hour in memory: it lies in the attempt's work folder
+SWITCHED_OFF = {'peel': {'ground_term_store': ''}, 'v3': {'hour_v_own_mean': False}}     # the engine's names of SWITCHES
+TIMEOUT_S = 10800                # the engine is stopped after this long (gsi's own limit for a band-hour)
+GPU_IDLE_MIB = 1000              # a GPU with more memory in use than this is taken, whoever holds its lock
+FLAGMETA_BYTES = 62128 * 96      # one flagmeta.bin: 62128 baselines x 192 channels x 4 correlations, one bit each
+CASARCFILES = '/opt/devel/pipeline/gsi-v2/casarc'      # casacore's measures for the engine

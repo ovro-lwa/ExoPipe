@@ -1,0 +1,4 @@
+# As pipeline.yaml in this folder.
+control: {state_dir: template}
+defaults: {work_root: template}
+nodes: []

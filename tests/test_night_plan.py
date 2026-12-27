@@ -126,7 +126,7 @@ def test_a_plan_holds_everything_the_engine_needs(site):
     assert lines['list_sha256'] == LCF.LIST_SHA256
     known = p['flags_before_peel']['known_bad_baselines']
     assert known['list_version'] == 2 and known['pairs'] == 741
-    assert p['engine']['peel'] == {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True}
+    assert p['engine']['peel'] == {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast': False}
     assert not any(p['engine']['switches'].values()) and p['engine']['time_convention'] == 'start'
     assert {k: (t['path'], t['sha256']) for k, t in p['tables'].items()} == {
         k: (site.tables[s], NP.table_sha256(site.tables[s])) for k, s in (('bandpass', 'bp'), ('xy', 'xy'))}
