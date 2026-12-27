@@ -7,9 +7,9 @@ Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md R2-R5, approved by Gregg 2026-12-27
 
 The engine makes no choice of its own: its configuration is its own template with the values of the plan written over it.
 - Attempt: ATTEMPT.json in the subband's archive folder, as for the CPU route. The engine writes into a new folder,
-  <Phase 1 root>/_engine_attempts/<attempt id>, so images of an earlier attempt are never taken for this one's and nothing
-  unfinished stands in the archive. The engine gate reads that folder, moves the products into the archive, and writes
-  COMPLETED.json; this step never does.
+  <Phase 1 root>/_engine_attempts/<LST>/<date>/<run label>/<subband>/<attempt id>, and holds a lock on it while it runs. So images
+  of an earlier attempt are never taken for this one's and nothing unfinished stands in the archive. The engine gate
+  (engine_gate.py) judges that folder, moves the products into the archive, and writes COMPLETED.json; this step never does.
 - Inputs: every table and list must have the plan's checksum, before the engine starts and after it ended; the engine's two
   checkouts must be clean and at the plan's commits. Tables go into a new work folder by checked copy, under the name by which
   the engine looks for them, so it copies nothing and never meets an earlier attempt's copy. Sets stored as plain folders are
@@ -206,18 +206,36 @@ def _remove_own(path):
 
 
 @contextlib.contextmanager
-def own_folder(root, name):
-    """A new folder <root>/<name>, removed at the end. Its owner holds a lock on it, so the folders of attempts that were
-    killed (lock free) are known and removed first; anything else in root is left alone."""
+def folder_gate(root):
+    """Only its holder makes or removes attempts' folders in root."""
     os.makedirs(root, exist_ok=True)
-    path = os.path.join(root, name)
     with open(os.path.join(root, '.lock'), 'a') as gate:
         fcntl.flock(gate, fcntl.LOCK_EX)
-        for old in os.listdir(root):                             # skipped: in use, no attempt's folder, or just removed by its owner
-            with contextlib.suppress(BlockingIOError, NotADirectoryError, FileNotFoundError), open(os.path.join(root, old, IN_USE)) as f:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                logger.info(f'removing {os.path.join(root, old)}, left by an attempt that was killed')
+        yield
+
+
+def clear_folders(root, dry_run=False):
+    """Removes the attempts' folders in root that nobody holds any more (their lock is free: ended or killed); returns their
+    names. Left alone: one in use, and anything that is no attempt's folder. The caller holds folder_gate(root)."""
+    gone = []
+    for old in sorted(os.listdir(root)):                         # the errors: in use, no attempt's folder, or just removed by its owner
+        with contextlib.suppress(BlockingIOError, NotADirectoryError, FileNotFoundError), open(os.path.join(root, old, IN_USE)) as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            gone.append(old)
+            if not dry_run:
+                logger.info(f'removing {os.path.join(root, old)}, an attempt that has ended')
                 _remove_own(os.path.join(root, old))
+    return gone
+
+
+@contextlib.contextmanager
+def own_folder(root, name, keep=False):
+    """A new folder <root>/<name>, on which its owner holds a lock. Removed at the end, and before it is made the folders of
+    attempts that were killed; with keep neither (clear_folders does it later)."""
+    path = os.path.join(root, name)
+    with folder_gate(root):
+        if not keep:
+            clear_folders(root)
         os.makedirs(path)
         mine = open(os.path.join(path, IN_USE), 'w')
         fcntl.flock(mine, fcntl.LOCK_EX)
@@ -225,7 +243,8 @@ def own_folder(root, name):
     try:
         yield path
     finally:
-        _remove_own(path)
+        if not keep:
+            _remove_own(path)
         mine.close()
 
 
@@ -358,10 +377,15 @@ def night_labels(night):
     return own
 
 
-def refuse(archive, record, e):
+def attempts_folder(out_root, lst, date, run_label, subband):
+    """Where the attempts of one band-hour lie until the engine gate has judged them, each in a folder of its own."""
+    return os.path.join(os.path.abspath(out_root), ATTEMPTS_DIR, lst, date, run_label, subband)
+
+
+def refuse(archive, record, e, kind='gate'):
     """Writes REFUSED.json for the attempt; returns the exit status: refused, or failed when the record could not be written."""
     logger.error(f"{record['subband']}: REFUSED ({e.step}): {e}")
-    _, failed = exclusions.write_refusal_record([archive], dict(record, status='refused', kind='gate', step=e.step, reason=str(e), time_utc=_now(),
+    _, failed = exclusions.write_refusal_record([archive], dict(record, status='refused', kind=kind, step=e.step, reason=str(e), time_utc=_now(),
                                                                 exit_code=REFUSED_EXIT_CODE, previous=exclusions.previous_refusal([archive])))
     if failed:
         logger.error(f'refusal record not written: {failed}')
@@ -378,7 +402,8 @@ def production_root(out_root):
 def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=None, standin_source=None, gpu_wait_s=0):
     """One attempt of a planned band-hour; returns its record (RUN_RECORD, written in the attempt's folder either way)."""
     plan = night_plan.load_plan(night, subband)
-    out = os.path.join(os.path.abspath(out_root), ATTEMPTS_DIR, attempt)
+    attempts = attempts_folder(out_root, *(plan[k] for k in ('lst', 'date', 'run_label', 'subband')))
+    out = os.path.join(attempts, attempt)
     if (plan['engine']['name'] == 'standin') != bool(standin_source):
         raise AttemptFailed(f"the plan is for the engine {plan['engine']['name']}, --standin_source is {standin_source or 'not given'}")
     if standin_source:
@@ -395,9 +420,8 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
     night_plan.check_inputs(plan)
     record = {'attempt_id': attempt, 'engine': plan['engine']['name'], 'plan': os.path.abspath(night), 'subband': subband,
               'host': socket.gethostname(), 'slurm_job_id': os.environ.get('SLURM_JOB_ID'), 'sets': plan['sets']['count']}
-    os.makedirs(out)
     try:
-        with own_folder(work_root, attempt) as work, own_folder(SHM_ROOT, attempt) as shm:
+        with own_folder(attempts, attempt, keep=True), own_folder(work_root, attempt) as work, own_folder(SHM_ROOT, attempt) as shm:
             place_tables(plan, work)
             manifest, config = os.path.join(out, 'manifest.txt'), os.path.join(out, 'config')
             sets = stage_sets(plan, work)

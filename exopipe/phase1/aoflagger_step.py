@@ -25,6 +25,7 @@ flagged from, the counts of exactly-zero visibilities, UTC).  It decides a resum
 Phase 1 FITS product carries (Gregg 2026-11-30, decision e: nights flagged with this strategy join the Masters "with each
 night's strategy recorded in its provenance"; Phase 3's PROVENANCE table reads the cards).
 clv15 production keeps today's strategy (pipeline_config.AOFLAGGER_STRATEGY, which v2 no longer reads) until the cutover."""
+import contextlib
 import datetime
 import hashlib
 import os
@@ -155,19 +156,33 @@ def qa_fields(rec):
     return f
 
 
+@contextlib.contextmanager
+def compressed_as_tables():
+    """Around threads that open files with disable_image_compression.  astropy (5.2.2) keeps that option in one variable of
+    its module, and every open puts back what it found there: of two threads at once, one can put back the other's value,
+    and compressed images are then tables for the rest of the process.  Here it is set once, for all threads."""
+    from astropy.io.fits.hdu import compressed
+    found, compressed.COMPRESSION_ENABLED = compressed.COMPRESSION_ENABLED, False
+    try:
+        yield
+    finally:
+        compressed.COMPRESSION_ENABLED = found
+
+
 def stamp(paths, cards, workers=STAMP_WORKERS):
-    """Writes cards (header_cards) into the primary header of every FITS file in paths, in place (memmap=False), with
-    workers threads; returns the number of files.  A file that cannot be stamped raises (it would lack its provenance)."""
+    """Writes cards (header_cards) into the image's header in every FITS file in paths, in place (memmap=False), with
+    workers threads; returns the number of files.  The image's header is the primary one, in a tile-compressed file
+    (.fz, .fs) that of its table.  A file that cannot be stamped raises (it would lack its provenance)."""
     from concurrent.futures import ThreadPoolExecutor
     from astropy.io import fits
 
     def one(path):
-        with fits.open(path, mode="update", memmap=False) as h:
+        with fits.open(path, mode="update", memmap=False, disable_image_compression=True) as h:
             for k, v, c in cards:
-                h[0].header[k] = (v, c)
+                h[-1 if path.endswith((".fz", ".fs")) else 0].header[k] = (v, c)
 
     paths = sorted(paths)
-    with ThreadPoolExecutor(max_workers=workers) as ex:
+    with compressed_as_tables(), ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(one, paths))
     return len(paths)
 
