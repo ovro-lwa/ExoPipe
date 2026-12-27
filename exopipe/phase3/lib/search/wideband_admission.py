@@ -42,6 +42,8 @@ import math
 import os
 import re
 
+from exopipe.common.image_names import of_kind
+
 GROUPS = ('Red', 'Green', 'Blue', 'Full')
 EXCEPTION = '18MHz'          # the one member whose exclusion or failure never refuses a wideband (Gregg; module docstring)
 
@@ -103,6 +105,15 @@ def sanity_failures(weights_rows, x_both, x_i, min_n, admitted_qa3=None):
     return both, i_only
 
 
+def survey_image(phase2_root, lst, date, scope):
+    """The night's Phase 2 deep I Taper Robust-0.75 image (dewarped preferred), not beam-corrected, whose header the beam gate
+    reads: the engine's (lib/search/deep_search) and beam_area's. None when the night has no tapered one."""
+    d = f'{phase2_root}/{lst}/{date}/*/{scope}/I/deep'
+    g = [x for x in of_kind(glob.glob(f'{d}/*_I_deep_Taper_Robust-0.75*.fits') + glob.glob(f'{d}/*-Taper-*-Robust-0.75-*.fits'))
+         if 'pbcorr' not in os.path.basename(x)]
+    return min(g, key=lambda x: (0 if 'dewarped' in os.path.basename(x) else 1, x)) if g else None
+
+
 def beam_area(cell_dir, member, lst, date, phase2_root='/lustre/pipeline/exopipe/phase2'):
     """The night's fitted-beam area (deg^2) as the engine's beam gate reads it: the I subtracted product's BMAJ x BMIN, else the
     Phase 2 deep I Taper Robust-0.75 image's (dewarped preferred). None when no header shows it."""
@@ -113,12 +124,10 @@ def beam_area(cell_dir, member, lst, date, phase2_root='/lustre/pipeline/exopipe
             return float(h['BMAJ']) * float(h['BMIN'])
     except Exception:
         pass
-    g = sorted([x for x in glob.glob(f'{phase2_root}/{lst}/{date}/*/{member}/I/deep/*_I_deep_Taper_Robust-0.75*.fits')
-                + glob.glob(f'{phase2_root}/{lst}/{date}/*/{member}/I/deep/*Taper-*-Robust-0.75-*.fits')
-                if 'pbcorr' not in os.path.basename(x)], key=lambda x: (0 if 'dewarped' in os.path.basename(x) else 1, x))
+    g = survey_image(phase2_root, lst, date, member)
     if g:
         try:
-            h = fits.getheader(g[0])
+            h = fits.getheader(g)
             return float(h['BMAJ']) * float(h['BMIN'])
         except Exception:
             pass

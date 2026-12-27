@@ -32,6 +32,7 @@ from astropy.coordinates import solar_system_ephemeris
 from astropy import units as u
 from astropy.time import Time, TimeDelta
 from astropy.stats import mad_std
+from exopipe.common.image_names import of_kind
 
 warnings.simplefilter('ignore', category=FITSFixedWarning)
 
@@ -613,8 +614,7 @@ def process_wideband_solar_system(run_dir, logger=None):
 
             if i_matches and v_matches:
                 # Prefer Taper versions for cutouts
-                i_taper = [f for f in i_matches if 'Taper' in os.path.basename(f)
-                           and 'NoTaper' not in os.path.basename(f)]
+                i_taper = of_kind(i_matches)
                 i_pick = i_taper[0] if i_taper else i_matches[0]
                 v_pick = v_matches[0]
 

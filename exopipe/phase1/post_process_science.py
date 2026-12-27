@@ -37,6 +37,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
 from exopipe.phase3.lib.photometry import flux_check_cutout
+from exopipe.common.image_names import of_kind
 from exopipe.common import exclusions as phase1_exclusions   # the refusal record (REFUSED.json); light imports
 
 try:
@@ -840,7 +841,7 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
             os.path.join(sb_dir, "V", "deep", "*Taper*_dewarped.fits"),
             os.path.join(sb_dir, "V", "deep", "*Taper*image*.fits"),
         ]:
-            hits = [f for f in glob.glob(pattern)
+            hits = [f for f in of_kind(glob.glob(pattern))
                     if "pbcorr" not in f and "_dewarped_dewarped" not in f]
             if hits:
                 v_img = hits[0]
@@ -983,10 +984,7 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
                                   if "pbcorr" not in os.path.basename(f)
                                   and "dewarped" not in os.path.basename(f)]
                 # Taper filter
-                if taper_kw == 'NoTaper':
-                    candidates = [f for f in candidates if 'NoTaper' in os.path.basename(f)]
-                else:
-                    candidates = [f for f in candidates if 'NoTaper' not in os.path.basename(f)]
+                candidates = of_kind(candidates, taper_kw)
 
                 # Robust filter: "Robust-0-" must not match "Robust-0.75"
                 if suffix_kw == 'Robust-0-':
@@ -1096,10 +1094,7 @@ def run_wideband_stacking(run_dir, catalog_path, refused=None, missing=None):
                                   if "pbcorr" not in os.path.basename(f)
                                   and "dewarped" not in os.path.basename(f)]
                 # Taper filter
-                if taper_kw == 'NoTaper':
-                    candidates = [f for f in candidates if 'NoTaper' in os.path.basename(f)]
-                else:
-                    candidates = [f for f in candidates if 'NoTaper' not in os.path.basename(f)]
+                candidates = of_kind(candidates, taper_kw)
 
                 if suffix_kw == 'Robust-0-':
                     candidates = [f for f in candidates

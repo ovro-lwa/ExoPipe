@@ -46,6 +46,7 @@ from email.mime.base import MIMEBase
 from email import encoders
 
 from exopipe.common import phase2_config as cfg
+from exopipe.common.image_names import of_kind
 from exopipe.phase2.hourly_resample import stack_card
 from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
                                        CARVEOUT_REASON, CARVEOUT_HISTORY, slots_of_paths, slot_record_rows,
@@ -466,12 +467,7 @@ def _find_subband_image(sb_dir, pol, category, taper_kw, suffix_kw,
                   if ".pybdsf" not in os.path.basename(f)]
 
     # Taper filter
-    if taper_kw in ('NoTaper', 'Diffuse'):
-        candidates = [f for f in candidates
-                      if taper_kw in os.path.basename(f)]
-    else:
-        candidates = [f for f in candidates
-                      if 'NoTaper' not in os.path.basename(f)]
+    candidates = of_kind(candidates, taper_kw)
 
     # Suffix filter (e.g. "Robust-0-" must not match "Robust-0.75")
     if suffix_kw:
