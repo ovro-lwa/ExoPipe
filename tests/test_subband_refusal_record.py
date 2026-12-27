@@ -1323,10 +1323,13 @@ def test_the_aggregation_records_refusals_before_any_step():
     import ast
     src = open(os.path.join(REPO, 'exopipe', 'phase1', 'post_process_science.py'), encoding='utf-8').read()
     main = [n for n in ast.parse(src).body if isinstance(n, ast.If) and 'name' in ast.dump(n.test)][-1]
-    calls = [ast.dump(s.value) for s in main.body if isinstance(s, (ast.Expr, ast.Assign)) and isinstance(s.value, ast.Call)]
+    no_skip = ast.dump(ast.parse('not args.skip_science', mode='eval').body)         # the steps --skip_science leaves out
+    steps = [t for s in main.body for t in (s.body if isinstance(s, ast.If) and ast.dump(s.test) == no_skip else [s])]
+    calls = [ast.dump(s.value) for s in steps if isinstance(s, (ast.Expr, ast.Assign)) and isinstance(s.value, ast.Call)]
     want = ['supersede_earlier_aggregation(args.run_dir)', 'record_refused_subbands(args.run_dir)',
             'stop_if_every_subband_refused(args.run_dir, refused)', 'record_missing_subbands(args.run_dir, refused)',
-            'run_flux_check(args.run_dir, not_used)', 'run_wideband_stacking(args.run_dir, args.catalog, refused, missing)',
+            'run_flux_check(args.run_dir, not_used)',
+            'run_wideband_stacking(args.run_dir, None if args.skip_science else args.catalog, refused, missing)',
             'archive_wideband_products(args.run_dir)', 'record_superseded_not_formed(args.run_dir)',
             'gather_detections(args.run_dir, not_used)']
     pos = [calls.index(ast.dump(ast.parse(w, mode='eval').body)) for w in want]
