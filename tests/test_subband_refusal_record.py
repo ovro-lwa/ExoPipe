@@ -18,7 +18,9 @@ tests/test_hot_baseline_flags.py (its refusal, Phase 2 and stacker tests).
    the archive's only at its archive step (after every gate), and never archives a refusal record as a loose file; a
    science-only rerun of a refused hour is refused.
 5. Phase 2's collector (phase2_controller.main): a refused subband is excluded with its reason (excluded_subbands.csv; never
-   copied; its band and Full not formed); one refused while Phase 2 waits for Phase 1 is excluded the same way.
+   copied; its band and Full not formed); one refused while Phase 2 waits for Phase 1 is excluded the same way. The
+   dirty-rms test never passes a subband silently: one it cannot judge is excluded (a missing or blank dirty image of v2's
+   own Phase 1) or used and named in dirty_test_not_made.csv.
 6. Phase 1's science aggregation (post_process_science): the night record QA/refused_subbands.csv names every refused
    subband (the header always); the flux check, the wideband stack (its band and Full not formed), the dewarp summary and the
    detections never read a refused subband; when every subband was refused it exits 3 after the record and the email. (A
@@ -65,6 +67,7 @@ def _stub_missing():
 
 _stub_missing()
 from exopipe.common import exclusions as EX                          # noqa: E402
+from exopipe.common.phase2_config import ALL_SUBBANDS                # noqa: E402
 from exopipe.phase1 import aoflagger_step as AOF                     # noqa: E402
 from exopipe.phase1 import hot_baseline_step as HBS                  # noqa: E402
 from exopipe.phase1 import hour_v_step as HV                         # noqa: E402
@@ -680,7 +683,9 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
     monkeypatch.setattr(pb_correct, 'correct_hour_at_middle', beam_step)
     monkeypatch.setattr(PC, 'discover_subbands', discover)
     monkeypatch.setattr(EX, 'excluded_subbands_for_night', lambda lst, date, sbs: {sb for sb in sbs if sb in dd})
-    monkeypatch.setattr(EX, 'dirty_gated_subbands', lambda lst, dirs: {sb: v for sb, v in (dirty or {}).items() if sb in dirs})
+    if dirty != 'real':
+        monkeypatch.setattr(EX, 'dirty_gated_subbands',
+                            lambda lst, dirs, untested=None: {sb: v for sb, v in (dirty or {}).items() if sb in dirs})
     monkeypatch.setattr(sys, 'argv', ['phase2_controller', '--lst', '05h', '--date', '2025-11-01', '--run_label',
                                       'Science_test', '--phase1_wait_max', '5' if late else '0', '--phase1_poll', '0']
                         + (['--skip_header_correction'] if formation else []) + (['--skip_dewarp'] if formation is True else []) + list(argv))
@@ -763,6 +768,52 @@ def test_phase2_excludes_a_subband_that_appears_during_the_wait(tmp_path, monkey
     assert f'Subband 50MHz excluded at the discovery after the wait: {want}' in log, log
     assert "Wideband bands NOT FORMED (excluded constituent): ['Full', 'Green']" in log, log
     assert 'Incomplete subband set' not in log, log
+
+
+def _dirty_image(sb, sb_dir, rms_mjy):
+    """A 40 x 40 pixel dirty image of the given rms (None: blank) under Phase 1's name"""
+    import numpy as np
+    from astropy.io import fits
+    data = np.full((40, 40), np.nan) if rms_mjy is None else np.random.RandomState(1).normal(0, rms_mjy / 1e3, (40, 40))
+    fits.writeto(os.path.join(sb_dir, 'I', 'deep', f'{sb}-I-Deep-Taper-Robust-0.75-dirty-20251101_103913.fits'), data)
+
+
+def test_phase2_never_passes_over_the_dirty_test_silently(tmp_path, monkeypatch):
+    """The dirty-rms test on real files at 05h. Subbands of v2's own Phase 1 (an attempt record): 41 MHz without a dirty
+    image and 46 MHz with a blank one are excluded, 50 MHz healthy is used, 55 MHz corrupt is excluded, 59 MHz without a
+    healthy value in the table, and 78 MHz with a nan there, are used and recorded. From before attempt tracking (the archive), 64 MHz without a dirty image
+    and 69 MHz with a blank one are used as before, and recorded; the others are healthy. 73 MHz, excluded by
+    data_decisions, is not in the record although it has no dirty image."""
+    base = EX.dirty_rms_baseline()
+    del base[('05h', '59MHz')]
+    base[('05h', '78MHz')] = float('nan')
+    monkeypatch.setattr(EX, 'dirty_rms_baseline', lambda: base)
+
+    def make(sb, p):
+        _sb_dir(sb, p, 1000)
+        if sb in ('41MHz', '46MHz', '50MHz', '55MHz', '59MHz'):
+            _attempt(p, 'A', completed='A')
+        if sb not in ('41MHz', '64MHz', '73MHz'):
+            _dirty_image(sb, p, {'46MHz': None, '69MHz': None, '59MHz': 100.0}.get(
+                sb, base[('05h', '55MHz')] * (20 if sb == '55MHz' else 0.1)))
+    status, log, work = _run_phase2(monkeypatch, tmp_path, make, dd=('73MHz',), dirty='real')
+    out = {r['subband']: r['reason'] for r in _csv(os.path.join(work, 'excluded_subbands.csv'))}
+    assert sorted(out) == ['41MHz', '46MHz', '55MHz', '73MHz'], (out, log)
+    assert out['41MHz'] == 'dirty-rms gate: no archived dirty image' and out['73MHz'] == 'data_decisions exclude', out
+    assert out['46MHz'] == 'dirty-rms gate: the rms of its dirty image is not a number', out
+    assert out['55MHz'].startswith('dirty-rms gate: ') and ' x baseline ' in out['55MHz'], out
+    assert isinstance(status, dict) and set(status) == {sb for sb in ALL_SUBBANDS if sb not in out}, (status, log)
+    assert [(r['subband'], r['reason']) for r in _csv(os.path.join(work, 'dirty_test_not_made.csv'))] == [
+        ('59MHz', 'no healthy value for this LST and subband'), ('64MHz', 'no archived dirty image'),
+        ('69MHz', 'the rms of its dirty image is not a number'),
+        ('78MHz', 'no healthy value for this LST and subband')], log
+    assert log.count('used WITHOUT the dirty-rms test') == 4, log
+
+
+def test_every_processed_subband_has_a_healthy_dirty_value():
+    """until 2026-12-27 seven of the 360 values were nan: no rms is above 5 x nan, so nothing was ever refused there"""
+    base = EX.dirty_rms_baseline()
+    assert [(h, sb) for h in range(24) for sb in ALL_SUBBANDS if not base.get((f'{h:02d}h', sb), 0) > 0] == []
 
 
 @pytest.mark.parametrize('how,skipped', [('18MHz excluded', set()), ('18MHz refused', set()),
