@@ -6,7 +6,7 @@
 The finders of Phase 2 and Phase 3 take every image in I/deep without "NoTaper" in its name for a tapered one. In I/deep the
 diffuse images would be renamed to the tapered images' names and stacked in their place.
 
-A small night of all 15 subbands (Phase 1's names, six 10-minute intervals) goes through the real steps: copy-in, header step
+A small night of the 15 subbands and 13 MHz (Phase 1's names, six 10-minute intervals) goes through the real steps: copy-in, header step
 with the renaming, primary beam at the middle, warp with the cascade's own file list and warp function (a zero shift), wideband
 formation, noise cards. Checked:
   1. the night with the folder makes the files of the night without it, byte for byte in pixels and card for card in headers
@@ -45,6 +45,7 @@ from astropy.io import fits                                          # noqa: E40
 from astropy.time import Time, TimeDelta                             # noqa: E402
 from exopipe.common import phase2_config as cfg                      # noqa: E402
 from exopipe.common import validate_fits_headers as VH               # noqa: E402
+from exopipe.common.imaged_subbands import IMAGED_SUBBANDS           # noqa: E402
 from exopipe.phase2 import cascade_dewarp as CD                      # noqa: E402
 from exopipe.phase2 import pb_correct as PC                          # noqa: E402
 from exopipe.phase2 import phase2_controller as CT                   # noqa: E402
@@ -56,7 +57,7 @@ LST, DATE = '07h', '2024-12-28'                                      # a real ho
 START = Time('2024-12-28T08:23:53.3', scale='utc')
 HOUR_STAMP = '20241228_085343'
 TENMIN = tuple(f'20241228_{t}' for t in ('082851', '083848', '084845', '085842', '090839', '091836'))
-SUBBANDS = [sb for sb in cfg.ALL_SUBBANDS if sb not in cfg.SKIP_SUBBANDS]
+SUBBANDS = list(IMAGED_SUBBANDS)
 N = 24
 
 # Phase 1's names -> a level that tells the image (the pixels are level x (1 + small noise))
@@ -110,12 +111,13 @@ class _Beam:
 
 
 def _controller_categories():
-    """The categories that the controller hands to the cascade, read from its call."""
+    """The categories that the controller hands to the cascade, read from its two calls (15 subbands; 13 MHz)."""
     tree = ast.parse(open(CT.__file__).read())
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, 'id', '') == 'run_cascade_dewarping']
-    assert len(calls) == 1
-    kw = {k.arg: k.value for k in calls[0].keywords}
-    return ast.literal_eval(kw['warp_categories'])
+    calls = {name: n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             for name in ('run_cascade_dewarping', '_run_cascade_arm') if name in (getattr(n.func, 'id', ''), getattr(n.func, 'attr', ''))}
+    got = [ast.literal_eval({k.arg: k.value for k in c.keywords}['warp_categories']) for c in calls.values()]
+    assert len(got) == 2 and got[0] == got[1] == ['deep', 'diffuse'], got
+    return got[0]
 
 
 @pytest.fixture(scope='module')

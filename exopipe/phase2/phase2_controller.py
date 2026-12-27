@@ -579,7 +579,7 @@ def dewarp_imaged_only(work_dir, subbands, results, args, logger):
         catalog = cd._recall_catalog(image)                    # kept by the cascade
         if catalog is None:
             catalog = cd.extract_sources(image, logger)
-        cd._run_cascade_arm(work_dir, subbands, catalog, below[0], diag, results, logger, **how)
+        cd._run_cascade_arm(work_dir, subbands, catalog, below[0], diag, results, logger, warp_categories=['deep', 'diffuse'], **how)
         done = [sb for sb in subbands if results.get(sb)]
         if done:
             cd.dewarp_10min_intervals(work_dir, done, diag, logger, **how)
