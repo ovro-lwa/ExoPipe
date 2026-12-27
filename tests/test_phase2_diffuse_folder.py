@@ -7,8 +7,8 @@ The finders of Phase 2 and Phase 3 take every image in I/deep without "NoTaper" 
 diffuse images would be renamed to the tapered images' names and stacked in their place.
 
 A small night of the 15 subbands and 13 MHz (Phase 1's names, six 10-minute intervals) goes through the real steps: copy-in, header step
-with the renaming, primary beam at the middle, warp with the cascade's own file list and warp function (a zero shift), wideband
-formation, noise cards. Checked:
+with the renaming, primary beam at the middle, warp with the cascade's own file list and warp function (a zero shift), the cubic
+resampling of the hour images, wideband formation, noise cards. Checked:
   1. the night with the folder makes the files of the night without it, byte for byte in pixels and card for card in headers
      (DATE and HISTORY times apart), and beside them only files in <scope>/I/diffuse;
   2. every image finder of Phase 2 and Phase 3 gives the same file on both nights;
@@ -43,10 +43,12 @@ for _name in ('bdsf', 'h5py'):
 import exopipe                                                       # noqa: E402,F401  (turns astropy memory maps off)
 from astropy.io import fits                                          # noqa: E402
 from astropy.time import Time, TimeDelta                             # noqa: E402
+from astropy.wcs import WCS                                          # noqa: E402
 from exopipe.common import phase2_config as cfg                      # noqa: E402
 from exopipe.common import validate_fits_headers as VH               # noqa: E402
 from exopipe.common.imaged_subbands import IMAGED_SUBBANDS           # noqa: E402
 from exopipe.phase2 import cascade_dewarp as CD                      # noqa: E402
+from exopipe.phase2 import hourly_resample as HR                      # noqa: E402
 from exopipe.phase2 import pb_correct as PC                          # noqa: E402
 from exopipe.phase2 import phase2_controller as CT                   # noqa: E402
 from exopipe.phase2 import phase2_science_agg as SA                  # noqa: E402
@@ -141,6 +143,8 @@ def nights(tmp_path_factory):
             for path in CD.find_all_images_to_warp(work, sb, categories=_controller_categories() + ['10min']):
                 with fits.open(path) as hf:
                     fits.writeto(path.replace('.fits', '_dewarped.fits'), CD.apply_warp(hf[0].data.squeeze(), zero, zero), hf[0].header)
+            CD._save_warp_screen(zero, zero, WCS(naxis=2), sb, f'{work}/Dewarp_Diagnostics', 'rbf', 'mq', 9, log, work_dir=work)
+        HR.resample_hour(work, SUBBANDS, log)
         SA.run_wideband_stacking(work)
         out[name] = work
     yield out
@@ -157,8 +161,8 @@ def _content(work, rel):
         lines = open(path).read().replace(work, '<work>').splitlines()
         return [n for n in lines if 'iffuse' not in n and not n.startswith('# Filename standardization:')]
     with fits.open(path) as h:
-        cards = [(c.keyword, str(c.value)) for c in h[0].header.cards if c.keyword not in ('DATE', 'HISTORY', 'CHECKSUM', 'DATASUM')]
-        return cards, h[0].data.tobytes()
+        return [([(c.keyword, str(c.value)) for c in u.header.cards if c.keyword not in ('DATE', 'HISTORY', 'CHECKSUM', 'DATASUM')],
+                 None if u.data is None else u.data.tobytes()) for u in h]
 
 
 def _level(path):
@@ -215,6 +219,7 @@ def test_names_times_beam_warp_and_noise(nights):
                     assert _level(path) == level * (2 if pb else 1)
                     for key in ('DATE-OBS', 'DATE-END', 'DURATION', 'INTTIME', 'THERMNOI', 'RESTFRQ', 'FREQ_MIN', 'FREQ_MAX'):
                         assert h[key] == hour[key], (path, key)
+                    assert h.get(HR.CARD) == (HR.METHOD if dw else None)          # 13 MHz too
                     if pb:
                         assert abs((Time(h[PC.BEAM_TIME_KEY]) - Time(PC.middle_time(h))).sec) < 1
 
@@ -230,6 +235,7 @@ def test_wideband_and_full_stacks(nights):
             p, h = P.parse_name(os.path.basename(path)), fits.getheader(path)
             assert (p['taper'], p['robust'], p['cadence']) == ('Diffuse', float(r[6:]) + 0.0, 'deep')
             assert _level(path) == level
+            assert h[HR.CARD] == like[HR.CARD] == HR.METHOD        # every member read had the spline (hourly_resample.stack_card)
             assert h['NSTACK'] == like['NSTACK'] and h['THERMNOI'] == like['THERMNOI'] and h['DATE-OBS'] == like['DATE-OBS']
 
 
