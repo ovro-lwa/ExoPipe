@@ -128,7 +128,7 @@ def test_bad_values_are_refused():
 
 
 def _write(d, h):
-    path = os.path.join(d, 'img-image.fits')
+    path = os.path.join(d, 'img-image-20241229_114918.fits')
     fits.writeto(path, np.ones((1, 1, 8, 8), dtype=np.float32), h, overwrite=True)
     return path
 
@@ -144,7 +144,7 @@ def test_apply_without_frequency_raises_writes_nothing_and_loads_no_beam():
         except PC.FrequencyRefused as e:
             raised = str(e)
         assert raised and path in raised and 'no frequency in the header' in raised, raised
-        assert sorted(os.listdir(d)) == ['img-image.fits'], os.listdir(d)
+        assert sorted(os.listdir(d)) == ['img-image-20241229_114918.fits'], os.listdir(d)
     assert CALLS == [], CALLS
 
 
@@ -153,7 +153,7 @@ def test_apply_with_frequency_uses_it():
     PC._beam_model = None
     with tempfile.TemporaryDirectory() as d:
         PC.apply_pb_correction(_write(d, _image_header(freq_axis=4, freq=55.2e6)))
-        out = os.path.join(d, 'img-image.pbcorr.fits')
+        out = os.path.join(d, 'img-image-20241229_114918.pbcorr.fits')
         assert os.path.exists(out), os.listdir(d)
         with fits.open(out) as hd:
             data, hdr = np.array(hd[0].data), hd[0].header

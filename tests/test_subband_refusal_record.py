@@ -530,9 +530,10 @@ def test_image_stage_hour_v_frame_refuses(tmp_path, monkeypatch):
     assert cmds == [], 'chgcentre ran on a refused hour'
 
 
-def test_image_stage_primary_beam_frequency_refusal_refuses(tmp_path, monkeypatch):
-    """pb_correct.FrequencyRefused (an image whose header names no usable frequency, 2026-12-10) refuses the subband
-    through refuse_subband (both records, exit 3); any other PB failure is still printed and the stage goes on."""
+@pytest.mark.parametrize('refusal', ['FrequencyRefused', 'BeamCorrectionRefused'])
+def test_image_stage_primary_beam_refusal_refuses(tmp_path, monkeypatch, refusal):
+    """pb_correct.FrequencyRefused (an image whose header names no usable frequency, 2026-12-10) and BeamCorrectionRefused (an
+    image whose name holds no middle time, 2026-12-27) refuse the subband through refuse_subband (both records, exit 3); any other PB failure is still printed and the stage goes on."""
     PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path, run_to_end=True)
     import numpy as np
     from astropy.io import fits
@@ -543,14 +544,15 @@ def test_image_stage_primary_beam_frequency_refusal_refuses(tmp_path, monkeypatc
             fits.writeto(cmd[cmd.index('-name') + 1] + '-image.fits', np.zeros((2, 2), dtype=np.float32), overwrite=True)
     monkeypatch.setattr(PS, 'run_subprocess', run_subprocess)
 
-    class FrequencyRefused(ValueError):
+    class Refused(ValueError):
         pass
+    monkeypatch.setattr(PS, 'FrequencyRefused', type('FrequencyRefused', (Refused,), {}))
+    monkeypatch.setattr(PS, 'BeamCorrectionRefused', type('BeamCorrectionRefused', (Refused,), {}))
     calls = []
 
     def apply_pb_correction(img):
         calls.append(img)
-        raise FrequencyRefused(f'[PB-Correct] {img}: no frequency in the header: refused')
-    monkeypatch.setattr(PS, 'FrequencyRefused', FrequencyRefused)
+        raise getattr(PS, refusal)(f'[PB-Correct] {img}: no frequency in the header: refused')
     monkeypatch.setattr(PS, 'apply_pb_correction', apply_pb_correction)
     assert _exit(lambda: PS.run_stage_image(args)) == 3
     assert len(calls) == 1 and sum(c.startswith('Imaging') for c in cmds) == 1, (calls, cmds)
