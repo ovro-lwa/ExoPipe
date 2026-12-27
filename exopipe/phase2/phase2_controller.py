@@ -80,19 +80,29 @@ def _glob_prefer_dewarped(pattern, exclude_pbcorr=True):
 # STEP 1: DISCOVERY
 # =====================================================================
 
-def subband_exclusions(lst, date, subband_map):
+def subband_exclusions(lst, date, subband_map, untested=None):
     """{subband: reason} for the subbands of {subband: Phase 1 directory} excluded from this night's Phase 2: data_decisions
     (exclusions.excluded_subbands_for_night), Phase 1's refusal (exclusions.phase1_refused_subbands: its REFUSED.json newer
-    than all of its images) or the dirty-rms gate (exclusions.dirty_gated_subbands). main applies it at the first discovery
+    than all of its images) or the dirty-rms gate (exclusions.dirty_gated_subbands; a subband of v2's own Phase 1 whose
+    dirty image is missing or blank too, exclusions.dirty_untested_refused). untested (a dict, when given) receives
+    {subband: why} for the subbands used without that test. main applies it at the first discovery
     and again, to every subband not already excluded, on the discovery after the wait: exclusion is absolute, and no path
     re-admits an excluded subband (review round 1 of PR #208)."""
-    from exopipe.common.exclusions import excluded_subbands_for_night, dirty_gated_subbands, phase1_refused_subbands
+    from exopipe.common.exclusions import (excluded_subbands_for_night, dirty_gated_subbands, dirty_untested_refused,
+                                           phase1_refused_subbands)
     refused = phase1_refused_subbands(subband_map)
     out = {sb: 'data_decisions exclude' for sb in excluded_subbands_for_night(lst, date, list(subband_map))}
     for sb in sorted(refused):
         out.setdefault(sb, refused[sb])
-    for sb, (rms, b) in dirty_gated_subbands(lst, {sb: d for sb, d in subband_map.items() if sb not in refused}).items():
+    not_tested = {}
+    for sb, (rms, b) in dirty_gated_subbands(lst, {sb: d for sb, d in subband_map.items() if sb not in refused},
+                                             untested=not_tested).items():
         out.setdefault(sb, f'dirty-rms gate: {rms:.0f} mJy > 5 x baseline {b:.0f} mJy')
+    for sb, why in sorted(not_tested.items()):
+        if dirty_untested_refused(subband_map[sb], why):
+            out.setdefault(sb, f'dirty-rms gate: {why}')
+        elif sb not in out and untested is not None:
+            untested[sb] = why
     return out
 
 
@@ -1569,7 +1579,19 @@ def main():
     # again on the discovery after the wait (subband_exclusions): no path re-admits an excluded subband.
     from exopipe.common.exclusions import wideband_bands_not_formed
     _held = hold_incomplete_attempts(subband_map)
-    _excluded = subband_exclusions(args.lst, args.date, subband_map)
+    _untested = {}
+    _excluded = subband_exclusions(args.lst, args.date, subband_map, _untested)
+
+    def _record_untested():
+        """The subbands used without the dirty-rms test, each logged, and {work_dir}/dirty_test_not_made.csv written."""
+        if not _untested:
+            return
+        for sb in sorted(_untested, key=lambda x: int(x.replace('MHz', ''))):
+            logger.warning(f"Subband {sb} used WITHOUT the dirty-rms test: {_untested[sb]}")
+        os.makedirs(work_dir, exist_ok=True)
+        with open(os.path.join(work_dir, 'dirty_test_not_made.csv'), 'w') as _fh:
+            _fh.write('subband,reason\n')
+            _fh.writelines(f'{sb},{_untested[sb]}\n' for sb in sorted(_untested))
 
     def _apply_exclusions():
         """_excluded applied: removed from subband_map, every band with an excluded member
@@ -1624,8 +1646,9 @@ def main():
             # discovery again: the excluded subbands are back in subband_map, and every exclusion
             # (data_decisions, Phase 1's refusal, the dirty-rms gate) is applied again to each
             # subband not already excluded, a subband that appeared during the wait included
+            _untested.clear()                                   # judged again, every subband not excluded
             for sb, why in sorted(subband_exclusions(
-                    args.lst, args.date, {sb: d for sb, d in subband_map.items() if sb not in _excluded}).items()):
+                    args.lst, args.date, {sb: d for sb, d in subband_map.items() if sb not in _excluded}, _untested).items()):
                 logger.warning(f"Subband {sb} excluded at the discovery after the wait: {why}")
                 _excluded[sb] = why
             for sb, why in sorted(_held.items()):
@@ -1662,6 +1685,8 @@ def main():
             args._skip_wideband_incomplete = _skip
             logger.warning(f"Wideband bands to SKIP (incomplete): "
                            f"{sorted(_skip)}; complete bands still form.")
+
+    _record_untested()
 
     # If anchor-only, restrict to the (first available) fallback anchor subband
     if args.dewarp_anchor_only:

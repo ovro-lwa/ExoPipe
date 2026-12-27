@@ -70,8 +70,10 @@ WRITE_FLAGS = re.compile(r'O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND')
 
 # Files whose PURPOSE is to act when executed or imported (not importable library modules):
 # __main__.py runs `exopipe3` under `python -m exopipe.phase3`; the parity sitecustomize installs the write guard in
-# Python subprocesses by design (core/parity_sitecustomize).
-_ENTRY_FILES = ('__main__.py', os.path.join('parity_sitecustomize', 'sitecustomize.py'))
+# Python subprocesses by design (core/parity_sitecustomize); the engine's sitecustomize installs the checked copies in the
+# GPU engine's Python processes (phase1/engine_step.py) and ends one in which it cannot.
+_ENTRY_FILES = ('__main__.py', os.path.join('parity_sitecustomize', 'sitecustomize.py'),
+                os.path.join('engine_sitecustomize', 'sitecustomize.py'))
 
 
 def _modules():

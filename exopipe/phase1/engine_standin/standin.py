@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""A stand-in for the GPU engine, for tests of the steps around it: no GPU, no calibration, no imaging. It is started as the
+engine is, reads the same configuration, finds its tables in the same place, and puts the images of an existing band-hour of the
+same LST hour, night and subband where the engine puts its own: written on the node's disk, then moved with shutil.move.
+
+    standin.py <source: a subband folder of an archived run> <gpu> <config folder> <band> <batch> <manifest>"""
+import json
+import os
+import shutil
+import sys
+
+import yaml
+
+PRODUCTS = ('I', 'V', 'snapshots', 'snapshots_clean', 'QA', 'Movies')
+
+
+def main(source, gpu, config, band, batch, manifest):
+    conf = {}
+    for name in ('pipeline', 'cluster'):
+        with open(os.path.join(config, f'{name}.yaml')) as f:
+            conf[name] = yaml.safe_load(f)
+    p, work = conf['pipeline'], conf['cluster']['defaults']['work_root']
+    lst, subband = f"{p['lst_hours'][0]:02d}h", f'{band}MHz'
+    have = os.path.abspath(source).split(os.sep)
+    if [have[-4], have[-3], have[-1]] != [lst, p['date'], subband]:
+        raise SystemExit(f'{source} is not {lst} {p["date"]} {subband}')
+    with open(manifest) as f:
+        sets = f.read().split()
+    missing = [s for s in sets if not os.path.exists(s)]
+    if missing:
+        raise SystemExit(f'{len(missing)} sets of the manifest do not exist, first {missing[0]}')
+    for table in (p['cal']['bp'], p['cal']['xy']):                       # the engine's own way: a copy that is there is used
+        copy = os.path.join(work, '_calcache', os.path.basename(table))
+        if not os.path.isdir(copy):
+            shutil.copytree(table, copy)
+    out = os.path.join(p['output_root'], lst, p['date'], p['run_label'], subband)
+    local, moved = os.path.join(work, f'b{band}_{batch}'), 0
+    for kind in PRODUCTS:
+        for folder, _, names in os.walk(os.path.join(source, kind)):
+            rel = os.path.relpath(folder, source)
+            for name in sorted(n for n in names if 'pbcorr' not in n):  # the engine makes no beam-corrected images
+                os.makedirs(os.path.join(local, rel), exist_ok=True)
+                os.makedirs(os.path.join(out, rel), exist_ok=True)
+                shutil.copyfile(os.path.join(folder, name), os.path.join(local, rel, name))
+                shutil.move(os.path.join(local, rel, name), os.path.join(out, rel, name))
+                moved += 1
+    if not moved:
+        raise SystemExit(f'{source} holds no product')
+    with open(os.path.join(out, 'provenance.json'), 'w') as f:
+        json.dump({'pipeline': 'stand-in', 'standin_source': os.path.abspath(source), 'subband': subband, 'obs_date': p['date'],
+                   'lst_label': lst, 'run_label': p['run_label'], 'bp_table': p['cal']['bp'], 'xy_table': p['cal']['xy'],
+                   'bad_antennas': p['cal']['badants'], 'chanbin': p['chanbin'], 'peel': p['peel'], 'gpu': int(gpu),
+                   'hour': {'n_records': len(sets)}}, f, indent=1)
+    print(f'stand-in: {moved} files of {source} in {out}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(*sys.argv[1:]))
