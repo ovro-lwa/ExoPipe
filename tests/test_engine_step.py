@@ -166,14 +166,15 @@ def test_the_configuration_is_the_plan_s(bench):
     assert (p['date'], p['lst_hours'], p['bands'], p['run_label'], p['output_root']) == (DATE, [1], [41], RUN, '/o')
     assert (p['chanbin'], p['batch_size'], p['max_retries'], p['cal']['badants']) == (4, 300, 0, '10,33')
     assert (p['cal']['bp'], p['cal']['xy']) == (bench.tables['bp'], bench.tables['xy'])
-    want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast': False, 'save_solutions': 'sky,rfi',
-            'ground_term_store': ''}
+    want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
+            'save_solutions': 'sky,rfi', 'ground_term_store': ''}
     assert p['peel'] == want and p['peel_overrides'][18]['guard_uvmask'] is True and p['peel_overrides'][18]['maxiter'] == 5
+    assert p['peel_overrides'][18]['flag_zero'] is True
     assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
     assert json.load(open(f'{folder}/plan.json')) == plan
 
 
-@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'no antennas', 'flags cut'])
+@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut'])
 def test_refused_before_the_engine_starts(bench, case):
     if case == 'flags cut':
         bench.plain_archived_sets(flag_bytes=95)
@@ -189,11 +190,14 @@ def test_refused_before_the_engine_starts(bench, case):
             f.write('x')
     elif case == 'switch on':
         bench.change_plan(lambda p: p['engine']['switches'].update(ground_term=True))
+    elif case == 'zeros not flagged':                                            # a plan made before the setting was required
+        bench.change_plan(lambda p: p['engine']['peel'].pop('flag_zero'))
     elif case == 'no antennas':
         bench.change_plan(lambda p: p['antennas'].update(bad_correlator_numbers=[]))
     bench.fake('raise SystemExit("must not start")')
     assert bench.run() == REFUSED
     said = {'table changed': 'changed after the plan', 'one name': 'same name', 'switch on': 'ground_term is switched on',
+            'zeros not flagged': 'flag_zero is not on in the plan',
             'no antennas': 'no bad antenna', 'flags cut': 'do not have 96 bytes'}[case]
     rec = bench.archive('REFUSED.json')
     assert said in rec['reason'] and rec['attempt_id'] == bench.archive('ATTEMPT.json')['attempt_id'] and rec['exit_code'] == REFUSED

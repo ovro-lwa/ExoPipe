@@ -15,7 +15,10 @@ TIME_CONVENTION = 'start'
 # template's faster rearrangement of the peel; it has no uv-mask guard, and the engine refuses the two together. The peeling
 # solutions are kept for every hour: the diffractive scale is measured from them, and the engine's count of peeled sources, which
 # the engine gate requires, comes with them.
-PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast': False, 'save_solutions': 'sky,rfi'}
+# flag_zero: lost packets arrive as exact zeros without a flag; the engine flags them before the peel (its own default is off).
+PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
+        'save_solutions': 'sky,rfi'}
+MUST_BE_ON = ('residual_guard', 'guard_uvmask', 'flag_zero')      # no plan is made, and no engine started, without them
 
 # Parts of the engine that stay off until Gregg turns them on.
 SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': False}
