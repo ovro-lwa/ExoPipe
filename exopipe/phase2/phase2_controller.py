@@ -1762,7 +1762,9 @@ def main():
         logger.info("\nSkipping dewarping")
     else:
         pb_correct.correct_hour_at_middle(work_dir, subband_list, logger, max_workers=min(args.workers, 8))
+        from exopipe.phase2 import hourly_resample
         from exopipe.phase2.cascade_dewarp import run_cascade_dewarping
+        hourly_resample.remove_resampled(work_dir, subband_list, logger)
         dewarp_results = run_cascade_dewarping(
             work_dir, logger,
             anchor_method=args.anchor_method,
@@ -1773,6 +1775,8 @@ def main():
             snr_weighting=args.rbf_snr_weighting,
             anchor_only=args.dewarp_anchor_only,
         )
+        # the hour images again with a cubic spline, from the shift fields the cascade saved (Gregg 2026-12-27)
+        hourly_resample.resample_hour(work_dir, subband_list, logger, max_workers=min(args.workers, 8))
 
     # --dewarp_anchor_only implies skip everything after dewarping
     if args.dewarp_anchor_only:
