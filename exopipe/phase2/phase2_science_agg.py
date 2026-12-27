@@ -1698,7 +1698,7 @@ def _plot_thermal_noise(df_noise, qa_dir, run_dir):
         ax.set_ylabel('RMS Noise (mJy/beam)', fontsize=12)
         ax.set_title('Thermal Noise vs Frequency', fontsize=13)
         ax.grid(True, alpha=0.3)
-        ax.set_xlim(15, 85)
+        ax.set_xlim(min(15, df_noise['freq'].min() - 2), 85)
         png_path = os.path.join(qa_dir, f"{_qa_prefix(run_dir)}thermal_noise_vs_freq.png")
         plt.tight_layout()
         plt.savefig(png_path, dpi=120)

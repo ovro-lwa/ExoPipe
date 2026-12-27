@@ -118,10 +118,11 @@ class driver(_Section):
     # UTC range of the LST hour Phase 1 processes for that date, core/sidereal.py; the subbands BY EVIDENCE: those whose
     # units ended done in every step of RETENTION_EVIDENCE_STEPS, minus refused cells - core/driver.retention_subbands, which
     # fails closed) and the hour moves to finished/ only after it is written or found not owed.
-    # OFF (False) until Gregg rules which stage's success releases an hour's raw data (Phase 1/2 or Phase 3) and whether
-    # 13 MHz is released; a later change sets the evidence and turns this on with his rule. The per-hour Phase 1/2 stages are the
-    # front end's (core/front.py: one record per Phase 1 subband under <driver root>/front/<epoch>/), outside the chain, so
-    # evidence from them needs that change too (RETENTION_EVIDENCE_STEPS names chain steps). Off, no hour gets a production
+    # OFF (False) until Gregg rules which stage's success releases an hour's raw data (Phase 1/2 or Phase 3); a later change sets
+    # the evidence and turns this on with his rule. 13 MHz, which no chain step works on, joins the hour's record on the front
+    # end's evidence (core/driver.imaged_only_done). The per-hour Phase 1/2 stages are the front end's (core/front.py: one record
+    # per Phase 1 subband under <driver root>/front/<epoch>/), outside the chain, so evidence from them for the others needs that
+    # change too (RETENTION_EVIDENCE_STEPS names chain steps). Off, no hour gets a production
     # record, so no raw data expire. (With the Phase 3 chain as shipped no hour would be recorded anyway: the SI-G9
     # association unit refuses every hour with a cell that names no subband.) The hour records 'off'.
     RETENTION_RECORD = False
@@ -172,7 +173,8 @@ class front(_Section):
     # Phase 1 of an hour, decided at its first start and kept in its record: 'cpu' (process_subband.py) or 'gpu' (the plan of the
     # hour, then per subband the GPU engine and its gate). Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md, approved 2026-12-27.
     PHASE1_ROUTE = 'cpu'
-    # Phase 1 subbands of an hour; None = instrument.ALL_SUBBANDS (the 15 of 18-82 MHz; 13 MHz is never processed). A subset
+    # Phase 1 subbands of an hour; None = instrument.ALL_SUBBANDS (the 15 of 18-82 MHz), and on the GPU route 13 MHz too (images
+    # and photometry only: exopipe/common/imaged_subbands.py; an hour without it is complete). A subset of the 15
     # is refused at the hour's start unless the cell is listed in ALLOW_INCOMPLETE_CELLS_FILE (then Phase 2 runs with
     # --allow_incomplete), as production's Phase 2 batch (exopipe_ops/run_phase2_batch_rbf.sh: a cell gets --allow_incomplete
     # only when listed in batch_progress_rbf/allow_incomplete_cells.txt, "<lst> <date>" per line; Gregg 2026-07-10).

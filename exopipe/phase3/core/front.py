@@ -21,9 +21,9 @@ them as its paths.PHASE1_ROOT / PHASE2_ROOT (chain_forward). In the refactor win
 production root is refused.
 
 THE GATES AT THE FIRST START (the hour is refused; nothing is submitted): a root as above; a subband not among
-instrument.ALL_SUBBANDS; front.SUBBANDS a subset of them for a cell not listed in front.ALLOW_INCOMPLETE_CELLS_FILE (a listed
-cell's Phase 2 runs with --allow_incomplete, as production's batch); no bandpass table named for the hour (`drive add
---bp-table PATH`), or one that does not exist; front.XY_TABLE absent; front.PHASE1_SETTINGS naming a setting Phase 1 does not
+instrument.ALL_SUBBANDS (GPU route: nor 13 MHz, exopipe/common/imaged_subbands.py); front.SUBBANDS without one of
+instrument.ALL_SUBBANDS for a cell not listed in front.ALLOW_INCOMPLETE_CELLS_FILE (a listed cell's Phase 2 runs with
+--allow_incomplete, as production's batch); no bandpass table named for the hour (`drive add --bp-table PATH`), or one that does not exist; front.XY_TABLE absent; front.PHASE1_SETTINGS naming a setting Phase 1 does not
 take. The bandpass table is ExoPipe V1's rule (pipeline_controller.pre_flight_audit: --bp_table and --xy_table are required
 and must exist): the operator names it; no default table, no waiting for one, no check of its quality. With --phase1-root (no
 Phase 1 runs, so no bandpass table): no Phase 1 run <root>/<LST>/<date>/Run_* (the latest is used). An hour that goes on after
@@ -276,6 +276,12 @@ def allow_incomplete(lst, date):
     return f'{lst} {date}' in lines, None
 
 
+def hour_subbands(route):
+    """The subbands of a new hour: instrument.ALL_SUBBANDS, and on the GPU route 13 MHz too (exopipe/common/imaged_subbands.py)."""
+    from exopipe.common.imaged_subbands import IMAGED_ONLY
+    return (list(IMAGED_ONLY) if route == 'gpu' else []) + list(_cfg().instrument.ALL_SUBBANDS)
+
+
 def _config_refusal(rts, subbands, lst, date, entry, bp_table):
     """(why a new front-end hour cannot start - a gate of the configuration - or None, the cell's allow-incomplete listing)."""
     from exopipe.common import phase_roots
@@ -288,11 +294,12 @@ def _config_refusal(rts, subbands, lst, date, entry, bp_table):
     if entry != 'phase1':
         return None, allow
     full = list(cfg.instrument.ALL_SUBBANDS)
-    unknown = [sb for sb in subbands if sb not in full]
+    known = hour_subbands(fr.PHASE1_ROUTE)
+    unknown = [sb for sb in subbands if sb not in known]
     if not subbands or unknown:
-        return f'front.SUBBANDS: {unknown or "none"} not among instrument.ALL_SUBBANDS', False
-    if set(subbands) != set(full) and not allow:
-        return (f'front.SUBBANDS is {len(subbands)} of the {len(full)} subbands (not {sorted(set(full) - set(subbands))}) '
+        return f'front.SUBBANDS: {unknown or "none"} not among {", ".join(known)}', False
+    if set(full) - set(subbands) and not allow:              # an hour without 13 MHz is complete
+        return (f'front.SUBBANDS is {len(set(full) & set(subbands))} of the {len(full)} subbands (not {sorted(set(full) - set(subbands))}) '
                 f'and the cell "{lst} {date}" is not listed in front.ALLOW_INCOMPLETE_CELLS_FILE '
                 f'({fr.ALLOW_INCOMPLETE_CELLS_FILE}' + (f'; {note})' if note else ')')), False
     name_it = f'name one with `drive retry --epochs {lst}_{date} --bp-table PATH`'
@@ -329,7 +336,7 @@ def no_room(hours):
         return None
     open_sbs = sum(1 for h in hours.values() if h.get('state') == 'front' and on_gpu(h.get('front') or {})
                    for sb in h['front']['subbands'] if h['front']['stages'].get(f'p1.{sb}') not in ENDED)
-    need = fr.ENGINE_SUBBAND_BYTES * len(fr.SUBBANDS or _cfg().instrument.ALL_SUBBANDS)
+    need = fr.ENGINE_SUBBAND_BYTES * len(fr.SUBBANDS or hour_subbands('gpu'))
     ok, text, _, codes = space.check([roots()['phase1']], need_bytes=need, booked_bytes=fr.ENGINE_SUBBAND_BYTES * open_sbs)
     return None if ok else space.refusal_text(text, codes)
 
@@ -409,7 +416,7 @@ def start(ps, hours, h):
             rts.update(phase1=h['phase1_root'], jupiter=None)           # no Phase 1 runs: no Jupiter copies
             subbands = list(cfg.instrument.ALL_SUBBANDS)
         else:
-            subbands = list(cfg.front.SUBBANDS or cfg.instrument.ALL_SUBBANDS)
+            subbands = list(cfg.front.SUBBANDS or hour_subbands(cfg.front.PHASE1_ROUTE))
         why, allow = _config_refusal(rts, subbands, lst, date, entry, bp)
         if not why and entry == 'wideband':
             run_label, why = external_run(rts['phase1'], lst, date)
@@ -902,6 +909,7 @@ def _command(spec, key, t0):
     an earlier attempt's."""
     t0 = t0 - CLOCK_SLACK_S
     from exopipe.common import exclusions as ex
+    from exopipe.common.imaged_subbands import IMAGED_ONLY
     kind = kind_of(key)
     lst, date = spec['lst'], spec['date']
     run_dir = phase1_run_dir(spec)
@@ -1013,8 +1021,9 @@ def _command(spec, key, t0):
 
         def check(rc):
             if rc == ex.REFUSED_EXIT_CODE:
-                if done_sbs:
-                    return 'error', (f'exit 3 (every member refused) but subband(s) {", ".join(done_sbs)} are done'), {}
+                members = [sb for sb in done_sbs if sb not in IMAGED_ONLY]
+                if members:
+                    return 'error', (f'exit 3 (every member refused) but subband(s) {", ".join(members)} are done'), {}
                 return 'refused', 'the wideband step found every member subband refused (exit 3)', {}
             if rc != 0:
                 return 'error', f'exit {rc}', {}
@@ -1040,6 +1049,10 @@ def _command(spec, key, t0):
         return argv, env, check
     label = 'Science_' + time.strftime('%Y%m%d_%H%M%S', time.gmtime())
     argv += ['--lst', lst, '--date', date, '--run_label', label, '--defer_email'] + list(spec['phase2']['flags'])
+    also = [sb for sb in spec['subbands'] if sb in IMAGED_ONLY]
+    if also:                                                 # no Master, so no Phase 3 photometry: Phase 2 measures the targets
+        ph, lists = _cfg().photometry, _cfg().paths.CLV15_ROOT
+        argv += ['--imaged_only'] + also + ['--targets'] + [os.path.join(lists, ph.SAMPLE_FILES[s]) for s in ph.SAMPLES_CUT]
     p2_dir = phase2_work_dir(spec, label)
     ready_rel = _cfg().driver.PHASE2_READY_FILE
 
@@ -1054,7 +1067,9 @@ def _command(spec, key, t0):
             return 'error', f'exit 0 but {ready} was not written by this job', out
         if (rec.get('lst'), rec.get('date')) != (lst, date):
             return 'error', f'{ready} names {rec.get("lst")} {rec.get("date")}, not this hour', out
-        return 'done', None, out
+        lost = [sb for sb in also if os.path.isdir(os.path.join(p2_dir, sb))
+                and not os.path.exists(os.path.join(p2_dir, sb, f'photometry_{sb}.csv'))]
+        return 'done', (f'no photometry of {", ".join(lost)}: see the log' if lost else None), out
     return argv, env, check
 
 
