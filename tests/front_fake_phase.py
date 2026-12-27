@@ -71,6 +71,8 @@ def main():
         f.write(json.dumps({'stage': stage, 'attempt': n + 1, 'outcome': outcome, 'argv': sys.argv[1:], 'roots': roots,
                             'settings': settings,
                             'rest': rest, 'casalog': os.environ.get('CASALOGFILE'),
+                            'env': {k: os.environ.get(k) for k in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS',
+                                                                   'FULLBAND_WORKERS', 'CUDA_VISIBLE_DEVICES')},
                             'pythonpath0': (os.environ.get('PYTHONPATH') or '').split(os.pathsep)[0]}) + '\n')
     from exopipe.common import exclusions as ex
     if kind == 'plan':

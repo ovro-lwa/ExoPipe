@@ -1047,6 +1047,7 @@ def _command(spec, key, t0):
                                  f'members was refused' + (' or missing' if allow else '')), {}
             return 'done', None, {'run_dir': run_dir, 'bands_not_formed': bands}
         return argv, env, check
+    env.update(_cfg().front.PHASE2_ENV)
     label = 'Science_' + time.strftime('%Y%m%d_%H%M%S', time.gmtime())
     argv += ['--lst', lst, '--date', date, '--run_label', label, '--defer_email'] + list(spec['phase2']['flags'])
     also = [sb for sb in spec['subbands'] if sb in IMAGED_ONLY]

@@ -169,7 +169,9 @@ def _sha1(path):
 def test_hour_end_to_end_partial_refusal():
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import driver, front, runner
-    with Front('front_e2e', plan={'p1.23MHz': ['refuse']}, WINDOW_HOURS={'night': 2, 'backlog': 2}) as S:
+    from unittest import mock
+    with mock.patch.dict(os.environ, OMP_NUM_THREADS='7', CUDA_VISIBLE_DEVICES='1'), \
+            Front('front_e2e', plan={'p1.23MHz': ['refuse']}, WINDOW_HOURS={'night': 2, 'backlog': 2}) as S:
         out = S.tick([E])
         h = driver.load_hours()[E]
         assert h['state'] == 'front' and h['job'] is None and h['front']['subbands'] == list(SBS), h
@@ -229,6 +231,8 @@ def test_hour_end_to_end_partial_refusal():
         c2 = S.calls('p2')[0]
         assert '--defer_email' in c2['argv'] and c2['argv'][c2['argv'].index('--phase1_wait_max') + 1] == '0', c2
         assert '--allow_incomplete' in c2['rest'] and c2['roots'] == S.roots(), c2
+        assert c2['env'] == dict(CFG.front.PHASE2_ENV) and c2['env']['OMP_NUM_THREADS'] == '2', c2      # production's limits,
+        assert c18['env']['OMP_NUM_THREADS'] == '7' and c18['env']['CUDA_VISIBLE_DEVICES'] == '1', c18  # for Phase 2 alone
         assert json.load(open(os.path.join(p2['run_dir'], 'QA', 'email_deferred.json')))['phase1_runs'] == [run]
         src = {os.path.relpath(os.path.join(d, f), p2['run_dir']): _sha1(os.path.join(d, f))
                for d, _, fs in os.walk(p2['run_dir']) for f in fs if not os.path.islink(os.path.join(d, f))}

@@ -235,6 +235,11 @@ class front(_Section):
     # --phase1_wait_max 0: Phase 2 starts only after every subband stage ended done or refused, so its own wait for Phase 1
     # (7200 s by default) could only hold the job.
     PHASE2_FLAGS = ('--cascade_method', 'rbf', '--skip_photometry', '--skip_transients', '--phase1_wait_max', '0')
+    # Phase 2's environment, production's (run_phase2_batch_rbf.sh). Without the thread limit every process of the run starts one
+    # linear-algebra thread per core: on LST 03h 2026-12-26 one pass of the anchor fit then took 58-109 s instead of 1.2-1.8 s (two
+    # runs side by side on 48 cores of lwacalim09, 2026-12-27; the same anchors were rejected).
+    PHASE2_ENV = {'OMP_NUM_THREADS': '2', 'MKL_NUM_THREADS': '2', 'OPENBLAS_NUM_THREADS': '2', 'FULLBAND_WORKERS': '2',
+                  'CUDA_VISIBLE_DEVICES': ''}
     # The programs: a path under the package root, then fixed arguments (the data-free tests point them at a fake)
     PHASE1_PROGRAM = ('exopipe/phase1/process_subband.py', '--mode', 'hour')
     PLAN_PROGRAM = ('exopipe/phase1/night_plan.py',)
