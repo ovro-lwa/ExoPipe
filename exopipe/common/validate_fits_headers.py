@@ -498,7 +498,7 @@ def _build_phase1_time_lookup(subband_src_map, log):
                 pass
 
         for pol in ['I', 'V']:
-            for cat in ['10min', 'deep']:
+            for cat in ['10min', 'deep', 'diffuse']:
                 d = os.path.join(src, pol, cat)
                 if not os.path.isdir(d):
                     continue
@@ -583,14 +583,15 @@ def correct_interval_headers(work_dir, logger_in=None, subband_src_map=None,
                     n_valid_total=nv)
                 n_corrected += n
 
-            # --- Deep images ---
-            deep_dir = os.path.join(work_dir, subband, pol, 'deep')
-            if os.path.isdir(deep_dir):
-                n = _correct_deep_headers(
-                    deep_dir, subband, pol, log,
-                    p1_starts=p1_starts.get((subband, pol, 'deep')),
-                    n_valid_total=nv, tenmin_solution=sol)
-                n_corrected += n
+            # --- Deep images, and the hour's diffuse images (I/diffuse, only of an hour imaged with the recipe) ---
+            for cat in ('deep', 'diffuse'):
+                deep_dir = os.path.join(work_dir, subband, pol, cat)
+                if os.path.isdir(deep_dir):
+                    n = _correct_deep_headers(
+                        deep_dir, subband, pol, log,
+                        p1_starts=p1_starts.get((subband, pol, cat)),
+                        n_valid_total=nv, tenmin_solution=sol)
+                    n_corrected += n
 
             # --- Snapshots ---
             snap_dir = os.path.join(work_dir, subband, pol, 'snapshots')
@@ -722,7 +723,7 @@ def _correct_frequency_headers(work_dir, log):
             continue
 
         for pol in ['I', 'V']:
-            for cat in ['deep', '10min', 'snapshots']:
+            for cat in ['deep', 'diffuse', '10min', 'snapshots']:
                 img_dir = os.path.join(work_dir, subband, pol, cat)
                 if not os.path.isdir(img_dir):
                     continue
@@ -942,13 +943,17 @@ def _parse_old_filename(filename):
 
     if '-NoTaper-' in name:
         taper = 'NoTaper'
+    elif '-Diffuse-' in name:
+        taper = 'Diffuse'
     elif '-Taper-' in name:
         taper = 'Taper'
+    elif '-Deep-' in name:
+        return None                 # an hour image of another kind keeps its name: it is never called a tapered one
     else:
         taper = 'Taper'
 
-    robust_match = re.search(r'Robust-([\d.]+)', name)
-    robust = f"Robust-{robust_match.group(1)}" if robust_match else 'Robust-0'
+    robust_match = re.search(r'Robust([-+][\d.]+)', name)       # 'Robust-0.75' is -0.75 and 'Robust+0.75' is +0.75
+    robust = f"Robust{robust_match.group(1)}" if robust_match else 'Robust-0'
 
     if '-Deep-' in name or name.endswith('-Deep') or '-Deep' in name.split('-'):
         duration_label = 'Deep'
@@ -986,7 +991,7 @@ def _standardize_filenames(work_dir, log):
 
     for subband in cfg.ALL_SUBBANDS:
         for pol in ['I', 'V']:
-            for cat in ['deep', '10min', 'snapshots']:
+            for cat in ['deep', 'diffuse', '10min', 'snapshots']:
                 img_dir = os.path.join(work_dir, subband, pol, cat)
                 if not os.path.isdir(img_dir):
                     continue
@@ -1291,7 +1296,7 @@ def _correct_deep_headers(img_dir, subband, pol, log, p1_starts=None,
                                                 format='sec')
         if (sol[0]['start'] - start).sec > 2.0 or \
                 (start - sol[0]['start']).sec > 2.0:
-            log.warning(f"  {subband}/{pol}/deep: start differs from first "
+            log.warning(f"  {subband}/{pol}/{os.path.basename(img_dir)}: start differs from first "
                         f"10-min interval by "
                         f"{abs((start - sol[0]['start']).sec):.1f}s")
         duration = (end_time - start).sec
@@ -1311,7 +1316,7 @@ def _correct_deep_headers(img_dir, subband, pol, log, p1_starts=None,
             log.warning(f"  Failed to correct {os.path.basename(f)}: {e}")
 
     if n_corrected > 0:
-        log.info(f"  {subband}/{pol}/deep: corrected {n_corrected} files "
+        log.info(f"  {subband}/{pol}/{os.path.basename(img_dir)}: corrected {n_corrected} files "
                  f"(start {start.isot}, duration {duration:.1f}s, "
                  f"inttime {inttime:.1f}s, basis {basis})")
 
@@ -1454,7 +1459,7 @@ def audit_phase1(lst, date, run_dir=None, logger_in=None):
 
     for subband in cfg.ALL_SUBBANDS:
         for pol in ['I', 'V']:
-            for cat in ['deep', '10min']:
+            for cat in ['deep', 'diffuse', '10min']:
                 img_dir = os.path.join(run_dir, subband, pol, cat)
                 if not os.path.isdir(img_dir):
                     continue
@@ -1892,9 +1897,9 @@ def _check_filename_conventions(metadata, checks, log):
             return 'STOKES'
         if f in ('deep', '10min', '1hr'):
             return 'DURATION'
-        if f in ('taper', 'notaper'):
+        if f in ('taper', 'notaper', 'diffuse'):
             return 'TAPER'
-        if re.match(r'^robust-?[\d.]+$', f):
+        if re.match(r'^robust[-+]?[\d.]+$', f):
             return 'ROBUST'
         if f == 'image':
             return 'IMAGE'

@@ -25,7 +25,7 @@ THE PHASE 3 GRAMMAR
   SCOPE    18MHz..82MHz (subbands), Red, Green, Blue, Full
   STOKES   I, V (Q, U accepted for completeness)
   CADENCE  deep, 10min, snap
-  TAPER    Taper, NoTaper
+  TAPER    Taper, NoTaper, Diffuse (the hour with its compact sources subtracted from the visibilities)
   ROBUST   'Robust+0.0' or 'Robust-0.75' — the sign is ALWAYS explicit.
            Underscore is the ONLY field delimiter; a hyphen only ever
            means minus (this removes the legacy ambiguity where
@@ -68,7 +68,7 @@ from exopipe.common import phase2_config as cfg
 SCOPES = list(cfg.ALL_SUBBANDS) + ['Red', 'Green', 'Blue', 'Full']
 STOKES_VALUES = ['I', 'V', 'Q', 'U']
 CADENCES = ['deep', '10min', 'snap']
-TAPERS = ['Taper', 'NoTaper']
+TAPERS = ['Taper', 'NoTaper', 'Diffuse']      # 'Diffuse': names approved by Gregg 2026-12-03
 # Canonical processing order. Build emits tokens in this order; parse
 # accepts them in any order but preserves what it saw.
 # 'loo' (leave-one-out master, tag = excluded date) and tagged 'ssub'
@@ -131,15 +131,15 @@ _RE_NEP = re.compile(r'^N(\d{3,})$')
 
 # Legacy subband: FREQ-STOKES-TAPER-DURs-ROBUST-TIMESTAMP-PRODUCT...
 _RE_LEGACY_SUBBAND = re.compile(
-    r'^(\d{2}MHz)-([IQUV])-(NoTaper|Taper)-(\d+)s-Robust-([\d.]+)-'
+    r'^(\d{2}MHz)-([IQUV])-(NoTaper|Taper|Diffuse)-(\d+)s-Robust(-[\d.]+|\+[\d.]+)-'
     r'(\d{8}_\d{6})-(image|dirty|residual|model|psf)'
     r'(\.pbcorr)?(_dewarped)?\.fits$')
 
 # Legacy wideband: BAND_STOKES_CADENCE_TAPER_Robust-X[_pbcorr]_dewarped_
 #                  YYYYMMDD_LSTxxh[_tNNNN].fits
 _RE_LEGACY_WIDEBAND = re.compile(
-    r'^(Red|Green|Blue|Full)_([IQUV])_(deep|10min|snap)_(NoTaper|Taper)_'
-    r'Robust-([\d.]+)(_pbcorr)?(_dewarped)?_(\d{8})_LST(\d{1,2}h)'
+    r'^(Red|Green|Blue|Full)_([IQUV])_(deep|10min|snap)_(NoTaper|Taper|Diffuse)_'
+    r'Robust(-[\d.]+|\+[\d.]+)(_pbcorr)?(_dewarped)?_(\d{8})_LST(\d{1,2}h)'
     r'(?:_t(\d{4}))?\.fits$')
 
 
@@ -151,17 +151,15 @@ def _fmt_robust(value):
     return f"Robust{s}"
 
 
-def _legacy_robust_to_float(magnitude_str):
-    """Map a legacy 'Robust-X' magnitude to a signed robust value.
+def _legacy_robust_to_float(token_str):
+    """Map the '-X' or '+X' after 'Robust' in a legacy name to a signed robust value.
 
     In the legacy grammars the hyphen after 'Robust' is a DELIMITER, and
     the magnitude carries an implicit sign: 'Robust-0' means briggs 0,
-    'Robust-0.75' means briggs -0.75 (the only negative value used).
-    Phase 1 only ever imaged at robust 0 and -0.75, so: zero stays zero,
-    anything non-zero is negative.
+    'Robust-0.75' means briggs -0.75. The one positive weighting (the
+    diffuse image 'Robust+0.75') is written with its sign.
     """
-    mag = float(magnitude_str)
-    return 0.0 if mag == 0.0 else -mag
+    return float(token_str) or 0.0                    # '-0' is zero, not negative zero
 
 
 def _epoch_token(start):
@@ -188,7 +186,7 @@ def build_name(scope, stokes, cadence, taper, robust, proc=(),
     scope : str        One of SCOPES ('18MHz'..'82MHz', Red/Green/Blue/Full).
     stokes : str       'I' or 'V'.
     cadence : str      'deep', '10min', 'snap'.
-    taper : str        'Taper' or 'NoTaper'.
+    taper : str        'Taper', 'NoTaper' or 'Diffuse'.
     robust : float     Briggs robust value; sign rendered explicitly.
     proc : sequence    Processing tokens actually applied, e.g.
                        ['pbcorr', 'dewarped', 'aligned', 'msub-c01'].
@@ -306,7 +304,7 @@ def parse_name(filename):
             'scope': m.group(1), 'stokes': m.group(2), 'taper': m.group(3),
             'duration_s': dur, 'cadence': cadence,
             'robust': _legacy_robust_to_float(m.group(5)),
-            'robust_token': f'Robust-{m.group(5)}',
+            'robust_token': f'Robust{m.group(5)}',
             'timestamp_mid': m.group(6),       # MIDPOINT, not start!
             'product': m.group(7),
             'pbcorr': m.group(8) is not None,
@@ -320,7 +318,7 @@ def parse_name(filename):
             'scope': m.group(1), 'stokes': m.group(2), 'cadence': m.group(3),
             'taper': m.group(4),
             'robust': _legacy_robust_to_float(m.group(5)),
-            'robust_token': f'Robust-{m.group(5)}',
+            'robust_token': f'Robust{m.group(5)}',
             'pbcorr': m.group(6) is not None,
             'dewarped': m.group(7) is not None,
             'date': m.group(8),                # observing date (UTC day)
@@ -910,6 +908,10 @@ def _selftest_naming():
              robust=0.0, proc=['pbcorr', 'dewarped', 'aligned', 'msub-c02'],
              lst='10h', epoch='20241229T081959',
              target='GJ486', cutout=True),
+        dict(scope='50MHz', stokes='I', cadence='deep', taper='Diffuse',
+             robust=0.75, proc=['dewarped', 'aligned', 'coadd'],
+             lst='07h', date_start='20261209', date_end='20261222',
+             n_epochs=9),
     ]
     for c in cases:
         name = build_name(**c)
@@ -947,12 +949,16 @@ def _selftest_naming():
         'image.pbcorr_dewarped.fits',
         '69MHz-I-Taper-592s-Robust-0-20241218_120740-image.fits',
         '73MHz-V-Taper-10s-Robust-0-20241229_114918-image.fits',
+        '50MHz-I-Diffuse-3580s-Robust+0.75-20261209_120000-image_dewarped.fits',
+        '50MHz-I-Diffuse-3580s-Robust-0.75-20261209_120000-image.pbcorr.fits',
     ]
     expect_sub = [
         ('55MHz', 'I', 'deep', 0.0, False, True),
         ('55MHz', 'I', 'deep', -0.75, True, True),
         ('69MHz', 'I', '10min', 0.0, False, False),
         ('73MHz', 'V', 'snap', 0.0, False, False),
+        ('50MHz', 'I', 'deep', 0.75, False, True),
+        ('50MHz', 'I', 'deep', -0.75, True, False),
     ]
     for name, (sc, st, cad, rob, pb, dw) in zip(legacy_sub, expect_sub):
         p = parse_name(name)
@@ -971,12 +977,14 @@ def _selftest_naming():
         'Green_I_10min_Taper_Robust-0_pbcorr_dewarped_20241229_'
         'LST10h_t0003.fits',
         'Green_V_deep_Taper_Robust-0_pbcorr_dewarped_20241229_LST10h.fits',
+        'Green_I_deep_Diffuse_Robust+0.75_dewarped_20261209_LST07h.fits',
     ]
     expect_wb = [
         ('Full', 'I', 'deep', 0.0, False, None, '07h'),
         ('Green', 'I', 'deep', -0.75, False, None, '10h'),
         ('Green', 'I', '10min', 0.0, True, 3, '10h'),
         ('Green', 'V', 'deep', 0.0, True, None, '10h'),
+        ('Green', 'I', 'deep', 0.75, False, None, '07h'),
     ]
     for name, (sc, st, cad, rob, pb, tidx, lst) in zip(legacy_wb, expect_wb):
         p = parse_name(name)
