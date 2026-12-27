@@ -367,8 +367,11 @@ def test_phase2_measures_13mhz_when_the_others_are_left_to_phase3(monkeypatch, t
 
 
 # 5. the front end -----------------------------------------------------------------------------------------------------------
+SMALL = {'ENGINE_SUBBAND_BYTES': 1}         # 16 subbands book 128 GB of disk; these tests write nothing and run on any machine
+
+
 def test_a_new_hour_has_13mhz_on_the_gpu_route_only():
-    with Gpu('sb13_gpu', front={'SUBBANDS': None}) as S:
+    with Gpu('sb13_gpu', front=dict(SMALL, SUBBANDS=None)) as S:
         out = S.tick([E])
         assert any(l.startswith(f'FRONT {E}') and 'x 16 subbands' in l for l in out), out
         assert S.spec()['subbands'] == list(IMAGED_SUBBANDS)
@@ -385,7 +388,7 @@ def test_a_new_hour_has_13mhz_on_the_gpu_route_only():
                                                 ((SB,) + SBS, False, 'front.SUBBANDS is 3 of the 15 subbands'),
                                                 ((SB, '12MHz'), True, "front.SUBBANDS: ['12MHz'] not among")])
 def test_an_hour_without_13mhz_is_complete(subbands, allow, why):
-    with Gpu('sb13_gate', front={'SUBBANDS': subbands}, allow=allow) as S:
+    with Gpu('sb13_gate', front=dict(SMALL, SUBBANDS=subbands), allow=allow) as S:
         out = S.tick([E])
         if why is None:
             assert S.names() == [_pre('plan')], out
