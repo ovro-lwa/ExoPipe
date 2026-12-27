@@ -103,6 +103,8 @@ def _p2_runs(lst, date):
 
 def cell_row(cell, ex, p2_dates):
     """The rebuild-due row of one deep cell. p2_dates: {lst: [dates with a Phase 2 night dir]}."""
+    from exopipe.phase3.core.exclusions import Admission
+    admission = Admission(ex)                     # a new night: not excluded and not refused by Phase 2
     C = K.cfg()
     R = C.status_rebuild
     lst, scope = cell.split('_', 1)
@@ -140,7 +142,7 @@ def cell_row(cell, ex, p2_dates):
     else:
         cand = []
         for d in p2_dates.get(lst, ()):
-            if (d in bdates and d not in no_image) or ex.is_excluded(lst, scope, d):
+            if (d in bdates and d not in no_image) or admission.is_excluded(lst, scope, d):
                 continue                              # (as below; skipped before the image lookup: no listing)
             img = None
             for rd in sorted(_p2_runs(lst, d), reverse=(R.NEW_RUN_RULE == 'newest')):
@@ -150,7 +152,7 @@ def cell_row(cell, ex, p2_dates):
             if img:                                   # no Phase 2 product of this scope: not admitted
                 cand.append((d, img))
     for d, img in cand:
-        if (d in bdates and d not in no_image) or ex.is_excluded(lst, scope, d) or d in new:
+        if (d in bdates and d not in no_image) or admission.is_excluded(lst, scope, d) or d in new:
             continue
         if R.NEW_SET_SOURCE == 'admission-record' and img is None:
             unmeasured.append(f'{d}(admitted: no Phase 2 image of the survey variant in its sci_dir)')

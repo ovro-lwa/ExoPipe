@@ -178,8 +178,9 @@ def enumerate_units(cells=None, cube_root=None, rec=None, ex=None, engine_exclud
     """The campaign's Enumeration. ``present``: the cube directories (cube_cells, listed once by the caller; default listed
     here). ``cells``: restrict to these night cells (a named cell without a cube directory is held);
     ``rec``: the rescale records {cube path: record} (default fluxscale.records()); ``ex``: the exclusion read (default
-    core/exclusions.for_tier('snapshot', fresh=True)); ``engine_excluded``: {cell: subbands the subband engine's reader
-    excludes} (cutouts_probe.py; None: not read - core/exclusions alone, a dry run's listing; start() and check() read it);
+    core/exclusions.for_tier('snapshot', fresh=True)), beside which what Phase 2 refused is read (core/exclusions.Admission);
+    ``engine_excluded``: {cell: subbands the subband engine's reader excludes} (cutouts_probe.py; None: not read -
+    core/exclusions alone, a dry run's listing; start() and check() read it);
     ``complete``: cell -> its cube MANIFEST has a COMPLETE line (default fluxscale._manifest_complete)."""
     from exopipe.phase3.core import exclusions
     root = cube_root or K.cfg().paths.SNAPSHOT_CUBES_ROOT
@@ -192,7 +193,7 @@ def enumerate_units(cells=None, cube_root=None, rec=None, ex=None, engine_exclud
     if complete is None:
         fx = _fluxscale()
         complete = lambda cell: fx._manifest_complete(cell, root)      # noqa: E731
-    ex = ex or exclusions.for_tier('snapshot', fresh=True)
+    ex = exclusions.Admission(ex or exclusions.for_tier('snapshot', fresh=True))
     e = Enumeration()
     e.cube_root, e.engine_read = root, engine_excluded is not None
     present = cube_cells(root) if present is None else list(present)
@@ -217,7 +218,10 @@ def enumerate_units(cells=None, cube_root=None, rec=None, ex=None, engine_exclud
             if len(have) != len(STOKES):
                 e.held.append(dict(cell=cell, subband=sb, reason='only the Stokes %s cube' % '+'.join(have)))
                 continue
-            core = bool(ex.is_excluded(lst, sb, date))
+            if ex.refusal(lst, sb, date):
+                e.excluded.append(dict(cell=cell, subband=sb, phase2=ex.refusal(lst, sb, date)))
+                continue
+            core = bool(ex.listed.is_excluded(lst, sb, date))
             eng = None if engine_excluded is None else sb in engine_excluded[cell]
             if eng is not None and eng != core:
                 e.held.append(dict(cell=cell, subband=sb, reason='PHOT-EXCL-READERS: core/exclusions %s, the subband engine\'s '

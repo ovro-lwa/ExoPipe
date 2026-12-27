@@ -443,8 +443,9 @@ def stack_gates_now(lst, sb, night, cubes, master, weights, inputs):
     miss = [p for p in cubes + [master, weights] if not os.path.exists(p)]
     if miss:
         return f'G-S04: missing input {miss[0]} ({len(miss)} missing)', []
-    if exclusions.for_tier('sublst').is_excluded(lst, sb, night):
-        return f'G-S04: {lst} {sb} {night} is excluded in data_decisions.csv (core.exclusions)', []
+    why = exclusions.admission('sublst').why(lst, sb, night)
+    if why:
+        return f'G-S04: {lst} {sb} {night}: {why} (core.exclusions)', []
     return None, [p for p in inputs if os.path.exists(p)]
 
 
@@ -1276,7 +1277,7 @@ def admit_plan(lst, cells, subbands_=None, nonmember=None):
     import phase3_snapshot_cube as CB
     from phase3_snapshot_search import night_verdict, frames_from_gpu
     from phase3_tier_rules import flux_scale_failed
-    from exopipe.phase3.core.exclusions import refuse_frame_overrides
+    from exopipe.phase3.core.exclusions import Admission, refuse_frame_overrides
     from exopipe.phase3.lib.masters.coadd import load_exclusions, is_excluded
     s = _sec()
     # nocat:103 (exopipe_ops c845cd6, d57b66f): per cell - 'snapshot-gpu' on a GPU-frame cell (Gregg 2026-11-10), else
@@ -1338,11 +1339,16 @@ def admit_plan(lst, cells, subbands_=None, nonmember=None):
     SBS = list(subbands_) if subbands_ else list(subbands())
     out, outd, drop = [], [], []
     nonmem = nonmember_nights(lst)
+    phase2 = Admission()
     for c in cells:
         night = c.split("_", 1)[1]
         for sb in SBS:
             if is_excluded(lst, sb, night, excl_g if frames_from_gpu(lst, night) else excl):
                 drop.append("%s %s (data_decisions)" % (c, sb))
+                continue
+            why = phase2.refusal(lst, sb, night)
+            if why:
+                drop.append("%s %s (%s)" % (c, sb, why))
                 continue
             wp = frozen_weights(lst, sb)                    # frozen copy (ruling B, 2026-10-08)
             dc = None
@@ -1477,9 +1483,11 @@ def stage_admit(run, opts, sel):
             if _CLEARED_P3:
                 u.note(f'inherited environment variables removed before the in-place imports: {_CLEARED_P3}')
             nights = [c.split('_', 1)[1] for c in cells]
+            from exopipe.phase3.core.exclusions import Admission
             ex = None
             for sb in sel.subbands:
                 ex, _ = exclusion_readers_agree(lst, sb, nights)
+            ex = Admission(ex)
             u.set_admitted([f'{n}/{sb}' for n in nights for sb in sel.subbands if not ex.is_excluded(lst, sb, n)])
             for p in pins + [frozen_weights(lst, sb) for sb in sel.subbands] + [cfg().paths.DATA_DECISIONS,
                                                                                  solar_audit_path(), nonmember_file()]:
@@ -1621,8 +1629,9 @@ def _stack_unit(run, opts, root, lst, cell, sb, stokes, croot, plan_files):
         miss = [p for p in cubes + [master, weights] if not os.path.exists(p)]
         if miss:
             u.refuse(f'G-S04: REFUSED: missing input {miss[0]} ({len(miss)} missing)')
-        if exclusions.for_tier('sublst').is_excluded(lst, sb, night):
-            u.refuse(f'G-S04: REFUSED: {lst} {sb} {night} is excluded in data_decisions.csv (core.exclusions)')
+        why = exclusions.admission('sublst').why(lst, sb, night)
+        if why:
+            u.refuse(f'G-S04: REFUSED: {lst} {sb} {night}: {why} (core.exclusions)')
         u.set_admitted([f'{night}/{sb}'])
         for p in inputs:
             if os.path.exists(p):
@@ -1891,8 +1900,12 @@ def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
         u.check('loo.admission_files', n_adm >= n_jobs, value=n_adm,
                 detail=f'{n_adm} admission files for {n_jobs} done (night, Stokes) jobs (nocat:210)')
         from exopipe.phase3.core import exclusions
-        ex = exclusions.for_tier('sublst')
+        ex = exclusions.admission('sublst')
         u.set_admitted([f'{n}/{sb}' for n in nights if not ex.is_excluded(lst, sb, n)])
+        p2 = {n: why for n in sorted({p.split(os.sep)[-4].split('_', 1)[1] for p in stacks})   # <LST>_<night>/<subband>/<Stokes>/
+              for why in [ex.refusal(lst, sb, n)] if why}
+        if p2:                                  # the engine takes every stack it finds into the window Masters
+            u.refuse(f'G-S05: window stacks of {lst} {sb} from nights that Phase 2 refused: {p2}')
         for p in inputs:
             if os.path.exists(p):
                 u.add_input(p)

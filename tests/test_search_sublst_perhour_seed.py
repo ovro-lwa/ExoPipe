@@ -722,7 +722,7 @@ def _stubbed_unit(root, changed, resume_ok=False, lose_lease=False):
     def preflight(args, run, cell, lst, band, stokes, date):
         calls.append('plan')
         return dict(cell=cell, stokes=stokes, publish=pub, label=LABEL, date=date, refuse='', noinput='', gates=[], tree='t',
-                    coadd='c', windows=[], excluded_nights=[], included_dates=[date], admitted=[date], inputs=[])
+                    coadd='c', windows=[], excluded_nights=[], phase2_refused={}, included_dates=[date], admitted=[date], inputs=[])
 
     def detect(run, u, plan, attempt):
         calls.append('detect')

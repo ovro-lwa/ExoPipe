@@ -93,6 +93,11 @@ in the engine itself):
                                                           flow-field lookup)
   /lustre/gh/main/exopipe exopipe.phase3.coadd_full_pipeline   the exclusion reader of the wideband search (load_exclusions,
                                                           is_excluded)
+  exopipe/common/phase2_refusals.py of this tree          what Phase 2 refused of the hour (Gregg 2026-12-27): the search and the
+                                                          light curves refuse such a subband, no wideband is formed with it.
+                                                          Ahead of the pin: production's three files need the same reader
+                                                          (phase2_refused); the group search in place is refused without it
+                                                          (lib/search/tier_snapshot.group_search_reads_refusals)
   image_plane_correction (flow interpreter package)       the flow solver
 
 This module itself is import-safe and holds only the pin; nothing here is imported by the engine scripts.

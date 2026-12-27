@@ -374,7 +374,7 @@ def _residuals_unit(ctx, plan):
         try:
             c = deep_cells.Cell(plan.cell, deep_cells.coadd_root_of(plan.cell, getattr(ctx.args, 'coadd_root', None)))
             ok, why = ctx.run.resume_check(plan.name, c.input_paths(plan.stokes),
-                                           exclusions.load().admitted(c.lst, c.scope, c.epoch_dates()))
+                                           exclusions.admission().admitted(c.lst, c.scope, c.epoch_dates()))
         except Exception as e:
             ok, why = False, f'resume check failed: {e}'
         if ok:
@@ -397,7 +397,7 @@ def _residuals_unit(ctx, plan):
         if getattr(ctx.args, 'coadd_root', None):
             u.note(f'--coadd-root {ctx.args.coadd_root} (non-default input root)')
         c = deep_cells.Cell(plan.cell, root)
-        excl = exclusions.load()
+        excl = exclusions.admission()          # data_decisions and what Phase 2 refused
         if ctx.flow_root_error:
             raise Refusal(ctx.flow_root_error)
         gates = deep_cells.pregates(c, plan.stokes, 'deep', date=plan.date, work_cell=ctx.work_cell(plan.cell),
@@ -417,7 +417,7 @@ def _residuals_unit(ctx, plan):
             # the engine's incremental outcome without its flow batch (phase3_deep.py:1371-1380 'nothing admitted; done'):
             # every listed night is excluded or not an epoch of this cell
             raise NoInput(f'none of the listed nights {plan.dates} is an admitted epoch of {plan.cell} (excluded by '
-                          f'data_decisions or no stage-1 product): nothing to build')
+                          f'data_decisions, refused by Phase 2 or no stage-1 product): nothing to build')
         pop = published_population(ctx, plan) if plan.dates else None
         attempt = _new_attempt(ctx, plan)
         spec = deep_engine.UnitSpec(tier='deep', cadence='deep', lst=c.lst, scope=c.scope, stokes=plan.stokes,
@@ -515,8 +515,8 @@ def register(u, ctx, plan, c, spec, res, owed, excl):
     u.check('exclusion_conformance', not bad, value=len(bad),
             detail=('frames of excluded nights: ' + ', '.join(bad[:5])) if bad else 'no frame of an excluded night')
     # frame_count against an INDEPENDENT model (the classification above partitions the owed epochs by construction, so
-    # it cannot fail): the gate records the engine reads - data_decisions (already out of `owed`), night_image_gate.csv,
-    # epoch_gate.csv and the 10x sanity rule on weights.csv - predict which owed epochs a whole-epoch gate removes
+    # it cannot fail): the gate records the engine reads - data_decisions and Phase 2's (already out of `owed`),
+    # night_image_gate.csv, epoch_gate.csv and the 10x sanity rule on weights.csv - predict which owed epochs a whole-epoch gate removes
     # (deep_cells.preview, read now, after the run); the provenance and beam gates need every stage-1 header and are taken
     # from the engine's own rows. Frames must exist exactly for the rest (verify_p3s3_stage.py:109-130: frames = the
     # epochs left after the whole-epoch gates), and the engine's night-image / epoch-gate / 10x rows must name exactly the
@@ -795,7 +795,7 @@ def print_plan(ctx, plans, adopt):
         pr('  NOTE: no --out: a real run REFUSES while paths.PRODUCTION_WRITES is False (production deep frames come from '
            'the production fleet during the refactor window)')
     try:
-        excl = exclusions.load()
+        excl = exclusions.admission()
     except Refusal as e:
         pr(f'  REFUSED: {e}')
         return 2

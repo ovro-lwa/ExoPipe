@@ -13,9 +13,9 @@ run (once per stage, BEFORE any engine starts; --cells: every night cell of the 
       regen_group_cutouts; with --group-reader-root, the group search's deep-rule reader as regen_group_cutouts calls it
       (:488-490: that root first on sys.path, coadd_full_pipeline.load_exclusions(scope=_excl_scope(lst, date)) then
       is_excluded) for every name of --scopes: {path, module, scope, verdicts}; and 'group_members' {group: the members
-      regen_group_cutouts reads (:494-495: GROUPS[group] without excluded_subbands(lst, date)), or null when the group search
-      has no such group} for every name of --groups. A reader that fails reports the cell's error; the step refuses its units
-      (PHOT-EXCL-FILE, ruling C-09: both readers).
+      regen_group_cutouts reads (:494-495: GROUPS[group] without excluded_subbands(lst, date) and what Phase 2 refused), or
+      null when the group search has no such group} for every name of --groups. A reader that fails reports the cell's error;
+      the step refuses its units (PHOT-EXCL-FILE, ruling C-09: both readers).
 
 inview (once per unit after its engine, when a staged cutout's name is shared by more than one list entry; --keys):
   'ENGINE-INVIEW ' + JSON {Stokes: {in_view: {key: n or null}, geometries, grids, frames}}: per shared name, how many of
@@ -95,6 +95,8 @@ def run_mode(a):
                     if 'error' not in recs[cell]:
                         lst, date = cell.split('_', 1)
                         excl = GS.excluded_subbands(lst, date)          # regen_group_cutouts :494-495, the engine's own names
+                        if hasattr(GS, 'phase2_refused'):               # clv15 without it keeps them: PHOT-EXCL-READERS
+                            excl |= set(GS.phase2_refused(lst, date))
                         recs[cell]['group_members'] = {
                             g: [sb for sb in GS.GROUPS[g] if sb not in excl] if g in GS.GROUPS else None for g in a.groups}
             except Exception as e:

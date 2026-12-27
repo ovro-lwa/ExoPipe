@@ -144,7 +144,8 @@ def coverage_rows(path, **ctx):
         miss = [c for c in COV.DEEP_COLUMNS if c not in cols]
         if miss:
             return False, None, f'missing columns {miss}'
-        ex = K.exclusions()
+        from exopipe.phase3.core.exclusions import Admission
+        ex = Admission(K.exclusions())
         seen = set()
         for r in rows:
             k = (r['lst'], r['scope'], r['date'])
@@ -237,7 +238,8 @@ def rebuild_due_rule(path, **ctx):
     miss = _missing(path, RB.COLUMNS)
     if miss:
         return False, None, f'missing columns {miss}'
-    ex = K.exclusions()
+    from exopipe.phase3.core.exclusions import Admission
+    ex = Admission(K.exclusions())
     root = K.cfg().paths.COADD_SB_ROOT
     rows = _rows(path)
     cells = set()
@@ -262,7 +264,7 @@ def rebuild_due_rule(path, **ctx):
         lst, scope = c.split('_', 1)
         for d in new:
             if ex.is_excluded(lst, scope, d):
-                return False, c, f'new night {d} is excluded now'
+                return False, c, f'new night {d} is excluded now ({ex.why(lst, scope, d)})'
         if r['new_source'] not in RB.NEW_SOURCES:
             return False, c, f"new_source {r['new_source']!r}"
         if r['new_source'] == 'admission-record':     # D-ADMIT hook: every new night is a row of the cell's record

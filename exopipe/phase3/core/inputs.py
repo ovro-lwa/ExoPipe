@@ -51,6 +51,13 @@ carries 'aoflagger_flags' = its strategy, strategy_sha256, aoflagger_version and
 {'refused': why} for a broken record; a run with neither (every Phase 1 run before 2026-11-30) carries no 'aoflagger_flags',
 so its unit records are unchanged.
 
+PHASE 2'S REFUSALS (R-GREGG-20261227-SUBBAND-FAILING-FLUX-SCALE-TEST-IN-PHASE-2-LEAVES-THE-SEARCHES-TOO, approved by Gregg:
+no dewarping, wideband images, photometry or search for that subband). Phase 2 refuses subbands of an hour (Phase 1's
+refusals, the dirty-image test, the flux-scale test) and records them in its run's excluded_subbands.csv.
+``phase2_refused(lst, date)`` is Phase 3's read of it (exopipe/common/phase2_refusals.py says what a missing file means);
+every step that admits a subband of an hour asks through core/exclusions.admission, which holds the refusal beside
+data_decisions.csv.
+
 Frame file names (Phase 1): old era '<sb>-Pilot-Snapshot-<ts>-<I|V>-image.fits[.fs|.fz]' in snapshots/; new era
 '<sb>-Pilot-Snapshot-<ts>-image.fits' = Stokes V in snapshots/, '<sb>-Clean-Snapshot-<ts>-image.fits' = Stokes I in
 snapshots_clean/. CLEAN files named by interval index (t0000...) come from CLEAN runs that stopped partway and are not
@@ -640,6 +647,19 @@ def latest_science_dir(lst, date, phase2_root=None):
     """= coadd.find_latest_science_dir: the night's latest Phase 2 Science_* directory, or None."""
     dirs = sorted(glob.glob(f'{phase2_root or _cfg().paths.PHASE2_ROOT}/{lst}/{date}/Science_*'))
     return dirs[-1] if dirs else None
+
+
+def phase2_refused(lst, date, phase2_root=None, listed=False):
+    """{subband: reason} of the subbands Phase 2 refused for the night's hour (module docstring, PHASE 2'S REFUSALS): its newest
+    archived run decides. ``listed``: also those it left out because data_decisions.csv excluded them then. A record that is not
+    as Phase 2 writes it refuses."""
+    from exopipe.common import phase2_refusals
+    read = phase2_refusals.of_hour if listed else phase2_refusals.refused
+    try:
+        return read(phase2_root or _cfg().paths.PHASE2_ROOT, lst, date)
+    except (phase2_refusals.Unreadable, OSError, KeyError) as e:
+        raise Refusal(f'REFUSING: what Phase 2 refused of {lst} {date} cannot be read ({e}) - no subband of the hour is '
+                      f'admitted without it')
 
 
 def _listing(d):

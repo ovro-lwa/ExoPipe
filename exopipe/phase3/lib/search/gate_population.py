@@ -173,7 +173,7 @@ def judge(fz, areas, dates):
 # ---------------------------------------------------------------------------------------------------------------------
 # backfill: the row of an attempt published before FILE existed
 # ---------------------------------------------------------------------------------------------------------------------
-_PRE = ('datadecisions', 'nightimage', 'epochgate', 'sanity', 'stale_input')   # remove a night before the beam gate
+_PRE = ('datadecisions', 'phase2', 'nightimage', 'epochgate', 'sanity', 'stale_input')   # remove a night before the beam gate
 _KEPT = ('sanity_I', 'searchtier', 'wbmember', 'sanity_V', 'daytime')           # recorded, the night stays in the gate's set
 _AFTER = ('extraction_I', 'extraction_V')      # refused after the gate, the night in its set; per run (a crash), tag column 5
 _TAG = re.compile(r'^\d{8}T\d{6}$')
