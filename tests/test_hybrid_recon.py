@@ -42,7 +42,8 @@ def test_bind_equals_production():
                 LEVEL_LIMITS=(0.5, 1.6), DEC_BANDS=((40, 90), (10, 40), (-10, 10), (-20, -10), (-30, -20)), HYB_SMALL_LIMIT=5e-3,
                 CAVEAT_SCOPES=('64MHz', '69MHz', '73MHz', '78MHz', '82MHz', 'Blue', 'Full'), RECON_GEN='lsrecon-v3-horizon-grad',
                 ARCHIVE_MASTERS='/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000', PRIOR_SCALE_RANGE=(0.5, 2.0),
-                PRIOR_RMS_FRAC=0.6, COMPACT_TOL=0.10, COMPACT_TOL_LOW=0.20, COMPACT_N_MIN=50, COMPACT_N_SOURCES=200)
+                PRIOR_RMS_FRAC=0.7, COMPACT_TOL=0.10, COMPACT_TOL_LOW=0.20, COMPACT_N_MIN=50, COMPACT_N_SOURCES=200)
+    # PRIOR_RMS_FRAC: production has 0.6 (recalibrated 2026-12-27 for the m-mode map at 78 and 82 MHz, recon.test_prior_fit)
     # CATALOGS: production's value, except the parent-catalog union rebuilt on the current Masters (2026-11-18, spec section 7)
     bad = {k: (g[k], v) for k, v in want.items() if g[k] != v}
     assert not bad, bad
@@ -66,7 +67,7 @@ def _products():
 def _good_record(band='46MHz', w='R075'):
     path, md5, _ants = CFG.hybrid_psf2x.REGISTRY[(band, w)]
     return dict(lst='18h', band=band, weighting=w, generation='lsrecon-v3-horizon-grad', psf2x=path, psf2x_md5=md5,
-                test_psf2x=dict(verdict='pass', core_rel_rms=0.05), prior=dict(test_prior_backconversion=dict(median_ratio=1.0, verdict='pass')),
+                test_psf2x=dict(verdict='pass', core_rel_rms=0.05), prior=dict(sky_map='mmode', test_prior_backconversion=dict(median_ratio=1.0, verdict='pass')),
                 prior_fit=dict(scale=1.19, rms=0.1, data_rms=1.0), clean=dict(residual_rms_test_region=0.5, dirty_rms_test_region=2.0),
                 step=dict(cg_relative_residual=5e-7), test_compact_sources=dict(n=200, median=0.99),
                 test_large_scale_level=dict(ratio_by_dec_band={'+40..+90': 0.98, '+10..+40': 1.01}, verdict='pass'),
@@ -84,7 +85,7 @@ def _tests(cls, rec, **ctx):
 def test_record_content_tests():
     ctx = dict(lst='18h', band='46MHz', weighting='R075')
     got = _tests('hybrid_recon_record', _good_record(), **ctx)
-    assert set(got) == {'recon_unit', 'prior_backconversion', 'psf2x_core', 'prior_fit', 'clean_converged', 'step_converged',
+    assert set(got) == {'recon_unit', 'recon_sky_map', 'prior_backconversion', 'psf2x_core', 'prior_fit', 'clean_converged', 'step_converged',
                         'compact_sources', 'large_scale_level'} and all(got.values()), got
 
     def only(name, mutate, band='46MHz', w='R075'):
@@ -93,7 +94,8 @@ def test_record_content_tests():
         res = _tests('hybrid_recon_record', r, lst='18h', band=band, weighting=w)
         return [k for k, v in res.items() if not v]
     assert only('prior_fit', lambda r: r['prior_fit'].update(scale=2.1)) == ['prior_fit']
-    assert only('prior_fit', lambda r: r['prior_fit'].update(rms=0.61)) == ['prior_fit']
+    assert only('prior_fit', lambda r: r['prior_fit'].update(rms=0.65)) == []                       # a right map at 82 MHz: up to 0.63
+    assert only('prior_fit', lambda r: r['prior_fit'].update(rms=0.75)) == ['prior_fit']            # a map one hour off at 02h-06h: 0.77 and more
     assert only('clean', lambda r: r['clean'].update(residual_rms_test_region=2.5, dirty_rms_test_region=9.0)) == ['clean_converged']
     assert only('clean', lambda r: r['clean'].update(residual_rms_test_region=1.5, dirty_rms_test_region=1.0)) == ['clean_converged']
     assert only('step', lambda r: r['step'].update(cg_relative_residual=2e-6)) == ['step_converged']
@@ -108,6 +110,7 @@ def test_record_content_tests():
     assert only('psf', lambda r: r['test_psf2x'].update(core_rel_rms=0.21)) == ['psf2x_core']
     assert only('backconv', lambda r: r['prior']['test_prior_backconversion'].update(median_ratio=1.00001)) == ['prior_backconversion']
     assert only('unit', lambda r: r.update(generation='lsrecon-v2')) == ['recon_unit']
+    assert only('map', lambda r: r['prior'].pop('sky_map')) == ['recon_sky_map']                              # a survey unit
     assert only('md5', lambda r: r['product'].update(md5='0' * 32)) == ['recon_unit']                 # changed after the record
     assert only('md5', lambda r: r['product_pbcorr'].update(path=r['product_pbcorr']['path'] + '.gone')) == ['recon_unit']
 

@@ -138,6 +138,8 @@ jobs:
         run: python tests/test_hybrid_stack.py
       - name: hybrid route PR-3 (recon + wideband - config constants, record content tests, convergence cascade, refusals)
         run: python tests/test_hybrid_recon.py
+      - name: hybrid route, the m-mode map as the prior of the large-scale step (Gregg 2026-12-27) - the map chosen by frequency, only the sources peeled from the stack's nights taken out, the files and their checksums on record, refusals, one sky map per product, the survey on request
+        run: python tests/test_hybrid_mmode_prior.py
       - name: hybrid route PR-4 (hybrid + full - config constants, record and product content tests, the unit's refusals and refused items)
         run: python tests/test_hybrid_master.py
       - name: hybrid route PR-5 (tilefill - config constants, identity and compact checks, record and card content tests, sources and plan)

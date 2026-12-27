@@ -311,7 +311,9 @@ def hybrid_unit(lst, scope, v, run_dir):
     raw = raw_night_caveats(run_dir, lst, [b for b, _ in subs], v)
     if raw:                                       # Gregg 2026-11-04 / 11-19: undewarped nights in the recon stacks, a recorded caveat
         set_lsrawnt(h, list(raw))
-    adm_b = [b for b, _ in subs if _json(f'{run_dir}/{lst}_{b}/{v}_lsrecon.json').get('stack_admission')]
+    recs = {b: _json(f'{run_dir}/{lst}_{b}/{v}_lsrecon.json') for b, _ in subs}
+    REC.set_sky_map(h, f'{lst} {scope} {v}', {b: r.get('prior') for b, r in recs.items()})
+    adm_b = [b for b, r in recs.items() if r.get('stack_admission')]
     if adm_b:                                     # Gregg 2026-10-31 "Admit them as hybrids": the (subband) stacks admitted at hybrid scales
         h['LSSTKADM'] = (','.join(adm_b), 'stack admitted at hybrid scales (Gregg 10-31)')
     h['HISTORY'] = f'hybrid {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}: Taper master {os.path.basename(tpath)}'
@@ -416,7 +418,7 @@ def hybrid_full(lst, v, run_dir):
         Hs = reproject_interp((rd(sh['product']['path']), sw), tw, shape_out=T.shape, order='bilinear')[0]
         Pd = reproject_interp((diffuse_pb_map(run_dir, lst, b)[0], sw), tw, shape_out=T.shape, order='bilinear')[0]
         subs.append(dict(band=b, H=Hs, pbd=Pd, w=1.0 / tn ** 2, thermnoi=tn, thermnoi_source=tsrc, name=sh['product']['prodname'],
-                         level=rr.get('test_large_scale_level') or {}, admitted=bool(rr.get('stack_admission'))))
+                         level=rr.get('test_large_scale_level') or {}, admitted=bool(rr.get('stack_admission')), prior=rr.get('prior')))
     W = np.array([s['w'] for s in subs]); Wn = W / W.sum()
     A = sum(wn * s['H'] for wn, s in zip(Wn, subs)); ok = np.isfinite(A) & np.isfinite(T)
     F = lowpass(np.where(ok, A - T, 0.0), cd); F[~ok] = np.nan; H = T + F
@@ -447,6 +449,7 @@ def hybrid_full(lst, v, run_dir):
     h['NCOADD'] = (len(dates), 'distinct nights: Taper master and reconstructions'); h['LSRECON'] = (True, 'large scales from the subband reconstructions')
     h['LSFILL'] = (True, 'hybrid: Taper + G (x) (sum w regrid(subband hybrids) - Taper)'); h['LSFILLU'] = (f'{HYB_U_IN:g}-{HYB_U_OUT:g}', 'G: 1 below, cosine to 0 at (wavelengths)')
     h['LSRGEN'] = (RECON_GEN, 'reconstruction: CLEAN, step and prior to the true horizon')
+    REC.set_sky_map(h, f'{lst} {scope} {v}', {s['band']: s['prior'] for s in subs})
     h['LSWBSB'] = (','.join(s['band'] for s in subs), 'combined subband hybrids'); h['LSWBW'] = (','.join(f'{x:.4f}' for x in Wn), 'normalized subband weights')
     for k, val, com in cards:
         h[k] = (val, com)
