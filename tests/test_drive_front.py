@@ -217,7 +217,7 @@ def test_hour_end_to_end_partial_refusal():
         wb = S.stage('wb')
         run = os.path.join(S.p1, '07h', DATE, sp['run_label'])
         assert wb['status'] == 'done' and wb['bands_not_formed'] == ['Full', 'Red'], wb
-        assert S.calls('wb')[0]['argv'] == ['wideband', '--run_dir', run, '--defer_email']
+        assert S.calls('wb')[0]['argv'] == ['wideband', '--run_dir', run, '--defer_email', '--skip_science']
         assert os.path.isfile(os.path.join(run, 'QA', 'wideband_email_deferred.json'))
         # Phase 2 --defer_email on its /fast work root, reading Phase 1 where Phase 1 wrote it
         S.tick()
@@ -520,6 +520,19 @@ def _external_run(root, label, refused=(), missing=()):
     return run
 
 
+def test_every_program_knows_the_flags_the_front_end_gives_it():
+    """an unknown flag ends the program at once (argparse, exit 2): every subband of every hour would fail"""
+    import re
+    from exopipe.phase3.config.steps.drive import front
+    for program, flags in ((front.PHASE1_PROGRAM, front.PHASE1_FLAGS), (front.WIDEBAND_PROGRAM, front.WIDEBAND_FLAGS),
+                           (front.PHASE2_PROGRAM, front.PHASE2_FLAGS)):
+        with open(os.path.join(REPO, program[0]), encoding='utf-8') as f:
+            known = set(re.findall(r'''add_argument\(\s*["'](--[\w-]+)["']''', f.read()))
+        given = {a for a in (*program[1:], *flags) if a.startswith('--')}
+        assert given <= known, (program[0], given - known)
+    assert '--skip_science' in front.PHASE1_FLAGS and '--skip_science' in front.WIDEBAND_FLAGS
+
+
 def test_external_phase1_root_enters_at_the_wideband_step():
     from exopipe.phase3.core import driver, front
     with Front('front_ext', front={'ENABLED': False}, allow=False) as S:
@@ -538,7 +551,7 @@ def test_external_phase1_root_enters_at_the_wideband_step():
         assert front.stage_keys(sp) == ['wb', 'p2', 'p2out'] and 'bp_table' not in driver.load_hours()[E]   # none needed
         assert S.names() == [_pre('wb')], S.names()
         out = S.through(3)
-        assert S.calls('wb')[0]['argv'] == ['wideband', '--run_dir', run, '--defer_email'], S.calls('wb')
+        assert S.calls('wb')[0]['argv'] == ['wideband', '--run_dir', run, '--defer_email', '--skip_science'], S.calls('wb')
         assert S.stage('wb')['bands_not_formed'] == ['Full', 'Red'], S.stage('wb')
         assert any(l.startswith(f'FRONT DONE {E}') and 'entered at the wideband step' in l for l in out), out
         h = driver.load_hours()[E]

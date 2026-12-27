@@ -185,10 +185,11 @@ class front(_Section):
     XY_TABLE = '/lustre/gh/polcal/xyphase_delay_pos_3.8643ns.Xf'
     # Phase 1 flags: the last production ORCA run's flags (/opt/devel/nkosogor/nkosogor/distributed-pipeline
     # deploy/logs/calim03.log: --peel_sky --peel_rfi --hot_baselines --clean_snapshots --skip_science --compress_snapshots
-    # --cleanup_nvme) that v2's process_subband accepts. v2 has no --clean_snapshots, --compress_snapshots or --skip_science
-    # (it runs its science steps in Phase 1) and cleans its /fast work directory by default (--skip-cleanup keeps it), so
-    # those four are not passed (an unknown flag would end every subband with exit 2).
-    PHASE1_FLAGS = ('--peel_sky', '--peel_rfi', '--hot_baselines')
+    # --cleanup_nvme) that v2's process_subband accepts. v2 has no --clean_snapshots or --compress_snapshots and cleans its
+    # /fast work directory by default (--skip-cleanup keeps it), so those three are not passed (an unknown flag would end every
+    # subband with exit 2). --skip_science: Phase 1 ends after imaging, its quality gates, the movies and the archive. The beam
+    # correction is Phase 2's (Gregg 2026-12-13), so v2's --skip_science also leaves out Phase 1's beam-corrected copies.
+    PHASE1_FLAGS = ('--peel_sky', '--peel_rfi', '--hot_baselines', '--skip_science')
     # Production's Phase 1 models and settings, as one value: ORCA's orca/resources/subband_config.py:87-150 (the deploy of
     # calim03.log; CALIB_DATA left out: SkyCoord objects, the same in v2's pipeline_config). Passed to every Phase 1 process
     # (phase_roots EXOPIPE_PHASE1_SETTINGS, set as pipeline_config.<name>; v2's pipeline_config itself stays production's
@@ -221,8 +222,9 @@ class front(_Section):
     # /lustre/gh/main/phase3/jupiter/phase1_flagged, a PRODUCTION_ROOTS path): in the window they go under the Phase 1 test
     # root, <PHASE1_TEST_ROOT>/<JUPITER_TEST_SUBDIR>; after the cutover to production's (the Jovian chain reads it there).
     JUPITER_TEST_SUBDIR = '_jupiter/phase1_flagged'
-    # The wideband step's flags besides --run_dir and --defer_email (always given): --targets <csv>..., --catalog <csv>
-    WIDEBAND_FLAGS = ()
+    # The wideband step's flags besides --run_dir and --defer_email (always given). --skip_science: the stacks and the report only
+    # (Phase 1's images are not beam-corrected: Phase 2 makes the flux check on corrected ones, Phase 3 photometry and searches)
+    WIDEBAND_FLAGS = ('--skip_science',)
     # Phase 2's flags besides --lst, --date, --run_label and --defer_email (always given; --allow_incomplete for a listed
     # cell): production's (run_phase2_batch_rbf.sh: --cascade_method rbf --skip_photometry --skip_transients). And
     # --phase1_wait_max 0: Phase 2 starts only after every subband stage ended done or refused, so its own wait for Phase 1
