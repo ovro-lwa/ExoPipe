@@ -62,7 +62,7 @@ class Bench(Site):
         monkeypatch.setattr(EN, 'DEV_SHM', self.dev_shm)
         monkeypatch.setattr(EN, 'SHM_ROOT', self.shm)
         self.source = os.path.join(self.tmp, 'archived', LST, DATE, 'Run_S', SB)
-        for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'QA/q.json'):
+        for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/c.fits', 'QA/q.json'):
             os.makedirs(os.path.dirname(os.path.join(self.source, name)), exist_ok=True)
             with open(os.path.join(self.source, name), 'w') as f:
                 f.write(name * 100)
@@ -95,7 +95,7 @@ class Bench(Site):
 
     def attempt(self):
         """The folder of the last attempt and its record (None: the engine step ended before it)"""
-        out = os.path.join(self.images, EN.ATTEMPTS_DIR, self.archive('ATTEMPT.json')['attempt_id'])
+        out = os.path.join(self.images, EN.ATTEMPTS_DIR, LST, DATE, RUN, SB, self.archive('ATTEMPT.json')['attempt_id'])
         path = os.path.join(out, EN.RUN_RECORD)
         return out, json.load(open(path)) if os.path.exists(path) else None
 
@@ -166,7 +166,8 @@ def test_the_configuration_is_the_plan_s(bench):
     assert (p['date'], p['lst_hours'], p['bands'], p['run_label'], p['output_root']) == (DATE, [1], [41], RUN, '/o')
     assert (p['chanbin'], p['batch_size'], p['max_retries'], p['cal']['badants']) == (4, 300, 0, '10,33')
     assert (p['cal']['bp'], p['cal']['xy']) == (bench.tables['bp'], bench.tables['xy'])
-    want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast': False, 'ground_term_store': ''}
+    want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast': False, 'save_solutions': 'sky,rfi',
+            'ground_term_store': ''}
     assert p['peel'] == want and p['peel_overrides'][18]['guard_uvmask'] is True and p['peel_overrides'][18]['maxiter'] == 5
     assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
     assert json.load(open(f'{folder}/plan.json')) == plan
@@ -334,7 +335,7 @@ def test_the_engine_keeps_the_lock_of_its_folder(bench):
         fds = [os.readlink(f'/proc/self/fd/{n}') for n in os.listdir('/proc/self/fd') if os.path.exists(f'/proc/self/fd/{n}')]
         print(sum(f.endswith('/.in_use') for f in fds))''')
     assert bench.run() == 0
-    assert open(os.path.join(bench.attempt()[0], 'engine.log')).read().split() == ['2']
+    assert open(os.path.join(bench.attempt()[0], 'engine.log')).read().split() == ['3']       # attempt, work, memory
 
 
 def test_a_copied_plan_folder_starts_nothing(bench):
