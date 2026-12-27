@@ -55,6 +55,7 @@ from astropy.time import Time
 from exopipe.phase3.config import coadd_root, required_root
 from exopipe.phase3.core import products as pp
 from exopipe.common import phase2_config as cfg
+from exopipe.common.image_names import taper_kind
 from exopipe.phase3.lib.masters import coadd as C
 from exopipe.phase3.lib.masters import pb_apply as PB
 from exopipe.phase3.lib.masters.coadd import snapshot_exclusion_test
@@ -110,7 +111,7 @@ def _p2_10min_files(sci_dir, scope, stokes):
         if os.path.isdir(d):
             files = sorted(os.path.join(d, f) for f in os.listdir(d)
                            if f.endswith('.fits') and 'pbcorr' not in f and 'dewarped' not in f
-                           and 'Taper' in f and 'NoTaper' not in f
+                           and taper_kind(f) == 'Taper'
                            and 'Robust-0' in f and 'Robust-0.75' not in f)
         dewarped = False
     for p in files:

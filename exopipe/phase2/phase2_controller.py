@@ -46,6 +46,7 @@ from datetime import datetime
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 from exopipe.common import phase2_config as cfg
+from exopipe.common.image_names import of_kind, refuse_other_kinds_in
 from exopipe.common.imaged_subbands import IMAGED_ONLY
 
 # --- Logging ---------------------------------------------------------
@@ -294,8 +295,9 @@ def copy_to_nvme(subband_map, work_dir):
     Skips wsclean auxiliary products (dirty, model, psf, residual, mask).
 
     The hour's diffuse images (compact sources subtracted from the visibilities) are in a folder of their own, <subband>/I/diffuse,
-    since the image finders of Phase 2 and Phase 3 take every name in I/deep without "NoTaper" for a tapered image. Only an hour
-    imaged with the recipe has it. The images go through Phase 2 as the NoTaper ones (Gregg 2026-12-03).
+    since two image finders (cascade_dewarp.py, Phase 3's core/inputs.py) still take every name in I/deep without "NoTaper" for a
+    tapered image; an image of another kind in deep or 10min stops the run (image_names.refuse_other_kinds_in). Only an hour
+    imaged with the recipe has the folder. The images go through Phase 2 as the NoTaper ones (Gregg 2026-12-03).
     """
     logger.info(f"\nCopying to NVMe: {work_dir}")
 
@@ -1475,8 +1477,7 @@ def _find_matching_i(v_image_path, i_dir, band_label, category):
     if m:
         ts = m.group(1)
         candidates = glob.glob(os.path.join(i_dir, f"*{ts}*Taper*-image*.fits"))
-        candidates = [f for f in candidates
-                      if 'pbcorr' not in f and 'NoTaper' not in f]
+        candidates = [f for f in of_kind(candidates) if 'pbcorr' not in f]
         # Prefer dewarped
         dewarped = [f for f in candidates if '_dewarped' in f]
         if dewarped:
@@ -1494,18 +1495,17 @@ def _find_transient_images(base_dir, pol, category, suffix_filter=None):
     """
     # Prefer dewarped image products
     pat = os.path.join(base_dir, pol, category, "*Taper*-image*_dewarped.fits")
-    imgs = [f for f in glob.glob(pat)
+    imgs = [f for f in of_kind(glob.glob(pat))
             if "pbcorr" not in f and "_dewarped_dewarped" not in f]
     if not imgs:
         # Fallback: raw image products
         pat = os.path.join(base_dir, pol, category, "*Taper*-image*.fits")
-        imgs = [f for f in glob.glob(pat)
+        imgs = [f for f in of_kind(glob.glob(pat))
                 if "pbcorr" not in f and "dewarped" not in f]
 
     if suffix_filter:
         filtered = [f for f in imgs
-                    if suffix_filter in os.path.basename(f)
-                    and "NoTaper" not in os.path.basename(f)]
+                    if suffix_filter in os.path.basename(f)]
         if filtered:
             imgs = filtered
 
@@ -1868,6 +1868,7 @@ def main():
         key=lambda x: int(x.replace('MHz', ''))
     )
     logger.info(f"\nSubbands on NVMe: {subband_list}")
+    refuse_other_kinds_in(work_dir, subband_list)      # before any step looks for an image by name
 
     # -- STEP 3: Cascade Dewarping --
     # -- STEP 2b: Header Validation and Correction --

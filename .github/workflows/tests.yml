@@ -88,6 +88,8 @@ jobs:
         run: python tests/test_phase2_hourly_resample.py
       - name: the hour's diffuse images go through Phase 2 from a folder of their own, <subband>/I/diffuse, as the NoTaper images do (Gregg 2026-12-03 "Approved"); every file and every finder of a night without the folder stays as it is
         run: python tests/test_phase2_diffuse_folder.py
+      - name: every image finder takes the kind it asks for (Taper, NoTaper, Taper2, Diffuse) by the whole token of the file name, never "no NoTaper in it" (Gregg 2026-12-27 "that's a bug"); Phase 2 and Phase 3 refuse another kind in the survey's folders
+        run: python tests/test_image_names.py
       - name: Phase 2 refuses a subband whose flux scale against the deep Master is outside Phase 3's window, before dewarping (Gregg 2026-12-27)
         run: python tests/test_flux_window.py
       - name: wideband from every member (Gregg 2026-10-23 "If a subband is missing the wideband does not get created"; a missing, refused or incomplete member blocks its band product and Full in Phase 1 and Phase 2; the record of missing members)

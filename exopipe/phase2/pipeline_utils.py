@@ -32,6 +32,7 @@ from astropy.stats import mad_std
 import bdsf
 import traceback
 from exopipe._safe_copy import checked_copy, checked_untar
+from exopipe.common.image_names import of_kind
 from exopipe.common.exclusions import SubbandRefusal     # a Phase 1 gate's refusal (the refusal record, PR #157's rule)
 
 
@@ -474,12 +475,12 @@ def flag_bad_integrations(ms_path, bad_indices, n_total, logger):
 def find_deep_image(run_dir, freq_mhz, pol='I'):
     pat_root = os.path.join(run_dir, f"{int(freq_mhz)}MHz", pol, "deep", "*Taper*pbcorr.fits")
     pat_local = os.path.join(run_dir, pol, "deep", "*Taper*pbcorr.fits")
-    candidates = glob.glob(pat_root) + glob.glob(pat_local)
+    candidates = of_kind(glob.glob(pat_root) + glob.glob(pat_local))
     if not candidates:
         pat_root_raw = os.path.join(run_dir, f"{int(freq_mhz)}MHz", pol, "deep", "*Taper*image.fits")
         pat_local_raw = os.path.join(run_dir, pol, "deep", "*Taper*image.fits")
         candidates = glob.glob(pat_root_raw) + glob.glob(pat_local_raw)
-    candidates = [c for c in candidates if "NoTaper" not in c]
+    candidates = of_kind(candidates)
     if candidates:
         return sorted(candidates)[0]
     return None
