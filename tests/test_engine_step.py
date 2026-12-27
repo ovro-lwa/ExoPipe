@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 
 import pytest
@@ -31,6 +32,7 @@ from test_night_plan import DATE, LST, RUN, Site                                
 from exopipe.common import exclusions                                             # noqa: E402
 from exopipe.phase1 import engine_settings as ES, engine_step as EN               # noqa: E402
 from exopipe.phase3.config import CFG                                             # noqa: E402
+from exopipe.phase3.core import front                                             # noqa: E402
 
 SB, REFUSED = '41MHz', exclusions.REFUSED_EXIT_CODE
 IMAGE = f'I/deep/{SB}-I-Deep-Taper-Robust-0-image-20261028_062638.fits'
@@ -64,6 +66,7 @@ class Bench(Site):
         monkeypatch.setattr(EN, 'SHM_ROOT', self.shm)
         monkeypatch.setattr(EN, 'MEMORY_BANKS', os.path.join(self.tmp, 'bank*'))
         self.banks(100, 100)
+        monkeypatch.setattr(front, 'recorder_busy', lambda: (False, None))
         self.source = os.path.join(self.tmp, 'archived', LST, DATE, 'Run_S', SB)
         for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/c.fits', 'QA/q.json'):
             os.makedirs(os.path.dirname(os.path.join(self.source, name)), exist_ok=True)
@@ -91,8 +94,9 @@ class Bench(Site):
     def banks(self, *gib):
         """The node's memory banks, with so much free in each"""
         for n, free in enumerate(gib):
-            with open(os.path.join(self.tmp, f'bank{n}'), 'w') as f:
+            with open(os.path.join(self.tmp, f'new{n}'), 'w') as f:
                 f.write(f'Node {n} MemTotal:  263843840 kB\nNode {n} MemFree:   {int(free * 1024 ** 2)} kB\nNode {n} FilePages: 9 kB\n')
+            os.replace(f.name, os.path.join(self.tmp, f'bank{n}'))
 
     def run(self, *extra, source=True):
         return EN.main(['--night', self.night(), '--subband', SB, '--out', self.images, '--work_root', self.work]
@@ -311,6 +315,9 @@ def test_plain_sets_are_staged_by_checked_copy(bench, monkeypatch):
     bench.plan((SB,))
     copy = os.path.join(bench.tmp, 'staged')
     bench.fake(f"shutil.copytree(work + '/sets', {copy!r}); print(open(manifest).read())")
+    dropped, synced, drop, sync = [], [], os.posix_fadvise, os.fsync
+    monkeypatch.setattr(os, 'posix_fadvise', lambda fd, *a: dropped.append(os.readlink(f'/proc/self/fd/{fd}')) or drop(fd, *a))
+    monkeypatch.setattr(os, 'fsync', lambda fd: synced.append(os.readlink(f'/proc/self/fd/{fd}')) or sync(fd))
     assert bench.run() == 0
     files = EN.night_plan.load_plan(bench.night(), SB)['sets']['files']
     want = {f'{os.path.basename(f)}/{k}': v for f in files for k, v in tree(f).items()}
@@ -318,6 +325,8 @@ def test_plain_sets_are_staged_by_checked_copy(bench, monkeypatch):
         with open(f, 'rb') as h:
             want[os.path.basename(f)] = h.read()
     assert len(files) == 3 and len(want) == 9 and tree(copy) == want
+    copies = [p for p in dropped if p.startswith(os.path.realpath(bench.work))]
+    assert len(dropped) == 18 and len(copies) == 9 and set(copies) <= set(synced)              # neither copy nor original is kept
     listed = open(os.path.join(bench.attempt()[0], 'engine.log')).read().split()
     assert [os.path.basename(p) for p in listed] == [os.path.basename(f) for f in files] and all(p.startswith(bench.work) for p in listed)
     usage = shutil.disk_usage(bench.tmp)
@@ -423,7 +432,7 @@ def test_one_gpu(tmp_path, monkeypatch):
         pick()
 
 
-def test_the_turn_to_load_ends_when_the_sets_are_read(bench):
+def test_the_turn_to_load_ends_when_the_sets_are_read(bench, caplog):
     """The next job may load while this one images; until then the engine has the lock too, should its step be killed"""
     bench.sets(SB, 300)
     bench.plan((SB,))
@@ -446,49 +455,88 @@ def test_the_turn_to_load_ends_when_the_sets_are_read(bench):
         while not free():
             assert time.time() - t0 < 20
             time.sleep(0.1)''')
-    assert bench.run() == 0
+    assert bench.run() == 0 and bench.attempt()[1]['started_utc'] < bench.attempt()[1]['sets_read_utc']
     with open(os.path.join(EN.HERE, 'engine_standin', 'standin.py'), 'w') as f:  # one that never says so has the turn until its end
         f.write('import sys; sys.exit(5)')
     assert bench.run() == 1 and bench.run() == 1 and 'status 5' in bench.attempt()[1]['error']
+    with open(os.path.join(EN.HERE, 'engine_standin', 'standin.py'), 'w') as f:
+        f.write('')
+    caplog.clear()
+    assert bench.run() == 0 and 'sets_read_utc' not in bench.attempt()[1] and 'is not in the log' in caplog.text
 
 
-@pytest.mark.parametrize('case', ['another job loads', 'little memory', 'little memory after the GPU', 'no bank'])
-def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch, case):
+def test_an_unreadable_log_does_not_end_the_engine(bench, monkeypatch):
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    reads = []
+
+    class Unreadable:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def read(self):
+            reads.append(1)
+            raise OSError(5, 'Input/output error')
+    monkeypatch.setattr(EN, 'open', lambda path, mode='r', **kw: Unreadable() if (str(path).endswith('engine.log') and mode == 'r')
+                        else open(path, mode, **kw), raising=False)
+    assert bench.run() == 0 and reads
+
+
+@pytest.fixture
+def staged(monkeypatch):
+    """The times at which sets were staged; waits look 20 times a second"""
+    out, wait = [], EN.wait_until
+    monkeypatch.setattr(EN, 'wait_until', lambda *a: wait(*a, pause_s=0.05))
+    monkeypatch.setattr(EN, 'stage_sets', lambda plan, work: out.append(time.time()) or plan['sets']['files'])
+    return out
+
+
+@pytest.mark.parametrize('case, why', [
+    ('another job loads', 'other jobs of this node were loading raw data'),
+    ('packets were lost', 'must wait on this recording node: packets lost'),
+    ('little memory', 'less than 4 GiB free'),
+    ('little memory after the GPU', 'less than 4 GiB free'),
+    ('no bank', 'names no memory bank')])
+def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch, staged, case, why):
     bench.sets(SB, 300)
     bench.plan((SB,))
     monkeypatch.setattr(ES, 'LOADING_WAIT_S', 0)
-    monkeypatch.setattr(EN, 'wait_until', lambda ready, until, why, wait=EN.wait_until: wait(ready, until, why, pause_s=0.05))
-    with open(os.path.join(bench.shm, '.loading'), 'w') as other:
+    monkeypatch.setattr(ES, 'MEMORY_WAIT_S', 0)
+    with open(os.path.join(bench.shm, '.loading'), 'w') as other, monkeypatch.context() as m:
         if case == 'another job loads':
             fcntl.flock(other, fcntl.LOCK_EX)
         elif case == 'little memory':
             bench.banks(100, 3.9)
+        elif case == 'packets were lost':
+            m.setattr(front, 'recorder_busy', lambda: (True, 'packets lost'))
         elif case == 'no bank':
-            monkeypatch.setattr(EN, 'MEMORY_BANKS', os.path.join(bench.tmp, 'none*'))
+            m.setattr(EN, 'MEMORY_BANKS', os.path.join(bench.tmp, 'none*'))
         else:
-            monkeypatch.setattr(EN, 'stage_sets', lambda plan, work: bench.banks(3.9, 100) or plan['sets']['files'])
+            stage = EN.stage_sets
+            m.setattr(EN, 'stage_sets', lambda plan, work: bench.banks(3.9, 100) or stage(plan, work))
         assert bench.run() == (1 if case == 'no bank' else 75)
         out, rec = bench.attempt()
         assert not os.path.exists(os.path.join(out, 'engine.log')) and bench.archive('REFUSED.json') is None
-        assert {'another job loads': 'were loading raw data', 'no bank': 'names no memory bank'}.get(case, 'less than 4 GiB free') in rec['error']
+        assert why in rec['error']
+        assert len(staged) == (case == 'little memory after the GPU')            # staging is loading too
     bench.banks(4, 4)
-    monkeypatch.setattr(EN, 'MEMORY_BANKS', os.path.join(bench.tmp, 'bank*'))
-    monkeypatch.setattr(EN, 'stage_sets', lambda plan, work: plan['sets']['files'])
     assert bench.run() == 0
 
 
-def test_a_job_waits_for_its_turn_and_for_memory(bench):
-    """Not only refused at once: the turn and the memory come free while it waits"""
+def test_a_job_waits_for_its_turn_and_then_for_memory(bench, staged):
+    bench.sets(SB, 300)
+    bench.plan((SB,))
     bench.banks(100, 1)
-    seen, t0 = [], time.time()
-
-    def ready():
-        seen.append(EN.memory_free())
-        if len(seen) == 2:
-            bench.banks(100, 5)
-        return seen[-1]
-    EN.wait_until(ready, t0 + 60, 'never', pause_s=0.1)
-    assert seen == [False, False, True] and time.time() - t0 < 10
+    came = []
+    with open(os.path.join(bench.shm, '.loading'), 'w') as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        for after, what in ((1.0, lambda: fcntl.flock(other, fcntl.LOCK_UN)), (2.0, lambda: bench.banks(100, 5))):
+            threading.Timer(after, lambda what=what: came.append(time.time()) or what()).start()
+        assert bench.run() == 0
+    assert len(came) == 2 and staged[0] > came[1]
 
 
 def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch):

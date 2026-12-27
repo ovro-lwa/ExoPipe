@@ -74,7 +74,7 @@ def main(source, gpu, config, band, batch, manifest):
                                        'aoflagger_version': 'none (stand-in)', 'data_column': 'CORRECTED_DATA',
                                        'zero_visibilities': 0, 'zero_newly_flagged': 0, 'utc': ''},
                    'peeled_sources': {'per_snapshot': {'sky:none (stand-in)': {'selected': n, 'subtracted': n}}}}, f, indent=1)
-    print(f'stand-in: {moved} files of {source} in {out}')
+    print(f'stand-in: {moved} files of {source} in {out}; phase=aoflag_pass1 ')     # the engine's word that all sets are read
     return 0
 
 
