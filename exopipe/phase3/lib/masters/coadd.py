@@ -1058,7 +1058,7 @@ def find_subband_alignment_image(sci_dir, freq_mhz):
     if not os.path.isdir(d):
         return None
     files = sorted(os.listdir(d))
-    base = lambda f: ('Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f
+    base = lambda f: (taper_kind(f) == 'Taper' and 'Robust-0.75' in f
                       and 'pbcorr' not in f and f.endswith('.fits'))
     for f in files:                                  # preferred: dewarped
         if base(f) and f.endswith('_dewarped.fits'):
@@ -1087,9 +1087,7 @@ def find_subband_variant_image(sci_dir, freq_mhz, variant):
     def base(f):
         if 'pbcorr' in f or not f.endswith('.fits'):
             return False
-        if taper == 'Taper' and 'NoTaper' in f:
-            return False
-        if taper == 'NoTaper' and 'NoTaper' not in f:
+        if taper_kind(f) != taper:
             return False
         if rtok == 'Robust-0':
             return 'Robust-0-' in f
@@ -1111,7 +1109,7 @@ def find_wideband_alignment_image(sci_dir, band, lst, date):
     if not os.path.isdir(d):
         return None
     files = sorted(os.listdir(d))
-    base = lambda f: ('Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f
+    base = lambda f: (taper_kind(f) == 'Taper' and 'Robust-0.75' in f
                       and 'pbcorr' not in f and f.endswith('.fits'))
     for f in files:                                  # preferred: dewarped
         if base(f) and 'dewarped' in f:
@@ -1134,7 +1132,7 @@ def find_stokes_v_deep_image(sci_dir, freq_str):
         d = f'{sci_dir}/{freq_str}/V/deep'
     if not os.path.isdir(d):
         return None
-    base = lambda f: ('Taper' in f and 'NoTaper' not in f and
+    base = lambda f: (taper_kind(f) == 'Taper' and
                       'Robust-0' in f and 'Robust-0.75' not in f and
                       'pbcorr' not in f and f.endswith('.fits'))
     files = sorted(os.listdir(d))
@@ -3367,15 +3365,13 @@ def find_wideband_deep_images(sci_dir, band, stokes, variant):
     def matches(f):
         if not f.endswith('.fits') or 'pbcorr' in f:
             return False
-        if taper_key == 'NoTaper' and 'NoTaper' not in f:
-            return False
-        if taper_key == 'Taper' and 'NoTaper' in f:
+        if taper_kind(f) != taper_key:
             return False
         if robust_key == 'Robust-0.75' and 'Robust-0.75' not in f:
             return False
         if robust_key == 'Robust-0' and 'Robust-0.75' in f:
             return False
-        return robust_key in f and taper_key in f
+        return robust_key in f
 
     files = sorted(os.listdir(d))
     for f in files:                                  # preferred: dewarped
