@@ -15,6 +15,8 @@ Steps:
   3. Wideband transient search
   4. Gather detections from all subbands
   5. Email report
+--skip_science (the driver's front end): 1, the search of 3 and the photometry are left out. Phase 2 has the flux check, on
+beam-corrected images; Phase 3 the photometry and the searches.
 
 MERGED: New version as base (wideband stacking, thermal noise, SMTP auth).
 """
@@ -1899,6 +1901,9 @@ if __name__ == "__main__":
     parser.add_argument("--defer_email", action="store_true",
                         help="send no email: write the report to QA/" + DEFERRED_EMAIL_FILE + " for the one email at the end "
                              "of Phase 3 (R-GREGG-20261112-ONE-EMAIL-AT-END-OF-PHASE3)")
+    parser.add_argument("--skip_science", action="store_true",
+                        help="only the wideband stacks, their archive and the report: no flux check (Phase 1's images are not "
+                             "beam-corrected; Phase 2 checks the corrected ones), photometry or transient search (Phase 3's)")
     args = parser.parse_args()
     DEFER_EMAIL = args.defer_email
 
@@ -1930,13 +1935,16 @@ if __name__ == "__main__":
     not_used = {**refused, **missing}
 
     # 1. Standard Flux Check
-    run_flux_check(args.run_dir, not_used)
+    if not args.skip_science:
+        run_flux_check(args.run_dir, not_used)
 
-    # 2. Wideband Stacking & Transient Search
-    run_wideband_stacking(args.run_dir, args.catalog, refused, missing)
+    # 2. Wideband Stacking & Transient Search (searches only with a catalog)
+    run_wideband_stacking(args.run_dir, None if args.skip_science else args.catalog, refused, missing)
 
     # 3. Wideband Solar System Photometry
-    if solar_system_cutout is not None:
+    if args.skip_science:
+        logger.info("--skip_science: no flux check, photometry or transient search on Phase 1's images")
+    elif solar_system_cutout is not None:
         try:
             solar_system_cutout.process_wideband_solar_system(args.run_dir, logger=logger)
         except Exception as e:
@@ -1945,7 +1953,8 @@ if __name__ == "__main__":
         logger.warning("solar_system_cutout not available  skipping wideband solar system.")
 
     # 3b. Wideband Target Photometry
-    run_wideband_target_photometry(args.run_dir, args.targets)
+    if not args.skip_science:
+        run_wideband_target_photometry(args.run_dir, args.targets)
 
     # 4. Archive wideband products to run-local and centralized paths; an earlier aggregation's archived product this one
     # did not form again is named in QA/wideband_not_formed.csv with its quarantined path

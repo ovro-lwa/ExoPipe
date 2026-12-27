@@ -3,6 +3,7 @@
 process_subband.py  OVRO-LWA Pipeline Worker
 Handles all three stages of per-subband processing:
   SETUP ? PEEL ? IMAGE (+ Science + Archive)
+--skip_science (the driver's front end): no Science; Phase 1 ends after imaging, its quality gates, the movies and the archive.
 
 All compute-heavy work happens on NVMe (/fast/gh/main/).
 Only final archiving copies results to Lustre.
@@ -772,6 +773,9 @@ def run_stage_image(args):
 
         concat_ms = None
         skip_to_science = getattr(args, 'resume_science', False)
+        skip_science = getattr(args, 'skip_science', False) or getattr(org_args, 'skip_science', False)
+        if skip_science and skip_to_science:
+            raise ValueError("--resume_science runs only the science steps and --skip_science leaves them out: give one")
         subband_val = org_args.subband if org_args else args.subband
         # the attempt this stage belongs to (exclusions.ATTEMPT_RECORD): the setup stage's (its id in the saved state), or a
         # new one for a resumed MS, a science-only rerun, or a saved state from before attempt tracking, begun before any
@@ -977,7 +981,7 @@ def run_stage_image(args):
                 logger.info(f"AOFlagger provenance cards written into {n_stamped} files of {base}")
 
                 # Apply Primary Beam Correction, at the middle time that add_timestamps_to_images wrote into the name
-                if apply_pb_correction:
+                if apply_pb_correction and not skip_science:
                     logger.info(f"PB Correcting {base}...")
                     for img in glob.glob(os.path.join(target_dir, f"{base}*image*.fits")):
                         if "pbcorr" in img:
@@ -993,7 +997,7 @@ def run_stage_image(args):
                             traceback.print_exc()
 
         # =================================================================
-        # SCIENCE PHASE (all on NVMe)
+        # SCIENCE PHASE (all on NVMe); --skip_science: none of A, B, B2, C
         # =================================================================
         try:
             freq_mhz = float(subband_val.replace('MHz', ''))
@@ -1002,7 +1006,9 @@ def run_stage_image(args):
 
         # --- A. Ionospheric Dewarping (VLSSr cross-match) ---
         logger.info("--- Science A: Ionospheric Dewarping (VLSSr) ---")
-        if generate_warp_screens is not None and load_ref_catalog is not None:
+        if skip_science:
+            logger.info("--skip_science: no beam-corrected copies, dewarping, cutouts or transient search in Phase 1")
+        elif generate_warp_screens is not None and load_ref_catalog is not None:
             vlssr = load_ref_catalog(config.VLSSR_CATALOG, "VLSSr")
             # Dewarp both PB-corrected (for cutouts/photometry) and
             # non-PB-corrected (for transient search) images
@@ -1121,7 +1127,9 @@ def run_stage_image(args):
         # Prefer current CLI --targets (allows override on resume) over pickled org_args
         target_files = getattr(args, 'targets', None) or (org_args.targets if org_args else None)
 
-        if cutout is None:
+        if skip_science:
+            pass
+        elif cutout is None:
             logger.warning("cutout module not available  skipping target photometry. "
                            "Check that cutout.py is on PYTHONPATH.")
         elif not target_files:
@@ -1160,7 +1168,9 @@ def run_stage_image(args):
 
         # --- B2. Solar System Body Photometry ---
         logger.info("--- Science B2: Solar System Photometry ---")
-        if solar_system_cutout is not None:
+        if skip_science:
+            pass
+        elif solar_system_cutout is not None:
             local_samples = os.path.join(science_out_dir, "samples")
             local_detects = os.path.join(science_out_dir, "detections")
             os.makedirs(local_samples, exist_ok=True)
@@ -1179,7 +1189,9 @@ def run_stage_image(args):
         # --- C. Transient Search ---
         logger.info("--- Science C: Transient Search ---")
         catalog = getattr(args, 'catalog', None) or (org_args.catalog if org_args else None)
-        if trans_tools and catalog:
+        if skip_science:
+            pass
+        elif trans_tools and catalog:
             # Use TAPERED, DEWARPED, NOT PB-CORRECTED images for transient search
             # Fallback: if dewarped non-pbcorr don't exist, use raw (non-dewarped, non-pbcorr)
             def find_transient_images(pol, category, suffix_filter=None):
@@ -1617,6 +1629,9 @@ if __name__ == "__main__":
     parser.add_argument("--science_out_dir",
                         help="Separate output directory for science products (used with --resume_science). "
                              "If not specified, outputs go to work_dir.")
+    parser.add_argument("--skip_science", action="store_true",
+                        help="Phase 1 ends after imaging, its quality gates, the movies and the archive: no beam-corrected "
+                             "copies, dewarping, cutouts or transient search (Phases 2 and 3 have their own).")
     parser.add_argument("--targets", nargs='+')
     parser.add_argument("--catalog")
 

@@ -27,10 +27,12 @@ tests/test_hot_baseline_flags.py (its refusal, Phase 2 and stacker tests).
    band formed only from every member, and the record of missing members: tests/test_wideband_every_member.py.)
 Data-free: casacore, casatasks and bdsf stubbed where absent; everything under pytest's tmp_path.
 """
+import glob
 import io
 import json
 import logging
 import os
+import pickle
 import subprocess
 import sys
 import types
@@ -592,6 +594,60 @@ def test_an_attempt_that_passes_every_gate_replaces_the_archive_record(tmp_path,
     assert os.path.isdir(os.path.join(archive, 'QA')) and EX.phase1_refusal(archive) is None
 
 
+@pytest.mark.parametrize('skip', [False, True])
+def test_skip_science_ends_phase_1_after_imaging_the_movies_and_the_archive(tmp_path, monkeypatch, skip):
+    """--skip_science: no beam-corrected copy, dewarping, cutout, solar-system photometry or transient search; the images, the
+    movies and the archive as without it. The flag of the setup stage (its saved arguments) holds for the image stage."""
+    import numpy as np
+    from astropy.io import fits
+    PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path, run_to_end=True)
+    with open(os.path.join(work, 'pipeline_args.pkl'), 'rb') as fh:
+        org = pickle.load(fh)
+    targets = tmp_path / 'targets.csv'
+    targets.write_text('name,ra,dec\n')
+    org.targets, org.catalog, org.skip_science = [str(targets)], 'c.csv', skip
+    PS.save_state(work, org)
+
+    def run_subprocess(cmd, description):                           # imaging writes one image per call, as wsclean
+        cmds.append(description)
+        if description.startswith('Imaging'):
+            fits.writeto(cmd[cmd.index('-name') + 1] + '-image.fits', np.zeros((2, 2), dtype=np.float32), overwrite=True)
+    monkeypatch.setattr(PS, 'run_subprocess', run_subprocess)
+    science, movies = set(), []
+
+    class Module:
+        def __init__(self, name):
+            self.name = name
+
+        def __getattr__(self, attr):
+            science.add(self.name)
+            raise RuntimeError(f'{self.name}.{attr}: a stand-in')
+
+    def ran(name):
+        return lambda *a, **k: science.add(name)
+    monkeypatch.setattr(PS, 'apply_pb_correction', ran('beam'))
+    monkeypatch.setattr(PS, 'load_ref_catalog', ran('dewarp'))
+    monkeypatch.setattr(PS, 'generate_warp_screens', ran('dewarp'))
+    for k in ('cutout', 'solar_system_cutout', 'trans_tools'):
+        monkeypatch.setattr(PS, k, Module(k))
+    monkeypatch.setattr(PS.utils, 'find_deep_image', lambda *a, **k: ran('transient images')())
+    monkeypatch.setattr(PS, 'generate_local_movies', lambda *a, **k: movies.append(a))
+    PS.run_stage_image(args)
+    want = set() if skip else {'beam', 'dewarp', 'cutout', 'solar_system_cutout', 'trans_tools', 'transient images'}
+    assert science == want, science
+    assert len(movies) == 1 and any(c.startswith('Imaging') for c in cmds), (movies, cmds)
+    images = glob.glob(os.path.join(archive, '*', '*', '*-image*.fits'))
+    assert images and EX.phase1_refusal(archive) is None and EX.phase1_incomplete_attempt(archive) is None, images
+
+
+def test_skip_science_with_a_science_only_rerun_is_an_error(tmp_path, monkeypatch, caplog):
+    PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path, run_to_end=True)
+    _image(work, '46MHz', 2000)
+    args.resume_science, args.resume_ms, args.skip_science = True, None, True
+    assert _exit(lambda: PS.run_stage_image(args)) == 1
+    assert 'give one' in caplog.text and not cmds, (caplog.text, cmds)
+
+
 def test_a_refusal_record_is_never_archived_as_a_loose_file(tmp_path, monkeypatch):
     """a science-only rerun of a work directory re-imaged after an earlier refusal: the old record stays in the work
     directory (older than its images); the archive step must not copy it (a fresh time would refuse the new images)"""
@@ -733,6 +789,17 @@ def test_phase2_excludes_a_refused_subband(tmp_path, monkeypatch):
     assert [r['subband'] for r in rows] == ['46MHz'] and rows[0]['reason'].startswith(
         'Phase 1 refused it (hot-baseline step: 46MHz: the hot-baseline step failed: test;'), rows
     assert "Wideband bands NOT FORMED (excluded constituent): ['Full', 'Green']" in log, log
+
+
+def test_phase2_takes_no_band_folder_of_the_wideband_step_for_a_subband(tmp_path, monkeypatch):
+    """the wideband step puts 18_41MHz, 41_64MHz, 64_85MHz and 18_85MHz beside the subbands; int('18_41') is a number"""
+    def make(sb, p):
+        _sb_dir(sb, p, image_t=1000)
+        for band in ('18_41MHz', '41_64MHz', '64_85MHz', '18_85MHz'):
+            os.makedirs(os.path.join(os.path.dirname(p), band), exist_ok=True)
+    got, _, _ = _run_phase2(monkeypatch, tmp_path, make)
+    from exopipe.phase2 import phase2_controller as PC
+    assert sorted(got) == sorted(sb for sb in PC.cfg.ALL_SUBBANDS if sb not in PC.cfg.SKIP_SUBBANDS), got
 
 
 def test_phase2_uses_a_subband_re_imaged_after_its_refusal(tmp_path, monkeypatch):
