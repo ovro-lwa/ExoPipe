@@ -110,13 +110,15 @@ def _night(root, kinds, style):
     return str(root)
 
 
-def _process_subband_finder(root):
-    """The finder inside phase1/process_subband.py's main, taken from its source."""
+def _process_subband_finder(root, science=None):
+    """The finder inside phase1/process_subband.py's main, taken from its source. ``science``: its output folder, the subband's own
+    by default; the second and the third search look in args.work_dir."""
     path = os.path.join(REPO, 'exopipe', 'phase1', 'process_subband.py')
     fn = [n for n in ast.walk(ast.parse(open(path, encoding='utf-8').read()))
           if isinstance(n, ast.FunctionDef) and n.name == 'find_transient_images']
     assert len(fn) == 1
-    ns = dict(glob=glob, os=os, logger=LOG, of_kind=of_kind, science_out_dir=os.path.join(root, SB), args=types.SimpleNamespace(work_dir=root))
+    ns = dict(glob=glob, os=os, logger=LOG, of_kind=of_kind, science_out_dir=science or os.path.join(root, SB),
+              args=types.SimpleNamespace(work_dir=os.path.join(root, SB)))
     exec(compile(ast.Module(body=fn, type_ignores=[]), path, 'exec'), ns)
     return ns['find_transient_images']
 
@@ -146,6 +148,8 @@ def _phase2_finders():
     return {
         'flow_cascade.find_deep_image': (one(lambda r: FC.find_deep_image(r, SB)), [HOUR % ('0.75', '')]),
         'flow_cascade.find_dewarped_deep_image': (one(lambda r: FC.find_dewarped_deep_image(r, SB)), [HOUR % ('0.75', '_dewarped')]),
+        'flow_cascade.find_10min_images': (lambda r: [p for p, _t in FC.find_10min_images(r, SB)],
+                                           [f'{SB}-I-Taper-597s-Robust-0-{t}-image.fits' for t in ('20250110_073742', '20250110_074738')]),
         'controller._find_transient_images, hour': (lambda r: CT._find_transient_images(d(r), 'I', 'deep', suffix_filter='Robust-0-'),
                                                     [HOUR % ('0', '_dewarped')]),
         'controller._find_transient_images, 10 min': (lambda r: CT._find_transient_images(d(r), 'I', '10min'),
@@ -195,6 +199,22 @@ def test_phase1_transient_finder(tmp_path):
         assert _names(f(pol, cat, suffix)[0]) == sorted(want) and g(pol, cat, suffix) == ([], 'none')
 
 
+@pytest.mark.parametrize('dewarped', [True, False])
+def test_phase1_transient_finder_in_the_work_folder(tmp_path, dewarped):
+    """The second search (a prior run's dewarped images in the work folder) and the third (the images as made)."""
+    end, kind = ('_dewarped.fits', 'dewarped') if dewarped else ('.fits', 'raw')
+    for sub, kinds in (('a', KINDS), ('b', OTHERS)):
+        root = _night(tmp_path / sub, kinds, 'phase1')
+        if not dewarped:
+            for p in glob.glob(f'{root}/{SB}/*/*/*_dewarped.fits'):
+                os.remove(p)
+        f = _process_subband_finder(root, science=str(tmp_path / 'empty'))
+        for pol, cat, suffix, want in (('I', 'deep', 'Robust-0.75-', [f'{SB}-I-Deep-Taper-Robust-0.75-image-{T}']), ('V', 'deep', None, [f'{SB}-V-Taper-Deep-image-{T}']),
+                                       ('V', '10min', None, [f'{SB}-V-Taper-10min-{t}-image' for t in ('20250110_073742', '20250110_074738')])):
+            got, how = f(pol, cat, suffix)
+            assert (_names(got), how) == (([w + end for w in want], kind) if sub == 'a' else ([], 'none'))
+
+
 def test_phase1_stacks(tmp_path, monkeypatch):
     got, noise = _phase1_stacks(_night(tmp_path / 'a', KINDS, 'phase1'), monkeypatch)
     assert noise == [f'{SB}-V-Taper-Deep-image-{T}_dewarped.fits']
@@ -213,6 +233,15 @@ def test_phase1_stacks(tmp_path, monkeypatch):
 @pytest.mark.parametrize('name', list(_phase2_finders()))
 def test_phase2_finder(tmp_path, name):
     _both(*_phase2_finders()[name], _night(tmp_path / 'a', KINDS, 'phase2'), _night(tmp_path / 'b', OTHERS, 'phase2'))
+
+
+def test_phase2_deep_image_falls_back_to_the_tapered_raw_image(tmp_path):
+    """pipeline_utils.find_deep_image: beam-corrected images of other kinds alone do not stop the search for the tapered raw one."""
+    from exopipe.phase2 import pipeline_utils as PU
+    d = _touch(tmp_path / SB / 'I/deep', [f'{SB}-I-{k}-3581s-Robust-0-{T}-image{e}.fits' for k in OTHERS for e in ('', '.pbcorr')])
+    assert PU.find_deep_image(str(tmp_path), 73) is None
+    _touch(d, [HOUR % ('0', '')])
+    assert os.path.basename(PU.find_deep_image(str(tmp_path), 73)) == HOUR % ('0', '')
 
 
 def test_phase2_matching_i(tmp_path):
@@ -241,6 +270,56 @@ def test_phase3_finder(tmp_path, monkeypatch, name):
         assert got and taper_kind(got[0]) != 'Taper'
     else:
         assert got == []
+
+
+def test_the_masters_time_block_comes_from_the_tapered_image(tmp_path, monkeypatch):
+    """coadd._phase2_time_source takes the longest of the night's images: here the other kinds are the longer ones."""
+    from exopipe.phase3.lib.masters import coadd as CO
+    real = glob.glob
+    monkeypatch.setattr(CO, 'glob', types.SimpleNamespace(glob=lambda p, **k: real(p.replace('/lustre/pipeline/exopipe', str(tmp_path)), **k)))
+    monkeypatch.setattr(CO.fits, 'getheader', lambda p, **k: {'DURATION': 3581. if taper_kind(p) == 'Taper' else 4000.})
+    f = tmp_path / 'phase2/07h/2025-01-10/Science_20260527_001300'
+    for scope, name in (('Red', 'Red_I_deep_%s_Robust-0.75_dewarped_20250110_LST07h.fits'), (SB, f'{SB}-I-%s-3581s-Robust-0.75-{T}-image_dewarped.fits')):
+        d = _touch(f / scope / 'I/deep', [name % k for k in OTHERS])
+        assert CO._phase2_time_source('07h', '2025-01-10', 'Red') is None                     # the second pattern looks in every scope
+        _touch(d, [name % 'Taper'])
+        assert os.path.basename(CO._phase2_time_source('07h', '2025-01-10', scope)) == name % 'Taper'
+        os.remove(os.path.join(d, name % 'Taper'))
+
+
+def test_flux_check_takes_the_tapered_image(tmp_path, monkeypatch, capsys):
+    """photometry/flux_check_cutout.run_flux_check, its three name patterns in turn; the measurement itself is not run."""
+    from exopipe.phase3.lib.photometry import flux_check_cutout as FX
+    seen = set()
+    monkeypatch.setattr(FX, 'CASA_TASKS_AVAILABLE', True)
+    monkeypatch.setattr(FX, 'process_cutout', lambda img, *a: seen.add(os.path.basename(img)))
+    for sub, kinds in (('a', KINDS), ('b', OTHERS)):
+        root = _night(tmp_path / sub, kinds, 'phase2')
+        for end in ('.pbcorr_dewarped', '.pbcorr', ''):
+            seen.clear()
+            FX.run_flux_check(root)
+            assert seen == ({HOUR % ('0.75', end)} if sub == 'a' else set()), end
+            for p in glob.glob(f'{root}/{SB}/I/deep/*image{end}.fits'):                       # then the next pattern
+                os.remove(p)
+        FX.run_flux_check(root, exclude_subbands=(SB,))
+
+
+@pytest.mark.parametrize('order', [False, True])
+def test_wideband_solar_system_prefers_the_tapered_image(tmp_path, monkeypatch, order):
+    """photometry/solar_system_cutout.process_wideband_solar_system, whatever the order of the folder; the measurement is not run."""
+    from exopipe.phase3.lib.photometry import solar_system_cutout as SS
+    seen, real = [], glob.glob
+
+    def stop(p, *a, **k):
+        seen.append(os.path.basename(p))
+        raise OSError('the image is not read in this test')
+    monkeypatch.setattr(SS, 'robust_measure_flux', lambda *a, **k: None)
+    monkeypatch.setattr(SS, 'SOLAR_SYSTEM_BODIES', ['moon'])
+    monkeypatch.setattr(SS, 'glob', types.SimpleNamespace(glob=lambda p, **k: sorted(real(p, **k), reverse=order)))
+    monkeypatch.setattr(SS, 'fits', types.SimpleNamespace(open=stop))
+    _touch(tmp_path / 'Wideband', [f'Red_{s}_deep_{k}_Robust-0.fits' for s, ks in (('I', KINDS), ('V', ('Taper',))) for k in ks])
+    SS.process_wideband_solar_system(str(tmp_path))
+    assert seen == ['Red_I_deep_Taper_Robust-0.fits']
 
 
 def test_the_beam_gate_reads_the_tapered_image(tmp_path):
@@ -313,10 +392,11 @@ def test_phase3_resolver_refuses_another_kind(tmp_path):
     calls = {'I': [lambda: R.find_subband_alignment_image(sci, 73), lambda: R.find_subband_variant_image(sci, 73, 'NoTaper_R0')],
              'V': [lambda: R.find_stokes_v_deep_image(sci, '73')]}
     bands = {'I': [lambda: R.find_wideband_alignment_image(sci, 'Red', '07h', '2025-01-10'),
-                   lambda: R.find_wideband_deep_images(sci, 'Red', 'I', 'Taper_R0')], 'V': [lambda: R.find_stokes_v_deep_image(sci, 'Red')]}
+                   lambda: R.find_wideband_deep_images(sci, 'Red', 'I', 'Taper_R0')], 'V': [lambda: R.find_stokes_v_deep_image(sci, 'Red'),
+                                                                                 lambda: R.find_wideband_deep_images(sci, 'Red', 'V', 'Taper_R0')]}
     for scope, group in ((SB, calls), ('Red', bands)):
         for s, fs in group.items():
-            assert all(taper_kind(f()) in ('Taper', 'NoTaper') for f in fs)
+            assert all(taper_kind(f()) in ('Taper', 'NoTaper') and f'/{s}/deep/' in f() for f in fs)
             bad = os.path.join(_touch(f'{sci}/{scope}/{s}/deep', ['a-Taper2-Robust-0.75-image_dewarped.fits']), 'a-Taper2-Robust-0.75-image_dewarped.fits')
             for f in fs:
                 with pytest.raises(Refusal, match='a-Taper2-Robust-0.75'):
