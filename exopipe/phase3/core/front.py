@@ -320,6 +320,20 @@ def gpu_pool():
     return _drv()._runner().parse_nodes(name) if (_cfg().site.NODE_POOLS or {}).get(name) else []
 
 
+def no_room(hours):
+    """Why the file system of the Phase 1 root cannot take another hour of the GPU route (front.ENGINE_SUBBAND_BYTES per subband),
+    or None. The GPU hours that are under way have booked theirs until each subband has ended."""
+    from exopipe.phase3.core import space
+    fr = _cfg().front
+    if fr.PHASE1_ROUTE != 'gpu':
+        return None
+    open_sbs = sum(1 for h in hours.values() if h.get('state') == 'front' and on_gpu(h.get('front') or {})
+                   for sb in h['front']['subbands'] if h['front']['stages'].get(f'p1.{sb}') not in ENDED)
+    need = fr.ENGINE_SUBBAND_BYTES * len(fr.SUBBANDS or _cfg().instrument.ALL_SUBBANDS)
+    ok, text, _, codes = space.check([roots()['phase1']], need_bytes=need, booked_bytes=fr.ENGINE_SUBBAND_BYTES * open_sbs)
+    return None if ok else space.refusal_text(text, codes)
+
+
 def gpu_refusal():
     """Why no hour can run on GPUs with this configuration and site file, or None."""
     fr, site = _cfg().front, _cfg().site
@@ -369,7 +383,7 @@ def new_spec(h, rts, subbands, entry, run_label, bp_table, allow):
 def start(ps, hours, h):
     """The hour's front end starts (or, after `drive retry`, goes on): its spec is written at the first start, it enters
     state 'front' (a window place of its tier) and its stages are submitted (advance). True when it started or ended (a gate
-    refused it); False when it must wait (the reason recorded: no partition)."""
+    refused it); False when it must wait (the reason recorded: no partition, no room for its Phase 1)."""
     drv = _drv()
     epoch = h['epoch']
     part = ps.partition_of(h['tier'])
@@ -379,6 +393,13 @@ def start(ps, hours, h):
     f = h.get('front')
     spec = _rjson(spec_path(epoch)) if f else None
     if spec is None:
+        why = None if h.get('phase1_root') else no_room(hours)
+        if why:
+            if h.get('waiting_reason') != why:
+                ps.out(f'{epoch} waits: no room for its Phase 1: {why}')
+                ps.changed.add(epoch)
+            h['waiting_reason'] = why
+            return False
         cfg = _cfg()
         lst, _, date = epoch.partition('_')
         rts = roots()

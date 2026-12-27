@@ -251,6 +251,40 @@ def test_refused_at_the_start(change, words):
         assert S.names() == []
 
 
+def test_an_hour_waits_for_room_on_the_phase1_disk():
+    """Room for one hour: the second waits, uncounted, until the subbands of the first have ended; and the CPU route does not ask"""
+    import shutil
+    from exopipe.phase3.config import CFG
+    with Gpu('gpu_room', {'p1.27MHz': ['fail', 'done']}, WINDOW_HOURS={'night': 2, 'backlog': 2}) as S:
+        CFG.set('front.ENGINE_SUBBAND_BYTES', shutil.disk_usage(S.d).free * 0.27)        # three subbands fit, four do not
+        out = S.tick([E, E2])
+        first, second = (E, E2) if S.hour(E)['state'] == 'front' else (E2, E)
+        assert S.names() == [_pre('plan', first)] and S.hour(second)['state'] == 'waiting', (S.names(), out)
+        assert 'SPACE-LOCAL' in S.hour(second)['waiting_reason'] and any(l.startswith(f'{second} waits: no room for its Phase 1') for l in out), out
+        assert not S.hour(second).get('front')
+        S.run_ready()
+        S.tick()
+        S.run_ready()                                                            # 27 MHz fails: its room is still booked
+        S.tick()
+        assert S.stage('p1.27MHz', first)['status'] == 'error' and S.hour(second)['state'] == 'waiting'
+        S.run_ready()
+        S.tick()
+        assert S.stage('p1.27MHz', first)['status'] == 'done'
+        S.tick()
+        assert S.hour(second)['state'] == 'front' and _pre('plan', second) in S.names('PENDING'), S.names()
+    with Gpu('gpu_room_cpu', front={'PHASE1_ROUTE': 'cpu', 'ENGINE_SUBBAND_BYTES': 1e18}) as S:
+        S.tick([E])
+        assert S.hour(E)['state'] == 'front'
+    with Gpu('gpu_room_external', front={'ENGINE_SUBBAND_BYTES': 1e18}) as S:                 # its Phase 1 exists: nothing to write
+        from test_drive_front import _external_run
+        ext = os.path.join(S.d, 'orca_p1')
+        _external_run(ext, 'Run_20260104_000000')
+        r = _cli('drive', 'add', '--epochs', E, '--phase1-root', ext, '--cores', 'none', '--config', S.cfg)
+        assert r.returncode == 0, r.stdout + r.stderr
+        S.tick()
+        assert S.hour(E)['state'] == 'front' and S.names() == [_pre('wb')], (S.hour(E), S.names())
+
+
 def test_the_route_is_the_one_of_the_first_start():
     """An hour keeps its route when the setting changes; an hour that enters at the wideband step has none"""
     from exopipe.phase3.config import CFG
