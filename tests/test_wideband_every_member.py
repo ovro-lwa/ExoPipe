@@ -268,6 +268,19 @@ def test_skip_science_leaves_only_the_stacks_the_archive_and_the_report(tmp_path
     assert ran == steps, ran
     assert got['stacking'] == (str(tmp_path), catalog, {'18MHz': 'r'}, {'23MHz': 'm'}), got['stacking']
     assert got['gather'] == (str(tmp_path), {'18MHz': 'r', '23MHz': 'm'}), got['gather']
+    assert ns['SEARCHED'] is ('--skip_science' not in flags)
+
+
+@pytest.mark.parametrize('searched', [True, False])
+def test_the_report_says_nothing_was_found_only_after_a_search(tmp_path, monkeypatch, searched):
+    from exopipe.phase1 import post_process_science as PPS
+    for k, v in {'DEFER_EMAIL': True, 'SEARCHED': searched, 'EMAIL_REPORT_LINES': [], 'ATTACHMENT_FILES': [], 'SECRETS_FILE': 'none',
+                 'REFUSED_SUBBANDS': {}, 'MISSING_SUBBANDS': {}, 'WIDEBAND_NOT_FORMED': [], 'WIDEBAND_CARVEOUT': []}.items():
+        monkeypatch.setattr(PPS, k, v)
+    (tmp_path / 'QA').mkdir()
+    PPS.send_email_report(str(tmp_path))
+    html = json.load(open(tmp_path / 'QA' / PPS.DEFERRED_EMAIL_FILE))['html']
+    assert ('No significant detections found' in html) is searched and ('are not searched' in html) is not searched, html
 
 
 # 2. Phase 2's wideband formation (phase2_science_agg) ----------------------------------------------------------------------

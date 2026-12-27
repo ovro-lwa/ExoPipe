@@ -69,6 +69,7 @@ EMAIL_REPORT_LINES = []
 # with the transient and forced photometry highlights added.")
 DEFER_EMAIL = False
 DEFERRED_EMAIL_FILE = "wideband_email_deferred.json"
+SEARCHED = True            # False with --skip_science: the report must not say that nothing was found where nothing was searched
 ATTACHMENT_FILES = []
 REFUSED_SUBBANDS = {}      # {subband: reason}: the night's refused subbands (record_refused_subbands), named in the email
 MISSING_SUBBANDS = {}      # {subband: reason}: the wideband members with no image and no refusal record (record_missing_subbands)
@@ -1835,8 +1836,10 @@ def send_email_report(run_dir):
     body += "<h4>Detections</h4>"
     if EMAIL_REPORT_LINES:
         body += "<ul>" + "".join([f"<li>{l}</li>" for l in EMAIL_REPORT_LINES]) + "</ul>"
-    else:
+    elif SEARCHED:
         body += "<p>No significant detections found.</p>"
+    else:
+        body += "<p>Phase 1's images are not searched; the searches follow in Phase 3.</p>"
 
     # Collect attachments with size limit
     total_size = 0
@@ -1906,6 +1909,7 @@ if __name__ == "__main__":
                              "beam-corrected; Phase 2 checks the corrected ones), photometry or transient search (Phase 3's)")
     args = parser.parse_args()
     DEFER_EMAIL = args.defer_email
+    SEARCHED = not args.skip_science
 
     os.makedirs(OUTPUT_CAT_DIR, exist_ok=True)
 
