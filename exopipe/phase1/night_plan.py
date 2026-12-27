@@ -14,7 +14,7 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   start; the CPU route takes the middle, which moves at most one set per hour), without those the Sun limits of production's
   Phase 1 cut. Archived sets keep their real-time flags in a file beside them (<stamp>_<subband>_flagmeta.bin), their own FLAG
   column is empty: one without that file is left out, by name. A new (raw) hour with more than 40 % of its sets missing is
-  refused; an archived one is not (rule of 2026-12-26).
+  refused; an archived one is not (rule of 2026-12-26). Sets that the Sun limits cut are not missing.
 - Channels: read from the first, middle and last set; 192 (raw) or 48 (archived, averaged by 4), anything else refused.
 - Antennas: one lookup per hour, at its middle; refused when it fails or its record is more than 30 h away.
 - Tables: the bandpass table is the one the operator names; which subbands its quality check rejects comes with --unusable.
@@ -25,7 +25,6 @@ check_inputs(plan) repeats every checksum; the engine step calls it before the e
 Exit status: 0 = at least one band-hour planned, 3 (exclusions.REFUSED_EXIT_CODE) = none, 1 = an error (no night_plan.json)."""
 import argparse
 import datetime
-import glob
 import hashlib
 import json
 import logging
@@ -125,7 +124,9 @@ def sun_ok(starts):
 
 
 def flagmeta_path(path):
-    return re.sub(r'_averaged\.ms(\.tar)?$', '_flagmeta.bin', path)
+    """The file with an archived set's real-time flags; None for a name without '_averaged' (no such file belongs to it)."""
+    m = re.match(r'(.*)_averaged\.ms(\.tar)?$', path)
+    return m and f'{m.group(1)}_flagmeta.bin'
 
 
 def set_channels(path):
@@ -166,6 +167,7 @@ def plan_sets(start, end, subband):
     files = [f for f, ok in zip(found, dark) if ok]
     if not files:
         raise SubbandRefusal(f'the Sun is above the Phase 1 limits in all {len(found)} sets', step=STEP)
+    expected = int(sun_ok([start + k * (end - start) / es.SETS_PER_HOUR for k in range(es.SETS_PER_HOUR)]).sum())
     axes = {f: set_channels(f) for f in {files[0], files[len(files) // 2], files[-1]}}
     freq, width = axes[files[0]]
     if any(a[0].shape != freq.shape or not np.allclose(a[0], freq, rtol=0, atol=1.0) for a in axes.values()):
@@ -174,14 +176,15 @@ def plan_sets(start, end, subband):
         raise SubbandRefusal(f'the sets have {freq.size} channels, not {" or ".join(map(str, es.CHANBIN))}', step=STEP)
     archived = freq.size != max(es.CHANBIN)
     beside = {d: set(os.listdir(d)) for d in {os.path.dirname(f) for f in files}} if archived else {}     # one listing, no stat per set
-    no_flags = [f for f in files if archived and os.path.basename(flagmeta_path(f)) not in beside[os.path.dirname(f)]]
+    no_flags = [f for f in files if archived and os.path.basename(flagmeta_path(f) or 'none') not in beside[os.path.dirname(f)]]
     files = sorted(set(files) - set(no_flags))
-    left = f'{len(files)} of {es.SETS_PER_HOUR} sets ({len(found)} found, {int((~dark).sum())} cut by the Sun limits)'
+    left = (f'{len(files)} of the {expected} sets that the hour has within the Sun limits ({len(found)} found, '
+            f'{int((~dark).sum())} cut by the Sun limits)')
     if not files:
         raise SubbandRefusal(f'no archived set has its real-time flags file (flagmeta.bin): {left}', step=STEP)
-    if not archived and len(files) < es.SETS_PER_HOUR * (1 - es.MAX_MISSING_FRACTION):
+    if not archived and len(files) < expected * (1 - es.MAX_MISSING_FRACTION):
         raise SubbandRefusal(f'more than {es.MAX_MISSING_FRACTION:.0%} of the sets are missing: {left}', step=STEP)
-    return {'files': files, 'count': len(files), 'expected': es.SETS_PER_HOUR, 'found': len(found),
+    return {'files': files, 'count': len(files), 'expected': expected, 'found': len(found),
             'cut_by_sun': int((~dark).sum()), 'without_flagmeta': [os.path.basename(f) for f in no_flags],
             'archived': archived, 'channels': int(freq.size), 'chanbin': es.CHANBIN[freq.size]}, freq, width
 
@@ -277,8 +280,9 @@ def plan_hour(lst, date, run_label, subbands, bp_table, xy_table, out, unusable=
     record = {'plan_version': PLAN_VERSION, 'lst': lst, 'date': date, 'run_label': run_label, 'subbands': {},
               'created_utc': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')}
     os.makedirs(where, exist_ok=True)
-    for old in glob.glob(os.path.join(where, '*.json')):       # an attempt that ended before its night_plan.json
-        os.remove(old)
+    for old in os.listdir(where):                                # plans of an attempt that ended before its night_plan.json
+        if re.fullmatch(r'\d+MHz\.json', old):
+            os.remove(os.path.join(where, old))
     try:                                                         # what every subband shares: a refusal here refuses all
         start, end = hour_range(lst, date)
         shared = {'engine': engine_record(engine), 'antennas': antenna_record(start, end, lst, date)}

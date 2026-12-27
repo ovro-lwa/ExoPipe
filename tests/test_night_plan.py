@@ -5,7 +5,7 @@ absent, and one test runs the real readers on small real tables where it is pres
 
 1. One plan per band-hour with everything the engine needs, one night_plan.json naming every subband's status and reason.
 2. Sets: by their start, each in exactly one hour; the Sun limits; an archived set without its real-time flags left out by name;
-   a new hour with 214 of 358 sets refused, with 215 planned; an archived one with 100 planned; 96 channels refused.
+   a new hour with 214 of 358 sets refused, with 215 planned, sets cut by the Sun not counted; an archived one with 100 planned; 96 channels refused.
 3. Antennas: a failed lookup, or a record more than 30 h away, refuses every subband.
 4. Tables: the other time convention refuses the hour; a subband all flagged, absent, not finite or named by --unusable is a gap.
 5. The engine: refused while its versions are not pinned, and always without both peel guards.
@@ -148,7 +148,7 @@ def test_more_than_40_percent_missing_refuses_a_new_hour_only(site, n, channels,
     r = site.plan(['41MHz'])['41MHz']
     assert r['status'] == status, r
     if n == 214:
-        assert r['reason'] == 'more than 40% of the sets are missing: 214 of 358 sets (214 found, 0 cut by the Sun limits)'
+        assert r['reason'] == 'more than 40% of the sets are missing: 214 of the 358 sets that the hour has within the Sun limits (214 found, 0 cut by the Sun limits)'
 
 
 def test_sun_limits_are_production_s():
@@ -161,11 +161,18 @@ def test_sun_limits_are_production_s():
     assert ok[(minutes > 160) & (minutes < 780)].all()
 
 
-def test_sets_the_sun_cuts_count_as_missing(site, monkeypatch):
-    site.sets('41MHz', 358)
-    monkeypatch.setattr(NP, 'sun_ok', lambda starts: np.arange(len(starts)) < 200)
+@pytest.mark.parametrize('n,status', [(358, 'planned'), (125, 'planned'), (110, 'refused')])
+def test_sets_the_sun_cuts_are_not_missing(site, monkeypatch, n, status):
+    """The Sun limits end 2000 s into the hour, which leaves 200 of its 358 sets: 60 % of these are 120"""
+    site.sets('41MHz', n)
+    monkeypatch.setattr(NP, 'sun_ok', lambda starts: np.array([(t - START).total_seconds() < 2000 for t in starts]))
     r = site.plan(['41MHz'])['41MHz']
-    assert r['status'] == 'refused' and '200 of 358 sets (358 found, 158 cut by the Sun limits)' in r['reason'], r
+    assert r['status'] == status, r
+    if n == 358:
+        s = NP.load_plan(site.night(), '41MHz')['sets']
+        assert (s['count'], s['expected'], s['found'], s['cut_by_sun']) == (200, 200, 358, 158)
+    monkeypatch.setattr(NP, 'sun_ok', lambda starts: np.zeros(len(starts), bool))
+    assert 'the Sun is above the Phase 1 limits in all' in site.plan(['41MHz'], run='Run_day')['41MHz']['reason']
 
 
 def test_archived_sets_without_real_time_flags_are_left_out_by_name(site):
@@ -174,6 +181,15 @@ def test_archived_sets_without_real_time_flags_are_left_out_by_name(site):
     assert site.plan(['50MHz'])['50MHz']['sets'] == 299
     s = NP.load_plan(site.night(), '50MHz')['sets']
     assert s['without_flagmeta'] == [os.path.basename(paths[7])] and paths[7] not in s['files']
+
+
+def test_a_set_of_48_channels_without_averaged_in_its_name_has_no_real_time_flags(site):
+    paths = site.sets('50MHz', 300, channels=48)
+    other = paths[9].replace('_averaged', '')
+    os.rename(paths[9], other)
+    assert NP.flagmeta_path(other) is None and site.plan(['50MHz'])['50MHz']['sets'] == 299
+    s = NP.load_plan(site.night(), '50MHz')['sets']
+    assert s['without_flagmeta'] == [os.path.basename(other)] and other not in s['files']
 
 
 def test_other_channel_counts_are_refused(site):
@@ -250,9 +266,10 @@ def test_a_plan_is_never_rewritten_and_an_unfinished_one_is_cleared(site):
     site.sets('41MHz', 358)
     where = os.path.dirname(site.night())
     os.makedirs(where)
-    open(os.path.join(where, '50MHz.json'), 'w').close()                # left by a run that died before night_plan.json
+    for name in ('50MHz.json', 'notes.json'):                          # a run died before night_plan.json; not this program's
+        open(os.path.join(where, name), 'w').close()
     site.plan(['41MHz'])
-    assert sorted(os.listdir(where)) == ['41MHz.json', 'night_plan.json']
+    assert sorted(os.listdir(where)) == ['41MHz.json', 'night_plan.json', 'notes.json']
     with pytest.raises(SubbandRefusal, match='never rewritten'):
         site.plan(['41MHz'])
 
