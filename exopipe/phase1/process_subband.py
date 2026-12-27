@@ -84,9 +84,9 @@ except ImportError:
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
 try:
-    from exopipe.phase2.pb_correct import apply_pb_correction, FrequencyRefused
+    from exopipe.phase2.pb_correct import apply_pb_correction, BeamCorrectionRefused, FrequencyRefused
 except ImportError:
-    apply_pb_correction = FrequencyRefused = None
+    apply_pb_correction = BeamCorrectionRefused = FrequencyRefused = None
 
 # --- LOGGING ---
 # Use logger name = SLURM node for easy identification in logs
@@ -976,7 +976,7 @@ def run_stage_image(args):
                 n_stamped = aoflagger_step.stamp(glob.glob(os.path.join(target_dir, f"{base}-*.fits")), aof_cards)
                 logger.info(f"AOFlagger provenance cards written into {n_stamped} files of {base}")
 
-                # Apply Primary Beam Correction
+                # Apply Primary Beam Correction, at the middle time that add_timestamps_to_images wrote into the name
                 if apply_pb_correction:
                     logger.info(f"PB Correcting {base}...")
                     for img in glob.glob(os.path.join(target_dir, f"{base}*image*.fits")):
@@ -984,9 +984,10 @@ def run_stage_image(args):
                             continue
                         try:
                             apply_pb_correction(img)
-                        except FrequencyRefused as e:
-                            # a gate's decision (record kind 'gate'): an image whose header names no usable frequency
-                            # refuses the subband; the beam is never evaluated at an assumed frequency (2026-12-10)
+                        except (FrequencyRefused, BeamCorrectionRefused) as e:
+                            # a gate's decision (record kind 'gate'): an image whose header names no usable frequency, or
+                            # whose name holds no middle time, refuses the subband; the beam is never evaluated at an
+                            # assumed frequency (2026-12-10) or at the start of the image (Gregg 2026-12-27)
                             raise exclusions.SubbandRefusal(str(e), step="primary beam correction") from None
                         except Exception:
                             traceback.print_exc()

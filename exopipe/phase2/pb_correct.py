@@ -1,6 +1,8 @@
 import glob
 import os
+import re
 import sys
+from datetime import datetime
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 from astropy.io import fits
@@ -41,16 +43,29 @@ def middle_time(header):
     return (Time(start, scale='utc') + TimeDelta(float(span) / 2.0, format='sec')).isot
 
 
+def time_in_name(fits_path):
+    """The middle of the image's time span as an ISO string (UTC), from its file name: Phase 1 writes it into the name of
+    every hour and 10-minute image (...-image-<time>.fits, ...-<time>-image.fits), to the second, from the integration times of
+    the measurement set (pipeline_utils.add_timestamps_to_images). For Phase 1, whose WSClean headers hold the start only.
+    Refuses a name without a time or with more than one."""
+    try:
+        stamp, = re.findall(r'-(\d{8}_\d{6})(?=[-.])', os.path.basename(fits_path))
+        return datetime.strptime(stamp, '%Y%m%d_%H%M%S').strftime('%Y-%m-%dT%H:%M:%S.000')
+    except ValueError:
+        raise BeamCorrectionRefused(f"no middle time in the name of {os.path.basename(fits_path)}") from None
+
+
 def apply_pb_correction(fits_path, obs_time=None):
     """
     Applies PB correction and saves a NEW file with suffix .pbcorr.fits
     Does NOT overwrite the original.
     SAFEGUARD: Checks header for 'PBCORR' to prevent double application.
-    REFUSES (raises FrequencyRefused, nothing written) an image whose header names no usable frequency; every other
+    REFUSES (raises, nothing written) an image whose header names no usable frequency (FrequencyRefused) or, without
+    obs_time, whose name holds no middle time (BeamCorrectionRefused); every other
     failure is printed and the image skipped, as before, but raised when obs_time is given (Phase 2). The corrected image
     gets its name only once it is completely written: a failed write (disk full) leaves none.
-    obs_time (ISO, UTC): the time at which the beam is evaluated, written as PBTIME; None = the header's DATE-OBS, the
-    start of the image (Phase 1's own copies).
+    obs_time (ISO, UTC): the time at which the beam is evaluated, written as PBTIME; None = the middle time in the file
+    name (Phase 1's own copies). Never the header's DATE-OBS, the start of the image (Gregg 2026-12-26 and 12-27).
     """
     if not os.path.exists(fits_path):
         print(f"Error: {fits_path} not found.")
@@ -69,6 +84,7 @@ def apply_pb_correction(fits_path, obs_time=None):
                 print(f"[PB-Correct] Skipping {fits_path} (Header indicates PBCORR already applied).")
                 return
             freq_hz = image_frequency_hz(header)  # refuses before the beam is loaded, the data read or anything written
+            obs_date = obs_time or time_in_name(fits_path)      # the same
             beam = _get_beam()
             data = hdul[0].data
             
@@ -76,7 +92,6 @@ def apply_pb_correction(fits_path, obs_time=None):
             data_sq = data.squeeze()
             
             wcs = WCS(header).celestial
-            obs_date = obs_time or header.get('DATE-OBS')
             
             # Grid & Response
             h, w = data_sq.shape
@@ -95,8 +110,7 @@ def apply_pb_correction(fits_path, obs_time=None):
             # Save to NEW filename
             final_data = corrected_data.reshape(original_shape)
             header['PBCORR'] = (True, 'Applied OVRO-LWA Beam')
-            if obs_time:
-                header[BEAM_TIME_KEY] = (obs_time, 'Time of the primary beam (UTC)')
+            header[BEAM_TIME_KEY] = (obs_date, 'Time of the primary beam (UTC)')
             
             # Insert .pbcorr before .fits
             base, ext = os.path.splitext(fits_path)
@@ -111,8 +125,8 @@ def apply_pb_correction(fits_path, obs_time=None):
                     os.remove(part)
             print(f"[PB-Correct] Saved corrected image to {os.path.basename(out_name)}")
             
-    except FrequencyRefused as e:
-        raise FrequencyRefused(f"[PB-Correct] {fits_path}: {e}") from None
+    except (FrequencyRefused, BeamCorrectionRefused) as e:
+        raise type(e)(f"[PB-Correct] {fits_path}: {e}") from None
     except Exception as e:
         if obs_time:
             raise
