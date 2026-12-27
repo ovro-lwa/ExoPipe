@@ -27,8 +27,8 @@ class Gpu(Front):
     def __enter__(self):
         super().__enter__()
         from exopipe.phase3.config import CFG
-        CFG.set('site.NODE_POOLS', {'phase1_gpu': self.pool} if self.pool else {})
-        self.before = getattr(CFG.site, 'GPU_PCI_BUS', None)
+        self.before = getattr(CFG.site, 'GPU_PCI_BUS', None), CFG.site.NODE_POOLS       # whatever the caller's site file has
+        CFG.site.NODE_POOLS = {'phase1_gpu': self.pool} if self.pool else {}
         CFG.site.GPU_PCI_BUS = {host: {0: '00000000:01:00.0'} for host, _ in self.pool} if self.cards is None else self.cards
         with open(self.allow_file, 'a') as f:
             f.write(f'08h {DATE}\n')
@@ -36,7 +36,7 @@ class Gpu(Front):
 
     def __exit__(self, *exc):
         from exopipe.phase3.config import CFG
-        CFG.site.GPU_PCI_BUS = self.before if self.before is not None else {}
+        CFG.site.GPU_PCI_BUS, CFG.site.NODE_POOLS = self.before[0] if self.before[0] is not None else {}, self.before[1]
         super().__exit__(*exc)
 
     def where(self):
@@ -62,7 +62,7 @@ def test_an_hour_from_its_plan_to_its_chain():
         S.tick()                                                                 # then one job per subband, each on a named node
         assert S.where() == {_pre('p1.18MHz'): 'gpuA', _pre('p1.23MHz'): 'gpuB', _pre('p1.27MHz'): 'gpuA'}, S.where()
         o = S.job_of('p1.18MHz')['opts']
-        assert (o['mem'], o['licenses'], o['partition']) == ('3G', 'lustre_heavy:1', 'backp'), o
+        assert (o['mem'], o.get('licenses'), o['partition']) == ('3G', None, 'backp'), o       # the pool is the limit
         S.run_ready()
         call = S.calls('p1.23MHz')[0]
         assert [_arg(call, a) for a in ('--night', '--out', '--work_root', '--gpu_wait_s')] == [
@@ -112,24 +112,30 @@ def test_a_node_that_slurm_cannot_use_gets_no_job():
         assert set(S.where().values()) == {'gpuB'} and len(S.where()) == 3, S.where()
 
 
-@pytest.mark.parametrize('cause', ['no free GPU', 'recorder'])
+@pytest.mark.parametrize('cause', ['no free GPU', 'recorder', 'no answer', 'no cores'])
 def test_waiting_is_not_failing(cause):
     """More waits than driver.RETRY allows failures, then the subband runs; its node is left alone in between"""
-    busy = cause == 'recorder'
+    busy = cause != 'no free GPU'
     plan = {} if busy else {'p1.18MHz': ['wait'] * 4 + ['done']}
-    with Gpu('gpu_wait', plan, pool=(('gpuA', 3),), front={'RECORDER_IDLE_CMD': 'echo night settings, wait; exit 1'}) as S:
-        if busy:                                                                 # a recorder holds cores of this node
+    test = 'sleep 30' if cause == 'no answer' else 'echo night settings, wait; exit 1'
+    ask = {'RECORDER_IDLE_CMD': test, 'RECORDER_ASK_S': 1 if cause in ('no answer', 'no cores') else 60}
+    with Gpu('gpu_wait', plan, pool=(('gpuA', 3),), front=ask) as S:
+        cores = "'echo 0-%d'" % max(os.cpu_count() - 2, 0)                       # a recorder holds cores of this node
+        if busy:
             with open(S.cfg, 'a') as f:
-                f.write("runner.FREE_CORES_CMD = 'echo 0-%d'\n" % max(os.cpu_count() - 2, 0))
+                f.write(f"runner.FREE_CORES_CMD = {cores}\n")
         S.tick([E])
         S.run_ready()
         S.tick()
+        if cause == 'no cores':                                                  # the list of the free cores does not answer
+            with open(S.cfg, 'a') as f:
+                f.write("runner.FREE_CORES_CMD = 'sleep 30'\n")
         for n in range(4):
             S.run_ready()
             rec = S.stage('p1.18MHz')
             assert (rec['status'], rec['attempt']) == ('waiting', 0), rec
-            assert ('heavy work must wait on this recording node: night settings, wait' if busy
-                    else 'was free within 600 s') in rec['reason'], rec
+            assert {'recorder': 'heavy work must wait on this recording node: night settings, wait', 'no free GPU': 'was free '
+                    'within 600 s'}.get(cause, 'no answer within 1 s from sleep 30') in rec['reason'], rec
             assert not S.calls('p1.23MHz') if busy else S.stage('p1.23MHz')['status'] == 'done'      # nothing was started
             out = S.tick()
             assert S.where()[_pre('p1.18MHz')] == 'gpuA' and any('waited (' in l for l in out), out
@@ -137,7 +143,7 @@ def test_waiting_is_not_failing(cause):
         assert f['failures'] == {} and list(f['waited']) == ['gpuA'] and f['stages']['p1.18MHz'] == 'waiting', f
         if busy:
             with open(S.cfg, 'a') as f:
-                f.write("front.RECORDER_IDLE_CMD = 'echo day; exit 0'\n")
+                f.write(f"front.RECORDER_IDLE_CMD = 'echo day; exit 0'\nrunner.FREE_CORES_CMD = {cores}\n")
         S.run_ready()
         rec = S.stage('p1.18MHz')
         assert (rec['status'], rec['attempt'], rec['previous_status']) == ('done', 1, 'waiting'), rec
@@ -155,7 +161,7 @@ def test_a_busy_node_is_left_alone_for_a_while():
         out = S.tick()
         assert S.where() == {_pre('p1.18MHz'): 'gpuB'}, (S.where(), out)          # the other node at once
         S.mark(next(j for j, v in S.jobs().items() if v['state'] == 'PENDING'), state='CANCELLED')
-        CFG.set('site.NODE_POOLS', {'phase1_gpu': [('gpuA', 1)]})
+        CFG.site.NODE_POOLS = {'phase1_gpu': [('gpuA', 1)]}
         out = S.tick() + S.tick()
         assert S.where() == {} and any('gpuA was busy within the last 900 s' in l for l in out), out
         CFG.set('front.GPU_PAUSE_S', 0)

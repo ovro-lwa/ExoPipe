@@ -245,12 +245,14 @@ class front(_Section):
     ENGINE_WORK_ROOT = '/fast/gh/main/exopipe_engine'
     # The nodes of the GPU jobs: this pool of the site file, NODE_POOLS[GPU_POOL] = [(host, jobs at a time), ...]. Slurm knows no
     # GPUs yet, so the driver names the node, the one with the fewest GPU jobs. A job that finds no free GPU within GPU_WAIT_S (s),
-    # or a recording node on which heavy work must wait (RECORDER_IDLE_CMD, exit 1), ends as 'waiting': not a failure, and
-    # the driver leaves that node alone for GPU_PAUSE_S (s). A node without a recorder is not asked (runner.FREE_CORES_CMD).
+    # or a recording node on which heavy work must wait (RECORDER_IDLE_CMD: exit 1, or no answer within RECORDER_ASK_S, s), ends
+    # as 'waiting': not a failure, and the driver leaves that node alone for GPU_PAUSE_S (s). A node without a recorder is not
+    # asked (runner.FREE_CORES_CMD).
     GPU_POOL = 'phase1_gpu'
     GPU_WAIT_S = 600
     GPU_PAUSE_S = 900
     RECORDER_IDLE_CMD = 'bash /lustre/gh/main/exopipe_ops/recorder_idle.sh'
+    RECORDER_ASK_S = 60
     # Slurm resources per stage kind. Not measured. phase1: the Pipe_ and Image jobs of an exclusive node
     # (pipeline_config.get_image_resources: 32 CPUs, 128 GB); with --peel_sky or --peel_rfi the Peel array ran 4 sets at once
     # at 8 CPUs and 90 GB each, so 360G then. wideband: the Science_Agg job (16 CPUs, 64 GB). phase2: production's batch
@@ -268,4 +270,6 @@ class front(_Section):
     # today ("No licenses configured in Slurm"), and sbatch refuses a request for an unknown one: these stages are not
     # submitted (the hour records sbatch's refusal and waits) until slurm.conf declares Licenses=lustre_heavy:<n> (plan step
     # 1), or the kind's entry is removed. A kind not listed requests driver.LICENSES.
-    LICENSES = {'phase1': 'lustre_heavy:1', 'engine': 'lustre_heavy:1', 'phase2': 'lustre_heavy:1', 'copyout': 'lustre_heavy:1'}
+    # 'engine' requests none: it reads about 120 GB (358 sets) over its whole run, and holding a license that long would keep
+    # Phase 2 and the copy-out waiting. The places of GPU_POOL are the limit: they are all the engine jobs there can be at once.
+    LICENSES = {'phase1': 'lustre_heavy:1', 'engine': '', 'phase2': 'lustre_heavy:1', 'copyout': 'lustre_heavy:1'}

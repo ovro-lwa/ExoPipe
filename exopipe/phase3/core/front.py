@@ -1070,16 +1070,20 @@ def _prerequisite(spec, key):
 
 def recorder_busy():
     """(must wait, why): may heavy work start on this node now? On a node where a data recorder runs (it holds cores,
-    runner.FREE_CORES_CMD) front.RECORDER_IDLE_CMD decides: exit 0 yes, 1 not now. Raises when it gives no answer."""
+    runner.FREE_CORES_CMD) front.RECORDER_IDLE_CMD decides: exit 0 yes, 1 not now, any other status raises. A test that does not
+    answer in time (a heavily loaded node) means: wait."""
     from exopipe.phase3.core.env import parse_cores
 
     def ask(cmd):
         return subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-                              timeout=60)
-    free = ask(_cfg().runner.FREE_CORES_CMD)
-    if free.returncode == 0 and set(range(os.cpu_count())) <= parse_cores(free.stdout):
-        return False, None
-    r = ask(_cfg().front.RECORDER_IDLE_CMD)
+                              timeout=_cfg().front.RECORDER_ASK_S)
+    try:
+        free = ask(_cfg().runner.FREE_CORES_CMD)
+        if free.returncode == 0 and set(range(os.cpu_count())) <= parse_cores(free.stdout):
+            return False, None
+        r = ask(_cfg().front.RECORDER_IDLE_CMD)
+    except subprocess.TimeoutExpired as e:
+        return True, f'no answer within {e.timeout:g} s from {e.cmd}'
     said = (r.stdout or r.stderr).strip()[-300:]
     if r.returncode not in (0, 1):
         raise RuntimeError(f'front.RECORDER_IDLE_CMD ended with status {r.returncode}: {said}')
@@ -1140,15 +1144,18 @@ def run_stage(epoch, key):
     why = _prerequisite(spec, key)
     if why:
         return close('error', None, f'not run: {why}')
+    if resource_kind(spec, key) == 'engine':        # before the cores: a node that does not answer is a wait, not a failure
+        try:
+            wait, said = recorder_busy()
+        except Exception as e:                      # noqa: BLE001 - recorded, not lost
+            return close('error', None, f'the recorder test failed: {type(e).__name__}: {e}')
+        if wait:
+            return close('waiting', None, f'heavy work must wait on this recording node: {said}')
     cores, why = drv.stage_cores()
     if cores is None:
         return close('error', None, f'placement: {why}')
     from exopipe.phase3.core.env import parse_cores
     try:
-        if resource_kind(spec, key) == 'engine':
-            wait, said = recorder_busy()
-            if wait:
-                return close('waiting', None, f'heavy work must wait on this recording node: {said}')
         argv, env, check = _command(spec, key, t0)
     except Exception as e:                          # noqa: BLE001 - a stage that cannot be built is recorded, not lost
         return close('error', None, f'the command could not be built: {type(e).__name__}: {e}')
