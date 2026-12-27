@@ -69,6 +69,7 @@ while sinfo does not list the partitions: partitions_refusal); the service that 
 import datetime
 import fcntl
 import getpass
+import glob
 import json
 import os
 import re
@@ -1106,8 +1107,9 @@ UNIT_DONE = ('done', 'skipped-valid')       # a unit that ended with its output 
 
 def imaged_only_done(h):
     """The subbands without a search (imaged_subbands.IMAGED_ONLY: 13 MHz) whose raw data went through the pipeline: their Phase 1
-    stage of this hour's front end ended done (images in the archive), Phase 2 was copied out and verified, and Phase 2 did not
-    exclude them (<Phase 2 run>/excluded_subbands.csv, written only when it excluded one)."""
+    stage of this hour's front end ended done (images in the archive), Phase 2 was copied out and verified, and Phase 2 took
+    them: the run holds their hour images in Stokes I and V. Phase 2 can leave a subband out with no more than a line in its
+    log (an incomplete Phase 1 attempt); an excluded one is renamed <subband>.excluded and is in excluded_subbands.csv."""
     from exopipe.common.imaged_subbands import IMAGED_ONLY
     f, run = h.get('front') or {}, h.get('phase2_run')
     if f.get('outcome') != 'done' or not run or not os.path.isdir(run):
@@ -1117,7 +1119,12 @@ def imaged_only_done(h):
     if os.path.lexists(path):
         with open(path) as fh:
             excluded = {line.split(',')[0] for line in fh}
-    return tuple(sb for sb in IMAGED_ONLY if (f.get('stages') or {}).get(f'p1.{sb}') == 'done' and sb not in excluded)
+
+    def taken(sb):
+        return all(any(os.path.isfile(i) and os.path.getsize(i) > 0
+                       for i in glob.glob(os.path.join(run, sb, s, 'deep', f'{sb}-{s}-*.fits'))) for s in 'IV')
+    return tuple(sb for sb in IMAGED_ONLY
+                 if (f.get('stages') or {}).get(f'p1.{sb}') == 'done' and sb not in excluded and taken(sb))
 
 
 def retention_subbands(j, h, rec):

@@ -12,6 +12,7 @@
 Data-free."""
 import json
 import os
+import shutil
 import sys
 import types
 
@@ -392,10 +393,10 @@ def test_an_hour_without_13mhz_is_complete(subbands, allow, why):
             assert any(why in l for l in out) and S.names() == [], out
 
 
-@pytest.mark.parametrize('outcome', ['done', 'refuse'])
-def test_the_hour_goes_on_with_and_without_13mhz(outcome):
+@pytest.mark.parametrize('outcome,p2', [('done', 'done'), ('done', 'without'), ('refuse', 'done')])
+def test_the_hour_goes_on_with_and_without_13mhz(outcome, p2):
     from exopipe.phase3.core import driver
-    with Gpu('sb13_hour', {f'p1.{SB}': [outcome]}, front={'SUBBANDS': (SB,) + SBS}) as S:
+    with Gpu('sb13_hour', {f'p1.{SB}': [outcome], 'p2': [p2]}, front={'SUBBANDS': (SB,) + SBS}) as S:
         S.tick([E])
         out = S.through(6)
         assert any(l.startswith(f'START {E}') for l in out), out
@@ -404,7 +405,7 @@ def test_the_hour_goes_on_with_and_without_13mhz(outcome):
         assert _arg(call, '--imaged_only') == SB and S.stage('wb')['status'] == 'done', call
         lists = call['argv'][call['argv'].index('--targets') + 1:]
         assert [os.path.basename(f) for f in lists] == ['Hot_Warm_Jupiters.csv', '10pc.csv', 'LPTs.csv'], call
-        assert driver.imaged_only_done(S.hour(E)) == ((SB,) if outcome == 'done' else ()), S.hour(E)
+        assert driver.imaged_only_done(S.hour(E)) == ((SB,) if (outcome, p2) == ('done', 'done') else ()), S.hour(E)
 
 
 def test_a_missing_photometry_table_is_said(tmp_path):
@@ -456,7 +457,9 @@ def test_an_hour_with_nothing_but_13mhz_is_refused():
 def test_the_raw_data_of_13mhz_on_the_front_ends_evidence(tmp_path):
     from exopipe.phase3.core import driver
     run = str(tmp_path / 'Science_x')
-    os.makedirs(run)
+    images = [os.path.join(run, SB, s, 'deep', f'{SB}-{s}-Taper-3591s-Robust-0-20261226_050416-image.fits') for s in 'IV']
+    for i in images:
+        WB._touch(i, 1000, 'x')
     hour = lambda **k: dict({'phase2_run': run, 'front': {'outcome': 'done', 'stages': {f'p1.{SB}': 'done'}}}, **k)     # noqa: E731
     done = driver.imaged_only_done
     assert done(hour()) == (SB,)
@@ -471,6 +474,22 @@ def test_the_raw_data_of_13mhz_on_the_front_ends_evidence(tmp_path):
     with open(path, 'a') as f:
         f.write('13MHz,"refused, fake"\n')
     assert done(hour()) == ()
+    os.remove(path)
+    assert done(hour()) == (SB,)
+    # Phase 2 did not take it, with or without a word: no images in Stokes I or V, an empty file, the folder renamed or missing
+    for i in images:
+        os.rename(i, i + '.away')
+        assert done(hour()) == (), i
+        open(i, 'w').close()
+        assert done(hour()) == (), i
+        os.remove(i), os.makedirs(i)                                        # a folder by the name of an image
+        assert done(hour()) == (), i
+        os.rmdir(i), os.rename(i + '.away', i)
+        assert done(hour()) == (SB,)
+    os.rename(os.path.join(run, SB), os.path.join(run, SB + '.excluded'))
+    assert done(hour()) == ()
+    shutil.rmtree(os.path.join(run, SB + '.excluded'))
+    assert done(hour()) == ()
 
 
 def test_an_hours_record_names_13mhz_beside_the_15_and_never_alone(tmp_path):
@@ -483,6 +502,8 @@ def test_an_hours_record_names_13mhz_beside_the_15_and_never_alone(tmp_path):
         CFG.set('driver.RETENTION_EVIDENCE_STEPS', ('s1', 's2'))
         for steps, f, want in ((ok, front, (SB,) + tuple(SBS)), (ok, dict(front, stages={}), tuple(SBS)), (nothing, front, None)):
             j, h, rec = TD._rt_case(steps=[('done', steps), ('done', steps)])
+            for s in 'IV':
+                WB._touch(str(tmp_path / SB / s / 'deep' / f'{SB}-{s}-Taper-3591s-Robust-0-x-image.fits'), 1000, 'x')
             assert driver.retention_subbands(j, dict(h, phase2_run=str(tmp_path), front=f), rec)[0] == want
 
 
