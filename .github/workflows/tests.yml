@@ -226,6 +226,8 @@ jobs:
         run: python tests/test_drive.py
       - name: per-hour driver front end (fake Slurm, fake Phase 1/wideband/Phase 2; one root rule, refusals, resubmission, retry, gates, discovery root)
         run: python tests/test_drive_front.py
+      - name: per-hour driver front end, GPU route (fake Slurm, fake plan, engine; the plan first, one node per job within the site's numbers, waiting is not failing, refusals, retry)
+        run: python tests/test_drive_front_gpu.py
       - name: Phase 1 one-job subband-hour mode (process_subband --mode hour; peel 4 at a time, image after, refusals, the hour from its LST label)
         run: python tests/test_phase1_hour_mode.py
       - name: space gate of every writer step (Lustre quota headroom and free space, statvfs elsewhere; codes, bookings, sticky gate, cli wiring)

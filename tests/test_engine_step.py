@@ -366,6 +366,16 @@ def test_the_stand_in_never_writes_into_the_production_archive(bench, monkeypatc
         assert not os.path.exists(bench.images)
 
 
+def test_no_free_gpu_is_a_wait_and_a_missing_one_a_failure(bench, monkeypatch):
+    def attempt(*args, **kw):
+        raise error
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    monkeypatch.setattr(EN, 'run_attempt', attempt)
+    for error, status in ((EN.NoFreeGpu('all taken'), 75), (EN.AttemptFailed('one is missing'), 1)):
+        assert bench.run() == status and bench.archive('REFUSED.json') is None
+
+
 def test_one_gpu(tmp_path, monkeypatch):
     from exopipe.phase3.lib.flow import steps_common as flow
     host, locks = flow.host(), {g: [str(tmp_path / f'gpu{g}.lock')] for g in (0, 1)}
@@ -388,7 +398,7 @@ def test_one_gpu(tmp_path, monkeypatch):
         assert (a, b) == (1, 0)
         seen = subprocess.run(['bash', '-c', 'ls -l /proc/$$/fd'], close_fds=False, stdout=subprocess.PIPE, universal_newlines=True).stdout
         assert [f'gpu{g}.lock' in seen for g in (0, 1)] == [True, True]          # an engine left alone keeps them locked
-        with pytest.raises(EN.AttemptFailed, match='no free GPU'):
+        with pytest.raises(EN.NoFreeGpu, match='no free GPU'):
             pick()
     shown(first, '1, 00000000:21:00.0, 5000')
     assert pick() == 0                                                           # in use without its lock
