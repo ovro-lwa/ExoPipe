@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """A stand-in for the GPU engine, for tests of the steps around it: no GPU, no calibration, no imaging. It is started as the
 engine is, reads the same configuration, finds its tables in the same place, and puts the images of an existing band-hour of the
-same LST hour, night and subband where the engine puts its own: written on the node's disk, then moved with shutil.move.
+same LST hour, night and subband where the engine puts its own: written on the node's disk, then moved with shutil.move. Its
+provenance.json has the engine's fields: what was asked for from the configuration, the counts from the images; it flagged nothing.
 
     standin.py <source: a subband folder of an archived run> <gpu> <config folder> <band> <batch> <manifest>"""
+import hashlib
 import json
 import os
 import shutil
@@ -46,11 +48,28 @@ def main(source, gpu, config, band, batch, manifest):
                 moved += 1
     if not moved:
         raise SystemExit(f'{source} holds no product')
+    with open(os.path.join(config, 'plan.json')) as f:
+        plan = json.load(f)
+    n = len(os.listdir(os.path.join(out, 'snapshots_clean')))
+    skips, rejected = os.path.join(out, 'QA', '.v3_skipped.jsonl'), os.path.join(out, 'QA', 'pilot_qa_rejected.txt')
+    lines = {q: open(q).read().split('\n') if os.path.exists(q) else [] for q in (skips, rejected)}
+    count = {q: sum(bool(x.strip()) and not x.startswith('#') for x in v) for q, v in lines.items()}
+    flags = {k: {'list_sha256': v['list_sha256'] if isinstance(v, dict) else None, 'sets': n}
+             for k, v in plan['flags_before_peel'].items() if v}
+    strategy = p['cal']['aoflagger_strategy']
+    with open(strategy, 'rb') as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
     with open(os.path.join(out, 'provenance.json'), 'w') as f:
-        json.dump({'pipeline': 'stand-in', 'standin_source': os.path.abspath(source), 'subband': subband, 'obs_date': p['date'],
+        json.dump({'pipeline': 'stand-in', 'standin_source': os.path.abspath(source), 'pipeline_version': plan['engine']['gsi_commit'],
+                   'ttcalx_version': plan['engine']['ttcalx_commit'], 'subband': subband, 'obs_date': p['date'],
                    'lst_label': lst, 'run_label': p['run_label'], 'bp_table': p['cal']['bp'], 'xy_table': p['cal']['xy'],
                    'bad_antennas': p['cal']['badants'], 'chanbin': p['chanbin'], 'peel': p['peel'], 'gpu': int(gpu),
-                   'hour': {'n_records': len(sets)}}, f, indent=1)
+                   'n_snapshots_clean': n, 'flags_before_peel': flags, 'hour_v_own_mean': {'state': 'off'},
+                   'hour': {'n_records': n, 'n_skipped_inputs': count[skips], 'qa': {'excluded_from_hour': count[rejected]}},
+                   'aoflagger_flags': {'strategy': os.path.basename(strategy), 'strategy_sha256': digest,
+                                       'aoflagger_version': 'none (stand-in)', 'data_column': 'CORRECTED_DATA',
+                                       'zero_visibilities': 0, 'zero_newly_flagged': 0, 'utc': ''},
+                   'peeled_sources': {'per_snapshot': {'sky:none (stand-in)': {'selected': n, 'subtracted': n}}}}, f, indent=1)
     print(f'stand-in: {moved} files of {source} in {out}')
     return 0
 

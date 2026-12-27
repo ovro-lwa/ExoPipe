@@ -12,13 +12,16 @@ TIME_CONVENTION = 'start'
 
 # The peel settings v2 insists on, by the engine's own names (pipeline.yaml, section peel); the others are those of the
 # engine's template at the pinned commit. The engine never starts without both guards (Gregg 2026-12-22). peel_fast is the
-# template's faster rearrangement of the peel; it has no uv-mask guard, and the engine refuses the two together.
-PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast': False}
+# template's faster rearrangement of the peel; it has no uv-mask guard, and the engine refuses the two together. The peeling
+# solutions are kept for every hour: the diffractive scale is measured from them, and the engine's count of peeled sources, which
+# the engine gate requires, comes with them.
+PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast': False, 'save_solutions': 'sky,rfi'}
 
 # Parts of the engine that stay off until Gregg turns them on.
 SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': False}
 
-# Which of the plan's flags before the peel the pinned engine applies, and records in its provenance.json: set together with the
+# Which of the plan's flags before the peel the pinned engine applies, and records in its provenance.json as flags_before_peel:
+# {name: {'list_sha256': the plan's, 'sets': number of sets flagged}}, which engine_gate.py requires. Set together with the
 # commits. The step refuses to start the engine for a plan with a flag that it would ignore.
 FLAGS_APPLIED = {'line_channels': False, 'known_bad_baselines': False, 'realtime_flags': False}
 
