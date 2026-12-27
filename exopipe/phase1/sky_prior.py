@@ -12,16 +12,23 @@ nside 2048, equatorial, K.  Below 36 MHz the 36 MHz map is scaled per pixel with
 at 35 and 45 MHz (both smoothed to 5 deg first, index limited to -3.2 ... -2.0); the same index formula (38 MHz and the first
 survey at or above the image frequency) takes a same-band map from its own mean frequency to the image's.
 
-STEPS.  Phase 1 removes Cyg A, Cas A and Vir A from the visibilities, so in the map each is replaced, within 5 deg, by a plane
-fitted to the ring 7.5-12.5 deg around it.  The map is read at the image's pixels (SIN projection about the field center) with
-HEALPix's bilinear interpolation, turned into Jy per pixel with the pixel's solid angle, and multiplied by the primary beam
-averaged over the hour (seven times from first to last).  Pixels where that beam is below 0.1 are outside the sky mask.
+STEPS. Phase 1 peels seven sources from the visibilities (beam_response.SOURCES), so in the map each is replaced, within 1
+deg, by a plane fitted to the ring 1.5-3 deg around it: the map holds only residues of them. A larger disc takes real
+emission out: at 1-5 deg from the source the hour's data differ from the map by 1036 mJy/beam (Cyg A) and 371 (Cas A) with
+this disc, by 3608 and 2029 with 5 deg (LST 18h of 2025-05-05, 46 MHz, 1 deg smoothing). The map is read at the image's
+pixels (SIN projection about the field center) with HEALPix's bilinear interpolation, turned into Jy per pixel with the
+pixel's solid angle, and multiplied by the primary beam averaged over the hour (seven times from first to last). Pixels where
+that beam is below 0.1 are outside the sky mask.
 
-OUTPUT.  <out>.npz, the file of ttcalx_imager.largescale.Prior: map [Jy/pixel, as the array sees it], unit_K (the same for a sky
-of 1 K everywhere, for the fitted constant), sky (mask), meta (JSON: grid, field center, frequency, map, everything above).  The
-imager refuses a file made for another grid, field center or frequency.  A missing map, an unreadable map or one with blank
-pixels inside the sky mask is refused here; no other map is ever used in its place.  No Lustre file is memory-mapped."""
+OUTPUT. <out>.npz, the file of ttcalx_imager.largescale.Prior: map [Jy/pixel, as the array sees it], unit_K (the same for a
+sky of 1 K everywhere, for the fitted constant), sky (mask), meta (JSON: grid, field center, frequency, map, everything
+above). The imager refuses a file made for another grid, field center or frequency (image_frequency). meta names the map and
+the two surveys with their sha256; with the expected checksums given, any other file is refused. A missing map, an unreadable
+map or one with blank pixels inside the sky mask is refused here; no other map is ever used in its place. No Lustre file is
+memory-mapped."""
 import argparse
+import hashlib
+import io
 import json
 import os
 import sys
@@ -30,15 +37,17 @@ import time
 import exopipe  # noqa: F401  (turns the memory-mapping of FITS files off)
 import numpy as np
 
-MAP_DIR = '/lustre/mmodepipe/workspace/mmode-pipeline-1.13/astrometry-check/corrected'
+from exopipe.phase1.beam_response import SOURCES as PEELED
+
+MAP_DIR = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'      # a copy that does not change; README.md and SHA256SUMS there
 MAP_NAME = '{band}-AB-053-clean-map-v4-auto-astrom.fits'
 LFSS = '/lustre/gh/main/catalogs/lwa1_lfss/healpix/healpix-all-sky-rav-rsclean-map-{mhz}.fits'      # LWA1 surveys, nside 256, K
 LOWEST_MAP_MHZ = 36                                        # decision 1: below this band, its map is scaled
+LOWEST_BAND_MHZ = 18                                       # the recipe was tested at 18-82 MHz; 13 MHz is refused until it is measured there
 MAP_BANDS = (36, 41, 46, 50, 55, 59, 64, 69, 73, 78, 82)
 LFSS_UP = (40, 45, 50, 60, 70, 74, 80)
 INDEX_FWHM_DEG, INDEX_LIMITS = 5.0, (-3.2, -2.0)
-PEELED = {'Cyg A': (299.8682, 40.7339), 'Cas A': (350.8500, 58.8150), 'Vir A': (187.7059, 12.3911)}  # as Phase 1 peels
-PEELED_DISC_DEG, PEELED_RING_DEG = 5.0, (7.5, 12.5)
+PEELED_DISC_DEG, PEELED_RING_DEG = 1.0, (1.5, 3.0)         # around each peeled source (beam_response.SOURCES)
 BEAM_TIMES, BEAM_MIN, BEAM_STEP_PX = 7, 0.1, 4
 OVRO_DEC = '37d12m57.057s'                                 # orca's field center: <LST>h30m00s at the array's latitude
 K_B, C_LIGHT = 1.380649e-23, 2.99792458e8
@@ -52,6 +61,8 @@ class Refused(RuntimeError):
 def map_band(band):
     """The band whose filled map starts this band's hour ('27MHz' -> 36)."""
     mhz = int(str(band).replace('MHz', ''))
+    if mhz < LOWEST_BAND_MHZ:
+        raise Refused(f'{band}: the starting map has not been tested below {LOWEST_BAND_MHZ} MHz')
     if mhz < LOWEST_MAP_MHZ:
         return LOWEST_MAP_MHZ
     if mhz not in MAP_BANDS:
@@ -59,26 +70,60 @@ def map_band(band):
     return mhz
 
 
-def read_healpix(path):
-    """(map [float64], header) of a HEALPix table in RING order, equatorial."""
+def image_frequency(first_channel_hz, last_channel_hz):
+    """The frequency a starting map is made for and the imager checks: the middle of the image's first and last channel."""
+    return 0.5 * (float(first_channel_hz) + float(last_channel_hz))
+
+
+def read_healpix(path, inputs=None, sha256=None):
+    """(map [float64], header) of a HEALPix table in RING order, equatorial.  inputs: list that gets the file's path and
+    sha256.  sha256: {file name: checksum}; a file that is not in it or differs is refused.  The bytes that are hashed are
+    the bytes that are read."""
     from astropy.io import fits
     if not os.path.isfile(path):
         raise Refused(f'no map {path}')
-    with fits.open(path, memmap=False) as h:
+    with open(path, 'rb') as f:
+        raw = f.read()
+    got = hashlib.sha256(raw).hexdigest(); name = os.path.basename(path)
+    if sha256 is not None and sha256.get(name) != got:
+        raise Refused(f'{path}: sha256 {got}, expected {sha256.get(name, "none: the file is not listed")}')
+    if inputs is not None:
+        inputs.append(dict(path=path, sha256=got))
+    with fits.open(io.BytesIO(raw), memmap=False) as h:
         hdr, v = h[1].header.copy(), np.asarray(h[1].data.field(0), dtype=np.float64).ravel()
     if str(hdr.get('ORDERING', 'RING')).strip().upper() != 'RING' or str(hdr.get('COORDSYS', 'C')).strip().upper() not in ('C', 'EQ', 'ICRS'):
         raise Refused(f'{path}: ORDERING {hdr.get("ORDERING")}, COORDSYS {hdr.get("COORDSYS")}; expected RING, equatorial')
     return v, hdr
 
 
-def spectral_index(freq_hz, map_hz, survey=LFSS):
+def survey_pair(freq_hz, map_hz):
+    """The two LWA1 surveys [MHz] whose ratio gives the spectral index from the map's frequency to the image's."""
+    return (38, next((f for f in LFSS_UP if f >= freq_hz / 1e6), LFSS_UP[-1])) if freq_hz >= map_hz else (35, 45)
+
+
+def input_files(band, freq_hz, map_dir=MAP_DIR, survey=LFSS):
+    """Paths of the files build() reads for a band and image frequency, for the night plan: the map, then the two surveys."""
+    mb = map_band(band)
+    return [os.path.join(map_dir, MAP_NAME.format(band=mb))] + [survey.format(mhz=f) for f in survey_pair(freq_hz, map_mean_hz(mb))]
+
+
+def read_sums(paths):
+    """{file name: sha256} of files in the format of sha256sum."""
+    out = {}
+    for p in paths:
+        with open(p) as f:
+            out.update((ln.split(None, 1)[1].strip().lstrip('*'), ln.split(None, 1)[0]) for ln in f if ln.strip())
+    return out
+
+
+def spectral_index(freq_hz, map_hz, survey=LFSS, **read):
     """(index per pixel at nside 256, the two survey frequencies in MHz): log ratio of two LWA1 surveys smoothed to the same
     resolution."""
     import healpy as hp
-    lo, hi = (38, next((f for f in LFSS_UP if f >= freq_hz / 1e6), LFSS_UP[-1])) if freq_hz >= map_hz else (35, 45)
+    lo, hi = survey_pair(freq_hz, map_hz)
 
     def to_common(f):
-        m, _ = read_healpix(survey.format(mhz=f)); ok = np.isfinite(m) & (m > 0)
+        m, _ = read_healpix(survey.format(mhz=f), **read); ok = np.isfinite(m) & (m > 0)
         k = np.radians(np.sqrt(max(INDEX_FWHM_DEG ** 2 - (4.7 * 35.0 / f) ** 2, 0.01)))          # the survey's own beam
         a, w = hp.smoothing(np.where(ok, m, 0.0), fwhm=k), hp.smoothing(ok.astype(float), fwhm=k)
         return np.where(w > 0.5, a / np.where(w > 0, w, 1), np.nan)
@@ -130,8 +175,9 @@ def hour_beam(beam, ra, dec, n, times_iso, freq_hz):
     return np.where(np.isfinite(n), map_coordinates(c, g, order=1, mode='nearest'), 0.0)
 
 
-def build(band, size, scale_deg, ra_deg, dec_deg, freq_hz, start, end, map_dir=MAP_DIR, survey=LFSS, beam=None, log=print):
-    """dict(map, unit_K, sky, meta) of one band-hour (see OUTPUT above).  start, end: UTC of the first and last integration."""
+def build(band, size, scale_deg, ra_deg, dec_deg, freq_hz, start, end, map_dir=MAP_DIR, survey=LFSS, beam=None, log=print, sha256=None):
+    """dict(map, unit_K, sky, meta) of one band-hour (see OUTPUT above).  start, end: UTC of the first and last integration.
+    sha256: {file name: checksum} of the map and the two surveys (input_files); given, any other file is refused."""
     import healpy as hp
     from astropy.time import Time, TimeDelta
     t0 = time.time(); say = lambda *a: log(f'[{time.time() - t0:5.1f} s]', *a)
@@ -139,8 +185,9 @@ def build(band, size, scale_deg, ra_deg, dec_deg, freq_hz, start, end, map_dir=M
     if not 0 < (b - a).sec < 2 * 3600:
         raise Refused(f'{start} ... {end} is not an hour of data')
     mb = map_band(band); path = os.path.join(map_dir, MAP_NAME.format(band=mb))
-    T, hdr = read_healpix(path); map_hz = map_mean_hz(mb); say(f'{path}: nside {hp.npix2nside(T.size)}, {map_hz / 1e6:.4f} MHz')
-    beta, lohi = spectral_index(freq_hz, map_hz, survey)
+    read = dict(inputs=[], sha256=sha256)
+    T, hdr = read_healpix(path, **read); map_hz = map_mean_hz(mb); say(f'{path}: nside {hp.npix2nside(T.size)}, {map_hz / 1e6:.4f} MHz')
+    beta, lohi = spectral_index(freq_hz, map_hz, survey, **read)
     T, peeled = without_peeled_sources(T); say('peeled sources replaced by planes')
     ra, dec, n = pixel_sky(size, scale_deg, ra_deg % 360.0, dec_deg); fin = np.isfinite(n)
     K = np.zeros((size, size)); ix = np.zeros((size, size))
@@ -157,7 +204,7 @@ def build(band, size, scale_deg, ra_deg, dec_deg, freq_hz, start, end, map_dir=M
     if not sky.any():
         raise Refused('the beam is below its limit everywhere')
     unit = np.where(sky, 2 * K_B * (freq_hz / C_LIGHT) ** 2 * np.radians(scale_deg) ** 2 / 1e-26 * pb / np.where(fin, n, 1.0), 0.0)
-    meta = dict(map=os.path.basename(path), map_path=path, map_source=str(hdr.get('ASTRSDIR', '')), map_freq_hz=map_hz, band=str(band),
+    meta = dict(map=os.path.basename(path), map_path=path, inputs=read['inputs'], map_source=str(hdr.get('ASTRSDIR', '')), map_freq_hz=map_hz, band=str(band),
                 scale_deg=float(scale_deg), ra_deg=float(ra_deg % 360.0), dec_deg=float(dec_deg), freq_hz=float(freq_hz),
                 index_surveys_MHz=list(lohi), index_median=float(np.median(ix[sky])), frequency_factor_median=float(np.median(((freq_hz / map_hz) ** ix)[sky])),
                 peeled_sources_replaced_by_plane=peeled, beam=str(getattr(beam, 'path', type(beam).__name__)), beam_times_utc=times, beam_min=BEAM_MIN,
@@ -196,14 +243,15 @@ def main(argv=None):
     p.add_argument('--freq-hz', type=float, required=True, help="the image's frequency: middle of its first and last channel")
     g = p.add_mutually_exclusive_group(required=True); g.add_argument('--lst-hour', type=int, help='field center <LST>h30m00s ' + OVRO_DEC)
     g.add_argument('--center', help='field center RA,Dec [deg]'); p.add_argument('--start', required=True); p.add_argument('--end', required=True)
-    p.add_argument('--map-dir', default=MAP_DIR); p.add_argument('--out', required=True); a = p.parse_args(argv)
+    p.add_argument('--map-dir', default=MAP_DIR); p.add_argument('--sha256sums', nargs='+', help='files of sha256sum: refuse any input that is not in them'); p.add_argument('--out', required=True); a = p.parse_args(argv)
     if a.center:
         ra, dec = (float(v) for v in a.center.split(','))
     else:
         from astropy.coordinates import Angle
         ra, dec = 15.0 * (a.lst_hour + 0.5), float(Angle(OVRO_DEC).deg)
     try:
-        write(build(a.band, a.size, a.scale, ra, dec, a.freq_hz, a.start, a.end, map_dir=a.map_dir), a.out)
+        write(build(a.band, a.size, a.scale, ra, dec, a.freq_hz, a.start, a.end, map_dir=a.map_dir,
+                    sha256=read_sums(a.sha256sums) if a.sha256sums else None), a.out)
     except Refused as e:
         print(f'REFUSED: {e}', file=sys.stderr); return 3
     print(f'written {a.out}'); return 0

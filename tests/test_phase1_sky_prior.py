@@ -97,7 +97,8 @@ def test_band_rule():
     """Below 36 MHz the 36 MHz map with the surveys' index; from 36 MHz the band's own map, unscaled at its own frequency."""
     assert [S.map_band(b) for b in ('18MHz', '32MHz', '36MHz', '41MHz', '82MHz')] == [36, 36, 36, 41, 82]
     assert abs(S.map_mean_hz(73) - 75402099.609375) < 1 and abs(S.map_mean_hz(36) - 38652099.609375) < 1
-    refused(lambda: S.map_band('45MHz'), 'no filled')
+    refused(lambda: S.map_band('45MHz'), 'no filled'); refused(lambda: S.map_band('13MHz'), 'not been tested')
+    assert S.image_frequency(73.1e6, 77.7e6) == 75.4e6
     with tempfile.TemporaryDirectory() as tmp:
         _, lf = world(tmp, beta=-2.4); q = lambda band, f: S.build(band, SIZE, SCALE, RA, DEC, f, T0, T1, map_dir=tmp, survey=lf, beam=FlatBeam(), log=lambda *x: None)
         lo = q('23MHz', 24.87e6); r = np.median(lo['map'][lo['sky']] / lo['unit_K'][lo['sky']])
@@ -113,6 +114,35 @@ def test_peeled_sources_are_removed():
         m, lf = world(tmp); v = hp.ang2vec(*S.PEELED['Vir A'], lonlat=True); m[hp.query_disc(NS, v, np.radians(1))] = 50000.0
         out, rec = S.without_peeled_sources(m)
         assert abs(out - 1000).max() < 1 and rec['Vir A']['peak_K_before'] == 50000 and abs(rec['Vir A']['plane_K_at_source'] - 1000) < 1
+        assert set(rec) == {'Cyg A', 'Cas A', 'Tau A', 'Vir A', 'Her A', 'Hya A', 'Per B'}
+
+
+def test_build_removes_peeled_sources():
+    """build() itself: a source at Tau A is not in the hour's map; emission 4 deg from it stays."""
+    import healpy as hp
+    with tempfile.TemporaryDirectory() as tmp:
+        m, lf = world(tmp); q = lambda: S.build('73MHz', SIZE, SCALE, RA, DEC, S.map_mean_hz(73), T0, T1, map_dir=tmp, survey=lf, beam=FlatBeam(), log=lambda *x: None)
+        flat = q(); ra, dec = S.PEELED['Tau A']; b = m.copy()
+        b[hp.query_disc(NS, hp.ang2vec(ra, dec, lonlat=True), np.radians(0.7))] = 50000.0; write_map(tmp, 73, b); p = q()
+        assert abs(p['map'] / np.where(p['sky'], flat['map'], 1) - p['sky']).max() < 1e-3 and p['meta']['peeled_sources_replaced_by_plane']['Tau A']['peak_K_before'] == 50000
+        b[hp.query_disc(NS, hp.ang2vec(ra, dec + 4, lonlat=True), np.radians(0.7))] = 50000.0; write_map(tmp, 73, b); assert q()['meta']['total_Jy'] > 1.004 * flat['meta']['total_Jy']
+
+
+def test_checksums():
+    """The file names its inputs with their sha256; a changed or unlisted input is refused when checksums are given."""
+    import hashlib
+    with tempfile.TemporaryDirectory() as tmp:
+        _, lf = world(tmp); f = S.map_mean_hz(73); files = S.input_files('73MHz', f, tmp, lf)
+        assert [os.path.basename(p) for p in files] == [S.MAP_NAME.format(band=73), 'lfss38.fits', 'lfss80.fits']
+        with open(os.path.join(tmp, 'SUMS'), 'w') as o:
+            for p in files:
+                with open(p, 'rb') as g:
+                    o.write(f'{hashlib.sha256(g.read()).hexdigest()}  {os.path.basename(p)}\n')
+        sums = S.read_sums([os.path.join(tmp, 'SUMS')])
+        q = lambda s: S.build('73MHz', SIZE, SCALE, RA, DEC, f, T0, T1, map_dir=tmp, survey=lf, beam=FlatBeam(), log=lambda *x: None, sha256=s)
+        assert q(sums)['meta']['inputs'] == [dict(path=p, sha256=sums[os.path.basename(p)]) for p in files] == q(None)['meta']['inputs']
+        refused(lambda: q({k: v for k, v in sums.items() if k != 'lfss80.fits'}), 'not listed')
+        write_map(tmp, 73, np.full(12 * NS ** 2, 1001.0)); refused(lambda: q(sums), 'expected ' + sums[S.MAP_NAME.format(band=73)])
 
 
 def test_refusals():
@@ -124,6 +154,7 @@ def test_refusals():
             b = m.copy(); b[hp.query_disc(NS, hp.ang2vec(120, 30, lonlat=True), np.radians(3))] = blank; write_map(tmp, 73, b); refused(q, 'blank')
         from astropy.io import fits
         write_map(tmp, 73, m); p = os.path.join(tmp, S.MAP_NAME.format(band=73)); fits.setval(p, 'COORDSYS', value='G', ext=1); refused(q, 'equatorial')
+        write_map(tmp, 73, m); fits.setval(p, 'ORDERING', value='NESTED', ext=1); refused(q, 'RING')
         write_map(tmp, 73, m); refused(lambda: q(T0), 'not an hour')
 
 
