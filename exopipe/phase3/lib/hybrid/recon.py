@@ -290,13 +290,37 @@ def prior_scale(prior, dirty, psf, sky, hdr):
     return rec
 
 
+def test_field_center(lst, headers, srec, tol_deg=0.1):
+    """The unit's hour, checked directly: the field center of every image the prior is fitted with (headers: {name: header}) is the middle of the LST
+    hour in the unit's name, RA = 15 (h + 0.5) deg, and the stack record srec is of that hour. The center puts the prior on the image, and the prior
+    fit does not always find a map of the wrong hour (test_prior_fit). The stacks take the Master's header (stack.diag_header): that they hold the
+    Master's nights is test_stack_rebuild's. Every Master copy, dirty stack and PSF stack kept on 2026-12-27 (3 x 720) is within 0.0001 deg."""
+    want = 15.0 * (int(lst[:2]) + 0.5); bad = {}; off = {}
+    for name, h in headers.items():
+        try:
+            off[name] = (float(h['CRVAL1']) - want + 180.0) % 360.0 - 180.0
+        except (KeyError, TypeError, ValueError) as e:
+            bad[name] = f'no field center ({type(e).__name__})'; continue
+        if not abs(off[name]) <= tol_deg:
+            bad[name] = f'{off[name]:+.4f} deg from RA {want:.2f} deg'
+    if srec.get('lst') != lst:
+        bad['stack record'] = f'is of {srec.get("lst")}'
+    if bad:
+        raise ReconRefusal(f'test_field_center FAILED for LST {lst}: {bad} - REFUSING')
+    return dict(ra_deg=want, offsets_deg=off, verdict='pass')
+
+
 def test_prior_fit(rec):
     """The survey prior must describe the dirty stack at 4 deg: scale 0.5-2.0 (a unit, frequency or beam error moves it by ~2x or more;
     production 18-36 MHz runs 0.63-1.69 with LST, 27 MHz 09h/10h at 1.63-1.69 continuing 06h-08h's 1.46-1.59; Gregg 2026-10-27 'go with
     your recommendation') and
-    residual rms at most 0.6 of the data rms (fit correlation >= 0.8; a wrong grid or orientation gives ~0). The fraction rises with
-    Galactic latitude, where 4-deg structure is weak: 18 / 23 MHz 0.14-0.25 near the plane, 0.32-0.43 / 0.39-0.52 at LST 09h-12h (the
-    pilot's 0.5 refused 10h and 11h 23 MHz at 0.52, on that trend)."""
+    residual rms at most PRIOR_RMS_FRAC = 0.7 of the data rms (fit correlation >= 0.71; a wrong grid or orientation gives ~0). The
+    fraction rises with Galactic latitude, where 4-deg structure is weak: 18 / 23 MHz 0.14-0.25 near the plane, 0.32-0.43 / 0.39-0.52 at
+    LST 09h-12h (the pilot's 0.5 refused 10h and 11h 23 MHz at 0.52, on that trend), and with frequency: with the m-mode maps, all
+    24 hours, 0.08-0.35 at 18-55 MHz, 0.21-0.57 at 59-73 MHz, 0.38-0.63 at 78 and 82 MHz (largest at 02h-06h). The limit was 0.6,
+    calibrated at 18-59 MHz with the survey, until 2026-12-27. The fit is no test of the hour: a map one hour off (64-82 MHz, nine hours)
+    leaves 0.77 and more at 02h-06h, but 0.71 at 14h and 0.48-0.64 at 10h, where the sky is one broad gradient, and 0.39 at 18 and
+    46 MHz. test_field_center checks the hour."""
     if not (PRIOR_SCALE_RANGE[0] < rec['scale'] < PRIOR_SCALE_RANGE[1] and rec['rms'] <= PRIOR_RMS_FRAC * rec['data_rms']):
         raise ReconRefusal(f'test_prior_fit FAILED: scale {rec["scale"]:.3f}, rms {rec["rms"]:.3f} vs data {rec["data_rms"]:.3f} - REFUSING')
     return 'pass'
@@ -536,7 +560,8 @@ def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, 
     for b, it in srec['inputs'].items():
         if os.path.exists(it['installed']) and md5(it['installed']) != it['md5']:
             raise ReconRefusal(f'{it["installed"]} changed since the stack (md5) - restack - REFUSING')
-    mfile = f'{ind}/I_deep_NoTaper_{v}_{band}.fits'; mh = fits.getheader(mfile); master = rd(mfile)
+    mfile = f'{ind}/I_deep_NoTaper_{v}_{band}.fits'; mh = fits.getheader(mfile)
+    tfc = test_field_center(lst, dict(Master=mh, **{k: fits.getheader(f'{workdir}/{v}_{k}.fits') for k in ('dirty_stack', 'psf_stack')}), srec); master = rd(mfile)
     D = rd(f'{workdir}/{v}_dirty_stack.fits'); hA, hB = rd(f'{workdir}/{v}_dirty_halfA.fits'), rd(f'{workdir}/{v}_dirty_halfB.fits')
     Ps, Q = rd(f'{workdir}/{v}_psf_stack.fits'), rd(psf2x_path); tpsf = test_psf2x(fits.getheader(psf2x_path), Q, Ps, mh, v)
     P = splice_psf(Ps, Q); del Q
@@ -556,7 +581,8 @@ def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, 
         cmask = horizon & (r_ < np.cos(np.radians(10.0)))
     K, K0, R, I, crec = idclean(D, P, cmask, mh, niter=niter, test_mask=sky, maxcyc=maxcyc); crec['budget'] = dict(niter=niter, maxcyc=maxcyc); log(lst, band, v, 'CLEAN', crec['components'], 'components, residual', round(crec['residual_rms_in_mask'], 4))
     new, x, strec = ls_step(I, R, K, P, prior, horizon, mh, s0); log(lst, band, v, 'step', strec['cg_iterations'], 'iterations')
-    rec = dict(lst=lst, band=band, weighting=v, generation=RECON_GEN, psf2x=psf2x_path, psf2x_md5=md5(psf2x_path), test_psf2x=tpsf, prior=prec,
+    rec = dict(lst=lst, band=band, weighting=v, generation=RECON_GEN, psf2x=psf2x_path, psf2x_md5=md5(psf2x_path), test_psf2x=tpsf, test_field_center=tfc,
+               prior=prec,
                regions=dict(clean=('l^2 + m^2 < 1 (true horizon)' if clean_region == 'horizon' else 'elevation >= 10 deg (convergence fallback)'),
                             clean_region=clean_region, step_and_prior='l^2 + m^2 < 1 (true horizon)', prior_fit_noise_level_test='diffuse PB >= 0.1'),
                escalation=list(escalation), prior_fit=fit,

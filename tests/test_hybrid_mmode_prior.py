@@ -144,9 +144,9 @@ def test_recon_variant_passes_the_map():
         raise Asked(band, freq_mhz, sky_map)
     with tempfile.TemporaryDirectory() as wd, mock.patch.multiple(
             REC, bind=lambda: None, rd=lambda p: np.zeros((4, 4)), test_psf2x=lambda *a: {}, splice_psf=lambda a, b: a, diffuse_prior=prior,
-            create=True), mock.patch.object(REC.fits, 'getheader', lambda p: {}):
+            create=True), mock.patch.object(REC.fits, 'getheader', lambda p: dict(CRVAL1=277.5)):
         with open(os.path.join(wd, 'R075_stack.json'), 'w') as f:
-            json.dump(dict(inputs={}), f)
+            json.dump(dict(inputs={}, lst='18h'), f)
         for kw, want in (({}, 'mmode'), (dict(sky_map='survey'), 'survey'), (dict(sky_map='mmode'), 'mmode')):
             try:
                 REC.recon_variant('18h', '46MHz', 'R075', wd, 'psf2x.fits', 47.84, 1, 1, **kw)
@@ -154,6 +154,38 @@ def test_recon_variant_passes_the_map():
                 assert e.args == ('46MHz', 47.84, want), (kw, e.args)
             else:
                 raise AssertionError('diffuse_prior was not asked')
+
+
+def test_wrong_hour_refused():
+    """recon_variant refuses before it asks for the prior when the Master, the dirty stack, the PSF stack or the stack record is of another hour."""
+    names = {'Master': 'I_deep_NoTaper_R075_46MHz.fits', 'dirty_stack': 'R075_dirty_stack.fits', 'psf_stack': 'R075_psf_stack.fits'}
+
+    def run(centers=None, rec='18h', unit='18h'):
+        h = {f: dict(CRVAL1=277.5) for f in names.values()}
+        for n, c in (centers or {}).items():
+            h[names[n]] = {} if c is None else dict(CRVAL1=c)
+        with tempfile.TemporaryDirectory() as wd, mock.patch.multiple(
+                REC, bind=lambda: None, rd=lambda p: np.zeros((4, 4)), test_psf2x=lambda *a: {}, splice_psf=lambda a, b: a,
+                diffuse_prior=mock.Mock(side_effect=InterruptedError), create=True), \
+                mock.patch.object(REC.fits, 'getheader', lambda p: h.get(os.path.basename(p), {})):
+            with open(os.path.join(wd, 'R075_stack.json'), 'w') as f:
+                json.dump(dict(inputs={}, lst=rec), f)
+            REC.recon_variant(unit, '46MHz', 'R075', wd, 'psf2x.fits', 47.84, 1, 1)
+
+    def passes(**kw):
+        try:
+            run(**kw)
+        except InterruptedError:                                              # the prior was asked for: the check passed
+            return
+        raise AssertionError(kw)
+    passes(); passes(centers={n: 277.55 for n in names}); passes(centers={n: 277.45 for n in names})
+    for n in names:
+        for c in (277.5 - 15, 277.5 + 15, 277.61, float('nan'), 'east', None):
+            refused(lambda: run(centers={n: c}), n)
+    refused(lambda: run(rec='17h'), 'is of 17h'); refused(lambda: run(rec=None), 'is of None'); refused(lambda: run(unit='19h', rec='19h'), 'Master')
+    for lst, ra in (('00h', 7.5), ('23h', 352.5)):
+        ok = {n: dict(CRVAL1=ra) for n in names}; assert REC.test_field_center(lst, ok, dict(lst=lst))['verdict'] == 'pass'
+        assert REC.test_field_center('00h', {'Master': dict(CRVAL1=7.5 - 360)}, dict(lst='00h'))['offsets_deg'] == {'Master': 0.0}
 
 
 def test_every_product_checks_its_maps():
