@@ -244,7 +244,7 @@ def engine_record(engine):
     es = engine_settings
     if engine != 'standin' and not (es.GSI_COMMIT and es.TTCALX_COMMIT):
         raise SubbandRefusal('the versions of the GPU engine are not pinned (engine_settings: no sign-off yet)', step=STEP)
-    off = [k for k in ('residual_guard', 'guard_uvmask') if es.PEEL.get(k) is not True]
+    off = [k for k in es.MUST_BE_ON if es.PEEL.get(k) is not True]
     if off:
         raise SubbandRefusal(f'peel setting {", ".join(off)} is not on: the engine must not start', step=STEP)
     digest = _file_sha256(aoflagger_step.STRATEGY_FILE)

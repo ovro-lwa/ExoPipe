@@ -8,7 +8,7 @@ absent, and one test runs the real readers on small real tables where it is pres
    a new hour with 214 of 358 sets refused, with 215 planned, sets cut by the Sun not counted; an archived one with 100 planned; 96 channels refused.
 3. Antennas: a failed lookup, or a record more than 30 h away, refuses every subband.
 4. Tables: the other time convention refuses the hour; a subband all flagged, absent, not finite or named by --unusable is a gap.
-5. The engine: refused while its versions are not pinned, and always without both peel guards.
+5. The engine: refused while its versions are not pinned, and always without the peel's guards and its flag on exact zeros.
 6. A changed table, list or plan is found before the engine starts; an existing plan is never rewritten.
 """
 import datetime
@@ -126,7 +126,7 @@ def test_a_plan_holds_everything_the_engine_needs(site):
     assert lines['list_sha256'] == LCF.LIST_SHA256
     known = p['flags_before_peel']['known_bad_baselines']
     assert known['list_version'] == 2 and known['pairs'] == 741
-    assert p['engine']['peel'] == {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'peel_fast': False,
+    assert p['engine']['peel'] == {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
                                    'save_solutions': 'sky,rfi'}
     assert not any(p['engine']['switches'].values()) and p['engine']['time_convention'] == 'start'
     assert {k: (t['path'], t['sha256']) for k, t in p['tables'].items()} == {
@@ -199,7 +199,8 @@ def test_other_channel_counts_are_refused(site):
     assert r['status'] == 'refused' and '96 channels, not 192 or 48' in r['reason'], r
 
 
-@pytest.mark.parametrize('case', ['lookup fails', 'record 31 h away', 'other time convention', 'engine not pinned', 'guard off', 'no XY table'])
+@pytest.mark.parametrize('case', ['lookup fails', 'record 31 h away', 'other time convention', 'engine not pinned', 'guard off',
+                                  'zeros not flagged', 'no XY table'])
 def test_what_every_subband_shares_refuses_the_hour(site, monkeypatch, case):
     site.sets('41MHz', 358)
     site.sets('50MHz', 358)
@@ -216,11 +217,14 @@ def test_what_every_subband_shares_refuses_the_hour(site, monkeypatch, case):
         kw['engine'] = 'gsi'
     elif case == 'guard off':
         monkeypatch.setitem(ES.PEEL, 'guard_uvmask', False)
+    elif case == 'zeros not flagged':
+        monkeypatch.delitem(ES.PEEL, 'flag_zero')
     else:
         shutil.rmtree(site.tables['xy'])
     got = site.plan(**kw)
     want = {'lookup fails': 'did not answer', 'record 31 h away': '31.0 h from the hour', 'other time convention': 'made with the middle',
-            'engine not pinned': 'not pinned', 'guard off': 'guard_uvmask is not on', 'no XY table': 'is not a directory'}[case]
+            'engine not pinned': 'not pinned', 'guard off': 'guard_uvmask is not on',
+            'zeros not flagged': 'flag_zero is not on', 'no XY table': 'is not a directory'}[case]
     assert [r['status'] for r in got.values()] == ['refused'] * 2 and all(want in r['reason'] for r in got.values()), got
     assert os.listdir(os.path.dirname(site.night())) == ['night_plan.json']
 

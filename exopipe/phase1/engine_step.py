@@ -86,6 +86,9 @@ def check_checkout(path, commit, what):
 
 def check_settings(plan):
     """Refuses what the engine would not do as the plan says."""
+    off = [k for k in engine_settings.MUST_BE_ON if plan['engine']['peel'].get(k) is not True]
+    if off:
+        raise SubbandRefusal(f'peel setting {", ".join(off)} is not on in the plan: the engine must not start', step=STEP)
     on = [k for k, v in plan['engine']['switches'].items() if v]
     if on:
         raise SubbandRefusal(f'{", ".join(on)} is switched on in the plan; the engine step cannot switch it on yet', step=STEP)
