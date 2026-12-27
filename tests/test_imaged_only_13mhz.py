@@ -237,7 +237,7 @@ def _worker(task):
     out = []
     for name, targets in task['targets_by_sample']:
         for t in targets:
-            os.makedirs(os.path.join(task['samples_dir'], name, t[0]), exist_ok=True)
+            os.makedirs(os.path.join(task['samples_dir'], name, t[0]))         # an error when two targets share a folder
             open(os.path.join(task['samples_dir'], name, t[0], 'cutout.fits'), 'w').close()
             if t[0] != 'set':                                               # below 30 deg: no measurement
                 out += [(name, t[0], {'Target': t[0], 'Category': c, 'Interval': i, 'I_Src_Jy': 1.0})
@@ -245,39 +245,101 @@ def _worker(task):
     return task['band_label'], out[::-1]
 
 
-def _measure(monkeypatch, tmp_path, lists, dewarped=True):
+SLOTS = ('20261226_043917', '20261226_044914', '20261226_045916')
+HOUR = [(s, 'deep', f'{SB}-{s}-{t}-3591s-Robust-{r}-20261226_050416-image')
+        for s, t, r in (('I', 'Taper', '0.75'), ('I', 'Taper', '0'), ('I', 'NoTaper', '0.75'), ('I', 'NoTaper', '0'), ('V', 'Taper', '0'))]
+TENMIN = [(s, '10min', f'{SB}-{s}-Taper-602s-Robust-0-{t}-image') for s in 'IV' for t in SLOTS]
+ENDS = ('.fits', '.pbcorr.fits', '_dewarped.fits', '.pbcorr_dewarped.fits')
+
+
+def _images(run, write=lambda path: open(path, 'w').close(), but=()):
+    """The 44 images of a subband that Phase 2 leaves for an hour with three 10-minute intervals, by their standard names"""
+    for stokes, kind, name in HOUR + TENMIN:
+        d = os.path.join(run, SB, stokes, kind)
+        os.makedirs(d, exist_ok=True)
+        for end in ENDS:
+            if name + end not in but:
+                write(os.path.join(d, name + end))
+
+
+def _measure(monkeypatch, tmp_path, lists, but=(), write=None):
+    from astropy.coordinates import SkyCoord
     from exopipe.phase2 import phase2_controller as PC
     files = []
     for name, rows in lists.items():
         files.append(str(tmp_path / f'{name}.csv'))
         with open(files[-1], 'w') as f:
-            f.write('common_name,ra_current,dec_current\n' + ''.join(f'{t},10.0,40.0\n' for t in rows))
-    os.makedirs(str(tmp_path / 'run' / SB / 'I' / 'deep'))
-    if dewarped:
-        open(str(tmp_path / 'run' / SB / 'I' / 'deep' / 'x_dewarped.fits'), 'w').close()
-    monkeypatch.setattr(PC, '_photometry_worker', _worker)
-    monkeypatch.setattr(PC, '_solar_system_targets', lambda wd, sbs, lg: [('Jupiter', None, 'IV', [])])
+            f.write('common_name,ra_current,dec_current\n' + ''.join(f'{t},{10 + k}.0,40.0\n' for k, t in enumerate(rows)))
+    if write:                                                               # real images: the real measurement
+        _images(str(tmp_path / 'run'), write, but)
+        monkeypatch.setattr(PC, '_solar_system_targets', lambda wd, sbs, lg: [])
+    else:
+        _images(str(tmp_path / 'run'), but=but)
+        monkeypatch.setattr(PC, '_photometry_worker', _worker)
+        monkeypatch.setattr(PC, '_solar_system_targets', lambda wd, sbs, lg: [('Jupiter', SkyCoord(80, 20, unit='deg'), 'IV', [])])
     PC.measure_imaged_only(str(tmp_path / 'run'), [SB], types.SimpleNamespace(targets=files, workers=3), PC.logger)
     return WB._csv(str(tmp_path / 'run' / SB / f'photometry_{SB}.csv'))
 
 
 def test_one_table_and_no_small_files(monkeypatch, tmp_path):
-    rows = _measure(monkeypatch, tmp_path, {'HWJ': ['b', 'a', 'set'], '10pc': ['a', 'c']})
-    assert [(r['Sample'], r['Target'], r['Interval']) for r in rows] == [
-        (s, t, i) for s, t in (('HWJ', 'b'), ('HWJ', 'a'), ('10pc', 'a'), ('10pc', 'c'), ('SolarSystem', 'Jupiter'))
+    rows = _measure(monkeypatch, tmp_path, {'HWJ': ['b', 'a', 'set'], '10pc': ['a', 'c', 'a']})          # one name, two stars
+    assert [(r['Sample'], r['Target'], float(r['RA_deg']), float(r['Dec_deg']), r['Interval']) for r in rows] == [
+        (s, t, ra, dec, i) for s, t, ra, dec in (('HWJ', 'b', 10, 40), ('HWJ', 'a', 11, 40), ('10pc', 'a', 10, 40), ('10pc', 'c', 11, 40),
+                                                 ('10pc', 'a', 12, 40), ('SolarSystem', 'Jupiter', 80, 20))
         for i in ('', 't0001', 't0002')]
-    left = [os.path.relpath(os.path.join(d, f), str(tmp_path / 'run')) for d, _, fs in os.walk(str(tmp_path / 'run')) for f in fs]
-    assert left == [f'{SB}/photometry_{SB}.csv', f'{SB}/I/deep/x_dewarped.fits'], left
+    left = [f for _, _, fs in os.walk(str(tmp_path / 'run')) for f in fs if not f.endswith('.fits')]
+    assert left == [f'photometry_{SB}.csv'], left
+    left = [f for _, _, fs in os.walk(str(tmp_path / 'run')) for f in fs if f.endswith('.fits')]
+    assert sorted(left) == sorted(n + e for _, _, n in HOUR + TENMIN for e in ENDS)
 
 
-@pytest.mark.parametrize('lists,why', [({'HWJ': ['a'], 'empty': []}, 'no target could be read from'),
-                                       ({'HWJ': ['a']}, 'none of 2 targets was measured'),
-                                       ({'HWJ': ['a']}, '13MHz was not dewarped')])
-def test_a_measurement_without_targets_or_rows_is_an_error(monkeypatch, tmp_path, lists, why):
+def _value(path):
+    """One value per image, each different: in Jy/beam, 10-minute images by their place in the hour"""
+    name = os.path.basename(path)
+    end = next(k for k, e in enumerate(ENDS[::-1]) if name.endswith(e))     # 0: beam-corrected and dewarped
+    hour = {n: v for (_, _, n), v in zip(HOUR, (5.0, 3.0, 7.0, 9.0, 0.5))}
+    ten = {n: (3.1 if s == 'I' else 0.6) + 0.1 * k for k, t in enumerate(SLOTS) for s, _, n in TENMIN if s == n[6] and t in n}
+    return {**hour, **ten}[name[:-len(ENDS[::-1][end])]] + 100.0 * end
+
+
+def _write(path):
+    """An image of 8 deg around the target: its value everywhere, plus 1 mJy/beam of noise"""
+    import numpy as np
+    from astropy.io import fits
+    n = 101
+    h = fits.PrimaryHDU((_value(path) + np.random.RandomState(1).normal(0, 1e-3, (1, 1, n, n))).astype('f4'))
+    for k, (ctype, val, pix, step) in enumerate((('RA---SIN', 10.0, 51.0, -0.0767), ('DEC--SIN', 40.0, 51.0, 0.0767),
+                                                 ('FREQ', 15.68e6, 1.0, 4.6e6), ('STOKES', 1.0, 1.0, 1.0)), 1):
+        h.header.update({f'CTYPE{k}': ctype, f'CRVAL{k}': val, f'CRPIX{k}': pix, f'CDELT{k}': step})
+    slot = next((t for t in SLOTS if t in path), '20261226_043420')
+    h.header['DATE-OBS'] = f'2026-12-26T{slot[9:11]}:{slot[11:13]}:{slot[13:]}'
+    h.header.update({'DURATION': 602.0 if '-602s-' in path else 3591.0, 'BMAJ': 0.6, 'BMIN': 0.5, 'BPA': 0.0, 'BUNIT': 'Jy/beam'})
+    h.writeto(path)
+
+
+@pytest.mark.parametrize('but,slots', [((), SLOTS), ((TENMIN[4][2] + ENDS[3],), (SLOTS[0], SLOTS[2]))])
+def test_the_real_measurement_finds_the_images_of_today(monkeypatch, tmp_path, caplog, but, slots):
+    """No stand-in: the images by the names Phase 2 gives them, each with its own value (on the real hour LST 03h 2026-12-26
+    none of 392 targets was measured, since the measurement knew only the names of before the file name standard). The hour's
+    Robust -0.75 image in Stokes I; a 10-minute image in Stokes I minus the hour's Robust 0 image; both beam-corrected"""
+    rows = _measure(monkeypatch, tmp_path, {'HWJ': ['up']}, but=but, write=_write)          # RA 10 deg, Dec 40 deg: above 30 deg
+    assert [(r['Category'], r['Interval']) for r in rows] == [('deep', '')] + [('10min', s) for s in slots], rows
+    want = [(5.0, 0.5)] + [(0.1 + 0.1 * SLOTS.index(s), 0.6 + 0.1 * SLOTS.index(s)) for s in slots]
+    for r, (i, v) in zip(rows, want):
+        assert abs(float(r['I_Src_Jy']) - i) < 0.01 and abs(float(r['V_Src_Jy']) - v) < 0.01, (r, i, v)
+        assert r['Freq_Label'] == SB and abs(float(r['Freq_MHz']) - 15.68) < 1e-6 and float(r['Elevation_deg']) > 30, r
+    assert ('3 dewarped 10-minute images in Stokes I, 2 in V' in caplog.text) == bool(but), caplog.text[-500:]
+
+
+@pytest.mark.parametrize('lists,but,why', [
+    ({'HWJ': ['a'], 'empty': []}, (), 'no target could be read from'), ({'HWJ': ['a']}, (), 'none of 2 targets was measured')] + [
+    ({'HWJ': ['a']}, (HOUR[k][2] + ENDS[3],), f'13MHz was not dewarped: 0 beam-corrected hour images in Stokes {s}, Robust {r}')
+    for k, s, r in ((0, 'I', '0.75'), (1, 'I', '0'), (4, 'V', '0'))])
+def test_a_measurement_without_targets_images_or_rows_is_an_error(monkeypatch, tmp_path, lists, but, why):
     if 'none of' in why:
         monkeypatch.setitem(globals(), '_worker', _nothing)
     with pytest.raises(RuntimeError, match=why):
-        _measure(monkeypatch, tmp_path, lists, dewarped='not dewarped' not in why)
+        _measure(monkeypatch, tmp_path, lists, but=but)
     assert not os.path.exists(str(tmp_path / 'run' / SB / f'photometry_{SB}.csv'))
 
 

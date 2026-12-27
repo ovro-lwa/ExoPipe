@@ -37,6 +37,7 @@ import sys
 import tempfile
 import subprocess
 import glob
+import re
 import shutil
 import logging
 import time
@@ -533,7 +534,8 @@ def _photometry_worker(task):
                         deep_v_path=task['explicit_v'],
                         freq_label=band_label,
                         snapshots_10min_explicit=task.get('snapshots_10min'),
-                        deep_i_sub_ref=task.get('deep_i_sub_ref')
+                        deep_i_sub_ref=task.get('deep_i_sub_ref'),
+                        diff_pbcorr=task.get('diff_pbcorr', False)
                     )
                 else:
                     summary = cutout.process_target(
@@ -619,11 +621,33 @@ def _solar_system_targets(work_dir, subband_list, logger):
     return ss_targets
 
 
+def _dewarped_images(work_dir, sb, logger):
+    """The dewarped, beam-corrected, tapered images of a subband, by their standard names, as entries of a task of
+    _photometry_worker: the hour's in Stokes I (Robust -0.75 to measure, Robust 0 to subtract) and V, and the 10-minute pairs.
+    process_target finds a subband's images itself only by the names of before the file name standard."""
+    def found(stokes, kind, robust):
+        return sorted(glob.glob(os.path.join(work_dir, sb, stokes, kind,
+                                             f'{sb}-{stokes}-Taper-*-Robust-{robust}-*-image.pbcorr_dewarped.fits')))
+    out = {}
+    for key, stokes, robust in (('explicit_i', 'I', '0.75'), ('explicit_v', 'V', '0'), ('deep_i_sub_ref', 'I', '0')):
+        hits = found(stokes, 'deep', robust)
+        if len(hits) != 1:
+            raise RuntimeError(f'{sb} was not dewarped: {len(hits)} beam-corrected hour images in Stokes {stokes}, '
+                               f'Robust {robust}, not one')
+        out[key] = hits[0]
+    i, v = ({re.search(r'(\d{8}_\d{6})-image', os.path.basename(f)).group(1): f for f in found(s, '10min', '0')} for s in 'IV')
+    if set(i) != set(v) or not i:
+        logger.warning(f"  {sb}: {len(i)} dewarped 10-minute images in Stokes I, {len(v)} in V; those with both are measured")
+    return dict(out, snapshots_10min=[(i[t], v[t], t) for t in sorted(set(i) & set(v))], diff_pbcorr=True)
+
+
 def measure_imaged_only(work_dir, subbands, args, logger):
     """The photometry of subbands that have no Master (imaged_subbands.IMAGED_ONLY), which Phase 3 therefore cannot measure:
     the targets of args.targets and the solar system bodies, by the measurement of run_all_photometry (the hour image; the
-    10-minute images, in Stokes I minus the hour image). One table per subband, <work_dir>/<subband>/photometry_<subband>.csv, one
-    row per target and image. The cutouts and plots (about 2,600 small files) go to a temporary folder and are not kept."""
+    10-minute images, in Stokes I minus the hour image; all of them beam-corrected). One table per subband,
+    <work_dir>/<subband>/photometry_<subband>.csv, one row per target and image. The cutouts and plots (about 2,600 small files)
+    go to a temporary folder and are not kept. A target goes by its place in the lists, since 10pc.csv has one name for
+    several stars; the table has its position."""
     import pandas as pd
     from exopipe.phase3.lib.photometry import cutout
     logger.info(f"\nPHOTOMETRY of {', '.join(subbands)}, which Phase 3 does not measure (no Master)")
@@ -632,23 +656,22 @@ def measure_imaged_only(work_dir, subbands, args, logger):
         if not targets:
             raise RuntimeError(f'no target could be read from {f}')
     for sb in subbands:
-        if not glob.glob(os.path.join(work_dir, sb, 'I', 'deep', '*_dewarped.fits')):
-            raise RuntimeError(f'{sb} was not dewarped')
+        images = _dewarped_images(work_dir, sb, logger)
         bodies = _solar_system_targets(work_dir, [sb], logger) or []
         jobs = [(name, t) for name, targets in samples + [('SolarSystem', bodies)] for t in targets]
         n = max(1, min(args.workers, 8, len(jobs)))
         with tempfile.TemporaryDirectory(prefix='photometry_', dir=work_dir) as tmp, ProcessPoolExecutor(max_workers=n) as pool:
-            tasks = [{'band_label': sb, 'sb_dir': os.path.join(work_dir, sb), 'run_dir': work_dir,
-                      'targets_by_sample': [(name, [t]) for name, t in jobs[k::n]],
+            tasks = [{**images, 'band_label': sb, 'run_dir': work_dir,
+                      'targets_by_sample': [(str(j), [jobs[j][1]]) for j in range(k, len(jobs), n)],
                       'samples_dir': os.path.join(tmp, 'samples'), 'detections_dir': os.path.join(tmp, 'detections')} for k in range(n)]
-            rows = [dict(Sample=name, **row) for _, found in pool.map(_photometry_worker, tasks) for name, _, row in found]
-        if not rows:
+            found = [(int(j), row) for _, part in pool.map(_photometry_worker, tasks) for j, _, row in part]
+        if not found:
             raise RuntimeError(f'{sb}: none of {len(jobs)} targets was measured')
-        order = {(name, t[0]): k for k, (name, t) in enumerate(jobs)}
-        rows.sort(key=lambda r: (order[r['Sample'], r['Target']], r['Category'] != 'deep', str(r['Interval'])))
+        found.sort(key=lambda f: (f[0], f[1]['Category'] != 'deep', str(f[1]['Interval'])))
+        rows = [dict(Sample=jobs[j][0], RA_deg=jobs[j][1][1].ra.deg, Dec_deg=jobs[j][1][1].dec.deg, **row) for j, row in found]
         path = os.path.join(work_dir, sb, f'photometry_{sb}.csv')
         pd.DataFrame(rows).to_csv(path, index=False)
-        logger.info(f"  {sb}: {len(rows)} measurements of {len({(r['Sample'], r['Target']) for r in rows})} targets in {path}")
+        logger.info(f"  {sb}: {len(rows)} measurements of {len({j for j, _ in found})} targets in {path}")
 
 
 def run_all_photometry(work_dir, subband_list, args, logger):

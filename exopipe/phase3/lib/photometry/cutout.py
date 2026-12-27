@@ -575,7 +575,7 @@ def find_image_pairs(run_dir, fallback_dir=None):
 def process_target(run_dir, target_name, coord, sample_name, base_out_dir, detections_dir,
                    fallback_dir=None, detection_stokes='IV', confusing_sources=None,
                    deep_i_path=None, deep_v_path=None, freq_mhz=None, freq_label=None,
-                   snapshots_10min_explicit=None, deep_i_sub_ref=None):
+                   snapshots_10min_explicit=None, deep_i_sub_ref=None, diff_pbcorr=False):
     """
     Extract cutouts for a target from deep and 10min images.
     
@@ -602,6 +602,8 @@ def process_target(run_dir, target_name, coord, sample_name, base_out_dir, detec
                     tuples for 10min snapshots when using explicit paths (wideband).
         deep_i_sub_ref: Optional explicit path to Robust-0 non-PBcorr deep I
                     for subtraction reference (wideband). If None, found by find_all_images.
+        diff_pbcorr: True: the 10min Stokes I difference is made of beam-corrected images
+                    (deep_i_sub_ref is then one too); False: of uncorrected ones.
     """
     if deep_i_path and deep_v_path:
         img_info = {
@@ -928,7 +930,7 @@ def process_target(run_dir, target_name, coord, sample_name, base_out_dir, detec
                 # Try non-PBcorr dewarped version of the 10min I image
                 # by swapping .pbcorr_dewarped.fits -> _dewarped.fits
                 i_sub_path = i_snap_path
-                if ".pbcorr_dewarped.fits" in i_snap_path:
+                if ".pbcorr_dewarped.fits" in i_snap_path and not diff_pbcorr:
                     candidate = i_snap_path.replace(".pbcorr_dewarped.fits",
                                                      "_dewarped.fits")
                     if os.path.exists(candidate):
