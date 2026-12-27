@@ -53,7 +53,8 @@ whether the term was used.  The structure function of dT (pairwise mean squared 
 each antenna's hour mean) is converted to phase at REFERENCE_FREQ_HZ, binned logarithmically from BIN_MIN_M to BIN_MAX_M (bin
 medians) and fitted with D(r) = (r / r_diff)^beta + N (log space, Mevius et al. 2016 Eq. 6).  QUALITY FIGURE (Gregg, decision 1
 changed: "I want the fitted slope, i.e., a measurement across the band including any deviations from a power-law"): r_diff at
-60 MHz and 150 MHz from the FITTED beta with formal and jackknife errors, the measured D(1 km, 60 MHz) beside it (interpolated between bins, never
+60 MHz and, by the same power law, at 23, 46 and 73 MHz (QUOTED_FREQS_HZ, Gregg 2026-12-27: "at representative frequencies in our
+band", no longer at 150 MHz; SCALE_DEFINITION) from the FITTED beta with formal and jackknife errors, the measured D(1 km, 60 MHz) beside it (interpolated between bins, never
 extrapolated), and the binned measured D(r) per source and per subband with the fit residuals; r_diff with beta fixed at
 FIXED_BETA is a secondary column.  The fitted beta depends on the noise floor N and on the baselines the fit used, so each
 fit records its baseline range (fit_r_min_m, fit_r_max_m), N and N / D(1 km); D(1 km) - N is given beside D(1 km).  Slant values map to vertical with a single layer at LAYER_HEIGHT_M.  The combined value of
@@ -67,8 +68,8 @@ fitted dT series (the joint fit across subbands is not redone), and a combined d
 delete-one values; jackknife_delete_one lists the values.  WIDENED JACKKNIFE (Gregg 2026-12-08, ledger
 R-GREGG-20261208-DIFFRACTIVE-DEFAULTS-NU3-OFF-HOURLY-TERMS-WIDENED-JK-6H): an hour's six blocks are not independent, and
 the raw jackknife of D(1 km) covers the true value in 62% of the calibration's synthetic hours where one sigma should cover
-68%.  D(1 km), beta and r_diff (60 and 150 MHz) therefore also carry their raw jackknife times a FIXED factor, each
-quantity its own (JACKKNIFE_WIDENING_D1KM, _BETA, _RDIFF_60MHZ, _RDIFF_150MHZ; keys and columns
+68%.  D(1 km), beta and r_diff (at each frequency) therefore also carry their raw jackknife times a FIXED factor, each
+quantity its own (JACKKNIFE_WIDENING_D1KM, _BETA, _RDIFF_60MHZ, _RDIFF_QUOTED; keys and columns
 ..._err_widened_jackknife...), calibrated on synthetic von Karman screens (JACKKNIFE_CALIBRATION names the result file
 and its checksum; tests/calibrate_diffractive_scale_jackknife.py makes it).  The raw jackknife and the formal error stay in
 their own columns, and every record names the factors and the calibration.  THE CALIBRATION COVERS one source at the
@@ -147,8 +148,9 @@ the measured values stay empty, so a limit is never averaged or ranked as a meas
 exceeds LIMIT_BESIDE_ABOVE_ERROR of the value has the limit beside it (limit_beside_value in the headline, the same columns).  Like the measured value it is about the
 phase that changes within the hour.  Its test on synthetic hours is tests/calibrate_diffractive_scale_limit.py (LIMIT_CALIBRATION).
 EXTRAPOLATED: a scale longer than the array (BIN_MAX_M), measured or a limit, is a power law carried beyond the baselines;
-r_diff_60MHz_extrapolated and r_diff_150MHz_extrapolated say so in the headline, and every scale of the source and night tables
-has its own column ..._extrapolated.
+r_diff_<f>MHz_extrapolated says so in the headline for each frequency, and every scale of the source and night tables
+has its own column ..._extrapolated.  This is about the baselines; that the value at 23 MHz lies outside the BAND of a fit above
+40 MHz is in SCALE_DEFINITION (scale_definition of every record and of the CSV files' provenance), with no mark or gate of its own.
 LOW-BAND EXCESS (Gregg 2026-12-22; _low_band_excess): per source, the structure function at the baseline bin nearest
 LOW_BAND_EXCESS_AT_M scaled to 60 MHz by (nu / 60 MHz)^2, its median over 18-32 MHz divided by its median over 36-50 MHz; the
 hour's is that of the first source of the headline, with the source's and Jupiter's elevation.  About 1 for turbulence alone.
@@ -226,7 +228,7 @@ import warnings
 
 import numpy as np
 
-STEP_VERSION = "diffractive_scale 1.9 (2026-12-26)"    # 1.9: an hour with bad subbands is measured from its good ones (_good_subbands_fit)
+STEP_VERSION = "diffractive_scale 1.10 (2026-12-27)"   # 1.10: r_diff at 23, 46 and 73 MHz beside 60 MHz (QUOTED_FREQS_HZ), no longer at 150 MHz
 # The reduction has its own version: a change to the fit alone leaves the reduced products the same product.  1.2 adds ONE
 # array, hour_mean_phasor (reduced schema 2); every array of schema 1 is unchanged, bit for bit (checked array by array on
 # the 30 real band-hours of LST 01h and 03h, 2024-12-22).  Products of 1.0 (schema 1) still give the hourly values.
@@ -235,7 +237,9 @@ REDUCE_STEP_VERSION = "diffractive_scale 1.2 (2026-12-08)"
 INSTRUMENT_TERMS = {False: 'once per hour', True: 'per 10-minute block'}
 REDUCED_SCHEMA = 2                   # 2: hour_mean_phasor added (what the 6-hour window needs)
 REDUCED_SCHEMAS_READ = (1, 2)        # schema 1 has no hour means: hourly values only, the 6-hour value is 'not available'
-RECORD_SCHEMA = 9                    # 9: per source good_above_40MHz, per source and subband longest_bin_m; combined_good_above_40MHz;
+RECORD_SCHEMA = 10                   # 10: every r_diff_150MHz_... key and column is gone; in its place r_diff_23MHz_..., r_diff_46MHz_... and
+#                                      r_diff_73MHz_... (QUOTED_FREQS_HZ); scale_definition.  Every other key of schema 9 is unchanged
+#                                      9: per source good_above_40MHz, per source and subband longest_bin_m; combined_good_above_40MHz;
 #                                      in headline left_out_reasons and limit_beside_value; outer_antennas_missing; status has a new
 #                                      value, 'measured, bad subbands left out', in the place of a limit or a 'no measurement'.  Every other key of schema 8 is
 #                                      unchanged
@@ -251,8 +255,7 @@ REFUSED_EXIT_CODE = 3
 
 # ---- the design's values (approved 2026-12-08); tests/test_ruled_config.py pins them ------------------------------------------
 K_RAD_HZ_PER_TECU = 8.448e9          # dispersive phase constant: phase = -K TEC / nu (rad, TECU, Hz); 8067 deg per TECU at 60 MHz
-REFERENCE_FREQ_HZ = 60.0e6           # the reference frequency of D and r_diff (design 4.6)
-COMPARISON_FREQ_HZ = 150.0e6         # r_diff also quoted here, for comparison with Mevius et al. 2016 (design 4.6)
+REFERENCE_FREQ_HZ = 60.0e6           # the reference frequency of D and of the fit (design 4.6)
 FIXED_BETA = 1.89                    # the secondary r_diff column's slope (Mevius et al. 2016 Sec. 5.1; design 4.6)
 LAYER_HEIGHT_M = 300.0e3             # single thin layer for the slant-to-vertical mapping (design 4.4)
 MIN_SOLVED_FRACTION = 0.9            # a source enters when solved in >= 90% of the hour's snapshots, in every subband (design 4.5)
@@ -263,10 +266,37 @@ BIN_MIN_M = 10.0                     # logarithmic bins of baseline length, 10 m
 BIN_MAX_M = 2400.0
 D_AT_M = 1000.0                      # D is quoted at 1 km (design 4.4)
 _DESIGN = ('R-GREGG-20261208-DIFFRACTIVE-SCALE-DECISIONS-PROCEED',)
-_DESIGN_VALUES = ('K_RAD_HZ_PER_TECU', 'REFERENCE_FREQ_HZ', 'COMPARISON_FREQ_HZ', 'FIXED_BETA', 'LAYER_HEIGHT_M',
+_DESIGN_VALUES = ('K_RAD_HZ_PER_TECU', 'REFERENCE_FREQ_HZ', 'FIXED_BETA', 'LAYER_HEIGHT_M',
                   'MIN_SOLVED_FRACTION', 'ALPHA_EXPECTED', 'ALPHA_TOLERANCE', 'THIRD_ORDER_BELOW_HZ', 'BIN_MIN_M', 'BIN_MAX_M',
                   'D_AT_M')
 RULED = {'diffractive_scale.' + k: _DESIGN for k in _DESIGN_VALUES}
+# The frequencies r_diff is quoted at (Gregg 2026-12-27: "I don't want it at 150 MHz! I want it at representative frequencies in our
+# band!  20, 50 and 80 MHz (or something similar like 23, 46 and 73 MHz)?").  They take the place of 150 MHz, which was the design's.
+# Reference frequencies at which the fitted power law is evaluated, to the hertz: not subbands and not the subbands' centers.
+QUOTED_FREQS_HZ = (23.0e6, 46.0e6, 73.0e6)
+RULED['diffractive_scale.QUOTED_FREQS_HZ'] = ('R-GREGG-20261227-REVIEW-OF-DEEP-IMAGING-DOCUMENT',)
+
+
+def scales_at(freqs_hz):
+    """{the name of r_diff at that frequency in keys and columns, 'r_diff_60MHz': the frequency in Hz}."""
+    return {f'r_diff_{f / 1e6:.0f}MHz': f for f in freqs_hz}
+
+
+QUOTED_SCALES = scales_at(QUOTED_FREQS_HZ)
+SCALES = scales_at((REFERENCE_FREQ_HZ,) + QUOTED_FREQS_HZ)          # every r_diff of a fit: at the fit's own frequency and the quoted ones
+
+
+def scales_of(settings):
+    """SCALES of an hour record, from its settings: up to record schema 9 it gives r_diff at 60 MHz and one comparison frequency."""
+    return scales_at([settings['REFERENCE_FREQ_HZ'], *(settings.get('QUOTED_FREQS_HZ') or [settings['COMPARISON_FREQ_HZ']])])
+
+
+SCALE_DEFINITION = (
+    f'r_diff_<f>MHz_...: the diffractive scale at f = {", ".join(f"{f / 1e6:.1f}" for f in sorted(SCALES.values()))} MHz.  D(r) is fitted '
+    f'at {REFERENCE_FREQ_HZ / 1e6:.0f} MHz; at any other f the value is that power law evaluated there, r_diff(60 MHz) x (f / 60 MHz)^(2 / beta), and a '
+    'lower limit is r_diff(60 MHz) x (f / 60 MHz)^(2 / its slope), empty where D(1 km) at f may exceed 1 rad^2 (the scale may then be '
+    'below 1 km).  In the fits above 40 MHz (the headline, the columns with _above40MHz, _censored and _goodSubbands, and every lower '
+    'limit) 23 MHz lies below all subbands of the fit: the value at 23 MHz is carried outside the band it was fitted in')
 
 # ---- Gregg's rulings of 2026-12-08 on the errors and the 6-hour window ---------------------------------------------------------
 _DEFAULTS_RULING = ('R-GREGG-20261208-DIFFRACTIVE-DEFAULTS-NU3-OFF-HOURLY-TERMS-WIDENED-JK-6H',)
@@ -287,11 +317,11 @@ _DEFAULTS_RULING = ('R-GREGG-20261208-DIFFRACTIVE-DEFAULTS-NU3-OFF-HOURLY-TERMS-
 JACKKNIFE_WIDENING_D1KM = 1.16
 JACKKNIFE_WIDENING_BETA = 1.11
 JACKKNIFE_WIDENING_RDIFF_60MHZ = 1.13
-JACKKNIFE_WIDENING_RDIFF_150MHZ = 1.13
+JACKKNIFE_WIDENING_RDIFF_QUOTED = (1.13, 1.13, 1.13)       # at QUOTED_FREQS_HZ, in their order
 JACKKNIFE_WIDENING = {'D1km_60MHz': JACKKNIFE_WIDENING_D1KM, 'beta': JACKKNIFE_WIDENING_BETA,
-                      'r_diff_60MHz': JACKKNIFE_WIDENING_RDIFF_60MHZ, 'r_diff_150MHz': JACKKNIFE_WIDENING_RDIFF_150MHZ}
+                      'r_diff_60MHz': JACKKNIFE_WIDENING_RDIFF_60MHZ, **dict(zip(QUOTED_SCALES, JACKKNIFE_WIDENING_RDIFF_QUOTED))}
 JACKKNIFE_CALIBRATION = {
-    'id': 'diffractive-scale jackknife widening of D(1 km), beta and r_diff, synthetic von Karman screens, 2026-12-09',
+    'id': 'diffractive-scale jackknife widening of D(1 km), beta and r_diff at 60, 23, 46 and 73 MHz, synthetic von Karman screens, 2026-12-27',
     'file': 'tests/fixtures/diffractive_scale_jackknife_calibration.json',
     'sha256': 'faa92ba82be9968cc46a6ad032e64c7bf8a2ae8ea05cfdbc698470917a7f2dcc'}
 JACKKNIFE_CALIBRATION_COVERS = (
@@ -303,7 +333,7 @@ JACKKNIFE_CALIBRATION_COVERS = (
 # headline; in the manner of Mevius et al. 2016, Sec. 2 and 4).  See analyze_window.
 WINDOW_HOURS = 6
 RULED.update({'diffractive_scale.' + k: _DEFAULTS_RULING for k in (
-    'JACKKNIFE_WIDENING_D1KM', 'JACKKNIFE_WIDENING_BETA', 'JACKKNIFE_WIDENING_RDIFF_60MHZ', 'JACKKNIFE_WIDENING_RDIFF_150MHZ',
+    'JACKKNIFE_WIDENING_D1KM', 'JACKKNIFE_WIDENING_BETA', 'JACKKNIFE_WIDENING_RDIFF_60MHZ', 'JACKKNIFE_WIDENING_RDIFF_QUOTED',
     'WINDOW_HOURS')})
 
 # ---- Gregg's approval of 2026-12-22: the headline, the censored hours, the low-band excess (design PEEL_QA_IN_V2 3.1, 3.3, 3.4) -
@@ -456,13 +486,13 @@ def _refuse(msg):
 
 def _settings(fit=False):
     """Every value the products depend on, recorded in each product (fit=True: the fit's products, with the fit's own
-    settings; the reduced product records the list it has had since 1.0)."""
+    settings; the reduced product records the list it has had since 1.0, less the 150 MHz that no reduction ever used)."""
     names = list(_DESIGN_VALUES) + [
         'EARTH_RADIUS_M', 'N_LOG_BINS', 'N_ANGLE_BINS', 'MIN_PAIRS_PER_BIN', 'MIN_ANTENNA_FRACTION', 'POWER_ITERATIONS',
         'TIME_MATCH_TOLERANCE_S', 'TEC_GRID_HALF_RANGE_MTECU', 'TEC_GRID_STEP_MTECU', 'NEWTON_ITERATIONS', 'CURVATURE_FLOOR']
     if fit:
-        names += ['THIRD_ORDER_MIN_SUBBANDS', 'SECOND_FIT_ABOVE_HZ', 'JACKKNIFE_WIDENING_D1KM', 'JACKKNIFE_WIDENING_BETA',
-                  'JACKKNIFE_WIDENING_RDIFF_60MHZ', 'JACKKNIFE_WIDENING_RDIFF_150MHZ', 'JACKKNIFE_CALIBRATION',
+        names += ['QUOTED_FREQS_HZ', 'THIRD_ORDER_MIN_SUBBANDS', 'SECOND_FIT_ABOVE_HZ', 'JACKKNIFE_WIDENING_D1KM', 'JACKKNIFE_WIDENING_BETA',
+                  'JACKKNIFE_WIDENING_RDIFF_60MHZ', 'JACKKNIFE_WIDENING_RDIFF_QUOTED', 'JACKKNIFE_CALIBRATION',
                   'WINDOW_HOURS', 'WINDOW_MAX_GAP_S', 'WINDOW_MIN_SUBBANDS', 'REFIT_MIN_SUBBANDS', 'CENSORED_CALIBRATION',
                   'MAX_BAD_SUBBANDS', 'REFIT_MIN_SUBBANDS_NO_OUTER', 'GOOD_SUBBANDS_CHECK', 'LIMIT_BESIDE_ABOVE_ERROR',
                   'LOW_BAND_EXCESS_AT_M', 'LOW_BAND_EXCESS_LOW', 'LOW_BAND_EXCESS_REFERENCE', 'LIMIT_CONFIDENCE', 'LIMIT_SIGMAS',
@@ -1765,12 +1795,12 @@ def _lower_limit(sub, per, dphi, r, block, m2, el, used_t, grid):
 
 
 def _limit_scales(d1):
-    """r_diff at 60 and 150 MHz (m) that an upper bound d1 (rad^2 at 60 MHz) on D(1 km) allows at least; None where d1 at that
+    """r_diff at the frequencies of SCALES (m) that an upper bound d1 (rad^2 at 60 MHz) on D(1 km) allows at least; None where d1 at that
     frequency is above 1 rad^2: the scale is then below 1 km, and the smallest one would follow from the shallowest slope."""
     out = {}
-    for f, key in ((REFERENCE_FREQ_HZ, 'r_diff_60MHz_lower_m'), (COMPARISON_FREQ_HZ, 'r_diff_150MHz_lower_m')):
+    for q, f in SCALES.items():
         d = d1 * (REFERENCE_FREQ_HZ / f) ** 2
-        out[key] = D_AT_M * d ** (-1.0 / LIMIT_SLOPE) if d <= 1.0 else None
+        out[f'{q}_lower_m'] = D_AT_M * d ** (-1.0 / LIMIT_SLOPE) if d <= 1.0 else None
     return out
 
 
@@ -1998,8 +2028,6 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
     bins2 = _source_curve_D60(np.nan_to_num(tf['dT']), vT, use, r, th=th, angle_bins=True)
     fita = fit_power_law([b['r_med'] for b in bins2], [b['D'] for b in bins2], th=[math.radians(b['th_med']) for b in bins2])
     rb60, _ = rdiff_at(fitb, REFERENCE_FREQ_HZ) if fitb.get('ok') else (float('nan'), None)
-    rb60v, _ = rdiff_at(fitb, REFERENCE_FREQ_HZ, m2) if fitb.get('ok') else (float('nan'), None)
-    rb150v, _ = rdiff_at(fitb, COMPARISON_FREQ_HZ, m2) if fitb.get('ok') else (float('nan'), None)
     # the anisotropy jackknife and the 10-minute values
     conv = (K_RAD_HZ_PER_TECU * TEC_SCALE / REFERENCE_FREQ_HZ) ** 2
     x = np.where(vT, np.nan_to_num(tf['dT']), 0.0)
@@ -2049,8 +2077,8 @@ def analyze_source(name, sub, grid, block, enu, third, block_terms=False, window
                                       '10-minute block and gives this diagnostic)'}
     rec.update({
         'admitted': not rec['reasons'],
-        'r_diff_60MHz_fixed_beta_slant_m': rb60, 'r_diff_60MHz_fixed_beta_vertical_m': rb60v,
-        'r_diff_150MHz_fixed_beta_vertical_m': rb150v,
+        'r_diff_60MHz_fixed_beta_slant_m': rb60,
+        **{f'{q}_fixed_beta_vertical_m': rdiff_at(fitb, f, m2)[0] if fitb.get('ok') else float('nan') for q, f in SCALES.items()},
         'D1km_60MHz_slant_blockmean_subtracted_rad2': d_bm,
         'D1km_60MHz_vertical_blockmean_subtracted_rad2': d_bm / m2,
         'anisotropy': ({'q': fita['q'], 'q_err_formal': fita['q_err'], 'q_err_jackknife': _jackknife(jq),
@@ -2086,19 +2114,21 @@ def measurement_gate(label, fit, values, jackknife_keys):
     return out
 
 
-_WIDENED = (('D1km_', 'JACKKNIFE_WIDENING_D1KM'), ('beta_', 'JACKKNIFE_WIDENING_BETA'),
-            ('r_diff_60MHz_', 'JACKKNIFE_WIDENING_RDIFF_60MHZ'), ('r_diff_150MHz_', 'JACKKNIFE_WIDENING_RDIFF_150MHZ'))
-
-
 def _widen(out):
     """Add the widened jackknife errors to one fit's values: every raw jackknife error of D(1 km), beta and r_diff (keys
-    ..._err_jackknife...) times its quantity's fixed factor (JACKKNIFE_WIDENING_...), under ..._err_widened_jackknife...;
+    ..._err_jackknife...) times its quantity's fixed factor (JACKKNIFE_WIDENING), under ..._err_widened_jackknife...;
     the raw value stays under its own key."""
-    g = globals()
     for k in [k for k in out if '_err_jackknife' in k]:
-        for prefix, const in _WIDENED:
-            if k.startswith(prefix):
-                out[k.replace('_err_jackknife', '_err_widened_jackknife')] = g[const] * out[k]
+        for quantity, factor in JACKKNIFE_WIDENING.items():
+            if k.startswith(quantity + '_'):
+                out[k.replace('_err_jackknife', '_err_widened_jackknife')] = factor * out[k]
+
+
+def _scale_values(name, value, rel_err, jackknife=None):
+    """The keys of one r_diff (name: 'r_diff_60MHz', with _slant or _vertical where a fit has both): its value, its formal error and,
+    given its delete-one values, its raw jackknife error."""
+    out = {f'{name}_m': value, f'{name}_err_formal_m': value * rel_err}
+    return out if jackknife is None else dict(out, **{f'{name}_err_jackknife_m': value * _ln_jackknife(jackknife)})
 
 
 def _raw_jackknife_keys(d):
@@ -2151,7 +2181,7 @@ JACKKNIFE_RULE = (
 def _joint_values(dT, vT, use, r, block, m2, label, delete_one, widen=True):
     """The headline values of one joint fit: the binned D(r) at 60 MHz (slant) of the fitted dT, its fit, D(1 km) with the
     formal error from the fit's full covariance (the fitted curve's relative error at 1 km) and the jackknife over the
-    10-minute blocks, beta, r_diff at 60 and 150 MHz (slant and vertical), the floor; and the gate's reasons.
+    10-minute blocks, beta, r_diff at the frequencies of SCALES (slant and vertical), the floor; and the gate's reasons.
     delete_one(k): the delete-one sample of block k as (its binned D(r) at 60 MHz, slant; its mean squared slant factor),
     made by the same function as the full sample from the remaining data (JACKKNIFE_RULE: _delete_block for an hour's
     10-minute blocks, _window_source's for the hours of a window); each delete-one value is fitted and taken to the
@@ -2167,11 +2197,7 @@ def _joint_values(dT, vT, use, r, block, m2, label, delete_one, widen=True):
     d1 = interp_at(bins)[0]
     dfit, dfit_err = fit_D_at(fit)
     rel_f = dfit_err / dfit if dfit > 0 else float('nan')
-    r60, r60e = rdiff_at(fit, REFERENCE_FREQ_HZ)
-    r150, r150e = rdiff_at(fit, COMPARISON_FREQ_HZ)
-    r60v, r60ve = rdiff_at(fit, REFERENCE_FREQ_HZ, m2)
-    r150v, r150ve = rdiff_at(fit, COMPARISON_FREQ_HZ, m2)
-    jk = {'D1km': [], 'D1km_vertical': [], 'beta': [], 'r60': [], 'r150': [], 'curves': {}, 'values': {}}
+    jk = {'D1km': [], 'D1km_vertical': [], 'beta': [], 'r': {q: [] for q in SCALES}, 'curves': {}, 'values': {}}
     blocks = sorted(set(block[vT.any(axis=0)].tolist()))
     for k in blocks:
         bk, m2k = delete_one(k)                      # the remaining data's curve and ITS mean squared slant factor
@@ -2182,11 +2208,11 @@ def _joint_values(dT, vT, use, r, block, m2, label, delete_one, widen=True):
         jk['D1km'].append(dk)
         jk['D1km_vertical'].append(dk / m2k if _finite(m2k) and m2k > 0 else float('nan'))
         jk['beta'].append(fk['beta'] if fk.get('ok') else float('nan'))
-        jk['r60'].append(rdiff_at(fk, REFERENCE_FREQ_HZ, m2k)[0] if okk else float('nan'))
-        jk['r150'].append(rdiff_at(fk, COMPARISON_FREQ_HZ, m2k)[0] if okk else float('nan'))
+        for q, f in SCALES.items():
+            jk['r'][q].append(rdiff_at(fk, f, m2k)[0] if okk else float('nan'))
         jk['values'][k] = {'slant_factor_sq_mean': m2k, 'D1km_60MHz_slant_rad2': dk,
                            'D1km_60MHz_vertical_rad2': jk['D1km_vertical'][-1], 'beta': jk['beta'][-1],
-                           'r_diff_60MHz_vertical_m': jk['r60'][-1], 'r_diff_150MHz_vertical_m': jk['r150'][-1]}
+                           **{f'{q}_vertical_m': v[-1] for q, v in jk['r'].items()}}
     ljd = _ln_jackknife(jk['D1km'])
     ljv = _ln_jackknife(jk['D1km_vertical'])
     fl = fit['noise_floor']
@@ -2197,12 +2223,6 @@ def _joint_values(dT, vT, use, r, block, m2, label, delete_one, widen=True):
         'D1km_60MHz_vertical_err_jackknife_rad2': d1 / m2 * ljv,
         'D1km_60MHz_slant_fitted_curve_rad2': dfit,
         'beta': fit['beta'], 'beta_err_formal': fit['beta_err'], 'beta_err_jackknife': _jackknife(jk['beta']),
-        'r_diff_60MHz_slant_m': r60, 'r_diff_60MHz_slant_err_formal_m': r60 * r60e,
-        'r_diff_150MHz_slant_m': r150, 'r_diff_150MHz_slant_err_formal_m': r150 * r150e,
-        'r_diff_60MHz_vertical_m': r60v, 'r_diff_60MHz_vertical_err_formal_m': r60v * r60ve,
-        'r_diff_60MHz_vertical_err_jackknife_m': r60v * _ln_jackknife(jk['r60']),
-        'r_diff_150MHz_vertical_m': r150v, 'r_diff_150MHz_vertical_err_formal_m': r150v * r150ve,
-        'r_diff_150MHz_vertical_err_jackknife_m': r150v * _ln_jackknife(jk['r150']),
         'noise_floor_60MHz_rad2': fl, 'fit_rms_log_residual': fit['rms_log_residual'],
         'fit_parameters_at_bound': fit['parameters_at_bound'],
         # the fitted beta depends on the floor and on the baselines the fit used (review 2026-12-08): both recorded
@@ -2215,15 +2235,22 @@ def _joint_values(dT, vT, use, r, block, m2, label, delete_one, widen=True):
         # each delete-one value, of the remaining data by the same function as the full value (JACKKNIFE_RULE)
         'jackknife_delete_one': {int(k) + 1: v for k, v in jk['values'].items()},
     }
+    for q, f in SCALES.items():
+        out.update(_scale_values(f'{q}_slant', *rdiff_at(fit, f)))
+        out.update(_scale_values(f'{q}_vertical', *rdiff_at(fit, f, m2), jk['r'][q]))
     head = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
-            'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_formal_m',
-            'r_diff_60MHz_vertical_err_jackknife_m', 'r_diff_150MHz_vertical_m', 'r_diff_150MHz_vertical_err_formal_m',
-            'r_diff_150MHz_vertical_err_jackknife_m', 'noise_floor_60MHz_rad2']
+            'beta', 'beta_err_formal', 'beta_err_jackknife', *_keys('{}_vertical_m', '{}_vertical_err_formal_m', '{}_vertical_err_jackknife_m'),
+            'noise_floor_60MHz_rad2']
     out['reasons'] = measurement_gate(label, fit, {k: out[k] for k in head}, [k for k in head if 'jackknife' in k])
     if widen:
         _widen(out)
     out.update(fit=fit, bins=bins, blocks=blocks)
     return out
+
+
+def _keys(*forms, scales=SCALES):
+    """The names of the keys or columns of every r_diff, those of one frequency together: _keys('{}_m', '{}_err_formal_m')."""
+    return [k.format(q) for q in scales for k in forms]
 
 
 def _pair_D_nocenter(x, m):
@@ -2272,7 +2299,7 @@ def combine_sources(srcs, label='combined fit, all subbands', secondary=False, w
     dcomb = math.exp(np.mean(np.log(d)))
     rel_f = math.sqrt(sum((s['D1km_60MHz_vertical_err_formal_rad2'] / s['D1km_60MHz_vertical_rad2']) ** 2 for s in ok)) / len(ok)
     blocks = sorted(set.union(*[set(s['jackknife_curves_60MHz']) for s in ok]))
-    jd, jb, jr60, jr150 = [], [], [], []
+    jd, jb, jr = [], [], {q: [] for q in SCALES}
     for k in blocks:
         # each source's sample without block k: its delete-one curve, slant factor and value, or - without snapshots in
         # that block - its full ones
@@ -2285,25 +2312,21 @@ def combine_sources(srcs, label='combined fit, all subbands', secondary=False, w
         fk = fit_power_law([b['r_med'] for b in ck], [b['D'] for b in ck]) if ck else {'ok': False}
         jd.append(math.exp(np.mean(np.log(dk))) if all(_finite(v) and v > 0 for v in dk) else float('nan'))
         jb.append(fk['beta'] if fk.get('ok') else float('nan'))
-        jr60.append(rdiff_at(fk, REFERENCE_FREQ_HZ)[0] if fk.get('ok') else float('nan'))
-        jr150.append(rdiff_at(fk, COMPARISON_FREQ_HZ)[0] if fk.get('ok') else float('nan'))
+        for q, f in SCALES.items():
+            jr[q].append(rdiff_at(fk, f)[0] if fk.get('ok') else float('nan'))
     dmf = [s.get('D1km_60MHz_vertical_minus_floor_rad2', float('nan')) for s in ok]
     dmf_comb = (math.exp(np.mean(np.log(dmf))) if all(np.isfinite(x) and x > 0 for x in dmf) else float('nan'))
     out.update({'D1km_60MHz_vertical_rad2': dcomb, 'D1km_60MHz_vertical_minus_floor_rad2': dmf_comb,
                 'D1km_60MHz_vertical_err_formal_rad2': dcomb * rel_f,
                 'D1km_60MHz_vertical_err_jackknife_rad2': dcomb * _ln_jackknife(jd), 'jackknife_blocks': len(blocks),
                 # each delete-one value of the combination (JACKKNIFE_RULE)
-                'jackknife_delete_one': {k: {'D1km_60MHz_vertical_rad2': jd[i], 'beta': jb[i], 'r_diff_60MHz_m': jr60[i],
-                                             'r_diff_150MHz_m': jr150[i]} for i, k in enumerate(blocks)},
+                'jackknife_delete_one': {k: {'D1km_60MHz_vertical_rad2': jd[i], 'beta': jb[i], **{f'{q}_m': v[i] for q, v in jr.items()}}
+                                         for i, k in enumerate(blocks)},
                 'curve_60MHz_vertical': _curve(curve, fit if fit.get('ok') else None)})
     if fit.get('ok'):
-        r60, r60e = rdiff_at(fit, REFERENCE_FREQ_HZ)
-        r150, r150e = rdiff_at(fit, COMPARISON_FREQ_HZ)
+        for q, f in SCALES.items():
+            out.update(_scale_values(q, *rdiff_at(fit, f), jr[q]))
         out.update({'beta': fit['beta'], 'beta_err_formal': fit['beta_err'], 'beta_err_jackknife': _jackknife(jb),
-                    'r_diff_60MHz_m': r60, 'r_diff_60MHz_err_formal_m': r60 * r60e,
-                    'r_diff_60MHz_err_jackknife_m': r60 * _ln_jackknife(jr60),
-                    'r_diff_150MHz_m': r150, 'r_diff_150MHz_err_formal_m': r150 * r150e,
-                    'r_diff_150MHz_err_jackknife_m': r150 * _ln_jackknife(jr150),
                     'noise_floor_60MHz_vertical_rad2': fit['noise_floor'], 'fit_rms_log_residual': fit['rms_log_residual'],
                     'fit_parameters_at_bound': fit['parameters_at_bound'], 'fit_r_min_m': fit['r_fit_min_m'],
                     'fit_r_max_m': fit['r_fit_max_m'], 'fit_n_bins': fit['n_bins'],
@@ -2314,8 +2337,7 @@ def combine_sources(srcs, label='combined fit, all subbands', secondary=False, w
     if widen:
         _widen(out)
     head = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
-            'beta', 'beta_err_formal', 'beta_err_jackknife', 'r_diff_60MHz_m', 'r_diff_60MHz_err_formal_m',
-            'r_diff_60MHz_err_jackknife_m', 'r_diff_150MHz_m', 'r_diff_150MHz_err_formal_m', 'r_diff_150MHz_err_jackknife_m',
+            'beta', 'beta_err_formal', 'beta_err_jackknife', *_keys('{}_m', '{}_err_formal_m', '{}_err_jackknife_m'),
             'noise_floor_60MHz_vertical_rad2']
     out['reasons'] += measurement_gate(label, fit if fit.get('ok') else {}, {k: out.get(k) for k in head},
                                        [k for k in head if 'jackknife' in k])
@@ -2328,8 +2350,7 @@ def combine_sources(srcs, label='combined fit, all subbands', secondary=False, w
                                                             else float('nan'))
     fitb = fit_power_law([b['r_med'] for b in curve], [b['D'] for b in curve], beta_fixed=FIXED_BETA)
     if fitb.get('ok'):
-        out['r_diff_60MHz_fixed_beta_m'] = rdiff_at(fitb, REFERENCE_FREQ_HZ)[0]
-        out['r_diff_150MHz_fixed_beta_m'] = rdiff_at(fitb, COMPARISON_FREQ_HZ)[0]
+        out.update({f'{q}_fixed_beta_m': rdiff_at(fitb, f)[0] for q, f in SCALES.items()})
     ten = []
     for k in range(1, 7):
         v = [t['D1km_60MHz_vertical_rad2'] for s in ok for t in s['tenmin'] if t['block'] == k and np.isfinite(t['D1km_60MHz_vertical_rad2'])
@@ -2368,20 +2389,23 @@ REFITS = (MEASURED_CENSORED, MEASURED_GOOD)                          # ... and t
 NO_MEASUREMENT = 'no measurement'
 NO_MEASUREMENT_DATA_PROBLEM = 'no measurement: data problem'
 LOWER_LIMIT = 'lower limit'                  # no measured value, but a limit (_hour_limit): never counted as a measurement
-# the values of a combination (combine_sources) that the headline quotes
-HEADLINE_VALUES = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
-                   'D1km_60MHz_vertical_err_widened_jackknife_rad2', 'D1km_60MHz_vertical_minus_floor_rad2',
-                   'beta', 'beta_err_formal', 'beta_err_jackknife', 'beta_err_widened_jackknife', 'r_diff_60MHz_m',
-                   'r_diff_60MHz_err_formal_m', 'r_diff_60MHz_err_jackknife_m', 'r_diff_60MHz_err_widened_jackknife_m',
-                   'r_diff_150MHz_m', 'r_diff_150MHz_err_formal_m', 'r_diff_150MHz_err_jackknife_m',
-                   'r_diff_150MHz_err_widened_jackknife_m', 'noise_floor_60MHz_vertical_rad2', 'noise_floor_fraction_of_D1km',
-                   'jackknife_blocks']
+
+
+
+def headline_values(scales=SCALES):
+    """The values of a combination (combine_sources) that the headline quotes; ``scales``: those of an earlier record (scales_of)."""
+    return ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
+            'D1km_60MHz_vertical_err_widened_jackknife_rad2', 'D1km_60MHz_vertical_minus_floor_rad2',
+            'beta', 'beta_err_formal', 'beta_err_jackknife', 'beta_err_widened_jackknife',
+            *_keys('{}_m', '{}_err_formal_m', '{}_err_jackknife_m', '{}_err_widened_jackknife_m', scales=scales),
+            'noise_floor_60MHz_vertical_rad2', 'noise_floor_fraction_of_D1km', 'jackknife_blocks']
+
+
+HEADLINE_VALUES = headline_values()
 # what the headline keeps of the limit (_hour_limit), and which of its scales are longer than the array
 LIMIT_VALUES = ['subband', 'elevation_mean_deg', 'read_at_m', 'D1km_60MHz_vertical_with_noise_rad2', 'ln_err_widened_jackknife',
-                'D1km_60MHz_vertical_upper_rad2', 'r_diff_60MHz_lower_m', 'r_diff_150MHz_lower_m', 'minutes_used',
-                'noise_60MHz_vertical_rad2']
-EXTRAPOLATED = {'r_diff_60MHz_extrapolated': ('r_diff_60MHz_m', 'r_diff_60MHz_lower_m'),
-                'r_diff_150MHz_extrapolated': ('r_diff_150MHz_m', 'r_diff_150MHz_lower_m')}
+                'D1km_60MHz_vertical_upper_rad2', *_keys('{}_lower_m'), 'minutes_used', 'noise_60MHz_vertical_rad2']
+EXTRAPOLATED = {f'{q}_extrapolated': (f'{q}_m', f'{q}_lower_m') for q in SCALES}
 
 
 def extrapolated(r_m):
@@ -2613,11 +2637,12 @@ def analyze_hour(reduced, enu=None, pos_prov=None, excl=None, third_order=False,
            'peel_settings': reduced[0]['prov'].get('peel_settings'), 'antenna_positions': pos_prov,
            'exclusion': excl or {'checked': False, 'reason': 'not requested'},
            'field_angle_reason': FIELD_ANGLE_REASON,
+           'scale_definition': SCALE_DEFINITION,
            'jackknife_widening': {
                'factors': dict(JACKKNIFE_WIDENING), 'calibration': JACKKNIFE_CALIBRATION,
                'applies_to': '..._err_widened_jackknife... = factor x ..._err_jackknife..., the raw delete-one jackknife over '
-                             'the 10-minute blocks (kept beside it, with the formal error), for D(1 km), beta and r_diff at 60 '
-                             'and 150 MHz, wherever an hourly value carries a jackknife error: per source and combined, in '
+                             'the 10-minute blocks (kept beside it, with the formal error), for D(1 km), beta and r_diff at '
+                             'each frequency, wherever an hourly value carries a jackknife error: per source and combined, in '
                              'the fit over all subbands, in the second fit and in the refit of censored hours '
                              '(jackknife_blocks says how many blocks an hour had)',
                'calibration_covers': JACKKNIFE_CALIBRATION_COVERS,
@@ -3102,10 +3127,8 @@ WINDOW_SUFFIX = f'_window{WINDOW_HOURS}h'
 # the window's jackknife is over its hours and is not widened: ..._err_jackknife_raw... (_raw_jackknife_keys)
 WINDOW_NIGHT_KEYS = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2',
                      'D1km_60MHz_vertical_err_jackknife_raw_rad2',
-                     'D1km_60MHz_vertical_minus_floor_rad2', 'D1km_60MHz_vertical_hour_means_removed_rad2', 'r_diff_60MHz_m',
-                     'r_diff_60MHz_err_formal_m', 'r_diff_60MHz_err_jackknife_raw_m', 'r_diff_150MHz_m',
-                     'r_diff_150MHz_err_formal_m', 'r_diff_150MHz_err_jackknife_raw_m', 'beta', 'beta_err_formal',
-                     'beta_err_jackknife_raw',
+                     'D1km_60MHz_vertical_minus_floor_rad2', 'D1km_60MHz_vertical_hour_means_removed_rad2',
+                     *_keys('{}_m', '{}_err_formal_m', '{}_err_jackknife_raw_m'), 'beta', 'beta_err_formal', 'beta_err_jackknife_raw',
                      'noise_floor_60MHz_vertical_rad2', 'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m']
 # window6h_sources: the sources the window's own admission passed; window6h_sources_hourly_admission: per such source, the
 # hours of the window in which the hourly fit admitted it
@@ -3200,12 +3223,10 @@ SOURCE_COLUMNS = ['date', 'lst', 'source', 'admitted', 'reasons', 'elevation_min
                   'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
                   'D1km_60MHz_vertical_err_widened_jackknife_rad2',
                   'beta', 'beta_err_formal', 'beta_err_jackknife', 'beta_err_widened_jackknife', 'r_diff_60MHz_slant_m',
-                  'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_formal_m', 'r_diff_60MHz_vertical_err_jackknife_m',
-                  'r_diff_60MHz_vertical_err_widened_jackknife_m',
-                  'r_diff_150MHz_vertical_m', 'r_diff_150MHz_vertical_err_formal_m', 'r_diff_60MHz_fixed_beta_vertical_m',
+                  *_keys('{}_vertical_m', '{}_vertical_err_formal_m', '{}_vertical_err_jackknife_m', '{}_vertical_err_widened_jackknife_m'),
+                  'r_diff_60MHz_fixed_beta_vertical_m',
                   'noise_floor_60MHz_rad2', 'noise_floor_fraction_of_D1km', 'fit_r_min_m', 'fit_r_max_m', 'fit_n_bins', 'q',
                   'psi_deg', 'field_angle_deg', 'nondispersive_D1km_60MHz_rad2', 'D1km_60MHz_slant_blockmean_subtracted_rad2',
-                  'r_diff_150MHz_vertical_err_jackknife_m', 'r_diff_150MHz_vertical_err_widened_jackknife_m',
                   'third_order_term']
 
 
@@ -3219,15 +3240,12 @@ A40_SOURCE_KEYS = ['admitted', 'reasons', 'alpha', 'D1km_60MHz_slant_rad2', 'D1k
                    'D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2',
                    'D1km_60MHz_vertical_err_jackknife_rad2', 'D1km_60MHz_vertical_err_widened_jackknife_rad2', 'beta',
                    'beta_err_formal', 'beta_err_jackknife', 'beta_err_widened_jackknife',
-                   'r_diff_60MHz_vertical_m', 'r_diff_60MHz_vertical_err_jackknife_m',
-                   'r_diff_60MHz_vertical_err_widened_jackknife_m', 'r_diff_150MHz_vertical_m',
-                   'r_diff_150MHz_vertical_err_jackknife_m', 'r_diff_150MHz_vertical_err_widened_jackknife_m',
+                   *_keys('{}_vertical_m', '{}_vertical_err_jackknife_m', '{}_vertical_err_widened_jackknife_m'),
                    'noise_floor_60MHz_rad2', 'noise_floor_fraction_of_D1km']
 A40_NIGHT_KEYS = ['D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
                   'D1km_60MHz_vertical_err_widened_jackknife_rad2',
-                  'beta', 'beta_err_formal', 'beta_err_jackknife', 'beta_err_widened_jackknife', 'r_diff_60MHz_m',
-                  'r_diff_60MHz_err_jackknife_m', 'r_diff_60MHz_err_widened_jackknife_m', 'r_diff_150MHz_m',
-                  'r_diff_150MHz_err_jackknife_m', 'r_diff_150MHz_err_widened_jackknife_m', 'noise_floor_60MHz_vertical_rad2',
+                  'beta', 'beta_err_formal', 'beta_err_jackknife', 'beta_err_widened_jackknife',
+                  *_keys('{}_m', '{}_err_jackknife_m', '{}_err_widened_jackknife_m'), 'noise_floor_60MHz_vertical_rad2',
                   'noise_floor_fraction_of_D1km']
 SOURCE_COLUMNS += [_a40(k) for k in A40_SOURCE_KEYS]
 
@@ -3274,9 +3292,8 @@ DR_COLUMNS = ['date', 'lst', 'source', 'curve', 'freq_mean_hz', 'r_lo_m', 'r_hi_
 NIGHT_COLUMNS = ['date', 'lst', 'status', 'utc_start', 'utc_end', 'n_subbands', 'n_sources_admitted', 'sources_admitted',
                  'D1km_60MHz_vertical_rad2', 'D1km_60MHz_vertical_err_formal_rad2', 'D1km_60MHz_vertical_err_jackknife_rad2',
                  'D1km_60MHz_vertical_err_widened_jackknife_rad2', 'jackknife_blocks',
-                 'D1km_60MHz_vertical_minus_floor_rad2', 'r_diff_60MHz_m', 'r_diff_60MHz_err_formal_m',
-                 'r_diff_60MHz_err_jackknife_m', 'r_diff_60MHz_err_widened_jackknife_m', 'r_diff_150MHz_m',
-                 'r_diff_150MHz_err_formal_m', 'r_diff_150MHz_err_jackknife_m', 'r_diff_150MHz_err_widened_jackknife_m',
+                 'D1km_60MHz_vertical_minus_floor_rad2',
+                 *_keys('{}_m', '{}_err_formal_m', '{}_err_jackknife_m', '{}_err_widened_jackknife_m'),
                  'beta', 'beta_err_formal', 'beta_err_jackknife', 'beta_err_widened_jackknife'] + [
                      'jackknife_widening_factor_' + k for k in JACKKNIFE_WIDENING] + [
                  'jackknife_calibration', 'r_diff_60MHz_fixed_beta_m', 'noise_floor_60MHz_vertical_rad2',
@@ -3427,7 +3444,7 @@ def _provenance_short(rec):
                                            'reduced_sha256': s['reduced_sha256'], 'bandpass_table': s['bandpass_table']}
                                           for s in rec['subbands']],
             'peel_settings': rec['peel_settings'], 'antenna_positions': rec['antenna_positions'], 'settings': rec['settings'],
-            'exclusion': rec['exclusion']}
+            'exclusion': rec['exclusion'], 'scale_definition': SCALE_DEFINITION}
 
 
 def write_hour(rec, out_dir, plot=True, extra=None):
@@ -3871,7 +3888,7 @@ def write_night_table(out_dir, date, run_rows, folders, log=print, windows=None,
     ordered = sorted(rows.values(), key=lambda r: (not r.get('utc_start'), r.get('utc_start') or '', r['lst']))
     name = product_name('night', None, date=date, n_hours=len(ordered), ext='.csv')
     prov = {'product': 'diffractive scale, night table', 'record_schema': RECORD_SCHEMA, 'code': _code_version(fit=True), 'created_utc': _utcnow(),
-            'folders': [os.path.abspath(f) for f in folders], 'settings': _settings(fit=True)}
+            'folders': [os.path.abspath(f) for f in folders], 'settings': _settings(fit=True), 'scale_definition': SCALE_DEFINITION}
     text = _csv_text(NIGHT_COLUMNS, ordered, prov)
     dst = os.path.join(out_dir, name)
     with placement.atomic(dst, tag='diffscale') as tmp:
@@ -3956,7 +3973,7 @@ def main(argv=None):
             h = rec['headline']                    # quoted first; after status_all_subbands: the fit over all subbands
             print(json.dumps({'status': rec['status'], 'status_text': rec['status_text'], 'headline': {k: h[k] for k in (
                                   'fit', 'sources', 'subbands', 'subbands_left_out', 'D1km_60MHz_vertical_rad2',
-                                  'r_diff_60MHz_m', 'beta')},
+                                  *_keys('{}_m'), 'beta')},
                               'products': dsts, 'status_all_subbands': rec['status_all_subbands'], 'n_sources': c.get('n_sources'),
                               'D1km_60MHz_vertical_rad2': c.get('D1km_60MHz_vertical_rad2'),
                               'r_diff_60MHz_m': c.get('r_diff_60MHz_m'), 'beta': c.get('beta')}, default=_json_default))
