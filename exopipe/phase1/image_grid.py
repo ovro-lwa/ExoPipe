@@ -6,13 +6,14 @@ production does (ORCA orca/tasks/subband_tasks.py _patch_size_args, _patch_scale
 The table is here, not in exopipe/common/pipeline_config.py, whose lists still say 4096 pixels at 0.03125 deg: that file must
 stay production's text (dewarp gate G-D0b, lib/dewarp/steps_common.CHILD_PINS), and production replaces the two values as well.
 Its values are production's (ORCA orca/resources/subband_config.py _SUBBAND_PIXEL_SIZE, _SUBBAND_PIXEL_SCALE) and phase2_config.
-NEW_IMAGE_PARAMS'. wsclean makes an odd size even, so the images written are 1508, 2358 and 3122 pixels on a side."""
+NEW_IMAGE_PARAMS'; 13 MHz, which production's CPU run never images, has the grid of 18 MHz, as in production's GPU run.
+wsclean makes an odd size even, so the images written are 1508, 2358 and 3122 pixels on a side."""
 from exopipe.common.exclusions import SubbandRefusal     # a refusal here refuses the subband (process_subband records it)
 
 STEP = "image grid"                                      # the gate's name in a refused subband's record
 
 # subband: (pixels on a side, deg per pixel)
-GRID = {**dict.fromkeys(('18MHz', '23MHz', '27MHz', '32MHz', '36MHz'), (1507, 0.0767)),
+GRID = {**dict.fromkeys(('13MHz', '18MHz', '23MHz', '27MHz', '32MHz', '36MHz'), (1507, 0.0767)),
         **dict.fromkeys(('41MHz', '46MHz', '50MHz', '55MHz', '59MHz'), (2357, 0.049)),
         **dict.fromkeys(('64MHz', '69MHz', '73MHz', '78MHz', '82MHz'), (3122, 0.037))}
 
