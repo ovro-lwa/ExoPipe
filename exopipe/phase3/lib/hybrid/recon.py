@@ -319,8 +319,8 @@ def test_prior_fit(rec):
     LST 09h-12h (the pilot's 0.5 refused 10h and 11h 23 MHz at 0.52, on that trend), and with frequency: with the m-mode maps, all
     24 hours, 0.08-0.35 at 18-55 MHz, 0.21-0.57 at 59-73 MHz, 0.38-0.63 at 78 and 82 MHz (largest at 02h-06h). The limit was 0.6,
     calibrated at 18-59 MHz with the survey, until 2026-12-27. The fit is no test of the hour: a map one hour off (64-82 MHz, nine hours)
-    leaves 0.77 and more at 02h-06h, but 0.71 at 14h and 0.48-0.64 at 10h, where the sky is one broad gradient, and 0.39 at 18 and
-    46 MHz. test_field_center checks the hour."""
+    leaves 0.77 and more at 02h-06h, but 0.71 at 14h and 0.48-0.64 at 10h, and at 18 and 46 MHz down to 0.39. test_field_center
+    checks the hour."""
     if not (PRIOR_SCALE_RANGE[0] < rec['scale'] < PRIOR_SCALE_RANGE[1] and rec['rms'] <= PRIOR_RMS_FRAC * rec['data_rms']):
         raise ReconRefusal(f'test_prior_fit FAILED: scale {rec["scale"]:.3f}, rms {rec["rms"]:.3f} vs data {rec["data_rms"]:.3f} - REFUSING')
     return 'pass'
