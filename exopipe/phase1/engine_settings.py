@@ -55,8 +55,12 @@ TIMEOUT_S = 10800                # the engine is stopped after this long (gsi's 
 # one v2 job of a node loads at a time, and it starts only with this much memory free in every bank (approved by Gregg 2026-12-27).
 LOADING_FREE_GIB = 4
 LOADING_WAIT_S = 3600            # a job that has had no turn to load after this long ends as a wait
-MEMORY_WAIT_S = 600              # and one without the memory; in production's run of 2026-12-27 it was short for 328 s at most
-LOADED = 'phase=aoflag_pass1 '   # the engine's log line when every set has been read, calibrated and peeled
+MEMORY_WAIT_S = 600              # and one without the memory; on 2026-12-27 it was short for 328 s at most beside production's jobs,
+#                                  for 11 minutes three times on other nodes: such a job comes back later
+# The engine's log line when every set has been read, calibrated AND PEELED: the turn includes the peel. As long as that is less than
+# half of the job (approved sky peel: about 6 to 8 of 23 minutes) two jobs of a node do not hinder each other. A longer one costs
+# rate: look at this again before the peel gets longer, first of all with the horizon sources (ground_term).
+LOADED = 'phase=aoflag_pass1 '
 GPU_IDLE_MIB = 1000              # a GPU with more memory in use than this is taken, whoever holds its lock
 FLAGMETA_BYTES = 62128 * 96      # one flagmeta.bin: 62128 baselines x 192 channels x 4 correlations, one bit each
 CASARCFILES = '/opt/devel/pipeline/gsi-v2/casarc'      # casacore's measures for the engine

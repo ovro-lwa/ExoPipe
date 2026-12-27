@@ -526,6 +526,16 @@ def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch,
     assert bench.run() == 0
 
 
+def test_only_one_job_of_a_node_has_the_turn(bench, monkeypatch):
+    monkeypatch.setattr(ES, 'LOADING_WAIT_S', 0)
+    with EN.loading_turn() as pass_turn_on:
+        with pytest.raises(EN.NodeBusy, match='were loading raw data'), EN.loading_turn():
+            pass
+        pass_turn_on()
+        with EN.loading_turn():
+            pass
+
+
 def test_a_job_waits_for_its_turn_and_then_for_memory(bench, staged):
     bench.sets(SB, 300)
     bench.plan((SB,))
