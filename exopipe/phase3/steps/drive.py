@@ -19,8 +19,8 @@
                                                          # an ended hour whose production record fails: finish it without
                                                          # one (the skip, its reason and user kept in the hour's record)
     exopipe3 drive stage JOB ITEM K | finally JOB ITEM   # the body of a Slurm job (submitted by the driver, not by hand)
-    exopipe3 drive front-stage EPOCH STAGE               # the body of a front-end stage job (core/front.py: p1.<subband>,
-                                                         # wb, p2, p2out; submitted by the driver, not by hand)
+    exopipe3 drive front-stage EPOCH STAGE               # the body of a front-end stage job (core/front.py: plan,
+                                                         # p1.<subband>, wb, p2, p2out; submitted by the driver, not by hand)
 
 Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's last write, driver.PHASE2_READY_FILE) or added
          with `drive add`; the runner's chain record of each hour (runner.JOBS_ROOT/<job>/items/<epoch>.json); squeue and sacct

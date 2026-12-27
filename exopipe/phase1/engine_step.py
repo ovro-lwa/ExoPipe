@@ -4,6 +4,7 @@ Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md R2-R5, approved by Gregg 2026-12-27
 
     engine_step.py --night <plan root>/<LST>/<date>/<run label>/night_plan.json --subband 41MHz --out <Phase 1 root>
                    --work_root <node-local folder> (--gsi <checkout> --ttcalx <checkout> | --standin_source <band-hour folder>)
+                   [--gpu_wait_s <s>] [--gate]
 
 The engine makes no choice of its own: its configuration is its own template with the values of the plan written over it.
 - Attempt: ATTEMPT.json in the subband's archive folder, as for the CPU route. The engine writes into a new folder,
@@ -20,7 +21,9 @@ The engine makes no choice of its own: its configuration is its own template wit
 - Afterwards nothing of the engine is left on the node: no process, no folder, none of its files in /dev/shm.
 
 Exit status: 0 = the engine ended without an error (engine_run.json in the attempt's folder, for the gate); 3
-(exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 1 = the attempt failed and may be tried again."""
+(exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 75 (os.EX_TEMPFAIL) = no GPU was free within --gpu_wait_s seconds,
+nothing is wrong; 1 = the attempt failed and may be tried again. With --gate the engine gate follows in the same process, after the
+GPU is free again, and the exit status is the gate's."""
 import argparse
 import concurrent.futures
 import contextlib
@@ -64,6 +67,10 @@ logger = logging.getLogger('engine_step')
 
 class AttemptFailed(RuntimeError):
     """The attempt failed for a reason that is not in the data (no GPU, no space, the engine's error): it may be repeated."""
+
+
+class NoFreeGpu(AttemptFailed):
+    """Other programs hold every GPU of the node: the attempt waits for its turn, nothing failed."""
 
 
 def _now():
@@ -303,7 +310,7 @@ def one_gpu(wait_s, pause_s=10.0):
                 yield index
                 return
         if time.time() - t0 > wait_s:
-            raise AttemptFailed(f'no free GPU on {host} within {wait_s:.0f} s: {"; ".join(why)}')
+            raise NoFreeGpu(f'no free GPU on {host} within {wait_s:.0f} s: {"; ".join(why)}')
         time.sleep(pause_s)
 
 
@@ -460,6 +467,7 @@ def main(argv=None):
     ap.add_argument('--ttcalx')
     ap.add_argument('--standin_source')
     ap.add_argument('--gpu_wait_s', type=float, default=0.0)
+    ap.add_argument('--gate', action='store_true', help='let the engine gate judge the attempt when the engine has ended')
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))                  # scancel: the folders are removed on the way out
@@ -482,10 +490,16 @@ def main(argv=None):
         run_attempt(a.night, a.subband, a.out, a.work_root, record['attempt_id'], a.gsi, a.ttcalx, a.standin_source, a.gpu_wait_s)
     except SubbandRefusal as e:
         return refuse(archive, record, e)
+    except NoFreeGpu as e:
+        logger.warning(f'{a.subband}: {e}')
+        return os.EX_TEMPFAIL
     except Exception:
         logger.exception(f'{a.subband}: the attempt failed')
         return 1
     logger.info(f"{a.subband}: the engine ended; attempt {record['attempt_id']} waits for the engine gate")
+    if a.gate:
+        from exopipe.phase1 import engine_gate
+        return engine_gate.main(['--night', a.night, '--subband', a.subband, '--out', a.out])
     return 0
 
 
