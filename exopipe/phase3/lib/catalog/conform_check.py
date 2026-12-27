@@ -64,6 +64,9 @@ A row removed so leaves its 'unbacked' finding too (production's backing test co
 finding stays one and refuses: direction (b) (a lifted exclusion among them), 'record', the size / axis rule's and
 production's fixed steps (the adopted nights' search applied the rule itself), 'frame', 'unbacked', 'unpublished',
 and any finding on an appended night or of an attempt searched under 'once-in-search'.
+The Sun limits (rules 'sun limits' and 'sun limits (part of the hour)'; Gregg 2026-12-27: results already found in twilight go,
+R-GREGG-20261227-MINUS-12-MINUS-18-ALSO-REMOVES-RESULTS-ALREADY-FOUND-IN-TWILIGHT): a searched frame outside them is no
+finding, on any night and of any attempt - its catalog rows are REMOVED the same way, and nothing is searched again for it.
 The Stokes V size limits judged again (rule 'size', the last of JUDGE_AGAIN_ORDER; Gregg 2026-12-25, answer 6:
 R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-SOURCE-MOTION): a
 Stokes V attempt searched under a superseded product (search_detect.SIZE_ENVELOPE_V_JUDGED_AGAIN) is not searched again. Every
@@ -112,6 +115,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+from exopipe.common import sun_limits
 from exopipe.phase3.config import CFG
 from exopipe.phase3.core import placement
 from exopipe.phase3.lib.catalog import multiples_tables as MT
@@ -618,8 +622,10 @@ def _final_reason(rule, words, pos, band, track):
 
 # production's conformance's order of its removal rules (ops/p3s2_conform.py:570-616): a row two rules remove carries
 # the first one's words; its backing test comes after them all (a row a rule removes never reaches it)
-# ('size', last: the Stokes V size limits, no rule of production's - judged on the rows every other rule keeps)
-JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', 'jupiter-track', 'table', 'noise', 'row-line', 'size')
+# ('size', last: the Stokes V size limits, no rule of production's - judged on the rows every other rule keeps; the two cases of
+# the Sun limits stand with the daytime gate, whose function finds them)
+JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', sun_limits.RULE, sun_limits.RULE_HOUR, 'jupiter-track',
+                     'table', 'noise', 'row-line', 'size')
 
 
 def _judge_again(find, raw, backs):
@@ -1333,8 +1339,9 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
             row = dict(lst=l, scope=b, stokes=st, date=r['date'])
             fk = (l, b, st, r['date'])          # the frame's catalog rows: a judge-again removal takes all of them
             if day.get(k):
-                finding('a', 'daytime', row, f'searched frame: {day[k]}',
-                        judge=_judged(a, r['date'], 'frame', fk, day[k]))
+                limit = sun_limits.rule(day[k])            # Gregg 2026-12-27: what was found outside the Sun limits leaves, whatever
+                finding('a', limit or 'daytime', row, f'searched frame: {day[k]}',      # rules the attempt was searched with
+                        judge=(a, 'frame', fk, day[k]) if limit else _judged(a, r['date'], 'frame', fk, day[k]))
             if excluded(l, b, r['date']):
                 finding('a', 'excluded', row, RR.EXCLUDED, judge=_judged(a, r['date'], 'frame', fk, RR.EXCLUDED))
             if st == 'V' and r['vsanmed_jy'] and float(r['noise_jy'] or 0) > float(r['vsanity_x']) * float(r['vsanmed_jy']):

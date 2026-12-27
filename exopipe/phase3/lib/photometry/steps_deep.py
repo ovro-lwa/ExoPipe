@@ -669,12 +669,13 @@ ENGINE_FLOOR_DEG = {'I': 20.0, 'V': 19.5}      # deep_forced_phot.py:57 MIN_EL, 
 
 def measure_call(args):
     """(engine key, its arguments) of one shard's measurement: the engine under photometry_measure.MIN_ELEVATION_DEG at the
-    exact elevation (wraps/deep_phot_elevation.py), or, ELEVATION_FUNCTION 'formula', the engine alone - with its own limits
-    only, for it has no argument for others."""
+    exact elevation and the Sun limits in every band (wraps/deep_phot_elevation.py), or, ELEVATION_FUNCTION 'formula' (parity),
+    the engine alone - with its own limits only, for it has no argument for others, and its own twilight rule."""
     m = K.cfg().photometry_measure
     floor, how = m.MIN_ELEVATION_DEG['deep'], m.ELEVATION_FUNCTION['deep']
     if how == 'exact-altaz':
-        return 'measure_deep_elevation', [K.engine('measure_deep'), repr(float(floor['I'])), repr(float(floor['V']))] + list(args)
+        return 'measure_deep_elevation', [K.engine('measure_deep'), repr(float(floor['I'])), repr(float(floor['V'])),
+                                          K.cfg().catalog_conform.SUN_HOUR_PARTLY_OUTSIDE] + list(args)
     if how != 'formula' or floor != ENGINE_FLOOR_DEG:
         raise Refusal('M-ELEVATION: photometry_measure.ELEVATION_FUNCTION[deep] = %r with MIN_ELEVATION_DEG[deep] = %r: '
                       "'exact-altaz' with any limits, or 'formula' with the engine's own %r" % (how, floor, ENGINE_FLOOR_DEG))

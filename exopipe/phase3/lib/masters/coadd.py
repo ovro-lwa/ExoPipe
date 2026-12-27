@@ -4430,6 +4430,13 @@ def run_final_lst_freq(lst, freq_str, exclusions):
     if _sol:
         print(f"  {lst} {fl}: SUNLIT-NIGHT GATE - night(s) {sorted(_sol)} quarantined by the solar audit leave co-add membership", flush=True)
         good_dates_deep = good_dates_deep - _sol
+    # THE SUN LIMITS (Gregg 2026-12-27): a night whose image lies outside -12 deg rising / -18 deg setting leaves co-add membership in
+    # every band, audited or not (its products are still built; the search refuses the frame - the daytime gate)
+    from exopipe.phase3.lib.masters import admit as _ADM
+    for _d, _w in sorted((d, _ADM.sun_refusal(img)) for d, _, img in dates if d in good_dates_deep):
+        if _w:
+            print(f"  {lst} {fl}: SUN LIMITS - night {_d} leaves co-add membership: {_w}", flush=True)
+            good_dates_deep = good_dates_deep - {_d}
     # NAMED OUT-OF-MASTER NIGHTS (Gregg 2026-10-11 '(b)'): a band-night ruled out of the master by name (membership.named_out_of_master)
     # leaves co-add membership; it is still searched under its own gates (not a data_decisions exclusion)
     _nom = {d for d, _, _ in dates if _MBs.named_out_of_master(lst, fl, d)} & good_dates_deep
@@ -4612,7 +4619,7 @@ def run_final_lst_freq(lst, freq_str, exclusions):
                            f'comes only from master nights (Gregg 2026-10-11); REFUSING the build')
     from exopipe.phase3.lib.masters import membership as _MB3
     shutil.copy2(f'{workdir}/{_MB3.VERDICT_FILE}', f'{final_dir}/{_MB3.VERDICT_FILE}')
-    _mv = _MB3.verify(workdir, exclusions)
+    _mv = _ADM.left_out_for_sun(workdir, _MB3.verify(workdir, exclusions))[0]      # a night left out above for the Sun is rightly out
     if _mv:
         raise RuntimeError(f'{lst} {fl}: MEMBERSHIP CONTENT TEST FAILED ({len(_mv)}): ' + ' | '.join(_mv[:5]) + ' - REFUSING the build')
     print(f"  {lst} {fl}: membership content test PASS (stage 2 {_MB3.STAGE2_METRIC}; stage-3 window; night / epoch checks; exclusions)")

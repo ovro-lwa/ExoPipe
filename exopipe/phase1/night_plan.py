@@ -47,6 +47,7 @@ import numpy as np
 if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from exopipe.common import sun_limits                                       # noqa: E402
 from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal     # noqa: E402
 from exopipe.phase1 import aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf   # noqa: E402
 
@@ -119,17 +120,8 @@ def hour_files(start, end, subband):
 
 def sun_ok(starts):
     """Per start time, whether production's Phase 1 would take the set (Sun at most -12 deg rising, -18 deg setting)."""
-    import astropy.units as u
-    from astropy.coordinates import AltAz, get_sun
     from astropy.time import Time
-    from exopipe.phase1.pipeline_controller import OVRO_LOC
-    t = Time(starts, scale='utc')
-
-    def altitude(when):
-        return get_sun(when).transform_to(AltAz(obstime=when, location=OVRO_LOC)).alt.deg
-    alt = altitude(t)
-    rising = altitude(t + 60 * u.s) > alt
-    return alt <= np.where(rising, engine_settings.SUN_MAX_ALT_RISING_DEG, engine_settings.SUN_MAX_ALT_SETTING_DEG)
+    return ~sun_limits.outside(*sun_limits.sun(Time(starts, scale='utc')))
 
 
 def flagmeta_path(path):

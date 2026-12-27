@@ -635,9 +635,23 @@ def central_rms(img, frac=0.25, mask=None):
 #   DAYTIME GATE): Sun above the horizon refused in every band; twilight refused ONLY in a band/night the solar audit marks
 #   QUARANTINE (a wideband when any constituent is).  'suspect' verdicts and bands with no audit row are ADMITTED, as deep
 #   admits them; 'twilight-unaudited' is no longer returned.  The audit covers 18-41 MHz only, so the 46 MHz bound is unchanged.
+#   THE LIMITS HOLD IN EVERY BAND AGAIN 2026-12-27 (Gregg, "should Phase 3 go back to -12 deg / -18 deg too?": "Absolutely."): a
+#   twilight frame is refused whether or not the audit has a row for it ('twilight'); in a band the audit marks it keeps the
+#   word 'twilight-flagged'.
 # Shared by the snapshot search (admission + hour median), the snapshot chain (domain_gate) and the sub-LST stacks.
-TWILIGHT_MORNING_DEG = -12.0
-TWILIGHT_EVENING_DEG = -18.0
+def _sun_limits():
+    """exopipe/common/sun_limits.py of this tree, from its file: the engine runs as a script, under Python 3.6."""
+    import importlib.util
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "common", "sun_limits.py")
+    spec = importlib.util.spec_from_file_location("exopipe_sun_limits_standalone", os.path.normpath(p))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+_LIMITS = _sun_limits()
+TWILIGHT_MORNING_DEG = _LIMITS.RISING_MAX_DEG
+TWILIGHT_EVENING_DEG = _LIMITS.SETTING_MAX_DEG
 SOLAR_AUDIT = os.environ.get("P3_SOLAR_AUDIT", "/lustre/pipeline/exopipe/phase3/QA/solar_contamination_audit.csv")
 SOLAR_REFUSE = ("QUARANTINE",)          # 2026-10-13: the deep gate refuses QUARANTINE only (was QUARANTINE + suspect)
 SOLAR_AUDIT_BELOW_MHZ = 46
@@ -677,7 +691,8 @@ def _solar_audit():
 
 
 def night_verdict(ts, lst, date, subband):
-    """'' (admitted) | 'sun-up' | 'twilight-flagged' for one frame of (lst, date, subband) ('twilight-unaudited' retired 2026-10-13)."""
+    """'' (admitted) | 'sun-up' | 'twilight-flagged' (the solar audit marks the band) | 'twilight' for one frame of (lst, date,
+    subband) ('twilight-unaudited' retired 2026-10-13)."""
     alt, br, zone = sun_state(ts)
     if alt >= 0.0:
         return "sun-up"
@@ -691,10 +706,10 @@ def night_verdict(ts, lst, date, subband):
             continue
         v = _solar_audit().get((lst, date, sb))
         if v is None:
-            continue                    # 2026-10-13: no audit row = admitted, as in the deep gate (was 'twilight-unaudited')
+            continue                    # no audit row: the limits alone refuse it (admitted 2026-10-13 to 2026-12-27)
         if v in SOLAR_REFUSE:
             return "twilight-flagged"
-    return ""
+    return "twilight"                   # Gregg 2026-12-27: refused in every band
 
 
 def night_refused_mask(meta, lst, date, subband):
@@ -728,10 +743,10 @@ def night_refusal_record(tss, lst, date, subband, stokes, mode):
     return OrderedDict([
         ("lst", lst), ("date", date), ("subband", subband), ("stokes", stokes), ("mode", mode),
         ("status", "refused-night-rule"),
-        ("rule", "night rule (phase3_snapshot_search.night_verdict): Sun above the horizon in every band; twilight (0 to %g deg "
-                 "rising, 0 to %g deg setting) refused in a band below %d MHz the solar audit marks %s (no row = admitted, as the deep gate); a "
-                 "wideband group refused when a constituent is" % (TWILIGHT_MORNING_DEG, TWILIGHT_EVENING_DEG,
-                                                                 SOLAR_AUDIT_BELOW_MHZ, "/".join(SOLAR_REFUSE))),
+        ("rule", "night rule (phase3_snapshot_search.night_verdict): Sun above the horizon, or twilight (0 to %g deg rising, 0 to "
+                 "%g deg setting), refused in every band (Gregg 2026-12-27); 'twilight-flagged': a band below %d MHz, or a wideband "
+                 "group with one, that the solar audit marks %s" % (TWILIGHT_MORNING_DEG, TWILIGHT_EVENING_DEG,
+                                                                  SOLAR_AUDIT_BELOW_MHZ, "/".join(SOLAR_REFUSE))),
         ("solar_audit", SOLAR_AUDIT),
         ("n_frames", len(tss)), ("verdict_counts", counts),
         ("sun_elevation_deg_min", round(min(alts), 2)), ("sun_elevation_deg_max", round(max(alts), 2)),
@@ -1595,8 +1610,8 @@ def _search_one_stokes(cube, meta, hdr0, admitted, stokes, mode, lst, date,
     if not stats_ok.any():
         rec = night_refusal_record([m["ts"] for m in meta], lst, date, subband, stokes, mode) if sun_up.all() else None
         if rec is not None:
-            raise NightRuleRefused("REFUSED (night rule): no frame of %s %s %s %s passes (Sun above the horizon, or twilight "
-                                   "in a band the solar audit flags)" % (lst, date, subband, stokes), rec)
+            raise NightRuleRefused("REFUSED (night rule): no frame of %s %s %s %s passes (Sun above the horizon, or "
+                                   "twilight)" % (lst, date, subband, stokes), rec)
         raise RuntimeError("REFUSED: no frame of %s %s %s %s passes (night rule %d, mostly blank %d, all-zero %d of %d frames) "
                            "- not a night-rule refusal, no refusal record" % (lst, date, subband, stokes, int(sun_up.sum()),
                                                                               int((~finite_ok).sum()), int(zero_frame.sum()), nt))

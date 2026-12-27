@@ -4,6 +4,7 @@ Units folded here: catalog-deep, catalog-incremental, catalog-tiers. A key in it
 (a mirror of in-place code, a pinned input or a ruling-fixed value: it changes only by a commit); RULED names the
 ledger ID of the ruling behind a key. Per run: --set SECTION.KEY=VALUE or --config FILE; `exopipe3 config --step catalog` lists the sections.
 """
+from exopipe.common import sun_limits as _sun_limits
 from exopipe.phase3.config import _Section
 from exopipe.phase3.config.shared import paths as _paths
 
@@ -116,6 +117,8 @@ class catalog_merge(_Section):
 
 _THIRTEEN_ANSWERS = ('R-GREGG-20261225-THIRTEEN-ANSWERS-SWITCHES-SIZE-LIMITS-CHECKS-MULTIPLES-TABLES-STAND-DIFFRACTIVE-SCALE-FROM-'
                      'SOURCE-MOTION')
+_SUN_LIMITS_20261227 = ('R-GREGG-20261227-PHASE-3-SUN-LIMITS-BACK-TO-MINUS-12-MINUS-18',
+                        'R-GREGG-20261227-MINUS-12-MINUS-18-ALSO-REMOVES-RESULTS-ALREADY-FOUND-IN-TWILIGHT')
 
 
 class catalog_conform(_Section):
@@ -123,6 +126,8 @@ class catalog_conform(_Section):
     PROTECTED_KEYS = ('SIZE_REMOVE_BEAMS', 'SIZE_FLAG_BEAMS', 'SIZE_SNR', 'NOMINAL_BEAM_ARCSEC', 'AXIS_REMOVE', 'AXIS_FLAG',
                       'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
                       'DEEP_TABLE_CLAMP_MIN_DEG',   # read by the search's engine child and by the check: one value
+                      'TWILIGHT_RISING_DEG', 'TWILIGHT_SETTING_DEG', 'SUN_HOUR_PARTLY_OUTSIDE',   # the same, and by the Masters
+                                                                                                  # and the photometry
                       'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES')   # Gregg's go per entry: only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
     SIZE_REMOVE_BEAMS = 2.5                               # beams (nominal band beam), above SIZE_SNR; ops/p3s2_conform.py:22 [lit] (Gregg 2026-09-04 ~20:00 UT)
@@ -214,7 +219,7 @@ class catalog_conform(_Section):
                                                           # RECORDED by the conformance that computes it (conform_table_noise.csv in the
                                                           # catalog directory, with conform_pulsar_evidence.csv: the detections near
                                                           # ATNF pulsars its pulsar step grouped; lib/catalog/wraps/conform_noise.py
-                                                          # runs the module in place with seven patched lines). A per-hour 10-minute
+                                                          # runs the module in place with eight patched lines). A per-hour 10-minute
                                                           # catalog reads both frozen
                                                           # (Gregg 2026-11-12: a new night is judged by statistics frozen from earlier
                                                           # nights). Not a parity line: production writes no such record; every other
@@ -253,8 +258,15 @@ class catalog_conform(_Section):
     JUPITER_TRACK_STEP_H = 0.25                           # h, sampling of the night for the mid-hour; ops/p3s2_conform.py:299
     JUPITER_TRACK_NIGHTS = {'deep': 'in_master', 'sublst': 'all weighted'}   # ops/p3s2_conform.py:295-297
     DAYTIME_SAMPLES = (0.0, 0.25, 0.5, 0.75, 1.0)         # fractions of DATE-OBS..DATE-END; ops/p3s2_conform.py:342 (R-DAYTIME-GATE-DEEP-CONFORM, 2026-09-26/27)
-    TWILIGHT_RISING_DEG = -12.0                           # deg Sun altitude, quarantined bands only; ops/p3s2_conform.py:346
-    TWILIGHT_SETTING_DEG = -18.0                          # deg; ops/p3s2_conform.py:346
+    TWILIGHT_RISING_DEG = _sun_limits.RISING_MAX_DEG      # deg, highest altitude of the Sun in an image: -12 while it rises,
+    TWILIGHT_SETTING_DEG = _sun_limits.SETTING_MAX_DEG    # -18 while it sets, in EVERY band (Gregg 2026-12-27; a detection found
+                                                          # outside them earlier leaves the catalog). Until then twilight was refused
+                                                          # only in a band the solar audit quarantines (ops/p3s2_conform.py:346, and
+                                                          # still its words); exopipe/common/sun_limits.py for every phase and tier
+    SUN_HOUR_PARTLY_OUTSIDE = 'refuse'                    # a one-hour image of which only a part lies outside these limits: 'refuse' or
+                                                          # 'admit'. OPEN with Gregg; 'refuse' is the recommendation. RULED gets his
+                                                          # ruling: until then no switch of the served run lets a detection go for this
+                                                          # reason (served_removals.RULES)
     PULSAR_ASSOC_K = 3.034                                # deep pulsar groups (sub-LST: k_pair at 99 per cent); ops/p3s2_conform.py:437 (R-ASSOCIATION-RADIUS-QUADRATURE)
     PULSAR_PRECUT_DEG = 1.5                               # deg pre-selection around each pulsar; ops/p3s2_conform.py:400
     PULSAR_STAT_COEFF = 0.42                              # x beam / max(|SNR|, PULSAR_SNR_FLOOR); ops/p3s2_conform.py:373 (Gregg 2026-09-28)
@@ -313,6 +325,7 @@ class catalog_conform(_Section):
     RULED = {'MODE': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',
+             'TWILIGHT_RISING_DEG': _SUN_LIMITS_20261227, 'TWILIGHT_SETTING_DEG': _SUN_LIMITS_20261227,
              'DAYTIME_SAMPLES': 'R-DAYTIME-GATE-DEEP-CONFORM', 'READMIT_V110_MARGINAL': 'R-V110-MARGINAL-RETAIN-AND-LABEL',
              'PULSAR_ASSOC_K': 'R-ASSOCIATION-RADIUS-QUADRATURE', 'TABLE_XM_EXEMPT': 'R-TABLE-EXEMPTION-PULSARS-ONLY',
              'DEEP_ELEV_EPOCH': ('R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',   # B-02 (a); the convention

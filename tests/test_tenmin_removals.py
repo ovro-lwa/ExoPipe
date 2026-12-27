@@ -545,6 +545,7 @@ J2 = 'J0720+2000'                        # the page row of LOST
 VETO = {                                 # the conformance's words
     'table': 'per-band per-Stokes table: [el25-35] table: parent S=4 at 0.89 bw (image-pixel) < 1.00 (bin 3-5) (Gregg 2026-09-05/06)',
     'daytime': 'daytime: Sun 1.5 to 6.1 deg over the frame (solar gate 2026-09-26/27)',
+    'sun limits': 'twilight: Sun -12.1 to -10.3 deg, a part of the window above the limits of -12 deg rising and -18 deg setting (Gregg 2026-12-27)',
     'jupiter-track': 'jupiter-track: within 5.0 deg of Jupiter on co-added night 2024-12-18 (Gregg 2026-09-18)'}
 
 

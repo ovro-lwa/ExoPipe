@@ -6,6 +6,7 @@ ledger ID of the ruling behind a key. Per run: --set SECTION.KEY=VALUE or --conf
 """
 import re
 
+from exopipe.common import sun_limits as _sun_limits
 from exopipe.phase3.config import Derived, _Section
 
 
@@ -369,14 +370,17 @@ class photometry_measure(_Section):
     SOLAR_AUDIT = {'deep': '/lustre/pipeline/exopipe/phase3/QA/solar_contamination_audit.csv'}   # pinned input: QUARANTINE
                                                    # band-nights of the twilight refusal (M18 kept); MIRROR deep :66-69
     DAY_SAMPLES = {'deep': 5}                      # Sun tested at 5 instants DATE-OBS..DATE-END (R-DAYTIME-GATE-DEEP-CONFORM); MIRROR :185
-    TWILIGHT_SUN_DEG = {'deep': {'rising': -12.0, 'setting': -18.0}}   # deg; twilight refusal only in a QUARANTINE band
-                                                   # (R-NIGHT-RULE-HORIZON-PLUS-SOLAR-AUDIT); MIRROR deep :187, :192
+    TWILIGHT_SUN_DEG = {'deep': {'rising': _sun_limits.RISING_MAX_DEG, 'setting': _sun_limits.SETTING_MAX_DEG}}   # deg, in every
+                                                   # band (Gregg 2026-12-27, wraps/deep_phot_elevation.py; the engine alone: only in
+                                                   # a QUARANTINE band); MIRROR deep :187, :192
     NOISE_GATE_X = {'deep': 3.0}                   # frame refused when its I qa3_rms_mjy / V THERMNOI > 3 x the cell median; MIRROR :240, :242
     NOISE_GATE_MIN_NIGHTS = {'deep': 5}            # the noise gate applies only with >= 5 values; MIRROR deep :240, :242
     SITE = {'deep': (37.2398, -118.2817, 1222.0)}  # lat deg, lon deg, height m of the deep engine (B-42 unanswered); MIRROR :55-56
     ADMISSION_REASONS = {'deep': (r'^excluded epoch \(data_decisions\)$', r'^daytime: Sun ',
-                                  r'^twilight in a solar-audit QUARANTINE band ', r'^3x per-Stokes noise gate$')}
-                                                   # the refusal texts of frames_NNN.csv; MIRROR deep :260-261, :191, :193
+                                  r'^twilight in a solar-audit QUARANTINE band ', r'^3x per-Stokes noise gate$',
+                                  r'^twilight: Sun ')}
+                                                   # the refusal texts of frames_NNN.csv; MIRROR deep :260-261, :191, :193, and
+                                                   # exopipe/common/sun_limits.refusals
     # ---- snapshot only
     BLOCK_MIN_FRAMES = {'snapshot': 3}             # admitted frames per wall-clock minute for a 1-minute block (IMPLEMENTED-SNAPSHOT-
                                                    # FORCED-PHOTOMETRY-STAGES-1-2-HWJ-10PC); MIRROR snapshot_forced_phot.py:187
@@ -416,7 +420,7 @@ class photometry_measure(_Section):
              'SIZE_GATE': ('R-FORCED-PHOTOMETRY-GATE-CALLS-20260926', 'R-FORCED-SIZEGATE-KEEP-MEASURE-AND-PANEL-JUDGEMENTS'),
              'STRUCT_RADIUS_BEAMS': 'R-FORCED-SCREEN-STRUCTURE-RADIUS-IMPLEMENTED-RUN3',
              'DAY_SAMPLES': 'R-DAYTIME-GATE-DEEP-CONFORM',
-             'TWILIGHT_SUN_DEG': 'R-NIGHT-RULE-HORIZON-PLUS-SOLAR-AUDIT',
+             'TWILIGHT_SUN_DEG': 'R-GREGG-20261227-PHASE-3-SUN-LIMITS-BACK-TO-MINUS-12-MINUS-18',
              'BLOCK_MIN_FRAMES': 'IMPLEMENTED-SNAPSHOT-FORCED-PHOTOMETRY-STAGES-1-2-HWJ-10PC',
              'MINUTE_KEY': 'R-FRAME-TIME-FROM-INTEGRATION-ALL-STAGES'}
 

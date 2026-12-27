@@ -227,8 +227,12 @@ def nights_to_admit(lst, scope, cell_dir, entries, ex, co, nights=None, held=())
             elif found:
                 why[d] = 'wideband admission rule (coadd.admit_night): ' + '; '.join(
                     f'{name} {text}' if kind == 'incomplete' else f'18 MHz excluded but {name} {text}' for kind, name, text in found)
-            else:
-                take.append((d, sd, img))
+            else:                                            # the Sun limits (Gregg 2026-12-27); times that cannot be read raise
+                sun = sun_refusal(img)
+                if sun:
+                    why[d] = sun
+                else:
+                    take.append((d, sd, img))
     if want is not None:
         for d in sorted(want - {x[0] for x in entries}):
             why[d] = 'no Phase-2 night of this cell'
@@ -462,21 +466,64 @@ def absent_violation(lst, band, date):
             f'- never tested against the membership rulings; the master must be rebuilt')
 
 
+LEFT_OUT = ': LEFT OUT of the master but passes every membership ruling'      # membership.verify's text, as absent_violation's
+
+
+def sun_refusal(image):
+    """THE SUN LIMITS (Gregg 2026-12-27, "Absolutely.  The only reason I would have approved any deviation from that is to avoid a
+    rebuild of the Masters."): '' when the night's one-hour image ``image`` lies within -12 deg (Sun rising) / -18 deg (setting;
+    exopipe/common/sun_limits.py), else the words of its refusal: such a night enters no co-add and no installed cell, in any band,
+    whether or not the solar audit has a row for it. A Master already built keeps its nights: no member is a violation for this.
+    Raises when the header has no readable times: a gate never admits what it cannot judge."""
+    from exopipe.common import sun_limits
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.search.removal_rules import product_times
+    t = product_times(image)
+    if t is None:
+        raise RuntimeError(f'{image}: no readable DATE-OBS / DATE-END - the Sun limits cannot be applied, REFUSING')
+    return sun_limits.refusals([t[0]], [t[1]], CFG.catalog_conform.SUN_HOUR_PARTLY_OUTSIDE)[0]
+
+
+def left_out_for_sun(cell_dir, violations):
+    """(violations, reports): a night that membership.verify names as left out of the master although every ruling it knows passes, and
+    whose image (weights.csv: sci_dir) lies outside the Sun limits (sun_refusal), is rightly out: reported, not a violation. A night
+    whose image is gone or cannot be read stays one."""
+    keep, reports, rows = [], [], None
+    for v in violations:
+        if v.endswith(LEFT_OUT):
+            if rows is None:
+                from exopipe.phase3.lib.masters import coadd
+                rows = {r['date']: r for r in _rows(os.path.join(cell_dir, 'coadd_final', 'weights.csv'))}
+            lst, band, d = v[:-len(LEFT_OUT)].split(' ')
+            fs, sd = band.replace('MHz', ''), rows[d].get('sci_dir')
+            img = (coadd.find_subband_alignment_image(sd, int(fs)) if coadd.is_subband(fs)
+                   else coadd.find_wideband_alignment_image(sd, fs, lst, d)) if sd else None
+            try:
+                why = sun_refusal(img) if img else ''
+            except RuntimeError:
+                why = ''
+            if why:
+                reports.append(f'{lst} {band} {d}: left out of the master for the Sun limits ({why})')
+                continue
+        keep.append(v)
+    return keep, reports
+
+
 def membership(cell_dir, violations, policy=None):
-    """(violations, reports) of a cell from membership.verify's ``violations`` (this process's or a child's): under
-    'admitted' each admitted night's absent-night violation leaves the violations and is reported as '<lst> <band> <date>:
-    admitted <utc> into the installed master, rebuild pending'. Every other violation stays; under 'absent' nothing
-    changes."""
-    viol = list(violations)
+    """(violations, reports) of a cell from membership.verify's ``violations`` (this process's or a child's), read with the Sun
+    limits (left_out_for_sun) and with the cell's admitted nights: under 'admitted' each admitted night's absent-night
+    violation leaves the violations and is reported as '<lst> <band> <date>: admitted <utc> into the installed master, rebuild
+    pending'. Every other violation stays; under 'absent' nothing changes."""
+    viol, sun = left_out_for_sun(cell_dir, violations)
     if admitted_policy(policy) != 'admitted' or not viol:
-        return viol, []
+        return viol, sun
     rows = admitted_rows(cell_dir)
     if not rows:
-        return viol, []
+        return viol, sun
     from exopipe.phase3.lib.masters.membership import cell_band
     lst, band = cell_band(cell_dir)
     which = {absent_violation(lst, band, d): d for d in rows}
-    keep, reports = [], []
+    keep, reports = [], sun
     for v in viol:
         d = which.get(v)
         if d is None:

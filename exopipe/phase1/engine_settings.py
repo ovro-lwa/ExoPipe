@@ -28,9 +28,8 @@ SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': F
 # commits. The step refuses to start the engine for a plan with a flag that it would ignore.
 FLAGS_APPLIED = {'line_channels': False, 'known_bad_baselines': False, 'realtime_flags': False}
 
-# Production's Phase 1 Sun limits (ORCA orca/utils/sun_cut.py): highest altitude of the Sun at a set's start, in degrees.
-SUN_MAX_ALT_RISING_DEG = -12.0
-SUN_MAX_ALT_SETTING_DEG = -18.0
+# The Sun limits of a set's start (production's Phase 1: ORCA orca/utils/sun_cut.py) are in exopipe/common/sun_limits.py, for
+# Phase 3 too.
 
 SETS_PER_HOUR = 358              # 10 s sets in one LST hour (3590.2 s)
 MAX_MISSING_FRACTION = 0.40      # more missing sets than this refuse a new hour (rule of 2026-12-26; not for archived sets)
