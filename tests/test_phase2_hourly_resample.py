@@ -11,10 +11,18 @@ Synthetic work directory; the linear images and the shift-field file are made by
   (iv)   a subband without a shift field (optical flow) keeps its bytes;
   (v)    refuses: a shift field that is not the image's, a missing undewarped image, a second pass over its own images;
   (vi)   remove_resampled removes its own images only;
-  (vii)  phase2_controller runs it after the cascade and before anything reads the dewarped images."""
+  (vii)  phase2_controller runs it after the cascade and 13 MHz and before anything reads the dewarped images;
+  (viii) the hour image that a 10-minute image is compared with: as it is when both were resampled in the same way, else the
+         cascade's linear image of the subband, made again in memory; a source of known flux then leaves less than 1.5% of
+         its peak (3% and more without this), for a subband and for 13 MHz, in the function, in the Stokes I search and in
+         the photometry; a beam-corrected image is made again from the undewarped beam-corrected one (the primary beam of
+         the test is neither 1 nor flat); the files keep their bytes;
+  (ix)   a band stack of two kinds, a stack with members of two kinds and a subband without its shift field are refused, the
+         photometry of the band's 10-minute images is then left out with one error line; a stack carries its members' card."""
 import hashlib
 import logging
 import os
+import re
 import sys
 import types
 
@@ -52,28 +60,35 @@ def _screens(a=.3):
     return .5 + a * np.sin(GX / 40), -.5 + a * np.cos(GY / 40)
 
 
+def _beam(n, x0, y0):
+    """A primary beam that is not 1 and not flat: 0.25 to 0.75, 0.46 at (x0, y0), falling along both axes."""
+    y, x = np.mgrid[:n, :n]
+    return (.46 - .29 * np.tanh((x - x0) / 25.) - .1 * np.sin((y - y0) / 20.)).clip(.25, .75).astype(np.float32)
+
+
 def _md5(p):
     return hashlib.md5(open(p, 'rb').read()).hexdigest()
 
 
-def _hour(tmp_path, bands=('73MHz', '82MHz'), field=True):
+def _hour(tmp_path, bands=('73MHz', '82MHz'), field=True, folders=('I/deep', 'V/deep', 'I/diffuse', 'I/10min', 'V/10min')):
     """A work directory as the cascade leaves it. Returns (its path, {dewarped image: undewarped array})."""
     w, made = str(tmp_path / '07h' / '2025-01-10' / 'Science_1'), {}
     for k, b in enumerate(bands):
         sx, sy = _screens(.3 + .1 * k)
-        for pol in 'IV':
-            for cat in ('deep', '10min'):
-                d = os.path.join(w, b, pol, cat)
-                os.makedirs(d)
-                for i, name in enumerate(('T-image', 'T-image.pbcorr')):
-                    im = _sky(10 * k + i)
-                    h = fits.Header()
-                    h['BMAJ'], h['OBJECT'] = .1, f'{b}{pol}{name}'
-                    p = os.path.join(d, name + '.fits')
-                    fits.writeto(p, im, h)
-                    fits.writeto(p.replace('.fits', '_dewarped.fits'), CD.apply_warp(im, sx, sy), h)
-                    if cat == 'deep':
-                        made[p.replace('.fits', '_dewarped.fits')] = (im, sx, sy)
+        for folder in folders:
+            d = os.path.join(w, b, folder)
+            os.makedirs(d)
+            for i, name in enumerate(('T-image', 'T-image.pbcorr')):
+                im = _sky(10 * k)
+                if not i:                              # the image as the array saw it; .pbcorr is divided by the beam
+                    im = im * _beam(N, 48., 47.)
+                h = fits.Header()
+                h['BMAJ'], h['OBJECT'] = .1, f'{b}{folder[0]}{name}'
+                p = os.path.join(d, name + '.fits')
+                fits.writeto(p, im, h)
+                fits.writeto(p.replace('.fits', '_dewarped.fits'), CD.apply_warp(im, sx, sy), h)
+                if '10min' not in folder:
+                    made[p.replace('.fits', '_dewarped.fits')] = (im, sx, sy)
         if field:
             CD._save_warp_screen(sx, sy, WCS(naxis=2), b, os.path.join(w, 'Dewarp_Diagnostics'), 'rbf', 'mq', 9, LOG, work_dir=w)
     return w, made
@@ -123,7 +138,7 @@ def test_keeps_the_peak_and_the_flux():
 def test_an_hour(tmp_path):
     w, made = _hour(tmp_path)
     before, heads = _others(w, made), {p: fits.getheader(p) for p in made}
-    assert HR.resample_hour(w, ['73MHz', '82MHz'], LOG, max_workers=4) == len(made) == 8
+    assert HR.resample_hour(w, ['73MHz', '82MHz'], LOG, max_workers=4) == len(made) == 12
     assert _others(w, made) == before
     for p, (im, sx, sy) in made.items():
         with fits.open(p) as h:
@@ -144,13 +159,13 @@ def test_refusals(tmp_path):
     d = os.path.join(w, 'Dewarp_Diagnostics')
     CD._save_warp_screen(*_screens(.5), WCS(naxis=2), '73MHz', d, 'rbf', 'mq', 9, LOG, work_dir=w)
     before = {p: _md5(p) for p in made}
-    with pytest.raises(HR.ResampleRefused, match='4 of 4 .* not the shift field'):
+    with pytest.raises(HR.ResampleRefused, match='6 of 6 .* not the shift field'):
         HR.resample_hour(w, ['73MHz'], LOG)
     assert {p: _md5(p) for p in made} == before
     CD._save_warp_screen(*_screens(), WCS(naxis=2), '73MHz', d, 'rbf', 'mq', 9, LOG, work_dir=w)
     gone = sorted(made)[0].replace('_dewarped.fits', '.fits')
     os.rename(gone, gone + '.away')
-    with pytest.raises(HR.ResampleRefused, match='1 of 4'):
+    with pytest.raises(HR.ResampleRefused, match='1 of 6'):
         HR.resample_hour(w, ['73MHz'], LOG)
     with pytest.raises(HR.ResampleRefused, match='already resampled'):
         HR.resample_hour(w, ['73MHz'], LOG)
@@ -161,15 +176,194 @@ def test_a_rerun_starts_from_the_cascades_own_images(tmp_path):
     before = _others(w, made)
     assert HR.remove_resampled(w, ['73MHz', '82MHz'], LOG) == 0 and all(os.path.exists(p) for p in made)
     HR.resample_hour(w, ['73MHz'], LOG)
-    assert HR.remove_resampled(w, ['73MHz', '82MHz'], LOG) == 4
+    assert HR.remove_resampled(w, ['73MHz', '82MHz'], LOG) == 6
     assert all(os.path.exists(p) == ('82MHz' in p) for p in made) and _others(w, made) == before
 
 
 def test_the_controller_runs_it_after_the_cascade():
     text = open(os.path.join(REPO, 'exopipe', 'phase2', 'phase2_controller.py')).read()
     order = [text.index(q) for q in ('hourly_resample.remove_resampled(work_dir', 'dewarp_results = run_cascade_dewarping(',
-                                     'hourly_resample.resample_hour(work_dir', 'run_flux_check(work_dir)')]
+                                     'dewarp_imaged_only(work_dir, _also', 'hourly_resample.resample_hour(work_dir, [sb',
+                                     'hourly_resample.resample_hour(work_dir, _also',
+                                     'run_flux_check(work_dir)')]
     assert order == sorted(order)
+
+
+# (viii) the difference with a 10-minute image -------------------------------------------------------------------------------
+def _get(p):
+    with fits.open(p, memmap=False) as h:
+        return h[0].data.squeeze(), h[0].header
+
+
+def _pair(tmp_path, sb, name='T-image'):
+    w, _ = _hour(tmp_path, bands=(sb,))
+    HR.resample_hour(w, [sb], LOG)
+    return w, *(os.path.join(w, sb, 'I', cat, f'{name}_dewarped.fits') for cat in ('deep', '10min'))
+
+
+@pytest.mark.parametrize('sb,name', [('73MHz', 'T-image'), ('73MHz', 'T-image.pbcorr'), ('13MHz', 'T-image.pbcorr')])
+def test_a_steady_source_leaves_nothing_in_the_difference(tmp_path, sb, name):
+    w, hour, ten = _pair(tmp_path, sb, name)
+    before = _others(w, {})
+    (cubic, hh), (tenmin, th) = _get(hour), _get(ten)
+    data, head = HR.hour_image_for_difference(hour, cubic, hh, th)
+    top = _peak(tenmin)
+    assert np.nanmax(np.abs(tenmin - data)) < .015 * top and np.nanmax(np.abs(tenmin - cubic)) > .03 * top
+    assert (np.isfinite(data) == np.isfinite(cubic)).all() and data.dtype == cubic.dtype
+    assert HR.CARD not in head and hh[HR.CARD] == HR.METHOD and all(head[k] == hh[k] for k in head)
+    assert _others(w, {}) == before
+    other, _ = _get(hour.replace(name, {'T-image': 'T-image.pbcorr', 'T-image.pbcorr': 'T-image'}[name]))
+    assert np.nanmax(np.abs(tenmin - other)) > .4 * top        # the plain and the beam-corrected image cannot be mixed up
+
+
+def test_two_images_of_one_kind_are_subtracted_as_they_are(tmp_path):
+    for sb in ('73MHz', 'Red'):
+        for card in ({}, {HR.CARD: HR.METHOD}):
+            a, h = np.ones((4, 4)), fits.Header(card)
+            got = HR.hour_image_for_difference(str(tmp_path / 'none' / sb / 'I' / 'deep' / 'x_dewarped.fits'), a, h, fits.Header(card))
+            assert got[0] is a and got[1] is h
+
+
+def test_differences_that_are_refused(tmp_path):
+    def why(hour, ten, folder='Red', name='Red_I_deep_dewarped_20250110_LST07h.fits'):
+        return HR.difference_refusal(f'/w/{folder}/I/deep/{name}', fits.Header({HR.CARD: hour} if hour else {}),
+                                     fits.Header({HR.CARD: ten} if ten else {}))
+    assert 'a band stack' in why(HR.METHOD, None) and 'a band stack' in why(None, HR.METHOD)
+    assert 'a band stack' in why(HR.MIXED, None) and 'a band stack' in why(HR.MIXED, HR.MIXED)
+    assert why(None, None) is None and why(HR.METHOD, HR.METHOD) is None and why(HR.METHOD, None, '73MHz', 'T_dewarped.fits') is None
+    assert 'only the linear image' in why(None, HR.METHOD, '73MHz', 'T_dewarped.fits')
+    w, hour, ten = _pair(tmp_path, '73MHz')
+    args = (hour, *_get(hour), _get(ten)[1])
+    field, = [os.path.join(d, f) for d, _, fs in os.walk(w) for f in fs if f.endswith('_warp_screen.fits')]
+    CD._save_warp_screen(*(s + 3 for s in _screens()), WCS(naxis=2), '73MHz', os.path.join(w, 'Dewarp_Diagnostics'), 'rbf', 'mq', 9, LOG, work_dir=w)
+    with pytest.raises(HR.DifferenceRefused, match='not the shift field'):
+        HR.hour_image_for_difference(*args)
+    os.remove(field)
+    with pytest.raises(HR.DifferenceRefused, match='without its shift field'):
+        HR.hour_image_for_difference(*args)
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_the_stokes_i_search_compares_images_of_one_kind(tmp_path, monkeypatch):
+    from exopipe.phase3.lib.search import search_i
+    w, hour, ten = _pair(tmp_path, '73MHz')
+    for p in (hour, ten):
+        with fits.open(p, mode='update', memmap=False) as h:
+            h[0].header.update({'CTYPE1': 'RA---SIN', 'CRVAL1': 10., 'CRPIX1': 49., 'CDELT1': -.04, 'CTYPE2': 'DEC--SIN', 'CRVAL2': 40.,
+                                'CRPIX2': 49., 'CDELT2': .04, 'DATE-OBS': '2025-01-10T07:32:43', 'DURATION': 600.})
+    got = {}
+
+    def scale(tgt, ref, *a):
+        got.update(tgt=tgt.copy(), ref=ref.copy())
+        raise _Stop
+    monkeypatch.setattr(search_i, 'measure_flux_scale', scale)
+    out = sys.stdout
+    try:
+        with pytest.raises(_Stop):
+            search_i.run_search(ten, hour, out_dir=str(tmp_path / 'out'), no_align=True)
+    finally:
+        sys.stdout = out
+    assert np.nanmax(np.abs(got['tgt'] - got['ref'])) < .015 * _peak(got['tgt'])
+    band = str(tmp_path / 'Red' / 'I' / 'deep' / 'Red_I_deep_dewarped_20250110_LST07h.fits')
+    os.makedirs(os.path.dirname(band))
+    os.rename(hour, band)
+    try:
+        with pytest.raises(HR.DifferenceRefused, match='a band stack'):
+            search_i.run_search(ten, band, out_dir=str(tmp_path / 'out'), no_align=True)
+        assert not isinstance(sys.stdout, search_i._Tee)
+    finally:
+        sys.stdout = out
+
+
+def test_the_photometry_of_13mhz_compares_images_of_one_kind(tmp_path, monkeypatch):
+    """The real measurement on the real file names (test_imaged_only_13mhz): a steady source of 10 Jy/beam. The images that are
+    not corrected for the primary beam hold it as the array saw it, 4.6 Jy/beam: one of them in the difference shows."""
+    import test_imaged_only_13mhz as T13
+    sx = sy = np.full((101, 101), .5)
+
+    def write(path):
+        end = next(e for e in T13.ENDS[::-1] if path.endswith(e))
+        if '_dewarped' in end:
+            return
+        T13._write(path)
+        y, x = np.mgrid[:101, :101]
+        with fits.open(path, mode='update', memmap=False) as h:
+            peak = 10. if os.sep + 'I' + os.sep in path else .5
+            h[0].data[0, 0] = peak * np.exp(-4 * np.log(2) * ((x - 50.5) ** 2 + (y - 50.5) ** 2) / 5. ** 2)
+            if '.pbcorr' not in path:
+                h[0].data[0, 0] *= _beam(101, 50.5, 50.5)
+            data, head = h[0].data.squeeze().copy(), h[0].header.copy()
+        fits.writeto(path.replace('.fits', '_dewarped.fits'), CD.apply_warp(data, sx, sy), head)
+    real = T13._images
+
+    def images(run, *a, **k):
+        real(run, *a, **k)
+        CD._save_warp_screen(sx, sy, WCS(naxis=2), T13.SB, os.path.join(run, 'Dewarp_Diagnostics'), 'rbf', 'mq', 9, LOG, work_dir=run)
+        assert HR.resample_hour(run, [T13.SB], LOG) == 10
+    monkeypatch.setattr(T13, '_images', images)
+    flux = {}
+    for used in (True, False):
+        if not used:                                   # what the table held without the function
+            monkeypatch.setattr(HR, 'hour_image_for_difference', lambda path, data, head, ten: (data, head))
+        os.makedirs(tmp_path / str(used))
+        rows = T13._measure(monkeypatch, tmp_path / str(used), {'HWJ': ['up']}, write=write)
+        assert [r['Category'] for r in rows] == ['deep'] + 3 * ['10min'], rows
+        flux[used] = [abs(float(r['I_Src_Jy'])) for r in rows]
+    assert abs(flux[True][0] - 10) < .3 and max(flux[True][1:]) < .15 and min(flux[False][1:]) > .3, flux
+
+
+# (ix) band stacks -----------------------------------------------------------------------------------------------------------
+def test_a_stack_carries_its_members_card(tmp_path):
+    from exopipe.phase2 import phase2_science_agg as SA
+    cube, line = {HR.CARD: HR.METHOD}, {}
+    for k, (members, want) in enumerate([((line, line), None), ((cube, cube), HR.METHOD), ((cube, line), HR.MIXED), ((line, cube), HR.MIXED)]):
+        paths = []
+        for i, card in enumerate(members):
+            h = fits.Header({'CTYPE1': 'RA---SIN', 'CTYPE2': 'DEC--SIN', 'CRPIX1': 8., 'CRPIX2': 8., 'CDELT1': -.04, 'CDELT2': .04,
+                             'CRVAL1': 10., 'CRVAL2': 40., 'BMAJ': .1, 'BMIN': .1, 'BPA': 0., 'CRVAL3': 73e6 + i})
+            h.update(card)
+            paths.append(str(tmp_path / f'{k}_{i}.fits'))
+            fits.writeto(paths[-1], np.ones((16, 16), 'f4'), h)
+        out = str(tmp_path / f'{k}_stack.fits')
+        assert SA._stack_images(paths, [1., 1.], out, 'test')
+        assert fits.getheader(out).get(HR.CARD) == want
+
+
+def _record(task):
+    return task['band_label'], [('S', 't', {'Category': 'deep', 'Interval': '', 'n': len(task.get('snapshots_10min') or ())})]
+
+
+@pytest.mark.parametrize('card,pairs', [({}, 2), ({HR.CARD: HR.METHOD}, 0)])
+def test_the_photometry_leaves_out_a_band_of_two_kinds(tmp_path, monkeypatch, caplog, card, pairs):
+    from exopipe.phase2 import phase2_controller as PC
+    w = str(tmp_path / 'Science_1')
+    for pol, cat, names in (('I', 'deep', ('Robust-0', 'Robust-0.75_pbcorr')), ('V', 'deep', ('Robust-0_pbcorr',)),
+                            ('I', '10min', ('Robust-0_t0001', 'Robust-0_t0002')), ('V', '10min', ('Robust-0_pbcorr_t0001', 'Robust-0_pbcorr_t0002'))):
+        os.makedirs(os.path.join(w, 'Red', pol, cat))
+        for n in names:
+            h = fits.Header({'BMAJ': .1})
+            h.update(card if cat == 'deep' else {})
+            fits.writeto(os.path.join(w, 'Red', pol, cat, f'Red_{pol}_{cat}_Taper_{n}_dewarped_20250110_LST07h.fits'), np.ones((4, 4), 'f4'), h)
+    targets = str(tmp_path / 'S.csv')
+    open(targets, 'w').write('common_name,ra_current,dec_current\nt,10.0,40.0\n')
+    got = {}
+
+    class Pool:                                            # the tasks, in this process
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def submit(self, f, task):
+            got[task['band_label']] = task
+            raise _Stop
+    monkeypatch.setattr(PC, 'ProcessPoolExecutor', Pool)
+    with pytest.raises(_Stop), caplog.at_level(logging.INFO):
+        PC.run_all_photometry(w, [], types.SimpleNamespace(targets=[targets], workers=2, debug=False), PC.logger)
+    assert len(got['Red']['snapshots_10min'] or ()) == pairs, got
+    said = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(said) == (pairs == 0) and all(re.search('2 pairs of 10-minute images are not measured.*a band stack', s) for s in said), said
 
 
 if __name__ == '__main__':

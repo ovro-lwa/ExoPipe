@@ -793,6 +793,15 @@ def run_all_photometry(work_dir, subband_list, args, logger):
                     wb_10min_pairs.append(
                         (if_path, v_by_tag[m.group(1)], m.group(1)))
 
+        if wb_10min_pairs and i_pbcorr:         # the photometry subtracts the hour image from them
+            from astropy.io import fits as _wb_fits
+            from exopipe.phase2.hourly_resample import difference_refusal
+            _hour = sub_ref or i_pbcorr
+            _why = difference_refusal(_hour, _wb_fits.getheader(_hour), _wb_fits.getheader(wb_10min_pairs[0][0]))
+            if _why:
+                logger.error(f"  Wideband {band}: the {len(wb_10min_pairs)} pairs of 10-minute images are not measured: {_why}")
+                wb_10min_pairs = []
+
         if i_pbcorr and v_pbcorr:
             wb_bands.append((band, i_pbcorr, v_pbcorr, wb_10min_pairs, sub_ref))
             parts = ["deep"]
@@ -1899,7 +1908,12 @@ def main():
             dewarp_imaged_only(work_dir, _also, dewarp_results, args, logger)
         # the hour images again with a cubic spline, from the shift fields the cascade saved (Gregg 2026-12-27); last, since
         # 13 MHz is dewarped on the cascade's own hour image
-        hourly_resample.resample_hour(work_dir, subband_list, logger, max_workers=min(args.workers, 8))
+        n = min(args.workers, 8)
+        hourly_resample.resample_hour(work_dir, [sb for sb in subband_list if sb not in _also], logger, max_workers=n)
+        try:
+            hourly_resample.resample_hour(work_dir, _also, logger, max_workers=n)
+        except hourly_resample.ResampleRefused as e:           # stops nothing, like the rest of 13 MHz
+            logger.error(f"  {', '.join(_also)}: hour images left as the linear dewarp made them: {e}")
 
     # --dewarp_anchor_only implies skip everything after dewarping
     if args.dewarp_anchor_only:
