@@ -11,3 +11,4 @@ PYTHON = {}                # keys: 'default' (most steps), 'flow' (JAX flows), '
 SCRATCH_ROOT = {}          # host -> node-local scratch root (never Lustre)
 NODE_LOCAL_ROOTS = {}      # host -> [roots of node-local product trees], for data locality
 LEGACY_CODE_ROOTS = []     # refactor window only: roots of clv15 / exopipe_ops code the steps call in place
+GPU_PCI_BUS = {}           # host -> {GPU id, as in GPU_LOCKS: its PCI bus number, as nvidia-smi prints it}: the GPUs of the engine step

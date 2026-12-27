@@ -1,0 +1,27 @@
+# The keys of the engine's own pipeline.yaml that the engine step writes, for the stand-in engine. Every value here is wrong on
+# purpose: the step must replace each of them (tests/test_engine_step.py).
+date: '2000-01-01'
+hours: none
+layout: utc
+lst_hours: []
+run_label: Run_template
+sun_cut: false
+bands: []
+batch_size: 0
+batch_timeout_seconds: 0
+max_retries: 9
+data_root: template
+output_root: template
+keep_ms_root: template
+chanbin: 0
+stream_hour_images: false
+wideband_per_hour: true
+calcache_cleanup: run
+dispatch_band_order: [82, 18]
+cal: {bp: template, xy: template, aoflagger_strategy: template, badants: null}
+peel: {maxiter: 0, residual_guard: false, guard_uvmask: false, ground_term_store: template}
+peel_overrides:
+  18: {maxiter: 0, residual_guard: false, guard_uvmask: false}
+hour_imaging: {}
+env: {ttcalx: template}
+v3: {zest_persistent: true, prefetch: true, retry_on_checkpoint_node: true, checkpoint: none, hour_v_own_mean: true, untar_to: template, spill_dirs: [template]}

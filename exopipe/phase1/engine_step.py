@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""The engine step of the GPU Phase 1: runs the GPU engine (gsi's band-hour worker) on one planned band-hour.
+Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md R2-R5, approved by Gregg 2026-12-27.
+
+    engine_step.py --night <plan root>/<LST>/<date>/<run label>/night_plan.json --subband 41MHz --out <Phase 1 root>
+                   --work_root <node-local folder> (--gsi <checkout> --ttcalx <checkout> | --standin_source <band-hour folder>)
+
+The engine makes no choice of its own: its configuration is its own template with the values of the plan written over it.
+- Attempt: ATTEMPT.json in the subband's archive folder, as for the CPU route. The engine writes into a new folder,
+  <Phase 1 root>/_engine_attempts/<attempt id>, so images of an earlier attempt are never taken for this one's and nothing
+  unfinished stands in the archive. The engine gate reads that folder, moves the products into the archive, and writes
+  COMPLETED.json; this step never does.
+- Inputs: every table and list must have the plan's checksum, before the engine starts and after it ended; the engine's two
+  checkouts must be clean and at the plan's commits. Tables go into a new work folder by checked copy, under the name by which
+  the engine looks for them, so it copies nothing and never meets an earlier attempt's copy. Sets stored as plain folders are
+  staged on the node's disk by checked copy; tar files the engine checks itself. A cut flagmeta.bin refuses the band-hour.
+- Copies and moves by the engine's worker are v2's safe ones (engine_sitecustomize).
+- GPU: one of this node's, by PCI bus number from the site file (GPU_PCI_BUS), under the lock that the other GPU programs take
+  (GPU_LOCKS); a node that shows fewer GPUs than the site file names is an error, and a GPU in use without its lock is not taken.
+
+Exit status: 0 = the engine ended without an error (engine_run.json in the attempt's folder, for the gate); 3
+(exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 1 = the attempt failed and may be tried again."""
+import argparse
+import concurrent.futures
+import contextlib
+import ctypes
+import datetime
+import fcntl
+import json
+import logging
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if __name__ == '__main__':
+    sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+
+from exopipe._safe_copy import checked_copy                                                        # noqa: E402
+from exopipe.common import exclusions                                                              # noqa: E402
+from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal                            # noqa: E402
+from exopipe.phase1 import engine_settings, night_plan                                             # noqa: E402
+
+STEP = 'GPU engine'
+ATTEMPTS_DIR = '_engine_attempts'
+RUN_RECORD = 'engine_run.json'
+COPY_THREADS = 2
+SHM_ROOT = f'/dev/shm/exopipe_engine_{os.getuid()}'      # the engine unpacks its sets here, in memory
+PR_SET_CHILD_SUBREAPER = 36          # linux/prctl.h
+logger = logging.getLogger('engine_step')
+
+
+class AttemptFailed(RuntimeError):
+    """The attempt failed for a reason that is not in the data (no GPU, no space, the engine's error): it may be repeated."""
+
+
+def _now():
+    return datetime.datetime.utcnow().isoformat(timespec='seconds') + 'Z'
+
+
+# ---- the inputs ----------------------------------------------------------------------------------------------------------
+def check_checkout(path, commit, what):
+    """Refuses unless path is a clean git checkout at the commit."""
+    def git(*args):
+        r = subprocess.run(['git', '-c', f'safe.directory={path}', '-C', path] + list(args), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True)
+        if r.returncode:
+            raise AttemptFailed(f'{what} {path}: git {args[0]} failed: {r.stderr.strip()}')
+        return r.stdout.strip()
+    head, changed = git('rev-parse', 'HEAD'), git('status', '--porcelain', '--untracked-files=no')
+    if head != commit or changed:
+        raise SubbandRefusal(f'{what} {path} is at {head}{" with changed files" if changed else ""}, not the planned {commit}', step=STEP)
+
+
+def check_settings(plan):
+    """Refuses what the engine would not do as the plan says."""
+    on = [k for k, v in plan['engine']['switches'].items() if v]
+    if on:
+        raise SubbandRefusal(f'{", ".join(on)} is switched on in the plan; the engine step cannot switch it on yet', step=STEP)
+    if not plan['antennas']['bad_correlator_numbers']:
+        raise SubbandRefusal('the plan lists no bad antenna: the engine would look them up itself', step=STEP)
+
+
+def place_tables(plan, work):
+    """Checked copies of the plan's tables where the engine looks for them, <work>/_calcache/<name>; returns that folder."""
+    cache = os.path.join(work, '_calcache')
+    os.makedirs(cache)
+    names = [os.path.basename(t['path']) for t in plan['tables'].values()]
+    if len(set(names)) != len(names):
+        raise SubbandRefusal(f'two tables have the same name, by which the engine tells them apart: {names}', step=STEP)
+    for name, t in zip(names, plan['tables'].values()):
+        part = os.path.join(cache, f'.{name}.part')
+        checked_copy(t['path'], part)
+        os.rename(part, os.path.join(cache, name))
+    check_placed(plan, work)
+    return cache
+
+
+def check_placed(plan, work):
+    """Refuses unless the engine's copies of the tables have the plan's checksums; returns {name: sha256}."""
+    out = {}
+    for t in plan['tables'].values():
+        copy = os.path.join(work, '_calcache', os.path.basename(t['path']))
+        out[os.path.basename(copy)] = got = night_plan.table_sha256(copy)
+        if got != t['sha256']:
+            raise SubbandRefusal(f"the engine's copy of {t['path']} has sha256 {got}, planned {t['sha256']}", step=STEP)
+    return out
+
+
+def stage_sets(plan, work):
+    """The sets as the engine will read them: tar files where they are, plain folders as checked copies in <work>/sets."""
+    files = plan['sets']['files']
+    if plan['sets']['archived']:
+        flags = [night_plan.flagmeta_path(f) for f in files]
+        cut = [f for f in flags if os.path.getsize(f) != engine_settings.FLAGMETA_BYTES]
+        if cut:
+            raise SubbandRefusal(f'{len(cut)} real-time flag files do not have {engine_settings.FLAGMETA_BYTES} bytes, first '
+                                 f'{cut[0]}', step=STEP)
+    plain = [f for f in files if f.endswith('.ms')]
+    if not plain:
+        return files
+    folder = os.path.join(work, 'sets')
+    os.makedirs(folder)
+    one = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(plain[0]) for f in fs)
+    free = shutil.disk_usage(folder).free
+    if free < 1.1 * one * len(plain):
+        raise AttemptFailed(f'{folder}: {free / 1e9:.0f} GB free, {1.1 * one * len(plain) / 1e9:.0f} GB needed for {len(plain)} sets')
+    with concurrent.futures.ThreadPoolExecutor(COPY_THREADS) as pool:
+        list(pool.map(lambda f: checked_copy(f, os.path.join(folder, os.path.basename(f))), plain))
+    return [os.path.join(folder, os.path.basename(f)) if f.endswith('.ms') else f for f in files]
+
+
+# ---- the engine's configuration ------------------------------------------------------------------------------------------
+def write_config(plan, template, folder, out, work, shm, gpu, ttcalx):
+    """Writes the engine's pipeline.yaml, cluster.yaml and subbands.yaml, and the plan, into folder: the template's values, over
+    them those of engine_settings, over them the plan's. Whatever the template says of a planned value is lost, per band too."""
+    es, eng, sets, conf = engine_settings, plan['engine'], plan['sets'], {}
+    for name in ('pipeline', 'cluster'):
+        with open(os.path.join(template, f'{name}.yaml')) as f:
+            conf[name] = yaml.safe_load(f)
+    p, c = conf['pipeline'], conf['cluster']
+    p.update(es.RUN, date=plan['date'], lst_hours=[int(plan['lst'].rstrip('h'))], run_label=plan['run_label'],
+             bands=[int(plan['subband'].replace('MHz', ''))], batch_size=sets['count'], batch_timeout_seconds=es.TIMEOUT_S,
+             chanbin=sets['chanbin'], data_root=os.path.dirname(sets['files'][0]), output_root=out,
+             description='ExoPipe v2 engine step; plan.json beside this configuration')
+    p['cal'].update(bp=plan['tables']['bandpass']['path'], xy=plan['tables']['xy']['path'],
+                    aoflagger_strategy=eng['aoflagger_strategy']['path'],
+                    badants=','.join(map(str, plan['antennas']['bad_correlator_numbers'])))
+    p['env']['ttcalx'] = ttcalx
+    p['hour_imaging'].setdefault('env', {})['CUPY_CACHE_DIR'] = os.path.join(os.path.dirname(work), 'cupy_cache')   # stays
+    fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
+    for peel in [p['peel']] + list((p.get('peel_overrides') or {}).values()):
+        peel.update(fixed)
+    p['v3'].update(es.RUN_V3, **es.SWITCHED_OFF['v3'])
+    p['v3'].update(untar_to=os.path.join(shm, 'untar'), spill_dirs=[os.path.join(work, 'spill')])
+    c['control'] = {'state_dir': os.path.join(out, '_state')}
+    c['defaults']['work_root'] = work
+    c['nodes'] = [{'alias': socket.gethostname().split('.')[0], 'gpus': [gpu]}]
+    os.makedirs(folder)
+    for name, d in conf.items():
+        with open(os.path.join(folder, f'{name}.yaml'), 'w') as f:
+            yaml.safe_dump(d, f)
+    shutil.copyfile(os.path.join(template, 'subbands.yaml'), os.path.join(folder, 'subbands.yaml'))
+    with open(os.path.join(folder, 'plan.json'), 'w') as f:
+        json.dump(plan, f, indent=1)
+
+
+def engine_env(out):
+    """The engine's environment: safe copies, this process's own cores, and Lustre writes in the attempt's folder only."""
+    env = {k: v for k, v in os.environ.items() if k != 'PYTHONHOME'}
+    env.update(PYTHONPATH=os.path.join(HERE, 'engine_sitecustomize'), NUMPY_MADVISE_HUGEPAGE='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
+               CASARCFILES=engine_settings.CASARCFILES, GSI_ALLOWED_LUSTRE_WRITE_ROOT=out, GSI_NICE='10',
+               GSI_TASKSET_CPUS=','.join(map(str, sorted(os.sched_getaffinity(0)))))
+    return env
+
+
+# ---- the node: folders and GPU -------------------------------------------------------------------------------------------
+IN_USE = '.in_use'
+
+
+def _remove_own(path):
+    """Removes an attempt's folder, its lock file last: a removal cut short is finished by the next attempt."""
+    for name in os.listdir(path):
+        p = os.path.join(path, name)
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p)
+        elif name != IN_USE:
+            os.remove(p)
+    shutil.rmtree(path)
+
+
+@contextlib.contextmanager
+def own_folder(root, name):
+    """A new folder <root>/<name>, removed at the end. Its owner holds a lock on it, so the folders of attempts that were
+    killed (lock free) are known and removed first; anything else in root is left alone."""
+    os.makedirs(root, exist_ok=True)
+    path = os.path.join(root, name)
+    with open(os.path.join(root, '.lock'), 'a') as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        for old in os.listdir(root):                             # skipped: in use, no attempt's folder, or just removed by its owner
+            with contextlib.suppress(BlockingIOError, NotADirectoryError, FileNotFoundError), open(os.path.join(root, old, IN_USE)) as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                logger.info(f'removing {os.path.join(root, old)}, left by an attempt that was killed')
+                _remove_own(os.path.join(root, old))
+        os.makedirs(path)
+        mine = open(os.path.join(path, IN_USE), 'w')
+        fcntl.flock(mine, fcntl.LOCK_EX)
+        os.set_inheritable(mine.fileno(), True)
+    try:
+        yield path
+    finally:
+        _remove_own(path)
+        mine.close()
+
+
+def visible_gpus():
+    """{PCI bus number: (index in PCI order, MiB in use)} of the GPUs the driver shows on this node."""
+    r = subprocess.run(['nvidia-smi', '--query-gpu=index,pci.bus_id,memory.used', '--format=csv,noheader,nounits'],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+    if r.returncode:
+        raise AttemptFailed(f'nvidia-smi failed: {(r.stderr or r.stdout).strip()}')
+    rows = [[x.strip() for x in line.split(',')] for line in r.stdout.splitlines() if line.strip()]
+    return {bus: (int(i), int(used)) for i, bus, used in rows}
+
+
+@contextlib.contextmanager
+def one_gpu(wait_s, pause_s=10.0):
+    """The index of a free GPU of this node, held under its lock; waits up to wait_s seconds for one."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.flow import steps_common as flow
+    host, t0 = flow.host(), time.time()
+    named = (getattr(CFG.site, 'GPU_PCI_BUS', None) or {}).get(host) or {}
+    if not named:
+        raise AttemptFailed(f'the site file names no GPU for {host} (GPU_PCI_BUS)')
+    while True:
+        why = []
+        for gpu, bus in sorted(named.items()):
+            with contextlib.ExitStack() as held:
+                try:
+                    held.enter_context(flow.hold_locks(flow.required_gpu_locks(gpu, STEP), 0))
+                except flow.Refusal as e:
+                    why.append(str(e))
+                    continue
+                shown = visible_gpus()
+                lost = sorted(set(named.values()) - set(shown))
+                if lost:
+                    raise AttemptFailed(f'{host} shows {len(shown)} GPU(s); {", ".join(lost)} of the site file is missing')
+                index, used = shown[bus]
+                if used > engine_settings.GPU_IDLE_MIB:
+                    why.append(f'GPU {bus} has {used} MiB in use without its lock')
+                    continue
+                yield index
+                return
+        if time.time() - t0 > wait_s:
+            raise AttemptFailed(f'no free GPU on {host} within {wait_s:.0f} s: {"; ".join(why)}')
+        time.sleep(pause_s)
+
+
+def descendants():
+    """The process numbers of everything this process started, directly or not."""
+    children = {}
+    for name in filter(str.isdigit, os.listdir('/proc')):
+        with contextlib.suppress(OSError), open(f'/proc/{name}/stat') as f:
+            children.setdefault(int(f.read().rsplit(')', 1)[1].split()[1]), []).append(int(name))
+    found, todo = [], [os.getpid()]
+    while todo:
+        new = children.get(todo.pop(), [])
+        found += new
+        todo += new
+    return found
+
+
+def end_descendants(term_s=20.0, kill_s=10.0):
+    """Ends everything this process started, first asking (SIGTERM). The engine runs some of its programs in sessions of their
+    own, which a signal to its process group would miss."""
+    for sig, wait_s in ((signal.SIGTERM, term_s), (signal.SIGKILL, kill_s)):
+        t0 = time.time()
+        for pid in descendants():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, sig)
+        while time.time() - t0 < wait_s:
+            with contextlib.suppress(ChildProcessError):
+                while os.waitpid(-1, os.WNOHANG)[0]:
+                    pass
+            if not descendants():
+                return
+            time.sleep(0.1)
+    raise AttemptFailed(f'processes {descendants()} of the engine did not end')
+
+
+def run_engine(cmd, env, log, timeout_s):
+    """Runs the engine, output to log; returns its exit status. Nothing it started outlives this call; should this process be
+    killed outright, the engine keeps the locks of the attempt's folders, so nobody removes them under it."""
+    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        raise AttemptFailed(f'prctl: {os.strerror(ctypes.get_errno())}')          # orphans of the engine become our children
+    with open(log, 'w') as f:
+        p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
+                             close_fds=False)                                      # only own_folder's locks are inheritable
+    try:
+        return p.wait(timeout_s)
+    except subprocess.TimeoutExpired:
+        raise AttemptFailed(f'the engine did not end within {timeout_s} s (log {log})')
+    finally:
+        end_descendants()
+
+
+# ---- one attempt ---------------------------------------------------------------------------------------------------------
+def production_root(out_root):
+    """The production archive of Phase 1 if out_root is, holds or lies in it, else None: no place for the stand-in."""
+    from exopipe.phase3.config import CFG
+    real, prod = os.path.realpath(out_root), os.path.realpath(CFG.paths.PHASE1_ROOT)
+    return prod if os.path.commonpath([real, prod]) in (real, prod) else None
+
+
+def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=None, standin_source=None, gpu_wait_s=0):
+    """One attempt of a planned band-hour; returns its record (RUN_RECORD, written in the attempt's folder either way)."""
+    plan = night_plan.load_plan(night, subband)
+    out = os.path.join(os.path.abspath(out_root), ATTEMPTS_DIR, attempt)
+    if (plan['engine']['name'] == 'standin') != bool(standin_source):
+        raise AttemptFailed(f"the plan is for the engine {plan['engine']['name']}, --standin_source is {standin_source or 'not given'}")
+    if standin_source:
+        template, gpu = os.path.join(HERE, 'engine_standin'), contextlib.nullcontext(0)
+        command = [sys.executable, os.path.join(template, 'standin.py'), standin_source]
+    else:
+        for path, key, what in ((gsi, 'gsi_commit', 'the GPU engine'), (ttcalx, 'ttcalx_commit', 'TTCalX')):
+            if not path:
+                raise AttemptFailed(f'no checkout of {what} named (--gsi, --ttcalx)')
+            check_checkout(path, plan['engine'][key], what)
+        command, template = ['bash', os.path.join(gsi, engine_settings.WORKER)], os.path.join(gsi, engine_settings.TEMPLATE)
+        gpu = one_gpu(gpu_wait_s)
+    check_settings(plan)
+    night_plan.check_inputs(plan)
+    record = {'attempt_id': attempt, 'engine': plan['engine']['name'], 'plan': os.path.abspath(night), 'subband': subband,
+              'host': socket.gethostname(), 'slurm_job_id': os.environ.get('SLURM_JOB_ID'), 'sets': plan['sets']['count']}
+    os.makedirs(out)
+    try:
+        with own_folder(work_root, attempt) as work, own_folder(SHM_ROOT, attempt) as shm:
+            place_tables(plan, work)
+            manifest, config = os.path.join(out, 'manifest.txt'), os.path.join(out, 'config')
+            sets = stage_sets(plan, work)
+            with open(manifest, 'w') as f:
+                f.write('\n'.join(sets) + '\n')
+            with gpu as index:
+                write_config(plan, template, config, out, work, shm, index, ttcalx or '')
+                cmd = command + [str(index), config, subband.replace('MHz', ''), '0', manifest]
+                record.update(gpu=index, command=cmd, started_utc=_now())
+                logger.info(f'{subband}: engine started on GPU {index}: {" ".join(cmd)}')
+                record['exit_status'] = run_engine(cmd, engine_env(out), os.path.join(out, 'engine.log'), engine_settings.TIMEOUT_S)
+                record['ended_utc'] = _now()
+            if record['exit_status']:
+                raise AttemptFailed(f"the engine ended with status {record['exit_status']} (log {out}/engine.log)")
+            record['tables_after'] = check_placed(plan, work)
+            night_plan.check_inputs(plan)
+    except BaseException as e:                                               # SystemExit too: the batch system ended the job
+        record['error'] = f'{type(e).__name__}: {e}'
+        raise
+    finally:
+        with open(os.path.join(out, RUN_RECORD), 'w') as f:
+            json.dump(record, f, indent=1)
+    return record
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--night', required=True, help='night_plan.json of the LST hour')
+    ap.add_argument('--subband', required=True)
+    ap.add_argument('--out', required=True, help='the Phase 1 root')
+    ap.add_argument('--work_root', required=True, help='a folder on the node\'s own disk')
+    ap.add_argument('--gsi')
+    ap.add_argument('--ttcalx')
+    ap.add_argument('--standin_source')
+    ap.add_argument('--gpu_wait_s', type=float, default=0.0)
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))                  # scancel: the folders are removed on the way out
+    if a.standin_source and production_root(a.out):
+        logger.error(f'the stand-in engine never writes into the production archive {production_root(a.out)}')
+        return 1
+    lst, date, run_label = os.path.abspath(a.night).split(os.sep)[-4:-1]
+    archive = os.path.join(a.out, lst, date, run_label, a.subband)
+    record = {'attempt_id': exclusions.new_attempt_id(), 'subband': a.subband, 'stage': 'engine', 'run_label': run_label, 'lst': lst,
+              'obs_date': date, 'host': socket.gethostname(), 'slurm_job_id': os.environ.get('SLURM_JOB_ID'), 'time_utc': _now()}
+    _, failed = exclusions.write_refusal_record([archive], record, name=exclusions.ATTEMPT_RECORD)
+    if failed:
+        logger.error(f'attempt record not written, the attempt does not start: {failed}')
+        return 1
+    try:
+        run_attempt(a.night, a.subband, a.out, a.work_root, record['attempt_id'], a.gsi, a.ttcalx, a.standin_source, a.gpu_wait_s)
+    except SubbandRefusal as e:
+        logger.error(f'{a.subband}: REFUSED ({e.step}): {e}')
+        exclusions.write_refusal_record([archive], dict(record, status='refused', kind='gate', step=e.step, reason=str(e), time_utc=_now(),
+                                                        exit_code=REFUSED_EXIT_CODE, previous=exclusions.previous_refusal([archive])))
+        return REFUSED_EXIT_CODE
+    except Exception:
+        logger.exception(f'{a.subband}: the attempt failed')
+        return 1
+    logger.info(f"{a.subband}: the engine ended; attempt {record['attempt_id']} waits for the engine gate")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
