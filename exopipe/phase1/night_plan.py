@@ -20,13 +20,14 @@ tables with checksums, the flags before the peel, the peel settings, the switche
 - Tables: --cal_record names the calibration's own record of the night (one JSON file beside its table): the table, its sha256,
   the time it holds for, and the status of every subband. The hour must lie wholly inside that time: a table is never extended,
   since an F-engine restart or a settings load ends it. A record is never overwritten; a later one of the night has a number
-  (calibration_table_<night>_2.json), and the highest number counts. 'unusable' subbands are gaps; how much of a subband came
+  (calibration_table_<night>_2.json). For an hour the newest record counts that begins before the hour's end: after a restart
+  the hours before it keep the first table. 'unusable' subbands are gaps; how much of a subband came
   from the template goes into its plan. Without a record (archived nights) --bp_table names the table, and --unusable the subbands
   that its quality check rejects.
   The table's own content is tested here: one spectral window for the subband, finite solutions, not everything flagged, and
   the time convention of its keyword ModelTime ('start' when absent) equal to the engine's.
 
-check_inputs(plan) repeats every checksum and reads the night's newest calibration record again; the engine step calls it before
+check_inputs(plan) repeats every checksum and reads the calibration record that counts for the hour again; the engine step calls it before
 the engine starts and after it ended.
 Exit status: 0 = at least one band-hour planned, 3 (exclusions.REFUSED_EXIT_CODE) = none, 1 = an error (no night_plan.json)."""
 import argparse
@@ -230,32 +231,42 @@ def open_table(path, what):
     return dict(rec, path=path, sha256=digest)
 
 
-def newest_record(path):
-    """The highest-numbered calibration record of the night that path is a record of (the first one has no number)."""
+def night_records(path):
+    """The calibration records of the night that path is a record of, the highest number first (the first record has none)."""
     folder, name = os.path.split(os.path.abspath(path))
     stem = re.sub(r'(_\d+)?\.json$', '', name)
     found = [(int(m.group(1) or 1), n) for n in (os.listdir(folder) if os.path.isdir(folder) else [])
              for m in [re.fullmatch(re.escape(stem) + r'(?:_(\d+))?\.json', n)] if m]
-    return os.path.join(folder, max(found)[1] if found else name)
+    return [os.path.join(folder, n) for _, n in sorted(found, reverse=True)] or [os.path.join(folder, name)]
 
 
-def calibration_record(path, start, end):
-    """The calibration's newest record of a night's table, as {'path', 'sha256', 'record'}; refuses one that cannot be read, that
-    has no table, or whose table does not hold for the whole of start to end."""
-    path = newest_record(path)
+def _read_record(path):
+    """(record, valid_from, valid_to) of one calibration record; without a table the times may be None. Refuses an unreadable one."""
     try:
         with open(path) as f:
             rec = json.load(f)
         if rec['format'] != CAL_RECORD_FORMAT:
             raise ValueError(f"format {rec['format']}, not {CAL_RECORD_FORMAT}")
+        first, last = (datetime.datetime.strptime(rec[k], '%Y-%m-%dT%H:%M:%SZ') if rec[k] or rec['table'] else None
+                       for k in ('valid_from', 'valid_to'))
         if rec['table']:
-            first, last = (datetime.datetime.strptime(rec[k], '%Y-%m-%dT%H:%M:%SZ') for k in ('valid_from', 'valid_to'))
             absent = [k for k in ('sha256', 'model_time', 'kind', 'commit') if not rec[k]]
             absent += [k for s in rec['subbands'] for k in ('subband', 'status') if not s[k]]
             if absent:
                 raise ValueError(f'nothing given for {absent}')
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise SubbandRefusal(f'calibration record {path} cannot be used: {type(e).__name__}: {e}', step=STEP) from e
+    return rec, first, last
+
+
+def calibration_record(path, start, end):
+    """The calibration record that decides for start to end, as {'path', 'sha256', 'record'}: the newest of the night that begins
+    before end, so that a restart later in the night leaves the hours before it their table. Refuses one that names no table, or
+    whose table does not hold for the whole of start to end."""
+    for path in night_records(path):
+        rec, first, last = _read_record(path)
+        if first is None or first < end:
+            break
     if not rec['table']:
         raise SubbandRefusal(f"calibration record {path} names no table: {rec.get('reason')}", step=STEP)
     if start < first or end > last:
@@ -403,8 +414,8 @@ def load_plan(night_file, subband):
 
 
 def check_inputs(plan):
-    """Refuses unless every table and list the plan names still has the plan's checksum, and the night's newest calibration
-    record still gives this hour and subband the plan's table."""
+    """Refuses unless every table and list the plan names still has the plan's checksum, and the calibration record that
+    counts for the hour still gives this hour and subband the plan's table."""
     lists = (plan['engine']['aoflagger_strategy'], dict(plan['flags_before_peel']['line_channels']),
              plan['flags_before_peel']['known_bad_baselines'])
     named = [(t['path'], t['sha256'], table_sha256) for t in plan['tables'].values()]

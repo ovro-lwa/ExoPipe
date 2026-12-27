@@ -329,12 +329,23 @@ def test_the_highest_number_is_the_newest_record(site):
     paths = [first] + [site.record(number=n) for n in ('_2', '_10', '_9')]
     other = first.replace(DATE, '2026-10-29')
     shutil.copy(first, other)
-    assert {NP.newest_record(p) for p in paths} == {paths[2]} and NP.newest_record(other) == other
+    assert all(NP.night_records(p) == [paths[2], paths[3], paths[1], first] for p in paths) and NP.night_records(other) == [other]
     os.remove(first)
-    assert NP.newest_record(first) == paths[2] and NP.newest_record('/no/such/record.json') == '/no/such/record.json'
+    assert NP.night_records(first)[0] == paths[2] and NP.night_records('/no/such/record.json') == ['/no/such/record.json']
 
 
-LATER = {'the same again': (_set(reason='more runs'), None),
+def _new_table_from(when):
+    return _set(valid_from=when.strftime(UTC), sha256='b' * 64)
+
+
+MINUTES = lambda n: datetime.timedelta(minutes=n)
+LATER = {'a restart after the hour, new table': (_new_table_from(END + MINUTES(30)), None),
+         'a restart at the end of the hour': (_new_table_from(END + datetime.timedelta(seconds=1)), None),
+         'a restart in the hour, new table': (_new_table_from(START + MINUTES(30)), 'not for the whole of'),
+         'a restart after the hour, no new table': (_set(table=None, valid_from=(END + MINUTES(30)).strftime(UTC), valid_to=None), None),
+         'a restart in the hour, no new table': (_set(table=None, valid_from=(START + MINUTES(9)).strftime(UTC)), 'names no table'),
+         'no table and no time': (_set(table=None, valid_from=None, valid_to=None), 'names no table'),
+         'the same again': (_set(reason='more runs'), None),
          'a restart in the hour': (_set(valid_to=(END - datetime.timedelta(minutes=9)).strftime(UTC)), 'not for the whole of'),
          'a restart after the hour': (_set(valid_to=(END + datetime.timedelta(minutes=9)).strftime(UTC)), None),
          'another table': (_set(sha256='b' * 64), 'now names another bandpass table'),
@@ -354,6 +365,19 @@ def test_a_later_record_is_read_when_the_engine_starts(site, case):
         return NP.check_inputs(plan)
     with pytest.raises(SubbandRefusal, match=said):
         NP.check_inputs(plan)
+
+
+@pytest.mark.parametrize('restart, number', [(END + MINUTES(30), ''), (START + MINUTES(30), None), (START - MINUTES(30), '_2')])
+def test_a_restart_in_the_night_leaves_the_hours_before_it_their_table(site, restart, number):
+    site.sets('41MHz', 358)
+    first = site.record()
+    site.record(_set(valid_from=restart.strftime(UTC)), '_2')
+    got = site.plan(subbands=['41MHz'], cal_record=first)['41MHz']
+    if number is None:
+        assert got['status'] == 'refused' and '_2.json holds from' in got['reason'], got
+        return
+    assert got['status'] == 'planned', got
+    assert NP.load_plan(site.night(), '41MHz')['tables']['bandpass']['calibration']['record'] == first.replace('.json', number + '.json')
 
 
 def test_one_table_or_one_record_not_both_nor_none(site):
