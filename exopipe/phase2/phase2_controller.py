@@ -1913,7 +1913,7 @@ def main():
         try:
             hourly_resample.resample_hour(work_dir, _also, logger, max_workers=n)
         except hourly_resample.ResampleRefused as e:           # stops nothing, like the rest of 13 MHz
-            logger.error(f"  {', '.join(_also)}: hour images left as the linear dewarp made them: {e}")
+            logger.error(f"  {', '.join(_also)}: hour images not all resampled with the spline: {e}")
 
     # --dewarp_anchor_only implies skip everything after dewarping
     if args.dewarp_anchor_only:

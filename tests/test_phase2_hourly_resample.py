@@ -330,6 +330,14 @@ def test_a_stack_carries_its_members_card(tmp_path):
         out = str(tmp_path / f'{k}_stack.fits')
         assert SA._stack_images(paths, [1., 1.], out, 'test')
         assert fits.getheader(out).get(HR.CARD) == want
+        bands = {}
+        for b, p in zip(('Red', 'Green', 'Blue'), (paths[0], paths[1], paths[1])):      # the Full image takes it from the three bands, not from Blue
+            bands[b] = str(tmp_path / f'{k}_{b}_x.fits')
+            fits.writeto(bands[b], *fits.getdata(p, header=True))
+        assert SA._create_one_full_product((f'I/deep/{k}.fits', bands, dict.fromkeys(bands, 1.), dict.fromkeys(bands, 5), 50e6, 18e6, 85e6, 15,
+                                            str(tmp_path / str(k)), ())) is not None
+        full, = (tmp_path / str(k) / 'Full').rglob('*.fits')
+        assert fits.getheader(str(full)).get(HR.CARD) == want
 
 
 def _record(task):

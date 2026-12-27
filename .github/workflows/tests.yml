@@ -236,7 +236,7 @@ jobs:
         run: python tests/test_drive_front_gpu.py
       - name: Phase 1 one-job subband-hour mode (process_subband --mode hour; peel 4 at a time, image after, refusals, the hour from its LST label)
         run: python tests/test_phase1_hour_mode.py
-      - name: starting map of the hourly image's large-scale step (Gregg 2026-12-27) - position and orientation against astropy, brightness units, the band rule (36 MHz map, scaled, below 36 MHz), peeled sources, refusals, the file the imager reads
+      - name: starting map of the hourly image's large-scale step (Gregg 2026-12-27) - position and orientation against astropy, brightness units, the band rule (36 MHz map, scaled per pixel by the sky model, below 36 MHz), peeled sources, refusals, the file the imager reads
         run: python tests/test_phase1_sky_prior.py
       - name: space gate of every writer step (Lustre quota headroom and free space, statvfs elsewhere; codes, bookings, sticky gate, cli wiring)
         run: python tests/test_space_gate.py
