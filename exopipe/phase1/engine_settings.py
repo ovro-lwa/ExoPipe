@@ -50,6 +50,17 @@ RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node
           'checkpoint': 'local'}     # the engine needs a record file beside the hour in memory: it lies in the attempt's work folder
 SWITCHED_OFF = {'peel': {'ground_term_store': ''}, 'v3': {'hour_v_own_mean': False}}     # the engine's names of SWITCHES
 TIMEOUT_S = 10800                # the engine is stopped after this long (gsi's own limit for a band-hour)
+# Loading raw data costs a node's recorders far more packets than the GPU work does. Slow visibilities lost on a node: 0.001 % without
+# GPU jobs; with both GPUs busy 0.026 % with no job loading, 0.146 % with one, 0.310 % with two (production's run of 2026-12-27). So
+# one v2 job of a node loads at a time, and it starts only with this much memory free in every bank (approved by Gregg 2026-12-27).
+LOADING_FREE_GIB = 4
+LOADING_WAIT_S = 3600            # a job that has had no turn to load after this long ends as a wait
+MEMORY_WAIT_S = 600              # and one without the memory; on 2026-12-27 it was short for 328 s at most beside production's jobs,
+#                                  for 11 minutes three times on other nodes: such a job comes back later
+# The engine's log line when every set has been read, calibrated AND PEELED: the turn includes the peel. As long as that is less than
+# half of the job (approved sky peel: about 6 to 8 of 23 minutes) two jobs of a node do not hinder each other. A longer one costs
+# rate: look at this again before the peel gets longer, first of all with the horizon sources (ground_term).
+LOADED = 'phase=aoflag_pass1 '
 GPU_IDLE_MIB = 1000              # a GPU with more memory in use than this is taken, whoever holds its lock
 FLAGMETA_BYTES = 62128 * 96      # one flagmeta.bin: 62128 baselines x 192 channels x 4 correlations, one bit each
 CASARCFILES = '/opt/devel/pipeline/gsi-v2/casarc'      # casacore's measures for the engine
