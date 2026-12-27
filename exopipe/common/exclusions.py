@@ -96,7 +96,7 @@ def dirty_untested_refused(sb_dir, why):
 # subband out, with its reason (phase1_refusal).
 REFUSAL_RECORD = 'REFUSED.json'
 REFUSED_EXIT_CODE = 3
-SUBBAND_IMAGE_DIRS = ('I/deep', 'V/deep', 'I/10min', 'V/10min')
+SUBBAND_IMAGE_DIRS = ('I/deep', 'V/deep', 'I/10min', 'V/10min', 'I/diffuse')
 
 
 class SubbandRefusal(RuntimeError):

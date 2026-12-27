@@ -134,8 +134,9 @@ def apply_pb_correction(fits_path, obs_time=None):
 
 
 def _uncorrected(sb_dir):
-    """The images of one subband that Phase 2 corrects: every Stokes I and V hour and 10-minute image of the header step."""
-    return sorted(f for pol in ('I', 'V') for cat in ('deep', '10min')
+    """The images of one subband that Phase 2 corrects: every Stokes I and V hour and 10-minute image of the header step, and
+    the hour's diffuse images."""
+    return sorted(f for pol in ('I', 'V') for cat in ('deep', 'diffuse', '10min')
                   for f in glob.glob(os.path.join(sb_dir, pol, cat, '*-image*.fits'))
                   if 'pbcorr' not in os.path.basename(f) and '_dewarped' not in os.path.basename(f))
 

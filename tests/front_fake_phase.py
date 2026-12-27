@@ -21,6 +21,7 @@ p1.<subband>, wb, p2; the last outcome repeats; absent: 'done'). Outcomes:
   refuse    phase1: REFUSED.json (step, reason, time, kind 'gate') in the archive subband directory, exit 3; wideband: exit 3
   refuse_error  phase1: REFUSED.json of kind 'error' (an unexpected exception), exit 3
   fail      exit 1 (phase1: ATTEMPT.json written, no COMPLETED.json)
+  without   phase2: done, but without the subbands of --imaged_only, which only the real log would say
   hollow    exit 0 and no record of this attempt (phase1: ATTEMPT.json only; wideband: nothing; phase2: nothing)
   missing   wideband: as done, with 82MHz named in missing_subbands.csv
   extraband wideband: as done, with Green named in wideband_not_formed.csv
@@ -55,6 +56,7 @@ def main():
               '--date', '--phase1_wait_max', '--night', '--out', '--work_root', '--gpu_wait_s'):
         p.add_argument(a)
     p.add_argument('--subbands', nargs='+')
+    p.add_argument('--imaged_only', nargs='+', default=[])
     p.add_argument('--defer_email', action='store_true')
     args, rest = p.parse_known_args(sys.argv[2:])
     plan_path = os.environ['FRONT_FAKE_PLAN']
@@ -71,6 +73,8 @@ def main():
         f.write(json.dumps({'stage': stage, 'attempt': n + 1, 'outcome': outcome, 'argv': sys.argv[1:], 'roots': roots,
                             'settings': settings,
                             'rest': rest, 'casalog': os.environ.get('CASALOGFILE'),
+                            'env': {k: os.environ.get(k) for k in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS',
+                                                                   'FULLBAND_WORKERS', 'CUDA_VISIBLE_DEVICES')},
                             'pythonpath0': (os.environ.get('PYTHONPATH') or '').split(os.pathsep)[0]}) + '\n')
     from exopipe.common import exclusions as ex
     if kind == 'plan':
@@ -141,6 +145,13 @@ def main():
     with open(os.path.join(run_dir, 'Red', 'I', 'fake.fits'), 'wb') as f:
         f.write(os.urandom(4096))
     os.symlink('fake.fits', os.path.join(run_dir, 'Red', 'I', 'latest.fits'))
+    for sb in args.imaged_only:                                             # taken when complete, unless 'without'
+        if outcome != 'without' and os.path.isfile(os.path.join(runs[-1], sb, ex.COMPLETED_RECORD)):
+            for s in 'IV':
+                os.makedirs(os.path.join(run_dir, sb, s, 'deep'))
+                with open(os.path.join(run_dir, sb, s, 'deep', f'{sb}-{s}-Taper-3591s-Robust-0-fake-image.fits'), 'wb') as f:
+                    f.write(os.urandom(4096))
+            open(os.path.join(run_dir, sb, f'photometry_{sb}.csv'), 'w').close()
     return 0
 
 

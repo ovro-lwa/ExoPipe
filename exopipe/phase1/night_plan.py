@@ -433,7 +433,8 @@ def check_inputs(plan):
 
 
 def main(argv=None):
-    from exopipe.common import phase2_config, phase_roots
+    from exopipe.common import phase_roots
+    from exopipe.common.imaged_subbands import IMAGED_SUBBANDS
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--date', required=True)
     ap.add_argument('--lst', required=True, nargs='+')
@@ -443,7 +444,7 @@ def main(argv=None):
     which.add_argument('--cal_record')
     ap.add_argument('--xy_table', required=True)
     ap.add_argument('--out', required=True)
-    ap.add_argument('--subbands', nargs='+', default=[s for s in phase2_config.ALL_SUBBANDS if s not in phase2_config.SKIP_SUBBANDS])
+    ap.add_argument('--subbands', nargs='+', default=list(IMAGED_SUBBANDS))
     ap.add_argument('--unusable', nargs='+', default=[], metavar='SUBBAND=REASON')
     ap.add_argument('--raw_root')
     ap.add_argument('--engine', choices=('gsi', 'standin'), default='gsi')
