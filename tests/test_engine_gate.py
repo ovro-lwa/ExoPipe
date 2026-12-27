@@ -8,12 +8,15 @@ thing is broken at a time.
 3. Counts: a lost set, a set that was skipped and imaged, the engine's own numbers, too few sets: refused for good (kind 'gate').
 4. Records: every value of provenance.json that the plan decides, each flag before the peel, the tables, the peel count.
 5. No judgment (exit 1, nothing written): no attempt, one that runs, one that failed, one made for another plan.
-6. Products of an earlier attempt are kept beside the attempts, never written into; only ended attempts of this band-hour are removed.
-7. A dry run changes nothing. A gate that is interrupted can be run again. The stand-in's images never enter the production archive.
+6. Products of an earlier attempt go into a quarantine Run with a checksum manifest; only ended attempts of this band-hour are removed.
+7. Peeling solutions: missing, damaged, not named by the engine, of other sets than the images.
+8. A dry run changes nothing. A gate that is interrupted can be run again. The stand-in's images never enter the production archive.
 """
+import csv
 import datetime
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -48,6 +51,14 @@ def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE):
             h[1].header.set('ZSIMPLE', True)
     else:
         fits.writeto(path, data[None, None], header, overwrite=True)
+
+
+def write_solutions(folder, stamps):
+    """The merged files of both passes of the peel, as the engine names them"""
+    os.makedirs(folder, exist_ok=True)
+    for stage in ('sky', 'rfi'):
+        np.savez_compressed(f'{folder}/{SB}_{DATE}_{LST}_{stage}.npz', gains=np.random.default_rng(1).normal(size=(4, 8, len(stamps))),
+                            ms_names=np.array([f'{s}_{SB}_avg.ms' for s in stamps]))
 
 
 def edit_json(path, change):
@@ -95,6 +106,7 @@ class GateBench(Bench):
         write_image(f'{self.source}/V/deep/{SB}-V-Taper-Deep-image-{middle}.fits', first, N)
         for s in self.stamps[::2]:
             write_image(f'{self.source}/V/10min/{SB}-V-Taper-10min-{s}-image.fits', first, 2)
+        write_solutions(f'{self.source}/peeling_solutions', self.stamps)
         os.makedirs(f'{self.source}/QA')
         with open(f'{self.source}/QA/snapshot_qa.csv', 'w') as f:
             f.write('rms')
@@ -137,7 +149,7 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
     assert set(got) - set(images) == {'ATTEMPT.json', 'COMPLETED.json', 'engine/config/cluster.yaml', 'engine/config/pipeline.yaml',
                                               'engine/config/plan.json', 'engine/config/subbands.yaml', 'engine/engine.log',
                                               'engine/engine_run.json', 'engine/manifest.txt', 'QA/snapshot_qa.csv',
-                                              'provenance.json'}
+                                              'provenance.json'} | {f'peeling_solutions/{SB}_{DATE}_{LST}_{p}.npz' for p in ('sky', 'rfi')}
     want = dict(COMMITS, AOFSTRAT=os.path.basename(aoflagger_step.STRATEGY_FILE), AOFSHA=aoflagger_step.STRATEGY_SHA256,
                 AOFVER='none (stand-in)', AOFCOL='CORRECTED_DATA')
     for k in images:
@@ -155,6 +167,11 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
     for k, v in done['hour_images'].items():
         path = os.path.join(archive, 'I', 'deep', k)
         assert v == {'bytes': os.path.getsize(path), 'sha256': jupiter_flag_qa.sha256(path)}
+    solutions = [os.path.join(archive, 'peeling_solutions', f'{SB}_{DATE}_{LST}_{p}.npz') for p in ('rfi', 'sky')]
+    assert done['peeling_solutions'] == {os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': jupiter_flag_qa.sha256(p)} for p in solutions}
+    prov = bench.archive('provenance.json')                                      # its paths are the archive's; the command is as it ran
+    assert prov['peeling_solutions'] == prov['hour']['peel_solutions'] == solutions
+    assert prov['hour']['cmd'][-1].startswith(os.path.join(bench.images, EN.ATTEMPTS_DIR)) and prov['bp_table'].endswith('bp.tab')
     assert exclusions.phase1_incomplete_attempt(archive) is None and exclusions.phase1_refusal(archive) is None
     assert not os.path.exists(os.path.join(bench.images, EN.ATTEMPTS_DIR, LST, DATE, RUN, SB))
 
@@ -162,6 +179,14 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
 def cut(path):
     with open(path, 'r+b') as f:
         f.truncate(os.path.getsize(path) - 2880)
+
+
+def damage(path):
+    with open(path, 'r+b') as f:
+        f.seek(os.path.getsize(path) // 3)
+        old = f.read(1)
+        f.seek(-1, 1)
+        f.write(bytes([old[0] ^ 255]))
 
 
 def unreadable(path):
@@ -186,6 +211,10 @@ FILES = {
     'a 10-minute PSF missing': ('I/10min/*-psf*', os.remove, 'no 10-minute I psf file of'),
     'a 10-minute V image missing': ('V/10min/*', os.remove, 'no 10-minute V image file of'),
     'a set in Stokes I only': ('snapshots/*Pilot*', os.remove, 'one Stokes only'),
+    'no solutions of the sky': ('peeling_solutions/*_sky.npz', os.remove, 'sky.npz does not open (FileNotFoundError'),
+    'cut solutions': ('peeling_solutions/*_rfi.npz', lambda p: os.truncate(p, os.path.getsize(p) // 2), 'rfi.npz does not open (BadZipFile'),
+    'one damaged byte of the gains': ('peeling_solutions/*_rfi.npz', lambda p: damage(p), 'rfi.npz does not open'),
+    'solutions that are no npz of the engine': ('peeling_solutions/*_sky.npz', lambda p: np.savez(p, gains=[1]), 'does not open (KeyError'),
     'another time in V': ('snapshots/*Pilot*', lambda p: write_image(p, '2026-10-28T06:26:40.1'), 'DATE-OBS'),
 }
 
@@ -220,6 +249,7 @@ def lose(bench, k=0, record=True):
     for p in glob.glob(f'{bench.made()}/snapshots*/*{bench.stamps[k]}*'):
         os.remove(p)
     if record:
+        write_solutions(f'{bench.made()}/peeling_solutions', sorted({os.path.basename(p).split('-')[3] for p in glob.glob(f'{bench.made()}/snapshots/*')}))
         bench.provenance(lambda p: (p.update(n_snapshots_clean=p['n_snapshots_clean'] - 1), p['hour'].update(n_records=p['hour']['n_records'] - 1)))
         for path in glob.glob(f'{bench.made()}/*/deep/*'):
             with fits.open(path, mode='update', memmap=False) as h:
@@ -317,6 +347,22 @@ def test_the_real_time_flags_of_archived_sets_are_required(bench):
     assert bench.gate() == 0
 
 
+@pytest.mark.parametrize('stamps,words', [(slice(1, None), 'differ in 1 sets'), (slice(0, 0), f'differ in {N} sets')], ids=['one set', 'none'])
+def test_solutions_of_other_sets_than_the_images_are_refused(bench, stamps, words):
+    write_solutions(f'{bench.made()}/peeling_solutions', bench.stamps[stamps])
+    assert bench.gate() == REFUSED
+    r = bench.archive('REFUSED.json')
+    assert r['reason'].count(words) == 2 and r['kind'] == 'gate' and r['reason'].startswith('2 problems'), r['reason']
+
+
+@pytest.mark.parametrize('left', [0, 1])
+def test_solutions_that_the_engine_does_not_name_are_refused(bench, left):
+    bench.provenance(lambda p: (p.update(peeling_solutions=p['peeling_solutions'][:left]), p['hour'].update(peel_solutions_error='disk full')))
+    assert bench.gate() == REFUSED
+    r = bench.archive('REFUSED.json')
+    assert 'peeling solutions: the engine names' in r['reason'] and '(disk full)' in r['reason'] and r['kind'] == 'error', r['reason']
+
+
 def test_tables_with_another_checksum_are_refused(bench):
     edit_json(os.path.join(bench.attempt()[0], EN.RUN_RECORD), lambda r: r['tables_after'].update({'bp.tab': 'c' * 64}))
     assert bench.gate() == REFUSED and 'checksums of the tables' in bench.archive('REFUSED.json')['reason']
@@ -356,18 +402,66 @@ def test_no_judgment_without_an_attempt_that_ended(bench):
     assert bench.gate() == 1
 
 
-def test_products_of_an_earlier_attempt_are_kept(bench):
+def quarantine(bench):
+    """[the quarantine Runs beside the run], and the rows of the only manifest"""
+    runs = glob.glob(os.path.join(bench.images, LST, DATE, 'Quarantine_superseded_*'))
+    with open(os.path.join(runs[0], exclusions.SUPERSEDED_MANIFEST), newline='') as f:
+        return runs, list(csv.DictReader(f))
+
+
+def test_products_of_an_earlier_attempt_go_into_a_quarantine_run(bench, caplog):
     assert bench.gate() == 0
     archive = os.path.join(bench.images, LST, DATE, RUN, SB)
-    first = tree(archive)
     assert bench.run() == 0                                                      # leaves its ATTEMPT.json in the archive's folder
-    old = {k: v for k, v in tree(archive).items() if k != 'ATTEMPT.json'}
-    assert old == {k: v for k, v in first.items() if k != 'ATTEMPT.json'}
-    name = bench.archive('ATTEMPT.json')['attempt_id']
-    assert bench.gate() == 0 and bench.archive('COMPLETED.json')['attempt_id'] == name
-    assert bench.attempts() == [f'replaced_{name}']
-    kept = tree(os.path.join(bench.images, EN.ATTEMPTS_DIR, LST, DATE, RUN, SB, f'replaced_{name}'))
-    assert {k: v for k, v in kept.items() if k != 'ATTEMPT.json'} == old
+    old, name = tree(archive), bench.archive('ATTEMPT.json')['attempt_id']
+    caplog.set_level('INFO')
+    assert bench.gate('--dry_run') == 0 and 'would go into a quarantine Run' in caplog.text and tree(archive) == old
+    assert bench.gate() == 0 and bench.archive('COMPLETED.json')['attempt_id'] == name and bench.attempts() == []
+    runs, rows = quarantine(bench)
+    assert [os.path.basename(r) for r in runs] == [f'Quarantine_superseded_{name}_{RUN}']
+    assert tree(os.path.join(runs[0], RUN, SB)) == old
+    for status in ('moving', 'moved'):
+        got = {os.path.relpath(r['path'], archive): (int(r['size_bytes']), r['sha256']) for r in rows if r['status'] == status}
+        assert got == {k: (len(v), hashlib.sha256(v).hexdigest()) for k, v in old.items()} and len(rows) == 2 * len(old)
+    assert all(r['moved_to'] == os.path.join(runs[0], RUN, SB, os.path.relpath(r['path'], archive)) and name in r['reason'] for r in rows)
+
+
+def test_nothing_that_looks_for_runs_finds_the_quarantine(bench, monkeypatch):
+    """The programs that look for Phase 1 runs of a night: Phase 2, the front end, the snapshot frames"""
+    from exopipe.phase2 import phase2_controller
+    from exopipe.phase3.core import front, inputs
+    assert bench.gate() == 0 and bench.run() == 0 and bench.gate() == 0 and len(quarantine(bench)[0]) == 1
+    archive, report = os.path.join(bench.images, LST, DATE, RUN, SB), {}
+    where = {'phase1_root': bench.images, 'run_pins': os.path.join(bench.tmp, 'no pins')}
+    monkeypatch.setattr(phase2_controller.cfg, 'CELERY_IMAGE_ROOT', bench.images)
+    assert phase2_controller.discover_subbands(LST, DATE, quiet=True) == {SB: archive}
+    assert front.external_run(bench.images, LST, DATE) == (RUN, None)
+    frames = inputs.phase1_frames(LST, DATE, SB, report=report, **where)
+    assert report['runs'] == {RUN: {'I': N, 'V': N}} and all(p.startswith(archive + os.sep) for f in frames.values() for _, p in f)
+    os.rename(os.path.join(bench.images, LST, DATE, RUN), os.path.join(bench.tmp, 'away'))        # only the quarantine is left
+    assert front.external_run(bench.images, LST, DATE)[0] is None
+    with pytest.raises(SystemExit):
+        phase2_controller.discover_subbands(LST, DATE, quiet=True)
+    with pytest.raises(inputs.Refusal, match='no Phase 1 runs'):
+        inputs.phase1_frames(LST, DATE, SB, **where)
+
+
+def test_products_are_put_back_when_the_new_ones_cannot_take_their_place(bench, monkeypatch):
+    assert bench.gate() == 0 and bench.run() == 0
+    archive, made, rename = os.path.join(bench.images, LST, DATE, RUN, SB), bench.made(), os.rename
+    old = tree(archive)
+
+    def broken(a, b, **k):
+        if a == made:
+            raise OSError('no space')
+        return rename(a, b, **k)
+    with monkeypatch.context() as m:
+        m.setattr(os, 'rename', broken)
+        assert bench.gate() == 1
+    assert tree(archive) == old
+    runs, rows = quarantine(bench)
+    assert [r['status'] for r in rows[-len(old):]] == ['FAILED: no space; moved back'] * len(old) and tree(os.path.join(runs[0], RUN)) == {}
+    assert bench.gate() == 0 and tree(os.path.join(quarantine(bench)[0][0], RUN, SB)) == old
 
 
 def test_only_ended_attempts_of_this_band_hour_are_removed(bench):

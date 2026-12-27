@@ -13,7 +13,7 @@ import sys
 
 import yaml
 
-PRODUCTS = ('I', 'V', 'snapshots', 'snapshots_clean', 'QA', 'Movies')
+PRODUCTS = ('I', 'V', 'snapshots', 'snapshots_clean', 'QA', 'Movies', 'peeling_solutions')
 
 
 def main(source, gpu, config, band, batch, manifest):
@@ -56,6 +56,8 @@ def main(source, gpu, config, band, batch, manifest):
     count = {q: sum(bool(x.strip()) and not x.startswith('#') for x in v) for q, v in lines.items()}
     flags = {k: {'list_sha256': v['list_sha256'] if isinstance(v, dict) else None, 'sets': n}
              for k, v in plan['flags_before_peel'].items() if v}
+    solutions = os.path.join(out, 'peeling_solutions')
+    solutions = [os.path.join(solutions, n) for n in sorted(os.listdir(solutions))] if os.path.isdir(solutions) else []
     strategy = p['cal']['aoflagger_strategy']
     with open(strategy, 'rb') as f:
         digest = hashlib.sha256(f.read()).hexdigest()
@@ -65,7 +67,9 @@ def main(source, gpu, config, band, batch, manifest):
                    'lst_label': lst, 'run_label': p['run_label'], 'bp_table': p['cal']['bp'], 'xy_table': p['cal']['xy'],
                    'bad_antennas': p['cal']['badants'], 'chanbin': p['chanbin'], 'peel': p['peel'], 'gpu': int(gpu),
                    'n_snapshots_clean': n, 'flags_before_peel': flags, 'hour_v_own_mean': {'state': 'off'},
-                   'hour': {'n_records': n, 'n_skipped_inputs': count[skips], 'qa': {'excluded_from_hour': count[rejected]}},
+                   'hour': {'n_records': n, 'n_skipped_inputs': count[skips], 'qa': {'excluded_from_hour': count[rejected]},
+                            'cmd': ['stand-in', os.path.join(out, 'I')], 'peel_solutions': solutions},
+                   'peeling_solutions': solutions,
                    'aoflagger_flags': {'strategy': os.path.basename(strategy), 'strategy_sha256': digest,
                                        'aoflagger_version': 'none (stand-in)', 'data_column': 'CORRECTED_DATA',
                                        'zero_visibilities': 0, 'zero_newly_flagged': 0, 'utc': ''},

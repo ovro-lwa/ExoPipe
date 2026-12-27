@@ -12,13 +12,16 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
 - Records: provenance.json is the plan's: versions, tables, antennas, peel settings, parts that are off, AOFlagger's strategy and
   data column, the flags before the peel. The tables that the engine used had the plan's checksums. The count of peeled sources
   must be there and goes into COMPLETED.json; no limit is set on it.
+- Peeling solutions: one file for each pass that the plan saves, undamaged, and of the imaged sets, no more and no fewer.
 - Not tested yet: the kept hour, which the engine does not write yet.
 
-Passed: every image gets the header cards of the strategy and of the engine's versions, and the attempt's folder takes the place of
-the archive's in one rename, with ATTEMPT.json, COMPLETED.json and the attempt's configuration and log (engine/). An archive folder
-that held products before is never written into: it is kept beside the attempts as replaced_<attempt id>. Then the band-hour's
-attempts that have ended are removed, only in <Phase 1 root>/_engine_attempts. --dry_run makes every test, says what would be moved
-and removed, and changes nothing.
+Passed: every image gets the header cards of the strategy and of the engine's versions, the paths of products in provenance.json
+become those in the archive (hour.cmd stays the command that ran), and the attempt's folder takes the place of the archive's in one
+rename, with ATTEMPT.json, COMPLETED.json and the attempt's configuration and log (engine/). An archive folder that held products
+before is never written into: it goes, whole, into the quarantine Run Quarantine_superseded_<attempt id>_<run label> beside the run,
+after the checksum of every file is in the manifest there (exclusions.supersede). Then the band-hour's attempts that have ended are
+removed, only in <Phase 1 root>/_engine_attempts. --dry_run makes every test, says what would be moved and removed, and changes
+nothing.
 
 Exit status: 0 = passed; 3 (exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written, the attempt kept for inspection (kind
 'error' when only files are at fault, so that the band-hour is tried again; else 'gate'); 1 = no judgment, no attempt that ended."""
@@ -33,6 +36,7 @@ import re
 import shutil
 import socket
 import sys
+import zipfile
 from datetime import datetime
 
 import numpy as np
@@ -49,6 +53,7 @@ from exopipe.phase1.engine_step import AttemptFailed                            
 from exopipe.phase1.image_grid import GRID                                                         # noqa: E402
 from exopipe.phase3.core import inputs                                                             # noqa: E402
 from exopipe.phase3.core.fitsio import fits_cut_short                                              # noqa: E402
+from exopipe.phase3.core.record import atomic_write_json                                           # noqa: E402
 
 STEP = 'engine gate'
 THREADS = engine_step.COPY_THREADS                      # readers of Lustre on a node that may be recording
@@ -220,6 +225,32 @@ def check_records(plan, prov, folder, run_record, imaged, problems):
     return flagger, peeled
 
 
+def check_solutions(plan, prov, folder, imaged, problems):
+    """The peeling solutions of the passes that the plan saves; returns their paths. The engine only logs it when it cannot write them."""
+    stem = f"{plan['subband']}_{plan['date']}_{plan['lst']}_"
+    want = [f'{stem}{p.strip()}.npz' for p in plan['engine']['peel']['save_solutions'].split(',')]
+    named = [os.path.basename(p) for p in prov.get('peeling_solutions') or []]
+    if set(named) != set(want):
+        why = (prov.get('hour') or {}).get('peel_solutions_error')
+        problems.files.append(f'peeling solutions: the engine names {named or "none"}, not {want}' + (f' ({why})' if why else ''))
+    paths = [os.path.join(folder, 'peeling_solutions', n) for n in want]
+    for path in paths:
+        name = os.path.basename(path)
+        try:
+            with zipfile.ZipFile(path) as z:
+                damaged = z.testzip()
+                if damaged:
+                    raise ValueError(f'{damaged} is damaged')
+            with np.load(path, allow_pickle=False) as z:
+                solved = {str(n)[:15] for n in z['ms_names']}
+        except Exception as e:                           # whatever a broken file makes zipfile or numpy raise
+            problems.files.append(f'{name} does not open ({type(e).__name__}: {str(e)[:80]})')
+            continue
+        if solved != imaged:
+            problems.records.append(f'{name} and the images differ in {len(solved ^ imaged)} sets: {some(solved ^ imaged)}')
+    return paths
+
+
 # ---- a passed attempt ----------------------------------------------------------------------------------------------------
 def write_cards(paths, flagger, engine):
     """The cards of AOFlagger's strategy and of the engine's two versions, on every image; read again afterwards."""
@@ -239,24 +270,47 @@ def write_cards(paths, flagger, engine):
         raise AttemptFailed(f'{len(bad)} images do not hold their header cards: {some(bad)}')
 
 
-def publish(attempt, made, archive, replaced):
-    """The folder made takes the archive's place; what was there goes to replaced, and is removed if it held nothing but records."""
-    keep = os.path.join(made, 'engine')
+def in_archive(record, made, archive):
+    """The engine's record with the paths of its products, which lie in the folder made, as they are in the archive."""
+    if isinstance(record, dict):
+        return {k: v if k == 'cmd' else in_archive(v, made, archive) for k, v in record.items()}
+    if isinstance(record, list):
+        return [in_archive(v, made, archive) for v in record]
+    return archive + record[len(made):] if isinstance(record, str) and record.startswith(made + os.sep) else record
+
+
+def holds_products(archive):
+    return not set(os.listdir(archive)) <= set(RECORDS)
+
+
+def publish(attempt, made, archive):
+    """The folder made takes the archive's place. What was there goes into a quarantine Run, or is removed if it was only records."""
+    from exopipe.phase1.post_process_science import quarantine_run_dir           # names every quarantine Run; slow to import
+    keep, name = os.path.join(made, 'engine'), os.path.basename(attempt)
     if os.path.exists(keep):                                                     # of a gate that was interrupted
         shutil.rmtree(keep)
     os.makedirs(keep)
-    for name in KEPT_OF_ATTEMPT:
-        checked_copy(os.path.join(attempt, name), os.path.join(keep, name))
-    os.rename(archive, replaced)
+    for n in KEPT_OF_ATTEMPT:
+        checked_copy(os.path.join(attempt, n), os.path.join(keep, n))
+    run_dir, rows = os.path.dirname(archive), []
+    if not holds_products(archive):
+        old = os.path.join(os.path.dirname(attempt), f'replaced_{name}')
+        os.rename(archive, old)
+    else:
+        quarantine = quarantine_run_dir(run_dir, name)
+        old = os.path.join(quarantine, os.path.basename(run_dir), os.path.basename(archive))
+        rows = exclusions.supersede([archive], quarantine, f'replaced by the attempt {name}', root=os.path.dirname(run_dir))
+        logger.info(f'the products that were in {archive} are in {old}, {len(rows)} files in its manifest')
     try:
         os.rename(made, archive)
-    except OSError:
-        os.rename(replaced, archive)
+    except OSError as e:
+        os.rename(old, archive)
+        if rows:
+            exclusions._append_manifest(os.path.join(quarantine, exclusions.SUPERSEDED_MANIFEST),
+                                        [dict(r, time_utc=engine_step._now(), status=f'FAILED: {e}; moved back') for r in rows])
         raise
-    if set(os.listdir(replaced)) <= set(RECORDS):
-        shutil.rmtree(replaced)
-    else:
-        logger.info(f'the products that were in {archive} are kept in {replaced}')
+    if not rows:
+        shutil.rmtree(old)
 
 
 @contextlib.contextmanager
@@ -278,7 +332,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
     """Tests the attempt that ATTEMPT.json names and, unless dry_run, publishes it. Returns (None, None) or a refusal and its kind."""
     labels = [plan[k] for k in ('lst', 'date', 'run_label', 'subband')]
     attempts, name = engine_step.attempts_folder(out_root, *labels), record['attempt_id']
-    attempt, replaced = os.path.join(attempts, name), os.path.join(attempts, f'replaced_{name}')
+    attempt = os.path.join(attempts, name)
     made, problems = os.path.join(attempt, *labels), Problems()
     with ended_attempt(attempt) as run_record:
         with open(os.path.join(attempt, 'config', 'plan.json')) as f:
@@ -289,22 +343,29 @@ def judge(plan, out_root, archive, record, dry_run=False):
         every, hour, imaged, in_header = check_images(made, plan['subband'], problems)
         counts = check_counts(plan, prov, made, imaged, in_header, problems)
         flagger, peeled = check_records(plan, prov, made, run_record, imaged, problems)
+        solutions = check_solutions(plan, prov, made, imaged, problems)
         if problems.refuse():
             return problems.refuse()
         logger.info(f"{plan['subband']}: passed: {len(every)} images, {counts['imaged']} of {counts['planned']} planned sets imaged, "
                     f"{len(counts['skipped'])} skipped, {len(counts['failed'])} failed")
+        if dry_run and holds_products(archive):
+            logger.info(f'the products that are in {archive} would go into a quarantine Run')
         if not dry_run:
             write_cards(every, flagger, plan['engine'])
+            atomic_write_json(os.path.join(made, 'provenance.json'), in_archive(prov, made, archive))
+
+            def checksums(paths):
+                return {os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': jupiter_flag_qa.sha256(p)} for p in paths}
             passed = dict(record, stage='engine gate', host=socket.gethostname(), slurm_job_id=os.environ.get('SLURM_JOB_ID'),
                           time_utc=engine_step._now(), engine=plan['engine'], sets=counts, aoflagger_flags=flagger, peeled_sources=peeled,
                           images={'files': len(every), 'bytes': sum(map(os.path.getsize, every))},
-                          hour_images={os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': jupiter_flag_qa.sha256(p)}
-                                       for k, p in hour.items() if k.endswith(('-dirty', '-psf'))})
+                          hour_images=checksums(p for k, p in hour.items() if k.endswith(('-dirty', '-psf'))),
+                          peeling_solutions=checksums(solutions))
             for which, r in ((exclusions.ATTEMPT_RECORD, record), (exclusions.COMPLETED_RECORD, passed)):
                 _, failed = exclusions.write_refusal_record([made], r, name=which)
                 if failed:
                     raise AttemptFailed(f'{which} not written: {failed}')
-            publish(attempt, made, archive, replaced)
+            publish(attempt, made, archive)
     with engine_step.folder_gate(attempts):
         gone = engine_step.clear_folders(attempts, dry_run)
         if os.listdir(attempts) == ['.lock']:
