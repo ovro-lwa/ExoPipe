@@ -2,8 +2,8 @@
 """The night plan: one plan file per band-hour (one subband in one LST hour), the only input of the GPU engine step.
 Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md R2 and R3, approved by Gregg 2026-12-27.
 
-    night_plan.py --date 2026-10-28 --lst 07h [08h ...] --run_label Run_... --bp_table T.B.flagged --xy_table X.Xf
-                  --out <plan root> [--subbands 41MHz ...] [--unusable 18MHz="reason" ...] [--raw_root R] [--engine standin]
+    night_plan.py --date 2026-10-28 --lst 07h [08h ...] --run_label Run_... (--cal_record R.json | --bp_table T.B.flagged)
+                  --xy_table X.Xf --out <plan root> [--subbands 41MHz ...] [--unusable 18MHz="reason" ...] [--raw_root R] [--engine standin]
 
 writes <plan root>/<LST>/<date>/<run label>/<subband>.json for each planned band-hour, then night_plan.json beside them: the
 status of every subband asked for ('planned' with its plan's sha256, 'gap' = no usable bandpass solutions for that subband,
@@ -17,11 +17,17 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   refused; an archived one is not (rule of 2026-12-26). Sets that the Sun limits cut are not missing.
 - Channels: read from the first, middle and last set; 192 (raw) or 48 (archived, averaged by 4), anything else refused.
 - Antennas: one lookup per hour, at its middle; refused when it fails or its record is more than 30 h away.
-- Tables: the bandpass table is the one the operator names; which subbands its quality check rejects comes with --unusable.
+- Tables: --cal_record names the calibration's own record of the night (one JSON file beside its table): the table, its sha256,
+  the time it holds for, and the status of every subband. The hour must lie wholly inside that time: a table is never extended,
+  since an F-engine restart or a settings load ends it. A record is never overwritten; a later one of the night has a number
+  (calibration_table_<night>_2.json), and the highest number counts. 'unusable' subbands are gaps; how much of a subband came
+  from the template goes into its plan. Without a record (archived nights) --bp_table names the table, and --unusable the subbands
+  that its quality check rejects.
   The table's own content is tested here: one spectral window for the subband, finite solutions, not everything flagged, and
   the time convention of its keyword ModelTime ('start' when absent) equal to the engine's.
 
-check_inputs(plan) repeats every checksum; the engine step calls it before the engine starts and after it ended.
+check_inputs(plan) repeats every checksum and reads the night's newest calibration record again; the engine step calls it before
+the engine starts and after it ended.
 Exit status: 0 = at least one band-hour planned, 3 (exclusions.REFUSED_EXIT_CODE) = none, 1 = an error (no night_plan.json)."""
 import argparse
 import datetime
@@ -46,6 +52,8 @@ from exopipe.phase1 import aoflagger_step, engine_settings, known_bad_flag, line
 PLAN_VERSION = 1
 NIGHT_FILE = 'night_plan.json'
 STEP = 'night plan'
+CAL_RECORD_FORMAT = 1
+CAL_USABLE = ('solved', 'partly_filled', 'template')             # a subband's status in the calibration record; else 'unusable'
 CAL_LOCK = 'table.lock'          # casacore rewrites it when a table is opened: not part of a table's checksum
 logger = logging.getLogger('night_plan')
 
@@ -222,6 +230,64 @@ def open_table(path, what):
     return dict(rec, path=path, sha256=digest)
 
 
+def newest_record(path):
+    """The highest-numbered calibration record of the night that path is a record of (the first one has no number)."""
+    folder, name = os.path.split(os.path.abspath(path))
+    stem = re.sub(r'(_\d+)?\.json$', '', name)
+    found = [(int(m.group(1) or 1), n) for n in (os.listdir(folder) if os.path.isdir(folder) else [])
+             for m in [re.fullmatch(re.escape(stem) + r'(?:_(\d+))?\.json', n)] if m]
+    return os.path.join(folder, max(found)[1] if found else name)
+
+
+def calibration_record(path, start, end):
+    """The calibration's newest record of a night's table, as {'path', 'sha256', 'record'}; refuses one that cannot be read, that
+    has no table, or whose table does not hold for the whole of start to end."""
+    path = newest_record(path)
+    try:
+        with open(path) as f:
+            rec = json.load(f)
+        if rec['format'] != CAL_RECORD_FORMAT:
+            raise ValueError(f"format {rec['format']}, not {CAL_RECORD_FORMAT}")
+        if rec['table']:
+            first, last = (datetime.datetime.strptime(rec[k], '%Y-%m-%dT%H:%M:%SZ') for k in ('valid_from', 'valid_to'))
+            absent = [k for k in ('sha256', 'model_time', 'kind', 'commit') if not rec[k]]
+            absent += [k for s in rec['subbands'] for k in ('subband', 'status') if not s[k]]
+            if absent:
+                raise ValueError(f'nothing given for {absent}')
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise SubbandRefusal(f'calibration record {path} cannot be used: {type(e).__name__}: {e}', step=STEP) from e
+    if not rec['table']:
+        raise SubbandRefusal(f"calibration record {path} names no table: {rec.get('reason')}", step=STEP)
+    if start < first or end > last:
+        raise SubbandRefusal(f"the bandpass table of {path} holds from {rec['valid_from']} to {rec['valid_to']}, not for the whole of "
+                             f'{start:%Y-%m-%dT%H:%M:%SZ} to {end:%Y-%m-%dT%H:%M:%SZ}', step=STEP)
+    return {'path': path, 'sha256': _file_sha256(path), 'record': rec}
+
+
+def open_recorded_table(cal, engine):
+    """open_table of the table a calibration record names; refuses another table than the recorded one."""
+    rec = cal['record']
+    if rec['commit'].endswith('-dirty') and engine != 'standin':
+        raise SubbandRefusal(f"calibration record {cal['path']} was made by changed code ({rec['commit']})", step=STEP)
+    tab = open_table(rec['table'], 'bandpass')
+    for key in ('sha256', 'model_time'):
+        if tab[key] != rec[key]:
+            raise SubbandRefusal(f"bandpass table {tab['path']} is not the recorded one: {key} {tab[key]}, recorded {rec[key]}", step=STEP)
+    return tab
+
+
+def recorded_subband(cal, subband):
+    """The plan's note of where a subband's solutions come from; NoSolutions when the record calls them unusable."""
+    rec = cal['record']
+    rows = [s for s in rec['subbands'] if s['subband'] == subband]
+    if len(rows) != 1 or rows[0]['status'] not in CAL_USABLE + ('unusable',):
+        raise SubbandRefusal(f"calibration record {cal['path']} says {[s['status'] for s in rows]} for {subband}", step=STEP)
+    if rows[0]['status'] == 'unusable':
+        raise NoSolutions(f"calibration record {cal['path']}: {subband} is unusable: {rows[0].get('reason')}")
+    return {'record': cal['path'], 'record_sha256': cal['sha256'], 'kind': rec['kind'], 'run': rec.get('run'), 'commit': rec['commit'],
+            'status': rows[0]['status'], 'filled_fraction': rows[0].get('filled'), 'reason': rows[0].get('reason') or rec.get('reason')}
+
+
 def table_for_subband(tab, what, freq):
     """The plan's record of a table for a set's channels (Hz); NoSolutions / SubbandRefusal when it has nothing usable."""
     lo, hi = freq.min(), freq.max()
@@ -267,8 +333,11 @@ def antenna_record(start, end, lst, date):
     return rec
 
 
-def plan_hour(lst, date, run_label, subbands, bp_table, xy_table, out, unusable=None, engine='gsi'):
-    """Write the plans of one LST hour; returns night_plan.json's record. Refuses to touch a run that already has one."""
+def plan_hour(lst, date, run_label, subbands, bp_table, xy_table, out, unusable=None, engine='gsi', cal_record=None):
+    """Write the plans of one LST hour; returns night_plan.json's record. Refuses to touch a run that already has one.
+    The bandpass table is bp_table, or the one cal_record names."""
+    if bool(bp_table) == bool(cal_record):
+        raise ValueError('name the bandpass table or the calibration record, one of the two')
     where = os.path.join(out, lst, date, run_label)
     night = os.path.join(where, NIGHT_FILE)
     if os.path.exists(night):
@@ -286,7 +355,9 @@ def plan_hour(lst, date, run_label, subbands, bp_table, xy_table, out, unusable=
     try:                                                         # what every subband shares: a refusal here refuses all
         start, end = hour_range(lst, date)
         shared = {'engine': engine_record(engine), 'antennas': antenna_record(start, end, lst, date)}
-        bp, xy = open_table(bp_table, 'bandpass'), open_table(xy_table, 'XY-phase')
+        cal = calibration_record(cal_record, start, end) if cal_record else None
+        bp = open_recorded_table(cal, engine) if cal else open_table(bp_table, 'bandpass')
+        xy = open_table(xy_table, 'XY-phase')
         raw_channels, list_path, list_sha = lcf.load_list()
         known_bad = known_bad_flag.list_record(known_bad_flag.load_list())
     except SubbandRefusal as e:
@@ -297,11 +368,13 @@ def plan_hour(lst, date, run_label, subbands, bp_table, xy_table, out, unusable=
         try:
             if sb in unusable:
                 raise NoSolutions(unusable[sb])
+            source = {'calibration': recorded_subband(cal, sb)} if cal else {}
             sets, freq, width = plan_sets(start, end, sb)
             mask, held = lcf.channel_mask(freq, width, raw_channels)
             plan = dict(shared, plan_version=PLAN_VERSION, lst=lst, date=date, run_label=run_label, subband=sb,
                         utc_range=[start.isoformat(), end.isoformat()], sets=sets,
-                        tables={'bandpass': table_for_subband(bp, 'bandpass', freq), 'xy': table_for_subband(xy, 'XY-phase', freq)},
+                        tables={'bandpass': dict(table_for_subband(bp, 'bandpass', freq), **source),
+                                'xy': table_for_subband(xy, 'XY-phase', freq)},
                         flags_before_peel={
                             'line_channels': dict(lcf.list_record(list_path, list_sha), path=list_path,
                                                   set_channels=[int(j) for j in np.flatnonzero(mask)],
@@ -330,7 +403,8 @@ def load_plan(night_file, subband):
 
 
 def check_inputs(plan):
-    """Refuses unless every table and list the plan names still has the plan's checksum."""
+    """Refuses unless every table and list the plan names still has the plan's checksum, and the night's newest calibration
+    record still gives this hour and subband the plan's table."""
     lists = (plan['engine']['aoflagger_strategy'], dict(plan['flags_before_peel']['line_channels']),
              plan['flags_before_peel']['known_bad_baselines'])
     named = [(t['path'], t['sha256'], table_sha256) for t in plan['tables'].values()]
@@ -339,6 +413,12 @@ def check_inputs(plan):
         got = digest(path) if os.path.exists(path) else 'no such file'
         if got != want:
             raise SubbandRefusal(f'{path} changed after the plan was written (sha256 {got}, planned {want})', step=STEP)
+    bp = plan['tables']['bandpass']
+    if bp.get('calibration'):
+        cal = calibration_record(bp['calibration']['record'], *(datetime.datetime.fromisoformat(t) for t in plan['utc_range']))
+        recorded_subband(cal, plan['subband'])
+        if cal['record']['sha256'] != bp['sha256']:
+            raise SubbandRefusal(f"{cal['path']} now names another bandpass table, {cal['record']['table']}", step=STEP)
 
 
 def main(argv=None):
@@ -347,7 +427,9 @@ def main(argv=None):
     ap.add_argument('--date', required=True)
     ap.add_argument('--lst', required=True, nargs='+')
     ap.add_argument('--run_label', required=True)
-    ap.add_argument('--bp_table', required=True)
+    which = ap.add_mutually_exclusive_group(required=True)
+    which.add_argument('--bp_table')
+    which.add_argument('--cal_record')
     ap.add_argument('--xy_table', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--subbands', nargs='+', default=[s for s in phase2_config.ALL_SUBBANDS if s not in phase2_config.SKIP_SUBBANDS])
@@ -364,7 +446,7 @@ def main(argv=None):
     planned = 0
     for lst in a.lst:
         try:
-            rec = plan_hour(lst, a.date, a.run_label, a.subbands, a.bp_table, a.xy_table, a.out, unusable, a.engine)
+            rec = plan_hour(lst, a.date, a.run_label, a.subbands, a.bp_table, a.xy_table, a.out, unusable, a.engine, a.cal_record)
         except SubbandRefusal as e:
             logger.error(f'{lst} {a.date}: REFUSED: {e}')
             continue

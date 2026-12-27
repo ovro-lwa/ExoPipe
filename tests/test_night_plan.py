@@ -10,6 +10,8 @@ absent, and one test runs the real readers on small real tables where it is pres
 4. Tables: the other time convention refuses the hour; a subband all flagged, absent, not finite or named by --unusable is a gap.
 5. The engine: refused while its versions are not pinned, and always without the peel's guards and its flag on exact zeros.
 6. A changed table, list or plan is found before the engine starts; an existing plan is never rewritten.
+7. The calibration record: names the table, its time and every subband's status; whatever does not agree refuses the hour, an
+   'unusable' subband is a gap, and the plan says how much of a subband came from the template.
 """
 import datetime
 import json
@@ -96,7 +98,21 @@ class Site:
 
     def plan(self, subbands=('41MHz', '50MHz'), run=RUN, **kw):
         kw.setdefault('engine', 'standin')
-        return NP.plan_hour(LST, DATE, run, list(subbands), self.tables['bp'], self.tables['xy'], self.out, **kw)['subbands']
+        bp = None if kw.get('cal_record') else self.tables['bp']
+        return NP.plan_hour(LST, DATE, run, list(subbands), bp, self.tables['xy'], self.out, **kw)['subbands']
+
+    def record(self, change=lambda r: None, number=''):
+        """The calibration's record of the bandpass table, as its sample of 2026-12-27; change(record) before it is written"""
+        rows = [dict(subband=sb, mhz=0.0, status=s, reason='', antennas=301, antennas_filled=1, channels_filled=3, filled=f)
+                for sb, s, f in (('41MHz', 'solved', 0.0), ('50MHz', 'partly_filled', 0.0161))]
+        rec = {'format': 1, 'night': DATE, 'table': self.tables['bp'], 'sha256': NP.table_sha256(self.tables['bp']), 'kind': 'night',
+               'reason': 'best run', 'valid_from': '2026-10-28T00:41:16Z', 'valid_to': '2026-10-28T20:00:00Z', 'commit': '6314d46',
+               'runs': [], 'model_time': 'start', 'settings_file': 's.mat', 'run': 'calibration_2026-10-28_21h.B', 'subbands': rows}
+        change(rec)
+        path = os.path.join(os.path.dirname(self.tables['bp']), f'calibration_table_{DATE}{number}.json')
+        with open(path, 'w') as f:
+            json.dump(rec, f)
+        return path
 
     def night(self, run=RUN):
         return os.path.join(self.out, LST, DATE, run, 'night_plan.json')
@@ -244,6 +260,108 @@ def test_a_subband_without_usable_solutions_is_a_gap_by_name(site, case):
         NP.load_plan(site.night(), '41MHz')
 
 
+def test_the_calibration_record_names_the_table(site):
+    for sb in ('41MHz', '50MHz'):
+        site.sets(sb, 358)
+    path = site.record()
+    got = site.plan(cal_record=path)
+    assert [r['status'] for r in got.values()] == ['planned'] * 2, got
+    plan = NP.load_plan(site.night(), '50MHz')
+    bp = plan['tables']['bandpass']
+    assert (bp['path'], bp['sha256']) == (site.tables['bp'], NP.table_sha256(site.tables['bp']))
+    assert bp['calibration'] == {'record': path, 'record_sha256': NP._file_sha256(path), 'kind': 'night', 'run': 'calibration_2026-10-28_21h.B',
+                                 'commit': '6314d46', 'status': 'partly_filled', 'filled_fraction': 0.0161, 'reason': 'best run'}
+    assert 'calibration' not in plan['tables']['xy']
+    NP.check_inputs(plan)
+
+
+def _set(**kw):
+    return lambda r: r.update(kw)
+
+
+UTC = '%Y-%m-%dT%H:%M:%SZ'
+RECORD_REFUSED = {
+    'no table': (_set(table=None, sha256=None, kind='none', valid_from=None, valid_to=None, reason='no run passed'), 'names no table: no run passed'),
+    'ends in the hour': (_set(valid_to=(END - datetime.timedelta(minutes=1)).strftime(UTC)), 'not for the whole of'),
+    'starts in the hour': (_set(valid_from=(START + datetime.timedelta(minutes=1)).strftime(UTC)), 'not for the whole of'),
+    'other table': (_set(sha256='a' * 64), 'is not the recorded one: sha256'),
+    'other time': (_set(model_time='middle'), 'is not the recorded one: model_time'),
+    'other format': (_set(format=2), 'format 2, not 1'),
+    'no commit': (lambda r: r.pop('commit'), "KeyError: 'commit'"),
+    'no status': (lambda r: r['subbands'][0].update(status=''), "nothing given for ['status']"),
+    'time not a time': (_set(valid_to='tomorrow'), 'cannot be used: ValueError')}
+
+
+@pytest.mark.parametrize('case', sorted(RECORD_REFUSED))
+def test_a_calibration_record_that_does_not_fit_refuses_the_hour(site, case):
+    change, said = RECORD_REFUSED[case]
+    site.sets('41MHz', 358)
+    got = site.plan(subbands=['41MHz'], cal_record=site.record(change))
+    assert got['41MHz']['status'] == 'refused' and said in got['41MHz']['reason'], got
+
+
+def test_a_table_holds_to_the_second_of_its_time(site):
+    site.sets('41MHz', 358)
+    later = (END + datetime.timedelta(seconds=1)).strftime(UTC)
+    assert site.plan(subbands=['41MHz'], cal_record=site.record(_set(valid_from=START.strftime(UTC), valid_to=later)))['41MHz']['status'] == 'planned'
+
+
+@pytest.mark.parametrize('change, status, said', [
+    (lambda r: r['subbands'][1].update(status='unusable', reason='too few antennas'), 'gap', '50MHz is unusable: too few antennas'),
+    (lambda r: r['subbands'][1].update(status='maybe'), 'refused', "says ['maybe'] for 50MHz"),
+    (lambda r: r['subbands'].pop(1), 'refused', 'says [] for 50MHz')])
+def test_a_subband_s_status_in_the_record_decides_for_it_alone(site, change, status, said):
+    for sb in ('41MHz', '50MHz'):
+        site.sets(sb, 358)
+    got = site.plan(cal_record=site.record(change))
+    assert got['41MHz']['status'] == 'planned' and got['50MHz']['status'] == status and said in got['50MHz']['reason'], got
+
+
+def test_a_record_made_by_changed_code_is_for_tests_only(site):
+    cal = NP.calibration_record(site.record(_set(commit='6314d46-dirty')), START, END)
+    assert NP.open_recorded_table(cal, 'standin')['path'] == site.tables['bp']
+    with pytest.raises(SubbandRefusal, match='made by changed code'):
+        NP.open_recorded_table(cal, 'gsi')
+
+
+def test_the_highest_number_is_the_newest_record(site):
+    first = site.record()
+    paths = [first] + [site.record(number=n) for n in ('_2', '_10', '_9')]
+    other = first.replace(DATE, '2026-10-29')
+    shutil.copy(first, other)
+    assert {NP.newest_record(p) for p in paths} == {paths[2]} and NP.newest_record(other) == other
+    os.remove(first)
+    assert NP.newest_record(first) == paths[2] and NP.newest_record('/no/such/record.json') == '/no/such/record.json'
+
+
+LATER = {'the same again': (_set(reason='more runs'), None),
+         'a restart in the hour': (_set(valid_to=(END - datetime.timedelta(minutes=9)).strftime(UTC)), 'not for the whole of'),
+         'a restart after the hour': (_set(valid_to=(END + datetime.timedelta(minutes=9)).strftime(UTC)), None),
+         'another table': (_set(sha256='b' * 64), 'now names another bandpass table'),
+         'no table': (_set(table=None), 'names no table'),
+         'this subband unusable': (lambda r: r['subbands'][0].update(status='unusable'), '41MHz is unusable'),
+         'the other subband unusable': (lambda r: r['subbands'][1].update(status='unusable'), None)}
+
+
+@pytest.mark.parametrize('case', sorted(LATER))
+def test_a_later_record_is_read_when_the_engine_starts(site, case):
+    site.sets('41MHz', 358)
+    site.plan(subbands=['41MHz'], cal_record=site.record())
+    plan = NP.load_plan(site.night(), '41MHz')
+    change, said = LATER[case]
+    site.record(change, '_2')
+    if said is None:
+        return NP.check_inputs(plan)
+    with pytest.raises(SubbandRefusal, match=said):
+        NP.check_inputs(plan)
+
+
+def test_one_table_or_one_record_not_both_nor_none(site):
+    for bp, rec in ((site.tables['bp'], site.record()), (None, None)):
+        with pytest.raises(ValueError, match='one of the two'):
+            NP.plan_hour(LST, DATE, RUN, ['41MHz'], bp, site.tables['xy'], site.out, engine='standin', cal_record=rec)
+
+
 def test_changes_after_the_plan_are_found(site):
     site.sets('41MHz', 358)
     site.plan(['41MHz'])
@@ -288,6 +406,11 @@ def test_program_exit_status(site):
     assert NP.main(args + ['--run_label', 'B']) == 3                             # the real engine is not pinned
     with pytest.raises(SystemExit):
         NP.main(args + ['--run_label', 'C', '--unusable', '41MHz'])
+    with pytest.raises(SystemExit):                                              # a table and a record
+        NP.main(args + ['--run_label', 'D', '--engine', 'standin', '--cal_record', site.record()])
+    k = args.index('--bp_table')
+    assert NP.main(args[:k] + ['--cal_record', site.record()] + args[k + 2:] + ['--run_label', 'E', '--engine', 'standin']) == 0
+    assert NP.load_plan(site.night('E'), '41MHz')['tables']['bandpass']['calibration']['status'] == 'solved'
 
 
 @pytest.mark.skipif(not HAVE_CASACORE, reason='casacore is not installed')
