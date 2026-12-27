@@ -134,8 +134,8 @@ def test_waiting_is_not_failing(cause):
             S.run_ready()
             rec = S.stage('p1.18MHz')
             assert (rec['status'], rec['attempt']) == ('waiting', 0), rec
-            assert {'recorder': 'heavy work must wait on this recording node: night settings, wait', 'no free GPU': 'was free '
-                    'within 600 s'}.get(cause, 'no answer within 1 s from sleep 30') in rec['reason'], rec
+            assert {'recorder': 'heavy work must wait on this recording node: night settings, wait', 'no free GPU': 'had no free '
+                    'GPU or no turn to load raw data'}.get(cause, 'no answer within 1 s from sleep 30') in rec['reason'], rec
             assert not S.calls('p1.23MHz') if busy else S.stage('p1.23MHz')['status'] == 'done'      # nothing was started
             out = S.tick()
             assert S.where()[_pre('p1.18MHz')] == 'gpuA' and any('waited (' in l for l in out), out

@@ -259,9 +259,9 @@ class front(_Section):
     ENGINE_SUBBAND_BYTES = 8e9
     # The nodes of the GPU jobs: this pool of the site file, NODE_POOLS[GPU_POOL] = [(host, jobs at a time), ...]. Slurm knows no
     # GPUs yet, so the driver names the node, the one with the fewest GPU jobs. A job that finds no free GPU within GPU_WAIT_S (s),
-    # or a recording node on which heavy work must wait (RECORDER_IDLE_CMD: exit 1, or no answer within RECORDER_ASK_S, s), ends
-    # as 'waiting': not a failure, and the driver leaves that node alone for GPU_PAUSE_S (s). A node without a recorder is not
-    # asked (runner.FREE_CORES_CMD).
+    # or no turn to load raw data within engine_settings.LOADING_WAIT_S, or a recording node on which heavy work must wait
+    # (RECORDER_IDLE_CMD: exit 1, or no answer within RECORDER_ASK_S, s), ends as 'waiting': not a failure, and the driver leaves
+    # that node alone for GPU_PAUSE_S (s). A node without a recorder is not asked (runner.FREE_CORES_CMD).
     GPU_POOL = 'phase1_gpu'
     GPU_WAIT_S = 600
     GPU_PAUSE_S = 900

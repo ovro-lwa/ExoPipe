@@ -11,6 +11,7 @@ No GPU and no real engine: the stand-in engine, or a few lines of Python in its 
 6. Sets stored as plain folders are staged by checked copy, after a look at the free space.
 7. Folders of killed attempts are removed, those in use and anything else are not; a second attempt starts from nothing.
 8. The GPU: free, locked, in use without its lock, missing. The real engine's command, environment and pinned checkouts.
+9. Loading: one job of a node at a time, the turn passed on when the engine has read its sets; memory free in every bank before.
 """
 import fcntl
 import hashlib
@@ -61,6 +62,8 @@ class Bench(Site):
         os.makedirs(self.shm)
         monkeypatch.setattr(EN, 'DEV_SHM', self.dev_shm)
         monkeypatch.setattr(EN, 'SHM_ROOT', self.shm)
+        monkeypatch.setattr(EN, 'MEMORY_BANKS', os.path.join(self.tmp, 'bank*'))
+        self.banks(100, 100)
         self.source = os.path.join(self.tmp, 'archived', LST, DATE, 'Run_S', SB)
         for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/c.fits', 'QA/q.json'):
             os.makedirs(os.path.dirname(os.path.join(self.source, name)), exist_ok=True)
@@ -84,6 +87,12 @@ class Bench(Site):
             f.write('import os, shutil, subprocess, sys, time, yaml\nsource, gpu, conf, band, batch, manifest = sys.argv[1:]\n'
                     "work = yaml.safe_load(open(conf + '/cluster.yaml'))['defaults']['work_root']\n" + textwrap.dedent(code))
         self.mp.setattr(EN, 'HERE', folder)
+
+    def banks(self, *gib):
+        """The node's memory banks, with so much free in each"""
+        for n, free in enumerate(gib):
+            with open(os.path.join(self.tmp, f'bank{n}'), 'w') as f:
+                f.write(f'Node {n} MemTotal:  263843840 kB\nNode {n} MemFree:   {int(free * 1024 ** 2)} kB\nNode {n} FilePages: 9 kB\n')
 
     def run(self, *extra, source=True):
         return EN.main(['--night', self.night(), '--subband', SB, '--out', self.images, '--work_root', self.work]
@@ -111,7 +120,7 @@ class Bench(Site):
             json.dump(night, f)
 
     def left_on_the_node(self):
-        return [n for root in (self.work, self.shm) if os.path.isdir(root) for n in os.listdir(root) if n not in ('.lock', 'cupy_cache')]
+        return [n for root in (self.work, self.shm) if os.path.isdir(root) for n in os.listdir(root) if n not in ('.lock', '.loading', 'cupy_cache')]
 
     def plain_archived_sets(self, n=3, flag_bytes=96):
         """n archived sets as folders with their real-time flags"""
@@ -376,7 +385,7 @@ def test_no_free_gpu_is_a_wait_and_a_missing_one_a_failure(bench, monkeypatch):
     bench.sets(SB, 300)
     bench.plan((SB,))
     monkeypatch.setattr(EN, 'run_attempt', attempt)
-    for error, status in ((EN.NoFreeGpu('all taken'), 75), (EN.AttemptFailed('one is missing'), 1)):
+    for error, status in ((EN.NodeBusy('all taken'), 75), (EN.AttemptFailed('one is missing'), 1)):
         assert bench.run() == status and bench.archive('REFUSED.json') is None
 
 
@@ -402,7 +411,7 @@ def test_one_gpu(tmp_path, monkeypatch):
         assert (a, b) == (1, 0)
         seen = subprocess.run(['bash', '-c', 'ls -l /proc/$$/fd'], close_fds=False, stdout=subprocess.PIPE, universal_newlines=True).stdout
         assert [f'gpu{g}.lock' in seen for g in (0, 1)] == [True, True]          # an engine left alone keeps them locked
-        with pytest.raises(EN.NoFreeGpu, match='no free GPU'):
+        with pytest.raises(EN.NodeBusy, match='no free GPU'):
             pick()
     shown(first, '1, 00000000:21:00.0, 5000')
     assert pick() == 0                                                           # in use without its lock
@@ -412,6 +421,74 @@ def test_one_gpu(tmp_path, monkeypatch):
     monkeypatch.setattr(CFG.site, 'GPU_PCI_BUS', {}, raising=False)
     with pytest.raises(EN.AttemptFailed, match='names no GPU'):
         pick()
+
+
+def test_the_turn_to_load_ends_when_the_sets_are_read(bench):
+    """The next job may load while this one images; until then the engine has the lock too, should its step be killed"""
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    bench.fake(f'''
+        import fcntl
+        turn = {os.path.join(bench.shm, '.loading')!r}
+        def free():
+            with open(turn) as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+            return True
+        assert not free() and turn in [os.path.realpath(f'/proc/self/fd/{{n}}') for n in os.listdir('/proc/self/fd')]
+        print('phase=stage_ms elapsed=1 s\\n' * 9 + 'timing 41MHz batch0 phase=aoflag_', end='', flush=True)
+        time.sleep(3)
+        assert not free()
+        print('pass1 elapsed=300.00 s n=300', flush=True)
+        t0 = time.time()
+        while not free():
+            assert time.time() - t0 < 20
+            time.sleep(0.1)''')
+    assert bench.run() == 0
+    with open(os.path.join(EN.HERE, 'engine_standin', 'standin.py'), 'w') as f:  # one that never says so has the turn until its end
+        f.write('import sys; sys.exit(5)')
+    assert bench.run() == 1 and bench.run() == 1 and 'status 5' in bench.attempt()[1]['error']
+
+
+@pytest.mark.parametrize('case', ['another job loads', 'little memory', 'little memory after the GPU', 'no bank'])
+def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch, case):
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    monkeypatch.setattr(ES, 'LOADING_WAIT_S', 0)
+    monkeypatch.setattr(EN, 'wait_until', lambda ready, until, why, wait=EN.wait_until: wait(ready, until, why, pause_s=0.05))
+    with open(os.path.join(bench.shm, '.loading'), 'w') as other:
+        if case == 'another job loads':
+            fcntl.flock(other, fcntl.LOCK_EX)
+        elif case == 'little memory':
+            bench.banks(100, 3.9)
+        elif case == 'no bank':
+            monkeypatch.setattr(EN, 'MEMORY_BANKS', os.path.join(bench.tmp, 'none*'))
+        else:
+            monkeypatch.setattr(EN, 'stage_sets', lambda plan, work: bench.banks(3.9, 100) or plan['sets']['files'])
+        assert bench.run() == (1 if case == 'no bank' else 75)
+        out, rec = bench.attempt()
+        assert not os.path.exists(os.path.join(out, 'engine.log')) and bench.archive('REFUSED.json') is None
+        assert {'another job loads': 'were loading raw data', 'no bank': 'names no memory bank'}.get(case, 'less than 4 GiB free') in rec['error']
+    bench.banks(4, 4)
+    monkeypatch.setattr(EN, 'MEMORY_BANKS', os.path.join(bench.tmp, 'bank*'))
+    monkeypatch.setattr(EN, 'stage_sets', lambda plan, work: plan['sets']['files'])
+    assert bench.run() == 0
+
+
+def test_a_job_waits_for_its_turn_and_for_memory(bench):
+    """Not only refused at once: the turn and the memory come free while it waits"""
+    bench.banks(100, 1)
+    seen, t0 = [], time.time()
+
+    def ready():
+        seen.append(EN.memory_free())
+        if len(seen) == 2:
+            bench.banks(100, 5)
+        return seen[-1]
+    EN.wait_until(ready, t0 + 60, 'never', pause_s=0.1)
+    assert seen == [False, False, True] and time.time() - t0 < 10
 
 
 def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch):

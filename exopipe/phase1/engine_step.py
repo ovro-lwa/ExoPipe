@@ -18,18 +18,21 @@ The engine makes no choice of its own: its configuration is its own template wit
 - Copies and moves by the engine's worker are v2's safe ones (engine_sitecustomize).
 - GPU: one of this node's, by PCI bus number from the site file (GPU_PCI_BUS), under the lock that the other GPU programs take
   (GPU_LOCKS); a node that shows fewer GPUs than the site file names is an error, and a GPU in use without its lock is not taken.
+- Loading: one job of a node loads raw data at a time, and only with memory free in every bank (engine_settings.LOADING_*): that is
+  what costs the node's recorders packets. The turn comes before the GPU and ends when the engine's log says that all sets are read.
 - Afterwards nothing of the engine is left on the node: no process, no folder, none of its files in /dev/shm.
 
 Exit status: 0 = the engine ended without an error (engine_run.json in the attempt's folder, for the gate); 3
-(exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 75 (os.EX_TEMPFAIL) = no GPU was free within --gpu_wait_s seconds,
-nothing is wrong; 1 = the attempt failed and may be tried again. With --gate the engine gate follows in the same process, after the
-GPU is free again, and the exit status is the gate's."""
+(exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 75 (os.EX_TEMPFAIL) = the node was busy (no free GPU within
+--gpu_wait_s seconds, or no turn to load), nothing is wrong; 1 = the attempt failed and may be tried again. With --gate the engine
+gate follows in the same process, after the GPU is free again, and the exit status is the gate's."""
 import argparse
 import concurrent.futures
 import contextlib
 import ctypes
 import datetime
 import fcntl
+import glob
 import json
 import logging
 import os
@@ -58,6 +61,7 @@ RUN_RECORD = 'engine_run.json'
 COPY_THREADS = 2
 DEV_SHM = '/dev/shm'
 SHM_ROOT = f'{DEV_SHM}/exopipe_engine_{os.getuid()}'     # the engine unpacks its sets here, in memory
+MEMORY_BANKS = '/sys/devices/system/node/node*/meminfo'
 # What the engine puts into /dev/shm itself, each name with the number of the process that owns it: the slots of its sets, its
 # memory reservation, the GPU flagger's buffers, and the imager's blocks. It removes them only when it ends by itself.
 SHM_NAMES = re.compile(r'(?:gsi3_mem_\d+_|gsi3_|gsi_aof_|ttcalx_)(\d+)(?:[_.].*)?')
@@ -69,8 +73,8 @@ class AttemptFailed(RuntimeError):
     """The attempt failed for a reason that is not in the data (no GPU, no space, the engine's error): it may be repeated."""
 
 
-class NoFreeGpu(AttemptFailed):
-    """Other programs hold every GPU of the node: the attempt waits for its turn, nothing failed."""
+class NodeBusy(AttemptFailed):
+    """Other programs hold what the attempt needs of the node (a GPU, the turn to load, memory): it is a wait, nothing failed."""
 
 
 def _now():
@@ -200,7 +204,7 @@ def engine_env(out):
     return env
 
 
-# ---- the node: folders and GPU -------------------------------------------------------------------------------------------
+# ---- the node: folders, GPU, loading -------------------------------------------------------------------------------------
 IN_USE = '.in_use'
 
 
@@ -310,8 +314,44 @@ def one_gpu(wait_s, pause_s=10.0):
                 yield index
                 return
         if time.time() - t0 > wait_s:
-            raise NoFreeGpu(f'no free GPU on {host} within {wait_s:.0f} s: {"; ".join(why)}')
+            raise NodeBusy(f'no free GPU on {host} within {wait_s:.0f} s: {"; ".join(why)}')
         time.sleep(pause_s)
+
+
+def wait_until(ready, until, why, pause_s=5.0):
+    """Returns when ready() is true; NodeBusy when it still is not at the time until."""
+    while not ready():
+        if time.time() > until:
+            raise NodeBusy(why)
+        time.sleep(pause_s)
+
+
+def memory_free():
+    """Whether every memory bank of the node has engine_settings.LOADING_FREE_GIB free."""
+    free = []
+    for path in glob.glob(MEMORY_BANKS):
+        with open(path) as f:
+            free += [int(line.split()[-2]) / 1024 ** 2 for line in f if ' MemFree:' in line]
+    if not free:
+        raise AttemptFailed(f'{MEMORY_BANKS} names no memory bank')
+    return min(free) >= engine_settings.LOADING_FREE_GIB
+
+
+@contextlib.contextmanager
+def loading_turn(until):
+    """This node's one turn to load raw data: held until the yielded function is called, at the latest until the end. The engine
+    inherits the lock, so should this step be killed outright, no other job loads beside its engine."""
+    with open(os.path.join(SHM_ROOT, '.loading'), 'a') as turn:
+        def taken():
+            with contextlib.suppress(BlockingIOError):
+                fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+        wait_until(taken, until, 'other jobs of this node were loading raw data all the time')
+        os.set_inheritable(turn.fileno(), True)
+        try:
+            yield lambda: fcntl.flock(turn, fcntl.LOCK_UN)
+        finally:
+            fcntl.flock(turn, fcntl.LOCK_UN)                     # closing it would not do while a process has inherited it
 
 
 def descendants():
@@ -357,18 +397,26 @@ def clear_shared_memory():
                 shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
 
 
-def run_engine(cmd, env, log, timeout_s):
-    """Runs the engine, output to log; returns its exit status. Nothing it started outlives this call, and its files in /dev/shm
-    go too; should this process be killed outright, the engine keeps the locks of the GPU and of the attempt's folders."""
+def run_engine(cmd, env, log, timeout_s, loaded):
+    """Runs the engine, output to log; returns its exit status. Calls loaded() when the log says that all sets are read. Nothing the
+    engine started outlives this call, and its files in /dev/shm go too; should this process be killed outright, the engine keeps
+    the locks of the GPU, of the turn to load and of the attempt's folders."""
     if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
         raise AttemptFailed(f'prctl: {os.strerror(ctypes.get_errno())}')          # orphans of the engine become our children
     clear_shared_memory()
+    end, said = time.time() + timeout_s, ''
     with open(log, 'w') as f:
         p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
                              close_fds=False)                                      # inheritable: the locks, nothing else
     try:
-        return p.wait(timeout_s)
-    except subprocess.TimeoutExpired:
+        with open(log, errors='replace') as f:
+            while time.time() < end:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    return p.wait(min(2.0, timeout_s))
+                said = said[-len(engine_settings.LOADED):] + f.read()              # a line may arrive in pieces
+                if engine_settings.LOADED in said:
+                    logger.info('all sets are read: the next job of this node may load')
+                    loaded()
         raise AttemptFailed(f'the engine did not end within {timeout_s} s (log {log})')
     finally:
         end_descendants()
@@ -430,19 +478,25 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
     night_plan.check_inputs(plan)
     record = {'attempt_id': attempt, 'engine': plan['engine']['name'], 'plan': os.path.abspath(night), 'subband': subband,
               'host': socket.gethostname(), 'slurm_job_id': os.environ.get('SLURM_JOB_ID'), 'sets': plan['sets']['count']}
+    until = time.time() + engine_settings.LOADING_WAIT_S
+    low = f'a memory bank of this node had less than {engine_settings.LOADING_FREE_GIB} GiB free all the time'
     try:
-        with own_folder(attempts, attempt, keep=True), own_folder(work_root, attempt) as work, own_folder(SHM_ROOT, attempt) as shm:
+        with own_folder(attempts, attempt, keep=True), own_folder(work_root, attempt) as work, own_folder(SHM_ROOT, attempt) as shm, \
+                loading_turn(until) as loaded:
             place_tables(plan, work)
             manifest, config = os.path.join(out, 'manifest.txt'), os.path.join(out, 'config')
+            wait_until(memory_free, until, low)
             sets = stage_sets(plan, work)
             with open(manifest, 'w') as f:
                 f.write('\n'.join(sets) + '\n')
             with gpu as index:
+                wait_until(memory_free, until, low)                              # again: the wait for the GPU may have been long
                 write_config(plan, template, config, out, work, shm, index, ttcalx or '')
                 cmd = command + [str(index), config, subband.replace('MHz', ''), '0', manifest]
                 record.update(gpu=index, command=cmd, started_utc=_now())
                 logger.info(f'{subband}: engine started on GPU {index}: {" ".join(cmd)}')
-                record['exit_status'] = run_engine(cmd, engine_env(out), os.path.join(out, 'engine.log'), engine_settings.TIMEOUT_S)
+                record['exit_status'] = run_engine(cmd, engine_env(out), os.path.join(out, 'engine.log'), engine_settings.TIMEOUT_S,
+                                                   loaded)
                 record['ended_utc'] = _now()
             if record['exit_status']:
                 raise AttemptFailed(f"the engine ended with status {record['exit_status']} (log {out}/engine.log)")
@@ -490,7 +544,7 @@ def main(argv=None):
         run_attempt(a.night, a.subband, a.out, a.work_root, record['attempt_id'], a.gsi, a.ttcalx, a.standin_source, a.gpu_wait_s)
     except SubbandRefusal as e:
         return refuse(archive, record, e)
-    except NoFreeGpu as e:
+    except NodeBusy as e:
         logger.warning(f'{a.subband}: {e}')
         return os.EX_TEMPFAIL
     except Exception:

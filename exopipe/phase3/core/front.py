@@ -69,7 +69,8 @@ on that plan and the engine gate, judged as above by the same records in the arc
 its own refusal there. Each of these jobs goes to one node (--nodelist) of the site's pool NODE_POOLS[front.GPU_POOL]: the one
 with the fewest live GPU jobs of all hours, never more than the pool's number (gpu_node); when all are full the stage waits for
 the next pass. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
-read), or no free GPU (exit 75), ends 'waiting', is submitted again uncounted, and its node is left alone for front.GPU_PAUSE_S.
+read), or no free GPU or no turn to load raw data (exit 75), ends 'waiting', is submitted again uncounted, and its node is left
+alone for front.GPU_PAUSE_S.
 Refused at the first start besides the gates above: no pool, a pool's node without its GPUs in the site file (GPU_PCI_BUS), no
 engine named (front.ENGINE_FLAGS). `drive retry` with a subband not done plans the hour again.
 
@@ -989,7 +990,7 @@ def _command(spec, key, t0):
 
         def check(rc):
             if rc == os.EX_TEMPFAIL and on_gpu(spec):
-                return 'waiting', f'no GPU of {_drv()._host()} was free within {_cfg().front.GPU_WAIT_S:.0f} s', {}
+                return 'waiting', f'{_drv()._host()} had no free GPU or no turn to load raw data (the job\'s log says which)', {}
             if rc == ex.REFUSED_EXIT_CODE:
                 t = _mtime(os.path.join(sb_dir, ex.REFUSAL_RECORD))
                 why = ex.phase1_refusal(sb_dir)
