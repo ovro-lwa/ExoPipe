@@ -802,6 +802,25 @@ def test_phase2_takes_no_band_folder_of_the_wideband_step_for_a_subband(tmp_path
     assert sorted(got) == sorted(sb for sb in PC.cfg.ALL_SUBBANDS if sb not in PC.cfg.SKIP_SUBBANDS), got
 
 
+# The entries of two real runs, listed 2026-12-27: the archived /lustre/pipeline/exopipe/phase1/07h/2024-12-28/
+# Run_20260322_061536 (none of the 1,101 archived runs has band folders: production's wideband step makes none), and the run
+# that v2's own wideband step left for LST 07h 2026-12-26 in the whole-hour check of the front end
+RUN_SUBBANDS = ('18MHz 23MHz 27MHz 32MHz 36MHz 41MHz 46MHz 50MHz 55MHz 59MHz 64MHz 69MHz 73MHz 78MHz 82MHz').split()
+RUN_ENTRIES = {'archived': RUN_SUBBANDS + ['Wideband'],
+               'v2': RUN_SUBBANDS + ['18_41MHz', '18_85MHz', '41_64MHz', '64_85MHz', 'QA', 'Wideband', 'detections', 'samples']}
+
+
+@pytest.mark.parametrize('which', sorted(RUN_ENTRIES))
+def test_phase2_finds_every_subband_of_a_real_run(tmp_path, monkeypatch, which):
+    from exopipe.phase2 import phase2_controller as PC
+    run = tmp_path / '07h' / '2024-12-28' / 'Run_20260322_061536'
+    for name in RUN_ENTRIES[which]:
+        (run / name).mkdir(parents=True)
+    monkeypatch.setattr(PC.cfg, 'CELERY_IMAGE_ROOT', str(tmp_path))
+    found = PC.discover_subbands('07h', '2024-12-28')
+    assert found == {sb: str(run / sb) for sb in RUN_SUBBANDS}, found
+
+
 def test_phase2_uses_a_subband_re_imaged_after_its_refusal(tmp_path, monkeypatch):
     status, log, work = _run_phase2(monkeypatch, tmp_path,
                                     lambda sb, p: _sb_dir(sb, p, 2000, 1000 if sb == '46MHz' else None))
