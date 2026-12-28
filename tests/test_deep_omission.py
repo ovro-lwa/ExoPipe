@@ -1084,6 +1084,139 @@ def test_tenmin_append_night():
         assert msg.startswith('G6') and 'hold served detections' in msg, msg
 
 
+def admissions(sb, cell, *rows):
+    """A deep cell's installed Stokes I master and its admission record coadd_final/admissions.csv under the tree ``sb``:
+    ``rows`` = dicts of the record's columns, each made into the installed master unless it names another one. Returns the
+    record's path."""
+    from astropy.io import fits
+    from exopipe.phase3.lib.masters import admit as A, admit_stages as AS
+    import numpy as np
+    d = os.path.join(sb, cell)
+    os.makedirs(os.path.join(d, 'coadd_final'), exist_ok=True)
+    fits.PrimaryHDU(np.ones((8, 8), 'f4'), fits.Header([('CONSTDIG', 'c' * 32)])).writeto(A.master_path(d), overwrite=True)
+    cdg, md5 = A.master_identity(d)
+    assert cdg == 'c' * 32 and md5, (cdg, md5)
+    p = os.path.join(d, 'coadd_final', A.ADMISSIONS)
+    if os.path.exists(p):
+        os.remove(p)
+    AS.write_admissions(d, [dict(dict(reference_constdig=cdg, reference_md5=md5), **r) for r in rows])
+    return p
+
+
+def test_tenmin_append_admission_refusal():
+    """A night whose one-hour image the admission refused (chain step 3; first case 05h 2026-11-15, 82 MHz) never reaches the
+    deep search, so no attempt names it: append_night takes the refusal from the cell's admission record as the row of the gate
+    that refused it. The night 05h NIGHTS[7], whose 55 MHz refusal the full table read in the search's record, gets the full
+    table's rows from the admission record alone; without a refusal into the INSTALLED master by one of the two gates the
+    night still REFUSES (G18), never kept by default."""
+    DO, C = _DO(), _cfg()
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
+    root, rdir, sl, tr, frms = tenmin_world('tenmin_admission')
+    L, N, band = '05h', NIGHTS[7], '55MHz'
+    cell, sb = f'{L}_{band}', os.path.join(root, 'coadd_sb')
+    sout = deep_attempts(os.path.join(root, 'search_out'), rdir, drop={(cell, N)})      # the search knows nothing of the night
+    with Patch((C.paths, 'SUBLST_ROOT', sl), (C.paths, 'TRANSIENTS_ROOT', tr), (C.paths, 'OPS_ROOT', os.path.join(root, 'ops')),
+               (C.paths, 'COADD_SB_ROOT', sb), (C.catalog_omission, 'REFUSALS', os.path.join(root, 'no_merged_record'))):
+        DO.run_tenmin([L, '06h'], os.path.join(root, 'full'), rdir=rdir, seed_dir='', frame_rms=frms)
+        full = os.path.join(root, 'full', 'deep_omission.csv')
+        frows, fcov = _rows(full), _rows(BG.cells_path(full))
+        want = [r for r in frows if (r['lst'], r['night']) == (L, N)]
+        assert {(r['band'], r['verdict']) for r in want} >= {(band, 'ABSENT'), ('Green', 'OMIT')}, want
+        os.makedirs(os.path.join(root, 'pred'))
+        par = os.path.join(root, 'pred', 'deep_omission.csv')
+        with open(par, 'w', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=list(frows[0]))
+            w.writeheader()
+            w.writerows(r for r in frows if (r['lst'], r['night']) != (L, N))
+        BG.write_cells(par, {(r['lst'], r['band'], r['night'], r['stokes']): int(r['detections']) for r in fcov
+                             if (r['lst'], r['night']) != (L, N)})
+        par = BG.Omission(par).ref()
+        mc = _rows(os.path.join(tr, 'Run_SLST05B', 'master_catalog.csv'))
+        F, D = os.path.join(root, 'F'), os.path.join(root, 'night')
+        _wcsv(os.path.join(F, 'master_catalog.csv'), list(mc[0]), [r for r in mc if r['date'][:10] != N])
+        _wcsv(os.path.join(D, 'master_catalog.csv'), list(mc[0]), [r for r in mc if r['date'][:10] == N])
+        kw = dict(search_out=sout, seed_dir='', frame_rms=frms, lst_dirs={L: F})
+
+        def refused(name):
+            msg = _raises(_REFUSED, DO.append_night, par, L, N, D, os.path.join(root, name), **kw)
+            assert msg.startswith('G18') and f'{cell} Stokes ' in msg and 'never kept by default' in msg, msg
+            assert not os.path.exists(os.path.join(root, name)), 'a refused append wrote'
+            return msg
+
+        no = dict(date=N, verdict='refused', reason='night-image check FAIL: noise', night_image='FAIL', epoch_gate='pass')
+        refused('r0')                                                         # no admission record at all
+        admissions(sb, cell, dict(no, date=NIGHTS[6]))
+        refused('r1')                                                         # another night's refusal
+        admissions(sb, cell, dict(no, reference_md5='0' * 32))
+        refused('r2')                                                         # a refusal into another master than the installed
+        admissions(sb, cell, dict(no, reference_constdig='d' * 32))
+        refused('r3')
+        admissions(sb, cell, dict(no, verdict='admitted', reason='', night_image='pass'))
+        refused('r4')                                                         # admitted, but the search never took it
+        admissions(sb, cell, no, dict(no, verdict='admitted', reason='', night_image='pass'))
+        refused('r5')                                                         # admitted after a refusal: not refused
+        admissions(sb, cell, dict(no, reason='alignment: blank field', night_image='', epoch_gate=''))
+        assert 'alignment: blank field' in refused('r6')                      # refused by neither gate: named, not decided
+        for gate, row in (('nightimage', no), ('epochgate', dict(no, reason='epoch-image check FAIL: median epoch/master 0.003',
+                                                                 night_image='pass', epoch_gate='FAIL'))):
+            rec = admissions(sb, cell, row)
+            out = os.path.join(root, gate, DO.APPEND_DIR)
+            s = DO.append_night(par, L, N, D, out, **kw)
+            got = _rows(s['table']['path'])[-len(want):]
+            # the full table's rows; an epochgate refusal under its own name
+            assert s['status'] == 'appended' and s['appended_rows'] == len(want) and got == [
+                {k: v.replace('nightimage', gate) for k, v in r.items()} for r in want], (gate, got, want)
+            assert {k: v for k, v in s['searched'].items() if k.startswith(band)} == {
+                f'{band}/{S}': ['refusal', f'{cell} {gate}'] for S in ('I', 'V') if f'{band}/{S}' in s['searched']}
+            assert any(k.startswith(band) for k in s['searched']) and rec in s['deep_record_files'], s['deep_record_files']
+            assert _csv_rows(os.path.join(s['refusals'], f'{cell}_{gate}_excluded.csv')) == [[L, band, N, TAG]]
+            green = [r for r in mc if r['date'][:10] == N and r['band'] == 'Green']
+            V = BG.Omission(s['table']['path'])
+            assert green and all(V.omitted(r['cand_id'], r['stokes']) for r in green), 'a wideband detection kept'
+            for t in validate.run('omission_append', os.path.join(out, DO.APPEND_RECORD), tier='sublst'):
+                assert t['passed'], t
+        # attempts without any refusal row of the cell (the row takes the newest attempt's tag), and with another gate's row
+        # of the night (it stays beside the admission's)
+        admissions(sb, cell, no)
+        r2 = os.path.join(root, 'rdir2')
+        shutil.copytree(rdir, r2)
+        os.remove(os.path.join(r2, f'{cell}_nightimage_excluded.csv'))
+        s2 = deep_attempts(os.path.join(root, 'search_out2'), r2, drop={(cell, N)})
+        old = os.path.join(s2, 'attempts', f'{cell}_I_{TAG}')
+        os.rename(old, old.replace(TAG, OLD))
+        reg = open(os.path.join(s2, 'published_I.csv')).read()
+        with open(os.path.join(s2, 'published_I.csv'), 'w') as f:
+            f.write(reg.replace(f'{cell},testhost,{TAG}', f'{cell},testhost,{OLD}'))
+        s = DO.append_night(par, L, N, D, os.path.join(root, 'norows', DO.APPEND_DIR), **dict(kw, search_out=s2))
+        assert _rows(s['table']['path'])[-len(want):] == want, 'the tag of an attempt without refusal rows'
+        for S in ('I', 'V'):
+            with open(os.path.join(sout, 'attempts', f'{cell}_{S}_{TAG}', 'transients', f'Run_{C.search.RUN_LABEL}', 'refusals',
+                                   f'{cell}_beam_excluded.csv'), 'w', newline='') as f:
+                csv.writer(f).writerow([L, band, N, '3.7', '1.5', TAG])
+        s = DO.append_night(par, L, N, D, os.path.join(root, 'two', DO.APPEND_DIR), **kw)
+        assert {r['gates'] for r in _rows(s['table']['path'])[-len(want):] if r['band'] == band} == {'beam;nightimage'}, s
+
+
+def test_admission_alignment_refusal():
+    """The admission's row of a night refused before it had an image (admit_stages.alignment_refusal): a flux scale that cannot
+    be measured is a FAIL of the night-image gate, as in the build's record, read back as that gate's refusal; a blank field
+    and another grid name no gate."""
+    from exopipe.phase3.lib.masters import admit_stages as AS
+    from exopipe.phase3.lib.search import admitted as ADS
+    why, row = AS.alignment_refusal(dict(qa3_in=False, params=None, gate=dict(verdict='FAIL', reason='flux scale not measurable')))
+    assert why == 'flux scale not measurable' and row == dict(
+        verdict='refused', reason='alignment: flux scale not measurable', qa3_window='OUTSIDE', night_image='FAIL',
+        night_image_reason='flux scale not measurable'), row
+    assert ADS.gate_failures({'n': row}) == ({'n'}, set())
+    why, row = AS.alignment_refusal(dict(qa3_in=True, params=None, gate=None))
+    assert row == dict(verdict='refused', reason='alignment: blank field', qa3_window='inside') and why == 'blank field', row
+    why, row = AS.alignment_refusal(None)
+    assert row == dict(verdict='refused', reason=f'alignment: {why}', qa3_window='') and 'grid' in why, row
+    assert ADS.gate_failures({'n': row}) == (set(), set())
+    assert set(row) <= set(AS.ADMISSION_COLS) and {'night_image', 'night_image_reason'} <= set(AS.ADMISSION_COLS)
+
+
 def _refused():
     from exopipe.phase3.core.record import Refusal
     return Refusal
@@ -2388,7 +2521,8 @@ def test_elev_exact_removed():
             and 'REFUSED' in str(prod), (what, port, prod)
 
 
-TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
+TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_append_admission_refusal, test_admission_alignment_refusal,
+         test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge,
          test_gates, test_content,
          test_kept_product, test_stage, test_refusals_override, test_pending_values, test_production_bugs_pinned,
          test_injected_record, test_record_one_version, test_real_one_lst]
