@@ -454,6 +454,22 @@ def admitted_rows(cell_dir):
             if cdg and r.get('reference_constdig') == cdg and r.get('reference_md5') == md5}
 
 
+def refused_rows(cell_dir):
+    """{date: admissions.csv row} of the nights whose admission into the cell's installed master was refused (verdict
+    'refused' and no 'admitted' row), the master identified as admitted_rows identifies it: a refusal made against another
+    master counts for nothing. {} without the record."""
+    p = os.path.join(cell_dir, 'coadd_final', ADMISSIONS)
+    if not os.path.exists(p):
+        return {}
+    rows = [r for r in _rows(p) if r.get('verdict') == 'refused']
+    if not rows:
+        return {}
+    cdg, md5 = master_identity(cell_dir)
+    adm = admitted_rows(cell_dir)
+    return {r['date']: r for r in rows if cdg and r['date'] not in adm
+            and r.get('reference_constdig') == cdg and r.get('reference_md5') == md5}
+
+
 def absent_violation(lst, band, date):
     """membership.verify's sentence for a non-excluded night with a Stokes I residual in the cell but no weights.csv row -
     production's text (membership.py, the 2026-10-11 absent-night rule), pinned by tests/test_masters_admit7.py against
