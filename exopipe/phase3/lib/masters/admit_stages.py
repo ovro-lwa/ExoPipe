@@ -543,6 +543,19 @@ def note_thermnoi(u, co, label):
     del co.THERMNOI_RECORD[:]
 
 
+def alignment_refusal(nr):
+    """(reason, admissions.csv columns) of a night coadd.final_night refused before it made an image: ``nr`` None (off the
+    master's grid) or its dict with params None - a blank field (no gate row), or a flux scale that cannot be measured, which
+    the build records as a FAIL of the night-image gate and the deep search refuses under that gate; so does this row."""
+    gate = (nr or {}).get('gate') or {}
+    reason = 'its survey image is off the master\'s grid' if nr is None else gate.get('reason') or 'blank field'
+    cols = dict(verdict='refused', reason=f'alignment: {reason}',
+                qa3_window='' if nr is None else ('inside' if nr['qa3_in'] else 'OUTSIDE'))
+    if gate.get('verdict') == 'FAIL':
+        cols.update(night_image='FAIL', night_image_reason=gate.get('reason', ''))
+    return reason, cols
+
+
 def write_admissions(cd, rows):
     """Append ``rows`` to <cell>/coadd_final/admissions.csv (ADMISSION_COLS; written to a temporary name and renamed). The
     stage calls it under the cell lock, once per night as soon as the night's outcome is final."""
@@ -719,12 +732,8 @@ def admit_stage(cell, args, run, out, ran_now):
                                      f'at the next run', 'admit.error')
                         continue
                     if nr is None or nr['params'] is None:
-                        reason = ('its survey image is off the master\'s grid' if nr is None else
-                                  (nr['gate'] or {}).get('reason') or 'blank field')
-                        rowd.update(verdict='refused', reason=f'alignment: {reason}',
-                                    qa3_window='' if nr is None else ('inside' if nr['qa3_in'] else 'OUTSIDE'))
-                        if nr is not None and (nr['gate'] or {}).get('verdict') == 'FAIL':   # the build's night-image gate row
-                            rowd.update(night_image='FAIL', night_image_reason=nr['gate'].get('reason', ''))
+                        reason, cols = alignment_refusal(nr)
+                        rowd.update(cols)
                         refuse_night(f'refused at alignment: {reason}', 'admit.alignment')
                         write_admissions(cd, [rowd])
                         n_ref += 1

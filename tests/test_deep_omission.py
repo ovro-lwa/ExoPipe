@@ -1241,6 +1241,25 @@ def test_tenmin_append_admission_refusal():
                 assert t['passed'], t
 
 
+def test_admission_alignment_refusal():
+    """The admission's row of a night refused before it had an image (admit_stages.alignment_refusal): a flux scale that cannot
+    be measured is a FAIL of the night-image gate, as in the build's record, read back as that gate's refusal; a blank field
+    and another grid name no gate."""
+    from exopipe.phase3.lib.masters import admit_stages as AS
+    from exopipe.phase3.lib.search import admitted as ADS
+    why, row = AS.alignment_refusal(dict(qa3_in=False, params=None, gate=dict(verdict='FAIL', reason='flux scale not measurable')))
+    assert why == 'flux scale not measurable' and row == dict(
+        verdict='refused', reason='alignment: flux scale not measurable', qa3_window='OUTSIDE', night_image='FAIL',
+        night_image_reason='flux scale not measurable'), row
+    assert ADS.gate_failures({'n': row}) == ({'n'}, set())
+    why, row = AS.alignment_refusal(dict(qa3_in=True, params=None, gate=None))
+    assert row == dict(verdict='refused', reason='alignment: blank field', qa3_window='inside') and why == 'blank field', row
+    why, row = AS.alignment_refusal(None)
+    assert row == dict(verdict='refused', reason=f'alignment: {why}', qa3_window='') and 'grid' in why, row
+    assert ADS.gate_failures({'n': row}) == (set(), set())
+    assert set(row) <= set(AS.ADMISSION_COLS) and {'night_image', 'night_image_reason'} <= set(AS.ADMISSION_COLS)
+
+
 def test_tenmin_floor():
     """The below-floor list (deep_omission.floor_list; Gregg 2026-12-19, R-GREGG-20261219-ELEVATION-EXACT-ON-SERVED-AND-DOC-
     UPDATE-APPROVED) through the omit stage: a full table made while the present grouping's table has a list gets one (its
@@ -3074,6 +3093,7 @@ def test_elev_exact_removed():
 
 
 TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot, test_tenmin, test_tenmin_append_night, test_tenmin_append_admission_refusal,
+         test_admission_alignment_refusal,
          test_tenmin_floor, test_tenmin_splice, test_tenmin_window_status, test_tenmin_rejudge, test_serve_build, test_serve_build_merge, test_serve_merge_floor,
          test_gates, test_content,
          test_kept_product, test_stage, test_refusals_override, test_pending_values, test_production_bugs_pinned,
