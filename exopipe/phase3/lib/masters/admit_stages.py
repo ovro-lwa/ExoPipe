@@ -723,6 +723,8 @@ def admit_stage(cell, args, run, out, ran_now):
                                   (nr['gate'] or {}).get('reason') or 'blank field')
                         rowd.update(verdict='refused', reason=f'alignment: {reason}',
                                     qa3_window='' if nr is None else ('inside' if nr['qa3_in'] else 'OUTSIDE'))
+                        if nr is not None and (nr['gate'] or {}).get('verdict') == 'FAIL':   # the build's night-image gate row
+                            rowd.update(night_image='FAIL', night_image_reason=nr['gate'].get('reason', ''))
                         refuse_night(f'refused at alignment: {reason}', 'admit.alignment')
                         write_admissions(cd, [rowd])
                         n_ref += 1

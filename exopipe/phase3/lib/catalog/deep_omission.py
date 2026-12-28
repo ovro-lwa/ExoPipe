@@ -2518,10 +2518,8 @@ def attempt_refusals(att, cell, label):
     return {g: [r for r in rr if _rtag(g, r) == T or _rtag(g, r).endswith('stdrop')] for g, rr in rows.items()}
 
 
-def cell_refusals(cell, atts, label):
-    """{gate: [row]}: production's merged refusal record of one cell (exopipe_ops p3s3_merge.py:240-258) from its published
-    attempts ``atts`` {Stokes: attempt directory}: the searchtier rows of Stokes S and the _S gates from S's attempt, the
-    night-level gates from the cell's newest attempt; every row carries the cell's newest tag (what load_refusals keeps)."""
+def cell_tags(cell, atts):
+    """{Stokes: search tag} of a cell's published attempts ``atts`` {Stokes: attempt directory}, by their names."""
     from exopipe.phase3.lib.search import attempts as AT
     tag = {}
     for S, a in atts.items():
@@ -2529,6 +2527,14 @@ def cell_refusals(cell, atts, label):
         if not m or (m['cell'], m['s']) != (cell, S):
             refuse(f'{SEARCHED_GATE} {a} is not a deep attempt of {cell} Stokes {S}')
         tag[S] = m['att'][:15]
+    return tag
+
+
+def cell_refusals(cell, atts, label):
+    """{gate: [row]}: production's merged refusal record of one cell (exopipe_ops p3s3_merge.py:240-258) from its published
+    attempts ``atts`` {Stokes: attempt directory}: the searchtier rows of Stokes S and the _S gates from S's attempt, the
+    night-level gates from the cell's newest attempt; every row carries the cell's newest tag (what load_refusals keeps)."""
+    tag = cell_tags(cell, atts)
     cur = {S: attempt_refusals(a, cell, label) for S, a in atts.items()}
     tags = [_rtag(g, r) for c in cur.values() for g, rr in c.items() for r in rr]
     if not tags:
@@ -2649,6 +2655,23 @@ def proof_need(cells):
     return need
 
 
+def admission_refusal(cell, night):
+    """(gate, why, admissions.csv path) of a night whose admission into the deep cell's installed master was refused (the
+    chain's third step, before the deep search: coadd_final/admissions.csv, admit.refused_rows), or None. The admission runs the
+    build's own gates on the night, the ones the deep search applies to a night of the build and writes as its nightimage and
+    epochgate refusals of both Stokes (lib/search/deep_search.py; admitted.gate_failures reads the same two columns), so 'gate'
+    is that refusal. None as gate: refused by neither (a blank image, another grid) - the deep search has no refusal for it."""
+    from exopipe.phase3.lib.masters import admit as AM
+    from exopipe.phase3.lib.search import admitted as ADS
+    base = os.path.join(_cfg().paths.COADD_SB_ROOT, cell)
+    r = AM.refused_rows(base).get(night)
+    if r is None:
+        return None
+    ng, eg = ADS.gate_failures({night: r})
+    return ('nightimage' if ng else 'epochgate' if eg else None, r.get('reason') or '',
+            os.path.join(base, 'coadd_final', AM.ADMISSIONS))
+
+
 def night_deep_record(lst, night, need, roots, label):
     """THE DEEP SEARCH'S RECORD OF ONE NIGHT, read where the per-hour deep search writes it (`search --tier deep --epochs
     <LST>_<night>`, before the item's 10-minute steps in the chain): for every deep cell of ``lst`` (lst_deep_cells, plus the
@@ -2656,12 +2679,14 @@ def night_deep_record(lst, night, need, roots, label):
     and the night's rows of the cell's merged refusal record (cell_refusals). ``need`` {(band, Stokes)} (proof_need): each
     needs POSITIVE PROOF that the deep search ran on the night: an image row of the night in its attempt's image ledger
     (v_deep_images.csv, the record the search's append gate reads, deep_step.py:741-753), or a current refusal row of the night
-    that refuses that Stokes (_covers). The absence of a refusal file is never proof. Returns (view {cell: {gate: rows}},
+    that refuses that Stokes (_covers). A night refused at its admission into the cell's master never reaches the search, so no
+    attempt names it: its admission record holds the refusal (admission_refusal), taken as the row of the gate that refused it.
+    The absence of a refusal file is never proof. Returns (view {cell: {gate: rows}},
     attempts {cell: {S: dir}}, proof {'<band>/<S>': [kind, path]}, missing [why] - a cell of ``need`` without proof, or any
     cell whose published attempt is not settled -, files read [path])."""
     from exopipe.phase3.lib.search import deep_step as DS
     cells = lst_deep_cells(lst, roots) | {f'{lst}_{b}' for b, _S in need}
-    view, atts, files, missing = {}, {}, [], []
+    view, atts, files, missing, unread = {}, {}, [], [], {}
     for cell in sorted(cells):
         a = {}
         for S in ('I', 'V'):
@@ -2678,7 +2703,16 @@ def night_deep_record(lst, night, need, roots, label):
             if os.path.isdir(rd):
                 files += sorted(os.path.join(rd, f) for f in os.listdir(rd)
                                 if f.startswith(cell + '_') and f.endswith('_excluded.csv'))
-        rows = {g: [r for r in rr if len(r) > 2 and r[2] == night] for g, rr in cell_refusals(cell, a, label).items()}
+        rec = cell_refusals(cell, a, label)
+        rows = {g: [r for r in rr if len(r) > 2 and r[2] == night] for g, rr in rec.items()}
+        adm = admission_refusal(cell, night)
+        if adm and adm[0]:                        # in the search's own format, under the cell's newest tag (load_refusals)
+            tag = next((r[-1] for rr in rec.values() for r in rr), None) or max(cell_tags(cell, a).values())
+            if not rows.get(adm[0]):
+                rows[adm[0]] = [[lst, cell[len(lst) + 1:], night, tag]]
+            files.append(adm[2])
+        elif adm:
+            unread[cell] = f' ({adm[2]}: {adm[1]})'
         view[cell] = {g: rr for g, rr in rows.items() if rr}
     proof = {}
     regs = ', '.join(sorted({p for S in ('I', 'V') for p, _r in _registers(S, roots)}))
@@ -2698,7 +2732,7 @@ def night_deep_record(lst, night, need, roots, label):
             proof[f'{band}/{S}'] = ['refusal', f'{cell} {";".join(hit)}']
             continue
         missing.append(f'{cell} Stokes {S}: the image ledger {led} has no row of {night} and the attempt\'s current refusal '
-                       f'rows name none')
+                       f'rows name none' + unread.get(cell, ''))
     return view, atts, proof, missing, sorted(set(f for f in files if os.path.exists(f)))
 
 
@@ -2752,8 +2786,8 @@ def append_night(parent, lst, night, night_dir, out, search_out=None, label=None
     (tenmin_rule_check) the LST's 10-minute search jobs not searched under the configured size rule; G18 (SEARCHED_GATE) a
     cell of the night's detections, or a member subband of a band group with detections (proof_need), without positive proof
     that the deep search ran on the night (night_deep_record: no published attempt, or neither an image row nor a refusal row
-    of the night), or a cell of the LST whose published attempt the registers do not settle - such a night is never kept by
-    default; G2 no all-nights detections of lst; G1 an injected run's attempt; G6 (absent_gate) an ABSENT verdict over served
+    of the night, its admission's refusal included), or a cell of the LST whose published attempt the registers do not settle -
+    such a night is never kept by default; G2 no all-nights detections of lst; G1 an injected run's attempt; G6 (absent_gate) an ABSENT verdict over served
     detections; G17 a row the parent's columns cannot hold. Returns the summary (status 'appended' or 'covered'; 'table' = the
     ref of the night's table)."""
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG

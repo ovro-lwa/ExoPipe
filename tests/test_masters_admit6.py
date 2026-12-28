@@ -916,6 +916,26 @@ def test_failure_paths(nights):
                   and R1.get(n1, {}).get('verdict') == 'admitted' and rec1.get('admitted') == [n1]
                   and u2.status == 'done' and R2.get(n2, {}).get('verdict') == 'admitted',
                   (u.status, u.reason, gates(u), sorted(R1), rec1.get('admitted'), u2.status, u2.reason, sorted(R2)))
+        # (11b) a night whose flux scale cannot be measured is refused at alignment by the night-image gate's own row (the
+        #       build records it as that gate's FAIL and the deep search refuses it as nightimage): the admission record says
+        #       so in the column the search and the 10-minute omission read (admitted.gate_failures)
+        _stash(cd, 'noscale')
+        rdc = co._night_flux_dc
+        co._night_flux_dc = lambda *a, **k: (float('nan'), None) if _stack_night()[1] == n2 else rdc(*a, **k)
+        try:
+            u = _run_admit(wt, out)
+        finally:
+            co._night_flux_dc = rdc
+        R_ = rows()
+        from exopipe.phase3.lib.masters import admit as A_
+        from exopipe.phase3.lib.search import admitted as ADS_
+        r2 = R_.get(n2, {})
+        check('a night without a measurable flux scale: refused at alignment, its row a FAIL of the night-image gate, read back '
+              'as the refusal into the installed master; the other night is admitted and no refusal',
+              r2.get('verdict') == 'refused' and r2.get('reason', '').startswith('alignment: flux scale not measurable')
+              and r2.get('night_image') == 'FAIL' and 'not measurable' in r2.get('night_image_reason', '')
+              and ADS_.gate_failures(R_) == ({n2}, set()) and set(A_.refused_rows(cd)) == {n2}
+              and R_.get(n1, {}).get('verdict') == 'admitted', (u.status, u.reason, r2, gates(u)))
         # (12) a V image that cannot be aligned (tenth review: process_variant_image fails only through its except, which reports
         #      what it caught): an error of the night - every product of it refused as an item (admit.error), no row - and
         #      the next run admits it with its V. A stub does what that except does (report, then False); the except clause
