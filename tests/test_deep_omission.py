@@ -1239,6 +1239,26 @@ def test_tenmin_append_admission_refusal():
             assert green and all(V.omitted(r['cand_id'], r['stokes']) for r in green), 'a wideband detection kept'
             for t in validate.run('omission_append', os.path.join(out, DO.APPEND_RECORD), tier='sublst'):
                 assert t['passed'], t
+        # attempts without any refusal row of the cell (the row takes the newest attempt's tag), and with another gate's row
+        # of the night (it stays beside the admission's)
+        admissions(sb, cell, no)
+        r2 = os.path.join(root, 'rdir2')
+        shutil.copytree(rdir, r2)
+        os.remove(os.path.join(r2, f'{cell}_nightimage_excluded.csv'))
+        s2 = deep_attempts(os.path.join(root, 'search_out2'), r2, drop={(cell, N)})
+        old = os.path.join(s2, 'attempts', f'{cell}_I_{TAG}')
+        os.rename(old, old.replace(TAG, OLD))
+        reg = open(os.path.join(s2, 'published_I.csv')).read()
+        with open(os.path.join(s2, 'published_I.csv'), 'w') as f:
+            f.write(reg.replace(f'{cell},testhost,{TAG}', f'{cell},testhost,{OLD}'))
+        s = DO.append_night(par, L, N, D, os.path.join(root, 'norows', DO.APPEND_DIR), **dict(kw, search_out=s2))
+        assert _rows(s['table']['path'])[-len(want):] == want, 'the tag of an attempt without refusal rows'
+        for S in ('I', 'V'):
+            with open(os.path.join(sout, 'attempts', f'{cell}_{S}_{TAG}', 'transients', f'Run_{C.search.RUN_LABEL}', 'refusals',
+                                   f'{cell}_beam_excluded.csv'), 'w', newline='') as f:
+                csv.writer(f).writerow([L, band, N, '3.7', '1.5', TAG])
+        s = DO.append_night(par, L, N, D, os.path.join(root, 'two', DO.APPEND_DIR), **kw)
+        assert {r['gates'] for r in _rows(s['table']['path'])[-len(want):] if r['band'] == band} == {'beam;nightimage'}, s
 
 
 def test_admission_alignment_refusal():
