@@ -73,7 +73,9 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
-os.environ.setdefault('EXOPIPE3_SITE', '/lustre/gh/main/exopipe_ops/exopipe3_site.py')
+_SITE = '/lustre/gh/main/exopipe_ops/exopipe3_site.py'
+if os.path.isfile(_SITE):           # the automatic tests run without a site file (tests.yml names the tests that need none)
+    os.environ.setdefault('EXOPIPE3_SITE', _SITE)
 SCRATCH = '/tmp/exopipe3_tests_deep_omission'
 OPS = '/lustre/gh/main/exopipe_ops'
 DEEP_RUN_POINTER = {'/fast/gh/main/phase3/Run_P3S5/refusals': '/data07/gh/phase3/transients/Run_P3S5/refusals'}
@@ -3122,6 +3124,10 @@ TESTS = [test_production_pin, test_drift, test_elev_exact_removed, test_snapshot
 
 def main(argv):
     want = set(argv[1:])
+    unknown = sorted(set(want) - {t.__name__ for t in TESTS})
+    if unknown:                     # never '0 of 0 passed' for a renamed test
+        print(f'FAIL no such test: {unknown}')
+        return 1
     t0 = time.time()
     failed, skipped = [], []
     os.makedirs(SCRATCH, exist_ok=True)
