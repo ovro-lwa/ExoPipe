@@ -401,6 +401,21 @@ def test_snapshot():
           == ['queue', 'merge_links', 'page_data', 'page_data', 'html', None, None, None, None]
           and patched_served_read_of_log(), None)
     v2, _ = versions.snapshot(U, U, note='test')
+    for name in ('builder_frozen.json', 'grouping_table.json', 'builder_delta.json'):
+        write(f'{v2.run}/source_catalogs_V_wb/{name}', json.dumps({'table': f'{U}/grouping_V/detections.csv'}))
+    rec = versions.seal(v2, note='test', forbid=[U])
+    check('G33: the records of the catalog builder beside its tables name the grouping table in the work directory and are no '
+          'served read: the version is sealed', v2.record() is not None and rec.get('n_served_reads_scanned') == 0, rec)
+    v2, _ = versions.snapshot(U, U, note='test')
+    for name in ('builder_frozen.json', 'grouping_table.json', 'builder_delta.json', '18MHz_source_members.csv', 'E_params.json'):
+        write(f'{v2.run}/source_catalogs_V_wb/{name}', json.dumps({'table': f'{U}/grouping_V/detections.csv'}))
+    why = refuses(versions.seal, v2, note='test', forbid=[U])
+    check('G33: beside those records, a table of the same directory that the page server reads, and any other JSON file there, '
+          'that name the work directory still refuse the seal, and only they are named', why and why.startswith('G33 work path')
+          and '2 served files name it' in why and '18MHz_source_members.csv' in why and 'E_params.json' in why
+          and 'builder_' not in why and 'grouping_table' not in why and v2.record() is None, why)
+    versions.discard(v2, note='test')
+    v2, _ = versions.snapshot(U, U, note='test')
     for rel in ('judgements/queue_p3s3_V.txt', 'candidates/V/J1/p1.page.json', 'index.html',
                 'source_catalogs_V/18MHz_sources_survivors.csv'):
         write(f'{v2.run}/{rel}', f'x,{U}/candidates/V/J1\n')
