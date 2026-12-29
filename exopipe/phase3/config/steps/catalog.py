@@ -1108,6 +1108,13 @@ class catalog_grouping(_Section):
                                                           # image more than half a beam apart (lib/catalog/grouping.py, THE SAME-WINDOW
                                                           # STEP). A change needs a regroup: an incremental run REFUSES a state made with
                                                           # another setting
+    SAME_WINDOW_LAST_BEAMS = 1.0                          # NOT RULED: put to Gregg 2026-12-26, no answer yet; the branch that holds it is not
+                                                          # merged before one. Where the same-window step runs, two of its groups that hold
+                                                          # one window also join when the smaller group's detections in the windows both
+                                                          # hold fit the larger group (P_MULTIPLES, U_CAP) and the groups' average positions
+                                                          # are at most this many beams (FWHM, of the smaller group) apart (lib/catalog/
+                                                          # grouping.py, THE LAST STEP); None = the step does not run. A change needs a
+                                                          # regroup, as above
     P_MULTIPLES = {('10min', 'I'): 0.85, ('10min', 'V'): 0.85, ('deep', 'I'): 0.85,
                    ('deep', 'V'): None}                   # merge-only multiples level per (tier, Stokes); None = identity level only
                                                           # (deep V until the 3+ group acceptance is calibrated on scrambled skies); B:619

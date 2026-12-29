@@ -109,15 +109,16 @@ Nothing below has run in production, and no key of this procedure is entered. "S
 | 1b | The 162 Stokes V cells of the nine searched again under those limits (step V). Every present staged build and its control end with it | step V | by step V's estimate: 27 h with 2 cells at a time, 18 h with 3, 14 h with 4 | class `v_limits_search` on each cell |
 | 2 | The removals gate by rule (step 12), merged into v2 | the pull request | - | tests/test_tenmin_removals.py, test_served_removals.py |
 | 3 | Nothing is open for Gregg: he answered on 2026-12-25 that what approved rules remove proceeds | - | - | - |
-| 4 | The switch commit is chosen. From here to step 12 no commit may change code or configuration that step 5 counts as the catalog's (the lists of keys and the serving, config/steps/serve.py and lib/serve, are not counted: rows 7 and 9 to 14 are later commits) | `git worktree add --detach <switch tree> <commit>` | minutes | step 0 |
+| 4 | The switch commit is chosen. From here until the ninth placing of row 10 is done no commit may change code or configuration that step 5 counts as the catalog's (the lists of keys and the serving, config/steps/serve.py and lib/serve, are not counted: rows 7 and 9 to 14 are later commits). After it such a commit is a row of its own: row 11b | `git worktree add --detach <switch tree> <commit>` | minutes | step 0 |
 | 5 | All nine staged builds, built again in scratch at the switch commit from the new cells. A build made by the switch commit needs no control | the fallback command of step 5, per LST, with production's paths shown over the scratch root | 31.4 h one after the other (production records); about 22 h two at a time (2026-12-22 to 12-23) | the nine stages' tests |
-| 5b | Only if a commit after row 5 changes code that step 5 counts: the 20h built again as the control of row 5's builds. The control of 2026-12-23 (commit 741df4cb) is VOID at v2 0d0db188 already: config/steps/masters.py, lib/masters/tests_sublst.py, lib/frames/tests_snapshot.py and lib/snapshot_engine.py changed since, the first in a comment only, and step 5 refuses | the same command, `--lsts 20h` | 3.1 h beside one other build (2026-12-23) | equal to the staged 20h, class `staged_rebuild` |
+| 5b | Only if a commit between rows 5 and 10 changes code that step 5 counts: the 20h built again as the control of row 5's builds. The control of 2026-12-23 (commit 741df4cb) is VOID at v2 0d0db188 already: config/steps/masters.py, lib/masters/tests_sublst.py, lib/frames/tests_snapshot.py and lib/snapshot_engine.py changed since, the first in a comment only, and step 5 refuses | the same command, `--lsts 20h` | 3.1 h beside one other build (2026-12-23) | equal to the staged 20h, class `staged_rebuild` |
 | 6 | The counts made again in scratch: placings, steps 6, 7 and 8, the merge of step 12 | `p19/count_run.sh place <LST>...`, then `rest` (the refactor chat's scratch tool) | 10.5 h (2026-12-23 to 12-24: 6.8 h, 12 min, 3 h 28 min) | the gate's report on that version |
 | 7 | The report of the gate on that version read: the counts per page and rule, each loss with its cause, no page row labeled "real" that would disappear | `X3 serve --tier sublst --stages carry,swap,page-index,start,hub,verify,retire --dry-run` | 5 min (2026-12-26) | the report says "the switch passes this check" |
 | 8 | Steps 1, 2 and 3 | there | step 3 160 min | there |
 | 9 | Key commit `search:sublst:promote` with its sandbox run; step 4 | there | not measured (183 GB of copies, 72 min of reading again) | there |
 | 10 | Key commit `catalog:sublst:place`; step 5 for each of the nine. `catalog:sublst:allnights` only if the fallback is needed | there | 3 min to 2 h per LST (scratch, 2026-12-23: 6.8 h for the nine); each dry form 264 to 429 s | there |
 | 11 | Key commit `catalog:sublst:omit-splice`; step 6 | there | 5 min (scratch) | there |
+| 11b | Only if Gregg approves the last step of the grouping (put to him on 2026-12-26, no answer yet; "The last step" under step 7): the commit that adds it, branch rf/tenmin-switch-grouping-last-step. It changes lib/catalog/grouping.py and config/steps/catalog.py, which step 5 counts, so it enters only when the nine placing records and the record of step 6 are done. From then on the placing refuses every build made before it. If row 6 was run without it, its part `rest` runs again with it, because the pages counted there come from another grouping | the commit, on the switch tree | minutes; `rest` 3 h 40 min | tests/test_catalog_last_step.py, test_catalog_same_window.py; after step 7 the Stokes I summary.json names `last_step_rule` and the state has format 4 |
 | 12 | Key commit `catalog:sublst:regroup`; step 7 | there | 7 min (scratch) | there |
 | 13 | Steps 8, 9, 10 and 11 (keys entered) | there | 2.9 h, 31 min, 14.4 h, 128 min | there |
 | 14 | Key commit `serve:sublst:replace` with `serve:sublst:switch-to`; step 12: build, dry run, switch | there | not measured in v2 (old script 5.4 h to 18.6 h) | there |
@@ -345,8 +346,12 @@ parent check runs in that directory). When preflight refuses, it takes the direc
 places a staged build only where the production path is absent.
 
 **What a commit does to staged builds.** Every build is made again after the Stokes V cells are searched under their size
-limits, so the catalog's code may change until the first of those builds starts, and not from then until step 12 is done. The
-corrections of 2026-12-25 are of that interval:
+limits, so the catalog's code may change until the first of those builds starts, and not from then until the ninth build is
+placed. Only the placing compares the code that a build's records name with the running tree (`lib/catalog/place_staged.py`,
+`code_problem`). Steps 6 to 12 read the placed files, the status and checks in their records and the decision table, and compare
+no code of a build; the resume of step 11 runs a stage again whose code changed. A repeated run of the placing compares it again
+and refuses after such a change; it then leaves the directories and the finished record as they are, and steps 6 and 7 go on. So
+whatever needs a placing must be settled before the change. The corrections of 2026-12-25 are of the interval before the builds:
 
 | Correction | File | Counted as the catalog's code (Code, above)? | Changes a build's content? |
 |---|---|---|---|
@@ -480,7 +485,29 @@ I has 8,242 and 8,237.
   step. The audit pass does not remove the difference: it appends the audited night and the later ones again, one after another. A
   regroup does.
 
-After this step every night index is out of date (`index_superseded`). No night's page or serve step can place anything until
+**The last step** (`catalog_grouping.SAME_WINDOW_LAST_BEAMS`; `lib/catalog/grouping.py`, THE LAST STEP). **Not approved: put to Gregg on
+2026-12-26, no answer yet. The branch that holds it is merged only after a yes.** The same-window step asks that every window of the
+smaller group fits the larger one, so two groups of several windows stay apart although their detections of one shared window agree.
+With the last step, which runs after it for the same tiers and Stokes, two groups that share a window (same LST hour, night and window,
+any bands) also join when
+
+- the smaller group's detections in the windows that both hold fit the larger group, within the same limits (probability of at least
+  0.85, at most 4 combined position errors), and
+- the average positions of the two groups are at most one beam apart (the median beam FWHM of the smaller group's detections),
+
+unless one image shows them at two places, as in the same-window step. It only joins whole groups of the step before.
+
+- On production's detections of 2026-12-29 05:07 UTC 10-minute Stokes I has 32,307 groups before it and 32,280 after it; 51 of the
+  6,767 groups with two or more windows change. On the deep detections of 2026-11-13 deep Stokes I has 8,526 and 8,516; 19 of the 1,132
+  groups with two or more cells change.
+- With every group displaced by 1.5 to 3 deg, 6.2 pairs of 10-minute groups meet the rule by chance on an average sky, against 27 on
+  the real one; 0.4 against 10 in the deep tier. The chance pairs are those 0.25 to 1 beam apart.
+- The saved Stokes I state changes its format, to `exopipe3-grouping-state-4`: it also holds the groups before this step, so that an
+  appended night starts every stage from that stage's own groups. What is said above of a state made without the same-window step
+  holds here too: a state made without this step, or with another limit, is refused, and the regroup makes the new one. Code without
+  the step refuses the new state, so the commit the feeder moves to (step 13) must hold the step.
+
+After step 7 every night index is out of date (`index_superseded`). No night's page or serve step can place anything until
 step 11.
 
 ### Step 8. Builds of all 24 LSTs
@@ -867,7 +894,7 @@ source that disappears stays on disk and is no longer linked. The legacy launche
 ## After step 12
 
 Small changes held back until step 12 is done. The second and third are in a module that the catalog stages record, so a change
-before that would void the staged builds of step 5 (condition "Code"). The first is not in such a module. It waits with them, so that
+before the ninth placing would void the staged builds of step 5 (condition "Code"). The first is not in such a module. It waits with them, so that
 no code changes for a message alone while the switch runs.
 
 1. `lib/catalog/incremental_sublst.py`, the refusal of a night whose grouping run did not end: give the reason before the long
