@@ -28,7 +28,8 @@ EACH PASS (tick, once a minute under `drive loop`):
   2. discovery (driver.FIRST_NIGHT set): every hour <LST>_<date>, date >= FIRST_NIGHT, whose latest Phase 2 run (under
      paths.PHASE2_ROOT; with front.ENABLED under the front end's Phase 2 root, front.roots()['phase2']) holds
      driver.PHASE2_READY_FILE (Phase 2's last write in per-hour mode) enters as a 'night' hour (an hour not ready is looked
-     at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S);
+     at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S); and the hours that the array has just recorded
+     (front.RAW_FIRST_NIGHT set; core/new_hours.py);
   3. squeue once (a failed squeue: nothing is done this pass); sacct for the jobs that ended (state, exit, elapsed, peak memory,
      node: recorded per submission, requirement 8 of the design);
   4. each hour in flight, from its record: the first step not done, no-input or cells-refused is the open step. A live job
@@ -61,8 +62,7 @@ refused; `drive retry --bp-table` names another while Phase 1 has made nothing).
 share one root rule (front.roots: the test roots in the refactor window, the production roots after the cutover); the chain
 of such an hour reads its own roots (front.chain_forward).
 
-Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request); the
-Phase 1 deadline alarm and the discovery of raw hours (the front end runs the hours added to it); Slurm configuration (plan
+Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request); Slurm configuration (plan
 step 1, cutover row 36: the partitions driver.PARTITIONS names, CpuSpecList, licenses; `drive loop` and `drive tick` refuse
 while sinfo does not list the partitions: partitions_refusal); the service that runs `drive loop`
 (deploy/systemd/exopipe3-drive.service, installed by an administrator).
@@ -1396,8 +1396,7 @@ def book(ps, hours, h):
 
 
 def _order_key(h):
-    lst, _, date = h['epoch'].partition('_')
-    return (date, lst)
+    return hour_utc_range(h['epoch'])[0]           # its begin: the LST labels of one night may pass 23h
 
 
 def start_hour(ps, hours, h):
@@ -1476,8 +1475,8 @@ def submit_waiting(ps, hours):
                 break
             if start_hour(ps, hours, h):
                 inflight += 1
-            elif pinned_node(h) or (h.get('waiting_reason') or '').startswith(front.NO_RECORD):
-                continue                           # it waits for its own node or its night's calibration; the hours after it need neither
+            elif pinned_node(h) or (h.get('waiting_reason') or '').startswith((front.NO_RECORD, front.OFF)):
+                continue                           # it waits for its own node, its night's calibration or the front end; not so the hours after it
             else:
                 for w in waiting[i + 1:]:
                     why = f'behind {h["epoch"]} ({h["waiting_reason"]})'
@@ -1775,13 +1774,14 @@ def periodic(ps):
 
 def tick(ps, explicit=(), explicit_tier='backlog'):
     """One pass (module docstring). Returns the pass (its actions)."""
-    from exopipe.phase3.core import calibrations
+    from exopipe.phase3.core import calibrations, new_hours
     hours = load_hours()
     known = set(hours) | finished_epochs()
     applied = apply_requests(ps, hours, known)
     for epoch in explicit or ():
         add_hour(ps, hours, known, epoch, explicit_tier, 'tick')
     discover(ps, hours, known)
+    new_hours.discover(ps, hours, known)
     live = slurm.live(ps.user)
     if live is None:
         ps.out('squeue failed: no hour is advanced or submitted in this pass')
@@ -1795,6 +1795,7 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
     flight = sorted((h for h in hours.values() if h['state'] in IN_FLIGHT), key=_order_key, reverse=True)
     for h in sorted(flight, key=lambda x: TIERS.index(x['tier'])):      # night first, newest night first
         advance(ps, h)
+    new_hours.watch(ps, hours)
     submit_waiting(ps, hours)
     periodic(ps)
     calibrations.remember(ps)

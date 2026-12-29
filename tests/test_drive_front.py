@@ -425,7 +425,7 @@ def test_one_root_for_discovery():
     with Front('front_disc', FIRST_NIGHT='2026-01-01') as S:
         prod = os.path.join(S.d, 'prod_p2')
         CFG.set('paths.PHASE2_ROOT', prod)
-        assert front.roots() == S.roots(), front.roots()
+        assert dict(front.roots(), raw=S.raw) == S.roots(), front.roots()
 
         def run(root, lst, date):
             d = os.path.join(root, lst, date, 'Science_20260104_000000', 'QA')

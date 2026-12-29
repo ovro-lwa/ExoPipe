@@ -5,8 +5,8 @@ WHERE IT STANDS (plan/ORCHESTRATION_DESIGN_20261117.md section 5): production CP
 v2 path for test hours and reruns, off by default (front.ENABLED False). A production night's hour takes ORCA's Phase 1
 output and enters here at the wideband step (`drive add --phase1-root <root>`: stages wb, p2, p2out).
 
-WHICH HOURS. An hour added (`drive add`, `drive tick --epochs`) while front.ENABLED is True runs the front end from Phase 1,
-decided at its first start and kept in its record (h['front']); an hour added with --phase1-root runs it from the wideband
+WHICH HOURS. An hour added (`drive add`, `drive tick --epochs`; or by the driver itself, core/new_hours.py: an hour that the array has
+just recorded) while front.ENABLED is True runs the front end from Phase 1, decided at its first start and kept in its record (h['front']); an hour added with --phase1-root runs it from the wideband
 step whatever front.ENABLED says; an hour found by discovery never does (its Phase 2 has ended).
 
 THE ROOTS (one rule, roots()): Phase 1 writes under the Phase 1 root (in the refactor window its copies of the Jupiter-flagged
@@ -14,7 +14,8 @@ integrations too, under <Phase 1 test root>/front.JUPITER_TEST_SUBDIR); Phase 2 
 /fast work root of its node, as production's; the copy-out writes the Phase 2 root, which the hour's Phase 3 chain reads. The
 production roots (paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT; the Jupiter copies where production puts them)
 after the cutover (paths.PRODUCTION_WRITES), the test roots (paths.PHASE1_TEST_ROOT, PHASE2_TEST_ROOT,
-front.PHASE2_WORK_TEST_ROOT) in the refactor window. Phase 1 reads its raw input under paths.RAW_ROOT. The roots are resolved
+front.PHASE2_WORK_TEST_ROOT) in the refactor window. Phase 1 reads its raw input where new_hours.raw_root says (the recorders' own
+place for a new hour, the archive for an older one). The roots are resolved
 once, at the hour's first start, written into its spec and passed to every program of the hour in the environment
 (exopipe/common/phase_roots), with Phase 1's models and settings (front.PHASE1_SETTINGS); the hour's Phase 3 chain then reads
 them as its paths.PHASE1_ROOT / PHASE2_ROOT (chain_forward). In the refactor window a root that is, holds or lies under a
@@ -109,6 +110,7 @@ import time
 
 KINDS = ('plan', 'phase1', 'wideband', 'phase2', 'copyout')
 NO_RECORD = 'no calibration record of its night that counts for it'
+OFF = 'front.ENABLED is False'                        # a new hour (source 'raw') that has not started waits while it is
 ROUTES = ('cpu', 'gpu')
 ENDED = ('done', 'refused')
 SPEC = 'spec.json'
@@ -208,17 +210,17 @@ def phase1_run_dir(spec):
 
 
 def roots():
-    """{'phase1', 'phase2', 'phase2_work', 'jupiter', 'raw'}: the roots of a new front-end hour (and of discovery while the
+    """{'phase1', 'phase2', 'phase2_work', 'jupiter'}: the roots of a new front-end hour (and of discovery while the
     front end is enabled) - THE ROOT RULE, its only place. After the cutover (paths.PRODUCTION_WRITES): paths.PHASE1_ROOT,
     PHASE2_ROOT, front.PHASE2_WORK_ROOT, and jupiter None (Phase 1's own: jupiter_flag_qa.JOVIAN_ROOT, where the Jovian chain
     reads); in the refactor window: paths.PHASE1_TEST_ROOT, PHASE2_TEST_ROOT, front.PHASE2_WORK_TEST_ROOT and
-    <PHASE1_TEST_ROOT>/<front.JUPITER_TEST_SUBDIR>. The raw root paths.RAW_ROOT either way. (Not a config.Derived key: a
+    <PHASE1_TEST_ROOT>/<front.JUPITER_TEST_SUBDIR>. The raw root is the hour's own (new_hours.raw_root). (Not a config.Derived key: a
     derived key must change with each of its inputs, and the root not selected does not change it.)"""
     p, fr = _cfg().paths, _cfg().front
     prod = bool(p.PRODUCTION_WRITES)
     return {'phase1': p.PHASE1_ROOT if prod else p.PHASE1_TEST_ROOT, 'phase2': p.PHASE2_ROOT if prod else p.PHASE2_TEST_ROOT,
             'phase2_work': fr.PHASE2_WORK_ROOT if prod else fr.PHASE2_WORK_TEST_ROOT,
-            'jupiter': None if prod else os.path.join(p.PHASE1_TEST_ROOT, fr.JUPITER_TEST_SUBDIR), 'raw': p.RAW_ROOT}
+            'jupiter': None if prod else os.path.join(p.PHASE1_TEST_ROOT, fr.JUPITER_TEST_SUBDIR)}
 
 
 WRITE_ROOTS = ('phase1', 'phase2', 'phase2_work', 'jupiter')
@@ -252,11 +254,11 @@ def root_refusal(rts):
 
 def wanted(h):
     """Does the hour run (or go on with) its front end before its Phase 3 chain? Decided at its first start (front.ENABLED,
-    or an hour added with --phase1-root; never an hour found by discovery) and kept in its record."""
+    or an hour added with --phase1-root, or a new hour of new_hours.py; never an hour found by discovery) and kept in its record."""
     f = h.get('front')
     if f is not None:
         return f.get('outcome') != 'done'
-    return ((bool(_cfg().front.ENABLED) or bool(h.get('phase1_root'))) and not h.get('job')
+    return ((bool(_cfg().front.ENABLED) or bool(h.get('phase1_root')) or h.get('source') == 'raw') and not h.get('job')
             and h.get('source') != 'discovered')
 
 
@@ -347,6 +349,12 @@ def gpu_pool(name=None):
     return _drv()._runner().parse_nodes(name) if (_cfg().site.NODE_POOLS or {}).get(name) else []
 
 
+def open_subbands(hours):
+    """How many subbands of the hours under way on the GPU route have not ended."""
+    return sum(1 for h in hours.values() if h.get('state') == 'front' and on_gpu(h.get('front') or {})
+               for sb in h['front']['subbands'] if h['front']['stages'].get(f'p1.{sb}') not in ENDED)
+
+
 def no_room(hours):
     """Why the file system of the Phase 1 root cannot take another hour of the GPU route (front.ENGINE_SUBBAND_BYTES per subband),
     or None. The GPU hours that are under way have booked theirs until each subband has ended."""
@@ -354,10 +362,8 @@ def no_room(hours):
     fr = _cfg().front
     if fr.PHASE1_ROUTE != 'gpu':
         return None
-    open_sbs = sum(1 for h in hours.values() if h.get('state') == 'front' and on_gpu(h.get('front') or {})
-                   for sb in h['front']['subbands'] if h['front']['stages'].get(f'p1.{sb}') not in ENDED)
     need = fr.ENGINE_SUBBAND_BYTES * len(fr.SUBBANDS or hour_subbands('gpu'))
-    ok, text, _, codes = space.check([roots()['phase1']], need_bytes=need, booked_bytes=fr.ENGINE_SUBBAND_BYTES * open_sbs)
+    ok, text, _, codes = space.check([roots()['phase1']], need_bytes=need, booked_bytes=fr.ENGINE_SUBBAND_BYTES * open_subbands(hours))
     return None if ok else space.refusal_text(text, codes)
 
 
@@ -444,6 +450,7 @@ def start(ps, hours, h):
     """The hour's front end starts (or, after `drive retry`, goes on): its spec is written at the first start, it enters
     state 'front' (a window place of its tier) and its stages are submitted (advance). True when it started or ended (a gate
     refused it); False when it must wait (the reason recorded: no partition, no room for its Phase 1)."""
+    from exopipe.phase3.core import new_hours
     drv = _drv()
     epoch = h['epoch']
     part = ps.partition_of(h['tier'])
@@ -459,12 +466,14 @@ def start(ps, hours, h):
         run_label, bp, record, no_table = None, h.get('bp_table') or '', None, None
         why = no_room(hours) if entry == 'phase1' else None
         why = why and f'no room for its Phase 1: {why}'
+        if h.get('source') == 'raw' and not cfg.front.ENABLED:
+            why = OFF
         if entry == 'phase1' and cfg.front.PHASE1_ROUTE == 'gpu':
             h.pop('bp_table', None)
             cal, _, no_table = calibration(lst, date)
             if cal:
                 bp, record = cal['record']['table'], cal['path']
-            elif not no_table:                                  # nothing else is needed from the hours before it: they go on
+            elif not no_table and why != OFF:                   # nothing else is needed from the hours before it: they go on
                 why = f'{NO_RECORD} in {cfg.front.CAL_RECORDS}'
         elif entry == 'phase1':
             no_table = table_refusal(lst, date, bp)
@@ -474,7 +483,7 @@ def start(ps, hours, h):
                 ps.changed.add(epoch)
             h['waiting_reason'] = why
             return False
-        rts = roots()
+        rts = dict(roots(), raw=new_hours.raw_root(epoch))
         if entry == 'wideband':
             rts.update(phase1=h['phase1_root'], jupiter=None)           # no Phase 1 runs: no Jupiter copies
             subbands = list(cfg.instrument.ALL_SUBBANDS)
@@ -798,6 +807,8 @@ def end(ps, h, outcome, why):
     if not ps.dry:
         h['front'].update(outcome=outcome, reason=why, finished=_now())
         drv._note(h, f'front end {outcome}: {why}')
+    if h.get('source') == 'raw':
+        ps.out(f'ALARM new hour {h["epoch"]} {outcome}: {why}')
     ps.changed.add(h['epoch'])
     drv.finish(ps, h, why)
 

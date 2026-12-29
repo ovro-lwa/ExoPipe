@@ -159,11 +159,12 @@ class front(_Section):
     step (exopipe/phase1/post_process_science.py --defer_email), then Phase 2 with --defer_email on node-local /fast
     (exopipe/phase2/phase2_controller.py), then the copy-out of its run to the Phase 2 root on Lustre; each a stage with its
     record, resubmitted on failure (driver.RETRY), refusals recorded. Roots: core/front.roots (the one root rule:
-    paths.PHASE1_ROOT / PHASE2_ROOT after the cutover, PHASE1_TEST_ROOT / PHASE2_TEST_ROOT in the window); raw: paths.RAW_ROOT.
+    paths.PHASE1_ROOT / PHASE2_ROOT after the cutover, PHASE1_TEST_ROOT / PHASE2_TEST_ROOT in the window); raw:
+    core/new_hours.raw_root.
     plan/ORCHESTRATION_DESIGN_20261117.md section 5 keeps production CPU Phase 1 on ORCA/Celery: this is the v2 path for test
     hours and reruns, off by default; a production night's hour enters at the wideband step from ORCA's Phase 1 output
     (`drive add --phase1-root`)."""
-    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON')
+    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON', 'RAW_FIRST_NIGHT')
     # Which hours run it: an hour added (`drive add`, `drive tick --epochs`) while ENABLED is True, decided at its first start
     # and kept in its record; never an hour found by discovery (its Phase 2 has ended). False = the driver as before (Phase 3
     # only). An hour added with `drive add --phase1-root <root>` enters at the wideband step whatever ENABLED says (an
@@ -173,6 +174,18 @@ class front(_Section):
     # Phase 1 of an hour, decided at its first start and kept in its record: 'cpu' (process_subband.py) or 'gpu' (the plan of the
     # hour, then per subband the GPU engine and its gate). Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md, approved 2026-12-27.
     PHASE1_ROUTE = 'cpu'
+    # The automatic start of new hours (core/new_hours.py): every hour <LST>_<date> with date >= RAW_FIRST_NIGHT ('YYYY-MM-DD', UT) that the
+    # array records. None = off: hours enter by `drive add` only. `drive loop` refuses to start with it while ENABLED is False,
+    # PHASE1_ROUTE is not 'gpu', or the GPU route would refuse every hour.
+    RAW_FIRST_NIGHT = None
+    # An hour of which a smaller share than this lies within Phase 1's Sun limits is not taken (0.6: as many sets may be missing for the
+    # Sun as may be missing for other reasons, engine_settings.MAX_MISSING_FRACTION).
+    RAW_DARK_SHARE = 0.6
+    RAW_GRACE_S = 1800           # s after an hour's end: from then on it is taken without the sets that have not arrived
+    RAW_ALARM_H = 12             # h after an hour's end: an ALARM line when its Phase 1 has not ended by then
+    # Mean run time of one GPU job, for the question whether an hour can still be read before its raw data are deleted: 31 GPU-minutes
+    # per subband and hour (STEP5B_GPU_PHASE1_DESIGN_20261130.md, run times: LST 07h 2026-12-09 at 50 MHz; the hardest one took 48).
+    ENGINE_JOB_S = 1900
     # Phase 1 subbands of an hour; None = instrument.ALL_SUBBANDS (the 15 of 18-82 MHz), and on the GPU route 13 MHz too (images
     # and photometry only: exopipe/common/imaged_subbands.py; an hour without it is complete). A subset of the 15
     # is refused at the hour's start unless the cell is listed in ALLOW_INCOMPLETE_CELLS_FILE (then Phase 2 runs with

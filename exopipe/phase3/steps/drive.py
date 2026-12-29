@@ -24,8 +24,8 @@
     exopipe3 drive front-stage EPOCH STAGE               # the body of a front-end stage job (core/front.py: plan,
                                                          # p1.<subband>, wb, p2, p2out; submitted by the driver, not by hand)
 
-Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's last write, driver.PHASE2_READY_FILE) or added
-         with `drive add`; the runner's chain record of each hour (runner.JOBS_ROOT/<job>/items/<epoch>.json); squeue and sacct
+Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's last write, driver.PHASE2_READY_FILE), just recorded
+         by the array (front.RAW_FIRST_NIGHT; core/new_hours.py) or added with `drive add`; the runner's chain record of each hour (runner.JOBS_ROOT/<job>/items/<epoch>.json); squeue and sacct
          of the user's jobs. --set / --config / --ruling-for are forwarded into every step command (as `run submit` does), and
          every step command gets --resume; --parity and --injected are refused (such runs are `run submit` jobs).
 Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, requests/, last_pass.json, LOCK); one runner
@@ -38,7 +38,8 @@ Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, reque
 Failure modes: a second driver (`drive loop` / `drive tick` exit 75, driver.EXIT_LOCK_HELD: the LOCK is held - a wait, the
 service restarts on it); a partition of driver.PARTITIONS (or --partition) that sinfo does not list
 for this user - the Slurm configuration not applied, or a group not allowed (`drive loop` and `drive tick` refuse, exit 2,
-naming it; in a pass, the hours of its tier wait); squeue failing (that pass does nothing); no partition for a tier, no node,
+naming it; in a pass, the hours of its tier wait); front.RAW_FIRST_NIGHT set with a front end that would refuse every new hour (the
+same: exit 2, naming why); squeue failing (that pass does nothing); no partition for a tier, no node,
 no space (the hour waits, with the reason in `drive status`); a stage ending error / killed / timeout / out of memory (the
 chain is resubmitted from it, driver.RETRY times, then the hour ends 'failed' and its closing steps run); a refused stage
 (the hour ends 'refused'); a failed production record (an ALARM line, tried again with back-off; `drive retention-skip`).
@@ -113,7 +114,7 @@ def _lock(action):
 
 def run(args, run):
     from exopipe.phase3.config import CFG
-    from exopipe.phase3.core import driver, slurm
+    from exopipe.phase3.core import driver, new_hours, slurm
     a = args.action
     if getattr(args, 'injected', False) or getattr(args, 'parity', False):
         raise SystemExit('refused: the driver runs the production chain; an injected or parity run is a `run submit` job')
@@ -178,7 +179,7 @@ def run(args, run):
         return 0
     eps = _epochs(args.epochs) if args.epochs else ()
     if a in ('tick', 'loop') and not args.dry_run:
-        why = driver.partitions_refusal(_pass(args, False))
+        why = driver.partitions_refusal(_pass(args, False)) or new_hours.refusal()
         if why:
             from exopipe.phase3.core.record import Refusal
             raise Refusal(f'drive {a}: {why}; nothing submitted')

@@ -107,11 +107,12 @@ class paths(_Section):
     # paths.PHASE1_ROOT / PHASE2_ROOT (core/front.chain_forward). front.ENABLED False: discovery reads PHASE2_ROOT, as before.
     PHASE1_TEST_ROOT = '/lustre/gh/main/exopipe_v2_test/phase1'
     PHASE2_TEST_ROOT = '/lustre/gh/main/exopipe_v2_test/phase2'
-    # Raw input of Phase 1 in the front end: <RAW_ROOT>/<subband>/<UT date>/<UT hour>/<set>.ms or .ms.tar, the 10-s sets
-    # averaged by the observatory (exopipe/phase2/pipeline_utils.find_archive_files_for_subband; passed as
-    # exopipe/common/phase_roots.py EXOPIPE_RAW_ROOT). The other raw route (a v2 reader of the tarred 10-s sets of
-    # /lustre/pipeline/slow) is not chosen and has no reader. retention.RAW_ROOT names the same tree for the retention step
-    # (its own key).
+    # Raw input of Phase 1 in the front end: <root>/<subband>/<UT date>/<UT hour>/<set>.ms or .ms.tar, one layout in both places and
+    # one finder (exopipe/phase2/pipeline_utils.find_archive_files_for_subband; passed as exopipe/common/phase_roots.py
+    # EXOPIPE_RAW_ROOT). RAW_BUFFER_ROOT: what the recorders write, every 10-s set with its 192 channels, deleted about 24.5 h
+    # later. RAW_ROOT: the archive of night-time sets averaged to 48 channels. core/new_hours.raw_root says which of them an hour
+    # is read from. retention.RAW_ROOT names the archive for the retention step (its own key).
+    RAW_BUFFER_ROOT = '/lustre/pipeline/slow'
     RAW_ROOT = '/lustre/pipeline/night-time/averaged'
     PHASE3_ARCHIVE_ROOT = '/lustre/pipeline/exopipe/phase3'
     DATA_DECISIONS = '/lustre/gh/main/clv15/data_decisions.csv'    # Gregg's exclusions (read only; core/exclusions)
