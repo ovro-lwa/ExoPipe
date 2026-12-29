@@ -28,7 +28,8 @@ The engine makes no choice of its own: its configuration is its own template wit
 
 Exit status: 0 = the engine ended without an error (engine_run.json in the attempt's folder, for the gate); 3
 (exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 75 (os.EX_TEMPFAIL) = the node was busy (no free GPU within
---gpu_wait_s seconds, or no turn to load), nothing is wrong; 1 = the attempt failed and may be tried again. With --gate the engine
+--gpu_wait_s seconds, or no turn to load) or the raw data could not be read for another reason than that they are deleted, nothing is
+wrong; 1 = the attempt failed and may be tried again. With --gate the engine
 gate follows in the same process, after the GPU is free again, and the exit status is the gate's."""
 import argparse
 import concurrent.futures
@@ -179,13 +180,32 @@ def out_of_cache(path, written=False):
             os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
 
+def raw_size(path):
+    """Size of a raw file (B); None: there is no such file. Any other answer of the file system is its own trouble: a wait."""
+    try:
+        return os.stat(path).st_size
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise NodeBusy(f'the raw data cannot be read: {e}') from e
+
+
 def stage_sets(plan, work):
     """The sets as the engine will read them: tar files where they are, plain folders as checked copies in <work>/sets. An
     archived set's real-time flags (flagmeta.bin) lie beside the set in both cases: that is where the engine looks for them."""
     files, flags = plan['sets']['files'], []
+    gone = [f for f in files if raw_size(f) is None]
+    if gone:                                                     # refused, not failed: the hour's other subbands go on
+        root = os.path.abspath(os.path.join(gone[0], *[os.pardir] * 4))          # <root>/<subband>/<date>/<UTC hour>/<set>
+        try:
+            os.listdir(root)
+        except OSError as e:                                     # nothing is there because the file system is not
+            raise NodeBusy(f'the folder of the raw data cannot be read: {e}') from e
+        raise SubbandRefusal(f'{len(gone)} of the {len(files)} raw sets of the plan are not there any more, first {gone[0]} (the '
+                             'recorders\' own sets are deleted after about a day)', step=STEP)
     if plan['sets']['archived']:
         flags = [night_plan.flagmeta_path(f) for f in files]
-        cut = [f for f in flags if os.path.getsize(f) != engine_settings.FLAGMETA_BYTES]
+        cut = [f for f in flags if raw_size(f) != engine_settings.FLAGMETA_BYTES]
         if cut:
             raise SubbandRefusal(f'{len(cut)} real-time flag files do not have {engine_settings.FLAGMETA_BYTES} bytes, first '
                                  f'{cut[0]}', step=STEP)

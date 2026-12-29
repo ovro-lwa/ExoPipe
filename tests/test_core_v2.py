@@ -223,6 +223,10 @@ def test_item1_narrow_cutover_allowance():
     assert CLI._allow_key('hybrid', argparse.Namespace()) == 'hybrid'
     assert CLI._allow_key('archive', argparse.Namespace(action='push', push_class='hybrid')) == 'archive:hybrid'
     assert CLI._allow_key('archive', argparse.Namespace(action='sync', push_class='hybrid')) == 'archive'
+    for cls, epochs, key in (('epoch', None, 'archive:epoch'), (None, '05h_2026-12-01', 'archive:epoch'), (None, None, 'archive'),
+                             ('hybrid', '05h_2026-12-01', 'archive:hybrid')):                  # --epochs alone = class epoch
+        assert CLI._allow_key('archive', argparse.Namespace(action='push', push_class=cls, epochs=epochs)) == key
+    assert CLI._allow_key('archive', argparse.Namespace(action='sync', push_class=None, epochs='05h_2026-12-01')) == 'archive'
     bl = CLI._allow_key('archive', argparse.Namespace(action='quarantine', begin_launch=True))
     assert bl == 'archive:search_deep' and CLI._guard_out(recs, bl) is not None     # the launch file's directory alone
     assert CLI._guard_out(os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine', 'x'), bl) is None

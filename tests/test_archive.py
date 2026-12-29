@@ -461,9 +461,17 @@ def test_push_epoch(out, root, E, A):
     ok(rc == 0 and u['meta']['counts'] == {'keep': 1, 'publish': 1, 'replace': 1, 'keep-or-replace': 0},
        f"per-hour push plan: {u['meta'].get('counts')}")
     ok(len(u['refused_items']) == 1 and u['refused_items'][0]['gate'] == 'G9', 'intermediate file refused, never pushed')
-    rc = main_cli(p + ['--apply', '--round', 'P1'])
+    from exopipe.phase3.lib.archive import common as K
+    asked, guard = [], K.Ctx.guard_writes
+    K.Ctx.guard_writes = lambda self, paths, what, allow=None: asked.append((what, allow)) or guard(self, paths, what, allow)
+    try:
+        rc = main_cli(p + ['--apply', '--round', 'P1'])
+    finally:
+        K.Ctx.guard_writes = guard
     u = rec(out, f'push_epoch_12h_{a}')
     ok(rc == 0 and u['status'] == 'done', f"per-hour push apply on the mirror: {u['status']} {u['reason']}")
+    ok(asked == [('archive push --apply', 'archive:epoch'), (f'push --class epoch 12h_{a}', 'archive:epoch')],
+       f'the step and the push ask for one key: {asked}')
     img = archive_frame(root, a, '27MHz', 'V', f'27MHz_V_deep_Taper_Robust+0.0_dewarped_aligned_LST12h_'
                                                f'{a.replace("-", "")}T050000')
     with fits.open(img) as h:

@@ -358,7 +358,8 @@ def run_epoch(ctx, args, run, unit_fn):
             rnd, repoch, qdir = replace_round() if any(r['action'] == 'replace' for r in todo) else (None, None, None)
             qrun = f'{_p().EPOCH_REPLACE_QUARANTINE_PREFIX}{rnd}' if rnd else None         # only a replace quarantines
             pdir = ctx.applied_manifest_dir('frame_publish', K.sec().FRAME_PUBLISH_MANIFEST_DIR)
-            ctx.guard_writes([ctx.archive_root, pdir, man] + ([qdir] if qdir else []), f'push --class epoch {item}')
+            ctx.guard_writes([ctx.archive_root, pdir, man] + ([qdir] if qdir else []), f'push --class epoch {item}',
+                             allow='archive:epoch')
             if rnd:              # read only here: a round production used, another epoch's or a retired launch's refuses now
                 Q.round_gate(ctx.archive_root, rnd, repoch, qdir, create=False)
             for r in todo:

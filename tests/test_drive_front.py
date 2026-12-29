@@ -71,7 +71,7 @@ class Front(Scenario):
     and an XY table that exist, and a plan for the fake (FRONT_FAKE_PLAN)."""
 
     def __init__(self, name, plan=None, front=None, paths=None, bp=None, allow=True, **drv):
-        super().__init__(name, CHAIN3, **drv)
+        super().__init__(name, CHAIN3, **dict({'LICENSE_LIMITS': {'lustre_heavy': 0}}, **drv))         # Slurm keeps the licenses (today's: test_drive_slurm.py)
         self.plan, self.front, self.paths, self.named, self.allow = plan or {}, front or {}, paths or {}, bp, allow
 
     def __enter__(self):
@@ -94,7 +94,8 @@ class Front(Scenario):
                   ALLOW_INCOMPLETE_CELLS_FILE=self.allow_file, PHASE2_WORK_TEST_ROOT=self.p2w,
                   PHASE1_PROGRAM=(FAKE_PHASE, 'phase1'), WIDEBAND_PROGRAM=(FAKE_PHASE, 'wideband'),
                   PHASE2_PROGRAM=(FAKE_PHASE, 'phase2'), PHASE1_FLAGS=('--hot_baselines',),
-                  RESOURCES={k: {'cpus': 2, 'mem': '1G', 'time': '00:05:00'} for k in KINDS})
+                  RESOURCES={k: {'cpus': 2, 'mem': '1G', 'time': '00:05:00'} for k in KINDS},
+                  WORK_BYTES={'engine': 0, 'phase2': 0}, MIN_CORES={'engine': 1, 'phase2': 1})
         fr.update(self.front)
         pa = dict(PHASE1_TEST_ROOT=self.p1, PHASE2_TEST_ROOT=self.p2, RAW_ROOT=self.raw)
         pa.update(self.paths)
@@ -227,7 +228,7 @@ def test_hour_end_to_end_partial_refusal():
         # the wideband step --defer_email, after every subband ended
         out = S.tick()
         assert S.names('PENDING') == [_pre('wb')], S.names()
-        assert S.job_of('wb')['opts'].get('licenses') is None              # not a Lustre-heavy kind (driver.LICENSES '')
+        assert S.job_of('wb')['opts'].get('licenses') is None              # not a Lustre-heavy kind
         S.run_ready()
         wb = S.stage('wb')
         run = os.path.join(S.p1, '07h', DATE, sp['run_label'])
@@ -425,7 +426,7 @@ def test_one_root_for_discovery():
     with Front('front_disc', FIRST_NIGHT='2026-01-01') as S:
         prod = os.path.join(S.d, 'prod_p2')
         CFG.set('paths.PHASE2_ROOT', prod)
-        assert front.roots() == S.roots(), front.roots()
+        assert dict(front.roots(), raw=S.raw) == S.roots(), front.roots()
 
         def run(root, lst, date):
             d = os.path.join(root, lst, date, 'Science_20260104_000000', 'QA')

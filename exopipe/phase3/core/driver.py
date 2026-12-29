@@ -28,7 +28,8 @@ EACH PASS (tick, once a minute under `drive loop`):
   2. discovery (driver.FIRST_NIGHT set): every hour <LST>_<date>, date >= FIRST_NIGHT, whose latest Phase 2 run (under
      paths.PHASE2_ROOT; with front.ENABLED under the front end's Phase 2 root, front.roots()['phase2']) holds
      driver.PHASE2_READY_FILE (Phase 2's last write in per-hour mode) enters as a 'night' hour (an hour not ready is looked
-     at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S);
+     at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S); and the hours that the array has just recorded
+     (front.RAW_FIRST_NIGHT set; core/new_hours.py). An hour whose record cannot be read is named (ALARM) and left alone;
   3. squeue once (a failed squeue: nothing is done this pass); sacct for the jobs that ended (state, exit, elapsed, peak memory,
      node: recorded per submission, requirement 8 of the design);
   4. each hour in flight, from its record: the first step not done, no-input or cells-refused is the open step. A live job
@@ -42,7 +43,8 @@ EACH PASS (tick, once a minute under `drive loop`):
      hour's space booking is released, its production record is written to the retention table (record_retention:
      `exopipe3 retention record`, cutover row 40; refused, failed and no-input hours get none), and once that is done and
      sacct has every submission's end it moves to finished/;
-  5. waiting hours are submitted in catch-up windows (driver.WINDOW_HOURS per tier, night before backlog, newest night first),
+  5. waiting hours are submitted in catch-up windows (driver.WINDOW_HOURS per tier, night before backlog; within a tier first those
+     read from the recorders' folder, in the order in which it is deleted, then the others, newest night first: _order_key),
      each once sinfo lists its tier's partition for this user (driver.PARTITIONS; else it waits, with the reason) and after
      its space booking: driver.SCRATCH_BOOK_BYTES on the chosen node's scratch disk (and driver.SHARED_BOOK),
      against the disk's real free space minus every other booking minus the floor; an hour that does not fit waits;
@@ -61,11 +63,10 @@ refused; `drive retry --bp-table` names another while Phase 1 has made nothing).
 share one root rule (front.roots: the test roots in the refactor window, the production roots after the cutover); the chain
 of such an hour reads its own roots (front.chain_forward).
 
-Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request); the
-Phase 1 deadline alarm and the discovery of raw hours (the front end runs the hours added to it); Slurm configuration (plan
-step 1, cutover row 36: the partitions driver.PARTITIONS names, CpuSpecList, licenses; `drive loop` and `drive tick` refuse
-while sinfo does not list the partitions: partitions_refusal); the service that runs `drive loop`
-(deploy/systemd/exopipe3-drive.service, installed by an administrator).
+Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request);
+Slurm configuration (plan step 1, cutover row 36: the partitions driver.PARTITIONS names, CpuSpecList, licenses;
+`drive loop` and `drive tick` refuse while sinfo does not list the partitions: partitions_refusal); the service that runs `drive loop`
+(deploy/systemd/exopipe3-drive.service, installed by an administrator, or deploy/cron/exopipe3-drive-keep.sh from a crontab).
 """
 import datetime
 import fcntl
@@ -144,7 +145,7 @@ def _host():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# state: hours/<epoch>.json (waiting or in flight), finished/<epoch>.json, periodic.json, requests/, LOCK
+# state: hours/<epoch>.json (waiting or in flight), finished/<epoch>.json, periodic.json, requests/, alarms.log, LOCK
 # ---------------------------------------------------------------------------------------------------------------------
 
 def root():
@@ -167,6 +168,12 @@ def load_hours():
             if h:
                 out[h['epoch']] = h
     return out
+
+
+def unreadable(hours):
+    """The hours whose record under hours/ load_hours could not read"""
+    d = os.path.join(root(), 'hours')
+    return sorted({f[:-5] for f in os.listdir(d) if f.endswith('.json')} - set(hours)) if os.path.isdir(d) else []
 
 
 def finished_epochs():
@@ -198,10 +205,37 @@ def _persist(ps, h):
 
 EXIT_LOCK_HELD = 75          # `drive loop` / `drive tick` when another driver holds the LOCK (EX_TEMPFAIL): a wait, not a
 #                             refusal that needs a person - the systemd unit restarts on it, and stops on exit 2
+EXIT_LATER = 74              # `drive loop` / `drive tick` when they must not start now, but that can pass by itself (EX_IOERR: the
+#                             recorders' folder cannot be read, new_hours.away): both launchers try again
 
 
 class LockHeld(Refusal):
     """Another driver holds the LOCK (steps/drive.py exits EXIT_LOCK_HELD)."""
+
+
+_ALARMED = {}                # ALARM line -> when it was last written (s since 1970), per driver process
+
+
+def alarm(text):
+    """An ALARM line: appended to <root>/alarms.log and given to driver.ALARM_CMD as its one argument, the same line once in
+    driver.ALARM_REPEAT_S. What goes wrong here is printed: it never stops a pass."""
+    cfg, now = _cfg().driver, time.time()
+    if now - _ALARMED.get(text, 0) < cfg.ALARM_REPEAT_S:
+        return
+    _ALARMED[text] = now
+    try:
+        with open(os.path.join(root(), 'alarms.log'), 'a') as f:
+            f.write(f'{_now()} {text}\n')
+    except OSError as e:
+        print(f'{_now()} alarms.log not written: {e}', flush=True)
+    if cfg.ALARM_CMD:
+        try:
+            r = subprocess.run(shlex.split(cfg.ALARM_CMD) + [text], capture_output=True, text=True, timeout=60)
+            why = '' if r.returncode == 0 else f'exit {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}'
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why = f'{type(e).__name__}: {e}'
+        if why:
+            print(f'{_now()} driver.ALARM_CMD failed: {why}', flush=True)
 
 
 class Lock:
@@ -642,14 +676,26 @@ def resources_line():
             'placeholders until one hour runs end to end under Slurm: driver.STEP_RESOURCES_MEASURED)')
 
 
+def _own_setting(option, value):
+    """Does a forwarded option set nothing but the driver's own sections, driver.* and front.*? --config FILE: every line of it."""
+    lines = [value]
+    if option == '--config':
+        try:
+            with open(value) as f:
+                lines = [x for x in (y.split('#', 1)[0].strip() for y in f) if x]
+        except OSError:                             # the step itself refuses it
+            return False
+    return all(x.startswith(('driver.', 'front.')) for x in lines)
+
+
 def step_forward(forward):
-    """The driver's forwarded arguments without its own section's --set / --ruling-for (driver.*): the steps get the rest
-    (a --config file goes to both)."""
+    """The driver's forwarded arguments without the settings of its own sections (_own_setting), which no step of the chain reads. A
+    step that holds a production allowance key refuses a run in which any setting names a path, so these must not reach it."""
     out, i = [], 0
     while i < len(forward):
         a = forward[i]
-        if a in ('--set', '--ruling-for') and i + 1 < len(forward):
-            if not forward[i + 1].startswith('driver.'):
+        if a in ('--set', '--ruling-for', '--config') and i + 1 < len(forward):
+            if not _own_setting(a, forward[i + 1]):
                 out += [a, forward[i + 1]]
             i += 2
             continue
@@ -672,14 +718,22 @@ class Pass:
         self.user = getpass.getuser()
         self.live = {}
         self.hours = {}             # the hours in flight and waiting, as this pass has them (tick)
+        self.submitted = set()      # the front end's jobs of this pass (squeue was read before them)
         self.gpu_jobs = None        # {host: live GPU jobs of the front ends}, counted at first need (front.gpu_node)
         self.actions = []
-        self.out = out or (lambda s: print(s, flush=True))
+        self.say = out or (lambda s: print(s, flush=True))
         self.changed = set()
         self._free = {}             # (host, path) -> free bytes, read once per pass (free_bytes runs ssh for another host)
         self._states = {}           # node -> sinfo state, read once per pass (None: sinfo failed)
+        self._all = False           # every node sinfo lists, read once per pass (None: sinfo failed)
         self._parts = False         # partitions sinfo lists for this user, read once per pass (None: sinfo failed)
         self.rt_runs, self.rt_spent = 0, 0.0   # `retention record` runs and their seconds in this pass (record_retention)
+
+    def out(self, text):
+        """One line of the driver's log; an ALARM line also goes where a person sees it (alarm)."""
+        self.say(text)
+        if text.startswith('ALARM') and not self.dry:
+            alarm(text)
 
     def free(self, host, path):
         if (host, path) not in self._free:
@@ -694,6 +748,11 @@ class Pass:
             for n in ask:
                 self._states[n] = (got or {}).get(n, '')
         return self._states[host]
+
+    def all_nodes(self):
+        if self._all is False:
+            self._all = slurm.nodes()
+        return self._all
 
     def act(self, text):
         self.actions.append(text)
@@ -747,6 +806,32 @@ def partitions_refusal(ps):
     return _no_partition(missing, ps._parts, ps.user) if missing else None
 
 
+def licenses(text):
+    """{name: number} of a license request ('lustre_heavy:1', as sbatch --licenses)"""
+    pairs = [x.strip().partition(':') for x in (text or '').split(',') if x.strip()]
+    return {name: int(n or 1) for name, _, n in pairs}
+
+
+def slurm_licenses(text):
+    """The part of a license request that Slurm keeps: without the names that the driver counts itself (driver.LICENSE_LIMITS)"""
+    return ','.join(f'{k}:{n}' for k, n in licenses(text).items() if not (_cfg().driver.LICENSE_LIMITS or {}).get(k)) or None
+
+
+def license_wait(ps, text):
+    """Why a job that requests these licenses must wait, or None. Of the names in driver.LICENSE_LIMITS each live job of a front end
+    holds what it requested, pending or running, and each hour in its Phase 3 chain one stage's request (driver.LICENSES). So only this
+    driver's own jobs count: not those of other programs or users, nor the driver's GPU and calibration jobs, which request none."""
+    limits = _cfg().driver.LICENSE_LIMITS or {}
+    for name, n in licenses(text).items():
+        if limits.get(name):
+            held = sum(licenses(x.get('licenses')).get(name, 0) for h in ps.hours.values() for x in h.get('submissions') or []
+                       if x['jobid'] in ps.live or x['jobid'] in ps.submitted)
+            held += sum(licenses(_cfg().driver.LICENSES).get(name, 0) for h in ps.hours.values() if h['state'] == 'active')
+            if held + n > limits[name]:
+                return f'{held} of {limits[name]} {name} licenses are held (driver.LICENSE_LIMITS)'
+    return None
+
+
 def _stage_argv(job, epoch, k, forward, jobs_root):
     return ['drive', 'stage', job, epoch, str(k), '--cores', 'none', '--set', f'runner.JOBS_ROOT={jobs_root}'] + list(forward)
 
@@ -777,7 +862,7 @@ def submit_chain(ps, h, j, k0, why):
                             cpus=res['cpus'])
         kw = dict(name=stage_name(epoch, k), partition=part, time_limit=res['time'], mem=res['mem'], cpus=res['cpus'],
                   output=log, chdir=j['pkg_root'], nodelist=h['node'], dependency=dep,
-                  licenses=cfg.driver.LICENSES or None)
+                  licenses=slurm_licenses(cfg.driver.LICENSES))
         if ps.dry:
             ps.out('    ' + ' '.join(map(shlex.quote, slurm.sbatch_argv(cmd, **kw))))
             prev = f'<job of stage {k + 1}>'
@@ -968,7 +1053,7 @@ def advance(ps, h):
         why = f'stage {k + 1}\'s job waits on a parent job that failed ({DEP_NEVER}) although the record shows the parent done'
     elif s in ('error', 'interrupted', 'running'):
         why = f'stage {k + 1} ({j["chain_steps"][k][0]}) ended {s if s != "running" else "without recording an end (killed)"}'
-    elif any(sub['kind'] == 'stage' and sub['step'] == k for sub in h['submissions']):
+    elif any(sub['kind'] == 'stage' and sub['step'] == k and not sub.get('superseded') for sub in h['submissions']):
         why = f'stage {k + 1} has no live job and never started (cancelled or lost while pending)'
     else:
         why = f'first submission from stage {k + 1}'
@@ -1022,6 +1107,9 @@ def _node_unusable(ps, h, j, rec, jobs, k):
            f'reports {state}')
     ids = [jid for key, js in jobs.items() if key != 'fin' for jid, _, _ in js]
     _cancel(ps, h, ids, why)
+    s = (rec.get('steps') or [])[k:k + 1]
+    if s and str(s[0].get('slurm_job')) in ids and not ps.dry:   # it had run there and Slurm requeued it (preempted): no failure (advance)
+        h.setdefault('counted', {})[str(k)] = f'{s[0].get("slurm_job")}|{s[0].get("started")}'
     ps.act(f'REBOOK {h["epoch"]}: {why}; ' + (f'its stages ran on {node} (scratch): it waits for that node' if bound else
                                               'no stage has run: booked again on any usable node'))
     if ps.dry:
@@ -1396,8 +1484,11 @@ def book(ps, hours, h):
 
 
 def _order_key(h):
-    lst, _, date = h['epoch'].partition('_')
-    return (date, lst)
+    """The hours in the order in which they are served: night before backlog; then those still to be read from the recorders' folder, in the
+    order in which their raw data are deleted; then the others, the newest first (by their begin: the LST labels of one night may pass 23h)."""
+    from exopipe.phase3.core import new_hours
+    begin = hour_utc_range(h['epoch'])[0]
+    return (TIERS.index(h['tier']),) + ((0, begin) if new_hours.unread(h) else (1, -begin))
 
 
 def start_hour(ps, hours, h):
@@ -1420,6 +1511,9 @@ def start_hour(ps, hours, h):
         h['waiting_reason'] = why
         return False
     node, booking, why = book(ps, hours, h)
+    wait = node and license_wait(ps, cfg.driver.LICENSES)
+    if wait:
+        node, why = None, f'its Phase 3 chain waits: {wait}'
     if node is None:
         if h.get('waiting_reason') != why:
             ps.out(f'{h["epoch"]} waits: {why}')
@@ -1458,14 +1552,14 @@ def start_hour(ps, hours, h):
 
 
 def submit_waiting(ps, hours):
-    """Catch-up windows: per tier (night first), the newest waiting hours up to driver.WINDOW_HOURS in flight."""
-    from exopipe.phase3.core import front
+    """Catch-up windows: per tier (night first), the waiting hours in the order of _order_key up to driver.WINDOW_HOURS in flight."""
+    from exopipe.phase3.core import front, new_hours
     cfg = _cfg()
     for tier in TIERS:
         cap = int((cfg.driver.WINDOW_HOURS or {}).get(tier, 0))
         inflight = sum(1 for h in hours.values() if h['tier'] == tier and h['state'] in IN_FLIGHT)
-        waiting = sorted((h for h in hours.values() if h['tier'] == tier and h['state'] == 'waiting'), key=_order_key,
-                         reverse=True)
+        waiting = sorted((h for h in hours.values() if h['tier'] == tier and h['state'] == 'waiting'), key=_order_key)
+        behind = {}                                # an hour that waits holds the later ones back, front ends and chains separately
         for i, h in enumerate(waiting):
             if inflight >= cap:
                 why = f'window: {inflight} of {cap} {tier} hours in flight'
@@ -1474,17 +1568,17 @@ def submit_waiting(ps, hours):
                         w['waiting_reason'] = why
                         ps.changed.add(w['epoch'])
                 break
-            if start_hour(ps, hours, h):
+            part = 'front' if front.wanted(h) else 'chain'
+            if part in behind:
+                if h.get('waiting_reason') != behind[part]:
+                    h['waiting_reason'] = behind[part]
+                    ps.changed.add(h['epoch'])
+            elif start_hour(ps, hours, h):
                 inflight += 1
-            elif pinned_node(h) or (h.get('waiting_reason') or '').startswith(front.NO_RECORD):
-                continue                           # it waits for its own node or its night's calibration; the hours after it need neither
+            elif pinned_node(h) or (h.get('waiting_reason') or '').startswith((front.NO_RECORD, front.OFF, new_hours.INCOMPLETE)):
+                continue                           # it waits for its own node, its night's calibration, its last sets or the front end: only it
             else:
-                for w in waiting[i + 1:]:
-                    why = f'behind {h["epoch"]} ({h["waiting_reason"]})'
-                    if w.get('waiting_reason') != why:
-                        w['waiting_reason'] = why
-                        ps.changed.add(w['epoch'])
-                break
+                behind[part] = f'behind {h["epoch"]} ({h["waiting_reason"]})'
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1583,7 +1677,8 @@ def add_hour(ps, hours, known, epoch, tier, source, phase1_root=None, bp_table=N
         ps.out(f'{epoch}: already known ({hours[epoch]["state"]}); not added')
         return
     if epoch in known:
-        ps.out(f'{epoch}: already finished; use `drive retry` to run it again')
+        ps.out(f'{epoch}: ' + (f'its record {hour_path(epoch)} cannot be read; not added' if os.path.exists(hour_path(epoch)) else
+                               'already finished; use `drive retry` to run it again'))
         return
     h = new_hour(epoch, tier, source)
     if phase1_root:
@@ -1605,7 +1700,8 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
     (`drive retry --code`): its runner job's steps run from that commit from now on (runner.repin_code) - an hour that
     ended not-allowed needs the commit whose allowance lets its steps write. ``bp_table`` (`drive retry --bp-table`): another
     bandpass table for its Phase 1, while that has made nothing (front.retry), else the hour is not retried; an hour still
-    waiting for its first start only takes the table."""
+    waiting for its first start only takes the table. A new hour that finished without some subbands runs those again
+    (front.lost_subbands), and then a new chain, whose --resume skips the units whose inputs are the same."""
     w = hours.get(epoch)
     if (w and bp_table and w['state'] == 'waiting' and w.get('source') != 'discovered'
             and not (w.get('front') or w.get('job') or w.get('phase1_root'))):
@@ -1620,11 +1716,19 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
     if not h:
         ps.out(f'{epoch}: no finished hour of the driver; nothing to retry')
         return
+    from exopipe.phase3.core import front
+    lost = front.lost_subbands(ps, h) if h.get('job') and not bp_table else []
+    if lost:
+        ps.act(f'{epoch}: finished without {", ".join(lost)}: they run again, then a new Phase 3 chain (the last one: runner job {h["job"]})')
+        h.setdefault('jobs_previous', []).append(h['job'])
+        h.update(job=None, node=None, counted={})
+        for x in h.get('submissions') or []:
+            if x.get('kind') != 'front':
+                x['superseded'] = True
     if h.get('front') and not h.get('job'):        # it ended in its front end, before its chain had a runner job
-        from exopipe.phase3.core import front
         if code:
-            ps.out(f'{epoch}: ended in its front end, before its chain had a runner job: --code {code[:12]} does not '
-                   f'apply (its chain job is made with the loop\'s --code)')
+            ps.out(f'{epoch}: --code {code[:12]} does not apply: its chain has no runner job yet, and that is made with the '
+                   f'loop\'s --code')
         if not ps.dry and h.get('retention'):      # it runs again: its new end gets its own production record
             h.setdefault('retention_previous', []).append(h.pop('retention'))
         front.retry(ps, hours, h, bp_table)
@@ -1775,13 +1879,17 @@ def periodic(ps):
 
 def tick(ps, explicit=(), explicit_tier='backlog'):
     """One pass (module docstring). Returns the pass (its actions)."""
-    from exopipe.phase3.core import calibrations
+    from exopipe.phase3.core import calibrations, new_hours
     hours = load_hours()
-    known = set(hours) | finished_epochs()
+    lost = unreadable(hours)
+    for epoch in lost:
+        ps.out(f'ALARM {epoch}: its record {hour_path(epoch)} cannot be read: nothing is done for the hour, and it is not taken again')
+    known = set(hours) | set(lost) | finished_epochs()
     applied = apply_requests(ps, hours, known)
     for epoch in explicit or ():
         add_hour(ps, hours, known, epoch, explicit_tier, 'tick')
     discover(ps, hours, known)
+    new_hours.discover(ps, hours, known)
     live = slurm.live(ps.user)
     if live is None:
         ps.out('squeue failed: no hour is advanced or submitted in this pass')
@@ -1792,9 +1900,9 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
     account(ps, hours)
     for h in [x for x in hours.values() if x['state'] == 'accounting']:
         settle(ps, h)
-    flight = sorted((h for h in hours.values() if h['state'] in IN_FLIGHT), key=_order_key, reverse=True)
-    for h in sorted(flight, key=lambda x: TIERS.index(x['tier'])):      # night first, newest night first
+    for h in sorted((h for h in hours.values() if h['state'] in IN_FLIGHT), key=_order_key):
         advance(ps, h)
+    new_hours.watch(ps, hours)
     submit_waiting(ps, hours)
     periodic(ps)
     calibrations.remember(ps)
@@ -1835,8 +1943,9 @@ def loop(ps_factory, interval=None):
         t0 = time.time()
         try:
             tick(ps_factory())
-        except (Exception, SystemExit):            # noqa: BLE001 - one bad pass never stops the driver; it is printed
+        except (Exception, SystemExit) as e:       # noqa: BLE001 - one bad pass never stops the driver; it is printed
             print(f'{_now()} pass failed:\n{traceback.format_exc()}', flush=True)
+            alarm(f'ALARM a pass of the driver failed: {type(e).__name__}: {e}')
         while not stop['now'] and time.time() - t0 < interval:
             time.sleep(1)
     print(f'{_now()} driver loop stopped', flush=True)
@@ -1861,7 +1970,7 @@ def status_lines(live=None, epochs=None, finished=False):
     out += calibrations.status_lines()
     ps = Pass()
     ps.live = live or {}
-    for e in sorted(hours, key=lambda x: _order_key(hours[x]), reverse=True):
+    for e in sorted(hours, key=lambda x: hour_utc_range(x)[0], reverse=True):
         h = hours[e]
         if epochs and e not in epochs:
             continue

@@ -40,8 +40,10 @@ tables with checksums, the flags before the peel, the peel settings, the switche
 
 check_inputs(plan) repeats every checksum and reads the calibration record that counts for the hour again; the engine step calls it
 before the engine starts and after it ended.
-Exit status: 0 = at least one band-hour planned, 3 (exclusions.REFUSED_EXIT_CODE) = none, 1 = an error (no night_plan.json)."""
+Exit status: 0 = at least one band-hour planned, 3 (exclusions.REFUSED_EXIT_CODE) = none, 75 (os.EX_TEMPFAIL) = the file system gave an
+error for the raw data (no night_plan.json, the error in waiting.json: a wait), 1 = another error (no night_plan.json)."""
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -59,11 +61,12 @@ if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from exopipe.common import sun_limits                                       # noqa: E402
-from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal     # noqa: E402
+from exopipe.common.exclusions import RawUnreadable, REFUSED_EXIT_CODE, SubbandRefusal     # noqa: E402
 from exopipe.phase1 import antenna_check, aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf, sky_prior   # noqa: E402
 
 PLAN_VERSION = 2                 # 2: xy_calibration
 NIGHT_FILE = 'night_plan.json'
+WAIT_FILE = 'waiting.json'          # beside where that would be: why the plan could not be made yet
 STEP = 'night plan'
 CAL_RECORD_FORMATS = (1, 2)                                       # 2: also names an X-Y phase and a leakage table, or neither
 XY_KEYS = ('xy_table', 'xy_sha256', 'leakage_table', 'leakage_sha256', 'xy_curve', 'xy_curve_sha256')
@@ -128,6 +131,32 @@ def hour_range(lst, date):
     return tuple(datetime.datetime.strptime(t, '%Y-%m-%d:%H:%M:%S.%f') for t in hour_utc_range(lst, date))
 
 
+@contextlib.contextmanager
+def reading_raw_data():
+    """Turns an error that the file system gives within it into RawUnreadable."""
+    try:
+        yield
+    except OSError as e:
+        if not RawUnreadable.means(e):
+            raise
+        raise RawUnreadable(f'the raw data cannot be read: {e}') from e
+
+
+def raw_folders(start, end, subbands):
+    """Raises RawUnreadable unless the file system answers for the raw data's folders of the hour: the search for the sets takes a folder
+    that gives an error for one that is not there."""
+    from exopipe.common.phase_roots import raw_root
+    root, hours = raw_root(), {t.strftime('%Y-%m-%d/%H') for t in (start, end)}
+    try:
+        os.listdir(root)
+    except OSError as e:                                         # also when it is not there: then the file system is not
+        raise RawUnreadable(f'the folder of the raw data cannot be read: {e}') from e
+    with reading_raw_data():
+        for folder in (os.path.join(root, sb, h) for sb in subbands for h in sorted(hours)):
+            with contextlib.suppress(FileNotFoundError):
+                os.stat(folder)
+
+
 def hour_files(start, end, subband):
     """Every set of the subband that starts in [start, end), sorted (raw root: phase_roots.raw_root)."""
     from exopipe.phase2.pipeline_utils import find_archive_files_for_subband
@@ -167,7 +196,7 @@ def set_channels(path):
                 raise SubbandRefusal(f'{os.path.basename(path)} has {s.nrows()} spectral windows, not 1', step=STEP)
             return np.asarray(s.getcell('CHAN_FREQ', 0), float), np.asarray(s.getcell('CHAN_WIDTH', 0), float)
     except (OSError, RuntimeError, tarfile.TarError) as e:
-        if isinstance(e, SubbandRefusal):
+        if isinstance(e, SubbandRefusal) or RawUnreadable.means(e):
             raise
         raise SubbandRefusal(f'{os.path.basename(path)}: its channels could not be read: {type(e).__name__}: {e}', step=STEP) from e
     finally:
@@ -485,7 +514,8 @@ def sky_prior_record(subband, freq):
 def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine='gsi', work_root=None, use_pair=None):
     """Write the plans of one LST hour; returns night_plan.json's record. Refuses to touch a run that already has one. work_root: a
     folder on the node's own disk, where the antenna check unpacks one set at a time (0.8 GB); None: the system's temporary folder.
-    use_pair: whether to take the record's X-Y phase and leakage tables (default: engine_settings.XY_CURVE_TABLES)."""
+    use_pair: whether to take the record's X-Y phase and leakage tables (default: engine_settings.XY_CURVE_TABLES). Raises RawUnreadable,
+    with no night_plan.json written, when the file system gives an error for the raw data."""
     use_pair = engine_settings.XY_CURVE_TABLES if use_pair is None else use_pair
     where = os.path.join(out, lst, date, run_label)
     night = os.path.join(where, NIGHT_FILE)
@@ -502,8 +532,10 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
     try:                                                         # what every subband shares: a refusal here refuses all
         start, end = hour_range(lst, date)
         cal = calibration_record(cal_record, start, end, newest=False)
-        shared = {'engine': engine_record(engine), 'antennas': antenna_check.hour_antennas(start, end, f'{lst} {date}', logger, scratch=work_root),
-                  'stokes_v_without': turned_antennas(cal)}
+        shared = {'engine': engine_record(engine), 'stokes_v_without': turned_antennas(cal)}
+        raw_folders(start, end, subbands)
+        with reading_raw_data():
+            shared['antennas'] = antenna_check.hour_antennas(start, end, f'{lst} {date}', logger, scratch=work_root)
         bp, choice = open_recorded_table(cal, engine), xy_choice(cal, use_pair)
         xy = open_xy_tables(choice, xy_table)
         record['xy_calibration'] = {'curve': choice['curve'], 'reason': choice.get('reason'),
@@ -517,7 +549,8 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
     for sb in subbands:
         try:
             source = recorded_subband(cal, sb)
-            sets, freq, width = plan_sets(start, end, sb, (cal['from'], cal['to']))
+            with reading_raw_data():
+                sets, freq, width = plan_sets(start, end, sb, (cal['from'], cal['to']))
             mask, held = lcf.channel_mask(freq, width, raw_channels)
             xy_note = xy_record(choice, sb)
             if 'leakage' in xy:
@@ -600,7 +633,7 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     if a.raw_root:
         os.environ[phase_roots.RAW_ROOT_ENV] = a.raw_root
-    planned = 0
+    planned = waiting = 0
     for lst in a.lst:
         try:
             rec = plan_hour(lst, a.date, a.run_label, a.subbands, a.cal_record, a.xy_table, a.out, a.engine, a.work_root,
@@ -608,13 +641,18 @@ def main(argv=None):
         except SubbandRefusal as e:
             logger.error(f'{lst} {a.date}: REFUSED: {e}')
             continue
+        except RawUnreadable as e:
+            logger.error(f'{lst} {a.date}: WAITS: {e}')
+            _write_json(os.path.join(a.out, lst, a.date, a.run_label, WAIT_FILE), {'reason': str(e)})
+            waiting += 1
+            continue
         xy = rec.get('xy_calibration') or {}
         if xy.get('switched_on') and xy['curve'] == engine_settings.FIXED_XY:
             logger.warning(f"{lst} {a.date}: fixed X-Y table, no leakage correction: {xy['reason']}")
         for sb, r in rec['subbands'].items():
             planned += r['status'] == 'planned'
             logger.info(f"{lst} {a.date} {sb}: {r['status']} " + (f"{r['sets']} sets" if r['status'] == 'planned' else f"({r['step']}): {r['reason']}"))
-    return 0 if planned else REFUSED_EXIT_CODE
+    return os.EX_TEMPFAIL if waiting else 0 if planned else REFUSED_EXIT_CODE
 
 
 if __name__ == '__main__':

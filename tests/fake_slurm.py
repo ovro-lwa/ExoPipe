@@ -8,6 +8,7 @@ itself, run_ready() / start() / wait(), which run the jobs.
     python tests/fake_slurm.py sacct -n -P -j 1001,1002 -o JobIDRaw,State,ExitCode,Elapsed,MaxRSS,NodeList
     python tests/fake_slurm.py scancel 1001 1002
     python tests/fake_slurm.py sinfo -h -N -n nodeA,nodeB -o '%N|%T'
+    python tests/fake_slurm.py sinfo -h -N -o %N                  (all nodes: state['all_nodes'], default those of state['nodes'])
     python tests/fake_slurm.py sinfo -h -o %R                     (the partitions: state['partitions'], default PARTITIONS)
     python tests/fake_slurm.py srun --ntasks=1 ... CMD ARGS     (exec CMD ARGS)
 
@@ -176,6 +177,10 @@ def scancel(argv):
 
 
 def sinfo(argv):
+    if '-N' in argv and '-n' not in argv:
+        with State() as s:
+            print('\n'.join(s.get('all_nodes') or s.get('nodes') or {}))
+        return 0
     if '-n' not in argv:                          # sinfo -h -o %R: the partition names
         with State() as s:
             for p in s.get('partitions', PARTITIONS):
@@ -228,6 +233,16 @@ def wait(path, jid, p, timeout=300):
             j.update(state='COMPLETED' if rc == 0 else 'FAILED', rc=rc)
         elif j['rc'] is None:
             j['rc'] = rc
+    return rc
+
+
+def preempt(path, jid, p, timeout=60):
+    """What Slurm does to a running job that a partition of higher priority displaces (PreemptMode=REQUEUE, sbatch --requeue): SIGTERM to
+    its processes, then it is pending again under its own number"""
+    os.killpg(p.pid, signal.SIGTERM)
+    rc = p.wait(timeout=timeout)
+    with State(path) as s:
+        s['jobs'][jid].update(state='PENDING', pid=None)
     return rc
 
 
