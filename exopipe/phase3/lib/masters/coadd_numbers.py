@@ -143,6 +143,7 @@ def _number_of(dst, cell, scope, version):
 def _write_cell(folder, scope, images, number, err, version, note):
     """The new files of one cell from ``images`` = {image: (new pixels, installed header, installed pixels)}: the header (standard,
     stamped) gets the number, FLUXVER and the noise cards of the new pixels, and is validated after writing."""
+    from exopipe.phase3.lib.masters.coadd_dewarp import name_after_dewarp
     cell = os.path.dirname(folder)
     if any(os.path.exists(f'{cell}/{f}') for f in (NEW, DONE) + ((I_ONLY,) if I_IMAGES[0] in images else ())):
         raise RuntimeError(f'{cell} exists; REFUSING to overwrite')
@@ -158,6 +159,7 @@ def _write_cell(folder, scope, images, number, err, version, note):
         hdr[CARD_ERR] = (round(float(err), 6), f'random error of {CARD}')
         hdr[CARD_VER] = (version[:60], f'table of {CARD}')
         hdr['HISTORY'] = note
+        name_after_dewarp(hdr)
         path = f'{folder}/{v}_{scope}.fits'
         fits.writeto(path, d.astype(np.float32), hdr)
         rep = validate_header(path, level='standard')
