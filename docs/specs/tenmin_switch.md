@@ -480,6 +480,28 @@ I has 8,242 and 8,237.
   step. The audit pass does not remove the difference: it appends the audited night and the later ones again, one after another. A
   regroup does.
 
+**The last step** (`catalog_grouping.SAME_WINDOW_LAST_BEAMS`; `lib/catalog/grouping.py`, THE LAST STEP). **Not approved: put to Gregg on
+2026-12-26, no answer yet. The branch that holds it is merged only after a yes.** The same-window step asks that every window of the
+smaller group fits the larger one, so two groups of several windows stay apart although their detections of one shared window agree.
+With the last step, which runs after it for the same tiers and Stokes, two groups that share a window (same LST hour, night and window,
+any bands) also join when
+
+- the smaller group's detections in the windows that both hold fit the larger group, within the same limits (probability of at least
+  0.85, at most 4 combined position errors), and
+- the average positions of the two groups are at most one beam apart (the median beam FWHM of the smaller group's detections),
+
+unless one image shows them at two places, as in the same-window step. It only joins whole groups of the step before.
+
+- On production's detections of 2026-12-29 05:07 UTC 10-minute Stokes I has 32,307 groups before it and 32,280 after it; 51 of the
+  6,767 groups with two or more windows change. On the deep detections of 2026-11-13 deep Stokes I has 8,526 and 8,516; 19 of the 1,132
+  groups with two or more cells change.
+- With every group displaced by 1.5 to 3 deg, 6.2 pairs of 10-minute groups meet the rule by chance on an average sky, against 27 on
+  the real one; 0.4 against 10 in the deep tier. The chance pairs are those 0.25 to 1 beam apart.
+- The saved Stokes I state changes its format, to `exopipe3-grouping-state-4`: it also holds the groups before this step, so that an
+  appended night starts every stage from that stage's own groups. What is said above of a state made without the same-window step
+  holds here too: a state made without this step, or with another limit, is refused, and the regroup makes the new one. Code without
+  the step refuses the new state, so the commit the feeder moves to (step 13) must hold the step.
+
 **The known sources** (Gregg, 2026-12-26, on J0409+4640: "Can't you use the known sources to get this right?";
 `lib/catalog/known_source_windows.py`). Before anything is saved, the regroup is tested on the 16 sources of
 `catalog_grouping.KNOWN_SOURCES`: in one window, all detections within 3 of their position errors of a listed position must be
@@ -488,7 +510,8 @@ the window, the bands and the groups. The regroup also refuses when it has no su
 
 - On production's detections of 2026-12-26 00:16 UTC it tests 701 windows in Stokes I and 6 in Stokes V. **One fails:
   J1810+1744, LST 21h, 2025-08-17, window T05 (Green in one group, 23, 27, 32 MHz and Red in another). The regroup of
-  Stokes I refuses on these detections until the grouping joins them.** Without the same-window step 3 windows fail.
+  Stokes I refuses on these detections until the grouping joins them.** Without the same-window step 3 windows fail. With the last
+  step none does: the two groups become one, and on the detections of 2026-12-29 05:07 UTC all 725 windows of Stokes I pass.
 - The windows of Stokes V are of three hours: 21h 2025-08-01 (J2332+1952), 08h and 12h 2025-01-10 (J0832+2919). When the new
   rules or an exclusion take all of these away, the regroup of Stokes V refuses, and the list needs a source that has such a
   window.
@@ -498,7 +521,7 @@ the window, the bands and the groups. The regroup also refuses when it has no su
   (`lib/serve/sublst_build.batch_grouping`) does not run it.
 - The test does not see a source whose windows lie in different groups.
 
-After this step every night index is out of date (`index_superseded`). No night's page or serve step can place anything until
+After step 7 every night index is out of date (`index_superseded`). No night's page or serve step can place anything until
 step 11.
 
 ### Step 8. Builds of all 24 LSTs
