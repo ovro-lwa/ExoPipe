@@ -105,6 +105,7 @@ warnings.filterwarnings('ignore', category=FITSFixedWarning)
 
 from exopipe.phase3.core import env as ENV                          # noqa: E402
 ENV.legacy()
+from exopipe.common import sun_limits as SL                          # noqa: E402
 from exopipe.phase3.config import CFG                               # noqa: E402
 from exopipe.phase3.lib.catalog import conform_check as CC          # noqa: E402
 from exopipe.phase3.lib.search import removal_rules as RR           # noqa: E402
@@ -1478,8 +1479,10 @@ def test_judge_again():
     report. The rule order is production's, written out (PROD_ORDER)."""
     from exopipe.phase3.lib.catalog import tests as CT, tests_per_instant as TPI
     import source_localization as LOC
-    check("judge-again: the rule order is production's conformance's (p3s2_conform.py:570-616)",
-          CC.JUDGE_AGAIN_ORDER == PROD_ORDER + ('size',), CC.JUDGE_AGAIN_ORDER)    # then the Stokes V size limits, not production's
+    sun = ('sun limits', 'sun limits (part of the hour)')     # the Sun limits, with the daytime gate; the Stokes V size limits last
+    check("judge-again: the rule order is production's conformance's (p3s2_conform.py:570-616), but for v2's own rules",
+          tuple(x for x in CC.JUDGE_AGAIN_ORDER if x not in sun) == PROD_ORDER + ('size',)
+          and CC.JUDGE_AGAIN_ORDER[4:6] == sun, CC.JUDGE_AGAIN_ORDER)
     for name, night, edit, rules, n, st in _ja_cases():
         r = _ja_build(f'ja_{name}', night, edit, True, st)
         lines = []
@@ -1522,6 +1525,29 @@ def test_judge_again():
         check(f"judge-again, (a) {'/'.join(sorted(rules))} on a night appended to an adopted attempt ({night}): "
               f"refused with {sorted(want)}, no judge-again report", not ok and f == want
               and not os.path.exists(os.path.join(r.U, CC.JUDGE_AGAIN_REPORT)), (ok, sorted(f), res))
+
+    # the Sun limits (Gregg 2026-12-27): the rows of a searched frame outside them are removed on any night, of any attempt
+    words = SL.refusals(['2025-01-12T14:15:00', '2025-01-12T13:30:00'], ['2025-01-12T15:15:00', '2025-01-12T14:30:00'], 'refuse')
+    refusals = SL.refusals
+    for kind, w in zip(sun, words):
+        for what in ('adopted', 'appended', 'searched under the rules'):
+            tag = f'ja_sun_{sun.index(kind)}_{what.split()[0]}'
+            if what == 'searched under the rules':
+                r = fresh(tag, stokes=('V',))
+                r.write()
+            else:
+                r = _ja_build(tag, NIGHTS[3], None, what == 'adopted')
+            SL.refusals = lambda starts, ends, partly, _w=w: [_w if str(t)[:10] == NIGHTS[3] else '' for t in starts]
+            try:
+                ok, f, res = run_check(r)
+            finally:
+                SL.refusals = refusals
+            kept, rem, rep = _ja_outputs(r) if ok else ([], [], [])
+            mine = {c['cand_id'] for c in r.cat if c['date'] == NIGHTS[3]}
+            check(f"judge-again: a searched frame outside the {kind}, night {what}: its {len(mine)} rows are removed in the rule's "
+                  f"words, nothing refuses", ok and mine and {x['cand_id'] for x in rem} == mine and {x['removal_reason'] for x in rem} == {w}
+                  and len(kept) + len(rem) == len(r.cat) and {x['rule'] for x in rep} == {kind}
+                  and all(TPI.reason_kind(w, 'deep')[0] == kind for _ in rem), (ok, sorted(f), res, rem[:2], rep[:3]))
 
     r = _ja_build('ja_frame_only', NIGHTS[2], lambda r: setattr(
         r.att['V'], 'ledger', [x for x in r.att['V'].ledger if x['date'] != NIGHTS[2]]), True)

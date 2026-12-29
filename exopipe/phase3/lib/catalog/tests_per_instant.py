@@ -86,6 +86,7 @@ import math
 import os
 import re
 
+from exopipe.common import sun_limits
 from exopipe.phase3.core.validate import content_test
 
 csv.field_size_limit(10 ** 9)
@@ -97,7 +98,8 @@ REJECTED_REASON_CHARS = 160      # ops/emit_rejected_record.py main(): veto=(rem
 PULSAR_GROUP_RE = re.compile(r'multi-detection source inconsistent with (?P<psr>.+?) - \d+ arcsec')
 PULSAR_GROUP_N_RE = re.compile(r'outside the 99% radius \d+ arcsec \(n=(?P<n>\d+)\)')
 JUPITER_NIGHT_RE = re.compile(r'co-added night (\d{4}-\d\d-\d\d)')
-NEVER_GROUPED = ('daytime', 'twilight', 'excluded epoch')   # rows the pulsar step leaves out of every group (p3s2_conform)
+# rows the pulsar step leaves out of every group (p3s2_conform; the Sun limits: removal_rules.daytime_verdicts, conform_noise's P8)
+NEVER_GROUPED = ('daytime', 'twilight', sun_limits.RULE, sun_limits.RULE_HOUR, 'excluded epoch')
 # T3: the masters the deep conformance's track stands for (ops/p3s2_frames.master_path: I the Robust -0.75 master, V the
 # Robust 0 master, under <co-add root>/<lst>_<band>/coadd_final; drift-tested) and the tier rule where no record is readable
 DEEP_MASTERS = {'I': 'I_deep_Taper_R075_{band}.fits', 'V': 'V_deep_Taper_R0_{band}.fits'}
@@ -156,8 +158,9 @@ def _fail(msgs, value, what):
 _HERE = os.path.dirname(os.path.abspath(__file__))
 WRITERS = {'removal_rules': os.path.normpath(os.path.join(_HERE, '..', 'search', 'removal_rules.py')),
            'parent_curve_table': os.path.normpath(os.path.join(_HERE, '..', 'search', 'parent_curve_table.py')),
+           'sun_limits': os.path.normpath(sun_limits.__file__),
            'deep_omission': os.path.normpath(os.path.join(_HERE, 'deep_omission.py'))}
-CONFORM_WRITERS = ('removal_rules', 'parent_curve_table')   # the conformance grammar's writers (reason_templates)
+CONFORM_WRITERS = ('removal_rules', 'parent_curve_table', 'sun_limits')   # the conformance grammar's writers (reason_templates)
 
 
 class TemplateError(Exception):
@@ -382,6 +385,11 @@ def reason_templates():
 
     def one(func, start, what):
         return _node(_joined(RR, func, _starts(start), what), fields, what)
+
+    def limits(*how):                                           # the Sun limits' words, for these cases of sun_limits.HOW
+        return _node(_joined('sun_limits', 'refusals', _starts('twilight: Sun '), 'the Sun limits'),
+                     dict(fields, how=_alt(*[_lit(h) for h in how])), 'the Sun limits')
+    whole, window, hour = _tuple_words('sun_limits', 'HOW')
     return [
         # the B-02 pulsar stage writes the group's words bare (conform_check.pulsars); production's conformance wraps them
         ('pulsar-group', 'pulsar-group', ALL_TIERS, _alt(_node(table_js, dict(fields, note=group), 'the table reason'), group)),
@@ -391,6 +399,8 @@ def reason_templates():
         ('elevation floor', 'own', ALL_TIERS, one('elevation_reason', 'elevation ', 'the elevation floor')),
         ('daytime', 'own', ALL_TIERS, one('daytime_verdicts', 'daytime: ', 'the daytime gate')),   # its own frame's times
         ('twilight', 'own', ALL_TIERS, one('daytime_verdicts', 'twilight in ', 'the twilight gate')),
+        (sun_limits.RULE, 'own', ALL_TIERS, limits(whole, window)),
+        (sun_limits.RULE_HOUR, 'own', ('deep',), limits(hour)),
         ('daytime unreadable', 'own', ALL_TIERS, _lit(_const(RR, 'DAYTIME_UNREADABLE'))),
         ('jupiter-track', 'master-night', ALL_TIERS, one('jupiter_track_reason', 'jupiter-track: ', 'the Jupiter track')),
         # keyed by NIGHT (weights.csv dates): the deep instant; at 10 minutes it would remove every window of the night

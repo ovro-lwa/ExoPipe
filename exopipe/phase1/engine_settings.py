@@ -42,9 +42,8 @@ V_EXCLUDE_APPLIED = False
 SKY_MAPS = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'
 SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
 
-# Production's Phase 1 Sun limits (ORCA orca/utils/sun_cut.py): highest altitude of the Sun at a set's start, in degrees.
-SUN_MAX_ALT_RISING_DEG = -12.0
-SUN_MAX_ALT_SETTING_DEG = -18.0
+# The Sun limits of a set's start (production's Phase 1: ORCA orca/utils/sun_cut.py) are in exopipe/common/sun_limits.py, for
+# Phase 3 too.
 
 SETS_PER_HOUR = 358              # 10 s sets in one LST hour (3590.2 s)
 MAX_MISSING_FRACTION = 0.40      # more missing sets than this refuse a new hour (rule of 2026-12-26; not for archived sets)

@@ -2105,7 +2105,7 @@ def st_conform(ctx, s, plan):
         frozen, evid, rec_on = conform_noise_record(ctx.frozen_from), conform_pulsar_evidence(ctx.frozen_from), False
         plan.append(f'conform: the table\'s noise is FROZEN, read from {frozen}, and the pulsar step reads the other nights\' '
                     f'detections near pulsars from {evid} (the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, seven patched lines, mode frozen; module versions accepted: '
+                    f'{os.path.basename(conform_noise_runner())}, eight patched lines, mode frozen; module versions accepted: '
                     f'catalog_conform.NOISE_MODULE_SHA1); a missing record = refusal')
     why = noise_source_refusal(ctx, ('conform',))          # an all-nights REBUILD: judged by the recorded noise values
     if why:
@@ -2120,12 +2120,12 @@ def st_conform(ctx, s, plan):
         plan.append(f'conform: the table\'s noise is FROZEN for every night, read from {rebuild} (md5 {pin}, '
                     f'catalog_conform.REBUILD_NOISE_MD5) and carried byte for byte to {conform_noise_record(U)}; the '
                     f'detections near pulsars are recorded in {conform_pulsar_evidence(U)} (the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, seven patched lines, mode frozen-lst); a (LST, band, Stokes) '
+                    f'{os.path.basename(conform_noise_runner())}, eight patched lines, mode frozen-lst); a (LST, band, Stokes) '
                     f'it does not hold = refusal')
     elif rec_on:
         plan.append(f'conform: the table\'s noise and the detections near pulsars are recorded where they are computed '
                     f'({conform_noise_record(U)}, {conform_pulsar_evidence(U)}; the module in place through '
-                    f'{os.path.basename(conform_noise_runner())}, seven patched lines, mode record)')
+                    f'{os.path.basename(conform_noise_runner())}, eight patched lines, mode record)')
     kc = table_key_clamp_env(c)                             # the runner's modes: the table's elevation band key clamped (A5)
     if frozen or rec_on:
         plan.append(f'conform: the bright-parent table\'s elevation band key stays on the formula; a formula elevation in '

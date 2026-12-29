@@ -265,7 +265,7 @@ for c, why in refused:
 FAKE_MEASURE = r'''#!/usr/bin/env python3
 """FAKE deep_forced_phot.py for tests/test_photometry.py: the production file layout (deep_forced_phot.py:197-333) with the
 PRODUCTION measure() function (extracted from the engine source) on synthetic frames and the engine's own lines of the elevation
-limit (those wraps/deep_phot_elevation.py replaces); targets, refusals and exclusions from fake_params.json; flags constant; radio positions 'template' at |S/N| >= 4."""
+limit and of the twilight refusal (those wraps/deep_phot_elevation.py replaces; no Sun here: the engine itself admits); targets, refusals and exclusions from fake_params.json; flags constant; radio positions 'template' at |S/N| >= 4."""
 import ast, csv, gzip, json, math, os, sys
 import numpy as np
 from astropy import units as u
@@ -286,6 +286,13 @@ MIN_EL = {'I': 20.0, 'V': 19.5}
 def elev(ra, dec, lst):
     ha = np.radians(lst - np.asarray(ra)); d = np.radians(np.asarray(dec))
     return np.degrees(np.arcsin(np.sin(d) * math.sin(LAT) + np.cos(d) * math.cos(LAT) * np.cos(ha)))
+
+
+def day_verdict(h):
+    el = np.array([-90.0])
+    if el.max() > 0:
+        return f'twilight in a solar-audit QUARANTINE band (Sun to {el.max():.1f} deg)'
+    return ''
 
 
 T_ra, T_dec = (np.array([t[i] for t in P['targets']]) for i in (2, 3))
@@ -313,9 +320,10 @@ for (lst, band) in mycells:
         S, date, path = r['stokes'], r['date'], r['path']
         why = ('excluded epoch (data_decisions)' if '%s_%s_%s' % (lst, band, date) in P['excluded'] else
                '3x per-Stokes noise gate' if (S == 'V' and date in badV) else '')
+        d, w, h = load(path)
+        why = why or ('DATE-OBS' in h and day_verdict(h))
         if why:
             FW.writerow([lst, band, date, S, path, 0, why, 0, 0]); continue
-        d, w, h = load(path)
         bmaj = float(h['BMAJ']); mjd = float(h['MJD-MID'])
         lstd = Time(mjd, format='mjd', scale='utc').sidereal_time('apparent', longitude=LOND * u.deg).deg
         nt = nc = 0
@@ -907,6 +915,31 @@ def test_deep_elevation_limit():
     bl = list(csv.DictReader(open(os.path.join(d, 'out', 'blank_000.csv')))) if r.returncode == 0 else []
     check('blank sky too: each of the 200 positions a frame samples holds a value, in a frame whose pixels below 18.5 deg hold none',
           [(x['stokes'], int(x['n'])) for x in bl] == [('I', 200), ('V', 200)], bl)
+    # the Sun limits (Gregg 2026-12-27): on 2025-01-12 the Sun passes -12 deg rising at 14:06 UTC
+    rows = []
+    for date, h0, h1 in (('2025-01-10', '12:30', '13:30'), ('2025-01-11', '13:30', '14:30'), ('2025-01-12', '14:15', '15:15')):
+        p = os.path.join(d, 'sun_%s.fits' % date)
+        with fits.open(os.path.join(d, 'frame_I.fits'), memmap=False) as f:
+            f[0].header['DATE-OBS'], f[0].header['DATE-END'] = '2025-01-12T%s:00' % h0, '2025-01-12T%s:00' % h1
+            f.writeto(p)
+        rows.append(['10h', '46MHz', date, 'I', p, os.path.join(d, 'pb_I.fits'), ''])
+    with open(fl, 'w', newline='') as f:
+        csv.writer(f).writerows([['lst', 'band', 'date', 'stokes', 'path', 'pb_path', 'thermnoi']] + rows)
+    got = {}
+    with patched(K, engine=lambda key, real=K.engine: eng if key == 'measure_deep' else real(key)):
+        for partly in ('refuse', 'admit'):
+            with patched(CFG.catalog_conform, SUN_HOUR_PARTLY_OUTSIDE=partly):
+                key, args = KD.measure_call([fl, 0, 1, os.path.join(d, 'sun_' + partly)])
+            r = subprocess.run([sys.executable, K.engine(key)] + [str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if r.returncode == 0:
+                with open(os.path.join(d, 'sun_' + partly, 'frames_000.csv'), newline='') as f:
+                    got[partly] = [(x['admitted'], x['reason']) for x in csv.DictReader(f)]
+    whole, part = (('0', 'twilight: Sun %s above the limits of -12 deg rising and -18 deg setting (Gregg 2026-12-27)' % x)
+                   for x in ('-10.3 to 0.6 deg, the whole image', '-18.8 to -7.5 deg, a part of the hour'))
+    check('an hour outside the Sun limits is refused in a band that no solar audit marks, with a reason the admission test knows; one '
+          'partly outside by the key catalog_conform.SUN_HOUR_PARTLY_OUTSIDE',
+          got == {'refuse': [('1', ''), part, whole], 'admit': [('1', ''), ('1', ''), whole]}
+          and any(re.match(x, whole[1]) for x in m.ADMISSION_REASONS['deep']), (got, r.stdout[-1500:]))
 
 
 def test_ports():
