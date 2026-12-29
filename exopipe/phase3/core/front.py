@@ -57,7 +57,7 @@ OUTCOMES (run_stage: the stage's CONTENT decides with its exit code):
     missing_subbands.csv, wideband_not_formed.csv, and its report QA/wideband_email_deferred.json: no email was sent),
     refused_subbands.csv names exactly the refused subbands, missing_subbands.csv holds only its header (a cell listed in
     front.ALLOW_INCOMPLETE_CELLS_FILE: any), and wideband_not_formed.csv names only bands with a refused member (a listed
-    cell: or a missing one; exclusions.wideband_bands_not_formed); 'refused' on exit 3 with no subband done (every member refused:
+    cell: or a missing one; exclusions.wideband_bands_not_formed) and products that the imager's recipe refused for a member; 'refused' on exit 3 with no subband done (every member refused:
     post_process_science.stop_if_every_subband_refused); exit 3 with a subband done, or anything else: an error.
   plan (GPU route): 'done' when the exit is 0 and its night_plan.json names exactly the hour's subbands, at least one planned;
     'refused' on exit 3 with a night_plan.json that plans none of them (its reasons are the hour's); anything else: an error.
@@ -1112,12 +1112,14 @@ def _command(spec, key, t0):
                 return 'error', (f'exit 0 but QA/missing_subbands.csv names {missing} missing (only its header is '
                                  f'accepted: the cell is not listed in front.ALLOW_INCOMPLETE_CELLS_FILE)'), {}
             may = ex.wideband_bands_not_formed(set(refused) | set(missing or ()))
-            bands = sorted(set(_csv_subbands(recs['wideband_not_formed.csv']) or ()))
-            extra = [b for b in bands if b not in may]
+            rows = [r[:2] for r in _csv_rows(recs['wideband_not_formed.csv']) or ()]
+            products = [f'{b} {product}' for b, product in rows if b not in may and _recipe_refused(run_dir, b, product)]
+            extra = sorted({b for b, product in rows if b not in may and f'{b} {product}' not in products})
             if extra:
                 return 'error', (f'exit 0 but QA/wideband_not_formed.csv names {extra} not formed, though none of their '
                                  f'members was refused' + (' or missing' if allow else '')), {}
-            return 'done', None, {'run_dir': run_dir, 'bands_not_formed': bands}
+            return 'done', None, {'run_dir': run_dir, 'bands_not_formed': sorted({b for b, _ in rows if b in may}),
+                                  'products_not_formed': products}
         return argv, env, check
     env.update(_cfg().front.PHASE2_ENV)
     label = 'Science_' + time.strftime('%Y%m%d_%H%M%S', time.gmtime())
@@ -1146,15 +1148,31 @@ def _command(spec, key, t0):
     return argv, env, check
 
 
-def _csv_subbands(path):
-    """Sorted first-column values (subbands, or bands) of a night record (header line skipped); None when unreadable."""
+def _csv_rows(path):
+    """The rows of a night record that name something (header line skipped); None when unreadable."""
     import csv
     try:
         with open(path, newline='') as f:
-            rows = list(csv.reader(f))
+            return [r for r in list(csv.reader(f))[1:] if r and r[0]]
     except OSError:
         return None
-    return sorted(r[0] for r in rows[1:] if r and r[0])
+
+
+def _csv_subbands(path):
+    """Sorted first-column values (subbands, or bands) of a night record; None when unreadable."""
+    rows = _csv_rows(path)
+    return rows if rows is None else sorted(r[0] for r in rows)
+
+
+def _recipe_refused(run_dir, band, product):
+    """Can the band's product ('I deep NoTaper Robust-0') not be formed because the imager's recipe refused that image of a member, by
+    the records of the engine gate? Such a subband is done: its other images are good."""
+    from exopipe.common import exclusions as ex
+    name = product.replace(' deep ', ' Deep ').replace(' ', '-')
+
+    def has(sb):
+        return name not in ((_rjson(os.path.join(run_dir, sb, ex.COMPLETED_RECORD), {}) or {}).get('recipe_refused') or {})
+    return bool(ex.wideband_gaps(band, [sb for sb in ex.wideband_members(band) if has(sb)]))
 
 
 def _prerequisite(spec, key):
