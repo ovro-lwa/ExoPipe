@@ -1424,7 +1424,7 @@ def _write_pbcorr_sibling(frame_path, data, hdr, base, scope, cell_tag, d, pbp=N
     # PB_deep, or PB_deep_V where the cell has the empirical beam); 10 minutes: the frame's bin PB map (contract step 61/66)
     if pbp is None:
         from exopipe.phase3.lib.masters.pb_apply import cell_pb as _cpb
-        pbp = _cpb(f'{base}/coadd_final', scope, robust, str(hdr.get('STOKES', 'I')).strip())
+        pbp = _cpb(f'{base}/coadd_final', scope, robust, str(hdr['STOKES']).strip())      # no default: a V image must not get the I map
     if pbp not in _PB_CACHE:
         if not os.path.exists(pbp):
             from exopipe.phase3.core import fallback      # WAVE2 B-30

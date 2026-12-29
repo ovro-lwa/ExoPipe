@@ -19,6 +19,7 @@ T10 Full: members on two grids, each with its own beam error; Stokes V after I i
 T11 the readers: which map a product of a cell is divided by follows from the header of the cell's maps; the cleaned V co-add's
    sibling divides by the Stokes V map.
 T12 the divisor of a peak flux: an old map as it is, a new one times the smearing loss; a missing or different loss map refuses.
+   The assemblers of the deep and 10-minute catalogs take the map of the search image's own weighting (I Robust -0.75, V Robust 0).
 T8 the corrected image: sibling_check passes, the header names the table and says the smearing is not included.
 """
 import os
@@ -27,6 +28,7 @@ import tempfile
 
 import numpy as np
 from astropy.io import fits
+from astropy.wcs import WCS
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TMP = tempfile.mkdtemp(prefix='pb_empirical_')
@@ -180,6 +182,18 @@ def main():
         data = {f: fits.getdata(f'{cf}/{f}').astype(float) for f in want_names}
         for f, k in ((old[0], 'PB_peak_50MHz.fits'), (old[1], 'PB_peak_R075_50MHz.fits'), (vmap, 'PB_peak_50MHz.fits')):
             check(f'T12 {tag} divisor of a peak, {f}', np.allclose(PB.peak_beam(f'{cf}/{f}'), data[f] * (data[k] if emp else 1), equal_nan=True))
+        from exopipe.phase3 import phase3_sb_assemble as SBA, phase3_tenmin_assemble as TMA
+        SBA.COADD_SB, SBA._pb_cache = os.path.dirname(os.path.dirname(cf)), {}
+        TMA.coadd_root = lambda: SBA.COADD_SB
+        px = int(np.argwhere(up)[len(np.argwhere(up)) // 5][1]), int(np.argwhere(up)[len(np.argwhere(up)) // 5][0])
+        ra, dec = WCS(fits.getheader(f'{cf}/{old[0]}')).celestial.pixel_to_world_values(*px)
+        for st, f in (('I', old[1]), ('V', vmap)):
+            want_v = float(PB.peak_beam(f'{cf}/{f}')[px[1], px[0]])
+            got = SBA.pb_at('09h', '50MHz', ra, dec, st)
+            SBA._pb_cache.clear()
+            got2 = TMA.pb_at('wb', '09h', '50MHz', ra, dec, st)
+            SBA._pb_cache.clear()
+            check(f'T12 {tag} catalog divisor, Stokes {st} from {f}', np.isclose(got, want_v) and np.isclose(got2, want_v), f'{got:.4f} {got2:.4f} {want_v:.4f}')
         PB.EMPIRICAL_TABLE = emp
         if emp:
             with fits.open(f'{cf}/PB_peak_50MHz.fits', mode='update') as hd:

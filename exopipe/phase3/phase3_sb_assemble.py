@@ -207,7 +207,7 @@ def pb_at(lst, scope, ra, dec, stokes='I'):
     from astropy.wcs import WCS
     key = (lst, scope, stokes)
     if key not in _pb_cache:
-        p = PB.cell_pb(f'{COADD_SB}/{lst}_{scope}/coadd_final', scope, 'R0', stokes)
+        p = PB.cell_pb(f'{COADD_SB}/{lst}_{scope}/coadd_final', scope, 'R0' if stokes == 'V' else 'R075', stokes)      # the search image's own weighting
         _pb_cache[key] = None
         if os.path.exists(p):
             _pb_cache[key] = (PB.peak_beam(p),

@@ -48,7 +48,7 @@ def pb_at(tier, lst, scope, ra, dec, stokes='I'):
             else '/data07/gh/phase3/coadd_sb')
     key = (lst, scope, stokes)
     if key not in SBA._pb_cache:
-        p = PB.cell_pb(f'{root}/{lst}_{scope}/coadd_final', scope, 'R0', stokes)
+        p = PB.cell_pb(f'{root}/{lst}_{scope}/coadd_final', scope, 'R0' if stokes == 'V' else 'R075', stokes)      # the search image's own weighting
         SBA._pb_cache[key] = None
         if os.path.exists(p):
             SBA._pb_cache[key] = (PB.peak_beam(p),
