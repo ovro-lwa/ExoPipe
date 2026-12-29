@@ -131,6 +131,7 @@ def test_function():
     check('evening: it sets through -18 deg at 02:28 UTC', not up.any() and a[0] > -18 > a[1] and list(SL.outside(a, up)) == [True, False], a)
     check('at the limit itself an image is inside', list(SL.outside([-12.0, -18.0, -18.0], [True, False, True])) == [False] * 3
           and list(SL.outside([-11.99, -17.99, -12.0], [True, False, False])) == [True] * 3)
+    check('an altitude that is no number is never taken for one inside', list(SL.outside([float('nan')] * 2, [True, False])) == [True] * 2)
     check('an hour inside the limits: no words', words(DARK) == '' == words(DARK, 'admit'))
     w = words(LATE)
     check('an hour entirely outside: refused whatever the open question\'s answer, in words that name the limits', w == words(LATE, 'admit')
