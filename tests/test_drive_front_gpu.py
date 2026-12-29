@@ -17,8 +17,8 @@ ONE = {'cpus': 2, 'mem': '1G', 'time': '00:05:00'}
 class Gpu(Front):
     """The front end on the GPU route: pool = [(host, jobs at a time)] of the site file, idle = what the recorder test runs"""
 
-    def __init__(self, name, plan=None, pool=(('gpuA', 2), ('gpuB', 1)), cards=None, front=None, **drv):
-        self.pool, self.cards = list(pool), cards
+    def __init__(self, name, plan=None, pool=(('gpuA', 2), ('gpuB', 1)), cards=None, locks=None, front=None, **drv):
+        self.pool, self.cards, self.locks = list(pool), cards, locks
         super().__init__(name, plan, dict({
             'PHASE1_ROUTE': 'gpu', 'PLAN_PROGRAM': (FAKE_PHASE, 'plan'), 'ENGINE_PROGRAM': (FAKE_PHASE, 'engine'),
             'ENGINE_FLAGS': ('--gsi', '/g', '--ttcalx', '/t'), 'ENGINE_WORK_ROOT': '/fast/engine', 'GPU_PAUSE_S': 0,
@@ -27,16 +27,18 @@ class Gpu(Front):
     def __enter__(self):
         super().__enter__()
         from exopipe.phase3.config import CFG
-        self.before = getattr(CFG.site, 'GPU_PCI_BUS', None), CFG.site.NODE_POOLS       # whatever the caller's site file has
+        self.before = {k: getattr(CFG.site, k, None) or {} for k in ('GPU_PCI_BUS', 'GPU_LOCKS', 'NODE_POOLS')}  # the caller's site file
         CFG.site.NODE_POOLS = {'phase1_gpu': self.pool} if self.pool else {}
-        CFG.site.GPU_PCI_BUS = {host: {0: '00000000:01:00.0'} for host, _ in self.pool} if self.cards is None else self.cards
+        CFG.site.GPU_PCI_BUS = {h: {g: f'00000000:{g}1:00.0' for g in range(n)} for h, n in self.pool} if self.cards is None else self.cards
+        CFG.site.GPU_LOCKS = {h: ['/locks/gpu'] for h, _ in self.pool} if self.locks is None else self.locks
         with open(self.allow_file, 'a') as f:
             f.write(f'08h {DATE}\n')
         return self
 
     def __exit__(self, *exc):
         from exopipe.phase3.config import CFG
-        CFG.site.GPU_PCI_BUS, CFG.site.NODE_POOLS = self.before[0] if self.before[0] is not None else {}, self.before[1]
+        for k, v in self.before.items():
+            setattr(CFG.site, k, v)
         super().__exit__(*exc)
 
     def where(self):
@@ -500,9 +502,12 @@ def test_a_retry_of_one_subband_plans_the_hour_again():
 
 @pytest.mark.parametrize('change,words', [
     ({'pool': ()}, "names no node for it (NODE_POOLS['phase1_gpu'])"),
-    ({'cards': {'gpuA': {0: '00000000:01:00.0'}}}, 'names no GPU (GPU_PCI_BUS) of gpuB, in its pool phase1_gpu'),
+    ({'cards': {'gpuA': {0: '00000000:01:00.0', 1: '00000000:21:00.0'}}}, 'names no GPU (GPU_PCI_BUS) of gpuB, in its pool phase1_gpu'),
+    ({'cards': {h: {1: '00000000:21:00.0'} for h in ('gpuA', 'gpuB')}}, '2 jobs at a time on gpuA in its pool phase1_gpu, but names 1 GPU(s)'),
+    ({'locks': {'gpuA': {0: ['/a'], 1: ['/b']}}}, 'names no lock (GPU_LOCKS) of GPU 0 of gpuB, in its pool phase1_gpu'),
+    ({'locks': {'gpuA': {0: ['/a']}, 'gpuB': ['/c']}}, 'names no lock (GPU_LOCKS) of GPU 1 of gpuA, in its pool phase1_gpu'),
     ({'front': {'ENGINE_FLAGS': ()}}, 'front.ENGINE_FLAGS names no engine'),
-    ({'front': {'PHASE1_ROUTE': 'tpu'}}, "front.PHASE1_ROUTE = 'tpu' is none of")], ids=['pool', 'cards', 'engine', 'route'])
+    ({'front': {'PHASE1_ROUTE': 'tpu'}}, "front.PHASE1_ROUTE = 'tpu' is none of")], ids=['pool', 'cards', 'jobs', 'locks', 'lock', 'engine', 'route'])
 def test_refused_at_the_start(change, words):
     with Gpu('gpu_gates', **change) as S:
         out = S.tick([E])

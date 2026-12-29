@@ -22,11 +22,17 @@ Site file:
 
 ```python
 NODE_POOLS['calibration'] = [('lwacalim00', 1)]
-NODE_POOLS['phase1_gpu'] = [('lwacalim02', 2), ('lwacalim04', 2), ('lwacalim05', 2), ('lwacalim06', 2)]     # jobs at a time
+NODE_POOLS['phase1_gpu'] = [('lwacalim02', 2), ('lwacalim04', 1), ('lwacalim05', 2), ('lwacalim06', 2)]     # jobs at a time
 NODE_POOLS['phase2'] = [('lwacalim09', 1), ('lwacalim10', 1)]          # nodes of the stages without a GPU
 GPU_PCI_BUS = {'lwacalim00': {0: '00000000:81:00.0', 1: '00000000:C1:00.0'}}
-GPU_PCI_BUS.update({f'lwacalim0{i}': {0: '00000000:01:00.0', 1: '00000000:21:00.0'} for i in (2, 4, 5, 6)})
+GPU_PCI_BUS.update({f'lwacalim0{i}': {0: '00000000:01:00.0', 1: '00000000:21:00.0'} for i in (2, 5, 6)})
+GPU_PCI_BUS['lwacalim04'] = {1: '00000000:21:00.0'}
+GPU_LOCKS['lwacalim00'] = {g: [f'/fast/gh/main/phase3/.sublst_refine_gpu{g}.lock'] for g in (0, 1)}       # the other nodes have theirs
 ```
+
+GPU 0 of lwacalim04 is left out: a program of another user has held 12 of its 16 GB since the middle of December. The two lock files of
+lwacalim00 must exist (`touch`, once): a GPU job does not make them under a production root. The driver refuses to start when a node of the
+two GPU pools has no lock named, or more jobs at a time than GPUs.
 
 GPU 1 of lwacalim00 failed on 2026-12-13 and answers again since (seen on 2026-12-29). On a node that shows fewer GPUs than the site
 file names every GPU job ends in an error: if it fails again, take its entry out.
