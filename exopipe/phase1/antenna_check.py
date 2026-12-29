@@ -38,7 +38,7 @@ import numpy as np
 if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from exopipe.common.exclusions import SubbandRefusal     # noqa: E402
+from exopipe.common.exclusions import RawUnreadable, SubbandRefusal     # noqa: E402
 
 STEP = 'bad antennas'
 # The first three of these with sets are read. The first three are the ones the limits were measured on.
@@ -131,8 +131,9 @@ def choose_sets(files):
 
 def check_sets(paths, logger, scratch=None):
     """The check's record of the first SETS of these sets that can be used. Refuses when there are fewer than MIN_SETS, or when more
-    than half of the antennas are bad in at least half of them."""
-    rows, bad = [], []
+    than half of the antennas are bad in at least half of them. Raises RawUnreadable when there are too few because the file system gave
+    an error."""
+    rows, bad, unread = [], [], None
     for path in paths:
         if len(bad) == SETS:
             break
@@ -149,6 +150,9 @@ def check_sets(paths, logger, scratch=None):
         except Exception as e:       # one unusable set is no reason to refuse an hour: MIN_SETS decides
             logger.warning(f'antenna check: {path} is not used: {type(e).__name__}: {e}')
             rows.append({'set': os.path.basename(path), 'error': f'{type(e).__name__}: {e}'})
+            unread = e if RawUnreadable.means(e) else unread
+    if len(bad) < MIN_SETS and unread:
+        raise RawUnreadable(f'the raw data cannot be read: {unread}') from unread
     if len(bad) < MIN_SETS:
         raise SubbandRefusal(f'the antennas cannot be checked: {len(bad)} sets of the hour can be used, {MIN_SETS} are needed: {rows}', step=STEP)
     votes = np.array([b for b in bad if np.nanmean(b) <= 0.5])
