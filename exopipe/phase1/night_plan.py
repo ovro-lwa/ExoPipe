@@ -17,6 +17,9 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   refused; an archived one is not (rule of 2026-12-26). Sets that the Sun limits cut are not missing.
 - Channels: read from the first, middle and last set; 192 (raw) or 48 (archived, averaged by 4), anything else refused.
 - Antennas: one lookup per hour, at its middle; refused when it fails or its record is more than 30 h away.
+- Stokes V: the antennas turned about the vertical that stay out of it (engine_settings.TURNED_ANTENNAS), copied into the plan:
+  each one that was turned, or may have been, at any time in the hour. A list that cannot be read, is empty or contradicts
+  itself refuses the hour.
 - Tables: --cal_record names the calibration's own record of the night (one JSON file beside its table): the table, its sha256,
   the time it holds for, and the status of every subband. The hour must lie wholly inside that time: a table is never extended,
   since an F-engine restart or a settings load ends it. A record is never overwritten; a later one of the night has a number
@@ -27,8 +30,8 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   The table's own content is tested here: one spectral window for the subband, finite solutions, not everything flagged, and
   the time convention of its keyword ModelTime ('start' when absent) equal to the engine's.
 
-check_inputs(plan) repeats every checksum and reads the calibration record that counts for the hour again; the engine step calls it before
-the engine starts and after it ended.
+check_inputs(plan) repeats every checksum and reads the calibration record that counts for the hour and the list of turned antennas
+again; the engine step calls it before the engine starts and after it ended.
 Exit status: 0 = at least one band-hour planned, 3 (exclusions.REFUSED_EXIT_CODE) = none, 1 = an error (no night_plan.json)."""
 import argparse
 import datetime
@@ -344,6 +347,38 @@ def antenna_record(start, end, lst, date):
     return rec
 
 
+def turned_antennas(start, end):
+    """The antennas that stay out of the hour's Stokes V images: turned from the day after 'last_normal' (at the latest from
+    'first_turned', both dates) until 'repaired', a time, since a date alone would readmit the antenna before the work."""
+    es, out = engine_settings, []
+
+    def when(text, form='%Y-%m-%d'):
+        return datetime.datetime.strptime(text, form)
+    if start < when(es.V_WITHOUT_TURNED_FROM):
+        return {'correlator_numbers': [], 'reason': f'the hour is before {es.V_WITHOUT_TURNED_FROM}'}
+    try:
+        with open(es.TURNED_ANTENNAS) as f:
+            rows = json.load(f)['antennas']
+        if not rows:
+            raise ValueError('it names no antenna (a repaired one stays in it)')
+        for r in rows:
+            since = turned = when(r['first_turned'])
+            normal = when(r['last_normal']) if r['last_normal'] else None
+            back = when(r['repaired'], '%Y-%m-%dT%H:%M:%SZ') if r['repaired'] else None
+            if normal and normal > turned or back and back < turned:
+                raise ValueError(f"antenna {r['index']}: its dates are not in the order last_normal, first_turned, repaired")
+            if normal:
+                since = min(turned, normal + datetime.timedelta(days=1))
+            if type(r['index']) is not int or not 0 <= r['index'] < 352:
+                raise ValueError(f"antenna number {r['index']!r}")
+            if since < end and not (back and back <= start):
+                out.append(r)
+        numbers = sorted({r['index'] for r in out})                          # an antenna that turned again has two rows
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise SubbandRefusal(f'list of turned antennas {es.TURNED_ANTENNAS} cannot be used: {type(e).__name__}: {e}', step=STEP) from e
+    return {'correlator_numbers': numbers, 'antennas': out, 'list_path': es.TURNED_ANTENNAS, 'list_sha256': _file_sha256(es.TURNED_ANTENNAS)}
+
+
 def plan_hour(lst, date, run_label, subbands, bp_table, xy_table, out, unusable=None, engine='gsi', cal_record=None):
     """Write the plans of one LST hour; returns night_plan.json's record. Refuses to touch a run that already has one.
     The bandpass table is bp_table, or the one cal_record names."""
@@ -365,7 +400,8 @@ def plan_hour(lst, date, run_label, subbands, bp_table, xy_table, out, unusable=
             os.remove(os.path.join(where, old))
     try:                                                         # what every subband shares: a refusal here refuses all
         start, end = hour_range(lst, date)
-        shared = {'engine': engine_record(engine), 'antennas': antenna_record(start, end, lst, date)}
+        shared = {'engine': engine_record(engine), 'antennas': antenna_record(start, end, lst, date),
+                  'stokes_v_without': turned_antennas(start, end)}
         cal = calibration_record(cal_record, start, end) if cal_record else None
         bp = open_recorded_table(cal, engine) if cal else open_table(bp_table, 'bandpass')
         xy = open_table(xy_table, 'XY-phase')
@@ -414,8 +450,10 @@ def load_plan(night_file, subband):
 
 
 def check_inputs(plan):
-    """Refuses unless every table and list the plan names still has the plan's checksum, and the calibration record that
-    counts for the hour still gives this hour and subband the plan's table."""
+    """Refuses unless the tables, the AOFlagger strategy and the flag lists still have the plan's checksums, the calibration record
+    that counts for the hour still gives this hour and subband the plan's table, and the list of turned antennas still gives the plan's
+    antennas (its other changes, a repair of today or a new row, do not concern the hour)."""
+    hour = [datetime.datetime.fromisoformat(t) for t in plan['utc_range']]
     lists = (plan['engine']['aoflagger_strategy'], dict(plan['flags_before_peel']['line_channels']),
              plan['flags_before_peel']['known_bad_baselines'])
     named = [(t['path'], t['sha256'], table_sha256) for t in plan['tables'].values()]
@@ -426,10 +464,14 @@ def check_inputs(plan):
             raise SubbandRefusal(f'{path} changed after the plan was written (sha256 {got}, planned {want})', step=STEP)
     bp = plan['tables']['bandpass']
     if bp.get('calibration'):
-        cal = calibration_record(bp['calibration']['record'], *(datetime.datetime.fromisoformat(t) for t in plan['utc_range']))
+        cal = calibration_record(bp['calibration']['record'], *hour)
         recorded_subband(cal, plan['subband'])
         if cal['record']['sha256'] != bp['sha256']:
             raise SubbandRefusal(f"{cal['path']} now names another bandpass table, {cal['record']['table']}", step=STEP)
+    now, planned = turned_antennas(*hour)['correlator_numbers'], plan['stokes_v_without']['correlator_numbers']
+    if now != planned:
+        raise SubbandRefusal(f'the list of turned antennas changed after the plan was written: {now or "none"} stay out of the '
+                             f"hour's Stokes V, planned {planned or 'none'}", step=STEP)
 
 
 def main(argv=None):

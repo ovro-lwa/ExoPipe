@@ -11,25 +11,30 @@ The engine makes no choice of its own: its configuration is its own template wit
   <Phase 1 root>/_engine_attempts/<LST>/<date>/<run label>/<subband>/<attempt id>, and holds a lock on it while it runs. So images
   of an earlier attempt are never taken for this one's and nothing unfinished stands in the archive. The engine gate
   (engine_gate.py) judges that folder, moves the products into the archive, and writes COMPLETED.json; this step never does.
-- Inputs: every table and list must have the plan's checksum, before the engine starts and after it ended; the engine's two
+- Inputs: every table and flag list must have the plan's checksum, and the list of turned antennas must still give the plan's
+  antennas, before the engine starts and after it ended; the engine's two
   checkouts must be clean and at the plan's commits. Tables go into a new work folder by checked copy, under the name by which
   the engine looks for them, so it copies nothing and never meets an earlier attempt's copy. Sets stored as plain folders are
   staged on the node's disk by checked copy; tar files the engine checks itself. A cut flagmeta.bin refuses the band-hour.
 - Copies and moves by the engine's worker are v2's safe ones (engine_sitecustomize).
 - GPU: one of this node's, by PCI bus number from the site file (GPU_PCI_BUS), under the lock that the other GPU programs take
   (GPU_LOCKS); a node that shows fewer GPUs than the site file names is an error, and a GPU in use without its lock is not taken.
+- Loading: one v2 job of a node loads raw data at a time, and only with memory free in every bank (engine_settings.LOADING_*), for
+  the sake of the node's recorders, and not after they lost packets (front.recorder_busy, asked again when the turn has come). The
+  turn comes before the GPU and ends when the engine's log says that all sets are read.
 - Afterwards nothing of the engine is left on the node: no process, no folder, none of its files in /dev/shm.
 
 Exit status: 0 = the engine ended without an error (engine_run.json in the attempt's folder, for the gate); 3
-(exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 75 (os.EX_TEMPFAIL) = no GPU was free within --gpu_wait_s seconds,
-nothing is wrong; 1 = the attempt failed and may be tried again. With --gate the engine gate follows in the same process, after the
-GPU is free again, and the exit status is the gate's."""
+(exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 75 (os.EX_TEMPFAIL) = the node was busy (no free GPU within
+--gpu_wait_s seconds, or no turn to load), nothing is wrong; 1 = the attempt failed and may be tried again. With --gate the engine
+gate follows in the same process, after the GPU is free again, and the exit status is the gate's."""
 import argparse
 import concurrent.futures
 import contextlib
 import ctypes
 import datetime
 import fcntl
+import glob
 import json
 import logging
 import os
@@ -58,6 +63,7 @@ RUN_RECORD = 'engine_run.json'
 COPY_THREADS = 2
 DEV_SHM = '/dev/shm'
 SHM_ROOT = f'{DEV_SHM}/exopipe_engine_{os.getuid()}'     # the engine unpacks its sets here, in memory
+MEMORY_BANKS = '/sys/devices/system/node/node*/meminfo'
 # What the engine puts into /dev/shm itself, each name with the number of the process that owns it: the slots of its sets, its
 # memory reservation, the GPU flagger's buffers, and the imager's blocks. It removes them only when it ends by itself.
 SHM_NAMES = re.compile(r'(?:gsi3_mem_\d+_|gsi3_|gsi_aof_|ttcalx_)(\d+)(?:[_.].*)?')
@@ -69,8 +75,8 @@ class AttemptFailed(RuntimeError):
     """The attempt failed for a reason that is not in the data (no GPU, no space, the engine's error): it may be repeated."""
 
 
-class NoFreeGpu(AttemptFailed):
-    """Other programs hold every GPU of the node: the attempt waits for its turn, nothing failed."""
+class NodeBusy(AttemptFailed):
+    """Other programs hold what the attempt needs of the node (a GPU, the turn to load, memory): it is a wait, nothing failed."""
 
 
 def _now():
@@ -102,6 +108,8 @@ def check_settings(plan):
     ignored = sorted(k for k, v in plan['flags_before_peel'].items() if v and not engine_settings.FLAGS_APPLIED.get(k))
     if ignored and plan['engine']['name'] != 'standin':
         raise SubbandRefusal(f'the pinned engine does not apply the plan\'s flags before the peel: {", ".join(ignored)}', step=STEP)
+    if plan['stokes_v_without']['correlator_numbers'] and not engine_settings.V_EXCLUDE_APPLIED and plan['engine']['name'] != 'standin':
+        raise SubbandRefusal('the pinned engine cannot leave the plan\'s turned antennas out of Stokes V', step=STEP)
     if not plan['antennas']['bad_correlator_numbers']:
         raise SubbandRefusal('the plan lists no bad antenna: the engine would look them up itself', step=STEP)
 
@@ -132,6 +140,16 @@ def check_placed(plan, work):
     return out
 
 
+def out_of_cache(path, written=False):
+    """Drops a file, or the files of a folder, from the node's page cache. An hour of archived sets, 34 GiB, would stay there and
+    leave a memory bank without the free memory that the engine then waits for."""
+    for name in [path] if os.path.isfile(path) else [os.path.join(d, n) for d, _, names in os.walk(path) for n in names]:
+        with open(name, 'rb') as f:
+            if written:
+                os.fsync(f.fileno())                                             # what is not on the disk yet cannot be dropped
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
 def stage_sets(plan, work):
     """The sets as the engine will read them: tar files where they are, plain folders as checked copies in <work>/sets. An
     archived set's real-time flags (flagmeta.bin) lie beside the set in both cases: that is where the engine looks for them."""
@@ -151,8 +169,14 @@ def stage_sets(plan, work):
     free = shutil.disk_usage(folder).free
     if free < 1.1 * one * len(plain):
         raise AttemptFailed(f'{folder}: {free / 1e9:.0f} GB free, {1.1 * one * len(plain) / 1e9:.0f} GB needed for {len(plain)} sets')
+
+    def stage(path):
+        copy = os.path.join(folder, os.path.basename(path))
+        checked_copy(path, copy)
+        out_of_cache(path)
+        out_of_cache(copy, written=True)
     with concurrent.futures.ThreadPoolExecutor(COPY_THREADS) as pool:
-        list(pool.map(lambda f: checked_copy(f, os.path.join(folder, os.path.basename(f))), plain + flags))
+        list(pool.map(stage, plain + flags))
     return [os.path.join(folder, os.path.basename(f)) if f.endswith('.ms') else f for f in files]
 
 
@@ -173,6 +197,9 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx):
                     aoflagger_strategy=eng['aoflagger_strategy']['path'],
                     badants=','.join(map(str, plan['antennas']['bad_correlator_numbers'])))
     p['env']['ttcalx'] = ttcalx
+    p['imaging'].pop('v_exclude_antennas', None)                 # an engine without this setting would refuse its name
+    if plan['stokes_v_without']['correlator_numbers']:
+        p['imaging']['v_exclude_antennas'] = plan['stokes_v_without']['correlator_numbers']
     p['hour_imaging'].setdefault('env', {})['CUPY_CACHE_DIR'] = os.path.join(os.path.dirname(work), 'cupy_cache')   # stays
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
     for peel in [p['peel']] + list((p.get('peel_overrides') or {}).values()):
@@ -200,7 +227,7 @@ def engine_env(out):
     return env
 
 
-# ---- the node: folders and GPU -------------------------------------------------------------------------------------------
+# ---- the node: folders, GPU, loading -------------------------------------------------------------------------------------
 IN_USE = '.in_use'
 
 
@@ -310,8 +337,48 @@ def one_gpu(wait_s, pause_s=10.0):
                 yield index
                 return
         if time.time() - t0 > wait_s:
-            raise NoFreeGpu(f'no free GPU on {host} within {wait_s:.0f} s: {"; ".join(why)}')
+            raise NodeBusy(f'no free GPU on {host} within {wait_s:.0f} s: {"; ".join(why)}')
         time.sleep(pause_s)
+
+
+def wait_until(ready, wait_s, why, pause_s=5.0):
+    """Returns when ready() is true; NodeBusy when it was not for wait_s seconds."""
+    end = time.time() + wait_s
+    while not ready():
+        if time.time() > end:
+            raise NodeBusy(f'{why} for {wait_s:.0f} s')
+        time.sleep(pause_s)
+
+
+def wait_for_memory():
+    """Returns when every memory bank of the node has engine_settings.LOADING_FREE_GIB free."""
+    def enough():
+        free = []
+        for path in glob.glob(MEMORY_BANKS):
+            with open(path) as f:
+                free += [int(line.split()[-2]) / 1024 ** 2 for line in f if ' MemFree:' in line]
+        if not free:
+            raise AttemptFailed(f'{MEMORY_BANKS} names no memory bank')
+        return min(free) >= engine_settings.LOADING_FREE_GIB
+    wait_until(enough, engine_settings.MEMORY_WAIT_S,
+               f'a memory bank of this node had less than {engine_settings.LOADING_FREE_GIB} GiB free')
+
+
+@contextlib.contextmanager
+def loading_turn():
+    """The one turn of this node's v2 jobs to load raw data: held until the yielded function is called, at the latest until the end.
+    The engine inherits the lock, so should this step be killed outright, no other job loads beside its engine."""
+    with open(os.path.join(SHM_ROOT, '.loading'), 'a') as turn:
+        def taken():
+            with contextlib.suppress(BlockingIOError):
+                fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+        wait_until(taken, engine_settings.LOADING_WAIT_S, 'other jobs of this node were loading raw data')
+        os.set_inheritable(turn.fileno(), True)
+        try:
+            yield lambda: fcntl.flock(turn, fcntl.LOCK_UN)
+        finally:
+            fcntl.flock(turn, fcntl.LOCK_UN)                     # closing it would not do while a process has inherited it
 
 
 def descendants():
@@ -357,19 +424,32 @@ def clear_shared_memory():
                 shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
 
 
-def run_engine(cmd, env, log, timeout_s):
-    """Runs the engine, output to log; returns its exit status. Nothing it started outlives this call, and its files in /dev/shm
-    go too; should this process be killed outright, the engine keeps the locks of the GPU and of the attempt's folders."""
+def run_engine(cmd, env, log, timeout_s, loaded):
+    """Runs the engine, output to log; returns its exit status. Calls loaded() when the log says that all sets are read. Nothing the
+    engine started outlives this call, and its files in /dev/shm go too; should this process be killed outright, the engine keeps
+    the locks of the GPU, of the turn to load and of the attempt's folders."""
     if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
         raise AttemptFailed(f'prctl: {os.strerror(ctypes.get_errno())}')          # orphans of the engine become our children
     clear_shared_memory()
+    end, said = time.time() + timeout_s, ''
     with open(log, 'w') as f:
         p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
                              close_fds=False)                                      # inheritable: the locks, nothing else
     try:
-        return p.wait(timeout_s)
-    except subprocess.TimeoutExpired:
-        raise AttemptFailed(f'the engine did not end within {timeout_s} s (log {log})')
+        with open(log, errors='replace') as f:
+            while True:
+                status = None
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    status = p.wait(min(2.0, timeout_s))
+                with contextlib.suppress(OSError):                                 # the log lies on Lustre
+                    said = said[-len(engine_settings.LOADED):] + f.read()          # a line may arrive in pieces
+                if engine_settings.LOADED in said:
+                    loaded()
+                    said = ''
+                if status is not None:
+                    return status
+                if time.time() >= end:
+                    raise AttemptFailed(f'the engine did not end within {timeout_s} s (log {log})')
     finally:
         end_descendants()
         clear_shared_memory()
@@ -411,6 +491,7 @@ def production_root(out_root):
 
 def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=None, standin_source=None, gpu_wait_s=0):
     """One attempt of a planned band-hour; returns its record (RUN_RECORD, written in the attempt's folder either way)."""
+    from exopipe.phase3.core import front
     plan = night_plan.load_plan(night, subband)
     attempts = attempts_folder(out_root, *(plan[k] for k in ('lst', 'date', 'run_label', 'subband')))
     out = os.path.join(attempts, attempt)
@@ -431,21 +512,34 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
     record = {'attempt_id': attempt, 'engine': plan['engine']['name'], 'plan': os.path.abspath(night), 'subband': subband,
               'host': socket.gethostname(), 'slurm_job_id': os.environ.get('SLURM_JOB_ID'), 'sets': plan['sets']['count']}
     try:
-        with own_folder(attempts, attempt, keep=True), own_folder(work_root, attempt) as work, own_folder(SHM_ROOT, attempt) as shm:
+        with own_folder(attempts, attempt, keep=True), own_folder(work_root, attempt) as work, own_folder(SHM_ROOT, attempt) as shm, \
+                loading_turn() as pass_turn_on:
+            def loaded():
+                record['sets_read_utc'] = _now()
+                pass_turn_on()
+            wait, said = front.recorder_busy()                                   # again: the wait for the turn may have been long
+            if wait:
+                raise NodeBusy(f'heavy work must wait on this recording node: {said}')
             place_tables(plan, work)
             manifest, config = os.path.join(out, 'manifest.txt'), os.path.join(out, 'config')
+            wait_for_memory()
             sets = stage_sets(plan, work)
             with open(manifest, 'w') as f:
                 f.write('\n'.join(sets) + '\n')
             with gpu as index:
+                wait_for_memory()                                                # again: the wait for the GPU may have been long
                 write_config(plan, template, config, out, work, shm, index, ttcalx or '')
                 cmd = command + [str(index), config, subband.replace('MHz', ''), '0', manifest]
                 record.update(gpu=index, command=cmd, started_utc=_now())
                 logger.info(f'{subband}: engine started on GPU {index}: {" ".join(cmd)}')
-                record['exit_status'] = run_engine(cmd, engine_env(out), os.path.join(out, 'engine.log'), engine_settings.TIMEOUT_S)
+                record['exit_status'] = run_engine(cmd, engine_env(out), os.path.join(out, 'engine.log'), engine_settings.TIMEOUT_S,
+                                                   loaded)
                 record['ended_utc'] = _now()
             if record['exit_status']:
                 raise AttemptFailed(f"the engine ended with status {record['exit_status']} (log {out}/engine.log)")
+            if 'sets_read_utc' not in record:
+                logger.warning(f'{subband}: "{engine_settings.LOADED}" is not in the log: no other job could load before the '
+                               'engine ended')
             record['tables_after'] = check_placed(plan, work)
             night_plan.check_inputs(plan)
     except BaseException as e:                                               # SystemExit too: the batch system ended the job
@@ -490,7 +584,7 @@ def main(argv=None):
         run_attempt(a.night, a.subband, a.out, a.work_root, record['attempt_id'], a.gsi, a.ttcalx, a.standin_source, a.gpu_wait_s)
     except SubbandRefusal as e:
         return refuse(archive, record, e)
-    except NoFreeGpu as e:
+    except NodeBusy as e:
         logger.warning(f'{a.subband}: {e}')
         return os.EX_TEMPFAIL
     except Exception:

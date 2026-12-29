@@ -48,6 +48,8 @@ jobs:
         run: python tests/test_sublst_wideband_perhour.py
       - name: 10-minute catalog of one night in the per-hour chain (the frozen-state gate, the item's refusals, pages of the night)
         run: python tests/test_catalog_incremental_sublst.py
+      - name: a night refused at its admission is a deep refusal in the 10-minute omission (the row of the gate that refused it, into the installed master only; else G18)
+        run: python tests/test_deep_omission.py test_tenmin_append_admission_refusal test_admission_alignment_refusal
       - name: periodic audit pass of the 10-minute catalog (nights judged again, served identities kept, the removals gate, the commit, its completion test)
         run: python tests/test_catalog_audit_sublst.py
       - name: deep catalog harvest pulls each attempt's rules record (required under the check; cutover row 64)
