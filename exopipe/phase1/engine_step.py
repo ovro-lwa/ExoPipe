@@ -11,7 +11,8 @@ The engine makes no choice of its own: its configuration is its own template wit
   <Phase 1 root>/_engine_attempts/<LST>/<date>/<run label>/<subband>/<attempt id>, and holds a lock on it while it runs. So images
   of an earlier attempt are never taken for this one's and nothing unfinished stands in the archive. The engine gate
   (engine_gate.py) judges that folder, moves the products into the archive, and writes COMPLETED.json; this step never does.
-- Inputs: every table and list must have the plan's checksum, before the engine starts and after it ended; the engine's two
+- Inputs: every table and flag list must have the plan's checksum, and the list of turned antennas must still give the plan's
+  antennas, before the engine starts and after it ended; the engine's two
   checkouts must be clean and at the plan's commits. Tables go into a new work folder by checked copy, under the name by which
   the engine looks for them, so it copies nothing and never meets an earlier attempt's copy. Sets stored as plain folders are
   staged on the node's disk by checked copy; tar files the engine checks itself. A cut flagmeta.bin refuses the band-hour.

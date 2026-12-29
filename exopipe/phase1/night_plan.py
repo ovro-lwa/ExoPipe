@@ -373,9 +373,7 @@ def turned_antennas(start, end):
                 raise ValueError(f"antenna number {r['index']!r}")
             if since < end and not (back and back <= start):
                 out.append(r)
-        numbers = sorted(r['index'] for r in out)
-        if len(set(numbers)) != len(numbers):
-            raise ValueError(f'an antenna is listed twice: {numbers}')
+        numbers = sorted({r['index'] for r in out})                          # an antenna that turned again has two rows
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise SubbandRefusal(f'list of turned antennas {es.TURNED_ANTENNAS} cannot be used: {type(e).__name__}: {e}', step=STEP) from e
     return {'correlator_numbers': numbers, 'antennas': out, 'list_path': es.TURNED_ANTENNAS, 'list_sha256': _file_sha256(es.TURNED_ANTENNAS)}
@@ -452,8 +450,8 @@ def load_plan(night_file, subband):
 
 
 def check_inputs(plan):
-    """Refuses unless every table and list the plan names still has the plan's checksum, the calibration record that counts for
-    the hour still gives this hour and subband the plan's table, and the list of turned antennas still gives the plan's
+    """Refuses unless the tables, the AOFlagger strategy and the flag lists still have the plan's checksums, the calibration record
+    that counts for the hour still gives this hour and subband the plan's table, and the list of turned antennas still gives the plan's
     antennas (its other changes, a repair of today or a new row, do not concern the hour)."""
     hour = [datetime.datetime.fromisoformat(t) for t in plan['utc_range']]
     lists = (plan['engine']['aoflagger_strategy'], dict(plan['flags_before_peel']['line_channels']),

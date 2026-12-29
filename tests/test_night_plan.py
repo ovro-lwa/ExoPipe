@@ -164,8 +164,16 @@ def test_an_antenna_that_turned_during_the_hour_stays_out(monkeypatch, tmp_path)
         assert NP.turned_antennas(start, start + MINUTES(60))['correlator_numbers'] == numbers
 
 
+def test_an_antenna_that_turned_again_has_two_rows(monkeypatch, tmp_path):
+    """Repaired at noon and turned again the same day: out before the repair, as before, and after it"""
+    turned_list(monkeypatch, tmp_path, [dict(TURNED[0], repaired='2026-10-28T12:00:00Z'), dict(TURNED[0], **_days('2026-10-28', '2026-10-28'))])
+    for hour, date in ((6, 28), (18, 28), (6, 29)):
+        start = datetime.datetime(2026, 10, date, hour)
+        assert NP.turned_antennas(start, start + MINUTES(60))['correlator_numbers'] == [349]
+
+
 @pytest.mark.parametrize('rows', ['', '{}', '{"antennas": ""}', [], [dict(TURNED[0], index='349')], [dict(TURNED[0], index=352)],
-                                  [dict(TURNED[0], index=True)], [TURNED[0], TURNED[0]],
+                                  [dict(TURNED[0], index=True)],
                                   [{k: v for k, v in TURNED[0].items() if k != 'repaired'}],
                                   [dict(TURNED[0], last_normal='13 Feb 2026')], [dict(TURNED[0], **_days(None, None))],
                                   [dict(TURNED[0], **_days('2027-02-13', '2026-04-19'))],                  # a wrong year
