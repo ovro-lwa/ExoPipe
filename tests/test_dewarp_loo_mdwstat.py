@@ -406,6 +406,88 @@ def test_link_equivalence(tmp):
     _t3_runs(tmp)
 
 
+def _preview(d, lh, mh):
+    """The D-G16 preview's (deep_cells.preview) words for one night with a LOO master of header ``lh`` beside a Master ``mh``."""
+    from exopipe.phase3.lib.frames import deep_cells
+    night, mp, lp = '2025-01-01', os.path.join(d, 'pm.fits'), os.path.join(d, 'pl.fits')
+    for p in (mp, lp):
+        open(p, 'w').close()
+
+    class Cell:
+        lst, scope, final = LST, SCOPE, os.path.join(d, 'no_such_cell', 'coadd_final')
+        epoch_dates = staticmethod(lambda: [night])
+        weights = staticmethod(lambda: [])
+        in_master = staticmethod(lambda: {night: True})
+        master = staticmethod(lambda st: mp)
+        loo = staticmethod(lambda dd, st: lp)
+        header = staticmethod(lambda p: {lp: lh, mp: mh}[p])
+
+    class NoExcl:
+        is_excluded = staticmethod(lambda *a: False)
+    return deep_cells.preview(Cell(), 'I', NoExcl())['loo'][night]
+
+
+def _search_gate(d, lh, mh, cadence='deep'):
+    """deep_search's own leave-one-out gate (_loo_masters, a function inside the search) run on two headers: 'loo', 'central' or
+    the text it refuses with."""
+    import ast
+    import inspect
+    from exopipe.phase3.lib.search import deep_search as DSE
+    f = [n for n in ast.walk(ast.parse(inspect.getsource(DSE))) if isinstance(n, ast.FunctionDef) and n.name == '_loo_masters']
+    assert len(f) == 1, len(f)
+    night, m = '2025-01-01', os.path.join(d, 'gate_master.fits')
+    lp = os.path.join(d, 'coadd_final', 'loo', f'{night}_I_loo_Taper_R075_{SCOPE}.fits')
+    os.makedirs(os.path.dirname(lp), exist_ok=True)
+    for p, h in ((m, mh), (lp, lh)):
+        write(p, 1, **h)
+    ns = dict(vars(DSE), base=d, lst=LST, scope=SCOPE, cadence=cadence, dates=[night], _inm={night: True}, _load=lambda p: 'loo')
+    exec(compile(ast.Module(body=f, type_ignores=[]), DSE.__file__, 'exec'), ns)
+    try:
+        return ns['_loo_masters']('central', 'I', 'Taper_R075', m)[night]
+    except RuntimeError as e:
+        return str(e)
+
+
+def test_flux_scale_version(tmp):
+    """PARENTDG = CONSTDIG names the nights, not the pixels: a co-add of the version of 2026-12-29 (card HRSCVER, one number per
+    LST hour and band) and a LOO master of the co-adds before it have the same nights. Every reader of the link refuses them."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.flow import tests as FT
+    from exopipe.phase3.lib.masters import coadd_numbers as CN, deep_stagein, loo_link as LL
+    d = os.path.join(tmp, 'version')
+    os.makedirs(d)
+    link = dict(PARENTDG=DIG, COADDOP='mean', NCOADD=2)
+    par = dict(CONSTDIG=DIG, COADDOP='mean', NCOADD=3)
+    v1, v2 = {CN.CARD_VER: 'hour-numbers-v1'}, {CN.CARD_VER: 'hour-numbers-v2'}
+    for what, a, b, same in (('both without a version', {}, {}, True), ('both of one version', v1, v1, True),
+                             ('a new co-add, an old LOO master', {}, v1, False), ('an old co-add, a new LOO master', v1, {}, False),
+                             ('two versions', v1, v2, False)):
+        lh, mh = dict(link, **a), dict(par, **b)
+        got = _search_gate(d, lh, mh)
+        stale = LL.digest_stale(lh, mh)
+        check(f'flux-scale version, {what}: the search, the preview\'s rule, T3 and G-R5 {"accept" if same else "refuse"}',
+              (got == 'loo') == same and (stale is None) == same and (LL.digest_problem(lh, mh, legacy=False) is None) == same
+              and (LL.digest_problem(lh, mh) is None) == same
+              and (same or ('another flux scale' in got and stale[0] == 'HRSCVER' and 'another flux scale' in LL.digest_problem(lh, mh))),
+              (got, stale))
+    got = _preview(d, dict(link, **v1), par)
+    check('flux-scale version: the preview names it, not the legacy COADDOP rule', 'HRSCVER' in got and 'another flux scale' in got
+          and 'REFUSES' in got and _preview(d, link, par) == 'loo', got)
+    got = _search_gate(d, dict(link, PARENTDG='', **v1), par)
+    check('flux-scale version: compared for a LOO master without PARENTDG too', 'another flux scale' in got, got)
+    check('flux-scale version: a LOO master of other nights is refused for its nights, as before',
+          'PARENTDG' in _search_gate(d, dict(link, PARENTDG='x' * 32, **v1), par))
+    check('flux-scale version: 10-minute frames take the central master', _search_gate(d, link, dict(par, **v1), '10min') == 'central')
+    p = os.path.join(d, 'native.fits')
+    write(p, 1, HRSCALE=0.9, HRSCERR=0.01, HRSCVER='hour-numbers-v1', SHSCALE=1.1, FLUXVER='x', **par)
+    seen = FT.native_unwarped(p)
+    hh = fits.getheader(p)
+    deep_stagein._strip(hh)
+    left = [k for k in hh if k.startswith(('SH', 'FLUX', 'HRSC'))]
+    check('flux-scale version: the un-scaled reference loses its cards (stage-in) and its test names one that stayed',
+          not left and CFG.masters_stagein.STRIP_CARD_PREFIXES == ('SH', 'FLUX', 'HRSC') and 'HRSCALE' in str(seen), (left, seen))
+
+
 def _old_t3(gen_dir):
     """deep_verify.t3 before loo_link (v2 921c3ea, deep_verify.py:119-150), verbatim but for the module references."""
     from exopipe.phase3.lib.masters.deep_verify import _ctx, _cfg, _weights, sname
@@ -786,6 +868,7 @@ def main():
         test_rule(tmp)
         test_need(tmp)
         test_link_equivalence(tmp)
+        test_flux_scale_version(tmp)
         test_record_stage(tmp)
         test_staging(tmp)
         test_refusal(tmp)

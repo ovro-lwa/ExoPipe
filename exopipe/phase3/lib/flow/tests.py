@@ -111,7 +111,7 @@ def native_unwarped(path, **ctx):
     with fits.open(path, memmap=False) as h:
         hdr = h[0].header
         data = np.squeeze(h[0].data)
-    bad = sorted({k for k in hdr.keys() if k and (k.startswith(('SH', 'FLUX')) or k == 'MDWARP')})
+    bad = sorted({k for k in hdr.keys() if k and (k.startswith(('SH', 'FLUX', 'HRSC')) or k == 'MDWARP')})
     ff = float(np.isfinite(data).mean()) if data is not None and data.size else 0.0
     problems = []
     if bad:

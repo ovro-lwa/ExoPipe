@@ -98,7 +98,9 @@ class masters_stagein(_Section):
     EPOCH_GATE_CARRY_DIR = '/lustre/gh/main/exopipe_ops/membership_rebuild_20261007/epoch_gate_carry'    # empty since 2026-10-10 (rebuild_cell.sh:41); read only when EPOCH_GATE_CARRY is 'carry'
     EPOCH_GATE_CARRY = 'none'                 # B-05 (a), Gregg 2026-10-13: no carried epoch-gate record - the build gates every night on its OWN master
                                               # (masters_build.EPOCH_GATE_SOURCE 'own-master'); 'carry' = production (rebuild_cell.sh:39-43: the carried record, else the cell's own)
-    STRIP_CARD_PREFIXES = ('SH', 'FLUX')  # cards removed from a reconstructed native reference (rebuild_cell.sh:74, 91, 111)
+    # cards removed from a reconstructed native reference (rebuild_cell.sh:74, 91, 111); HRSC: the number per LST hour and band of the
+    # co-adds of 2026-12-29 (HRSCALE, HRSCERR, HRSCVER), which flux_correction.pixel_factor divides out with the other two
+    STRIP_CARD_PREFIXES = ('SH', 'FLUX', 'HRSC')
     PROTECTED_KEYS = ('REF_OVERRIDE_TABLE', 'REF_OVERRIDE_TABLE_SHA1', 'REF_OVERRIDE_I_TABLE', 'REF_PREVGEN_TABLE',
                       'PREVIOUS_GENERATION_REFERENCE', 'V_OPTIONAL_BRANCHES')
     RULED = {'REF_OVERRIDE_TABLE': 'ROUND-RESTART-LIST-A-87-CELLS-FLEET-QUEUE-ALIGNED',
