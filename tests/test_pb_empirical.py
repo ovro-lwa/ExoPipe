@@ -20,6 +20,8 @@ T11 the readers: which map a product of a cell is divided by follows from the he
    sibling divides by the Stokes V map.
 T12 the divisor of a peak flux: an old map as it is, a new one times the smearing loss; a missing or different loss map refuses.
    The assemblers of the deep and 10-minute catalogs take the map of the search image's own weighting (I Robust -0.75, V Robust 0).
+T13 a dewarped subband: its new map = the installed map (with the screen) x new / old; refused without the installed map, or when
+   that map carries no screen.
 T8 the corrected image: sibling_check passes, the header names the table and says the smearing is not included.
 """
 import os
@@ -202,6 +204,34 @@ def main():
             os.remove(f'{cf}/PB_peak_50MHz.fits')
             check('T12 a missing loss map refuses', refuses(lambda: PB.peak_beam(f'{cf}/{old[0]}')))
     check('T7 V map differs from the I map', np.allclose(fits.getdata(f'{cf}/PB_deep_V_50MHz.fits')[up], 0.9 * fits.getdata(f'{cf}/{old[0]}')[up], rtol=1e-5))
+
+    PB.EMPIRICAL_TABLE = table('good.csv')         # a cell whose installed products carry its own dewarp (MDWARP)
+    ocf, ncf = f'{tmp}/dw_old/09h_50MHz/coadd_final', f'{tmp}/dw_new/09h_50MHz/coadd_final'
+    os.makedirs(ocf), os.makedirs(ncf)
+    hd = hm.copy()
+    hd['MDWARP'] = True
+    hd['BMAJ'] = hd['PBBMAJ'] = 0.3                 # the beam of the maps written in T7
+    screen = 1 + 0.01 * l                          # stands for the resampling of the installed map by the screen of the cell
+    fits.writeto(f'{ocf}/PB_deep_50MHz.fits', fits.getdata(f'{tmp}/old/09h_50MHz/coadd_final/PB_deep_50MHz.fits') * screen, hd)
+    for v in ('I_deep_Taper_R0', 'V_deep_Taper_R0'):
+        fits.writeto(f'{ncf}/{v}_50MHz.fits', fits.getdata(master), hd)
+    n, _, errs = PM.do_cell(f'{tmp}/dw_new', '09h_50MHz')
+    check('T13 a dewarped cell without the installed maps refuses', n == 0 and len(errs) == 2 and not [f for f in os.listdir(ncf) if f.startswith('PB_')])
+    n, _, errs = PM.do_cell(f'{tmp}/dw_new', '09h_50MHz', f'{tmp}/dw_old')
+    for f in ('PB_deep_50MHz.fits', 'PB_deep_V_50MHz.fits'):
+        got, plain = fits.getdata(f'{ncf}/{f}'), fits.getdata(f'{tmp}/new/09h_50MHz/coadd_final/{f}')
+        k = up & (model['50MHz'] > 0.05)
+        check(f'T13 {f} keeps the screen', n == 2 and not errs and np.allclose(got[k], (plain * screen)[k], rtol=1e-3), str(errs))
+    ok, why = PB.sibling_check(f'{ncf}/V_deep_Taper_R0_pbcorr_50MHz.fits', f'{ncf}/V_deep_Taper_R0_50MHz.fits', fits.getdata(f'{ncf}/PB_deep_V_50MHz.fits'))
+    check('T13 sibling of a dewarped cell', ok, why)
+    hd['PBBMAJ'] = 0.25
+    fits.writeto(f'{ocf}/PB_deep_50MHz.fits', fits.getdata(f'{ocf}/PB_deep_50MHz.fits'), hd, overwrite=True)
+    check('T13 an installed map of another beam size refuses', PM.do_cell(f'{tmp}/dw_new', '09h_50MHz', f'{tmp}/dw_old')[0] == 0)
+    hd['PBBMAJ'] = 0.3
+    del hd['MDWARP']
+    fits.writeto(f'{ocf}/PB_deep_50MHz.fits', fits.getdata(f'{ocf}/PB_deep_50MHz.fits'), hd, overwrite=True)
+    n, _, errs = PM.do_cell(f'{tmp}/dw_new', '09h_50MHz', f'{tmp}/dw_old')
+    check('T13 an installed map without a screen refuses', n == 0 and len(errs) == 2)
 
     PB.EMPIRICAL_TABLE = table('noblur.csv', blur='')
     check('T4 a table without the blur refuses', refuses(lambda: PB.peak_gain_map('50MHz', '09h', master, h, (N, N))))
