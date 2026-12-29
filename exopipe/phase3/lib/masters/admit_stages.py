@@ -849,9 +849,10 @@ def admit_stage(cell, args, run, out, ran_now):
                             continue
                     coeffs2, n2 = co.measure_scale2(nr['i_out'], ref['data'], final_wcs, ref['beam_pix'], coadd_mask, ref_hdr)
                     del co.THERMNOI_RECORD[:]
-                    co.subtract_night(d, sd, img, nr['i_out'], v_out, coeffs2, n2, med, ref['data'], fin_v, final_wcs,
-                                      coadd_mask, ref['beam_pix'], fref['tmpl_hdr'], fref['target_shape'], native, fl, freq_str,
-                                      first_scale=pa['scale_map'])
+                    with CI.v_nights_of(VS.of_file(v_img).curve if v_img else None):      # it looks the night's V image up again
+                        co.subtract_night(d, sd, img, nr['i_out'], v_out, coeffs2, n2, med, ref['data'], fin_v, final_wcs,
+                                          coadd_mask, ref['beam_pix'], fref['tmpl_hdr'], fref['target_shape'], native, fl,
+                                          freq_str, first_scale=pa['scale_map'])
                     note_thermnoi(u, co, d)                     # WAVE2 OUTPUT: a night without THERMNOI is named
                     baked = {}
                     for k in (want if not late else [x for x in PRODUCTS if x[0] == 'I'] + want):   # (the I pair: checked below)

@@ -614,6 +614,8 @@ def admit_cell(nights, master=VS.FIXED, prov=VS.FIXED):
             def subtract_night(d, sd, im, i_out, v_out, c, n, med, ref, fin_v, wcs, mask, bp, hdr, shape, native, fl, fs, first_scale):
                 for S, p, r in (('I', i_out, ref), ('V', v_out, fin_v)):
                     if os.path.exists(p):
+                        # the beam of a V product is that of the night's own V image, looked up again
+                        assert S == 'I' or IR.find_stokes_v_deep_image(sd, fs), f'{d}: its V image is not found again'
                         x = CO.load_image(p)[0]
                         for kind, y in (('epoch', x), ('sub', x - r), ('clean', x - r)):
                             write(os.path.join(native, f'{d}_{S}_{kind}_{fl}.fits'), y)
@@ -630,6 +632,7 @@ def admit_cell(nights, master=VS.FIXED, prov=VS.FIXED):
             run = record.Run('masters', ['t'], out, CFG)
             with WB.Patch((AS, 'cell_tree', lambda *a: cd), (DS, 'inplace', lambda o: ({'coadd': Co}, None)),
                           (AS, 'population_problem', lambda *a: None), (A, 'installed_reference', lambda *a, **k: ents),
+                          (IR, '_STATE', dict(IR._STATE, rule='same-state', record=False)),
                           (AS, 'admit_inputs', lambda *a, **k: (todo, [], prep, dict(run_id='f', outputs=flows))),
                           (AS, 'admit_gates', lambda *a, **k: (dict(I=m_i, V=m_v), 1.0, 'test', 1.0, None)),
                           (DS, 'scale_row', lambda *a: None), (FC, 'load_table', lambda *a: None), (AS, 'reference_dict', lambda *a: ref),
