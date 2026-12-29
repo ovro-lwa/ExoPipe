@@ -679,6 +679,7 @@ def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch, tmp_path):
         assert bench.run(*both, source=False) == REFUSED                         # it would ignore a flag without a word
         assert bench.archive('REFUSED.json')['reason'].endswith(f': {ignored}')
     monkeypatch.setattr(ES, 'FLAGS_APPLIED', {'line_channels': True, 'known_bad_baselines': True, 'realtime_flags': False})
+    monkeypatch.setattr(ES, 'V_EXCLUDE_APPLIED', False)
     bench.change_plan(lambda p: p['stokes_v_without'].update(correlator_numbers=[22]))
     assert bench.run(*both, source=False) == REFUSED and 'out of Stokes V' in bench.archive('REFUSED.json')['reason']
     monkeypatch.setattr(ES, 'V_EXCLUDE_APPLIED', True)

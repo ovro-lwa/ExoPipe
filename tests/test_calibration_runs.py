@@ -244,7 +244,7 @@ def test_a_night_from_its_runs_to_its_hours(cal):
         a = jobs[0]
         assert [a[a.index(k) + 1] for k in ('--antennas_before', '--code', '--root', '--work_root')] == [
             '2026-01-03T05:00:00Z', S.code, S.root, '/fast/engine']
-        assert S.lines('choices') == [['2026-01-03', '--results', S.root + '/results', '--write', S.cal]], S.lines('choices')
+        assert S.lines('choices') == [['2026-01-03', '--results', S.root + '/results', '--write', S.cal, *S.cals.xy_curve()]], S.lines('choices')
         assert starts(out) and '  a table' in out, out                                               # in the same pass
         S.tick()
         assert len(S.lines('choices')) == 1 and S.asked[-1] == '2026-01-03T05:00:00Z' and len(S.asked) == 2
@@ -765,7 +765,7 @@ def test_the_driver_starts_this_step():
 def test_the_records_name_the_pair_of_the_curve_when_it_is_used(monkeypatch):
     from exopipe.phase1 import engine_settings as ES
     from exopipe.phase3.core import calibrations
-    assert calibrations.xy_curve() == [] and not ES.XY_CURVE_TABLES
+    monkeypatch.setattr(ES, 'XY_CURVE_TABLES', False)
     monkeypatch.setattr(ES, 'XY_CURVE_FILE', '/c/curve.npz')
     assert calibrations.xy_curve() == []
     monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)

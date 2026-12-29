@@ -520,6 +520,7 @@ def test_a_leakage_not_corrected_is_said_on_the_images(tmp_path, monkeypatch):
 
 def test_a_leakage_table_that_is_not_switched_on_stops_the_engine(tmp_path, monkeypatch):
     bench = GateBench(tmp_path, monkeypatch)
+    monkeypatch.setattr(ES, 'XY_CURVE_TABLES', False)
     add_pair(bench)
     assert bench.run() == REFUSED
     assert 'has a leakage table, which is not switched on' in bench.archive('REFUSED.json')['reason']

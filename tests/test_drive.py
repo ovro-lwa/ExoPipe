@@ -119,6 +119,7 @@ class Scenario:
                  f"runner.CHAINS[epoch] = {chain!r}",
                  f"runner.CHAIN_FINALLY[epoch] = {self.closing()!r}",
                  "runner.CHAIN_REQUIRED_ROOTS[epoch] = ()",     # the fake nodes read no root (gate R-ROOTS: its own test)
+                 'driver.CUBES_LIST = None',                    # never the production list; test_drive_cubes.py sets one of its own
                  f"driver.STEP_HEAD = {(STEP,)!r}"]
         for k in ('SBATCH', 'SQUEUE', 'SACCT', 'SCANCEL', 'SINFO', 'SRUN'):
             lines.append(f"driver.{k} = {f'{PY} {FAKE} {k.lower()}'!r}")
