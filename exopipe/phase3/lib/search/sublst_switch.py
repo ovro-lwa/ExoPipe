@@ -281,14 +281,18 @@ def walk(root, stat=True):
     return sorted(out, key=lambda x: x[0])
 
 
-def sealed_links(run):
-    """{path relative to ``run``} of the links of a sealed page version (lib/serve/versions.py: <name>.versions/<version>/<name>),
-    from its manifest, which lists every file and link outside serve.RUN_VERSIONS_MUTABLE; None (its directories must be read)
-    for any other directory, a version not sealed, one served now, and one whose manifest is not the one its record names."""
+def is_version(run):
+    """Whether ``run`` is by its name the run directory of a page version (lib/serve/versions.py: <name>.versions/<version>/<name>)."""
     vdir, name = os.path.split(run)
-    R = os.path.dirname(vdir)
-    if os.path.basename(R) != name + cfg().serve.RUN_VERSIONS_SUFFIX \
-            or os.path.realpath(os.path.join(os.path.dirname(R), name)) == os.path.realpath(run):
+    return os.path.basename(os.path.dirname(vdir)) == name + cfg().serve.RUN_VERSIONS_SUFFIX
+
+
+def sealed_links(run):
+    """{path relative to ``run``} of the links of the page version ``run``, from its manifest, which lists every file and link
+    outside serve.RUN_VERSIONS_MUTABLE; None (its directories must be read) for a version not sealed, one served now, and one
+    whose record or manifest cannot be read or whose manifest is not the one its record names."""
+    vdir, name = os.path.split(run)
+    if os.path.realpath(os.path.join(os.path.dirname(os.path.dirname(vdir)), name)) == os.path.realpath(run):
         return None
     try:
         with open(os.path.join(vdir, 'VERSION.json')) as f:
@@ -303,14 +307,15 @@ def sealed_links(run):
     return links if len(links) == rec.get('n_links') else None
 
 
-def links_under(roots, workers, keep=(), gone=None, sealed=None):
+def links_under(roots, workers, keep=(), gone=None, versions=None):
     """[(root, rel, link target)] of every symbolic link under ``roots``, links not followed, sorted within each root. Only the
     directories are read (the kind of an entry stands in its directory), by up to ``workers`` threads, 64 directories at a
     time. ``gone``: a list that takes the directories and links that were there when their directory was read and are not when
     their turn comes (the attempt directories of a search that runs beside it, 2026-12-29); one of ``roots``, one under a tree
     of ``keep``, and any without ``gone``, raises FileNotFoundError. Every other error of a reading is raised as it is.
-    ``sealed``: a list that takes the page versions of which only the directories that change after the seal are read and the
-    links named in the manifest (sealed_links; about 760 versions of 2,700 directories each on 2026-12-29); without it all are."""
+    ``versions``: {a page version: whether its links were taken from its manifest (sealed_links)}, filled here. Of such a one only
+    the directories that change after the seal are read, and each link the manifest names is read on the disk (2026-12-29: 760
+    versions of 2,700 directories each). A link added elsewhere in it after its seal is not seen. Without it all are listed."""
     changing = tuple(m.split('/')[0] for m in cfg().serve.RUN_VERSIONS_MUTABLE if '/' in m)
 
     def lost(path, rel):
@@ -328,9 +333,10 @@ def links_under(roots, workers, keep=(), gone=None, sealed=None):
             except (FileNotFoundError, NotADirectoryError):
                 lost(d, rel)
                 continue
-            known = sealed_links(d) if sealed is not None else None
-            if known is not None:
-                sealed.append(d)
+            known = None
+            if versions is not None and is_version(d):
+                known = sealed_links(d)
+                versions[d] = known is not None
             for r in sorted((known or set()) | {e.name for e in ents if e.is_symlink()}):
                 try:
                     links.append((root, os.path.join(rel, r), os.readlink(os.path.join(d, r))))
@@ -724,15 +730,16 @@ def _fmt(pattern, lay):
 
 
 def census_roots(lay):
-    """The configured census roots (globs expanded). A pattern that matches nothing refuses: a census never skips a root
-    it was told to read (e.g. on a node without the transients tree)."""
+    """The configured census roots (globs expanded; one that is itself a link is left out: what it names is read where it
+    stands). A pattern that matches nothing refuses: a census never skips a root it was told to read (e.g. on a node without
+    the transients tree)."""
     out = []
     for pat in cfg().search_sublst.SWITCH_CENSUS_ROOTS:
         got = sorted(glob.glob(_fmt(pat, lay)))
         if not got:
             raise refusal(f'the census root {_fmt(pat, lay)} (search_sublst.SWITCH_CENSUS_ROOTS) does not exist on '
                           f'{os.uname()[1]}: the census would miss its links')
-        out += got
+        out += [p for p in got if not os.path.islink(p)]
     return out
 
 
@@ -751,12 +758,13 @@ def _within(path, root):
         os.path.realpath(path) == os.path.realpath(root) + path[len(root.rstrip('/')):]
 
 
-def census(lay, extra_roots=(), workers=1, gone=None, sealed=None):
+def census(lay, extra_roots=(), workers=1, gone=None, versions=None):
     """[row] (CENSUS_COLS) of every symbolic link that matters to the promotion (see the module docstring), found under the
     census roots, the moved trees and ``extra_roots``. 'into': the moved tree its target resolves into, '<kind>:<old
     path>'; 'own': the moved tree holding the link. fate '' = unclassified (the stage refuses), with the reason in 'why'. The
     trees are listed by name only (links_under). ``gone``: takes what vanished while it was read; a directory or link of a moved
-    tree, of a self-contained night or of ``extra_roots`` never may. ``sealed``: takes the page versions read by their manifests."""
+    tree, of a self-contained night or of ``extra_roots`` never may. ``versions``: as in
+    links_under."""
     mv = moves(lay)
     real = [(k, os.path.realpath(o), o) for k, o, _ in mv if os.path.lexists(o)]
     at = {}
@@ -776,7 +784,7 @@ def census(lay, extra_roots=(), workers=1, gone=None, sealed=None):
     roots = [r for r in roots if not any(_within(r, q) for q in listed)]       # a root inside another is listed once
     keep = {p for _k, o, n in mv for p in (o, n)} | set(self_contained()) | set(extra_roots)
     keep |= {os.path.realpath(p) for p in keep}
-    for root, rel, tgt in links_under(roots, workers, sorted(keep), gone, sealed):
+    for root, rel, tgt in links_under(roots, workers, sorted(keep), gone, versions):
         path = os.path.join(root, rel)
         if path in seen:
             continue
@@ -1353,18 +1361,19 @@ def wait_for_go(run, lay, checked, what, leases, locks, need):
         time.sleep(s.SWITCH_GO_POLL_S)
 
 
-def census_note(gone, sealed):
-    """What the notes say of the page versions read by their manifests, and of what vanished while a census was read."""
-    return (f'; {len(sealed)} sealed page version(s) read by their manifests' if sealed else '') + (
+def census_note(gone, versions):
+    """What the notes say of the page versions a census read, and of what vanished while it was read."""
+    n = sum(versions.values())
+    return (f'; page versions: {n} by their manifests, {len(versions) - n} listed in full' if versions else '') + (
         f'; {len(gone)} director(ies) or link(s) outside the moved trees vanished while it was read, e.g. {gone[:5]}' if gone else '')
 
 
 def _census_now(u, lay, Q, workers):
     """The census rows this run works on: the first census of the promotion with, in a resumed run, the links new since."""
     t0 = time.time()
-    gone, sealed = [], []
-    rows = census(lay, workers=workers, gone=gone, sealed=sealed)
-    u.note(f'the census of links: {len(rows)} link(s) that matter ({time.time() - t0:.0f} s){census_note(gone, sealed)}')
+    gone, versions = [], {}
+    rows = census(lay, workers=workers, gone=gone, versions=versions)
+    u.note(f'the census of links: {len(rows)} link(s) that matter ({time.time() - t0:.0f} s){census_note(gone, versions)}')
     first = []
     if os.path.exists(os.path.join(Q, 'census_before.csv')):
         # a resumed run: the first census stands (its links found where the moves done so far left them); a link found
@@ -1456,14 +1465,14 @@ def _apply(u, run, lay, plan, workers, leases, locks):
         u.note(f'{n} manifest row(s) of moves an earlier run made and did not record, added from the before-manifests')
     # F: the census again
     t0 = time.time()
-    gone, sealed = [], []
+    gone, versions = [], {}
     after = census(lay, extra_roots=[n for k, _o, n in moves(lay) if k in ('night', 'cat') and os.path.isdir(n)]
-                   + [os.path.join(lay['Q'], c) for c in cells()], workers=workers, gone=gone, sealed=sealed)
+                   + [os.path.join(lay['Q'], c) for c in cells()], workers=workers, gone=gone, versions=versions)
     write_csv(os.path.join(Q, 'census_after.csv'), CENSUS_COLS, after)
     bad = census_after_problems(after, read_csv(os.path.join(Q, 'manifest_links.csv')))
     if bad:
         u.refuse(f'the census after the moves: {len(bad)} problem(s), e.g. {bad[:3]}')
-    u.note(f'F: the census after the moves is clean, {len(after)} link(s) ({time.time() - t0:.0f} s){census_note(gone, sealed)}')
+    u.note(f'F: the census after the moves is clean, {len(after)} link(s) ({time.time() - t0:.0f} s){census_note(gone, versions)}')
     summary = dict(finished=utc(), commit=getattr(run, 'commit', None), run=lay['run'], plan=plan['_path'],
                    plan_sha256=sha256_file(plan['_path']), layout=lay, cells=len(cells()),
                    reread=REREAD_OWED, go=go,

@@ -633,9 +633,14 @@ class search_sublst(_Section):
     SWITCH_NIGHTS_LEFT_OUT = {'23h': ('2026-12-08', '2026-12-10')}   # grouped nights the switch's regroup leaves out of the
                                             # grouping (the refactor chat, 2026-12-23): grouped from 4 of 36 cells each, by the
                                             # older rules; the first audit after the switch judges them again
-    SWITCH_CENSUS_ROOTS = ('{transients_root}', '{cat_parent}', '{sublst_root}/compare_*', '{sublst_root}/forced_*')
+    SWITCH_CENSUS_ROOTS = ('{transients_root}/Run_SLST*', '{transients_root}/*sublst*', '{cat_parent}', '{sublst_root}/compare_*',
+                           '{sublst_root}/forced_*')
                                             # the census's roots (globs; {transients_root}, {sublst_root}, {cat_root}, {cat_parent});
-                                            # one that matches nothing refuses. The moved trees and research cells are always read
+                                            # one that matches nothing refuses, one that is itself a link (an hour's pointer to a
+                                            # page version) is left out. The moved trees and research cells are always read. Of the
+                                            # transients root the 10-minute trees: the plan's census of 2026-12-26 listed all of it
+                                            # and found no link into a moved tree elsewhere; 505,000 directories of other tiers
+                                            # stand there, 4 to 5 h of listing (2026-12-29)
     SWITCH_LINK_FATES = ('{transients_root}/Run_SLST*', '{transients_root}/sublst_nights', '{transients_root}/_sublst_pages_night',
                          '{cat_parent}/sublst_pages', '{sublst_root}/compare_*', '{sublst_root}/forced_*')
                                             # trees whose links into a moved tree are re-pointed to its new place; a census link

@@ -54,6 +54,7 @@ from exopipe.phase3.lib.search import sublst_switch as SW        # noqa: E402
 
 BAND = '27MHz'
 WRITER = f'sublst_switch_test_writer_{os.getpid()}'       # of this run: another run on the node is no writer here
+PROD_CENSUS_ROOTS = CFG.search_sublst.SWITCH_CENSUS_ROOTS
 LSTS = ('19h', '23h')
 FINISHED = '2026-12-19T04:01:36Z'
 WINDOWS = {'19h': ['2025-05-02T00', '2025-05-02T01', '2025-05-03T00', '2025-05-03T01'],
@@ -1280,19 +1281,33 @@ def test_sealed_page_versions_in_the_census():
         os.symlink('/elsewhere', os.path.join(vs[0].run, 'candidates/a/b/deep'))
         with open(vs[1].path('MANIFEST.tsv')) as f:
             text = f.read()
-        _w(vs[1].path('MANIFEST.tsv'), text.replace('l\ttop\t', 'l\tpot\t'))
-        full, opened, sealed, scan = SW.links_under([W.tr], 2), [], [], os.scandir
+        _w(vs[1].path('MANIFEST.tsv'), text.replace('l\ttop\t', 'l\ttoq\t'))      # one byte
+        full, opened, seen, scan = SW.links_under([W.tr], 2), [], {}, os.scandir
         with _patch((os, 'scandir', lambda p='.': opened.append(p) or scan(p))):
-            some = SW.links_under([W.tr], 2, gone=[], sealed=sealed)
-        assert some == full and sealed == [vs[0].run], (sealed, [x for x in full if x not in some])
+            some = SW.links_under([W.tr], 2, gone=[], versions=seen)
+        assert some == full and seen == {v.run: n == 0 for n, v in enumerate(vs)}, (seen, [x for x in full if x not in some])
         assert sum('Run_SLST02B.versions' in x[1] for x in full) == 9 and ('/elsewhere' in [x[2] for x in some])
         assert [n for n, v in enumerate(vs) if v.run + '/candidates' in opened] == [1, 2, 3], opened
+        # production's roots, the 10-minute trees: every row that the whole transients root gives, each link once
+        rows = SW.census(lay, workers=2, versions={})
+        assert PROD_CENSUS_ROOTS[-2:] == ('{sublst_root}/compare_*', '{sublst_root}/forced_*'), PROD_CENSUS_ROOTS
+        with _patch((CFG.search_sublst, 'SWITCH_CENSUS_ROOTS', PROD_CENSUS_ROOTS[:-2])):
+            roots = SW.census_roots(lay)
+            assert U not in roots and U + '.versions' in roots and W.tr not in roots, roots
+            assert SW.census(lay, workers=2, versions={}) == rows and len({r['link'] for r in rows}) == len(rows) > 6
         run, u = _promote(W, _plan(W))
         assert u.status == 'done', (u.status, u.reason)
-        notes = [n for n in u.notes if '; 1 sealed page version(s) read by their manifests' in str(n)]
+        notes = [n for n in u.notes if '; page versions: 1 by their manifests, 3 listed in full' in str(n)]
         assert len(notes) == 3, u.notes
         assert {r['link'] for r in SW.read_csv(os.path.join(lay['QRUN'], 'manifest_links.csv'))} >= {
             os.path.join(v.run, 'top') for v in vs}
+        # the known gap: a link added after the seal where nothing changes then; one that is gone is counted
+        os.symlink('/new', os.path.join(vs[0].run, 'candidates/a/added'))
+        os.unlink(os.path.join(vs[0].run, 'candidates/a/b/deep'))
+        gone = []
+        some = SW.links_under([W.tr], 2, gone=gone, versions={})
+        assert [x[2] for x in SW.links_under([W.tr], 2) if x not in some] == ['/new'], 'the known gap is another'
+        assert gone == [os.path.join(vs[0].run, 'candidates/a/b/deep')], gone
 
 
 def test_no_catalog():
