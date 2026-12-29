@@ -189,6 +189,10 @@ def test_the_configuration_is_the_plan_s(bench):
     assert (p['date'], p['lst_hours'], p['bands'], p['run_label'], p['output_root']) == (DATE, [1], [41], RUN, '/o')
     assert (p['chanbin'], p['batch_size'], p['max_retries'], p['cal']['badants']) == (4, 300, 0, '10,33,40')
     assert (p['cal']['bp'], p['cal']['xy'], p['cal']['unknown_gains']) == (bench.tables['bp'], bench.tables['xy'], 'flag')
+    lines, known = plan['flags_before_peel']['line_channels'], plan['flags_before_peel']['known_bad_baselines']
+    assert p['cal']['flags_before_peel'] == {
+        'line_channels': {'list_sha256': lines['list_sha256'], 'channels': {41: lines['set_channels']}},
+        'known_bad_baselines': {'list_sha256': known['list_sha256']}, 'realtime_flags': False} and len(known['list_sha256']) == 64
     want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
             'save_solutions': 'sky,rfi', 'ground_term_store': ''}
     assert p['peel'] == want and p['peel_overrides'][18]['guard_uvmask'] is True and p['peel_overrides'][18]['maxiter'] == 5
@@ -256,6 +260,17 @@ def test_the_turned_antennas_reach_the_configuration(bench):
         folder = os.path.join(bench.tmp, f'conf{len(numbers)}')
         EN.write_config(EN.night_plan.load_plan(bench.night(), SB), template, folder, '/o', '/w/a', '/s/a', 1, '/ttcalx')
         assert yaml.safe_load(open(f'{folder}/pipeline.yaml'))['imaging'] == ({'v_exclude_antennas': numbers} if numbers else {})
+
+
+def test_an_archived_night_s_flags_reach_the_configuration(bench):
+    """The channels of the 48-channel sets, not those of the recording, and the real-time flags"""
+    bench.plain_archived_sets()
+    bench.plan((SB,))
+    plan = EN.night_plan.load_plan(bench.night(), SB)
+    EN.write_config(plan, os.path.join(EN.HERE, 'engine_standin'), f'{bench.tmp}/conf', '/o', '/w/a', '/s/a', 1, '/ttcalx')
+    before, lines = yaml.safe_load(open(f'{bench.tmp}/conf/pipeline.yaml'))['cal']['flags_before_peel'], plan['flags_before_peel']['line_channels']
+    assert before['realtime_flags'] is True
+    assert before['line_channels']['channels'] == {41: sorted({c // 4 for c in lines['raw_channels']})} and max(lines['raw_channels']) > 47
 
 
 @pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut', 'sets deleted'])

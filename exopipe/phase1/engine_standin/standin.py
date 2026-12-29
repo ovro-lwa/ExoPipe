@@ -104,7 +104,7 @@ def main(source, gpu, config, band, batch, manifest):
     with open(os.path.join(out, 'QA', f'{subband}-summary.json'), 'w') as f:
         json.dump(imager_record(out, subband, prior, plan, [int(x.split()[0]) for x in lines[rejected]]), f)
     flags = {k: {'list_sha256': v['list_sha256'] if isinstance(v, dict) else None, 'sets': n}
-             for k, v in plan['flags_before_peel'].items() if v}
+             for k, v in p['cal']['flags_before_peel'].items() if v}
     solutions = os.path.join(out, 'peeling_solutions')
     solutions = [os.path.join(solutions, n) for n in sorted(os.listdir(solutions))] if os.path.isdir(solutions) else []
     strategy = p['cal']['aoflagger_strategy']

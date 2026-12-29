@@ -250,6 +250,12 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
                     leakage=(plan['tables'].get('leakage') or {}).get('path'),
                     unknown_gains=es.UNKNOWN_GAINS, aoflagger_strategy=eng['aoflagger_strategy']['path'],
                     badants=','.join(map(str, plan['antennas']['bad_correlator_numbers'])))
+    before = plan['flags_before_peel']
+    p['cal']['flags_before_peel'] = {
+        'line_channels': {'list_sha256': before['line_channels']['list_sha256'],
+                          'channels': {b: before['line_channels']['set_channels'] for b in p['bands']}},
+        'known_bad_baselines': {'list_sha256': before['known_bad_baselines']['list_sha256']},          # the engine has the list itself
+        'realtime_flags': before['realtime_flags']}
     p['env']['ttcalx'] = ttcalx
     p['imaging'].pop('v_exclude_antennas', None)                 # an engine without this setting would refuse its name
     if plan['stokes_v_without']['correlator_numbers']:
