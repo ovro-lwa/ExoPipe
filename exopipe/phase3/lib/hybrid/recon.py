@@ -218,7 +218,7 @@ def diffuse_prior(band, ind, freq_mhz=None, sky_map=SKY_MAP):
     T, rec = SKY_MAPS[sky_map](f_hz / 1e6); rec['sky_map'] = sky_map
     Tg, _ = reproject_from_healpix((T, 'icrs'), w, shape_out=(N, N), nested=False)
     ph = fits.getheader(f'{ind}/PB_deep_R075_{band}.fits'); pb = rd(f'{ind}/PB_deep_R075_{band}.fits')
-    ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[band]['center']), float(ph['PBBMAJ']))
+    ch = PBA.smearing_in_map(ph, pb.shape, band)
     pbd = pb / ch                                   # model PB x residual term (Gregg 2026-10-26: keep it); no bandwidth smearing
     yy, xx = np.indices((N, N)); l_ = np.radians((xx + 1 - mh['CRPIX1']) * mh['CDELT1']); m_ = np.radians((yy + 1 - mh['CRPIX2']) * mh['CDELT2'])
     n = np.sqrt(np.clip(1 - l_ ** 2 - m_ ** 2, 0, 1)); k2j = 2 * K_B * np.radians(cd) ** 2 / (C_LIGHT / f_hz) ** 2 / 1e-26
@@ -611,7 +611,7 @@ def write_pbcorr_split(prod, C, band, v, ind, workdir, span):
     new = rd(prod['path']); h = fits.getheader(prod['path']).copy()
     pbf = f'{ind}/{PBA.deep_pb_name(band, v)}'
     ph = fits.getheader(pbf); pb = rd(pbf)
-    ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[band]['center']), float(ph['PBBMAJ']))
+    ch = PBA.smearing_in_map(ph, pb.shape, band)
     valid = np.isfinite(pb) & (pb > PBA.PB_FLOOR) & np.isfinite(new) & np.isfinite(ch) & (ch > 0)
     out = np.full(new.shape, np.nan); out[valid] = C[valid] / pb[valid] + (new[valid] - C[valid]) * ch[valid] / pb[valid]
     pn = parse_name(prod['prodname']); pn['proc'] = list(pn['proc']) + ['pbcorr']; name = build_name(**pn)

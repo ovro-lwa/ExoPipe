@@ -87,7 +87,10 @@ class Front(Scenario):
         self.allow_file = os.path.join(self.d, 'allow_incomplete_cells.txt')
         with open(self.allow_file, 'w') as f:
             f.write('06h 2026-01-03\n' + ('07h 2026-01-03\n' if self.allow else ''))
-        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy,
+        self.cal = os.path.join(self.d, 'cal')
+        os.makedirs(self.cal)
+        self.record()
+        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy, CAL_RECORDS=self.cal,
                   ALLOW_INCOMPLETE_CELLS_FILE=self.allow_file, PHASE2_WORK_TEST_ROOT=self.p2w,
                   PHASE1_PROGRAM=(FAKE_PHASE, 'phase1'), WIDEBAND_PROGRAM=(FAKE_PHASE, 'wideband'),
                   PHASE2_PROGRAM=(FAKE_PHASE, 'phase2'), PHASE1_FLAGS=('--hot_baselines',),
@@ -103,6 +106,16 @@ class Front(Scenario):
         self.set_plan(self.plan)
         os.environ['FRONT_FAKE_PLAN'] = self.plan_path
         return self
+
+    def record(self, number='', night=DATE, **change):
+        """The calibration's record of a night, which names self.bp for all of it and no turned antenna; returns its path"""
+        rec = {'format': 1, 'night': night, 'table': self.bp, 'sha256': 'a' * 64, 'kind': 'night', 'commit': '4d37d8e', 'model_time': 'start',
+               'valid_from': '2026-01-01T00:00:00Z', 'valid_to': '2026-01-06T00:00:00Z', 'reason': '', 'subbands': [],
+               'turned_antennas': [], 'turned_from': ['r']}
+        path = os.path.join(self.cal, f'calibration_table_{night}{number}.json')
+        with open(path, 'w') as f:
+            json.dump(dict(rec, **change), f)
+        return path
 
     def tick(self, epochs=(), tier='backlog', dry=False):
         """A pass; the hours epochs are first requested as `drive add --bp-table` does."""
