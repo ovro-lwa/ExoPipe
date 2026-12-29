@@ -276,7 +276,8 @@ def served_state(served, cand_ids):
     """{cand_id: the SERVED_COLS values but served_run} of ``cand_ids`` in the served run directory ``served``
     (SERVED_COLS' comment). REFUSES a served run without master_catalog.csv, master_catalog_removed.csv or
     selected_all.csv, without a <band>_source_members.csv in a required SERVED_SOURCE_DIRS directory, or with a members
-    file whose survivors file is missing; an optional directory absent is no source of it."""
+    file whose survivors file is missing - but for a band of which the view of one Stokes serves no source: that view
+    then holds no survivors file (lib/serve/views.deep_stokes_view), and the union's file has no row of the Stokes. An optional directory absent is no source of it."""
     import glob
     want = set(cand_ids)
     for name in ('master_catalog.csv', 'master_catalog_removed.csv', 'selected_all.csv'):
@@ -302,10 +303,14 @@ def served_state(served, cand_ids):
         for m in members:
             band = os.path.basename(m)[:-len('_source_members.csv')]
             sp = os.path.join(served, sub, f'{band}_sources_survivors.csv')
-            if not os.path.isfile(sp):
-                raise Refused(f'served state: {m} has no survivors file {sp}')
+            y = dict(source_id=[], identity_id=[])
+            if os.path.isfile(sp):
+                y = _column(sp, ['source_id', 'identity_id'])
+            else:
+                union = os.path.join(served, 'source_catalogs', f'{band}_sources_survivors.csv')
+                if not required or not os.path.isfile(union) or cat in _column(union, ['stokes'])['stokes']:
+                    raise Refused(f'served state: {m} has no survivors file {sp}')
             x = _column(m, ['source_id', 'cand_id'])
-            y = _column(sp, ['source_id', 'identity_id'])
             ident = dict(zip(y['source_id'], y['identity_id']))
             for sid, c in zip(x['source_id'], x['cand_id']):
                 if c in want:

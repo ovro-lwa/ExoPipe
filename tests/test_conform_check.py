@@ -2053,6 +2053,18 @@ def test_served_state():
         why = _refusal(lambda: CC.served_state(bad, ['A']))
         check(f"served state: a served run with {name} is refused, naming it", why is not None and word in why, why)
 
+    # a band without a served source of the Stokes: its view holds no survivors file, the union no row of the Stokes
+    _served_dir(bad, ['A', 'B', 'D'], rem, sel, src, drop=['source_catalogs_V/23MHz_sources_survivors.csv'])
+    os.makedirs(os.path.join(bad, 'source_catalogs'))
+    union = os.path.join(bad, 'source_catalogs', '23MHz_sources_survivors.csv')
+    got = []
+    for of in ('I', 'V'):
+        wcsv(union, ['source_id', 'identity_id', 'stokes'], [dict(source_id='S2', identity_id='ID2', stokes=of)])
+        got.append(_refusal(lambda: got.append(CC.served_state(bad, ['A'])['A']['served_sources'])))
+    check("served state: a view without the survivors file of a band whose union has no row of the Stokes - read, no "
+          "survivor; with a row of the Stokes there - refused",
+          got[:2] == [want['A']['served_sources'], None] and '23MHz_sources_survivors.csv' in (got[2] or ''), got)
+
     # served_run: the version the deep run's pointer serves, for its work directory only
     tr = os.path.join(T, 'served', 'transients')
     R = os.path.join(tr, f'Run_{LABEL}' + V._suffix())
