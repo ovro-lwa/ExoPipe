@@ -155,6 +155,7 @@ def test_nothing_is_taken_out_twice():
 
 
 def test_refusals():
+    V.CORRECTED_TESTED = True
     with tempfile.TemporaryDirectory() as d:
         night(d, LEAKCOR=True)
         refused('no constant in the table', run, d, table(d))
