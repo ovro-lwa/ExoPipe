@@ -323,6 +323,10 @@ class paths(_Section):
         # the catalog stages that read the forced fluxes, the same two. Its check: the trial of 2026-12-29 on LST 10h: exit 0
         # in 39 s
         'catalog:deep:union': (DEEP_WORK, DEEP_WRITER_LOCK),
+        # the pages of the pass, in the work directory; the records and the lease under the served-run root. Its check: the
+        # trial of 2026-12-29 on LST 10h, this form on a converted copy: both Stokes V sets built (100 pages); of Stokes I 17
+        # of 120 broad-band pages were built, no sub-band page, so the page index was not merged
+        'pages:deep:rebuild': ('/data07/gh/phase3/transients', DEEP_WORK, DEEP_WRITER_LOCK),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -398,7 +402,7 @@ class paths(_Section):
     #   'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union'
     #                           W (--out) + its writer lock                                               ENTERED 2026-12-29
     #   'pages:deep:rebuild'    /data07/gh/phase3/transients (--out: _records/pages, the lease) + W + its writer lock
-    #                                                                                                 enters after its check
+    #                                                                                                     ENTERED 2026-12-29
     #   'serve:deep:switch'     /data07/gh/phase3/transients (--out: _records/serve, the pointer; review_hub), V (W, the
     #                           sealed versions, the journals' store, the coalescing slot) + its writer lock,
     #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                     enters after its check
