@@ -564,5 +564,5 @@ def diffuse_pb_map(run_dir, lst, scope, v='R075'):
         r = _json(f'{run_dir}/{lst}_{scope}/{v}_lsrecon_wb.json')
         return sum(s['weight'] * diffuse_pb_map(run_dir, lst, s['band'])[0] for s in r['subbands']), f'ivw mean of {r["subbands"][0]["band"]}-{r["subbands"][-1]["band"]}'
     pbf = f'{run_dir}/{lst}_{scope}/inputs/PB_deep_R075_{scope}.fits'; ph = _getheader(pbf); pb = rd(pbf)
-    ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[scope]['center']), float(ph['PBBMAJ']))
+    ch = PBA.smearing_in_map(ph, pb.shape, scope)
     return pb / ch, os.path.basename(pbf) + ' / bandwidth-smearing term'

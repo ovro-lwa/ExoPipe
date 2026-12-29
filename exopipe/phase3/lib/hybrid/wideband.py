@@ -56,7 +56,7 @@ def combine_wideband(lst, scope, v, run_dir):
         if tn is None or not float(tn) > 0:
             raise ReconRefusal(f'{lst} {b} {v}: no THERMNOI for the weight - REFUSING')
         pbf = f'{wd}/inputs/{PBA.deep_pb_name(b, v)}'; ph = fits.getheader(pbf); pb = rd(pbf)
-        ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[b]['center']), float(ph['PBBMAJ']))
+        ch = PBA.smearing_in_map(ph, pb.shape, b)
         subs.append(dict(band=b, hdr=h, span=s['span'], name=r['product']['prodname'], A=rd(r['product']['path']),
                          C=rd(f'{wd}/{v}_lsrecon_compact_restored.fits'), pbf=pb, pbd=pb / ch, w=1.0 / float(tn) ** 2, thermnoi=float(tn),
                          thermnoi_source=tsrc, level=r.get('test_large_scale_level') or {}, prior=r.get('prior')))

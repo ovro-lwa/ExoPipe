@@ -65,14 +65,15 @@ def do_cell(root, cell):
                 n_skip += 1
                 continue
             rob = 'R075' if var.endswith('R075') else 'R0'
-            if rob not in maps:
+            key = 'V' if PB.EMPIRICAL_TABLE and var.startswith('V_') else rob     # the empirical beam has a map of its own for V
+            if key not in maps:
                 bsrc = f'{cf}/I_deep_Taper_{rob}_{scope}.fits'
                 if not os.path.exists(bsrc):
                     raise RuntimeError(f'no {os.path.basename(bsrc)} to take the Robust {rob} beam from - REFUSING')
                 if fits.getheader(bsrc).get('MDWARP'):
                     raise RuntimeError('master-dewarped cell: its PB maps must carry the cell\'s dewarp screen and are made '
                                        'by the dewarp install, not here - REFUSING')
-                pb_map, meta = PB.wideband_pb(scope, lst, bsrc, category='deep')
+                pb_map, meta = PB.wideband_pb(scope, lst, bsrc, category='deep', stokes='V' if key == 'V' else 'I')
                 ph = PB.pb_map_header(fits.getheader(bsrc))   # no SH* flux-scale cards, BUNIT blank (2026-11-16 ruling)
                 for k in ('PBCORR',):
                     ph.pop(k, None)
@@ -87,10 +88,22 @@ def do_cell(root, cell):
                     ph['PBRESID'] = (meta['residual_pb'], 'factor 3: measured residual gain per band')
                 ph['PBROBUST'] = ('-0.75' if rob == 'R075' else '0', 'robust weighting whose beam sets factor 2')
                 ph['PBBMAJ'] = (float(fits.getheader(bsrc)['BMAJ']), 'deg, beam FWHM used in factor 2')
-                fits.writeto(f'{cf}/PB_deep_{"R075_" if rob == "R075" else ""}{scope}.fits',
+                if PB.EMPIRICAL_TABLE:
+                    ph['PBRESID'] = (meta['residual_pb'], 'beam error (x model), smearing NOT in')
+                    ph['PBROBUST'] = (ph['PBROBUST'], 'robust weighting of the products it is for')
+                    ph['PBBMAJ'] = (ph['PBBMAJ'], 'deg, beam FWHM of those products')
+                    ph['PBSMEAR'] = (False, 'bandwidth smearing in this map (peaks only)')
+                    ph['PBSTOKES'] = (meta['stokes'], 'Stokes parameter of the beam model')
+                    if key != 'V':
+                        pk = ph.copy()
+                        pk['PBSMEAR'] = (True, 'ONLY the smearing loss of a peak, no beam')
+                        pk['PBCHROM'] = ('bs-sqbp-sin-v1', 'bandwidth smearing, sine of the angle')
+                        fits.writeto(f'{cf}/{PB.peak_pb_name(scope, rob)}',
+                                     PB.peak_gain_map(scope, lst, bsrc, ph, pb_map.shape), pk, overwrite=True)
+                fits.writeto(f'{cf}/{PB.deep_pb_name(scope, rob, "V" if key == "V" else "I")}',
                              pb_map.astype(np.float32), ph, overwrite=True)
-                maps[rob] = (pb_map, meta)
-            pb_map, meta = maps[rob]
+                maps[key] = (pb_map, meta)
+            pb_map, meta = maps[key]
             out = f'{cf}/{var}_pbcorr_{scope}.fits'
             PB.apply_pbcorr(src, pb_map, out, meta=meta)
             with fits.open(out, mode='update') as h:
