@@ -19,7 +19,7 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
   VANTOUT), and on no Stokes I image. The tables that the engine used had the plan's checksums. The count of peeled sources
   must be there and goes into COMPLETED.json; no limit is set on it.
 - Channels: the engine's counts of unflagged visibilities (QA/.v3_channels.jsonl), added up over the sets of the hour's and of each
-  10-minute image, are the imager's own number of samples.
+  10-minute image, are the imager's own number of samples. No set has any in a channel that the bandpass table has no gain for.
 - Peeling solutions: one file for each pass that the plan saves, undamaged, and of the imaged sets, no more and no fewer.
 - Not tested yet: the kept hour, which the engine does not write yet.
 
@@ -334,7 +334,7 @@ def check_records(plan, prov, folder, run_record, imaged, problems):
     for key, want in (('subband', sb), ('obs_date', plan['date']), ('lst_label', plan['lst']), ('run_label', plan['run_label']),
                       ('pipeline_version', eng['gsi_commit']), ('ttcalx_version', eng['ttcalx_commit']),
                       ('bp_table', plan['tables']['bandpass']['path']), ('xy_table', plan['tables']['xy']['path']),
-                      ('leakage_table', (plan['tables'].get('leakage') or {}).get('path')),
+                      ('leakage_table', (plan['tables'].get('leakage') or {}).get('path')), ('unknown_gains', engine_settings.UNKNOWN_GAINS),
                       ('chanbin', plan['sets']['chanbin'])):
         same(key, prov.get(key), want)
     imager = ((prov.get('software') or {}).get('imager') or {}).get('source_git') or {}      # ttcalx_version is the peel's checkout
@@ -402,10 +402,10 @@ def channel_cards(freqs, width, count):
             ('NCHANUSE', len(used), 'number of channels with data')]
 
 
-def band_cards(folder, summary, every, problems):
+def band_cards(plan, folder, summary, every, problems):
     """{image: its cards of the frequencies with data}, from the engine's counts of every set. The sets of a 10-minute image are the
     imager's: a sixth of the hour's sets in the order of time, less those that it left out of the hour's images. The antennas that stay
-    out of Stokes V are counted in both Stokes."""
+    out of Stokes V are counted in both Stokes. A set with data where the bandpass table has no gain is a fault."""
     try:
         with open(os.path.join(folder, 'QA', CHANNELS)) as f:
             sets = {r['stem'][:15]: r for r in map(json.loads, filter(str.strip, f))}                     # the last line of a set holds
@@ -413,6 +413,14 @@ def band_cards(folder, summary, every, problems):
         freqs, width = sets[loaded[0]]['freqs_hz'], sets[loaded[0]]['width_hz']
         if any((r['freqs_hz'], r['width_hz']) != (freqs, width) for r in sets.values()):
             raise ValueError('the sets have different channels')
+        lost, n = set(plan['tables']['bandpass']['channels_without_gain']), plan['sets']['chanbin']
+        if len(freqs) * n != plan['sets']['channels']:
+            raise ValueError(f"{len(freqs)} channels of {n} each, the sets of the plan have {plan['sets']['channels']}")
+        empty = [c for c in range(len(freqs)) if lost.issuperset(range(c * n, c * n + n))]
+        wrong = sorted(s for s, r in sets.items() if any(r['unflagged'][c] for c in empty))
+        if wrong:
+            problems.records.append(f'channels: {len(wrong)} sets have data in channels without a bandpass gain ({some(empty, 48)} of '
+                                    f'{len(freqs)}): {some(wrong)}')
         ends = [k * len(loaded) // TEN_MINUTE_IMAGES for k in range(TEN_MINUTE_IMAGES + 1)]
         ten = [np.sum([sets[s]['unflagged'] for s in loaded[a:b] if loaded.index(s) not in out], axis=0) for a, b in zip(ends, ends[1:])]
         for what, count, r in [(f'10-minute image {k + 1}', ten[k], r) for k, r in enumerate(summary['products']['I-Taper-10min'])] + \
@@ -540,7 +548,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
         flagger, peeled = check_records(plan, prov, made, run_record, imaged, problems)
         solutions = check_solutions(plan, prov, made, imaged, problems)
         cleans = check_cleans(plan, summary, hour, ten, problems)
-        bands = band_cards(made, summary, every, problems)
+        bands = band_cards(plan, made, summary, every, problems)
         if problems.refuse():
             return problems.refuse()
         logger.info(f"{plan['subband']}: passed: {len(every)} images, {counts['imaged']} of {counts['planned']} planned sets imaged, "

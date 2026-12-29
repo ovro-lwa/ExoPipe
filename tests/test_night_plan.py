@@ -60,7 +60,7 @@ def axis(subband, channels):
 
 
 def window(subband, flagged=0.1, finite=True, **kw):
-    return dict({'freq': axis(subband, 48)[0], 'flagged': flagged, 'finite': finite, 'dead': [3], 'lost': False, 'alike': True, 'largest': 0.0}, **kw)
+    return dict({'freq': axis(subband, 48)[0], 'without': np.zeros(48, bool), 'flagged': flagged, 'finite': finite, 'dead': [3], 'lost': False, 'alike': True, 'largest': 0.0}, **kw)
 
 
 class Site:
@@ -546,7 +546,7 @@ def test_a_plan_of_another_version_is_refused(site):
     site.mp.setattr(NP, 'PLAN_VERSION', 1)
     site.plan(subbands=['41MHz'])
     site.mp.undo()
-    with pytest.raises(SubbandRefusal, match='is a plan of version 1, this code reads version 2'):
+    with pytest.raises(SubbandRefusal, match='is a plan of version 1, this code reads version 3'):
         NP.load_plan(site.night(), '41MHz')
 
 
@@ -747,6 +747,20 @@ def test_raw_data_that_cannot_be_read_are_a_wait_not_a_refusal(site, monkeypatch
     assert NP.main(args) == 0 and {r['status'] for r in json.load(open(site.night('A')))['subbands'].values()} == {'planned'}
 
 
+@pytest.mark.parametrize('fine, sets, without, want', [
+    (192, 192, [0, 1, 80, 191], [0, 1, 80, 191]), (192, 48, [0, 1, 2, 3, 80, 81, 120, 121, 122, 188, 189, 190, 191], [0, 30, 47]),
+    (48, 192, [0, 20, 21, 47], [0, 1, 82, 83, 84, 85, 190, 191]), (48, 48, [], [])])
+def test_the_plan_names_the_channels_without_a_gain(site, fine, sets, without, want):
+    """Channels of the sets between solutions that no antenna has, at both edges and inside; not one that has a gain on one side"""
+    site.sets('41MHz', 358, channels=sets)
+    lost = np.zeros(fine, bool)
+    lost[without] = True
+    site.windows['bp'][0].update(freq=axis('41MHz', fine)[0], without=lost)
+    assert site.plan(('41MHz',))['41MHz']['status'] == 'planned'
+    tables = json.load(open(os.path.join(os.path.dirname(site.night()), '41MHz.json')))['tables']
+    assert tables['bandpass']['channels_without_gain'] == want and 'channels_without_gain' not in tables['xy']
+
+
 @pytest.mark.skipif(not HAVE_CASACORE, reason='casacore is not installed')
 def test_the_real_readers(tmp_path):
     from casacore.tables import makearrcoldesc, makescacoldesc, maketabdesc, table
@@ -783,7 +797,14 @@ def test_the_real_readers(tmp_path):
             t.putcell('CPARAM', r, g)
     w = NP.read_solutions(cal)['windows'][0]
     assert (w['dead'], w['lost'], w['alike'], w['largest']) == ([], True, True, 0.5)
-    assert np.array_equal(rec['windows'][1]['freq'], f50)
+    assert np.array_equal(rec['windows'][1]['freq'], f50) and not w['without'].any()
+    with table(cal, ack=False, readonly=False) as t:                     # channel 5: all antennas; 6: all but one polarization of one
+        for r in range(3):
+            fl = np.zeros((48, 2), bool)
+            fl[5:7] = True
+            fl[6, 1] = r != 1
+            t.putcell('FLAG', r, fl)
+    assert [np.flatnonzero(w['without']).tolist() for w in NP.read_solutions(cal)['windows']] == [[5], []]
     before = NP.table_sha256(cal)
     with table(cal, ack=False, readonly=False) as t:
         t.putkeyword('ModelTime', 'middle')

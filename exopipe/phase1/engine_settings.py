@@ -71,6 +71,8 @@ RUN = {'hours': 'all', 'layout': 'lst', 'sun_cut': True, 'keep_ms_root': None, '
        'wideband_per_hour': False, 'calcache_cleanup': 'none', 'dispatch_band_order': None}
 RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node': False,
           'checkpoint': 'local'}     # the engine needs a record file beside the hour in memory: it lies in the attempt's work folder
+UNKNOWN_GAINS = 'flag'           # data without a measured bandpass gain (flagged on all antennas, or outside an antenna's first and last
+                                 # solution channel: the calibration's own rule) are flagged; the engine's default takes the neighbours' gain
 SWITCHED_OFF = {'peel': {'ground_term_store': ''}, 'v3': {'hour_v_own_mean': False}}     # the engine's names of SWITCHES
 TIMEOUT_S = 6600                 # the engine is stopped after this long: three times a subband's 1,870-2,180 s (2026-12-29, two jobs
                                  # side by side), because the imager may repeat a diverged CLEAN

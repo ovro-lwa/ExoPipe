@@ -248,7 +248,7 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
              description='ExoPipe v2 engine step; plan.json beside this configuration')
     p['cal'].update(bp=plan['tables']['bandpass']['path'], xy=plan['tables']['xy']['path'],
                     leakage=(plan['tables'].get('leakage') or {}).get('path'),
-                    aoflagger_strategy=eng['aoflagger_strategy']['path'],
+                    unknown_gains=es.UNKNOWN_GAINS, aoflagger_strategy=eng['aoflagger_strategy']['path'],
                     badants=','.join(map(str, plan['antennas']['bad_correlator_numbers'])))
     p['env']['ttcalx'] = ttcalx
     p['imaging'].pop('v_exclude_antennas', None)                 # an engine without this setting would refuse its name

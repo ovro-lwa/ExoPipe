@@ -64,7 +64,7 @@ from exopipe.common import sun_limits                                       # no
 from exopipe.common.exclusions import RawUnreadable, REFUSED_EXIT_CODE, SubbandRefusal     # noqa: E402
 from exopipe.phase1 import antenna_check, aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf, sky_prior   # noqa: E402
 
-PLAN_VERSION = 2                 # 2: xy_calibration
+PLAN_VERSION = 3                 # 2: xy_calibration, 3: channels_without_gain
 NIGHT_FILE = 'night_plan.json'
 WAIT_FILE = 'waiting.json'          # beside where that would be: why the plan could not be made yet
 STEP = 'night plan'
@@ -248,7 +248,8 @@ SKY_MODEL_KEYWORDS = ('ModelPolarization', 'ModelShape', 'UVRange')
 def read_solutions(path):
     """{'model_time', 'sky_model': its keywords for the model it was solved with, 'windows': [{'freq': Hz per channel, 'flagged': fraction, 'finite': bool, 'dead': antennas,
     'lost': whether an antenna has no solution in one polarization or both, 'alike': whether all antennas have the same solutions and flags,
-    'largest': highest amplitude}]} of a CASA calibration table, one entry per spectral window that has rows."""
+    'largest': highest amplitude, 'without': per channel whether it is flagged on all antennas}]} of a CASA calibration table, one entry
+    per spectral window that has rows."""
     from casacore.tables import table
     with table(path, ack=False) as t:
         keys = t.getkeywords()
@@ -264,7 +265,8 @@ def read_solutions(path):
         used = np.where(fl, 0, gain[sel])
         out['windows'].append({'freq': f, 'flagged': float(fl.mean()), 'finite': bool(np.isfinite(gain[sel][~fl]).all()),
                                'dead': sorted(int(a) for a in ant[sel][fl.reshape(len(fl), -1).all(1)]), 'lost': bool(fl.all(axis=1).any()),
-                               'alike': bool((fl == fl[:1]).all() and (used == used[:1]).all()), 'largest': float(np.abs(used).max())})
+                               'alike': bool((fl == fl[:1]).all() and (used == used[:1]).all()), 'largest': float(np.abs(used).max()),
+                               'without': fl.all(axis=(0, 2))})
     return out
 
 
@@ -454,10 +456,13 @@ def window_at(tab, what, freq):
 
 
 def table_for_subband(tab, what, freq):
-    """The plan's record of a table for a set's channels (Hz)."""
+    """The plan's record of a table for a set's channels (Hz). channels_without_gain (bandpass): the set's channels between solutions
+    that are flagged on all antennas; the engine flags the data there (cal.unknown_gains), the gate looks whether it did."""
     w = window_at(tab, what, freq)
+    none = np.flatnonzero(np.interp(freq, w['freq'], w['without'].astype(float)) == 1) if what == 'bandpass' else []
     return {'path': tab['path'], 'sha256': tab['sha256'], 'model_time': tab['model_time'], 'sky_model': tab['sky_model'],
-            'flagged_fraction': round(w['flagged'], 4), 'antennas_without_solutions': len(w['dead'])}
+            'flagged_fraction': round(w['flagged'], 4), 'antennas_without_solutions': len(w['dead']),
+            **({'channels_without_gain': none.tolist()} if what == 'bandpass' else {})}
 
 
 # ---- the plan ------------------------------------------------------------------------------------------------------------

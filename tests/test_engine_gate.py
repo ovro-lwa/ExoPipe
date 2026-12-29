@@ -436,6 +436,43 @@ def test_every_image_says_which_frequencies_its_data_cover(bench):
     assert seen == {'snapshots': N, 'snapshots_clean': N, '10min': 6 * 6, 'deep': 4 * 5 + 1, 'diffuse': 5 * 5 + 1}
 
 
+def replan(bench, change):
+    """Changes the plan, as if the last attempt had been made for the changed one"""
+    bench.change_plan(change)
+    edit_json(os.path.join(bench.attempt()[0], 'config', 'plan.json'), change)
+
+
+def without_gain(bench, channels):
+    """These channels of the sets (192) have no gain"""
+    replan(bench, lambda p: p['tables']['bandpass'].update(channels_without_gain=channels))
+
+
+@pytest.mark.parametrize('channels, found', [([80, 81, 82, 83], [20]), ([0, 1, 2, 3], [0]), (list(range(164, 192)), [41]),
+                                             ([3, 4, 5, 6, 7, 8, 80, 82, 83], [1])])
+def test_data_without_a_gain_are_refused(bench, channels, found):
+    """A hole inside the band, at the lower edge and at the upper one (no set has data from channel 42 of 48 on); an image channel that
+    has a gain in part may have data. One set with data there is enough."""
+    without_gain(bench, channels)
+
+    def clear(lines, but=None):
+        for s in set(lines) - {but}:
+            for c in found:
+                lines[s]['unflagged'][c] = 0
+    counts(bench, lambda lines: clear(lines, bench.stamps[4]))
+    assert bench.gate() == REFUSED
+    reason = bench.archive('REFUSED.json')['reason']
+    assert f'channels: 1 sets have data in channels without a bandpass gain ({found[0]}' in reason and bench.stamps[4] in reason, reason
+
+
+def test_no_data_without_a_gain(bench):
+    """The same holes and no data in them; then sets of other channels than the plan's"""
+    without_gain(bench, list(range(168, 192)) + [3, 4])
+    assert bench.gate() == 0
+    assert bench.run() == 0
+    replan(bench, lambda p: p['sets'].update(channels=48))
+    assert bench.gate() == REFUSED and '48 channels of 4 each, the sets of the plan have 48' in bench.archive('REFUSED.json')['reason']
+
+
 @pytest.mark.parametrize('case, why', [('no file', 'cannot be used: FileNotFoundError'), ('a set without its line', 'cannot be used: KeyError'),
                                        ('other channels in one set', 'the sets have different channels'),
                                        ('one visibility more', 'unflagged visibilities in the sets of the 10-minute image 2, the imager took'),
@@ -663,7 +700,7 @@ def at(*path, value):
 
 
 RECORDS = [(('subband',), '50MHz'), (('obs_date',), '2026-10-27'), (('lst_label',), '02h'), (('run_label',), 'Run_X'),
-           (('pipeline_version',), 'b9afbed5'), (('ttcalx_version',), 'ff11c3bc'), (('bp_table',), '/other/bp.tab'), (('xy_table',), None), (('leakage_table',), '/other/x.Df'),
+           (('pipeline_version',), 'b9afbed5'), (('ttcalx_version',), 'ff11c3bc'), (('bp_table',), '/other/bp.tab'), (('xy_table',), None), (('unknown_gains',), 'fill'), (('leakage_table',), '/other/x.Df'),
            (('chanbin',), 1), (('bad_antennas',), '10'), (('bad_antennas',), None), (('peel', 'maxiter'), 3), (('peel', 'residual_guard'), False),
            (('peel', 'guard_uvmask'), None), (('peel', 'flag_zero'), False), (('peel', 'flag_zero'), None),
            (('peel', 'peel_fast'), True), (('peel', 'save_solutions'), 'sky'),

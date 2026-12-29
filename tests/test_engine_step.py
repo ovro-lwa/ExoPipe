@@ -188,7 +188,7 @@ def test_the_configuration_is_the_plan_s(bench):
         assert [k for k in old if k in new and new[k] == old[k]] == []           # every value there is wrong on purpose
     assert (p['date'], p['lst_hours'], p['bands'], p['run_label'], p['output_root']) == (DATE, [1], [41], RUN, '/o')
     assert (p['chanbin'], p['batch_size'], p['max_retries'], p['cal']['badants']) == (4, 300, 0, '10,33,40')
-    assert (p['cal']['bp'], p['cal']['xy']) == (bench.tables['bp'], bench.tables['xy'])
+    assert (p['cal']['bp'], p['cal']['xy'], p['cal']['unknown_gains']) == (bench.tables['bp'], bench.tables['xy'], 'flag')
     want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
             'save_solutions': 'sky,rfi', 'ground_term_store': ''}
     assert p['peel'] == want and p['peel_overrides'][18]['guard_uvmask'] is True and p['peel_overrides'][18]['maxiter'] == 5
