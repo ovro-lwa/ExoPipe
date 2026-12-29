@@ -170,6 +170,16 @@ class paths(_Section):
         # The same roots as the rebuild.
         'catalog:sublst:tablefilter': ('/fast/gh/main/phase3/sublst_catalogs',
                                        '/fast/gh/main/phase3/sublst_heavy.lock'),
+        # the 10-minute switch's promotion of the 324 re-searched cells (cli.PERHOUR_BACKFILLS 'search:sublst:promote'; lib/search/
+        # sublst_switch; docs/specs/tenmin_switch.md step 4): the search tree with its quarantine Run, manifests and records; the
+        # catalogs of the nine LSTs, renamed out, and their quarantine; the 10-minute transients root (the 23h night copies, the
+        # night set aside, the re-pointed links of the page runs); the pages' re-pointed links. Its check: the same command on
+        # copies of production cells in a sandbox, killed and resumed: CHECK PENDING
+        # (/fast/gh/claude_tmp/switch_keys_20261229/sandbox)
+        'search:sublst:promote': ('/lustre/gh/main/phase3/sublst',                          # paths.SUBLST_ROOT, --out
+                                  '/fast/gh/main/phase3/sublst_catalogs',                   # catalog_sublst.CAT_ROOT
+                                  '/fast/gh/main/phase3/_quarantine/Run_TENMIN_SWITCH_20261222',  # SWITCH_CAT_QUARANTINE/SWITCH_RUN
+                                  '/data07/gh/phase3/transients', '/fast/gh/main/phase3/sublst_pages'),
         # the sub-LST pages' one-time re-place of the 24 page runs from the frozen catalogs (2026-12-17;
         # cli.PERHOUR_BACKFILLS 'pages:sublst:replace'). Exactly what the run writes: --out
         # (pages.PRODUCTION_OUT['sublst']: the page runs, the night's staging, the lease, the run records), each
@@ -426,7 +436,7 @@ class paths(_Section):
     #                           /data07/gh/phase3/transients (sublst_nights: the 23h night copies and the night set aside;
     #                           the census's re-pointed links in Run_SLST*, sublst_nights, _sublst_pages_night) and
     #                           /fast/gh/main/phase3/sublst_pages (re-pointed links); the research root is only read and
-    #                           emptied of the cells it promotes                 enters after its check (a sandbox run, the spec)
+    #                           emptied of the cells it promotes                                             ENTERED 2026-12-29
     #   'pages:sublst:epoch'    /fast/gh/main/phase3/sublst_pages (pages.PRODUCTION_OUT['sublst'], --out) and,
     #                           in the place target's local directory /data07/gh/phase3/transients,
     #                           Run_SLST<hh>B and Run_SLST<hh>B.versions (00h..23h) and

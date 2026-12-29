@@ -981,6 +981,10 @@ def test_key_form():
     assert cli.PERHOUR_BACKFILLS['search:sublst:promote'] == ('search', ('--tier', 'sublst', '--stages', 'promote'))
     assert cli.BACKFILL_KEY_FREE_ARGS['search:sublst:promote'] == ('promote_plan',)
     assert set(cli.BACKFILL_FIXED_ARGS['search:sublst:promote']) == {'cells', 'lsts', 'scopes', 'exclude_cells', 'stokes'}
+    p, sw = CFG.paths, CFG.search_sublst                                  # entered 2026-12-29: the five roots, no OPS file
+    assert p.PRODUCTION_WRITES_ALLOWED[SW.ALLOW_KEY] == (
+        p.SUBLST_ROOT, CFG.catalog_sublst.CAT_ROOT, os.path.join(sw.SWITCH_CAT_QUARANTINE, sw.SWITCH_RUN), p.TRANSIENTS_ROOT,
+        '/fast/gh/main/phase3/sublst_pages') and SW.ALLOW_KEY not in p.PRODUCTION_WRITES_ALLOWED_OPS_FILES
 
     def key(argv):
         args = sp.parse_args(argv)
