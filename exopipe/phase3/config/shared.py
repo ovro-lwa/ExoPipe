@@ -288,6 +288,12 @@ class paths(_Section):
         # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
         # fixes its launch epoch from it before any unit and refuses while it is absent; one launch begins the per-hour era.
         'archive:search_deep': ('/lustre/gh/main/phase3/archive_ops/frame_quarantine',),
+        # THE DEEP SWITCH (cli.PERHOUR_BACKFILLS), each command once and whole. First its way back, in the order it is given
+        # (the roots: DEEP_WAY_BACK_ROOTS): the served deep run named at an earlier sealed version again. Its check: rehearsed
+        # 2026-12-22 on a copy of the run holding every table (code of pull request 321): five switches back, exit 0 in 28 to
+        # 41 s, 1,070 of 1,073 tables and journals identical, the other three only longer; killed before and after the pointer
+        # moved, the next call finished it and every label was served once.
+        'serve:deep:switch-to': DEEP_WAY_BACK_ROOTS['serve:deep:switch-to'],
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -367,7 +373,7 @@ class paths(_Section):
     #   'serve:deep:switch'     /data07/gh/phase3/transients (--out: _records/serve, the pointer; review_hub), V (W, the
     #                           sealed versions, the journals' store, the coalescing slot) + its writer lock,
     #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                     enters after its check
-    #   'serve:deep:switch-to'  /data07/gh/phase3/transients (--out, the pointer), V                  enters after its check
+    #   'serve:deep:switch-to'  /data07/gh/phase3/transients (--out, the pointer), V                      ENTERED 2026-12-29
     #   'serve:deep:restore-pages'  /data07/gh/phase3/transients (--out), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)
     #                                                                                                 enters after its check
     #                           These two are the way back of a deep publish (DEEP_WAY_BACK_ROOTS): they enter no later than
