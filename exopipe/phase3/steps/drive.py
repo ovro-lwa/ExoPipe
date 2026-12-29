@@ -41,10 +41,11 @@ Failure modes: a second driver (`drive loop` / `drive tick` exit 75, driver.EXIT
 service restarts on it); a partition of driver.PARTITIONS (or --partition) that sinfo does not list
 for this user - the Slurm configuration not applied, or a group not allowed (`drive loop` and `drive tick` refuse, exit 2,
 naming it; in a pass, the hours of its tier wait); front.RAW_FIRST_NIGHT set with a front end that would refuse every new hour (the
-same: exit 2, naming why), or while the recorders' folder cannot be read (exit 74, driver.EXIT_LATER: the service tries again); squeue failing (that pass does nothing); no partition for a tier, no node,
-no space (the hour waits, with the reason in `drive status`); a stage ending error / killed / timeout / out of memory (the
-chain is resubmitted from it, driver.RETRY times, then the hour ends 'failed' and its closing steps run); a refused stage
-(the hour ends 'refused'); a failed production record (an ALARM line, tried again with back-off; `drive retention-skip`).
+same: exit 2, naming why), or while the recorders' folder cannot be read (exit 74, driver.EXIT_LATER: the service tries again);
+squeue failing (that pass does nothing); no partition for a tier, no node, no space (the hour waits, with the reason in `drive
+status`); a stage ending error / killed / timeout / out of memory (the chain is resubmitted from it, driver.RETRY times, then the
+hour ends 'failed' and its closing steps run); a refused stage (the hour ends 'refused'); a failed production record (an ALARM
+line, tried again with back-off; `drive retention-skip`).
 Design: core/driver.py.
 """
 import os

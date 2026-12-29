@@ -15,6 +15,8 @@ Phase 1 on the GPUs, Phase 2 and the Phase 3 chain, and sends the hour's email. 
 | 5 | The other keys of the chain, as far as wanted: a step without its key ends as 'not-allowed', and the chain goes on. `archive:epoch` opens the archive. | PI |
 | 6 | The site file gets the lines below. | refactor chat |
 | 7 | The production imaging of new nights is stopped, or both write a run for the same hour. | PI |
+| 8 | Which hours count as night: those of which at least 60 % lie within the Sun limits of Phase 1 (`front.RAW_DARK_SHARE`). The 60 % are our proposal and wait for the PI's decision. Worst case: of the sets that remain up to 40 % may be missing, so an hour can be made of 36 % of its sets. | PI |
+| 9 | The order: the design (section 5.3) runs the newest hours first. Hours that are read from the recorders' folder now go in the order in which their raw data are deleted, ahead of those of the archive (newest first, as designed): with the newest first, a night that had waited for its calibration lost subbands. | PI, to know |
 
 Site file:
 
@@ -22,9 +24,12 @@ Site file:
 NODE_POOLS['calibration'] = [('lwacalim00', 1)]
 NODE_POOLS['phase1_gpu'] = [('lwacalim02', 2), ('lwacalim04', 2), ('lwacalim05', 2), ('lwacalim06', 2)]     # jobs at a time
 NODE_POOLS['phase2'] = [('lwacalim09', 1), ('lwacalim10', 1)]          # nodes of the stages without a GPU
-GPU_PCI_BUS = {'lwacalim00': {0: '00000000:81:00.0'}}                  # its GPU 1 failed on 2026-12-13
+GPU_PCI_BUS = {'lwacalim00': {0: '00000000:81:00.0', 1: '00000000:C1:00.0'}}
 GPU_PCI_BUS.update({f'lwacalim0{i}': {0: '00000000:01:00.0', 1: '00000000:21:00.0'} for i in (2, 4, 5, 6)})
 ```
+
+GPU 1 of lwacalim00 failed on 2026-12-13 and answers again since (seen on 2026-12-29). On a node that shows fewer GPUs than the site
+file names every GPU job ends in an error: if it fails again, take its entry out.
 
 Settings file, given to the driver as `--config <absolute path>` (one `section.KEY = value` per line). Only `driver.*` and `front.*`
 belong in it: the driver keeps such a file from the steps of the chain, which refuse every setting that names a path.
@@ -48,25 +53,62 @@ front.RAW_FIRST_NIGHT = '<YYYY-MM-DD, UT>'
 
 The 10-minute images need the hour's 10-second cubes, which the Snapshot fleet makes outside v2: until they exist, the 10-minute
 steps refuse the hour's cells (`drive retry` runs them later). The 10-second steps have no key. The email is held until every deep and
-10-minute step has its key. An hour that no GPU could read within a day is refused with an alarm; its data are lost to v2 unless their
-averaged sets are in `/lustre/pipeline/night-time/averaged`.
+10-minute step has its key.
+
+## Raw data that are deleted before they are read
+
+The recorders' folder of a UTC hour was deleted 24 h 20 min after that hour began (seen on 2026-12-29). The driver counts on it for 24 h,
+so 20 min are left for the jobs that are reading.
+
+- An hour that has not started, and that the GPUs cannot read in time, is refused with an alarm. `drive retry` then runs it from
+  `/lustre/pipeline/night-time/averaged`, if its averaged sets are there; else it is lost to v2.
+- An hour under way loses the subbands that are not read by then: each is refused, and the hour goes on with the others. One alarm comes when
+  the rest cannot be read in time or 2 h are left, another when the hour goes on without some of its subbands, whatever the reason.
+- `drive retry` of a new hour that has finished runs its refused subbands again, then the wideband step, Phase 2 and the Phase 3 chain, as
+  long as their raw data are there. It does so also when only a step of the chain had failed. Nothing is retried by itself.
+- The limit: once one subband is done, the hour keeps the folder from which it was read. When that was the recorders' folder, the refused
+  subbands can be run again only until it is deleted, even if the archive has their averaged sets, and the hour must have finished before.
+  While no subband is done, a retry takes whichever folder has the data.
+
+## Slurm: who displaces whom
+
+- Jobs in 'solar' (priority 2, on lwacalim05 to 09) displace those in 'general' on these nodes. Slurm stops the job, puts it back into the
+  queue under its own number, and starts it again; the driver neither submits it anew nor counts a failure. A GPU job then begins
+  from its start, so up to half an hour of work is lost, which matters for an hour whose raw data are about to be deleted.
+- Jobs in 'general' (our night hours) displace those in 'lowprio' of every user, and also our backlog hours and daily jobs.
+- A GPU job that waits for a node that goes down or is drained is sent to another. Phase 2's copy waits for its node, where its files are.
+- At most 6 jobs that use Lustre heavily run at once (`driver.LICENSE_LIMITS`). Only the driver's own jobs are counted, not other programs',
+  and not its GPU and calibration jobs.
 
 ## Order
 
-1. By hand, one hour of the last night: the settings without `front.RAW_FIRST_NIGHT`; `drive add --epochs <LST>_<date>`, then
-   `drive loop` in a terminal. Compare its images with the production's of the same hour.
+1. By hand, one hour of the last night: the settings without `front.RAW_FIRST_NIGHT`; `drive add --tier night --epochs <LST>_<date>`, then
+   `drive loop` in a terminal. (Without `--tier night` it is a backlog hour in 'lowprio', which any job in 'general' displaces.) Compare its
+   images with the production's of the same hour. `drive loop` also starts the daily jobs. For the trial, switch them off in the settings:
+
+   ```
+   driver.PERIODIC[tess-orbits][every_h] = 0
+   driver.PERIODIC[serve-retire-sublst][every_h] = 0
+   driver.PERIODIC[serve-retire-deep][every_h] = 0
+   ```
+
+   The first fetches a table from the web and replaces `tess/TESS_orbit_times.csv` in the operations folder; no key guards it. The other two
+   delete superseded versions of review pages; the write guard refuses them today, so each would end with an alarm every day.
 2. `drive tick --dry-run` with all settings: it names the hours it would take, and says why a real start would be refused.
 3. The launcher: `deploy/cron/exopipe3-drive-keep.sh` in the crontab of the driver's user on one node, every 5 min; or, by an
-   administrator, `deploy/systemd/exopipe3-drive.service`. Fill in `deploy/systemd/exopipe3-drive.env.example` for either.
+   administrator, `deploy/systemd/exopipe3-drive.service`. Fill in `deploy/systemd/exopipe3-drive.env.example` for either. For cron, copy the
+   script, its settings and the program of `ALERT_CMD` to the node's own disk, so that an alarm can leave when Lustre hangs.
 4. `front.RAW_FIRST_NIGHT` = the coming night.
-5. Alarms: `<driver root>/alarms.log`; set `driver.ALARM_CMD` to have each line sent.
+5. Alarms: `<driver root>/alarms.log`; set `driver.ALARM_CMD` to have each line sent, and `ALERT_CMD` for those of the launcher.
 
 ## Switching off
 
-`touch <driver root>/STOP`, then SIGTERM to the process that `<driver root>/LOCK` names. Its Slurm jobs go on to their end
-(`scancel` stops them). To keep the driver and take no new hours: `front.RAW_FIRST_NIGHT = None`, and restart it.
+With the launcher in cron: `touch <driver root>/STOP`, then SIGTERM to the process that `<driver root>/LOCK` names. Only that launcher reads
+STOP: with systemd it is `systemctl stop exopipe3-drive`, and a driver started by hand needs the SIGTERM alone. The Slurm jobs go on to their
+end (`scancel` stops them). To keep the driver and take no new hours: `front.RAW_FIRST_NIGHT = None`, and restart it.
 
 ## What it deletes
 
 Phase 2's folder on the node's own disk, after the copy on Lustre has been checked file by file; the engine's working files; and once a
-day the superseded versions of the review pages (`serve --stages retire --retire-apply`, `driver.PERIODIC`). No raw data, no archived file.
+day the superseded versions of the review pages (`serve --stages retire --retire-apply`, `driver.PERIODIC`): the write guard refuses that
+today, and it begins once production writes are opened for it. No raw data, no archived file.
