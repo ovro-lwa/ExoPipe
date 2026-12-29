@@ -297,6 +297,12 @@ class paths(_Section):
         # then the former registry entries of the pages that publish retired. Its check: rehearsed on the same copy after each
         # switch back: exit 0 in 2 min 24 s to 3 min 10 s, the same rows on the four pages as before the publish.
         'serve:deep:restore-pages': DEEP_WAY_BACK_ROOTS['serve:deep:restore-pages'],
+        # the new search of 09h and 23h, 32 MHz, Stokes I: the roots of 'search:deep:epoch' (its replaced archive frames go
+        # into the quarantine first; gate G3 asks for both). Its check: run 2026-12-22 on a scratch copy: 21 min for both
+        # cells, 86 of 86 replaced frames in the quarantine with their checksums.
+        'search:deep:pulsar-cells': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
+                                     '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3',
+                                     '/lustre/gh/main/phase3/archive_ops/frame_quarantine'),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -384,7 +390,7 @@ class paths(_Section):
     #                           (check_way_back: the configuration does not load otherwise)
     #   'search:deep:pulsar-cells'  the five roots of 'search:deep:epoch': the archive (a new search replaces the archived
     #                           frames of the cells' nights) and the records of the quarantine that takes those frames first
-    #                           (gate G3 refuses without both)                                       enters after its check
+    #                           (gate G3 refuses without both)                                           ENTERED 2026-12-29
     #   10-minute tier
     #   'frames:sublst:epoch'   /lustre/gh/main/phase3/sublst (paths.SUBLST_ROOT: <LST>/<LST>_<night>/ stacks, arm-A residuals,
     #                           <LST>_x2/ wideband, the tree entry, _records/, _plans/) + OPS file
