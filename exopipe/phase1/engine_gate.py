@@ -10,7 +10,7 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
 - The imager's recipe (plan: sky_prior): the second tapered pass, the untapered and the diffuse images and the compact model are there
   like the other hour images, except those that the recipe itself refused and names; the map it started from is the plan's.
 - CLEANs: one that diverged refuses the band-hour, in the imager's record, on a header card (CLDIVERG) or measured here: a residual more
-  than CLEAN_EXCESS times what the dirty image had at that place. The imager has then tried three times. A CLEAN that stopped above
+  than CLEAN_EXCESS times what the dirty image had at that place (untapered images: above 15 deg elevation). The imager has then tried three times. A CLEAN that stopped above
   its threshold or reached a limit is accepted; COMPLETED.json holds the record of every CLEAN, with the peak it left over the noise.
 - Counts: the plan's sets = imaged + skipped + failed, each set in one of the three, and the engine's own counts agree. The rule
   for missing sets of the night plan is applied again, to the sets that were imaged.
@@ -78,6 +78,10 @@ IN_DIFFUSE = re.compile(r'\d+MHz-I-Deep-(Taper2|Diffuse)-')
 KINDS = ('dirty', 'image', 'psf', 'residual')
 TEN_MINUTE_IMAGES = 6
 CLEAN_EXCESS = 3.0                                      # the imager's own limit, above which it calls a CLEAN diverged
+# It is measured above this elevation (deg). An untapered image has the model of the large-scale step subtracted, which rings at the edge
+# of its area where the Galactic plane sets, and the residual holds the opposite pattern: a sound image at 46 MHz had 3.4 at 14 deg. Above
+# 15 deg none of 98 has more than 1.3. Of a tapered image, 2 of 13 CLEANs that diverged are seen only below 15 deg.
+LOWEST, LOWEST_UNTAPERED = 10.0, 15.0
 CLEAN_RECORD = ('diverged', 'stopped', 'niter_reached', 'max_major_reached', 'local_excess', 'mgain', 'nmajor', 'nit')     # always there
 CLEAN_MORE = ('nit_undone', 'residual_over_start', 'failed_at', 'repeats')
 MOST_NAMED = 20                                         # problems written out in REFUSED.json
@@ -215,24 +219,25 @@ def imager_record(folder, plan, problems):
         return {}, None
 
 
-def clean_excess(dirty, residual):
-    """The largest |residual| relative to the largest |dirty| within 1.5 beams, over the pixels within 80 deg of the field center whose
-    residual is above 20 times its noise; 0 without such a pixel. A CLEAN leaves less than there was, except where it diverges. The
-    imager's own measure (ttcalx_imager/clean.py local_excess), made here from the files, but |dirty| counts as no less than the dirty
-    image's own noise: at 13 to 23 MHz that is large-scale emission, more than 10 times the residual's, and a source on a negative
+def clean_excess(dirty, residual, lowest=LOWEST):
+    """The largest |residual| relative to the largest |dirty| within 1.5 beams, over the pixels above this elevation (deg) whose residual
+    is above 20 times its noise (that of the sky above 10 deg); 0 without such a pixel. A CLEAN leaves less than there was, except where
+    it diverges. The imager's own measure (ttcalx_imager/clean.py local_excess), made here from the files, but |dirty| counts as no less
+    than the dirty image's own noise: at 13 to 23 MHz that is large-scale emission, more than 10 times the residual's, and a source on a negative
     part of it is almost canceled there (sound images reached 3.1 times without this, 1.8 with it; no diverged CLEAN of 785 measured
     images changed)."""
     from scipy.ndimage import maximum_filter
     (was, header), (left, _) = (jupiter_flag_qa.load_image(p) for p in (dirty, residual))
     scale, n = abs(header['CDELT2']), len(was)
     y, x = (a - n // 2 for a in np.ogrid[:n, :n])
-    near = np.radians(scale) * np.hypot(y, x) <= np.cos(np.radians(10.0))
+    r = np.radians(scale) * np.hypot(y, x)
+    near = r <= np.cos(np.radians(LOWEST))
 
     def noise(a):
         v = a[near & np.isfinite(a) & (a != 0)]
         return 1.4826 * np.median(np.abs(v - np.median(v))) if v.size else 0.0
     least = max(noise(was), 1e-30)
-    high = near & (np.abs(np.nan_to_num(left)) > 20 * noise(left))
+    high = (r <= np.cos(np.radians(lowest))) & (np.abs(np.nan_to_num(left)) > 20 * noise(left))
     left = np.abs(np.nan_to_num(left))
     if not high.any():
         return 0.0
@@ -266,13 +271,13 @@ def check_cleans(plan, summary, hour, ten, problems):
     pairs.update({f'I-Taper-10min at {t}': (p, ten['I', 'residual'].get(t)) for t, p in ten['I', 'dirty'].items()})
     pairs = {k: p for k, p in pairs.items() if all(p)}
 
-    def measure(pair):
+    def measure(name):
         try:
-            return clean_excess(*pair)
+            return clean_excess(*pairs[name], LOWEST_UNTAPERED if name in UNTAPERED else LOWEST)
         except Exception as e:                           # whatever a broken file makes astropy or numpy raise
             return e
     with concurrent.futures.ThreadPoolExecutor(THREADS) as pool:
-        excess = dict(zip(pairs, pool.map(measure, pairs.values())))
+        excess = dict(zip(pairs, pool.map(measure, pairs)))
     for name, x in excess.items():
         if isinstance(x, Exception):
             if any(os.path.basename(p) in q for p in pairs[name] for q in problems.files):

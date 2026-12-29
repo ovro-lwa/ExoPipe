@@ -316,6 +316,13 @@ def test_the_excess_of_a_clean(tmp_path, monkeypatch, factor, at, fine, want):
     assert abs(EG.clean_excess(*excess_images(str(tmp_path), factor, at, **fine)) - want) < 0.05
 
 
+@pytest.mark.parametrize('lowest, want', [(EG.LOWEST, 3.2), (EG.LOWEST_UNTAPERED, 0.0)])
+def test_the_excess_counts_above_an_elevation(tmp_path, monkeypatch, lowest, want):
+    """The residual is 374 pixels from the center, at 12 deg; 15 deg is at 369"""
+    monkeypatch.setattr(jupiter_flag_qa, 'load_image', lambda p: (fits.getdata(p, memmap=False), fits.getheader(p)))
+    assert abs(EG.clean_excess(*excess_images(str(tmp_path), 3.2, (512, 134), **FINE), lowest) - want) < 0.1
+
+
 @pytest.mark.parametrize('structure, want', [(0.0, 60.0), (10.0, 60.0 / 14.8)])
 def test_a_source_that_large_scale_emission_cancels_is_no_diverged_clean(tmp_path, monkeypatch, structure, want):
     """The dirty image has almost nothing where the residual has 60: compared with the emission (blocks of +-10, noise about 14.8) it is not much"""
@@ -333,10 +340,11 @@ def test_a_source_that_large_scale_emission_cancels_is_no_diverged_clean(tmp_pat
 def test_a_residual_above_the_dirty_image_refuses(bench, monkeypatch):
     """Whatever the imager says of it; but not in a diffuse image"""
     asked = []
-    monkeypatch.setattr(EG, 'clean_excess', lambda d, r: asked.append((d, r)) or (3.1 if '10min' in d and bench.stamps[2] in d else 2.9))
+    monkeypatch.setattr(EG, 'clean_excess', lambda d, r, lowest: asked.append((d, r, lowest)) or (3.1 if '10min' in d and bench.stamps[2] in d else 2.9))
     assert bench.gate() == REFUSED
     assert f'I-Taper-10min at {bench.stamps[2]}: the CLEAN left 3.1 times what the dirty image had' in bench.archive('REFUSED.json')['reason']
-    assert len(asked) == 12 and all(r == d.replace('-dirty', '-residual') and 'Diffuse' not in d for d, r in asked)
+    assert len(asked) == 12 and all(r == d.replace('-dirty', '-residual') and 'Diffuse' not in d and lowest == (15 if 'NoTaper' in d else 10)
+                                   for d, r, lowest in asked)
 
 
 def test_images_that_cannot_be_compared_are_no_sound_images(bench):
