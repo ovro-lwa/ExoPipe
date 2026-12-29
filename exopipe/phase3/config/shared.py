@@ -922,7 +922,8 @@ class runner(_Section):
     # DECISION-20261114-PR21-ADMIT-STEPS-NOT-IN-EPOCH-CHAIN-YET). A step's exit 2 whose refused units all name their cell, with
     # nothing refused before or outside a unit, is recorded per cell (cell, unit, refusal code, reason) and the chain goes on
     # for the hour's other cells; every later step's units of a refused cell are refused without being opened (core/record.py,
-    # code UPSTREAM-REFUSED). The item then ends 'cells-refused' ("COMPLETE with N refused cells (...)"), never done. Any
+    # code UPSTREAM-REFUSED; what the admission of the night's one-hour images refuses is no refusal for the 10-second, 1-minute and
+    # 10-minute steps, runner.upstream_of). The item then ends 'cells-refused' ("COMPLETE with N refused cells (...)"), never done. Any
     # other refusal and every error stop the item as in the other chains.
     CELL_REFUSAL_CHAINS = ('epoch',)
     # Chains in which a step not yet allowed to write production does not stop the item (core/runner.py NOT_ALLOWED). Before
