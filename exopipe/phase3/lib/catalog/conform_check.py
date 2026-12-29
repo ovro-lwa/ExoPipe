@@ -1159,13 +1159,14 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
 # ---------------------------------------------------------------------------------------------------------------------
 
 def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_record=None, pulsar_removed=None,
-          left_out=None, served=None, served_why='no served run given'):
+          left_out=None, served=None, served_why='no served run given', night=None):
     """The check (module docstring). Returns its counts; REFUSES (exit 2) on any finding. ``pulsar_record`` /
     ``pulsar_removed``: the pulsar stage's recorded copies (the chain passes them; default <catalog dir>/PULSAR_*).
     ``left_out``: a night pass's LEFT_OUT_ATTEMPTS (read_left_out) - every published attempt of the hour is judged,
     viewed or left out: a left-out attempt's refusal rows of the night as a viewed attempt's (judge_refusals; its rules
     record as every attempt's). ``served``: the served run directory whose state JUDGE_AGAIN_REPORT gives each removal
-    (with_served; the chain's served_run), or None with ``served_why``."""
+    (with_served; the chain's served_run), or None with ``served_why``. ``night``: the date of a night pass, whose frame beam
+    tables hold that night's frames alone (the grouping refuses a frame that the frozen pass's tables hold)."""
     D = _deps()
     G, PCT, excluded = D['G'], D['PCT'], D['excluded']
     c, sd = CFG.catalog_conform, CFG.search_detect
@@ -1536,7 +1537,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                                              lambda led, pos: restored_row(cols, led, dict(led, ra=pos[0], dec=pos[1]), MT.TAG))
     fkeys |= {(r['stokes'], r['lst'], r['band'], r['date']) for r in back}
     RR.frame_times(U, fkeys)
-    BR, BM = RR.frame_beam_ratios(U), RR.frame_bmaj(U)
+    BR, BM = RR.frame_beam_ratios(U, night), RR.frame_bmaj(U, night)
     kept, second, judged = [], [], []
     for i, r in enumerate(raw):
         if i in removal:                        # the judge-again's: production's words for its first rule in its order
@@ -1650,13 +1651,14 @@ def served_arg(sv):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     opt = [a for a in argv if a.startswith('--left-out=')]
-    argv = [a for a in argv if not a.startswith('--left-out=')]
-    if not ((len(argv) in (4, 6) and argv[0] == 'pulsars' and not opt)
-            or (len(argv) in (5, 7, 8) and argv[0] == 'check' and len(opt) <= 1)):
+    of = [a[len('--night='):] for a in argv if a.startswith('--night=')]
+    argv = [a for a in argv if not a.startswith(('--left-out=', '--night='))]
+    if not ((len(argv) in (4, 6) and argv[0] == 'pulsars' and not opt + of)
+            or (len(argv) in (5, 7, 8) and argv[0] == 'check' and len(opt) <= 1 and len(of) <= 1)):
         raise SystemExit('usage: conform_check pulsars <run dir> <merged attempts> <label> [<frozen evidence> <night>] | '
                          'check <run dir> <merged attempts> <label> <merged catalogue> [<pulsar record> '
                          '<pulsar removed> [<served run directory> | "none: <why>"]] '
-                         '[--left-out=<a night pass\'s LEFT_OUT_ATTEMPTS>]')
+                         '[--left-out=<a night pass\'s LEFT_OUT_ATTEMPTS>] [--night=<its date>]')
     from exopipe.phase3.core import env
     env.legacy()
     n = apply_forwarded(os.environ.get(OVERRIDES_ENV, ''))
@@ -1668,7 +1670,8 @@ def main(argv=None):
         served, why = served_arg(argv[7] if len(argv) == 8 else 'none: not given')
         check(argv[1], argv[2], argv[3], merged=argv[4], pulsar_record=argv[5] if len(argv) >= 7 else None,
               pulsar_removed=argv[6] if len(argv) >= 7 else None,
-              left_out=opt[0][len('--left-out='):] if opt else None, served=served, served_why=why)
+              left_out=opt[0][len('--left-out='):] if opt else None, served=served, served_why=why,
+              night=of[0] if of else None)
 
 
 if __name__ == '__main__':

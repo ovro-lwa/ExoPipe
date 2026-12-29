@@ -1207,7 +1207,8 @@ class DeepRun:
                     u.meta['served_run'] = sv if served else f'none ({why})'
                     rc, tail, hits = self.call(u, CHECK_MODULE, ['check', self.U, man, self.label, merge_copy,
                                                                  pc[CC.PULSAR_RECORD], pc[CC.PULSAR_REMOVED], sv]
-                                               + ([f'--left-out={left}'] if left else []),
+                                               + ([f'--left-out={left}'] if left else [])
+                                               + ([f'--night={self.night}'] if self.night else []),
                                                self.env(parent_dir=par), self.log, keep=('conform check:', 'REFUSED'),
                                                module=True)
                 rep = os.path.join(self.U, CC.CHECK_REPORT)

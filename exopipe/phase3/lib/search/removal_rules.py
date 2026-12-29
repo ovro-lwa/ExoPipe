@@ -1267,18 +1267,19 @@ def v110_labels(U):
     return vlab
 
 
-def _resid_frames(U, stokes):
-    """[(path, (Stokes, lst, band, date))] of the run's archived search frames of one Stokes."""
+def _resid_frames(U, stokes, night=None):
+    """[(path, (Stokes, lst, band, date))] of the run's archived search frames of one Stokes; ``night``: of that date alone (a
+    night pass links whole attempts, whose other frames are the frozen pass's)."""
     out = []
-    for p in glob.glob(f'{U}/{"vresid" if stokes == "V" else "iresid"}/*/*_{stokes}_redo_resid_*.fits'):
+    for p in glob.glob(f'{U}/{"vresid" if stokes == "V" else "iresid"}/*/{night or ""}*_{stokes}_redo_resid_*.fits'):
         m = _RESID.match(os.path.basename(p))
         if m:
             out.append((p, (stokes, os.path.basename(os.path.dirname(p)).split('_')[0], m.group(2), m.group(1))))
     return out
 
 
-def frame_beam_ratios(U):
-    """{(Stokes, lst, band, date): BMAJ/BMIN} of the run's search frames: frame_beam_ratio.csv, then every frame it lacks
+def frame_beam_ratios(U, night=None):
+    """{(Stokes, lst, band, date): BMAJ/BMIN} of the run's search frames (``night``: _resid_frames): frame_beam_ratio.csv, then every frame it lacks
     (the cache is written again, rounded to 4 places, when any was added)."""
     from astropy.io import fits
     brp = f'{U}/frame_beam_ratio.csv'
@@ -1288,7 +1289,7 @@ def frame_beam_ratios(U):
             BR[(r['stokes'], r['lst'], r['band'], r['date'])] = float(r['ratio'])
     new = []
     for st in ('V', 'I'):
-        for p, k in _resid_frames(U, st):
+        for p, k in _resid_frames(U, st, night):
             if k in BR:
                 continue
             try:
@@ -1303,8 +1304,8 @@ def frame_beam_ratios(U):
     return BR
 
 
-def frame_bmaj(U):
-    """{(Stokes, lst, band, date): BMAJ deg} of the run's search frames (not the PB-corrected ones): frame_beam_bmaj.csv,
+def frame_bmaj(U, night=None):
+    """{(Stokes, lst, band, date): BMAJ deg} of the run's search frames (not the PB-corrected ones; ``night``: _resid_frames): frame_beam_bmaj.csv,
     then every frame it lacks (the cache is replaced, full precision, when any was added)."""
     from astropy.io import fits
     bmp = f'{U}/frame_beam_bmaj.csv'
@@ -1314,7 +1315,7 @@ def frame_bmaj(U):
             BM[(r['stokes'], r['lst'], r['band'], r['date'])] = float(r['bmaj_deg'])
     new = []
     for st in ('V', 'I'):
-        for p, k in _resid_frames(U, st):
+        for p, k in _resid_frames(U, st, night):
             if k[2].startswith('pbcorr') or k in BM:
                 continue
             try:

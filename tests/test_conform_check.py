@@ -2541,6 +2541,23 @@ def left_run(name, edit, night, excluded=(), qa3=None, cli=False, st='I'):
                 sorted((x['stokes'], x['date']) for x in rows))
 
 
+def test_night_beams():
+    """A night pass links whole attempts, whose frames of other nights are in the frozen pass's beam tables already: with
+    --night= the check writes the beams of that night's frames alone; without it, of every frame."""
+    got = {}
+    for night in (None, NIGHTS[4]):
+        r = fresh('night_beams')
+        r.write()
+        CC._deps = deps(r)
+        CC.cell_base = lambda cell, roots_csv=None: r.base
+        stage_record(r)
+        CC.main(['check', r.U, r.man, LABEL, r.merged, os.path.join(r.U, CC.PULSAR_RECORD),
+                 os.path.join(r.U, CC.PULSAR_REMOVED)] + ([f'--night={night}'] if night else []))
+        got[night] = [{x['date'] for x in CC._rows(os.path.join(r.U, n))} for n in ('frame_beam_bmaj.csv', 'frame_beam_ratio.csv')]
+    check('a night pass (--night=): the frame beam tables hold the frames of its night alone; without it every frame',
+          got[NIGHTS[4]] == [{NIGHTS[4]}] * 2 and got[None][0] == got[None][1] and len(got[None][0]) > 1, got)
+
+
 def test_left_out():
     night = NIGHTS[4]
     left = '2024-12-24'                     # a night of the cell no attempt searched (left out as excluded)
@@ -2708,6 +2725,7 @@ def main():
         test_pulsar_stage()
         test_pulsar_stage_per_epoch()
         test_adopted()
+        test_night_beams()
         test_left_out()
         test_judge_again()
         test_v_size_limits()
