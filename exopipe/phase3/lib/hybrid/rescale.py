@@ -117,7 +117,11 @@ def stacks(dst, out, cell):
         finish(rec, number, field, old, v, part)
         th = fits.getheader(f'{new}/I_deep_{VARIANT[t][0]}_{band}.fits')
         if not os.path.exists(f'{old}/{t}_stack.json'):
-            done.append(f'{t}: no kept residual stack')
+            why = refusal(cell, t)
+            os.makedirs(f'{out}/_records/hybrid', exist_ok=True)
+            with open(f'{out}/_records/hybrid/stack.{cell}_{v}.json', 'w') as f:      # master.stack_refused reads it: no CLEAN residual
+                json.dump(dict(status='done', refused_items=[dict(path=os.path.abspath(f'{here}/{t}_residual_stack.fits'), reason=why, gate='HG5')]), f, indent=1)
+            done.append(f'{t}: refused in the kept run, no CLEAN residual')
             continue
         with open(f'{old}/{t}_stack.json') as f:
             rec = json.load(f)
@@ -128,6 +132,17 @@ def stacks(dst, out, cell):
         finish(rec, number, field, old, t, part)
     os.rename(part, here)
     return f'{cell}: number {number}' + (', new dewarp' if field is not None else '') + ''.join(f'; {x}' for x in done)
+
+
+def refusal(cell, t):
+    """Why the kept run has no residual stack of this unit: its stack fleet's row (the rebuild test's refusal, Gregg 2026-10-31)."""
+    from exopipe.phase3.config import CFG
+    for p in sorted(glob.glob(f'{CFG.hybrid.WORK_ROOT}/Run_20261031_*/fleet_stack_*.csv'), reverse=True):
+        with open(p) as f:
+            hit = [r for r in csv.reader(f) if r and r[0] == f'{cell}_{t}' and 'test_stack_rebuild FAILED' in r[-1]]
+        if hit:
+            return f'{hit[-1][-1][:600]} ({p})'
+    raise Refused(f'{cell} {t}: no kept residual stack and no recorded refusal; REFUSING')
 
 
 def finish(rec, number, field, old, v, part):
