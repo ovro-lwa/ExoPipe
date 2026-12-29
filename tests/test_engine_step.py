@@ -133,7 +133,7 @@ class Bench(Site):
     def left_on_the_node(self):
         return [n for root in (self.work, self.shm) if os.path.isdir(root) for n in os.listdir(root) if n not in ('.lock', '.loading', 'cupy_cache')]
 
-    def plain_archived_sets(self, n=3, flag_bytes=96):
+    def plain_archived_sets(self, n=4, flag_bytes=96):
         """n archived sets as folders with their real-time flags"""
         self.mp.setattr(ES, 'FLAGMETA_BYTES', 96)
         for p in self.sets(SB, n, channels=48):
@@ -164,7 +164,7 @@ def test_an_attempt_end_to_end(bench):
     prov = json.loads(made.pop('provenance.json'))
     assert set(json.loads(made.pop(f'QA/{SB}-summary.json'))) == {'products', 'recipe'}        # the imager's record, the stand-in's own
     assert made == {k: v for k, v in tree(bench.source).items() if 'pbcorr' not in k}
-    assert prov['peel']['residual_guard'] is True and prov['peel']['guard_uvmask'] is True and prov['bad_antennas'] == '10,33'
+    assert prov['peel']['residual_guard'] is True and prov['peel']['guard_uvmask'] is True and prov['bad_antennas'] == '10,33,40'
     assert open(os.path.join(out, 'manifest.txt')).read().split() == files
     assert os.listdir(os.path.join(bench.images, LST, DATE, RUN, SB)) == ['ATTEMPT.json']      # the gate does the rest
     first = out
@@ -185,7 +185,7 @@ def test_the_configuration_is_the_plan_s(bench):
         old, new = (dict(leaves(yaml.safe_load(open(f'{d}/{name}.yaml')))) for d in (template, folder))
         assert [k for k in old if k in new and new[k] == old[k]] == []           # every value there is wrong on purpose
     assert (p['date'], p['lst_hours'], p['bands'], p['run_label'], p['output_root']) == (DATE, [1], [41], RUN, '/o')
-    assert (p['chanbin'], p['batch_size'], p['max_retries'], p['cal']['badants']) == (4, 300, 0, '10,33')
+    assert (p['chanbin'], p['batch_size'], p['max_retries'], p['cal']['badants']) == (4, 300, 0, '10,33,40')
     assert (p['cal']['bp'], p['cal']['xy']) == (bench.tables['bp'], bench.tables['xy'])
     want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
             'save_solutions': 'sky,rfi', 'ground_term_store': ''}
@@ -388,14 +388,14 @@ def test_plain_sets_are_staged_by_checked_copy(bench, monkeypatch):
     for f in map(EN.night_plan.flagmeta_path, files):                            # the real-time flags beside their set
         with open(f, 'rb') as h:
             want[os.path.basename(f)] = h.read()
-    assert len(files) == 3 and len(want) == 9 and tree(copy) == want
+    assert len(files) == 4 and len(want) == 12 and tree(copy) == want
     copies = [p for p in dropped if p.startswith(os.path.realpath(bench.work))]
-    assert len(dropped) == 18 and len(copies) == 9 and set(copies) <= set(synced)              # neither copy nor original is kept
+    assert len(dropped) == 24 and len(copies) == 12 and set(copies) <= set(synced)              # neither copy nor original is kept
     listed = open(os.path.join(bench.attempt()[0], 'engine.log')).read().split()
     assert [os.path.basename(p) for p in listed] == [os.path.basename(f) for f in files] and all(p.startswith(bench.work) for p in listed)
     usage = shutil.disk_usage(bench.tmp)
     monkeypatch.setattr(shutil, 'disk_usage', lambda p: usage._replace(free=10))
-    assert bench.run() == 1 and 'GB needed for 3 sets' in bench.attempt()[1]['error']
+    assert bench.run() == 1 and 'GB needed for 4 sets' in bench.attempt()[1]['error']
 
 
 def test_folders_of_killed_attempts_are_removed(bench):

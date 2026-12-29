@@ -303,7 +303,7 @@ def lookup_bad_antennas(obs_mjd, name, logger):
     minus requested) and the bad correlator numbers. Raises MncLookupFailed, naming the cause, when the helper or its interpreter
     (mnc_python) is missing, when the helper cannot be run, runs past MNC_HELPER_TIMEOUT_S, exits with an error (it does when an
     antenna name cannot be mapped to a correlator) or prints no valid JSON record (a matched MJD that is not a finite number, a
-    correlator that is not an integer). Used by phase1/antenna_check.py, once per hour."""
+    correlator that is not an integer). Used by phase1/antenna_check.py."""
     # Repo tools/ location (R-GC9, Gregg 2026-08-13): missing callee = hard
     # refusal, never a silent skip.
     _repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

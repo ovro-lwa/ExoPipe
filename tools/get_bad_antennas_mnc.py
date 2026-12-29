@@ -1,5 +1,5 @@
 # get_bad_antennas_mnc.py
-# Helper script of pipeline_utils.run_antenna_flagging, run with the interpreter PYTHON['mnc'] of the site file: an environment
+# Helper script of pipeline_utils.lookup_bad_antennas, run with the interpreter PYTHON['mnc'] of the site file: an environment
 # that has mnc and lwa_antpos and reaches the antenna-health store (etcd).
 import argparse
 import json

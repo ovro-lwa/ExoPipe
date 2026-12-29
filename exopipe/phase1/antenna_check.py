@@ -6,15 +6,18 @@ without one the hour is refused; (3) a record that lists more than 90 antennas c
 them, otherwise the one before it is taken. The store gives the last record before a time.
 
 The check reads six sets: two times of the hour in each of three subbands (more times where fewer subbands have sets). In a set an
-antenna is bad when, in either feed, its power (autocorrelation) or the mean amplitude of its products with the other antennas lies
-outside 0.3 to 3.3 of the array's median. It is bad for the hour when it is bad in at least half of the sets that hold its data, or
-when none does. Data are missing where they are exactly zero (a recorder's loss, an antenna without a correlator input): a set lacking
+antenna is bad when, in either feed, its power (autocorrelation) or the signal it has in common with the other antennas lies outside
+0.3 to 3.3 of the array's median. The common signal is the amplitude of its products with them (median over them) without the noise:
+of a faint sky the noise is the larger part, and hid receivers that have power but see no sky. It is bad for the hour when it is bad
+in at least half of the sets that hold its data, or when none does. Data are missing where they are exactly zero (a recorder's loss, an antenna without a correlator input): a set lacking
 more than half of an antenna's data says nothing about it, and one that says nothing about half of the antennas is replaced by
 another. Raw sets are averaged over 4 channels first, as archived ones are.
 
 The levels are relative, so an array that sees nothing at all looks healthy. In such a set the typical pair of antennas has no common
 signal, only the noise that the bandwidth and the integration time leave: then every antenna is bad in it. An hour in which more than
-half of the antennas are bad in at least half of the sets is refused.
+half of the antennas are bad in at least half of the sets is refused; fewer such sets have no vote. With the front ends off the
+recorded data show this at 50 MHz (1.2 times the noise; the faintest sky 1.8, and 1.5 with 100 antennas dead) but not at 82 MHz (2.4
+to 5.0), where something else is common to the antennas; no such data exist at other frequencies.
 
 Measured on 31 nights, 2026-10-07 to 11-16, and on the front-ends-off recording of 2026-12-27:
 /lustre/gh/main/phase3/refactor_analysis/antenna_fallback_20261229/RESULT.md.
@@ -28,6 +31,7 @@ import os
 import shutil
 import sys
 import tempfile
+import warnings
 
 import numpy as np
 
@@ -50,8 +54,8 @@ LONG_LIST, CONFIRMED = 90, 0.5   # a longer record needs this share of its anten
 
 
 def read_levels(path, scratch=None):
-    """{'power', 'cross', 'lost'}, arrays (antenna, feed), and 'pair', the median of the correlation coefficient over pairs of
-    antennas and channels in units of pure noise, of one set (X.ms or X.ms.tar)."""
+    """{'power', 'cross', 'lost'}, arrays (antenna, feed), and 'pair', the correlation coefficient of the typical antenna with its
+    typical partner in units of pure noise, of one set (X.ms or X.ms.tar)."""
     from casacore.tables import table
     from exopipe._safe_copy import checked_untar
     tmp = tempfile.mkdtemp(prefix='antenna_check_', dir=scratch)
@@ -75,26 +79,28 @@ def levels(a1, a2, data, samples):
         raise ValueError(f'{data.shape[1]} channels, not a multiple of {CHANNELS}')
     n = int(max(a1.max(), a2.max())) + 1
     lost = (data == 0) | ~np.isfinite(data)
-    data = np.where(lost, 0, data)
-    there = 1 - lost.mean(axis=1)                    # (row, feed): the share of the channels with data
+    size = np.abs(np.where(lost, 0, data).reshape(len(data), CHANNELS, -1, 2).mean(axis=2))         # (row, channel, feed)
+    there, seen = 1 - lost.mean(axis=1), size > 0                                                  # there: (row, feed)
     own = a1 == a2
-    power, share = np.zeros((n, 2)), np.ones((n, 2))
-    auto = np.ma.median(np.ma.array(np.abs(data[own]), mask=lost[own]), axis=1)
-    power[a1[own]], share[a1[own]] = np.ma.filled(auto, 0), 1 - there[own]
-    i, j, pairs, there = a1[~own], a2[~own], data[~own], there[~own]
-    size = np.abs(pairs.reshape(len(pairs), CHANNELS, -1, 2).mean(axis=2))       # (pair, channel, feed)
-    amp = size.mean(axis=1)
+    auto, share = np.full((n, CHANNELS, 2), np.nan), np.ones((n, 2))
+    auto[a1[own]], share[a1[own]] = np.where(seen[own], size[own], np.nan), 1 - there[own]
+    i, j, size, there = a1[~own], a2[~own], np.where(seen[~own], size[~own], np.nan), there[~own]
 
     def of_antenna(v):
-        return np.stack([np.bincount(i, v[:, k], n) + np.bincount(j, v[:, k], n) for k in (0, 1)], axis=1)
-    held = of_antenna(there)
-    cross = of_antenna(amp) / np.maximum(held, 1e-9)
-    share = np.maximum(share, 1 - held / (n - 1))
-    scale = np.sqrt(power[i] * power[j])[:, None]
-    seen = (size > 0) & (scale > 0)
-    noise = np.sqrt(np.log(2) / samples)          # median amplitude of the correlation coefficient of two independent noises
-    typical = np.median((size / np.maximum(scale, 1e-300))[seen]) / noise if seen.any() else 0.0
-    return {'power': power, 'cross': cross, 'lost': share, 'pair': float(typical)}
+        """the pairs' values (pair, feed) as (antenna, other antenna, feed)"""
+        full = np.full((n, n, 2), np.nan)
+        full[i, j] = full[j, i] = v
+        return full
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)                                            # antennas and pairs without data
+        noise2 = auto[i] * auto[j] / samples                                                       # mean square of a product of two pure noises
+        common2 = np.nanmean(size ** 2 - noise2, axis=1)
+        ratio = np.nanmedian(size / np.sqrt(noise2 * np.log(2)), axis=1)                           # log 2: the median of |noise|^2
+        cross = np.sqrt(np.maximum(np.nanmedian(of_antenna(common2), axis=1), 0))
+        typical = np.nanmedian(np.nanmedian(of_antenna(ratio), axis=1))                            # over its own pairs, then antennas
+        power = np.nanmedian(auto, axis=1)
+    share = np.maximum(share, 1 - np.nansum(of_antenna(there), axis=1) / (n - 1))
+    return {'power': np.nan_to_num(power), 'cross': np.nan_to_num(cross), 'lost': share, 'pair': float(np.nan_to_num(typical))}
 
 
 def bad_in_set(lev):
@@ -135,6 +141,8 @@ def check_sets(paths, logger, scratch=None):
             b = bad_in_set(lev)
             if np.isnan(b).mean() >= 0.5:
                 raise ValueError(f'no data of {int(np.isnan(b).sum())} of {len(b)} antennas')
+            if bad and len(b) != len(bad[0]):
+                raise ValueError(f'{len(b)} antennas, the sets before it have {len(bad[0])}')
             bad.append(b)
             rows.append({'set': os.path.basename(path), 'bad': int(np.nansum(b)), 'without_data': int(np.isnan(b).sum()),
                          'pair_over_noise': round(lev['pair'], 2)})
@@ -143,13 +151,11 @@ def check_sets(paths, logger, scratch=None):
             rows.append({'set': os.path.basename(path), 'error': f'{type(e).__name__}: {e}'})
     if len(bad) < MIN_SETS:
         raise SubbandRefusal(f'the antennas cannot be checked: {len(bad)} sets of the hour can be used, {MIN_SETS} are needed: {rows}', step=STEP)
-    if len({len(b) for b in bad}) != 1:
-        raise SubbandRefusal(f'the antennas cannot be checked: the sets have {sorted({len(b) for b in bad})} antennas', step=STEP)
-    blind = sum(bool(np.nanmean(b) > 0.5) for b in bad)
+    votes = np.array([b for b in bad if np.nanmean(b) <= 0.5])
+    blind = len(bad) - len(votes)
     if 2 * blind >= len(bad):
         raise SubbandRefusal(f'more than half of the antennas are bad in {blind} of {len(bad)} sets, or the array sees nothing in them: {rows}',
                              step=STEP)
-    votes = np.array(bad)
     held = (~np.isnan(votes)).sum(axis=0)
     out = 2 * np.nansum(votes, axis=0) >= held       # also where no set holds its data
     return {'bad_correlator_numbers': [int(a) for a in np.flatnonzero(out)], 'sets': rows}
@@ -190,7 +196,7 @@ def hour_antennas(start, end, name, logger, input_dir=None, scratch=None):
     files = {}
     for sb in SUBBANDS:
         files[sb] = find_archive_files_for_subband(start, end, sb, logger, input_dir=input_dir)
-        if sum(map(bool, files.values())) == 3:
+        if sum(map(bool, files.values())) >= 3 and len(choose_sets(files)) == 2 * SETS:      # enough, spare ones included
             break
     middle = start + (end - start) / 2
     return bad_antennas((middle - datetime.datetime(1858, 11, 17)).total_seconds() / 86400.0, name, files, logger, scratch)
