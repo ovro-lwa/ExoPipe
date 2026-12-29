@@ -36,6 +36,7 @@ from exopipe.phase3.core.record import Refusal                       # noqa: E40
 from exopipe.phase3.lib.masters import coadd as co                   # noqa: E402
 from exopipe.phase3.lib.masters import input_resolver as IR          # noqa: E402
 
+CFG.masters_build.V_XY_CURVE = 'fixed'          # the X-Y calibration of the test's nights, whose images have no card XYCURVE
 T = '/tmp/exopipe3_tests_masters_b03'
 FAILS, N = [], [0]
 CANDIDATES_I = [f'{sb}-I-{tp}-3600s-Robust-{r}-image{sfx}.fits'

@@ -44,6 +44,7 @@ def image(path, curve=None, value=1.0, **cards):
 @pytest.fixture
 def cfg(tmp_path):
     CFG.authorize([], out=str(tmp_path))
+    CFG.set('masters_build.V_XY_CURVE', 'fixed')          # whatever v2 runs with
     yield CFG
     CFG.reset()
 
@@ -64,7 +65,7 @@ def cell(cfg, tmp_path):
         s.clear()
     IR.install(co, 'core.inputs', 'same-state')
     yield sd, str(out / '05h_23MHz')
-    cfg.reset()
+    cfg.set('masters_build.V_XY_CURVE', 'fixed')
     IR.install(co, 'coadd-finders', 'survey-image-flow')
     co._update_workdir(os.environ.get('P3_COADD_ROOT') or str(tmp_path))
 

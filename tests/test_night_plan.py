@@ -327,6 +327,7 @@ def test_what_every_subband_shares_refuses_the_hour(site, monkeypatch, case):
         site.model_time = 'middle'
     elif case == 'engine not pinned':
         kw['engine'] = 'gsi'
+        monkeypatch.setattr(ES, 'GSI_COMMIT', None)
     elif case == 'guard off':
         monkeypatch.setitem(ES.PEEL, 'guard_uvmask', False)
     elif case == 'zeros not flagged':
@@ -693,6 +694,7 @@ def test_program_exit_status(site):
     assert NP.main(args + ['--run_label', 'A', '--engine', 'standin', '--work_root', site.out + '/work']) == 0
     assert site.scratch == site.out + '/work' and os.path.isdir(site.scratch)
     assert NP.main(args + ['--run_label', 'A', '--engine', 'standin']) == 3      # the plan exists
+    site.mp.setattr(ES, 'GSI_COMMIT', None)
     assert NP.main(args + ['--run_label', 'B']) == 3                             # the real engine is not pinned
     k = args.index('--cal_record')
     with pytest.raises(SystemExit):                                              # no table without a record
