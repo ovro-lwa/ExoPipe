@@ -17,16 +17,19 @@ resampling of the hour images, wideband formation, noise cards. Checked:
   4. the second tapered CLEAN and the model that Phase 1 keeps in the folder are not taken into Phase 2;
   5. a subband without one diffuse image blocks that diffuse product of its band and Full, each named in
      QA/wideband_not_formed.csv, and nothing else; a night without the folder has no such row;
-  6. every name made is read back by core/products (taper Diffuse, the signed Robust value).
+  6. every name made is read back by core/products (taper Diffuse, the signed Robust value);
+  7. the cards that say at which frequencies an image has data stay with it, and are on no stack of several subbands.
 Data-free: bdsf, h5py and the casa modules stubbed where absent, the beam a constant; everything under pytest's tmp_path.
 """
 import ast
+import collections
 import csv
 import glob
 import logging
 import os
 import sys
 import types
+import zlib
 
 import numpy as np
 import pytest
@@ -46,6 +49,7 @@ from astropy.time import Time, TimeDelta                             # noqa: E40
 from astropy.wcs import WCS                                          # noqa: E402
 from exopipe.common import phase2_config as cfg                      # noqa: E402
 from exopipe.common import validate_fits_headers as VH               # noqa: E402
+from exopipe.common import xy_curve                                  # noqa: E402
 from exopipe.common.imaged_subbands import IMAGED_SUBBANDS           # noqa: E402
 from exopipe.phase2 import cascade_dewarp as CD                      # noqa: E402
 from exopipe.phase2 import hourly_resample as HR                      # noqa: E402
@@ -70,6 +74,12 @@ DIFFUSE = {'Robust-0': 10.0, 'Robust-0.75': 20.0, 'Robust+0.75': 30.0}
 NOT_TAKEN = ('I-Deep-Taper2-Robust-0.75-image', 'I-Deep-Taper2-Robust-0-image', 'I-Deep-Diffuse-compact-model')
 
 
+def _data_cards(sb, path):
+    """The frequencies that the image has data at, as Phase 1's gate writes them: another number in every hour or 10-minute image"""
+    k = zlib.crc32(os.path.basename(path).encode()) % 1000003
+    return list(zip(xy_curve.BAND_CARDS, (cfg.SUBBAND_FREQ_HZ[sb]['center'] - 1e6 - k, cfg.SUBBAND_FREQ_HZ[sb]['center'] + 1e6 + k, 1e3 * k + 0.5, k)))
+
+
 def _write(path, level, seed, start, sb):
     h = fits.Header()
     for k, v in (('CTYPE1', 'RA---SIN'), ('CRVAL1', 112.5), ('CRPIX1', N / 2 + 1), ('CDELT1', -2.0),
@@ -78,7 +88,7 @@ def _write(path, level, seed, start, sb):
                  ('CDELT3', cfg.SUBBAND_FREQ_HZ[sb]['bw']),
                  ('CUNIT1', 'deg'), ('CUNIT2', 'deg'), ('CUNIT3', 'Hz'),
                  ('BUNIT', 'JY/BEAM'), ('BMAJ', 5.0), ('BMIN', 4.0), ('BPA', 10.0), ('EQUINOX', 2000.0),
-                 ('DATE-OBS', start.isot)):
+                 ('DATE-OBS', start.isot), *_data_cards(sb, path)):
         h[k] = v
     os.makedirs(os.path.dirname(path), exist_ok=True)
     noise = np.random.default_rng(seed).normal(0, 0.01, (1, N, N))
@@ -222,6 +232,23 @@ def test_names_times_beam_warp_and_noise(nights):
                     assert h.get(HR.CARD) == (HR.METHOD if dw else None)          # 13 MHz too
                     if pb:
                         assert abs((Time(h[PC.BEAM_TIME_KEY]) - Time(PC.middle_time(h))).sec) < 1
+
+
+def test_the_frequencies_with_data_stay_with_their_image(nights):
+    """Beam-corrected, dewarped and resampled copies have the cards of Phase 1's image; a stack of several subbands has none"""
+    w, seen = nights['with'], collections.Counter()
+    phase1 = os.path.join(w.split('/phase2/')[0], 'phase1')
+    for sb in SUBBANDS:
+        cards = {tuple(v for _, v in _data_cards(sb, p)): p for p in glob.glob(f'{phase1}/{sb}/**/*.fits', recursive=True)}
+        for path in glob.glob(f'{w}/{sb}/[IV]/*/*.fits'):
+            h = fits.getheader(path)
+            source = cards[tuple(h[k] for k in xy_curve.BAND_CARDS)]
+            assert os.path.dirname(os.path.relpath(source, phase1)) == os.path.dirname(os.path.relpath(path, w)), path
+            assert abs((Time(h['DATE-OBS']) - Time(fits.getheader(source)['DATE-OBS'])).sec) < 1, path
+            seen[path.split('/')[-2], path.endswith('_dewarped.fits')] += 1
+    assert seen == {(k, d): n * 2 * len(SUBBANDS) for k, n in (('deep', 5), ('10min', 12), ('diffuse', 3)) for d in (True, False)}
+    stacks = [p for band in ('Red', 'Green', 'Blue', 'Full') for p in glob.glob(f'{w}/{band}/**/*.fits', recursive=True)]
+    assert len(stacks) > 30 and not [p for p in stacks if set(xy_curve.BAND_CARDS) & set(fits.getheader(p))]
 
 
 def test_wideband_and_full_stacks(nights):

@@ -1791,24 +1791,6 @@ def send_email_report(run_dir):
             body += f"<li>Min RMS: {df['rms'].min() * 1000:.1f} mJy "
             body += f"(@ {df.loc[df['rms'].idxmin()]['freq']:.0f} MHz)</li>"
             body += "</ul>"
-
-            # Generate thermal noise vs frequency plot
-            try:
-                fig, ax = plt.subplots(figsize=(8, 4))
-                ax.semilogy(df['freq'], df['rms'] * 1000, 'o-', color='#2196F3',
-                            markersize=6, linewidth=1.5)
-                ax.set_xlabel('Frequency (MHz)', fontsize=12)
-                ax.set_ylabel('RMS Noise (mJy/beam)', fontsize=12)
-                ax.set_title('Thermal Noise vs Frequency', fontsize=13)
-                ax.grid(True, alpha=0.3)
-                ax.set_xlim(15, 85)
-                noise_png = os.path.join(run_dir, "Wideband", "thermal_noise.png")
-                plt.tight_layout()
-                plt.savefig(noise_png, dpi=120)
-                plt.close()
-                ATTACHMENT_FILES.append(noise_png)
-            except Exception as e:
-                logger.warning(f"Thermal noise plot failed: {e}")
         except Exception:
             pass
 

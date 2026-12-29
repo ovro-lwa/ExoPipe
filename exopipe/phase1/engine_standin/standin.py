@@ -4,13 +4,15 @@ engine is, reads the same configuration, finds its tables in the same place, and
 same LST hour, night and subband where the engine puts its own: written on the node's disk, then moved with shutil.move. Its
 provenance.json has the engine's fields: what was asked for from the configuration, the counts from the images; it flagged nothing,
 and left no antenna out of Stokes V: the images only get the card that says so. Its record of the imager calls every CLEAN sound; with the
-recipe asked for, the products of it that the source does not have are called refused.
+recipe asked for, the products of it that the source does not have are called refused. Its counts of the visibilities per channel are
+made up: no data in the uppermost eighth of the subband.
 
     standin.py <source: a subband folder of an archived run> <gpu> <config folder> <band> <batch> <manifest>"""
 import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -26,13 +28,28 @@ SOUND = dict(diverged=False, stopped=False, niter_reached=False, max_major_reach
              majors=[{'phase': 2, 'peak': 0.0, 'sigma': 1.0}])
 
 
-def imager_record(out, subband, prior, plan):
+def channels(out, band, rejected):
+    """Writes the counts per channel of the sets that are there; returns what the imager's record says of them: the sets, those left out
+    of the hour's images, and the samples in the hour's and in the 10-minute images"""
+    stamps = sorted(re.search(r'\d{8}_\d{6}', n)[0] for n in os.listdir(os.path.join(out, 'snapshots_clean')))
+    count = [[100 + i + c if c < 42 else 0 for c in range(48)] for i in range(len(stamps))]
+    with open(os.path.join(out, 'QA', '.v3_channels.jsonl'), 'w') as f:
+        for s, n in zip(stamps, count):
+            f.write(json.dumps({'stem': f'{s}_{band}MHz', 'freqs_hz': [int(band) * 1e6 + 1e5 * c for c in range(48)], 'width_hz': 1e5, 'unflagged': n}) + '\n')
+    n = [0 if i in rejected else sum(c) for i, c in enumerate(count)]
+    ends = [k * len(n) // 6 for k in range(7)]
+    return {'qa': [{'stem': f'{s}_{band}MHz'} for s in stamps], 'rejected': rejected}, sum(n), [sum(n[a:b]) for a, b in zip(ends, ends[1:])]
+
+
+def imager_record(out, subband, prior, plan, rejected):
     """The imager's record of the images that are there"""
     def there(folder, name):
         return len(glob.glob(os.path.join(out, 'I', folder, f'{subband}-{glob.escape(name)}-image*')))
     tags = [f'I-Deep-{t}-Robust-{r}' for t in ('Taper', 'NoTaper') for r in ('0', '0.75')]
-    record = {'products': {t: [SOUND] * there('deep', t) for t in tags}}
-    record['products']['I-Taper-10min'] = [SOUND] * len(glob.glob(os.path.join(out, 'I', '10min', '*-image.fits')))
+    sets, hour, ten = channels(out, subband[:-3], rejected)
+    record = dict(sets, products={t: [dict(SOUND, npts=hour)] * there('deep', t) for t in tags})
+    times = sorted(glob.glob(os.path.join(out, 'I', '10min', '*-image.fits')))
+    record['products']['I-Taper-10min'] = [dict(SOUND, npts=n) for n, _ in zip(ten, times)]
     if prior:
         made = [p for p in RECIPE if there('deep', p) or there('diffuse', p)]
         record['recipe'] = {'products': {p: {} for p in made}, 'refused': {p: 'the source of the stand-in has none' for p in RECIPE if p not in made},
@@ -81,12 +98,11 @@ def main(source, gpu, config, band, batch, manifest):
     if prior and not (prior[0] == '--recipe-prior' and os.path.getsize(prior[1])):
         raise SystemExit(f'not a starting map for the recipe: {prior}')
     os.makedirs(os.path.join(out, 'QA'), exist_ok=True)
-    with open(os.path.join(out, 'QA', f'{subband}-summary.json'), 'w') as f:
-        json.dump(imager_record(out, subband, prior, plan), f)
     n = len(os.listdir(os.path.join(out, 'snapshots_clean')))
     skips, rejected = os.path.join(out, 'QA', '.v3_skipped.jsonl'), os.path.join(out, 'QA', 'pilot_qa_rejected.txt')
-    lines = {q: open(q).read().split('\n') if os.path.exists(q) else [] for q in (skips, rejected)}
-    count = {q: sum(bool(x.strip()) and not x.startswith('#') for x in v) for q, v in lines.items()}
+    lines = {q: [x for x in open(q).read().split('\n') if x.strip() and x[0] != '#'] if os.path.exists(q) else [] for q in (skips, rejected)}
+    with open(os.path.join(out, 'QA', f'{subband}-summary.json'), 'w') as f:
+        json.dump(imager_record(out, subband, prior, plan, [int(x.split()[0]) for x in lines[rejected]]), f)
     flags = {k: {'list_sha256': v['list_sha256'] if isinstance(v, dict) else None, 'sets': n}
              for k, v in plan['flags_before_peel'].items() if v}
     solutions = os.path.join(out, 'peeling_solutions')
@@ -101,7 +117,7 @@ def main(source, gpu, config, band, batch, manifest):
                    'bad_antennas': p['cal']['badants'], 'chanbin': p['chanbin'], 'peel': p['peel'], 'gpu': int(gpu),
                    'imaging': p['imaging'], 'software': {'imager': {'source_git': {'commit': plan['engine']['ttcalx_commit']}}},
                    'n_snapshots_clean': n, 'flags_before_peel': flags, 'hour_v_own_mean': {'state': 'off'},
-                   'hour': {'n_records': n, 'n_skipped_inputs': count[skips], 'qa': {'excluded_from_hour': count[rejected]},
+                   'hour': {'n_records': n, 'n_skipped_inputs': len(lines[skips]), 'qa': {'excluded_from_hour': len(lines[rejected])},
                             'cmd': ['stand-in', os.path.join(out, 'I')], 'peel_solutions': solutions,
                             'files': sorted(glob.glob(os.path.join(out, '[IV]', '*', '*.fits')))},
                    'peeling_solutions': solutions,
