@@ -16,6 +16,9 @@ T7 the maps a cell gets (pbcorr_masters.do_cell): I maps without smearing, one V
 T9 a table with a value that is not finite, a band listed twice, a draft or no version refuses; maps of different versions, or
    with and without smearing, are not averaged.
 T10 Full: members on two grids, each with its own beam error; Stokes V after I in one process, and I again after V.
+T11 the readers: which map a product of a cell is divided by follows from the header of the cell's maps; the cleaned V co-add's
+   sibling divides by the Stokes V map.
+T12 the divisor of a peak flux: an old map as it is, a new one times the smearing loss; a missing or different loss map refuses.
 T8 the corrected image: sibling_check passes, the header names the table and says the smearing is not included.
 """
 import os
@@ -105,7 +108,6 @@ def main():
     old = model['50MHz'] * np.nan_to_num(PB.chromatic_gain(h, (N, N), nu, 0.25)[0], nan=1.0) * np.exp(-0.001 * PB._grid_theta_deg(h, (N, N))[0])
     check('T1 three factors unchanged', np.allclose(pb[up], old[up], rtol=1e-5) and meta['chromatic'] == PB.CHROM_VERSION)
     check('T1 no V beam without a table', refuses(lambda: get('50MHz', stokes='V')))
-    check('T1 names', PB.deep_pb_name('Red', 'R0', 'V') == 'PB_deep_Red.fits')
 
     PB.EMPIRICAL_TABLE = table('good.csv')
     pb, meta = get('50MHz')
@@ -165,6 +167,26 @@ def main():
         ph = fits.getheader(f'{cf}/{old[1]}')
         c = PB.smearing_in_map(ph, (N, N), '50MHz')
         check(f'T7 {"new" if emp else "old"} smearing in the map', bool(np.all(c == 1)) if emp else np.allclose(c[up], PB.chromatic_gain(ph, (N, N), nu, 0.2)[0][up]))
+        import shutil
+        from exopipe.phase3.lib.masters import vclean_masters as VC
+        tag, vmap = ('new', 'PB_deep_V_50MHz.fits') if emp else ('old', old[0])
+        PB.EMPIRICAL_TABLE = ''                 # the readers go by the maps in the cell, not by the environment
+        check(f'T11 {tag} names of the cell', sorted(PB.cell_pb_names(cf, '50MHz')) == want_names)
+        check(f'T11 {tag} map of each product', [os.path.basename(PB.cell_pb(cf, '50MHz', r, k)) for r, k in (('R0', 'I'), (-0.75, 'I'), ('R0', 'V'))] == [old[0], old[1], vmap])
+        shutil.copy(f'{cf}/V_deep_Taper_R0_50MHz.fits', f'{cf}/V_deep_Taper_R0_clean_50MHz.fits')
+        VC.write_vclean_sibling(cf, '50MHz')
+        ok, why = PB.sibling_check(f'{cf}/V_deep_Taper_R0_clean_pbcorr_50MHz.fits', f'{cf}/V_deep_Taper_R0_clean_50MHz.fits', fits.getdata(f'{cf}/{vmap}'))
+        check(f'T11 {tag} cleaned V divided by {vmap}', ok, why)
+        data = {f: fits.getdata(f'{cf}/{f}').astype(float) for f in want_names}
+        for f, k in ((old[0], 'PB_peak_50MHz.fits'), (old[1], 'PB_peak_R075_50MHz.fits'), (vmap, 'PB_peak_50MHz.fits')):
+            check(f'T12 {tag} divisor of a peak, {f}', np.allclose(PB.peak_beam(f'{cf}/{f}'), data[f] * (data[k] if emp else 1), equal_nan=True))
+        PB.EMPIRICAL_TABLE = emp
+        if emp:
+            with fits.open(f'{cf}/PB_peak_50MHz.fits', mode='update') as hd:
+                hd[0].header['PBRESID'] = 'other'
+            check('T12 a loss map of another version refuses', refuses(lambda: PB.peak_beam(f'{cf}/{vmap}')))
+            os.remove(f'{cf}/PB_peak_50MHz.fits')
+            check('T12 a missing loss map refuses', refuses(lambda: PB.peak_beam(f'{cf}/{old[0]}')))
     check('T7 V map differs from the I map', np.allclose(fits.getdata(f'{cf}/PB_deep_V_50MHz.fits')[up], 0.9 * fits.getdata(f'{cf}/{old[0]}')[up], rtol=1e-5))
 
     PB.EMPIRICAL_TABLE = table('noblur.csv', blur='')

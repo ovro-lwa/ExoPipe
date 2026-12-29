@@ -200,15 +200,17 @@ def load_samples():
 _pb_cache = {}
 
 
-def pb_at(lst, scope, ra, dec):
+def pb_at(lst, scope, ra, dec, stokes='I'):
+    """The divisor of a peak flux of the cell at a position (pb_apply.peak_beam)."""
+    from exopipe.phase3.lib.masters import pb_apply as PB
     from astropy.io import fits
     from astropy.wcs import WCS
-    key = (lst, scope)
+    key = (lst, scope, stokes)
     if key not in _pb_cache:
-        p = f'{COADD_SB}/{lst}_{scope}/coadd_final/PB_deep_{scope}.fits'
+        p = PB.cell_pb(f'{COADD_SB}/{lst}_{scope}/coadd_final', scope, 'R0', stokes)
         _pb_cache[key] = None
         if os.path.exists(p):
-            _pb_cache[key] = (np.squeeze(fits.getdata(p)),
+            _pb_cache[key] = (PB.peak_beam(p),
                               WCS(fits.getheader(p)).celestial)
     ent = _pb_cache[key]
     if ent is None:
@@ -245,7 +247,7 @@ def assemble(stokes, lst_filter):
         r_am = radius_amin(b['scope'])
         sid = id_stubs[mi]['source_id']
         hits = xmatch(b['ra'], b['dec'], r_am, cats)
-        pb = pb_at(b['lst'], b['scope'], b['ra'], b['dec'])
+        pb = pb_at(b['lst'], b['scope'], b['ra'], b['dec'], stokes)
         pbc = max(pb, PB_FLOOR) if np.isfinite(pb) else np.nan
         dates = {rows[i]['date'] for i in mem}
         sbs = sorted({rows[i]['scope'] for i in mem},

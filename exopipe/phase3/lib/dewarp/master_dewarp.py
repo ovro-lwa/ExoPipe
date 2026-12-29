@@ -304,7 +304,7 @@ def _apply(lst, scope, groot, root, screen, row):
         w = resample(d, sx, sy).astype(np.float32).reshape(shp)
         for k, v in cards.items():
             hh[k] = v
-        if os.path.basename(p).startswith('PB_deep'):
+        if os.path.basename(p).startswith(('PB_deep', 'PB_peak')):
             PB.pb_map_header(hh)       # a PB map: no SH* flux-scale cards, BUNIT blank (2026-11-16 ruling)
         hh['HISTORY'] = (f'mdewarp: resampled with the RBF screen measured on I_deep_Taper_R075_{scope} vs {row["ref"]} '
                          f'(stage B of MASTER_SHFLUX_VLSSR_DEWARP_SPEC_20260828; method ruled 2026-10-01; cubic-spline resampling 2026-10-05)')
@@ -313,7 +313,7 @@ def _apply(lst, scope, groot, root, screen, row):
             warped[os.path.basename(p)] = (f'{dst}/{_out_name(p, scope)}', np.squeeze(w).astype(np.float64))
     for p in sibs:
         b = os.path.basename(p); plain = b.replace('_pbcorr_', '_', 1)
-        pbn = f'PB_deep_R075_{scope}.fits' if '_R075_' in b else f'PB_deep_{scope}.fits'
+        pbn = os.path.basename(PB.cell_pb(f'{groot}/coadd_final', scope, 'R075' if '_R075_' in b else 'R0', b[0]))
         if plain not in warped or pbn not in warped:
             raise RuntimeError(f'{b}: no resampled {plain if plain not in warped else pbn} to recompute the sibling from')
         (pl_path, pl), (_, pbm) = warped[plain], warped[pbn]
