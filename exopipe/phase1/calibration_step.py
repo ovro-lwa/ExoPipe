@@ -44,7 +44,7 @@ from exopipe.phase1.engine_step import AttemptFailed, NodeBusy                  
 
 # The calibration that Gregg signed off on 2026-12-29 on condition that the trial passes in the nights of 12-29 and 12-30.
 # PROVISIONAL until it has: then the calibration chat names the commit.
-FASTCAL_COMMIT = '059fdf8e6124e952baed77978f61e3d71156bdd1'
+FASTCAL_COMMIT = 'c73e95d53386c32aa14aceabf8632aa36cba427d'
 SOURCE = os.path.join('fast-calibration', 'src')         # the program's package within its repository
 GPU_PYTHON = '/opt/devel/pipeline/gsi-v5/venv/bin/python'
 AOFLAG_GPU = '/opt/devel/pipeline/fastcal-v1.1/ttcalx/python/ttcalx_imager/src'       # AOFlagger on the GPU, as the daily calibration's;
