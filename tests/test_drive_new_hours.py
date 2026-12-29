@@ -30,7 +30,7 @@ class New(Gpu):
     """Automatic start from the night DATE on: S.now is the clock, S.record_sets writes the recorders' files"""
 
     def __init__(self, name, plan=None, front=None, **kw):
-        super().__init__(name, plan, front=dict({'RAW_FIRST_NIGHT': DATE}, **(front or {})), **kw)
+        super().__init__(name, plan, front=dict({'RAW_FIRST_NIGHT': DATE, 'ENGINE_JOB_S': 1900}, **(front or {})), **kw)
 
     def __enter__(self):
         super().__enter__()

@@ -470,6 +470,7 @@ def test_a_copied_plan_folder_starts_nothing(bench):
 
 
 def test_a_refusal_that_cannot_be_recorded_is_a_failure(bench, monkeypatch):
+    os.makedirs(bench.raw, exist_ok=True)
     bench.plan((SB,))                                                            # no sets: the subband is refused in the plan
     assert bench.run() == REFUSED
     write = exclusions.write_refusal_record
