@@ -3822,7 +3822,8 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
     # PB-MAP HEADER (R-GREGG-20261116-PB-MAPS-SH-CARDS-REMOVE-BUNIT-BLANK-GO): no SH* card, BUNIT blank - refused before
     # anything is copied, so a refusal leaves the archive cell as it was
     from exopipe.phase3.lib.masters import pb_apply as _PBA
-    for f in (f'PB_deep_{fl}.fits', f'PB_deep_R075_{fl}.fits'):
+    pb_names = tuple(_PBA.cell_pb_names(final_dir, fl))
+    for f in pb_names:
         if os.path.exists(f'{final_dir}/{f}'):
             _PBA.refuse_pb_map_header(f'{final_dir}/{f}')
     # aligned epoch images: the '_epoch_' product of subtracted/ = the flux-corrected, master-aligned epoch (CORRECTED
@@ -3889,7 +3890,7 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
             if not name:
                 raise RuntimeError(f"{lst} {fl}: {f} has no PRODNAME - not stamped; REFUSING to archive")
             _atomic_copy(src, f'{cdir}/{name if name.endswith(".fits") else name + ".fits"}'); n += 1
-        elif f in (f'PB_deep_{fl}.fits', f'PB_deep_R075_{fl}.fits') + ARCHIVED_CELL_FILES:   # one PB map per robust (2026-10-01)
+        elif f in pb_names + ARCHIVED_CELL_FILES:   # one PB map per robust (2026-10-01)
             _atomic_copy(src, f'{cdir}/{f}'); n += 1
     loo = f'{final_dir}/loo'
     if os.path.isdir(loo):

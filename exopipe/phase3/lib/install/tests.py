@@ -300,7 +300,7 @@ def ic_t4(path, **ctx):
     for p in sibs:
         b = os.path.basename(p)
         plain = p.replace('_pbcorr_', '_', 1)
-        pbp = os.path.join(fd, f'PB_deep_R075_{scope}.fits' if '_R075_' in b else f'PB_deep_{scope}.fits')
+        pbp = PB.cell_pb(fd, scope, 'R075' if '_R075_' in b else 'R0', b[0])
         if pbp not in pbs:
             pbs[pbp] = np.squeeze(fits.getdata(pbp)).astype(np.float64)
         ok, why = PB.sibling_check(p, plain, pbs[pbp])
@@ -384,7 +384,8 @@ def audit(path, **ctx):
             nm = None
         if nm:
             by_name[nm if nm.endswith('.fits') else nm + '.fits'] = p
-    for f in (f'PB_deep_{scope}.fits', f'PB_deep_R075_{scope}.fits') + Cfp.ARCHIVED_CELL_FILES:
+    from exopipe.phase3.lib.masters.pb_apply import cell_pb_names
+    for f in tuple(cell_pb_names(fd, scope)) + Cfp.ARCHIVED_CELL_FILES:
         by_name[f] = f'{fd}/{f}'
     unknown = [p for p in now if os.path.basename(p) not in by_name]
     sums = SC.md5_many([p for p in now if p not in unknown] + [by_name[os.path.basename(p)] for p in now if p not in unknown])

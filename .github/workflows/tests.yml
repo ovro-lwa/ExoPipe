@@ -310,6 +310,8 @@ jobs:
         run: python tests/test_deep_table_key_clamp.py
       - name: the exact elevation (the function to 1e-6 deg at OVRO_LOC, pressure 0, the pinned IERS-A table per call - sha256, coverage refused, no download, no warning; the four times; the floor exact and the band key on the formula; the engine refuses without the floor's function; every formula call site and latitude literal listed)
         run: python tests/test_elevation_exact.py
+      - name: the empirical primary beam (off without its table) - model x fitted error per member, smearing apart and for peaks only, Stokes V from its own map, refusals, the maps of a cell
+        run: python tests/test_pb_empirical.py
       - name: dewarp MDWSTAT on the leave-one-out masters (the header repair's rule; gate G-R5 refuses a leave-one-out master that is not its parent's or whose MDWARP disagrees, before any write; data bytes unchanged)
         run: python tests/test_dewarp_loo_mdwstat.py
       - name: dewarp gate G-D0b CI pins (each content-test child module's production-equivalent text hashes to its pin; on a change re-run G-D0b on a node and update the pin)

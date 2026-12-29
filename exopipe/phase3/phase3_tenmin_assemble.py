@@ -39,17 +39,19 @@ def radius_amin(scope):
 SBA.radius_amin = radius_amin   # grouping + xmatch use tier-aware radii
 
 
-def pb_at(tier, lst, scope, ra, dec):
+def pb_at(tier, lst, scope, ra, dec, stokes='I'):
+    """The divisor of a peak flux of the cell at a position (pb_apply.peak_beam)."""
+    from exopipe.phase3.lib.masters import pb_apply as PB
     from astropy.io import fits
     from astropy.wcs import WCS
     root = (coadd_root() if tier == 'wb'
             else '/data07/gh/phase3/coadd_sb')
-    key = (lst, scope)
+    key = (lst, scope, stokes)
     if key not in SBA._pb_cache:
-        p = f'{root}/{lst}_{scope}/coadd_final/PB_deep_{scope}.fits'
+        p = PB.cell_pb(f'{root}/{lst}_{scope}/coadd_final', scope, 'R0' if stokes == 'V' else 'R075', stokes)      # the search image's own weighting
         SBA._pb_cache[key] = None
         if os.path.exists(p):
-            SBA._pb_cache[key] = (np.squeeze(fits.getdata(p)),
+            SBA._pb_cache[key] = (PB.peak_beam(p),
                                   WCS(fits.getheader(p)).celestial)
     ent = SBA._pb_cache[key]
     if ent is None:
@@ -121,7 +123,7 @@ def assemble(tier, stokes, lst_filter):
         b = rows[bests[mi]]
         r_am = radius_amin(b['scope'])
         hits = SBA.xmatch(b['ra'], b['dec'], r_am, cats)
-        pb = pb_at(tier, b['lst'], b['scope'], b['ra'], b['dec'])
+        pb = pb_at(tier, b['lst'], b['scope'], b['ra'], b['dec'], stokes)
         pbc = max(pb, PB_FLOOR) if np.isfinite(pb) else np.nan
         dates = {rows[i]['date'] for i in mem}
         nfin = sum(1 for i in mem if rows[i]['final'] == '1')

@@ -183,9 +183,14 @@ class front(_Section):
     # Interpreter of Phase 1, the wideband step and Phase 2; None = the driver's own (sys.executable).
     # Phase 1 runs in pipeline_config.REQUIRED_CONDA_ENV (py38_orca_nkosogor), which has casacore.
     PYTHON = None
-    # The bandpass table has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as ExoPipe V1's
-    # pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start (core/front.py;
-    # `drive add` itself refuses a table that does not exist).
+    # The folder of the calibration's records, calibration_table_<night>.json, one per night, new or archived. GPU route: the record
+    # names the bandpass table (an hour waits until its night has one) and the antennas that stay out of Stokes V. CPU route: an
+    # hour of a night whose record names such antennas, or without a record, is refused. '' until the calibration of v2 runs: every
+    # hour is refused.
+    CAL_RECORDS = ''
+    # The bandpass table of the CPU route has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as
+    # ExoPipe V1's pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start
+    # (core/front.py; `drive add` itself refuses a table that does not exist).
     # The XY-phase table of every night (process_subband --xy_table), as production's
     XY_TABLE = '/lustre/gh/polcal/xyphase_delay_pos_3.8643ns.Xf'
     # Phase 1 flags: the last production ORCA run's flags (/opt/devel/nkosogor/nkosogor/distributed-pipeline
@@ -246,7 +251,7 @@ class front(_Section):
     ENGINE_PROGRAM = ('exopipe/phase1/engine_step.py', '--gate')
     WIDEBAND_PROGRAM = ('exopipe/phase1/post_process_science.py',)
     PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
-    # The GPU route. PLAN_FLAGS: night_plan.py's besides the hour's own, e.g. ('--unusable', '18MHz=no solutions'). ENGINE_FLAGS:
+    # The GPU route. PLAN_FLAGS: night_plan.py's besides the hour's own. ENGINE_FLAGS:
     # the engine's checkouts, ('--gsi', <path>, '--ttcalx', <path>), at the commits that engine_settings.py pins; empty until Gregg
     # has signed off the versions, and the hour is refused until then. ENGINE_WORK_ROOT: on the node's own disk.
     PLAN_FLAGS = ()

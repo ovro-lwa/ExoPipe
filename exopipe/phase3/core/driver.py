@@ -54,7 +54,8 @@ Every pass with --dry-run prints the actions and the sbatch command lines, submi
 THE FRONT END (core/front.py; front.ENABLED). An hour added while it is enabled first runs v2 Phase 1 for each subband, the
 wideband step, Phase 2 with --defer_email on node-local /fast and the copy-out of its run to the Phase 2 root, each a stage job
 with its own record, resubmission and refusal record (state 'front', a window place of its tier); then it waits for its Phase
-3 chain as above. Its bandpass table is the one `drive add --bp-table` names (none, or one that does not exist: the hour is
+3 chain as above. Its bandpass table is, on the GPU route (front.PHASE1_ROUTE), the one that the calibration record of its night
+names (the hour waits for it); on the CPU route the one `drive add --bp-table` names (none, or one that does not exist: the hour is
 refused; `drive retry --bp-table` names another while Phase 1 has made nothing). An hour added with `drive add --phase1-root`
 (ORCA's Phase 1 output of a production night) enters at the wideband step. The front end and, when it is enabled, discovery
 share one root rule (front.roots: the test roots in the refactor window, the production roots after the cutover); the chain
@@ -1458,6 +1459,7 @@ def start_hour(ps, hours, h):
 
 def submit_waiting(ps, hours):
     """Catch-up windows: per tier (night first), the newest waiting hours up to driver.WINDOW_HOURS in flight."""
+    from exopipe.phase3.core import front
     cfg = _cfg()
     for tier in TIERS:
         cap = int((cfg.driver.WINDOW_HOURS or {}).get(tier, 0))
@@ -1474,8 +1476,8 @@ def submit_waiting(ps, hours):
                 break
             if start_hour(ps, hours, h):
                 inflight += 1
-            elif pinned_node(h):
-                continue                           # it waits for its own node; the hours after it may go elsewhere
+            elif pinned_node(h) or (h.get('waiting_reason') or '').startswith(front.NO_RECORD):
+                continue                           # it waits for its own node or its night's calibration; the hours after it need neither
             else:
                 for w in waiting[i + 1:]:
                     why = f'behind {h["epoch"]} ({h["waiting_reason"]})'

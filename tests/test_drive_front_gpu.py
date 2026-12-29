@@ -1,6 +1,5 @@
 """The GPU route of the driver's front end (exopipe/phase3/core/front.py, front.PHASE1_ROUTE 'gpu'), with the fake Slurm and the
 fake programs of tests/test_drive_front.py: no GPU, no data. Every Slurm job runs the real `exopipe3 drive front-stage`."""
-import datetime
 import json
 import os
 import sys
@@ -10,7 +9,6 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_drive import _cli                                                                        # noqa: E402
 from test_drive_front import DATE, E, FAKE_PHASE, KINDS, SBS, Front, _arg, _pre                      # noqa: E402
-from exopipe.common.exclusions import lst_hour_starts                                                # noqa: E402
 
 E2 = '08h_2026-01-03'
 ONE = {'cpus': 2, 'mem': '1G', 'time': '00:05:00'}
@@ -59,8 +57,8 @@ def test_an_hour_from_its_plan_to_its_chain():
         night = os.path.join(front.hour_dir(E), 'plan', '1', '07h', DATE, spec['run_label'], 'night_plan.json')
         assert plan['status'] == 'done' and plan['night'] == night and plan['planned'] == list(SBS[1:]), plan
         assert plan['reason'] == '18MHz refused: the table has no solutions (fake)', plan
-        assert [_arg(call, a) for a in ('--lst', '--date', '--run_label', '--bp_table', '--xy_table')] == [
-            '07h', DATE, spec['run_label'], S.bp, S.xy] and call['argv'][-3:] == list(SBS) and call['roots']['raw'] == S.raw, call
+        assert [_arg(call, a) for a in ('--lst', '--date', '--run_label', '--cal_record', '--xy_table')] == [
+            '07h', DATE, spec['run_label'], S.record(), S.xy] and call['argv'][-3:] == list(SBS) and call['roots']['raw'] == S.raw, call
         S.tick()                                                                 # then one job per subband, each on a named node
         assert S.where() == {_pre('p1.18MHz'): 'gpuA', _pre('p1.23MHz'): 'gpuB', _pre('p1.27MHz'): 'gpuA'}, S.where()
         o = S.job_of('p1.18MHz')['opts']
@@ -208,20 +206,101 @@ def test_no_subband_runs_before_its_plan():
         assert S.calls() == []
 
 
-def turned(monkeypatch, tmp_path, **change):
-    """One antenna turned about the vertical, in force for the tests' date"""
-    from exopipe.phase1 import engine_settings as es
-    row = dict({'index': 349, 'last_normal': '2025-11-15', 'first_turned': '2025-12-01', 'repaired': None}, **change)
-    path = tmp_path / 'turned.json'
-    path.write_text(json.dumps({'antennas': [row]}))
-    monkeypatch.setattr(es, 'TURNED_ANTENNAS', str(path))
-    monkeypatch.setattr(es, 'V_WITHOUT_TURNED_FROM', DATE)
-    return path
+TURNED = [{'index': 349, 'turn_deg': 7.6}]                                   # as a calibration record names it
 
 
-def test_nothing_planned_ends_the_hour_and_a_retry_plans_again(monkeypatch, tmp_path):
-    turned(monkeypatch, tmp_path)                                                # the GPU route leaves it out of Stokes V
+def test_an_hour_waits_for_the_calibration_record_of_its_night():
+    """It lets the hours behind it go; then the record's table goes into its spec, not one that somebody named"""
+    from exopipe.phase3.core import front
+    with Gpu('gpu_no_record') as S:
+        os.rename(S.record(), S.cal + '/kept')
+        assert front.calibration('07h', DATE) == (None, None, None)
+        S.record(night='2026-01-04')                                             # another night's
+        out = S.tick([E])
+        why = f'no calibration record of its night in {S.cal}'
+        assert any(l.startswith(f'{E} waits: {why}') for l in out) and S.names() == [] and S.hour(E)['waiting_reason'] == why, out
+        assert not any(' waits: ' in l for l in S.tick())                        # said once
+        S.record(table=S.xy)
+        out = S.tick()
+        assert any(l.startswith(f'FRONT {E}') and f'(bandpass {S.xy}, calibration record {S.record(table=S.xy)}), ' in l for l in out), out
+        assert S.spec()['phase1']['bp_table'] == S.xy and S.names() == [_pre('plan')]
+    evening = f'20h_{DATE}'                                                      # it begins at 20:59 UTC: of the next date's night
+    with Gpu('gpu_behind') as S:
+        with open(S.allow_file, 'a') as f:
+            f.write(f'20h {DATE}\n')
+        out = S.tick([E, evening])
+        assert any(l.startswith(f'{evening} waits: no calibration record of its night') for l in out), out
+        assert any(l.startswith(f'FRONT {E}') for l in out) and S.names() == [_pre('plan')], out        # it did not wait behind the other
+        S.record(night='2026-01-04')
+        assert any(l.startswith(f'FRONT {evening}') for l in S.tick())
+
+
+@pytest.mark.parametrize('change,words', [
+    (dict(table=None, reason='no run passed'), 'names no table: no run passed'), (dict(valid_to='2026-01-03T05:00:00Z'), 'no record that holds for 60% of'),
+    (dict(turned_antennas=None), 'no calibration run measured them'), (dict(format=2), 'cannot be used')])
+def test_a_record_that_gives_the_hour_no_table_refuses_it_until_a_later_one_does(change, words):
+    with Gpu('gpu_bad_record') as S:
+        first = S.record(**change)
+        out = S.tick([E])
+        assert any(l.startswith(f'FRONT END {E}: refused: front end not started') and words in l for l in out) and S.names() == [], out
+        if words == 'cannot be used':                                            # it blocks its night until somebody takes it away
+            os.remove(first)
+        later = S.record('_2')
+        r = _cli('drive', 'retry', '--epochs', E, '--cores', 'none', '--config', S.cfg)
+        assert r.returncode == 0, r.stdout + r.stderr
+        S.tick()
+        assert S.spec()['phase1']['cal_record'] == later and S.names() == [_pre('plan')]
+
+
+def test_no_folder_of_records_refuses_every_hour():
+    for route in ('gpu', 'cpu'):
+        with Gpu(f'gpu_no_folder_{route}', front={'CAL_RECORDS': '', 'PHASE1_ROUTE': route}) as S:
+            out = S.tick([E])
+            assert any(l.startswith(f'FRONT END {E}: refused') and 'front.CAL_RECORDS names no folder' in l for l in out), out
+
+
+def test_an_hour_keeps_its_record_once_phase_1_has_made_something():
+    """Before that a retry takes the record that counts now"""
+    with Gpu('gpu_record_kept', {f'p1.{sb}': ['refuse', 'done'] for sb in SBS}) as S:
+        def again():
+            r = _cli('drive', 'retry', '--epochs', E, '--cores', 'none', '--config', S.cfg)
+            assert r.returncode == 0, r.stdout + r.stderr
+            out = S.tick()
+            S.run_ready()
+            S.tick()
+            S.run_ready()
+            S.tick()
+            return out
+        S.tick([E])
+        S.run_ready()
+        S.tick()
+        S.run_ready()
+        S.tick()
+        assert S.hour(E)['outcome'] == 'refused'                                 # every subband was
+        label, second = S.spec()['run_label'], S.record('_2', table=S.xy)
+        S.set_plan({'p1.27MHz': ['refuse']})
+        out = again()
+        assert any('Phase 1 made nothing with the bandpass table' in l for l in out), out
+        sp = S.spec()
+        assert (sp['phase1']['cal_record'], sp['phase1']['bp_table']) == (second, S.xy) and sp['run_label'] != label
+        assert [S.stage(f'p1.{sb}')['status'] for sb in SBS] == ['done', 'done', 'refused'], sp
+        S.record('_3')
+        S.set_plan({'wb': ['fail']})
+        S.through(4)
+        out = again()
+        assert S.spec() == sp and _arg(S.calls('plan')[-1], '--cal_record') == second, out
+
+
+def test_a_table_is_not_named_by_hand_on_the_gpu_route():
+    with Gpu('gpu_named') as S:
+        for action in ('add', 'retry'):
+            r = _cli('drive', action, '--epochs', E, '--bp-table', S.bp, '--cores', 'none', '--config', S.cfg)
+            assert r.returncode != 0 and 'the calibration record of the night names the table' in r.stderr, r.stdout + r.stderr
+
+
+def test_nothing_planned_ends_the_hour_and_a_retry_plans_again():
     with Gpu('gpu_refused', {'plan': ['refuse', 'done']}) as S:
+        S.record(turned_antennas=TURNED)                                         # the GPU route leaves it out of Stokes V
         S.tick([E])
         S.run_ready()
         out = S.tick()
@@ -271,37 +350,35 @@ def test_refused_at_the_start(change, words):
         assert S.names() == []
 
 
-def test_the_cpu_route_makes_no_hour_of_new_data_while_antennas_are_turned(monkeypatch, tmp_path):
-    """It cannot leave them out of Stokes V: refused from the ruling's date on, before it, and once all are repaired, not"""
-    from exopipe.phase1 import engine_settings as es
-    from exopipe.phase3.core import front
-    path = turned(monkeypatch, tmp_path)
-    with Gpu('gpu_cpu_turned', front={'PHASE1_ROUTE': 'cpu'}) as S:
-        out = S.tick([E])
-        assert any(l.startswith(f'FRONT END {E}: refused') and 'cannot leave the turned antennas 349' in l for l in out), out
-        assert S.names() == []
-    lst, start = E.split('_')[0], datetime.datetime.utcfromtimestamp(lst_hour_starts(E.split('_')[0], DATE)[0])
-    for minutes, refused in ((-1, False), (1, True)):                            # repaired just before the hour, and in it
-        turned(monkeypatch, tmp_path, repaired=f'{start + datetime.timedelta(minutes=minutes):%Y-%m-%dT%H:%M:%SZ}')
-        assert bool(front.cpu_refusal(lst, DATE)) is refused
-    turned(monkeypatch, tmp_path, last_normal=DATE, first_turned='2026-02-01')   # it turned after the hour
-    assert front.cpu_refusal(lst, DATE) is None
-    path.write_text('')
-    assert 'cannot be used' in front.cpu_refusal(lst, DATE)
-    monkeypatch.setattr(es, 'V_WITHOUT_TURNED_FROM', '2026-12-29')
-    assert front.cpu_refusal(lst, DATE) is None
+def test_the_cpu_route_makes_no_hour_of_a_night_with_turned_antennas():
+    """It cannot leave them out of Stokes V; nor one of which the calibration does not say"""
+    for change, words in ((dict(turned_antennas=TURNED), 'cannot leave the turned antennas 349'),
+                          (dict(turned_antennas=None), 'no calibration run measured them'), (None, 'no calibration record of its night')):
+        with Gpu('gpu_cpu_turned', front={'PHASE1_ROUTE': 'cpu'}) as S:
+            os.remove(S.record()) if change is None else S.record(**change)
+            out = S.tick([E])
+            assert any(l.startswith(f'FRONT END {E}: refused') and words in l for l in out), out
+            assert S.names() == []
     with Gpu('gpu_cpu_before', plan={f'p1.{sb}': ['refuse', 'done'] for sb in SBS}, front={'PHASE1_ROUTE': 'cpu'}) as S:
         S.tick([E])
         S.run_ready()
         S.tick()
-        assert S.hour(E)['outcome'] == 'refused'
-        turned(monkeypatch, tmp_path)                                            # known since the hour's first start
+        assert S.hour(E)['outcome'] == 'refused' and S.spec()['phase1']['cal_record'] is None
+        S.record('_2', turned_antennas=TURNED)                                   # found since the hour's first start
         r = _cli('drive', 'retry', '--epochs', E, '--cores', 'none', '--config', S.cfg)
         assert r.returncode == 0, r.stdout + r.stderr
         out, before = S.tick(), len(S.calls('p1.18MHz'))
         assert any('front end not resumed' in l and 'cannot leave the turned antennas 349' in l for l in out), out
         S.run_ready()
         assert len(S.calls('p1.18MHz')) == before == 1
+    with Gpu('gpu_cpu_external', front={'PHASE1_ROUTE': 'cpu'}) as S:            # its Phase 1 exists: not refused in the window
+        from test_drive_front import _external_run
+        ext = os.path.join(S.d, 'orca_p1')
+        _external_run(ext, 'Run_20260104_000000')
+        r = _cli('drive', 'add', '--epochs', E, '--phase1-root', ext, '--cores', 'none', '--config', S.cfg)
+        assert r.returncode == 0, r.stdout + r.stderr
+        S.tick()
+        assert S.hour(E)['state'] == 'front' and S.names() == [_pre('wb')], (S.hour(E), S.names())
 
 
 def test_an_hour_waits_for_room_on_the_phase1_disk():

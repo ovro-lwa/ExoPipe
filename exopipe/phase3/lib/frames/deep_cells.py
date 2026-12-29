@@ -109,7 +109,7 @@ class Cell:
         return os.path.join(self.final, name)
 
     def pb_maps(self):
-        return sorted(glob.glob(os.path.join(self.final, f'PB_deep*_{self.scope}.fits')))
+        return sorted(p for k in ('deep', 'peak') for p in glob.glob(os.path.join(self.final, f'PB_{k}*_{self.scope}.fits')))
 
     # ---- contents -----------------------------------------------------------------------------------------------
     def exists(self):
