@@ -67,6 +67,7 @@ class Site:
     """A raw tree, two tables and the replaced readers"""
     def __init__(self, tmp_path, monkeypatch):
         self.raw, self.out, self.mp = str(tmp_path / 'raw'), str(tmp_path / 'plans'), monkeypatch
+        os.makedirs(self.raw)                                                    # it is there also when an hour has no sets: else the plan waits
         monkeypatch.setenv('EXOPIPE_RAW_ROOT', self.raw)
         self.tables = {}
         for what in ('bp', 'xy'):
