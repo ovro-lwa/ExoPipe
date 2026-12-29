@@ -35,8 +35,8 @@ _PAGES_SUBLST_ROOTS = (('/fast/gh/main/phase3/sublst_pages',)
 # need the step's user to own the carried files (gh) or to have read and write access to them (protected_hardlinks):
 # under another user the hour REFUSES; it never copies
 _PAGES_SUBLST_NIGHT_OUT = ('/data07/gh/phase3/transients/_sublst_pages_night',)
-# the roots the sub-LST cumulative serve writes (the keys 'serve:sublst:replace', the 10-minute switch's, and
-# 'serve:sublst:epoch', the per-hour chain's; neither is entered): never the transients root itself (cli._guard_out takes --out from
+# the roots the sub-LST cumulative serve writes (the keys 'serve:sublst:replace', the 10-minute switch's, entered, and
+# 'serve:sublst:epoch', the per-hour chain's, not entered): never the transients root itself (cli._guard_out takes --out from
 # serve.keyed_out_writes: the step's records), each other path exactly
 _T = '/data07/gh/phase3/transients'
 _SERVE_SUBLST_ROOTS = ((f'{_T}/_records/serve', f'{_T}/Run_SLSTB', f'{_T}/Run_SLSTB.versions', f'{_T}/Run_SLSTB.build',
@@ -304,6 +304,15 @@ class paths(_Section):
         # read-only, 15 of 15 subbands, exit 0, every array of the 30 reductions equal to an independent run of the two tools
         # (PR #320, its review and its difference check, 2026-12-23).
         'peelqa:epoch': ('/lustre/gh/main/phase3/peel_qa',),
+        # the 10-minute switch's cumulative serve in its two commands (cli.PERHOUR_BACKFILLS 'serve:sublst:replace'; the
+        # runbook's step 12), exactly the paths a serve writes (lib/serve/sublst_build.planned_writes, each guarded where it is
+        # written) and its records, with production's merge log as its one OPS file (below); and its way back, `serve --tier
+        # sublst --switch-to <version>`, which the configuration demands beside it (check_way_back). Entered on the refactor
+        # chat's word (docs/specs/tenmin_switch.md step 12). Its check: the serve on the switched catalogs in the counts'
+        # scratch view, every production root read-only: CHECK PENDING (not part of /fast/gh/claude_tmp/tenmin_switch_20261229/
+        # count_1f3b6091/logs/chain.log, whose merge is made by the counts' own script; a run of its own after the chain)
+        'serve:sublst:replace': _SERVE_SUBLST_ROOTS,
+        'serve:sublst:switch-to': _SERVE_SUBLST_BACK_ROOTS,
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
         # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
         # fixes its launch epoch from it before any unit and refuses while it is absent; one launch begins the per-hour era.
@@ -321,6 +330,7 @@ class paths(_Section):
                                         for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B']),
         'catalog:sublst:tablefilter': tuple(f'/lustre/gh/main/exopipe_ops/sublst_catalog_chain_{x}.log'
                                             for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B']),
+        'serve:sublst:replace': ('/lustre/gh/main/exopipe_ops/sublst_cumulative.log',),        # production's merge log
     }
     # PER-HOUR PUBLISH ALLOWANCE (RULED: R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; Gregg
     # 2026-12-14 "Both approved"): "the per-hour 10-minute and deep steps may write under production roots, each step only
@@ -467,10 +477,11 @@ class paths(_Section):
     #                           is a lease no guard checks), review_lists, pinned_pages.json, the grouping or the frames; the
     #                           TESS orbit table is read with --no-refresh. + OPS file /lustre/gh/main/exopipe_ops/
     #                           sublst_cumulative.log (production's merge log)
-    #                                                                     enters with 'serve:sublst:switch-to', on Gregg's answers
+    #                                                                                                 ENTERED 2026-12-29
     #   'serve:sublst:switch-to'  its way back, `serve --tier sublst --switch-to <version>`: _SERVE_SUBLST_BACK_ROOTS, four of
     #                           those roots; enters no later than the first key that publishes the cumulative
     #                           (SUBLST_PUBLISH_KEYS; check_way_back: the configuration does not load otherwise)
+    #                                                                                                 ENTERED 2026-12-29
     #   'serve:sublst:epoch'    the per-hour chain's cumulative serve: _SERVE_SUBLST_ROOTS and the same OPS file
     #                           enters after 'pages:sublst:epoch', with its check and beside 'serve:sublst:switch-to'
     #   the closing step before the hour's email (runner.CHAIN_FINALLY; it has no tier)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Data-free tests of the sub-LST cumulative serve's one-time allowance key 'serve:sublst:replace'
-(cli.PERHOUR_BACKFILLS) and of its way back 'serve:sublst:switch-to'; neither is entered:
+(cli.PERHOUR_BACKFILLS) and of its way back 'serve:sublst:switch-to', entered together on 2026-12-29:
   - the key: the two writing commands of the 10-minute switch's step 12 over the free arguments only (--work, --cores,
     --workers, --dry-run); never the plain `serve --tier sublst`, an LST selection, another stage list, an override, --epochs,
     --parity or an injection; the per-hour chain's serve has the planned key 'serve:sublst:epoch';
@@ -138,8 +138,11 @@ def test_the_key_is_the_two_commands_and_the_way_back_its_own():
                  SWITCH + ['--switch-to', '20261223T000000Z']):
         assert keys_of(argv)[0] is None, argv
     assert keys_of(BACK[:-1] + ['20261224T120000Z'])[0] == BACK_KEY
-    assert not {KEY, BACK_KEY} & (set(CFG.paths.PRODUCTION_WRITES_ALLOWED) | set(
-        CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES)), 'they enter on Gregg\'s answers'
+    from exopipe.phase3.config import shared                             # entered together, with exactly these roots
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED[KEY] == shared._SERVE_SUBLST_ROOTS
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED[BACK_KEY] == shared._SERVE_SUBLST_BACK_ROOTS
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES[KEY] == (os.path.join(CFG.paths.OPS_ROOT, 'sublst_cumulative.log'),)
+    assert BACK_KEY not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
     assert keys_of(['serve', '--tier', 'deep'])[0] is None
     chain = [[x.replace('{item}', ITEM) for x in runner._subst_vars(a)] for a in runner.chain_steps('epoch')]
     serve = [a for a in chain if a[:3] == ['serve', '--tier', 'sublst']]
@@ -173,7 +176,7 @@ def mapped(R):
 
 
 def test_the_key_opens_exactly_what_the_serve_writes():
-    """The key's roots (config.shared._SERVE_SUBLST_ROOTS, to be entered) are exactly the serve's planned writes and its
+    """The key's roots (config.shared._SERVE_SUBLST_ROOTS, as entered) are exactly the serve's planned writes and its
     records (12 paths; the merge log is its OPS file) -
     never the 24 LST runs' versions roots (the build's reader holds on them pass through no guard, versions.hold). The
     allowed and refused paths are checked under a temporary production root holding its own pointers (an LST run
@@ -239,7 +242,10 @@ def test_out_passes_through_the_records_only():
     sub, deep = argparse.Namespace(tier='sublst'), argparse.Namespace(tier='deep')
     assert S.keyed_out_writes(sub, T) == [f'{T}/_records/serve'] and S.keyed_out_writes(deep, T) is None
     for key, roots in ((KEY, shared._SERVE_SUBLST_ROOTS), (BACK_KEY, shared._SERVE_SUBLST_BACK_ROOTS)):
-        assert CLI._guard_out(T, key, S, sub), 'not entered'
+        with keyed(key, roots=()):
+            assert CLI._guard_out(T, key, S, sub), 'no root opened'
+        with keyed(key):                                                 # as entered
+            assert CLI._guard_out(T, key, S, sub) is None
         with keyed(key, roots=roots):
             assert CLI._guard_out(T, key, S, sub) is None
             for k, mod, args in ((key, S, deep), (key, S, None), (key, None, sub), ('pages:sublst:replace', S, sub),

@@ -646,7 +646,8 @@ def test_as_committed_only_the_entered_keys_open():
                        for x in [f'{h:02d}h_B' for h in range(24) if h != 19] + ['B'])   # the frozen-state rebuild's
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES == {
         'frames:sublst:epoch': (MT.nonmember_file(),), 'catalog:sublst:rebuild': chain_logs,
-        'catalog:sublst:tablefilter': chain_logs}
+        'catalog:sublst:tablefilter': chain_logs,
+        'serve:sublst:replace': (os.path.join(CFG.paths.OPS_ROOT, 'sublst_cumulative.log'),)}       # 2026-12-29, the switch
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:rebuild') == (
         CFG.catalog_sublst.CAT_ROOT, os.path.join(os.path.dirname(CFG.catalog_sublst.CAT_ROOT), 'sublst_heavy.lock'))
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('catalog:sublst:tablefilter') == (
