@@ -22,8 +22,11 @@ The parts of the rule, each a function of the two primary headers (any mapping w
   ncoadd_problem  T3's NCOADD rule: the LOO master's NCOADD is its parent's - 1
   looexcl_problem LOOEXCL is the night the name leaves out (the masters' loo_master test, the Release 1 header repair)
   link_problems   the rule G-R5 applies: digest_problem (the search's), ncoadd_problem and looexcl_problem
-Every function is pure; each caller keeps its own verdict and wording (tests/test_dewarp_loo_mdwstat.py checks that T3's
-and D-G16's verdicts are those of their earlier inline code on every combination of the cards)."""
+  scale_mix       the same version for EVERY product a step combines with a Master - a night's residual or epoch image, another
+                  Stokes' or band's Master, a stored noise map: the refusal line, or None; refuse_mix raises it
+Every function but these two (they read the headers they are not handed) is pure; each caller keeps its own verdict and wording
+(tests/test_dewarp_loo_mdwstat.py checks that T3's and D-G16's verdicts are those of their earlier inline code on every
+combination of the cards; tests/test_coadd_scale_guard.py: scale_mix at every place that calls it)."""
 
 PARENTS = {'I': 'I_deep_Taper_R075', 'V': 'V_deep_Taper_R0'}     # coadd.py: write_loo_masters of the I and V finals
 
@@ -77,6 +80,33 @@ def version_differs(lh, ph):
     """None, or (the LOO master's flux-scale version, its parent's) when they differ: other pixels under the same nights."""
     a, b = scale_version(lh), scale_version(ph)
     return None if a == b else (a, b)
+
+
+def _version_name(v):
+    return repr(v) if v else "'installed' (no HRSCVER)"
+
+
+def scale_mix(master, mh, products):
+    """None, or why ``products`` must not be combined with the Master ``master`` (a path; ``mh`` its header, None: read here): the
+    pixels of one of them carry another flux-scale version (scale_version). ``products``: paths, or (path, header) pairs."""
+    from exopipe.phase3.core.record import fits_primary_cards
+    want, bad = scale_version(fits_primary_cards(master, continued=True) if mh is None else mh), {}
+    for p in products:
+        p, h = p if isinstance(p, tuple) else (p, fits_primary_cards(p, continued=True))
+        if scale_version(h) != want:
+            bad.setdefault(scale_version(h), []).append(p)
+    if not bad:
+        return None
+    return (f'two flux scales: the Master is of version {_version_name(want)} ({master}), '
+            + '; '.join(f'{len(ps)} file(s) of version {_version_name(v)} ({", ".join(ps[:4])}{", ..." if len(ps) > 4 else ""})'
+                        for v, ps in sorted(bad.items())))
+
+
+def refuse_mix(who, master, mh, products):
+    """RuntimeError when scale_mix finds two flux scales; ``who`` names the cell."""
+    why = scale_mix(master, mh, products)
+    if why:
+        raise RuntimeError(f'{who}: {why} - REFUSING')
 
 
 def digest_stale(lh, ph):

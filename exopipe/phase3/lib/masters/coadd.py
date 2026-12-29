@@ -3719,7 +3719,11 @@ def _epoch_content_check(epoch_path, master_path, sub_path, stokes):
     - master): robust rms of (epoch - residual - master) below 1e-3 of the master's; a residual filed as an epoch fails
     at once. (b) Stokes I only, independent of the identity: at the master's compact bright peaks (local maxima above 20 x
     its robust rms and below 50 Jy/beam, inside 0.9 of the half-width) the median epoch/master ratio lies in 0.8-1.25 (a
-    residual reads ~0). Returns (ok, reason)."""
+    residual reads ~0). Before both: one flux-scale version (loo_link.scale_mix). Returns (ok, reason)."""
+    from exopipe.phase3.lib.masters import loo_link
+    mix = loo_link.scale_mix(master_path, None, [p for p in (epoch_path, sub_path) if os.path.exists(p)])
+    if mix:
+        return False, mix
     e = np.squeeze(fits.getdata(epoch_path)).astype(np.float64); m = np.squeeze(fits.getdata(master_path)).astype(np.float64)
     r = np.squeeze(fits.getdata(sub_path)).astype(np.float64) if os.path.exists(sub_path) else None
     ok, why, _med, _n = _epoch_content_arrays(e, m, r, stokes)

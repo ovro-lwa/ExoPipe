@@ -82,16 +82,19 @@ def verify_master(base, policy=None, held_18=None):
 def nights(base, scope, cadence='deep'):
     """({date: admissions.csv row} the search accepts, {date: why} refused) for the cell ``base``: under 'admitted' (deep
     cadence) the nights admitted into the cell's master (admit.admitted_rows) whose every product in subtracted/ carries
-    ADMITTED and ADMITREF = the master's CONSTDIG (cut to the card's 32 characters) - a product without them is not the
-    admission's, and the night is refused from the search (E15). ({}, {}) otherwise."""
+    ADMITTED and ADMITREF = the master's CONSTDIG (cut to the card's 32 characters) and the master's flux-scale version
+    (loo_link.scale_mix) - a product without them is not the admission's, and the night is refused from the search (E15).
+    ({}, {}) otherwise."""
     from astropy.io import fits
-    from exopipe.phase3.lib.masters import admit as A
+    from exopipe.phase3.lib.masters import admit as A, loo_link
     if cadence != 'deep' or policy() != 'admitted':
         return {}, {}
     rows = A.admitted_rows(base)
     if not rows:
         return {}, {}
     cdg = A.master_identity(base)[0][:32]
+    mp = A.master_path(base)
+    mh = fits.getheader(mp) if os.path.exists(mp) else {}
     ok, bad = {}, {}
     for d, r in rows.items():
         why = []
@@ -109,6 +112,9 @@ def nights(base, scope, cadence='deep'):
             if h.get('ADMITTED') is not True or str(h.get('ADMITREF') or '') != cdg:
                 why.append(f'{st} product without the admission\'s cards (ADMITTED {h.get("ADMITTED")!r}, ADMITREF '
                            f'{h.get("ADMITREF")!r}, master {cdg!r})')
+            mix = loo_link.scale_mix(mp, mh, [(p, h)])
+            if mix:
+                why.append(mix)
         if why:
             bad[d] = 'admitted night: ' + '; '.join(why)
         else:

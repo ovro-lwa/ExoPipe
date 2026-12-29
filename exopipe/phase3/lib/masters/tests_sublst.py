@@ -132,6 +132,13 @@ def _master_of(d, ctx):
     return ctx.get('master') or _T_mod().master_path(d['lst'], d['band'])
 
 
+def _mix(mp, hm, *products):
+    """[] or the problem line of a window product of another flux-scale version than its Master (loo_link.scale_mix)."""
+    from exopipe.phase3.lib.masters import loo_link
+    why = loo_link.scale_mix(mp, hm, products)
+    return [why] if why else []
+
+
 def _fluxdc_path(path, d):
     sb_dir = os.path.dirname(os.path.dirname(os.path.abspath(path)))
     return os.path.join(sb_dir, 'I', f"fluxdc_{d['cell']}_{d['band']}.json")
@@ -413,6 +420,8 @@ def window_header_census(path, **ctx):
     B = _fc().pixel_factor(_hdr(mp)) if os.path.isfile(mp) else None
     if got is None or B is None or abs(got - B) >= tol['factor']:
         problems.append(f'pixel factor {got} != master {os.path.basename(mp)} B {B}')
+    if B is not None:
+        problems += _mix(mp, _hdr(mp), (path, h))
     rp = _fluxdc_path(path, d)
     rec = json.load(open(rp)) if os.path.isfile(rp) else None
     if rec is None or rec.get('flux_dc') is None or abs(float(h.get('FLUXDC', np.nan)) - float(rec['flux_dc'])) >= tol['fluxdc']:
@@ -714,7 +723,7 @@ def loo_residual_identity(path, master_root=None, **ctx):
             return False, None, f'{p} missing'
     h, hm = _hdr(path), _hdr(mp)
     rows = dict(_weights_csv(mp[:-5] + '_weights.csv'))
-    problems = []
+    problems = _mix(mp, hm, (path, h), (stack, _hdr(stack)))
     if d['night'] not in rows:
         return False, None, f'night {d["night"]} not in the window master weights'
     wn = rows[d['night']]
@@ -782,7 +791,7 @@ def nonmember_residual_identity(path, master_root=None, **ctx):
             return False, None, f'{p} missing'
     h, hm = _hdr(path), _hdr(mp)
     rows = dict(_weights_csv(mp[:-5] + '_weights.csv'))
-    problems = []
+    problems = _mix(mp, hm, (path, h), (stack, _hdr(stack)))
     wn = rows.get(d['night'], 0.0)
     if wn > 0:
         problems.append(f'night {d["night"]} is a constituent of the window Master (weight {wn:g}): not a non-member residual')
