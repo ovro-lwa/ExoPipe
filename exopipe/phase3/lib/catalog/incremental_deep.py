@@ -499,6 +499,13 @@ def view_rows(view, night):
     return r['rows']['master_catalog.csv'][1], r['rows']['v_deep_images.csv'][1]
 
 
+def view_stokes(view):
+    """{Stokes} of the attempts in the night view."""
+    from exopipe.phase3.lib.catalog import night_view as NV
+    with open(os.path.join(view, NV.MANIFEST)) as f:
+        return {a['stokes'] for a in json.load(f)['attempts'].values()}
+
+
 def _view(run, u, st, out, cfg):
     """The view unit's body: the hour's attempts, the rules and parent gates, the view and its content test. Returns the view
     root, or None when the night has no row (the unit then ends no-input)."""
@@ -865,6 +872,8 @@ def _delta(run, d, st, out, label, K, table, sha, nights, before):
         if bad:
             u.refuse(f'{K}: the grouping {table} does not hold the delta input as selected ({len(bad)}+ rows, e.g. {bad[:3]})')
         szr = SZ.record_of(d.size_rule(), K[0])
+        if st.get('size_rule') and K[0] not in view_stokes(d.view_root):     # the night has no attempt of this Stokes (its
+            szr = SZ.record_of(st['size_rule'], K[0])                        # Stokes V waits): the all-nights pass's limits (D-I13)
         if st.get('size_rule') and (szr or {}).get('rule') != st['size_rule'].get('rule'):
             u.refuse(f'{K}: the night was searched under the size rule {(szr or {}).get("rule")!r}, the all-nights pass under '
                      f'{st["size_rule"].get("rule")!r}')

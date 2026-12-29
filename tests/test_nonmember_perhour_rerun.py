@@ -325,7 +325,7 @@ def test_run_stage_never_refines_a_standing_unit():
         _log(out)
         refined = []
         NMR.night_units = lambda run, args, lst, night, sbs, base: (list(sbs), [], 'test plan')
-        NMR.refine_unit = lambda u, args, run, lst, sb, night, base, files=(): refined.append(sb)
+        NMR.refine_unit = lambda u, args, run, lst, sb, night, base, files=(), stokes=(): refined.append(sb)
         run = record.Run('flow', ['test'], out, CFG)
         with _Stubs():
             NMR.run_stage(types.SimpleNamespace(), run, [(LST, SB, [NIGHT]), (LST, '69MHz', [NIGHT])], out)
@@ -342,7 +342,7 @@ def test_call_sites():
     src = open(os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'flow', 'sublst_nonmember_refine.py')).read()
     body = src[src.index('\ndef run_stage(args, run, its, base):'):src.index('\ndef plan_stage(')]
     i_res = body.index("print(f'flow sublst {name}: skipped (--resume)')")
-    i_done = body.index('done = None if run.dry_run else perhour_done(run, base, lst, sb, night, name)')
+    i_done = body.index('done = None if run.dry_run else perhour_done(run, base, lst, sb, night, name, stokes)')
     i_open = body.index('with run.unit(name, tier=\'sublst\', lst=lst, subband=sb) as u:')
     assert i_res < i_done < i_open, 'perhour_done after the --resume branch, before the unit is opened'
     blk = body[i_done:body.index('                continue\n', i_done)]
@@ -355,7 +355,7 @@ def test_call_sites():
     oblk = ru[i_oom:ru.index('timing[\'aligner_and_lock\']', i_oom)]
     assert 'raise RuntimeError(' in oblk and 'Refusal' not in oblk, oblk
     plan = src[src.index('\ndef plan_stage('):]
-    assert 'done = perhour_done(run, base, lst, sb, night, name)' in plan and 'STANDS' in plan
+    assert 'done = perhour_done(run, base, lst, sb, night, name, stokes)' in plan and 'STANDS' in plan
 
 
 TESTS = [test_resource_errors_are_the_out_of_memory_lines_only,

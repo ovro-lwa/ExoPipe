@@ -2331,6 +2331,10 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         _stale = []
         _vref = _same_state_refused_v(base)       # WAVE2 B-03: nights whose V input the masters build refused (same-state)
         _vref = _vref | _ADS.same_state_v(_adm)   # WAVE2 D-ADMIT: an admitted night's same-state V refusal (admissions.csv)
+        if cadence == '10min':                    # a night whose 10-minute Stokes V waits, or waited (core/v_state.py): its
+            from exopipe.phase3.config import CFG as _CFG        # Stokes I is searched without a V residual
+            from exopipe.phase3.core import v_state as _VS
+            _vref = _vref | _VS.noted_nights(_CFG.paths.SUBLST_ROOT, lst, waiting_only='V' in stokes)
         # PER-HOUR (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (1): a new night does not change earlier verdicts): an append
         # (deep, 10-minute) judges its own nights here; an earlier night keeps its base attempt's verdict - the base's rows of
         # this gate for the nights still listed are written again under this append's tag and those nights leave the list

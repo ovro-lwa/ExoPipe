@@ -961,7 +961,10 @@ def decide_tenmin(lst, rdir=None, recs=None, reader=None, nights=None):
     refs = load_refusals(rdir or c.REFUSALS, lst, reader)
     if nights is not None:
         refs = {k: v for k, v in refs.items() if k[1] in nights}
-    if not refs:
+    from exopipe.phase3.core import v_state
+    waits = v_state.noted_nights(_cfg().paths.SUBLST_ROOT, lst) if refs else ()
+    refs = {k: v for k, v in refs.items() if not (k[2] == 'V' and k[1] in waits)}     # its 10-minute Stokes V search waits
+    if not refs:                                                                      # for a co-add: no verdict, not ABSENT
         return []
     served, have_run = recs.served(lst)
     cache, loaded = recs.load_cache(lst)

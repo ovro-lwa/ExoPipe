@@ -773,7 +773,17 @@ def arm_a_complete(ctx, lst, sb, base=None):
         os.path.join(root, 'logs', f'loo_{lst}_{sb}_I.log')
 
 
-def night_arm_a_complete(ctx, lst, sb, night):
+BOTH = ('', ('I', 'V'))       # one unit of both Stokes (flow/sublst_nonmember_refine.parts: the end of its name, its Stokes)
+
+
+def night_parts(ctx, lst, night):
+    """The units of ONE night per subband and group: one of both Stokes, or, for a night whose Stokes V waits or waited
+    (core/v_state.py), one of Stokes I and - once its V Masters are installed - one of Stokes V."""
+    from exopipe.phase3.lib.flow import sublst_nonmember_refine as RN
+    return RN.parts(ctx.root, lst, night) if night else [BOTH]
+
+
+def night_arm_a_complete(ctx, lst, sb, night, part=BOTH):
     """Arm A of ONE night of the per-hour path at one subband, from the record of the night's own unit
     nonmember_<LST>_<night>_<sb> (stage nonmember) under this root: (ok, why, record path), ok only for status done. None
     when this root holds no record of that unit, or its record ended no-input because the night was in the window Masters
@@ -786,13 +796,14 @@ def night_arm_a_complete(ctx, lst, sb, night):
       - a stack job of the subband in the plan and no record of the unit: not complete (the nonmember stage has not run
         for it; the LST-wide record must not stand in for a night it never held);
       - no stack job of the subband in the plan: a record of the unit is of an earlier plan and says nothing (None);
-      - a done record must cover every Stokes the plan owes at the subband, of the Stokes of this run;
+      - a done record must cover every Stokes the plan owes at the subband, of the Stokes of this run and of ``part``
+        (night_parts: a night whose Stokes V waited has a unit, and a record, per Stokes);
       - a plan that could not be read: not complete.
     With or without a plan, a done record older than the night's newest window stack of the subband is not complete: its
     residuals are of an earlier stack (the rule of S-G8, refine_complete)."""
     from exopipe.phase3.core import record
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
-    name = NM.unit_name(lst, night, sb)
+    name = NM.unit_name(lst, night, sb) + part[0]
     p = record.record_path(ctx.root, 'frames', name)
     rec = record.load_record(ctx.root, 'frames', name)
     kind, owed = ctx.night_owed(lst, night)
@@ -815,7 +826,7 @@ def night_arm_a_complete(ctx, lst, sb, night):
         return False, why, p
     if planned:
         have = list((rec.get('meta') or {}).get('stokes') or [])
-        lack = [S for S in owed[sb] if S in ctx.stokes and S not in have]
+        lack = [S for S in owed[sb] if S in ctx.stokes and S in part[1] and S not in have]
         if lack:
             return False, f'{why}, for Stokes {",".join(have) or "none"} only: the night\'s job plan owes Stokes ' \
                           f'{",".join(lack)} too', p
@@ -827,11 +838,11 @@ def night_arm_a_complete(ctx, lst, sb, night):
     return True, why, p
 
 
-def wideband_arm_a(ctx, lst, sb, night=None, base=None):
+def wideband_arm_a(ctx, lst, sb, night=None, base=None, part=BOTH):
     """The arm-A evidence the wideband stage reads for one member subband: (ok, why, evidence path, how to complete it).
     With `night` (per hour, ONE night) the night's own record decides where this root holds one (night_arm_a_complete);
     otherwise, and for every LST-wide run, arm_a_complete."""
-    own = night_arm_a_complete(ctx, lst, sb, night) if night else None
+    own = night_arm_a_complete(ctx, lst, sb, night, part) if night else None
     if own is not None:
         return own + (f'run `frames --tier sublst --stages nonmember --epochs {lst}_{night}` for {sb} first',)
     return arm_a_complete(ctx, lst, sb, base) + ('run `masters --tier sublst --stages loo` first (nocat:232-234; '
@@ -861,7 +872,7 @@ def night_unit_evidence(ctx, lst, sb, night):
     return sorted(q for q in set(out) if os.path.exists(q))
 
 
-def optional_member_left_out(ctx, lst, sb, night):
+def optional_member_left_out(ctx, lst, sb, night, part=BOTH):
     """Per hour, ONE night: whether member `sb` is left out of its wideband groups instead of refusing them. The rule
     holds only for a subband of frames_sublst.WIDEBAND_OPTIONAL (18 MHz; Gregg 2026-10-17: "Red can be built without
     18 MHz, i.e. using just the 4 other subbands. This is the only allowed case where wideband data can be built without
@@ -886,10 +897,10 @@ def optional_member_left_out(ctx, lst, sb, night):
         return None
     if ctx.night_owed(lst, night)[0] == 'unreadable':       # the plan gate refuses; a refused record never overrides it
         return None
-    own = night_arm_a_complete(ctx, lst, sb, night)
+    own = night_arm_a_complete(ctx, lst, sb, night, part)
     if own is None or own[0]:
         return None
-    name = NM.unit_name(lst, night, sb)
+    name = NM.unit_name(lst, night, sb) + part[0]
     p = record.record_path(ctx.root, 'frames', name)
     rec = record.load_record(ctx.root, 'frames', name)
     reason = str((rec or {}).get('reason') or '')
@@ -897,7 +908,7 @@ def optional_member_left_out(ctx, lst, sb, night):
         return None
     cell = f'{lst}_{night}'
     bases = [ctx.root] + ([ctx.prod] if ctx.mirror else [])
-    resid = sorted(q for b in bases for d in (ctx.lst_dir(lst, b), ctx.x2_dir(lst, b)) for St in ('I', 'V')
+    resid = sorted(q for b in bases for d in (ctx.lst_dir(lst, b), ctx.x2_dir(lst, b)) for St in part[1]
                    for q in glob.glob(os.path.join(d, cell, sb, St, f'sublst_{cell}_{sb}_{St}_w[0-9]_resid_loo.fits')))
     m = re.match(r'([A-Z]+-[A-Z]?[0-9]+)\b', reason)
     gate = m.group(1) if m else 'refused'
@@ -1114,7 +1125,7 @@ def name_wideband_residual(u, root, lst, night, G, S, k, path, members=None):
     return name
 
 
-def refine_input(ctx, lst, sb, night, log):
+def refine_input(ctx, lst, sb, night, log, part=BOTH):
     """The input a wideband unit records for a member's x2 refine: in a per-hour run of one night, the night's own
     refine record (flow refine-nonmember_<LST>_<sb>_<night>) when this root holds one; else the LST-wide refine log
     (S-G8's evidence, which the gate reads either way). The LST-wide log is rewritten by every later night's refine of
@@ -1123,13 +1134,43 @@ def refine_input(ctx, lst, sb, night, log):
     if night:
         from exopipe.phase3.core import record as _rec
         from exopipe.phase3.lib.flow import sublst_nonmember_refine as RN
-        p = _rec.record_path(ctx.root, 'flow', RN.unit_name(lst, sb, night))
+        p = _rec.record_path(ctx.root, 'flow', RN.unit_name(lst, sb, night) + part[0])
         if os.path.exists(p):
             return p
     return log
 
 
-def wideband_stands(ctx, name, lst, G, mem, ev, inputs, admitted, alln, root, x2):
+def wideband_view(root, x2, lst, night, mem, stokes, view):
+    """Links under ``view`` to what the engine needs of the night's member subbands to build ``stokes`` and no more: their
+    five products per window, and the V stacks its weights come from. It then writes that Stokes alone, into the view, and
+    the other Stokes' products of the group stay as they are. Returns the view's (stack root, x2 root)."""
+    vroot, vx2 = os.path.join(view, lst), os.path.join(view, f'{lst}_x2')
+    cell = f'{lst}_{night}'
+    for d, v in ((root, vroot), (x2, vx2)):
+        for sb in mem:
+            link_tree(os.path.join(d, cell, sb), os.path.join(v, cell, sb), lambda rel, sb=sb: rel.split(os.sep)[0] in stokes or
+                      bool(re.match(rf'^V/sublst_{cell}_{sb}_V_w[0-9]\.fits$', rel)))
+    os.makedirs(os.path.join(vroot, cell), exist_ok=True)            # the engine lists its nights here
+    return vroot, vx2
+
+
+def place_products(view, final):
+    """Copy each product the engine wrote in the view to its place: a temporary file beside it, then one rename."""
+    import shutil
+    for a, b in zip(view, final):
+        os.makedirs(os.path.dirname(b), exist_ok=True)
+        tmp = os.path.join(os.path.dirname(b), f'.{os.path.basename(b)}.part.{os.getpid()}')
+        try:
+            shutil.copyfile(a, tmp)
+            if os.path.getsize(tmp) != os.path.getsize(a):
+                raise RuntimeError(f'short copy of {a}: {os.path.getsize(tmp)} of {os.path.getsize(a)} bytes')
+            os.replace(tmp, b)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
+def wideband_stands(ctx, name, lst, G, mem, ev, inputs, admitted, alln, root, x2, stokes=('I', 'V')):
     """The per-hour chain's rerun of its own wideband unit of one night (masters/tier_sublst.perhour_stand, the rule of the
     night's stack and non-member units in the same step): the unit stands - skipped-valid, nothing written, its done record
     kept - when its last record is the hour's own 'done' under the per-hour frames key, the inputs it would record now are
@@ -1143,7 +1184,7 @@ def wideband_stands(ctx, name, lst, G, mem, ev, inputs, admitted, alln, root, x2
     fingerprints anyway."""
     from exopipe.phase3.lib.masters import tier_sublst as MT
     run_n = [n for n in alln if n in admitted]
-    outdirs = [os.path.join(r, f'{lst}_{n}', G, St) for n in run_n for r in (root, x2) for St in ('I', 'V')]
+    outdirs = [os.path.join(r, f'{lst}_{n}', G, St) for n in run_n for r in (root, x2) for St in stokes]
 
     def now():
         for sb in mem:
@@ -1179,13 +1220,14 @@ def stage_wideband(ctx, lst, nights, per_hour):
         member_of = {G: (NM.band_member(ctx.root, lst, G, one_night) if one_night and ex.admitted(lst, G, [one_night])
                          else None) for G in groups}
         live = {sb for G in groups if not member_of[G] for sb in group_members(G)}
-        for sb in [s for s in members if s in live]:
-            lo = optional_member_left_out(ctx, lst, sb, one_night) if one_night else None
+        ends = night_parts(ctx, lst, one_night)
+        for sb, part in [(s, x) for s in members if s in live for x in ends]:
+            lo = optional_member_left_out(ctx, lst, sb, one_night, part) if one_night else None
             if lo and lo[0]:
                 plan(f'    gate arm A complete {sb}: not required - {lo[1]}')
                 plan(f'    gate S-G8 x2 complete {sb}: not required - {sb} is left out')
                 continue
-            ok, why, _, _ = wideband_arm_a(ctx, lst, sb, one_night, base if ctx.loo_evidence() == 'log' else None)
+            ok, why, _, _ = wideband_arm_a(ctx, lst, sb, one_night, base if ctx.loo_evidence() == 'log' else None, part)
             ctx.gate(f'arm A complete {sb}', ok, why + (f'; {lo[1]}' if lo else ''))
             ok, why, _ = refine_complete(ctx, lst, sb, base)
             ctx.gate(f'S-G8 x2 complete {sb}', ok, why)
@@ -1196,10 +1238,12 @@ def stage_wideband(ctx, lst, nights, per_hour):
             if bm:
                 plan(f'    UNIT {lst}_wideband_{G}_{one_night}: NO-INPUT - {NM.band_member_why(lst, one_night, G, bm)}')
                 continue
-            plan(f'    UNIT {lst}_wideband_{G}' + (f'_{alln[0]}' if per_hour and len(alln) == 1 else '')
-                 + f': phase3_sublst_wideband.py --root {ctx.lst_dir(lst)} --x2-root {ctx.x2_dir(lst)} --lst {lst} '
-                   f'--groups {G} --nights <each of {len(alln)}>')
-            ctx.planned += 1
+            for end, stokes in ends:
+                plan(f'    UNIT {lst}_wideband_{G}' + (f'_{alln[0]}{end}' if per_hour and len(alln) == 1 else '')
+                     + f': phase3_sublst_wideband.py --root {ctx.lst_dir(lst)} --x2-root {ctx.x2_dir(lst)} --lst {lst} '
+                       f'--groups {G} --nights <each of {len(alln)}>'
+                     + ('' if (end, stokes) == BOTH else f' (Stokes {",".join(stokes)} alone)'))
+                ctx.planned += 1
         return
     script = legacy_script('clv15', 'phase3_sublst_wideband.py')
     py = interpreter_key('frames_sublst', 'wideband')
@@ -1210,8 +1254,9 @@ def stage_wideband(ctx, lst, nights, per_hour):
     ex = exclusions()
     one_night = alln[0] if per_hour and len(alln) == 1 else None
 
-    def one(G):
-        name = f'{lst}_wideband_{G}' + (f'_{one_night}' if one_night else '')
+    def one(G, part=BOTH):
+        end, stokes = part
+        name = f'{lst}_wideband_{G}' + (f'_{one_night}{end}' if one_night else '')
         mem = group_members(G)
         from exopipe.phase3.core.record import Refusal
         try:
@@ -1224,16 +1269,17 @@ def stage_wideband(ctx, lst, nights, per_hour):
                           stage='wideband', lst=lst, group=G, nights=alln,
                           master_member={sb: [list(x) for x in m] for sb, m in bm.items()})
             return
-        left = {sb: optional_member_left_out(ctx, lst, sb, one_night) for sb in mem} if one_night else {}
+        left = {sb: optional_member_left_out(ctx, lst, sb, one_night, part) for sb in mem} if one_night else {}
         gone = {sb for sb, lo in left.items() if lo and lo[0]}     # left out: its arm-A and S-G8 evidence is not read
-        ev = {sb: (wideband_arm_a(ctx, lst, sb, one_night), refine_complete(ctx, lst, sb)) for sb in mem if sb not in gone}
+        ev = {sb: (wideband_arm_a(ctx, lst, sb, one_night, part=part), refine_complete(ctx, lst, sb))
+              for sb in mem if sb not in gone}
         from exopipe.phase3.core import record as _rec           # a left-out member's input is its refused night record
-        inputs = [p for sb in mem for p in ((ev[sb][0][2], refine_input(ctx, lst, sb, one_night, ev[sb][1][2]))
+        inputs = [p for sb in mem for p in ((ev[sb][0][2], refine_input(ctx, lst, sb, one_night, ev[sb][1][2], part))
                                             if sb in ev else
-                                            (_rec.record_path(ctx.root, 'frames', NM.unit_name(lst, one_night, sb)),))
+                                            (_rec.record_path(ctx.root, 'frames', NM.unit_name(lst, one_night, sb) + end),))
                   if os.path.exists(p)] + [script]
         admitted = ex.admitted(lst, G, alln)
-        if one_night and wideband_stands(ctx, name, lst, G, mem, ev, inputs, admitted, alln, root, x2):
+        if one_night and wideband_stands(ctx, name, lst, G, mem, ev, inputs, admitted, alln, root, x2, stokes):
             return
         if try_resume(ctx.run, ctx.args, name, inputs, admitted):
             return
@@ -1263,21 +1309,34 @@ def stage_wideband(ctx, lst, nights, per_hour):
             if not run_n:
                 raise NoInput(f'no admitted night with window stacks under {root}'
                               + (f' ({len(u.refused_items)} excluded)' if u.refused_items else ''))
-            outdirs = [os.path.join(r, f'{lst}_{n}', G, St) for n in run_n for r in (root, x2) for St in ('I', 'V')]
+            outdirs = [os.path.join(r, f'{lst}_{n}', G, St) for n in run_n for r in (root, x2) for St in stokes]
             if ctx.mirror:
                 for d in outdirs:
                     unlink_symlinks(d)
             clean_start(ctx.run, ctx.args, name, [p for d in outdirs for p in glob.glob(os.path.join(d, '*.fits'))])
             t0 = time.time()
             results = {}
+            from exopipe.phase3.core import fitsio
+            view = None if part == BOTH else fitsio.scratch_dir(f'wideband_{lst}_{G}', getattr(ctx.args, 'work', None))
+            eroot, ex2 = (root, x2) if view is None else wideband_view(root, x2, lst, one_night, mem, stokes, view)
 
             def night(n):
                 log = os.path.join(root, 'logs', f'wideband_{lst}_{G}_{n}.log')
                 # a call refuses by the engine's REFUSED: / REFUSING exits only; its REFUSED-INCOMPLETE / REFUSED-BAND-RULE
                 # lines are item outcomes, so a crash after them stays an error (_WB_REFUSAL_TEXT)
-                results[n] = (log,) + engine(script, ['--root', root, '--x2-root', x2, '--lst', lst, '--groups', G,
+                results[n] = (log,) + engine(script, ['--root', eroot, '--x2-root', ex2, '--lst', lst, '--groups', G,
                                                       '--nights', n], py, log, unit=u, refusal_text=_WB_REFUSAL_TEXT)
-            parallel(night, run_n, ctx.workers or S.WIDEBAND_PARALLEL)
+            try:
+                parallel(night, run_n, ctx.workers or S.WIDEBAND_PARALLEL)
+                if view and one_night in results and results[one_night][1].ok:
+                    for line in results[one_night][2]:
+                        q = _WB_WINDOW.match(line.strip())
+                        if q:
+                            place_products(wideband_products(eroot, ex2, lst, one_night, G, stokes[0], int(q['k'])),
+                                           wideband_products(root, x2, lst, one_night, G, stokes[0], int(q['k'])))
+            finally:
+                if view:
+                    fitsio.cleanup(view)
             nwin = n_one = 0
             tally = {'windows': 0, 'skipped': 0, 'band_rule': 0, 'incomplete': 0}
             u.meta['wideband_counts'] = {}
@@ -1294,6 +1353,12 @@ def stage_wideband(ctx, lst, nights, per_hour):
                     o = wideband_outcome(lines, lst, n, G)
                 except ValueError as e:
                     raise RuntimeError(f'wideband {G} {n}: the engine log is not understood - {e} (log {log})')
+                if view:                    # the other Stokes was not asked of the engine: its lines are no refusal
+                    o['incomplete'] = [x for x in o['incomplete'] if x[0] in stokes]
+                    o['counts'] = dict(o['counts'], incomplete=len(o['incomplete']))
+                    u.meta['stokes'] = list(stokes)
+                    u.note(f'Stokes {stokes[0]} alone: the night\'s Stokes V ' + ('came after its Stokes I' if end else
+                           'waits for window Masters of its own calibration, or has a unit of its own') + ' (V-WAIT)')
                 u.meta['wideband_counts'][n] = o['counts']
                 for kk in tally:
                     tally[kk] += o['counts'][kk]
@@ -1338,8 +1403,10 @@ def stage_wideband(ctx, lst, nights, per_hour):
                 raise NoInput(f'no wideband {G} window for {",".join(run_n)}: {why0}')
         report(u)
 
+    ends = night_parts(ctx, lst, one_night)
     for G in groups:              # one group at a time; its nights run WIDEBAND_PARALLEL at a time (nocat:258)
-        parallel(one, [G], 1)
+        for part in ends:
+            parallel(lambda g: one(g, part), [G], 1)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

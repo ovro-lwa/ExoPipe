@@ -1760,9 +1760,15 @@ def night_view(ctx, s):
     if not ok:
         refuse(f'night view of {ctx.night}: content test failed: {detail}')
     s.u.meta['night_view'] = {'night': ctx.night, 'jobs': ctx.jobs_src, 'rows': rec['rows'], 'candidates': rec['candidates']}
+    from exopipe.phase3.core import v_state as VS
+    waits = ''
+    if VS.night_state(ctx.sl, ctx.lst, ctx.night) == VS.WAITING:      # no Stokes V row of the night: not searched, not empty
+        waits = f'; Stokes V of {ctx.night} waits for a co-add of its own calibration ({VS.CODE}): not searched, Stokes I alone'
+        s.u.meta['stokes_v'] = VS.WAITING
+        s.u.note(waits[2:])
     if rec['rows']['master_catalog.csv'][1] == 0:
         raise _record().NoInput(f'night {ctx.night}: no catalog row in any of the {len(rec["jobs"])} search jobs of {ctx.lst} '
-                                f'({rec["rows"]["v_deep_images.csv"][1]} image-ledger rows of the night): nothing to catalog')
+                                f'({rec["rows"]["v_deep_images.csv"][1]} image-ledger rows of the night): nothing to catalog{waits}')
 
 
 def merge_runner():

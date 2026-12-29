@@ -877,6 +877,21 @@ class runner(_Section):
                   # (the size rule of each LST: see the 10-minute search line above)
                   'serve --tier sublst --epochs {item}',
                   'archive push --epochs {item}'],
+        # the Stokes V of an hour whose Stokes V waited for a co-add of its own calibration (core/v_state.py), once that co-add is
+        # installed: `exopipe3 run submit --chain epoch-v --items waiting:<LST>` (`exopipe3 run waiting` lists the nights). It needs
+        # the archive's one-hour V images and the night's kept 10-minute stacks, no 10-second cube. The steps are the hour's own
+        # (their allowance keys: cli.PERHOUR_CHAINS): the Stokes I units already done stand, and the 10-minute search takes Stokes V
+        # alone. A night whose co-add is still of another calibration waits again. The late results are published searches: the
+        # catalogs take them in the 10-minute audit pass and in the next all-nights deep pass.
+        'epoch-v': ['masters --tier deep --stages admit-prep --epochs {item}',
+                    'flow --tier deep --stages admit --epochs {item}',
+                    'masters --tier deep --stages admit --epochs {item}',
+                    'search --tier deep --epochs {item}',
+                    'photometry --tier deep --run {deep_run} --parent-dir pass --epochs {item}',
+                    'frames --tier sublst --stages nonmember --epochs {item}',
+                    'flow --tier sublst --stages refine-nonmember --epochs {item}',
+                    'frames --tier sublst --stages wideband,tree-nonmember --epochs {item}',
+                    'search --tier sublst --stokes V --epochs {item}'],
         # survey build of one deep cell (item kind: cell 04h_Full); dewarp (per LST) and install follow separately
         'deep-build-cell': ['masters --tier deep --stages stage-in --cells {item}',
                             'flow --tier deep --cells {item}',
@@ -916,7 +931,8 @@ class runner(_Section):
     # NODE_LOCAL_ROOTS give to another host refuses too). Config names ('section.KEY'), resolved at submit; hosts come only
     # from the site file. The per-hour chain: the deep masters (admission, search, photometry), the deep runs (photometry
     # source, incremental catalog, forced, pages, serve) and the served snapshot runs (forced, serve, notify).
-    CHAIN_REQUIRED_ROOTS = {'epoch': ('paths.COADD_SB_ROOT', 'paths.TRANSIENTS_ROOT', 'paths.SNAPSHOT_REVIEW_ROOT')}
+    CHAIN_REQUIRED_ROOTS = {'epoch': ('paths.COADD_SB_ROOT', 'paths.TRANSIENTS_ROOT', 'paths.SNAPSHOT_REVIEW_ROOT'),
+                            'epoch-v': ('paths.COADD_SB_ROOT', 'paths.TRANSIENTS_ROOT')}
     # Chains whose items hold many cells, where one cell's refusal does not stop the others (core/runner.py; the per-hour chain:
     # prerequisite (2) of the refactor chat's decision of 2026-11-14 to put the admission steps into it,
     # DECISION-20261114-PR21-ADMIT-STEPS-NOT-IN-EPOCH-CHAIN-YET). A step's exit 2 whose refused units all name their cell, with
@@ -925,7 +941,7 @@ class runner(_Section):
     # code UPSTREAM-REFUSED; what the admission of the night's one-hour images refuses is no refusal for the 10-second, 1-minute and
     # 10-minute steps, runner.upstream_of). The item then ends 'cells-refused' ("COMPLETE with N refused cells (...)"), never done. Any
     # other refusal and every error stop the item as in the other chains.
-    CELL_REFUSAL_CHAINS = ('epoch',)
+    CELL_REFUSAL_CHAINS = ('epoch', 'epoch-v')
     # Chains in which a step not yet allowed to write production does not stop the item (core/runner.py NOT_ALLOWED). Before
     # the cutover a per-hour step writes production only once its key is in paths.PRODUCTION_WRITES_ALLOWED (R-GREGG-20261214-
     # PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED: each step "once its check passes"), so the tiers go live one at
@@ -935,7 +951,7 @@ class runner(_Section):
     # --after nor for the release of the hour's raw data (driver.retention_subbands). A retry (`drive retry --code COMMIT`,
     # the commit whose allowance has entered) runs the not-allowed steps and every step that did not end done; the steps
     # that ended done keep their products (runner.rerun_steps). Every other refusal stops the item as before.
-    NOT_ALLOWED_CHAINS = ('epoch',)
+    NOT_ALLOWED_CHAINS = ('epoch', 'epoch-v')
     # A chain retry (core/runner.py rerun_steps; the Slurm driver's resume_steps): every step that did not end done runs
     # again, every step after a step that ended cells-refused runs again, and a step that ended done runs again only when
     # its name is in RETRY_RERUN_DONE[chain] and a step before it runs again. RETRY_RERUN_DONE: the steps that rebuild from
@@ -948,8 +964,9 @@ class runner(_Section):
     # commit they refuse their own published outputs (G-S01, N-11, G-C5; FINDING-20261214-V2-CHAIN-RETRY-RERUNS-DONE-STEPS).
     # Every step of a chain named here is in exactly one of the two; and the per-hour keys of a tier enter in chain order,
     # so a kept step never ran before a step it reads was allowed (tests/test_runner_not_allowed.py).
-    RETRY_RERUN_DONE = {'epoch': ('photometry', 'curves', 'forced', 'pages', 'serve', 'archive')}
-    RETRY_KEEP_DONE = {'epoch': ('masters', 'flow', 'search', 'catalog', 'frames')}
+    RETRY_RERUN_DONE = {'epoch': ('photometry', 'curves', 'forced', 'pages', 'serve', 'archive'), 'epoch-v': ('photometry',)}
+    RETRY_KEEP_DONE = {'epoch': ('masters', 'flow', 'search', 'catalog', 'frames'),
+                       'epoch-v': ('masters', 'flow', 'search', 'frames')}
 
 
 class space(_Section):

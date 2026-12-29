@@ -51,6 +51,10 @@ jobs:
         run: python tests/test_masters_provisional_identity.py
       - name: 10-minute residual of a night that is not in the window Masters
         run: python tests/test_sublst_nonmember.py
+      - name: a night whose Stokes V waits for a co-add of its own calibration (state, record, chain, 10-minute residuals, the later run)
+        run: python tests/test_stokes_v_waits.py
+      - name: the same night in the x2 refine, the wideband groups, the tree, the searches, the admission and the catalog
+        run: python tests/test_stokes_v_waits_tiers.py
       - name: exclusion read scopes (default, snapshot tiers per night)
         run: python tests/test_exclusion_scope.py
       - name: exclusion test on the window dates of the 10-minute tables ('YYYY-MM-DDTkk' judged by its night, any other form refused; a night excluded after its search loses its rows, the attempt stays)

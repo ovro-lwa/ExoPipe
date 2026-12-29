@@ -79,6 +79,7 @@ import threading
 import time
 
 from exopipe.phase3.core import placement, record
+from exopipe.phase3.core import v_state as VS
 from exopipe.phase3.core.nodemem import cgroup_available_gb, mem_available_gb   # noqa: F401  names of this module too:
 #   the stack stage calls mem_available_gb through this module, where its tests replace it
 from exopipe.phase3.core.record import NoInput, Refusal
@@ -1652,6 +1653,7 @@ def _stack_unit(run, opts, root, lst, cell, sb, stokes, croot, plan_files):
         why = exclusions.admission('sublst').why(lst, sb, night)
         if why:
             u.refuse(f'G-S04: REFUSED: {lst} {sb} {night}: {why} (core.exclusions)')
+        v_state = VS.of_cube(cubes[1]) if 'V' in stokes else None   # unreadable: refused before anything is written
         u.set_admitted([f'{night}/{sb}'])
         for p in inputs:
             if os.path.exists(p):
@@ -1681,6 +1683,8 @@ def _stack_unit(run, opts, root, lst, cell, sb, stokes, croot, plan_files):
             wins = sorted(glob.glob(os.path.join(P['dir'], f'sublst_{cell}_{sb}_{S}_w[0-9].fits')))
             u.check(f'stack.windows_written_{S}', len(wins) == nwin, value=len(wins),
                     detail=f'{len(wins)} window files, engine line: {why[:200]}')
+            for w in wins if S == 'V' else ():                      # the calibration of its 10-second images
+                VS.stamp(w, v_state)
             for w in wins:
                 u.add_output(w, 'sublst_window', master=master)
                 u.add_output(w[:-5] + '_nframes.fits', 'sublst_window_nframes')
@@ -1931,6 +1935,9 @@ def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
                 u.add_input(p)
         if not stacks:
             raise NoInput(f'no window stacks of {lst} {sb} under {sroot}')
+        # the engine subtracts one V Master from every night under the root: nights of two V calibrations refuse here
+        v_stacks = [p for p in stacks if os.path.basename(os.path.dirname(p)) == 'V']
+        v_state = VS.of_all({os.path.basename(p): VS.of_file(p) for p in v_stacks}, f'{lst} {sb} window stacks') if v_stacks else None
         clear_earlier(run, opts, u, [os.path.join(mroot, sb)] +
                       sorted(glob.glob(os.path.join(sroot, f'{lst}_*', sb, '[IV]', '*_resid_loo.fits'))), f'{lst} {sb} loo')
         engine_refused = []
@@ -1956,6 +1963,8 @@ def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
             u.check(f'loo.masters_written_{S}', len(masters) == nwin, value=len(masters), detail=why[:200])
             u.check(f'loo.residuals_written_{S}', len(resid) == nres, value=len(resid), detail=why[:200])
             for p in masters:
+                if S == 'V':
+                    VS.stamp(p, v_state)
                 u.add_output(p, 'sublst_window_master', lst=lst, subband=sb)
                 u.add_output(p[:-5] + '_weights.csv', 'csv_table', required_columns=('night', 'weight'), min_rows=2)
             for p in resid:
@@ -2003,6 +2012,9 @@ def stage_loo(run, opts, sel, root, planned_now=False, stacks_now=False):
             continue
         pool_map(lambda sb: _loo_unit(run, opts, root, lst, sb, sel.stokes, jobs, files), list(sel.subbands),
                  opts.workers or _sec().PARALLEL['loo'], run, lambda sb: f'loo_{lst}_{sb}')
+        for n in sorted(VS.noted_nights(root, lst)):               # its Stokes V was made here: it waits no longer
+            if glob.glob(os.path.join(root, lst, f'{lst}_{n}', '*', 'V', '*_resid_loo.fits')):
+                VS.write_note(root, lst, n, VS.RELEASED, run.run_id)
     return bad
 
 

@@ -14,6 +14,7 @@ import os
 import sys
 
 from exopipe.phase3.core import placement
+from exopipe.phase3.core import v_state as VS
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.masters import provisional as PV
 
@@ -48,8 +49,50 @@ def nights(cell, args, co, held=()):
     lst, sc = cell.split('_', 1)
     with contextlib.redirect_stdout(io.StringIO()):          # the finders' failsafe notes: the build's, not ours
         entries = co.discover_dates(lst, DS._freq(sc))
+    held = set(held) | set(v_owed(cell_tree(args, cell), sc, epochs_of(args, lst)))     # Stokes I admitted, Stokes V waited
     return A.nights_to_admit(lst, sc, cell_tree(args, cell), entries, exclusions.load(), co, nights=epochs_of(args, lst),
                              held=held)
+
+
+def v_owed(cd, sc, only=None):
+    """[night] (of ``only``, None: every one) admitted into the cell's Stokes I Master whose Stokes V waited (core/v_state.py;
+    admissions.csv v_products) and whose V image has the calibration of the V Master installed now: the stage admits its Stokes V alone."""
+    wait = {d: r for d, r in v_waiting(cd).items() if only is None or d in only}
+    m_v = os.path.join(cd, 'coadd_final', f'V_deep_Taper_R0_{sc}.fits')
+    if not wait or not os.path.exists(m_v):
+        return []
+    now = VS.of_file(m_v)
+    return sorted(d for d, r in wait.items() if VS.of_file(r['v_image']) == now)
+
+
+def v_alone(co, m_i, m_v):
+    """{night} that the V Master ``m_v`` (None or no such file: none) holds and the I Master ``m_i`` does not: a V Master installed on its own."""
+    if not m_v or not os.path.exists(m_v):
+        return set()
+    from astropy.io import fits
+    v, i = (set(co._constituent_dates(fits.getheader(p))) for p in (m_v, m_i))
+    return v - i
+
+
+def v_waiting(cd):
+    """{night: admissions.csv row} admitted into the cell's Stokes I Master, its Stokes V waiting."""
+    from exopipe.phase3.lib.masters import admit as A
+    p = os.path.join(cd, 'coadd_final', A.ADMISSIONS)
+    if not os.path.exists(p) or not any(VS.is_waiting(r.get('v_products')) for r in A._rows(p)):
+        return {}
+    return {d: r for d, r in A.admitted_rows(cd).items() if VS.is_waiting(r.get('v_products'))}
+
+
+def v_wait(v_img, m_v, cell, date, members=()):
+    """The v_products entry of a night whose Stokes V waits, else None: the V Master has another calibration, or holds the night
+    (``members``: v_alone) - its V residual then comes from the batch steps, without the night itself (masters/v_waiting.py)."""
+    a, b = VS.of_file(v_img), VS.of_file(m_v)
+    if a == b and date not in members:
+        return None
+    why = VS.reason(*cell.split('_', 1), date, a, b, 'the V Master ' + m_v) if a != b else (
+        f'{VS.CODE}: LST {cell.replace("_", ", ", 1)}, {date}: Stokes V waits for its residual without the night itself: the night is a '
+        f'member of the V Master {m_v} (not of the I Master)')
+    return f'{VS.WAITING} ({why})'
 
 
 def prep_inputs(cell, args, co, held=()):
@@ -556,13 +599,24 @@ def alignment_refusal(nr):
     return reason, cols
 
 
-def write_admissions(cd, rows):
+V_COLS = ('v_image', 'v_image_sha1', 'v_products', 'stage2_v_rms_mjy', 'stage2_v')
+
+
+def write_admissions(cd, rows, v_only=False):
     """Append ``rows`` to <cell>/coadd_final/admissions.csv (ADMISSION_COLS; written to a temporary name and renamed). The
-    stage calls it under the cell lock, once per night as soon as the night's outcome is final."""
+    stage calls it under the cell lock, once per night as soon as the night's outcome is final. ``v_only``: a night whose
+    Stokes V waited: its V_COLS alone are set, in its own row."""
     import csv
     from exopipe.phase3.lib.masters import admit as A
     p = os.path.join(cd, 'coadd_final', A.ADMISSIONS)
     old = list(csv.DictReader(open(p, newline=''))) if os.path.exists(p) else []
+    if v_only:
+        new = {r['date']: {k: r[k] for k in V_COLS} for r in rows}
+        for r in old:
+            r.update(new.pop(r['date'], {}))
+        if new:
+            raise RuntimeError(f'{p} has no row of {sorted(new)} to add the Stokes V of')
+        rows = []
     # the existing file's group, mode and ACL, or the directory's rule for a new file (core/placement.atomic)
     with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=list(ADMISSION_COLS), extrasaction='raise')
@@ -662,6 +716,9 @@ def admit_stage(cell, args, run, out, ran_now):
             commit = R.git_commit(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
             bs_sha1 = _sha1(os.path.join(cd, 'coadd_final', BS.FILE))
             ref_md5 = A.master_identity(cd)[1]                         # the master's pixels (its CONSTDIG names its nights only)
+            m_i, m_v = (next((e['path'] for e in ents if e['stokes'] == s), None) for s in ('I', 'V'))
+            v_members = v_alone(co, m_i, m_v)
+            owed = v_owed(cd, sc, [x[0] for x in todo])
             n_adm = n_ref = 0
             decided = []                                               # the nights given a row by this run (eighth review)
             with IP.capture_stdout(DS._log(out, cell, 'admit'), echo=False), ErrorWatch(co) as watch:
@@ -675,7 +732,23 @@ def admit_stage(cell, args, run, out, ran_now):
                     v_img, v_what = v_status(co, sd, freq_str)
                     if v_img and fin_v is None:
                         v_img, v_what = None, 'no V master in the cell'
-                    want = [k for k in PRODUCTS if k[0] == 'I' or v_img]
+                    late, v_kept, why = d in owed, v_img, None         # late: its Stokes I is admitted, the V products alone
+                    try:
+                        wait = v_wait(v_img, m_v, cell, d, v_members) if v_img else None
+                    except Refusal as e:                               # its V calibration cannot be read: the night, by name
+                        why = str(e)
+                    if why is None and late and (wait or not v_img):
+                        why = wait or f'its Stokes V waited and has no image now ({v_what})'
+                    if why:
+                        for k in PRODUCTS:
+                            if k[0] == 'V' or not late:
+                                u.plan(dests[k], 'admitted_epoch')
+                                u.refuse_item(dests[k], f'{d}: {why}', gate='admit.v_state')
+                        continue
+                    if v_img and wait:                                 # another calibration than the V Master: Stokes V waits
+                        v_img, v_what = None, wait
+                        u.note(wait)
+                    want = [k for k in PRODUCTS if (k[0] == 'I' and not late) or (k[0] == 'V' and v_img)]
                     for k in want:
                         u.plan(dests[k], 'admitted_epoch')
                     if v_what.startswith('refused'):                  # the same-state rule refused the V image: by name
@@ -687,7 +760,7 @@ def admit_stage(cell, args, run, out, ran_now):
                     def refuse_night(reason, gate):
                         for k in want:
                             u.refuse_item(dests[k], f'{d}: {reason}', gate=gate)
-                    present = [p for p in dests.values() if os.path.exists(p)]
+                    present = [p for k, p in dests.items() if os.path.exists(p) and not (late and k[0] == 'I')]
                     if present:
                         if all(fits.getheader(p).get('ADMITTED') is True for p in present):
                             moved = move_aside_files(subd, [os.path.basename(p) for p in present], stamp)
@@ -720,7 +793,7 @@ def admit_stage(cell, args, run, out, ran_now):
                         refuse_night(f'its flow is not current ({stale[0]}) - run `flow --tier deep --stages admit`',
                                      'admit.flow')
                         continue
-                    rowd.update(flow=fp, flow_sha1=_sha1(fp), v_image=v_img or '', v_image_sha1=_sha1(v_img) if v_img else '',
+                    rowd.update(flow=fp, flow_sha1=_sha1(fp), v_image=v_kept or '', v_image_sha1=_sha1(v_kept) if v_kept else '',
                                 v_products=v_what)
                     move_aside_files(prep_final, [f'{d}_regrid.fits', f'{d}_scale_remeasure.fits', f'{d}_I.fits',
                                                   f'{d}_V.fits'], stamp)
@@ -735,6 +808,8 @@ def admit_stage(cell, args, run, out, ran_now):
                         reason, cols = alignment_refusal(nr)
                         rowd.update(cols)
                         refuse_night(f'refused at alignment: {reason}', 'admit.alignment')
+                        if late:                                       # its row (Stokes I admitted, V waiting) stays
+                            continue
                         write_admissions(cd, [rowd])
                         n_ref += 1
                         decided.append(d)
@@ -756,7 +831,7 @@ def admit_stage(cell, args, run, out, ran_now):
                                       first_scale=pa['scale_map'])
                     note_thermnoi(u, co, d)                     # WAVE2 OUTPUT: a night without THERMNOI is named
                     baked = {}
-                    for k in want:
+                    for k in (want if not late else [x for x in PRODUCTS if x[0] == 'I'] + want):   # (the I pair: checked below)
                         src = os.path.join(native, f'{d}_{k[0]}_{k[1]}_{fl}.fits')
                         if not os.path.exists(src):
                             raise RuntimeError(f'{d}: coadd.subtract_night wrote no {os.path.basename(src)}')
@@ -805,10 +880,13 @@ def admit_stage(cell, args, run, out, ran_now):
                                else 'epoch-image check FAIL: ' + e_why)
                         rowd.update(verdict='refused', reason=why)
                         refuse_night(why, 'admit.night_image' if ng['verdict'] == 'FAIL' else 'admit.epoch')
+                        if late:
+                            continue
                         write_admissions(cd, [rowd])                   # no product published (the epoch gate's rule)
                         n_ref += 1
                         decided.append(d)
                         continue
+                    baked = {k: baked[k] for k in want}
                     # the night's products placed together (core/placement.atomic_many: a new product takes the
                     # directory's rule - an earlier one was moved aside or refused above). A placement refusal places none
                     # of them (a failed later rename leaves the earlier ones live, and the reason names them) and refuses
@@ -831,7 +909,7 @@ def admit_stage(cell, args, run, out, ran_now):
                                      f'admissions.csv row: retried at the next run', 'admit.epoch_header')
                         continue                               # no own-source RESTFRQ): the night by name, not the stage
                     rowd.update(verdict='admitted')
-                    write_admissions(cd, [rowd])                       # the row as soon as the products are in place
+                    write_admissions(cd, [rowd], v_only=late)          # the row as soon as the products are in place
                     n_adm += 1
                     decided.append(d)
                     for k in baked:
@@ -947,10 +1025,23 @@ def plan_admit(cell, args, out, planned):
     lines.append(f'nights to admit: {[x[0] for x in todo] or "none (no input)"}; guard median {med} ({med_src})')
     sc = cell.split('_', 1)[1]
     has_v = any(e['stokes'] == 'V' and e['data'] is not None for e in ents)
+    m_i, m_v = (next((e['path'] for e in ents if e['stokes'] == s), None) for s in ('I', 'V'))
+    v_members = v_alone(co, m_i, m_v)
+    owed = v_owed(cd, sc, [x[0] for x in todo])
     for d, sd, _img in todo:
         v_img, v_what = v_status(co, sd, DS._freq(sc))
         if v_img and not has_v:
             v_img, v_what = None, 'no V master in the cell'
-        lines.append(f'  {d}: subtracted/{d}_{{{"I,V" if v_img else "I"}}}_{{epoch,sub,clean}}_{sc}.fits [admitted_epoch]'
+        try:
+            wait = v_wait(v_img, m_v, cell, d, v_members) if v_img else None
+        except _Ref as e:
+            gates.append(str(e))
+            continue
+        if d in owed and (wait or not v_img):
+            gates.append(f'{d}: {wait or v_what}')
+            continue
+        if wait:
+            v_img, v_what = None, wait
+        lines.append(f'  {d}: subtracted/{d}_{{{"V" if d in owed else "I,V" if v_img else "I"}}}_{{epoch,sub,clean}}_{sc}.fits [admitted_epoch]'
                      + ('' if v_img else f' (V: {v_what})') + f'; a row in coadd_final/{A.ADMISSIONS}')
     return lines, gates

@@ -774,8 +774,10 @@ def sublst_model(lst, sb, stack_root=None, refresh=False):
             nloo[(S, k, n)] = c
             if wok[(S, k)] and c >= fr.MIN_LOO_WEIGHTED_NIGHTS:
                 allowed.add((S, k, n))
+    from exopipe.phase3.core import v_state as VS
+    v_waits = VS.noted_nights(os.path.dirname(os.path.abspath(stack_root)), lst)      # no V residual is owed yet
     expected = {(S, k, n) for (S, k, n) in allowed
-                if n in stacks.get(('I', k), {}) and wok.get(('I', k), False)}
+                if n in stacks.get(('I', k), {}) and wok.get(('I', k), False) and not (S == 'V' and n in v_waits)}
     out = dict(stacks=stacks, nloo=nloo, allowed=allowed, wok=wok, expected=expected, weights=wts, weights_path=wp,
                no_weight=no_weight, stack_root=stack_root)
     _MODEL_CACHE[key] = out

@@ -10,6 +10,7 @@ it reads is the cell tree it is given; nothing here writes outside <cell>/admit/
 """
 import csv
 import os
+import time
 
 from exopipe.phase3.core import placement
 from exopipe.phase3.core.record import Refusal
@@ -355,6 +356,13 @@ def _copy_differs(p, data, hh):
         return not (old.shape == data.shape and np.array_equal(old, data, equal_nan=True) and not header_differences(oh, hh))
 
 
+def _new_v_calibration(p, hh, stokes):
+    """True when the Stokes V reference copy ``p`` and the installed V Master (header ``hh``) are of different Stokes V calibrations
+    (core/v_state.py): the V Master was replaced so that the nights that waited for it can be searched, and the copy follows."""
+    from exopipe.phase3.core import v_state as VS
+    return stokes == 'V' and VS.of_file(p) != VS.of_cards(hh, 'the installed V Master')
+
+
 def reference_problems(cell_dir, scope, ents):
     """The existing reference copies that write_reference would refuse to replace (read only; the dry-run plan's view of
     it). ``ents`` with their data (installed_reference)."""
@@ -365,7 +373,7 @@ def reference_problems(cell_dir, scope, ents):
         p = os.path.join(cell_dir, ADMIT_DIR, 'ref', f'{e["var"]}_{scope}.fits')
         hh = e['header'].copy()
         hh['HISTORY'] = e['history']
-        if os.path.exists(p) and _copy_differs(p, e['data'], hh):
+        if os.path.exists(p) and _copy_differs(p, e['data'], hh) and not _new_v_calibration(p, hh, e['stokes']):
             out.append(p)
     return out
 
@@ -373,7 +381,8 @@ def reference_problems(cell_dir, scope, ents):
 def write_reference(cell_dir, scope, ents):
     """The reference copies under <cell>/admit/ref/<var>_<scope>.fits (the canonical names), each with its resolution in
     HISTORY, written to a temporary name and renamed (never a partial copy). Returns {stokes: path}; refuses to overwrite
-    an existing copy whose data or any header card differ (header_differences: CONSTDIG, MDWARP, the WCS, the beam ...)."""
+    an existing copy whose data or any header card differ (header_differences: CONSTDIG, MDWARP, the WCS, the beam ...),
+    except the V copy of another Stokes V calibration (_new_v_calibration), which moves to ref/_superseded/<UTC>/."""
     from astropy.io import fits
     import numpy as np
     d = os.path.join(cell_dir, ADMIT_DIR, 'ref')
@@ -385,6 +394,10 @@ def write_reference(cell_dir, scope, ents):
         p = os.path.join(d, f'{e["var"]}_{scope}.fits')
         hh = e['header'].copy()
         hh['HISTORY'] = e['history']
+        if os.path.exists(p) and _new_v_calibration(p, hh, e['stokes']):
+            old = os.path.join(d, '_superseded', time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()))
+            os.makedirs(old, exist_ok=True)
+            os.replace(p, os.path.join(old, os.path.basename(p)))
         if os.path.exists(p):
             if _copy_differs(p, e['data'], hh):
                 raise Refusal(f'{p} exists with other content: the installed master changed since the admission reference '

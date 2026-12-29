@@ -57,6 +57,7 @@ from scipy.ndimage import map_coordinates
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
 from exopipe.common.image_names import of_kind, taper_kind
+from exopipe.phase3.core import v_state as _VS
 
 # ═══════════════════════════════════════════════════════════════════
 # Configuration
@@ -4566,6 +4567,7 @@ def run_final_lst_freq(lst, freq_str, exclusions):
 
     # Also create V co-add
     v_aligned = []
+    v_states = {}                       # the Stokes V calibration of each co-added night (core/v_state.py): one, or refused
     for date, sci_dir, _i_img in dates:
         if date not in date_params:
             continue
@@ -4579,9 +4581,11 @@ def run_final_lst_freq(lst, freq_str, exclusions):
         # two-tier policy: V prep for every epoch; co-add membership QA-gated
         if ok and os.path.exists(v_out) and date in good_dates_deep:
             v_aligned.append((date, v_out, params['weight']))
+            v_states[date] = _VS.of_file(v_img)
 
     final_v_path = None
     if len(v_aligned) >= MIN_DATES_FOR_COADD:
+        v_state = _VS.of_all(v_states, f'{lst} {fl}: the nights of the V co-add')
         final_v_path = f'{final_dir}/V_deep_Taper_R0_{fl}.fits'
         coadd_inverse_variance(
             [p for _, p, _ in v_aligned],
@@ -4589,6 +4593,7 @@ def run_final_lst_freq(lst, freq_str, exclusions):
             final_v_path, tmpl_hdr, dates=[d for d, _, _ in v_aligned],
             sigclip=False)
         stamp_master_span(final_v_path, lst, fl, [d for d, _, _ in v_aligned], sources=_span_sources)
+        _VS.stamp(final_v_path, v_state)
         print(f"  Final V co-add: {len(v_aligned)} dates → {final_v_path}")
 
     # ── weights + third-stage QA record (R-THIRD-STAGE-QA-FLUXALIGN) and
