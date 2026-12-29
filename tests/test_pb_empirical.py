@@ -7,7 +7,8 @@ a temporary directory, a few seconds.
 T1 without a table the three factors are what they were (model x smearing x slope), and no Stokes V beam is given out.
 T2 with a table: model x exp(a (s - 1) + b (s^2 - 1)) at every pixel, 1 at the field center, no smearing in the map.
 T3 a wideband map is the weighted mean of members that each carry their OWN beam error.
-T4 the smearing map uses the sine of the angle: a closed value, below the old factor's loss, 1 at the center.
+T4 the smearing map uses the sine of the angle and the real size of a source (beam and blur in quadrature): a closed value,
+   below the old factor's loss, 1 at the center; a table without the blur refuses.
 T5 Stokes V reads the V map only; a missing map, an I map under the V name, a 10-minute bin and a missing table refuse.
 T6 a missing table or band refuses; members of different versions refuse.
 T7 the maps a cell gets (pbcorr_masters.do_cell): I maps without smearing, one V map, the peaks' map, and every sibling divided by
@@ -72,12 +73,12 @@ def main():
     fits.writeto(master, np.where(up, 1.0, np.nan).astype(np.float32), hm)
     coef = {sb: (0.4 + 0.05 * i, -0.2 - 0.02 * i) for i, sb in enumerate(green)}
 
-    def table(name, version=lambda i: 'v-test', drop=()):
+    def table(name, version=lambda i: 'v-test', drop=(), blur=6.0):
         with open(f'{tmp}/{name}', 'w') as f:
-            f.write('band,a,b,version\n')
+            f.write('band,a,b,version,blur_arcmin\n')
             for i, sb in enumerate(green):
                 if sb not in drop:
-                    f.write(f'{sb},{coef[sb][0]},{coef[sb][1]},{version(i)}\n')
+                    f.write(f'{sb},{coef[sb][0]},{coef[sb][1]},{version(i)},{blur}\n')
         return f'{tmp}/{name}'
     weights = dict(zip(green, (1.0, 2.0, 3.0, 4.0, 5.0)))
     PB.constituent_dates = lambda p: ['2025-01-01']
@@ -109,9 +110,10 @@ def main():
     check('T4 closed value', abs(g[50, 80] - sqrt(pi) / 2 / x * erf(x)) < 1e-6 and g[50, 50] == 1)
     check('T4 loss below that of the angle itself', g[50, 90] > PB.chromatic_gain(h, (N, N), nu, 0.25)[0][50, 90])
     pk = PB.peak_gain_map('50MHz', '09h', master, h, (N, N))
-    check('T4 peak map of a subband', np.allclose(pk[up], g[up], rtol=1e-5))
+    check('T4 peak map of a subband', np.allclose(pk[up], PB.smearing_gain(h, (N, N), nu, np.hypot(0.25, 0.1))[up], rtol=1e-5))
+    check('T4 a broader source loses less', bool(np.all(pk[up] >= g[up])) and pk[50, 90] > g[50, 90] + 1e-3)
     wb = PB.peak_gain_map('Green', '09h', master, h, (N, N))
-    lo, hi = (PB.smearing_gain(h, (N, N), float(cfg.SUBBAND_FREQ_HZ[b]['center']), 0.25 * nu / float(cfg.SUBBAND_FREQ_HZ[b]['center']))
+    lo, hi = (PB.smearing_gain(h, (N, N), float(cfg.SUBBAND_FREQ_HZ[b]['center']), np.hypot(0.25 * nu / float(cfg.SUBBAND_FREQ_HZ[b]['center']), 0.1))
               for b in ('41MHz', '59MHz'))
     check('T4 wideband peak map between its members', bool(np.all(wb[up] >= np.minimum(lo, hi)[up] - 1e-6) and np.all(wb[up] <= np.maximum(lo, hi)[up] + 1e-6)))
 
@@ -154,6 +156,8 @@ def main():
         check(f'T7 {"new" if emp else "old"} smearing in the map', bool(np.all(c == 1)) if emp else np.allclose(c[up], PB.chromatic_gain(ph, (N, N), nu, 0.2)[0][up]))
     check('T7 V map differs from the I map', np.allclose(fits.getdata(f'{cf}/PB_deep_V_50MHz.fits')[up], 0.9 * fits.getdata(f'{cf}/{old[0]}')[up], rtol=1e-5))
 
+    PB.EMPIRICAL_TABLE = table('noblur.csv', blur='')
+    check('T4 a table without the blur refuses', refuses(lambda: PB.peak_gain_map('50MHz', '09h', master, h, (N, N))))
     PB.EMPIRICAL_TABLE = table('gap.csv', drop=('50MHz',))
     check('T6 a missing band refuses', refuses(lambda: get('50MHz')) and refuses(lambda: get('Green')))
     PB.EMPIRICAL_TABLE = f'{tmp}/none.csv'

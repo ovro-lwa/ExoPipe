@@ -83,6 +83,17 @@ def empirical_coefficients(band, path=None):
     return float(r['a']), float(r['b']), str(r['version'])
 
 
+def source_blur_deg(band, path=None):
+    """Extra width (FWHM, degrees) of a point source in the co-adds over the beam of the header, from the ionosphere and the
+    resampling; to be added to the beam in quadrature. A table without it REFUSES."""
+    path = path or EMPIRICAL_TABLE
+    empirical_coefficients(band, path)
+    v = _EMPIRICAL[path][band].get('blur_arcmin')
+    if v in (None, ''):
+        raise RuntimeError(f'empirical beam: no blur_arcmin for {band} in {path}; REFUSING')
+    return float(v) / 60.0
+
+
 def empirical_gain(hdr, shape, band):
     """exp(a (s - 1) + b (s^2 - 1)) on the zenith-centered SIN grid of hdr; 1 at the field center, NaN below the horizon."""
     a, b, ver = empirical_coefficients(band)
@@ -650,8 +661,8 @@ def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=
 
 def peak_gain_map(scope, lst, master_path, hdr, shape, category='deep'):
     """Loss of a PEAK by bandwidth smearing on the grid of hdr (empirical beam only): the members' smearing_gain averaged with
-    the weights of wideband_pb; the beam of the master scales as 1/frequency over a band's members. Peak flux = pixel /
-    beam map / this map; integrated fluxes and surface brightness do not use it."""
+    the weights of wideband_pb; the beam of the master scales as 1/frequency over a band's members, and the real size of a
+    source in the co-add (source_blur_deg) is added to it: a broader source loses less. Peak flux = pixel / beam map / this map; integrated fluxes and surface brightness do not use it."""
     mh = fits.getheader(master_path)
     bmaj, nu0 = float(mh['BMAJ']), float(mh.get('RESTFRQ') or 0.0)
     if not nu0 > 0:
@@ -664,7 +675,7 @@ def peak_gain_map(scope, lst, master_path, hdr, shape, category='deep'):
         w = weights.get(sb, 0.0)
         if w > 0:
             nu = float(cfg.SUBBAND_FREQ_HZ[sb]['center'])
-            acc += w * smearing_gain(hdr, shape, nu, bmaj * nu0 / nu)
+            acc += w * smearing_gain(hdr, shape, nu, float(np.hypot(bmaj * nu0 / nu, source_blur_deg(sb))))
             ws += w
     if not ws > 0:
         raise RuntimeError(f'{lst} {scope}: no member subband with a positive weight; REFUSING')
