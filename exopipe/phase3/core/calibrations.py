@@ -5,14 +5,14 @@ The rules are the calibration's own (ovro_fastcal, at calibration_step.FASTCAL_C
 which loads of the array's settings need a new run, `table_choice` which bandpass table each part of a night gets. Here is the order:
 
 - A night N lasts from 20:00 UTC of the day before to 20:00 UTC, as in the calibration records. The driver follows tonight and every
-  earlier night that it has followed and that is still open.
+  earlier night since the first one that it has followed, until it is closed.
 - Runs of N: those of the schedule within N, and one more after every load by hand (as after an F-engine restart).
-- Bad antennas: those of the antenna-health record of N, asked for every ASK_S. No run starts without it; it waits for as long as
-  its raw data exist. A substitute for a late record (Gregg 2026-12-29) belongs into antennas().
+- Bad antennas: each run takes those of the antenna-health record of N and of its own check (phase1/antenna_check.py). The runs wait
+  for the record, asked for every ASK_S, until 16:00 UTC; then they take the last one before it, up to 14 days old (Gregg 2026-12-29).
 - One Slurm job per run (exopipe/phase1/calibration_step.py), one at a time. A run that failed is made once more.
-- When all runs of the schedule have ended, table_choice writes the records of N into front.CAL_RECORDS, one for each part of the
-  night (a load of other settings ends a part); until then the hours of N wait. It is asked again after every load, and after the run
-  that follows a load by hand; the hours that end after such a load wait for that run.
+- When the runs by night have ended (all runs, if these do not give every part of the night its table), table_choice writes the
+  records of N into front.CAL_RECORDS, one for each part (a load of other settings ends a part); until then the hours of N wait. It is
+  asked again after every load, and after the run that follows a load by hand; the hours that end after such a load wait for that run.
 - An hour whose record names no table, or no measurement of turned antennas, waits while the runs up to LATE_S after the end of N can
   still help (the calibration uses a run by day up to 18 h from the middle of the night), and the choice is made again after each.
   Without such an hour it is not: the hours of a part of the night share one table.
@@ -24,7 +24,6 @@ import json
 import logging
 import os
 import shlex
-import subprocess
 import sys
 import time
 
@@ -32,7 +31,7 @@ ASK_S = 600                      # s between two questions for the antenna-healt
 DUE_S = 180                      # a run's raw files are complete this long after its start
 GRACE_S = 300                    # a job that is not in the queue this long after its submission, and left no record, has died
 RETRY = 1
-MOST_ANTENNAS = 100              # an antenna-health record that names more is wrong: wait for a corrected one
+HEALTH_WAIT_S = 8 * 3600         # after the middle of the night (08:00 UTC): from then on an earlier antenna-health record will do
 RAW_KEPT_S = 24 * 3600           # raw data are deleted soon after (24.5 h)
 LATE_S = 6 * 3600
 KEEP_S = 10 * 86400              # a night's state is dropped this long after its end
@@ -112,15 +111,19 @@ def jobs():
 
 
 def program(*argv):
-    """What a program of the calibration says; raises when it failed (table_choice ends with status 1 when there is no table)."""
-    from exopipe.phase1 import calibration_step, engine_step
+    """What a program of the calibration says (calibration_step.program)."""
+    from exopipe.phase1 import calibration_step
     fr = _front()
-    engine_step.check_checkout(fr.CAL_CODE, calibration_step.FASTCAL_COMMIT, 'the calibration')
-    r = subprocess.run([fr.PYTHON or sys.executable] + list(argv), env=calibration_step.program_env(fr.CAL_CODE, fr.CAL_ROOT),
-                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=600)
-    if r.returncode not in (0, 1) or 'Traceback' in r.stderr:
-        raise RuntimeError(f'{" ".join(argv[:2])[:60]} ended with status {r.returncode}: {r.stderr.strip()[-300:]}')
-    return r.stdout
+    return calibration_step.program(argv, fr.CAL_CODE, fr.CAL_ROOT, fr.PYTHON or sys.executable)
+
+
+def waited():
+    """{node: when it sent a run away because it was busy}, newest of all runs (front.gpu_node leaves the node alone for a while)."""
+    out = {}
+    for r in state().get('runs', {}).values() if enabled() else ():
+        for node, t in r.get('waited', {}).items():
+            out[node] = max(t, out.get(node, ''))
+    return out
 
 
 # ---- one pass ------------------------------------------------------------------------------------------------------------
@@ -131,35 +134,51 @@ def advance(ps):
     st, now = state(), time.time()
     st.setdefault('nights', {})
     st.setdefault('runs', {})
-    for step in (plan, collect, choose, submit, publish):
+    os.makedirs(_drv().root(), exist_ok=True)
+
+    def forget(ps, st, now):
+        for night in [n for n in st['nights'] if now > bounds(n)[1] + KEEP_S]:
+            del st['nights'][night]
+        st['runs'] = {t: r for t, r in st['runs'].items() if now <= _ts(t) + KEEP_S}
+    for step in (plan, collect, choose, submit, publish, forget):
         try:
             step(ps, st, now)
         except Exception as e:                      # noqa: BLE001 - the other steps, and the hours, go on
             ps.out(f'ALARM calibrations, {step.__name__}: {type(e).__name__}: {e}')
-    for night in [n for n in st['nights'] if now > bounds(n)[1] + KEEP_S]:
-        del st['nights'][night]
-    st['runs'] = {t: r for t, r in st['runs'].items() if now <= _ts(t) + KEEP_S}
-    if not ps.dry:
-        os.makedirs(_drv().root(), exist_ok=True)
-        _drv()._wjson(state_path(), st)
+        if not ps.dry:
+            _drv()._wjson(state_path(), st)         # after each step: front.gpu_node reads there which nodes were busy
+
+
+def each_night(ps, nights, do):
+    """do(night) for each; an error is printed and does not stop the later ones."""
+    for night in sorted(nights):
+        try:
+            do(night)
+        except Exception as e:                      # noqa: BLE001
+            ps.out(f'ALARM calibrations of {night}: {type(e).__name__}: {e}')
 
 
 def plan(ps, st, now):
-    """The runs of tonight and of the nights still open; asked again when the settings log has grown."""
-    size = os.path.getsize(st['log']) if st.get('log') else None
-    for night in sorted({night_of(now)} | {n for n, e in st['nights'].items() if not e['final']}):
+    """The runs of tonight, of the nights still open, and of those that passed since the last one followed (the driver was down); asked
+    again when the settings log has grown."""
+    size, tonight = os.path.getsize(st['log']) if st.get('log') else None, night_of(now)
+    nights, last = {tonight} | {n for n, e in st['nights'].items() if not e['final']}, max(st['nights'], default=tonight)
+    nights |= {n for n in (night_of(now - 86400 * k) for k in range(1, int(KEEP_S // 86400))) if n > last}
+
+    def one(night):
         start, end = bounds(night)
         if size is not None and st['nights'].get(night, {}).get('asked') == size:
-            continue
+            return
         got = json.loads(program('-c', ASK, night).splitlines()[-1])
-        e = st['nights'].setdefault(night, {'by_hand': {}, 'antennas': None, 'chosen': None, 'settled': [], 'chosen_loads': 0,
-                                              'wanted': False, 'final': False})
+        e = st['nights'].setdefault(night, {'by_hand': {}, 'antennas_before': None, 'chosen': None, 'settled': [], 'chosen_loads': 0,
+                                              'wanted': False, 'day_too': False, 'final': False})
         for t0, kind in got['runs']:
             if start <= _ts(t0) < end:
                 st['runs'].setdefault(t0, _new(kind))
         for load, after in got['by_hand'].items():
             if load not in e['by_hand']:
-                ps.act(f'CALIBRATION {night}: settings loaded by hand at {load}; run after it: {after or "none, the next load comes first"}')
+                ps.act(f'CALIBRATION {night}: settings loaded by hand at {load}; run after it: '
+                       f'{after or "none, the next load comes first"}')
             if after:
                 st['runs'].setdefault(after, _new('after a load'))
         e.update(asked=got['size'], loads=got['loads'], by_hand=got['by_hand'])
@@ -167,6 +186,7 @@ def plan(ps, st, now):
         due = {after for x in st['nights'].values() for after in x['by_hand'].values()}
         for t0 in [t for t, r in st['runs'].items() if r['kind'] == 'after a load' and r['status'] == 'planned' and t not in due]:
             del st['runs'][t0]                      # another load came before it
+    each_night(ps, nights, one)
 
 
 def _new(kind):
@@ -188,52 +208,69 @@ def collect(ps, st, now):
         r.update(status='planned' if again else rec['status'], reason=rec.get('reason'), result=rec.get('result'))
         if again:
             r['not_before'] = _iso(now + ASK_S)
+        if rec['status'] == 'waiting':
+            r.setdefault('waited', {})[r['node']] = _iso(now)
         ps.out(f'{"ALARM " if r["status"] == "failed" else ""}calibration run {t0}: {rec["status"]} '
                f'{rec.get("reason") or rec.get("result")}{"; once more" if again else ""}')
 
 
+def records(night):
+    """The calibration records of a night's parts, as the hours read them."""
+    from exopipe.phase1 import night_plan
+    first = night_plan.record_of_night(_front().CAL_RECORDS, datetime.datetime.utcfromtimestamp(bounds(night)[0]))
+    return [p['record'] for p in night_plan.night_parts(first)]
+
+
 def choose(ps, st, now):
-    """The choice of the nights' tables, where it is due."""
-    for night, e in sorted(st['nights'].items()):
-        if e['final']:
-            continue
-        (start, end), after = bounds(night), set(e['by_hand'].values())
+    """The choice of the nights' tables, where it is due: after the runs by night, which come first in it; if that gives every part of
+    the night the table of a run by night, no run by day can change it. Else after all runs of the schedule."""
+    def one(night):
+        e, (start, end) = st['nights'][night], bounds(night)
+        after = set(e['by_hand'].values())
         runs = {t for t in st['runs'] if start <= _ts(t) < end + LATE_S or t in after}
         ended = {t for t in runs if st['runs'][t]['status'] in ENDED}
         own = {t for t in runs if _ts(t) < end and st['runs'][t]['kind'] != 'after a load'}
+        dark = {t for t in own if st['runs'][t]['kind'] == 'night'}
         settled = sorted(load for load, run in e['by_hand'].items() if run is None or run in ended)
-        if own <= ended and (e['chosen'] is None or [settled, e['loads']] != [e['settled'], e['chosen_loads']]
-                             or e['wanted'] and ended - set(e['chosen'])):
+        due = (e['chosen'] is None or [settled, e['loads']] != [e['settled'], e['chosen_loads']]
+               or e['wanted'] and ended - set(e['chosen']))
+        if due and (own if e['day_too'] else dark or own) <= ended:
             ps.act(f'CALIBRATION {night}: the tables are chosen; runs ended: {", ".join(sorted(ended)) or "none"}')
             if ps.dry:
-                continue
+                return
             os.makedirs(_front().CAL_RECORDS, exist_ok=True)
             said = program('-m', 'ovro_fastcal.table_choice', night, '--results', os.path.join(_front().CAL_ROOT, 'results'),
                            '--write', _front().CAL_RECORDS)
-            e.update(chosen=sorted(ended), settled=settled, chosen_loads=e['loads'], wanted=False)
             for line in said.splitlines():
                 ps.out('  ' + line)
+            if not own <= ended and any(r['kind'] != 'night' for r in records(night)):
+                e['day_too'] = True
+                ps.out('  not final: the runs by day of this night may still give a better table')
+                return
+            e.update(chosen=sorted(ended), settled=settled, chosen_loads=e['loads'], wanted=False)
         e['final'] = now >= end + LATE_S and e['chosen'] is not None and runs == ended
+    each_night(ps, [n for n, e in st['nights'].items() if not e['final']], one)
 
 
-def antennas(ps, st, night, now):
-    """The bad antennas of a night, asked for at most every ASK_S, or None: not known yet."""
+def antennas_before(ps, st, night, now):
+    """The time before which the runs of a night look for their antenna-health record, or None: not known yet. The night's own record is
+    waited for until HEALTH_WAIT_S after its middle; then the last one before it will do, if it is recent enough for a run."""
+    from exopipe.phase1.antenna_check import MAX_RECORD_AGE_D
     from exopipe.phase2.pipeline_utils import MncLookupFailed, lookup_bad_antennas
     e = st['nights'].get(night)
-    if e is None or e['antennas'] is not None or now < _ts(e.get('ask_after') or '1970-01-01T00:00:00Z'):
-        return e and e['antennas']
+    if e is None or e['antennas_before'] or now < _ts(e.get('ask_after') or '1970-01-01T00:00:00Z'):
+        return e and e['antennas_before']
     e['ask_after'] = _iso(now + ASK_S)
     middle = bounds(night)[1] - 12 * 3600           # 08:00 UTC; the record is made between 04:45 and 12:50 UTC from data of 02 to 03 UTC
+    before = min(now, middle)
     try:
-        rec = lookup_bad_antennas(min(now, middle) / 86400 + 40587, f'the calibrations of {night}', logger)
-        made, bad = (rec['matched_health_mjd'] - 40587) * 86400, rec['bad_correlator_numbers']
-        if night_of(made) != night:
-            why = f'the newest antenna-health record is of {_iso(made)}'
-        elif len(bad) > MOST_ANTENNAS:
-            why = f'the antenna-health record of {_iso(made)} names {len(bad)} antennas, more than {MOST_ANTENNAS}'
-        else:
-            e['antennas'] = bad
-            return bad
+        made = (lookup_bad_antennas(before / 86400 + 40587, f'the calibrations of {night}', logger)['matched_health_mjd'] - 40587) * 86400
+        why, own = f'the newest antenna-health record is of {_iso(made)}', night_of(made) == night
+        if 0 < before - made <= MAX_RECORD_AGE_D * 86400 and (own or now > middle + HEALTH_WAIT_S):
+            e['antennas_before'] = _iso(before)
+            if not own:
+                ps.out(f'ALARM calibration runs of {night}: {why}; they use it, with their own check of the antennas')
+            return e['antennas_before']
     except MncLookupFailed as ex:
         why = str(ex)
     why = f'{"ALARM " if now > middle else ""}calibration runs of {night} wait: {why}'
@@ -256,8 +293,8 @@ def submit(ps, st, now):
             r.update(status='failed', reason='its raw data are gone')
             ps.out(f'ALARM calibration run {t0}: not made while its raw data existed')
             continue
-        bad = antennas(ps, st, night_of(_ts(t0)), now)
-        if bad is None:
+        before = antennas_before(ps, st, night_of(_ts(t0)), now)
+        if before is None:
             continue
         node, busy = front.gpu_node(ps, fr.CAL_POOL)
         if not node:
@@ -266,7 +303,7 @@ def submit(ps, st, now):
         r_ = drv._runner()
         res, part = fr.RESOURCES['calibration'], ps.partition_of('night')
         argv = [fr.PYTHON or sys.executable, *fr.CAL_PROGRAM, '--t0', t0,
-                '--bad_antennas', ','.join(map(str, bad)), '--code', fr.CAL_CODE, '--root', fr.CAL_ROOT, '--record', run_path(t0),
+                '--antennas_before', before, '--code', fr.CAL_CODE, '--root', fr.CAL_ROOT, '--record', run_path(t0),
                 '--work_root', fr.ENGINE_WORK_ROOT, '--gpu_wait_s', str(fr.GPU_WAIT_S)]
         cmd = drv.shell_command(r_._pkg_root(), os.environ.get('EXOPIPE3_SITE', ''), argv, cpus=res['cpus'])
         kw = dict(name=f'{drv._cfg().driver.JOB_PREFIX}calibration', partition=part, time_limit=res['time'], mem=res['mem'],
@@ -285,23 +322,23 @@ def submit(ps, st, now):
 def publish(ps, st, now):
     """The beamformer's tables (front.CAL_BEAMFORMER; '' = not published) from the run by night that the newest records of tonight name,
     once per run. Never beside another publisher, such as the daily calibration."""
-    from exopipe.phase1 import night_plan
     folder, night = _front().CAL_BEAMFORMER, night_of(now)
-    if not folder or ps.dry or (st['nights'].get(night) or {'chosen': None})['chosen'] is None:
+    if not folder or ps.dry or (st['nights'].get(night) or {'chosen': None})['chosen'] is None or now < st.get('beamformer_again', 0):
         return
-    first = night_plan.record_of_night(_front().CAL_RECORDS, datetime.datetime.utcfromtimestamp(bounds(night)[0]))
-    recs = [p['record'] for p in night_plan.night_parts(first) if p['record']['kind'] == 'night']
+    recs = [r for r in records(night) if r['kind'] == 'night']
     runs = [r for t, r in st['runs'].items() if recs and r.get('result') and abs(_ts(t) - _ts(recs[-1]['run_utc'])) < 120]
     if not runs or runs[0]['result'] == st.get('beamformer'):
         return
-    mine = os.path.basename(st.get('beamformer') or '')                       # the files' names begin with the result folder's
+    mine = {os.path.basename(st.get(k) or '') for k in ('beamformer', 'beamformer_begun')}         # the files' names begin with these
     there = {n.rsplit('_', 1)[0] for n in os.listdir(folder) if n.endswith('.bcal')} if os.path.isdir(folder) else set()
-    if there - {mine} and now - os.path.getmtime(folder) < OTHERS_S:
+    if there - mine and now - os.path.getmtime(folder) < OTHERS_S:
         raise RuntimeError(f'beamformer tables not published: {folder} holds others ({", ".join(sorted(there))}) of the last '
                            f'{OTHERS_S / 3600:.0f} h; is the daily calibration still running?')
-    st['beamformer'] = runs[0]['result']
+    st.update(beamformer_begun=runs[0]['result'], beamformer_again=now + ASK_S)
+    _drv()._wjson(state_path(), st)                 # first: should this pass die, its files are still known as ours
     table, = glob.glob(os.path.join(runs[0]['result'], 'tables', '*.B.flagged'))
     program('-m', 'ovro_fastcal.beamformer', table, folder, '--min-bands', str(MIN_BANDS))
+    st['beamformer'] = runs[0]['result']
     ps.out(f'beamformer tables of {table} published to {folder}')
 
 
@@ -350,6 +387,6 @@ def status_lines():
     for night, e in sorted(st.get('nights', {}).items())[-3:]:
         start, end = bounds(night)
         runs = [f'{t[11:16]} {r["status"]}' for t, r in sorted(st['runs'].items()) if start <= _ts(t) < end]
-        out.append(f'calibration of {night}: {"tables chosen" if e["chosen"] is not None else "open"}; bad antennas '
-                   f'{"known" if e["antennas"] is not None else "not known yet"}; runs {", ".join(runs) or "none"}')
+        out.append(f'calibration of {night}: {"tables chosen" if e["chosen"] is not None else "open"}; antenna-health record '
+                   f'{"there" if e["antennas_before"] else "awaited"}; runs {", ".join(runs) or "none"}')
     return out
