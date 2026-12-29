@@ -331,6 +331,8 @@ def check_records(plan, prov, folder, run_record, imaged, problems):
                       ('bp_table', plan['tables']['bandpass']['path']), ('xy_table', plan['tables']['xy']['path']),
                       ('chanbin', plan['sets']['chanbin'])):
         same(key, prov.get(key), want)
+    imager = ((prov.get('software') or {}).get('imager') or {}).get('source_git') or {}      # ttcalx_version is the peel's checkout
+    same('imager', (imager.get('commit'), imager.get('uncommitted_files') or []), (eng['ttcalx_commit'], []))
     same('checksums of the tables after the run', run_record.get('tables_after'),
          {os.path.basename(t['path']): t['sha256'] for t in plan['tables'].values()})
     antennas = set(map(int, re.findall(r'\d+', str(prov.get('bad_antennas'))))) ^ set(plan['antennas']['bad_correlator_numbers'])

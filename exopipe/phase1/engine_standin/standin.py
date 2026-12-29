@@ -99,7 +99,7 @@ def main(source, gpu, config, band, batch, manifest):
                    'ttcalx_version': plan['engine']['ttcalx_commit'], 'subband': subband, 'obs_date': p['date'],
                    'lst_label': lst, 'run_label': p['run_label'], 'bp_table': p['cal']['bp'], 'xy_table': p['cal']['xy'],
                    'bad_antennas': p['cal']['badants'], 'chanbin': p['chanbin'], 'peel': p['peel'], 'gpu': int(gpu),
-                   'imaging': p['imaging'],
+                   'imaging': p['imaging'], 'software': {'imager': {'source_git': {'commit': plan['engine']['ttcalx_commit']}}},
                    'n_snapshots_clean': n, 'flags_before_peel': flags, 'hour_v_own_mean': {'state': 'off'},
                    'hour': {'n_records': n, 'n_skipped_inputs': count[skips], 'qa': {'excluded_from_hour': count[rejected]},
                             'cmd': ['stand-in', os.path.join(out, 'I')], 'peel_solutions': solutions,

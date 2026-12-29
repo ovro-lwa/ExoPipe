@@ -545,6 +545,20 @@ def test_a_record_that_is_not_the_plan_s_is_refused(bench, path, value):
     assert r['kind'] == 'gate' and named in r['reason'], r['reason']
 
 
+@pytest.mark.parametrize('imager', [None, {'commit': 'a' * 40}, {'commit': 'b' * 40, 'uncommitted_files': ['x.py']}, {'commit': 'b' * 40}],
+                         ids=['not named', 'another', 'changed', 'right'])
+def test_the_images_were_made_by_the_planned_imager(bench, imager):
+    """The engine finds its imager by a path of its own, not by that of the peel, which ttcalx_version names"""
+    def change(plan):
+        plan['engine'].update(ttcalx_commit='b' * 40)
+    bench.change_plan(change)
+    edit_json(os.path.join(bench.attempt()[0], 'config', 'plan.json'), change)
+    bench.provenance(lambda p: p.update(ttcalx_version='b' * 40, software={'imager': {'source_git': imager} if imager else {}}))
+    good = imager == {'commit': 'b' * 40}
+    assert bench.gate() == (0 if good else REFUSED)
+    assert good or 'imager: (' in bench.archive('REFUSED.json')['reason'], bench.archive('REFUSED.json')
+
+
 def test_what_the_engine_leaves_out_when_it_is_off_passes(bench):
     bench.provenance(lambda p: [p['peel'].pop(k) for k in ('peel_fast', 'ground_term_store')])
     assert bench.gate() == 0
