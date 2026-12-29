@@ -1251,6 +1251,50 @@ def test_what_vanishes_during_the_census():
                 assert not os.path.exists(os.path.join(lay['QRUN'], 'manifest_cells.csv')), what
 
 
+def test_sealed_page_versions_in_the_census():
+    """2026-12-29: 760 kept page versions of about 2,700 directories each. Of a sealed version that is not served the census
+    reads the links its manifest names, each on the disk, and the directories that change after a seal; it finds what the full
+    listing finds. The served version, an unsealed one and one whose manifest is not its record's are listed whole."""
+    from exopipe.phase3.lib.serve import versions
+    with World('sealed') as W, _patch((versions, '_guard', lambda path, what: None)):
+        lay = W.build()
+        cell = os.path.join(lay['P'], SW.cells()[0])
+        inner = os.path.join(cell, next(x[0] for x in SW.walk(cell) if x[1] == 'file'))
+        U = os.path.join(W.tr, 'Run_SLST02B')
+        assert not os.path.lexists(U)
+        vs = []
+        for n in range(4):
+            v = versions.begin(U)
+            for d in ('candidates/a/b', 'page_index', 'judgements_I'):
+                os.makedirs(os.path.join(v.run, d))
+            _w(os.path.join(v.run, 'candidates/a/cut.png'), 'x')
+            os.symlink(cell, os.path.join(v.run, 'top'))
+            os.symlink(inner, os.path.join(v.run, 'candidates/a/b/deep'))
+            if n != 2:
+                versions.seal(v)
+            if n == 3:
+                versions.switch(U, v)
+            vs.append(v)
+        os.symlink(cell, os.path.join(vs[0].run, 'page_index/later'))       # made after the seal, in a directory that changes then
+        os.unlink(os.path.join(vs[0].run, 'candidates/a/b/deep'))            # re-pointed after the seal: its target is the disk's
+        os.symlink('/elsewhere', os.path.join(vs[0].run, 'candidates/a/b/deep'))
+        with open(vs[1].path('MANIFEST.tsv')) as f:
+            text = f.read()
+        _w(vs[1].path('MANIFEST.tsv'), text.replace('l\ttop\t', 'l\tpot\t'))
+        full, opened, sealed, scan = SW.links_under([W.tr], 2), [], [], os.scandir
+        with _patch((os, 'scandir', lambda p='.': opened.append(p) or scan(p))):
+            some = SW.links_under([W.tr], 2, gone=[], sealed=sealed)
+        assert some == full and sealed == [vs[0].run], (sealed, [x for x in full if x not in some])
+        assert sum('Run_SLST02B.versions' in x[1] for x in full) == 9 and ('/elsewhere' in [x[2] for x in some])
+        assert [n for n, v in enumerate(vs) if v.run + '/candidates' in opened] == [1, 2, 3], opened
+        run, u = _promote(W, _plan(W))
+        assert u.status == 'done', (u.status, u.reason)
+        notes = [n for n in u.notes if '; 1 sealed page version(s) read by their manifests' in str(n)]
+        assert len(notes) == 3, u.notes
+        assert {r['link'] for r in SW.read_csv(os.path.join(lay['QRUN'], 'manifest_links.csv'))} >= {
+            os.path.join(v.run, 'top') for v in vs}
+
+
 def test_no_catalog():
     """A unit without a master_catalog.csv is 'searched, 0 kept' only when its own ledgers prove it."""
     with World('nocat') as W:
