@@ -108,7 +108,7 @@ import sys
 import time
 
 KINDS = ('plan', 'phase1', 'wideband', 'phase2', 'copyout')
-NO_RECORD = 'no calibration record of its night'
+NO_RECORD = 'no calibration record of its night that counts for it'
 ROUTES = ('cpu', 'gpu')
 ENDED = ('done', 'refused')
 SPEC = 'spec.json'
@@ -340,9 +340,10 @@ def _config_refusal(rts, subbands, lst, date, entry, no_table):
     return why, allow and not why
 
 
-def gpu_pool():
-    """[(host, jobs at a time)] of the GPU jobs: the site file's NODE_POOLS[front.GPU_POOL]; [] when it names none."""
-    name = _cfg().front.GPU_POOL
+def gpu_pool(name=None):
+    """[(host, jobs at a time)] of the GPU jobs: the site file's NODE_POOLS[name], of front.GPU_POOL unless told otherwise; [] when it
+    names none."""
+    name = name or _cfg().front.GPU_POOL
     return _drv()._runner().parse_nodes(name) if (_cfg().site.NODE_POOLS or {}).get(name) else []
 
 
@@ -376,22 +377,25 @@ def gpu_refusal():
 
 def calibration(lst, date):
     """(the calibration record that counts for the hour, night_plan.calibration_record; its turned antennas; why there is none that can
-    be used). (None, None, None): the calibration has written no record of the hour's night yet."""
+    be used). (None, None, None): the calibration has written no record of the hour's night yet, or not its last (calibrations.py)."""
     import datetime
     from exopipe.common import exclusions as ex
     from exopipe.phase1 import night_plan
+    from exopipe.phase3.core import calibrations
     folder = _cfg().front.CAL_RECORDS
     if not folder:
         return None, None, 'front.CAL_RECORDS names no folder: the calibration record of the hour\'s night cannot be read'
-    start = datetime.datetime.utcfromtimestamp(ex.lst_hour_starts(lst, date)[0])
+    begin = ex.lst_hour_starts(lst, date)[0]
+    start, night = datetime.datetime.utcfromtimestamp(begin), calibrations.night_of(begin)
     first = night_plan.record_of_night(folder, start)
-    if not os.path.exists(night_plan.night_records(first)[0]):
+    if calibrations.waits(night, begin + ex.SIDEREAL_HOUR_UTC_S) or not os.path.exists(night_plan.night_records(first)[0]):
         return None, None, None
     try:
         cal = night_plan.calibration_record(first, start, start + datetime.timedelta(seconds=ex.SIDEREAL_HOUR_UTC_S))
         return cal, night_plan.turned_antennas(cal)['correlator_numbers'], None
     except ex.SubbandRefusal as e:
-        return None, None, str(e)
+        wait = isinstance(e, night_plan.NoTableYet) and calibrations.more_to_come(night)
+        return None, None, None if wait else str(e)
 
 
 def cpu_refusal(lst, date):
@@ -620,18 +624,20 @@ def _ts(text):
     return _drv()._ts(text)
 
 
-def gpu_node(ps):
-    """(host, None): where the next GPU job goes, the node of the pool with the fewest live GPU jobs of all hours (the first of
-    equals); or (None, why it must wait)."""
+def gpu_node(ps, pool=None):
+    """(host, None): where the next GPU job goes, the node of the pool (front.GPU_POOL unless told otherwise) with the fewest live
+    GPU jobs of all hours and calibrations (the first of equals); or (None, why it must wait)."""
+    from exopipe.phase3.core import calibrations
     fr, fronts = _cfg().front, [h for h in ps.hours.values() if h.get('front')]
     if ps.gpu_jobs is None:
         ps.gpu_jobs = {}
-        for x in (x for h in fronts for x in h.get('submissions') or [] if x.get('gpu') and x['jobid'] in ps.live):
-            ps.gpu_jobs[x['node']] = ps.gpu_jobs.get(x['node'], 0) + 1
-    left_alone = {host for h in fronts for host, t in h['front'].get('waited', {}).items()
+        for x in calibrations.jobs() + [x for h in fronts for x in h.get('submissions') or [] if x.get('gpu')]:
+            if x['jobid'] in ps.live:
+                ps.gpu_jobs[x['node']] = ps.gpu_jobs.get(x['node'], 0) + 1
+    left_alone = {host for sent in [h['front'].get('waited', {}) for h in fronts] + [calibrations.waited()] for host, t in sent.items()
                   if time.time() - _ts(t) < fr.GPU_PAUSE_S}
     why, free = [], []
-    for i, (host, most) in enumerate(gpu_pool()):
+    for i, (host, most) in enumerate(gpu_pool(pool)):
         n = ps.gpu_jobs.get(host, 0)
         if n >= most:
             why.append(f'{host} has {n} of {most} jobs')
@@ -643,7 +649,7 @@ def gpu_node(ps):
             free.append((n, i, host))
     if free:
         return min(free)[2], None
-    return None, '; '.join(why) or f'the site file names no node (NODE_POOLS[{fr.GPU_POOL!r}])'
+    return None, '; '.join(why) or f'the site file names no node (NODE_POOLS[{pool or fr.GPU_POOL!r}])'
 
 
 def submit_stage(ps, h, spec, key, why):
@@ -1195,20 +1201,25 @@ def _prerequisite(spec, key):
     return None
 
 
-def recorder_busy():
-    """(must wait, why): may heavy work start on this node now? On a node where a data recorder runs (it holds cores,
-    runner.FREE_CORES_CMD) front.RECORDER_IDLE_CMD decides: exit 0 yes, 1 not now, any other status raises. A test that does not
-    answer in time (a heavily loaded node) means: wait."""
-    from exopipe.phase3.core.env import parse_cores
+def _ask_node(cmd):
+    return subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                          timeout=_cfg().front.RECORDER_ASK_S)
 
-    def ask(cmd):
-        return subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-                              timeout=_cfg().front.RECORDER_ASK_S)
+
+def has_recorder():
+    """Does a data recorder run on this node: does it hold cores (runner.FREE_CORES_CMD)? Unreadable means yes."""
+    from exopipe.phase3.core.env import parse_cores
+    free = _ask_node(_cfg().runner.FREE_CORES_CMD)
+    return not (free.returncode == 0 and set(range(os.cpu_count())) <= parse_cores(free.stdout))
+
+
+def recorder_busy():
+    """(must wait, why): may heavy work start on this node now? On a node with a data recorder front.RECORDER_IDLE_CMD decides:
+    exit 0 yes, 1 not now, any other status raises. A test that does not answer in time (a heavily loaded node) means: wait."""
     try:
-        free = ask(_cfg().runner.FREE_CORES_CMD)
-        if free.returncode == 0 and set(range(os.cpu_count())) <= parse_cores(free.stdout):
+        if not has_recorder():
             return False, None
-        r = ask(_cfg().front.RECORDER_IDLE_CMD)
+        r = _ask_node(_cfg().front.RECORDER_IDLE_CMD)
     except subprocess.TimeoutExpired as e:
         return True, f'no answer within {e.timeout:g} s from {e.cmd}'
     said = (r.stdout or r.stderr).strip()[-300:]

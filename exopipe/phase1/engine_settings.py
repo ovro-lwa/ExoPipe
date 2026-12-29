@@ -64,7 +64,8 @@ SWITCHED_OFF = {'peel': {'ground_term_store': ''}, 'v3': {'hour_v_own_mean': Fal
 TIMEOUT_S = 10800                # the engine is stopped after this long (gsi's own limit for a band-hour)
 # Loading raw data costs a node's recorders far more packets than the GPU work does. Slow visibilities lost on a node: 0.001 % without
 # GPU jobs; with both GPUs busy 0.026 % with no job loading, 0.146 % with one, 0.310 % with two (production's run of 2026-12-27). So
-# one v2 job of a node loads at a time, and it starts only with this much memory free in every bank (approved by Gregg 2026-12-27).
+# one v2 job of a node loads at a time, and on a node with recorders it starts only with this much memory free in every bank
+# (approved by Gregg 2026-12-27). File cache is not free memory: the engine gives back the pages of every raw set it has read.
 LOADING_FREE_GIB = 4
 LOADING_WAIT_S = 3600            # a job that has had no turn to load after this long ends as a wait
 MEMORY_WAIT_S = 600              # and one without the memory; on 2026-12-27 it was short for 328 s at most beside production's jobs,
