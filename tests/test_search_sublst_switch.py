@@ -32,6 +32,7 @@ catalogue directories carry no LST suffix, and 23h, with the self-contained and 
 Synthetic files only. Run standalone:  python tests/test_search_sublst_switch.py"""
 import contextlib
 import csv
+import errno
 import glob
 import json
 import os
@@ -1190,6 +1191,64 @@ def test_completeness():
         W.record(c19, status='refused')
         _unit_refused(SW.STAGE_PLAN, os.path.join(W.d, 'scratch', 'p_incomplete'), None, 'not complete by its own ledgers',
                       'O3')
+
+
+def test_what_vanishes_during_the_census():
+    """2026-12-29: a deep search beside the promotion cleared its attempt directory between the listing of its parent and its own.
+    What vanishes so outside the moved trees (a directory, one replaced by a file, a link) is left out and counted in the notes, in
+    each of the three censuses; inside a moved tree, a census root itself, or any other error stops the run, nothing moved."""
+    scan, readlink = os.scandir, os.readlink
+    for what, place, passes in (('dir', 'out', True), ('file', 'out', True), ('link', 'out', True), ('dir', 'cell', False),
+                                ('link', 'cell', False), ('root', 'out', False), ('denied', 'out', False), ('stale', 'out', False),
+                                ('denied link', 'out', False)):
+        with World('vanish_' + what.replace(' ', '_') + place) as W:
+            lay = W.build()
+            plan = _plan(W)
+            cell = os.path.join(lay['R'], SW.cells()[0])
+            up = cell if place == 'cell' else os.path.join(W.fp, 'p3s5_staging', 'attempts')
+            d = os.path.join(up, 'vanishing')
+            os.makedirs(up, exist_ok=True)
+            hits, link = [], what.endswith('link')
+
+            def sc(path='.'):
+                if what == 'root' and path == W.tr and not hits:
+                    hits.append(path)
+                    raise FileNotFoundError(path)
+                if what != 'root' and path == up and not os.path.lexists(d) and not (hits and place == 'cell'):
+                    os.symlink('/nowhere', d) if link else os.makedirs(d)
+                if path == d:
+                    hits.append(path)
+                    if what in ('denied', 'stale'):
+                        raise OSError(errno.EACCES if what == 'denied' else errno.ESTALE, what, path)
+                    shutil.rmtree(d)
+                    if what == 'file':
+                        open(d, 'w').close()
+                return scan(path)
+
+            def rl(path, *a, **k):
+                if path == d:
+                    hits.append(path)
+                    if what == 'denied link':
+                        raise PermissionError(errno.EACCES, what, path)
+                    os.unlink(path)
+                return readlink(path, *a, **k)
+            with _patch((os, 'scandir', sc), (os, 'readlink', rl)):
+                try:
+                    u, err = _promote(W, plan)[1], None
+                except OSError as e:
+                    u, err = None, e
+            assert hits, (what, place)
+            if what == 'file':
+                assert os.path.isfile(d)
+            if passes:
+                assert err is None and u.status == 'done', (what, err, u and u.reason)
+                notes = [str(n) for n in u.notes if 'vanished while it was read' in str(n)]
+                assert len(notes) == (1 if what == 'file' else 3) and all('; 1 dir' in n and d in n for n in notes), (what, u.notes)
+            else:
+                assert err is not None or u.status != 'done', (what, place)
+                assert 'denied' not in what or isinstance(err, PermissionError) or 'denied' in u.reason, (what, err, u and u.reason)
+                assert os.path.isdir(cell) and not os.path.exists(os.path.join(lay['Q'], SW.cells()[0])), what
+                assert not os.path.exists(os.path.join(lay['QRUN'], 'manifest_cells.csv')), what
 
 
 def test_no_catalog():

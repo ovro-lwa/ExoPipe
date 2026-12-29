@@ -281,20 +281,36 @@ def walk(root, stat=True):
     return sorted(out, key=lambda x: x[0])
 
 
-def links_under(roots, workers):
+def links_under(roots, workers, keep=(), gone=None):
     """[(root, rel, link target)] of every symbolic link under ``roots``, links not followed, sorted within each root. Only the
     directories are read (the kind of an entry stands in its directory), by up to ``workers`` threads, 64 directories at a
-    time."""
+    time. ``gone``: a list that takes the directories and links that were there when their directory was read and are not when
+    their turn comes (the attempt directories of a search that runs beside it, 2026-12-29); one of ``roots``, one under a tree
+    of ``keep``, and any without ``gone``, raises FileNotFoundError. Every other error of a reading is raised as it is."""
+    def lost(path, rel):
+        if gone is None or not rel or any(_under(path, k) for k in keep):
+            raise FileNotFoundError(f'{path} was there when its directory was read and is gone')
+        gone.append(path)
+
     def some(dirs):
         sub, links = [], []
         for root, rel in dirs:
-            with os.scandir(os.path.join(root, rel) if rel else root) as it:
-                for e in it:
-                    r = os.path.join(rel, e.name) if rel else e.name
-                    if e.is_symlink():
+            d = os.path.join(root, rel) if rel else root
+            try:
+                with os.scandir(d) as it:
+                    ents = list(it)
+            except (FileNotFoundError, NotADirectoryError):
+                lost(d, rel)
+                continue
+            for e in ents:
+                r = os.path.join(rel, e.name) if rel else e.name
+                if e.is_symlink():
+                    try:
                         links.append((root, r, os.readlink(e.path)))
-                    elif e.is_dir(follow_symlinks=False):
-                        sub.append((root, r))
+                    except FileNotFoundError:
+                        lost(e.path, r)
+                elif e.is_dir(follow_symlinks=False):
+                    sub.append((root, r))
         return sub, links
     todo, out = [(r, '') for r in roots], []
     with ThreadPoolExecutor(max(1, int(workers))) as ex:
@@ -708,11 +724,12 @@ def _within(path, root):
         os.path.realpath(path) == os.path.realpath(root) + path[len(root.rstrip('/')):]
 
 
-def census(lay, extra_roots=(), workers=1):
+def census(lay, extra_roots=(), workers=1, gone=None):
     """[row] (CENSUS_COLS) of every symbolic link that matters to the promotion (see the module docstring), found under the
     census roots, the moved trees and ``extra_roots``. 'into': the moved tree its target resolves into, '<kind>:<old
     path>'; 'own': the moved tree holding the link. fate '' = unclassified (the stage refuses), with the reason in 'why'. The
-    trees are listed by name only (links_under)."""
+    trees are listed by name only (links_under). ``gone``: takes what vanished while it was read; a directory or link of a moved
+    tree, of a self-contained night or of ``extra_roots`` never may."""
     mv = moves(lay)
     real = [(k, os.path.realpath(o), o) for k, o, _ in mv if os.path.lexists(o)]
     at = {}
@@ -730,7 +747,9 @@ def census(lay, extra_roots=(), workers=1):
     roots = [r for r in dict.fromkeys(roots) if os.path.isdir(r)]
     listed = census_roots(lay)
     roots = [r for r in roots if not any(_within(r, q) for q in listed)]       # a root inside another is listed once
-    for root, rel, tgt in links_under(roots, workers):
+    keep = {p for _k, o, n in mv for p in (o, n)} | set(self_contained()) | set(extra_roots)
+    keep |= {os.path.realpath(p) for p in keep}
+    for root, rel, tgt in links_under(roots, workers, sorted(keep), gone):
         path = os.path.join(root, rel)
         if path in seen:
             continue
@@ -1307,11 +1326,17 @@ def wait_for_go(run, lay, checked, what, leases, locks, need):
         time.sleep(s.SWITCH_GO_POLL_S)
 
 
+def gone_note(gone):
+    """What the notes say of the directories and links that vanished while a census was read ('' without one)."""
+    return f'; {len(gone)} director(ies) or link(s) outside the moved trees vanished while it was read, e.g. {gone[:5]}' if gone else ''
+
+
 def _census_now(u, lay, Q, workers):
     """The census rows this run works on: the first census of the promotion with, in a resumed run, the links new since."""
     t0 = time.time()
-    rows = census(lay, workers=workers)
-    u.note(f'the census of links: {len(rows)} link(s) that matter ({time.time() - t0:.0f} s)')
+    gone = []
+    rows = census(lay, workers=workers, gone=gone)
+    u.note(f'the census of links: {len(rows)} link(s) that matter ({time.time() - t0:.0f} s){gone_note(gone)}')
     first = []
     if os.path.exists(os.path.join(Q, 'census_before.csv')):
         # a resumed run: the first census stands (its links found where the moves done so far left them); a link found
@@ -1403,13 +1428,14 @@ def _apply(u, run, lay, plan, workers, leases, locks):
         u.note(f'{n} manifest row(s) of moves an earlier run made and did not record, added from the before-manifests')
     # F: the census again
     t0 = time.time()
+    gone = []
     after = census(lay, extra_roots=[n for k, _o, n in moves(lay) if k in ('night', 'cat') and os.path.isdir(n)]
-                   + [os.path.join(lay['Q'], c) for c in cells()], workers=workers)
+                   + [os.path.join(lay['Q'], c) for c in cells()], workers=workers, gone=gone)
     write_csv(os.path.join(Q, 'census_after.csv'), CENSUS_COLS, after)
     bad = census_after_problems(after, read_csv(os.path.join(Q, 'manifest_links.csv')))
     if bad:
         u.refuse(f'the census after the moves: {len(bad)} problem(s), e.g. {bad[:3]}')
-    u.note(f'F: the census after the moves is clean, {len(after)} link(s) ({time.time() - t0:.0f} s)')
+    u.note(f'F: the census after the moves is clean, {len(after)} link(s) ({time.time() - t0:.0f} s){gone_note(gone)}')
     summary = dict(finished=utc(), commit=getattr(run, 'commit', None), run=lay['run'], plan=plan['_path'],
                    plan_sha256=sha256_file(plan['_path']), layout=lay, cells=len(cells()),
                    reread=REREAD_OWED, go=go,
