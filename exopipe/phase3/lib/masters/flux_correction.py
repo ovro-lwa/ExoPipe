@@ -97,6 +97,7 @@ CARDS = (('FLUXBND', 'k', 'per-band power-law smoothing factor (Gregg 2026-09-11
 # have the flux scale correction applied to pixels."): a product whose pixels already carry k x g has FLUXBAKE = True, and
 # no consumer may apply the table to it again (build_source_catalogs_v3 refuses).
 BAKE_CARD = 'FLUXBAKE'
+HOUR_CARD = 'HRSCALE'           # coadd_numbers.CARD
 
 
 def pixels_carry_correction(hdr):
@@ -115,7 +116,7 @@ def cards_for(scope, table, baked=False):
 # multiply by the cell's TOTAL pixel factor and carry these cards: SHSCALE alone before the 2026-10-01 re-bake, SHSCALE x
 # FLUXCORR once FLUXBAKE is set.
 CARRY_CARDS = ('SHSCALE', 'SHERR', 'SHNSRC', 'SHSRCS', 'SHMETHOD', 'SHFREQ', 'SHDATE',
-               'FLUXBND', 'FLUXABS', 'FLUXCORR', 'FLUXVER', BAKE_CARD)
+               'FLUXBND', 'FLUXABS', 'FLUXCORR', 'FLUXVER', BAKE_CARD, HOUR_CARD, 'HRSCERR', 'HRSCVER')
 
 
 def pixel_factor(hdr):
@@ -127,4 +128,6 @@ def pixel_factor(hdr):
         if hdr.get('FLUXCORR') is None:
             raise RuntimeError('FLUXBAKE set without FLUXCORR - header inconsistent; REFUSING')
         f *= float(hdr['FLUXCORR'])
+    if hdr.get(HOUR_CARD) is not None:          # the co-add version of 2026-12-29: one more number per LST hour and band
+        f *= float(hdr[HOUR_CARD])
     return f
