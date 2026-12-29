@@ -327,6 +327,11 @@ class paths(_Section):
         # trial of 2026-12-29 on LST 10h, this form on a converted copy: both Stokes V sets built (100 pages); of Stokes I 17
         # of 120 broad-band pages were built, no sub-band page, so the page index was not merged
         'pages:deep:rebuild': ('/data07/gh/phase3/transients', DEEP_WORK, DEEP_WRITER_LOCK),
+        # the new version sealed and served: the pointer, the records and the review hub under the served-run root, the
+        # versions' directory, the writer lock, the two-port registry. Its check: the rehearsal of 2026-12-22 on a copy of the
+        # run with every table and 7 percent of its files: five publishes, exit 0; the dry form again on 2026-12-29 on a
+        # converted copy of the trial of LST 10h
+        'serve:deep:switch': ('/data07/gh/phase3/transients', DEEP_VERSIONS, DEEP_WRITER_LOCK, '/lustre/gh/main/phase3/serve'),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -405,7 +410,7 @@ class paths(_Section):
     #                                                                                                     ENTERED 2026-12-29
     #   'serve:deep:switch'     /data07/gh/phase3/transients (--out: _records/serve, the pointer; review_hub), V (W, the
     #                           sealed versions, the journals' store, the coalescing slot) + its writer lock,
-    #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                     enters after its check
+    #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                         ENTERED 2026-12-29
     #   'serve:deep:switch-to'  /data07/gh/phase3/transients (--out, the pointer), V                      ENTERED 2026-12-29
     #   'serve:deep:restore-pages'  /data07/gh/phase3/transients (--out), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)
     #                                                                                                     ENTERED 2026-12-29
