@@ -29,7 +29,7 @@ from astropy.io.fits.hdu import compressed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_engine_step import REFUSED, SB, Bench, tree                             # noqa: E402
-from test_night_plan import DATE, LST, RUN, TURNED, turned_list                                       # noqa: E402
+from test_night_plan import DATE, LST, RUN                                       # noqa: E402
 from exopipe.common import exclusions                                            # noqa: E402
 from exopipe.phase1 import aoflagger_step, engine_gate as EG, engine_settings as ES, engine_step as EN, jupiter_flag_qa   # noqa: E402
 from exopipe.phase3.config import CFG                                            # noqa: E402
@@ -188,10 +188,9 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
     assert not os.path.exists(os.path.join(bench.images, EN.ATTEMPTS_DIR, LST, DATE, RUN, SB))
 
 
-def test_images_without_the_turned_antennas(bench, monkeypatch, tmp_path):
+def test_images_without_the_turned_antennas(bench):
     """The stand-in engine puts the card on its Stokes V images; one image that says otherwise refuses the hour"""
     bench.change_plan(lambda p: p['stokes_v_without'].update(correlator_numbers=[22, 349]))
-    turned_list(monkeypatch, tmp_path, TURNED)
     assert bench.run() == 0
     for where, value, words in (('snapshots/*', '', ': none'), ('V/deep/*', '22', ': 22'), ('V/10min/*', '22,349,351', ': 22,349,351'),
                                 ('I/deep/*NoTaper*image*', '22,349', ': 22,349'), ('snapshots_clean/*', '22,349', ': 22,349')):
