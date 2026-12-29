@@ -96,8 +96,8 @@ subband, the wideband step or Phase 2 runs again (the runner's retry rule); a co
 /fast run may be gone). `drive retry --bp-table PATH` with another table than the spec's: while no subband is done and the
 Phase 1 run holds no image, the front end starts afresh with it (a new spec and run label; the old spec and stage records are
 kept in <driver root>/front/<epoch>.superseded_<UTC>); else refused, nothing runs. So does `drive retry` of an hour of the GPU
-route when another calibration record counts for it than its spec's; once Phase 1 has made something, it goes on with its own record
-if the new one names the same table, and is refused if not.
+route when another calibration record counts for it than its spec's; once Phase 1 has made something, it goes on with its own record,
+and the subbands not done are refused if that one's table no longer holds for them (night_plan.check_inputs).
 """
 import json
 import os
@@ -803,8 +803,8 @@ def retry(ps, hours, h, bp_table=None):
     refused before its spec was written starts afresh, with bp_table (`drive retry --bp-table`) as its bandpass table when given.
     So does an hour whose spec names another
     table (GPU route: another calibration record than the one that counts now), while Phase 1 made nothing with that one: its old
-    records are renamed, never read again. With a subband done, or an image in its Phase 1 run, it is not retried (one hour never
-    mixes two tables). Back to waiting."""
+    records are renamed, never read again. With a subband done, or an image in its Phase 1 run, an hour of the CPU route is not retried
+    with another table, and one of the GPU route goes on with its own (one hour never mixes two tables). Back to waiting."""
     drv = _drv()
     epoch = h['epoch']
     f = h.get('front') or {}

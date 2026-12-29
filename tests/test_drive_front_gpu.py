@@ -236,13 +236,15 @@ def test_an_hour_waits_for_the_calibration_record_of_its_night():
 
 
 @pytest.mark.parametrize('change,words', [
-    (dict(table=None, reason='no run passed'), 'names no table: no run passed'), (dict(valid_to='2026-01-03T05:00:00Z'), 'not for the whole of'),
+    (dict(table=None, reason='no run passed'), 'names no table: no run passed'), (dict(valid_to='2026-01-03T05:00:00Z'), 'no record that holds for 60% of'),
     (dict(turned_antennas=None), 'no calibration run measured them'), (dict(format=2), 'cannot be used')])
 def test_a_record_that_gives_the_hour_no_table_refuses_it_until_a_later_one_does(change, words):
     with Gpu('gpu_bad_record') as S:
-        S.record(**change)
+        first = S.record(**change)
         out = S.tick([E])
         assert any(l.startswith(f'FRONT END {E}: refused: front end not started') and words in l for l in out) and S.names() == [], out
+        if words == 'cannot be used':                                            # it blocks its night until somebody takes it away
+            os.remove(first)
         later = S.record('_2')
         r = _cli('drive', 'retry', '--epochs', E, '--cores', 'none', '--config', S.cfg)
         assert r.returncode == 0, r.stdout + r.stderr
