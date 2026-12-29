@@ -239,11 +239,13 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
     c['control'] = {'state_dir': os.path.join(out, '_state')}
     c['defaults']['work_root'] = work
     c['nodes'] = [{'alias': socket.gethostname().split('.')[0], 'gpus': [gpu]}]
+    # One grid for the images of the sets and of the hour: v2's. The hour imager has the same table in itself (bands.py).
+    conf['subbands'] = {'tiers': {sb: {'pixels': n, 'scale': scale} for sb, (n, scale) in GRID.items()},
+                        'bands': {int(sb.replace('MHz', '')): sb for sb in GRID}}
     os.makedirs(folder)
     for name, d in conf.items():
         with open(os.path.join(folder, f'{name}.yaml'), 'w') as f:
             yaml.safe_dump(d, f)
-    shutil.copyfile(os.path.join(template, 'subbands.yaml'), os.path.join(folder, 'subbands.yaml'))
     with open(os.path.join(folder, 'plan.json'), 'w') as f:
         json.dump(plan, f, indent=1)
 

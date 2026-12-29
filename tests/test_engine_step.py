@@ -195,6 +195,9 @@ def test_the_configuration_is_the_plan_s(bench):
     assert json.load(open(f'{folder}/plan.json')) == plan
     assert p['hour_imaging'] == {'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache',            # no starting map: no recipe
                                                              'PYTHONPATH': f'{EN.HERE}/engine_sitecustomize:/ttcalx/python/ttcalx_imager/src'}}
+    s = yaml.safe_load(open(f'{folder}/subbands.yaml'))                # v2's grid for every subband, not the template's (it had 13 MHz at 0.037 deg)
+    assert {f'{b}MHz': (s['tiers'][t]['pixels'], s['tiers'][t]['scale']) for b, t in s['bands'].items()} == EN.GRID
+    assert len(EN.GRID) == 16 and EN.GRID['13MHz'] == EN.GRID['18MHz'] == (1507, 0.0767)
 
 
 def test_the_starting_map_is_made_and_handed_over(bench):
