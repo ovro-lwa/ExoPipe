@@ -3,8 +3,10 @@ writes it into every plan file, and by the engine step. Design: STEP5B_GPU_PHASE
 2026-12-27. The commits stay None until Gregg signs the peel and the imaging off; no plan for the real engine is written before.
 """
 # The engine's pinned versions: full git commits of the gsi and TTCalX repositories.
+# TTCalX: the imager is the one that Gregg signed off on 2026-12-29 (aeca537, with his option that leaves antennas out of Stokes V).
+# The commit also carries peel code that he has not signed off: the final one is a merge with the signed-off peel and calibration.
 GSI_COMMIT = None
-TTCALX_COMMIT = None
+TTCALX_COMMIT = '0f569efca738335b6ef8c0686b352f5a44e88544'
 
 # The instant a measurement set's visibilities are taken to belong to, 'start' or 'middle' of each integration: one switch for
 # all programs, made at the signed-off versions (Gregg 2026-12-26). A calibration table made with the other one is refused.
@@ -33,6 +35,12 @@ FLAGS_APPLIED = {'line_channels': False, 'known_bad_baselines': False, 'realtime
 # Stokes V (its setting imaging.v_exclude_antennas, card VANTOUT on every Stokes V image). Set together with the commits; until
 # then the step refuses to start the engine for a plan that names some.
 V_EXCLUDE_APPLIED = False
+
+# The hourly recipe of the imager (second tapered pass, untapered images with a large-scale step, diffuse images; signed off by Gregg
+# 2026-12-29) starts from a sky map of the subband, which sky_prior.py makes for the hour from the files in these two folders. The
+# plan holds the checksums that the folders' lists (SHA256SUMS) give. 13 MHz has no map and is imaged without the recipe.
+SKY_MAPS = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'
+SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
 
 # The Sun limits of a set's start (production's Phase 1: ORCA orca/utils/sun_cut.py) are in exopipe/common/sun_limits.py, for
 # Phase 3 too.

@@ -7,6 +7,11 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
 - Images: every FITS file has the size its headers imply, opens, has the subband's grid, and is neither all zero nor all blank (a
   CLEAN model may be zero). Each hour image with its dirty image, PSF and residual is there exactly once, so are the six
   10-minute images of each Stokes, and every imaged set in Stokes I and V, with one DATE-OBS, within its own 10 s.
+- The imager's recipe (plan: sky_prior): the second tapered pass, the untapered and the diffuse images and the compact model are there
+  like the other hour images, except those that the recipe itself refused and names; the map it started from is the plan's.
+- CLEANs: one that diverged refuses the band-hour, in the imager's record, on a header card (CLDIVERG) or measured here: a residual more
+  than CLEAN_EXCESS times what the dirty image had at that place (untapered images: above 15 deg elevation). The imager has then tried three times. A CLEAN that stopped above
+  its threshold or reached a limit is accepted; COMPLETED.json holds the record of every CLEAN, with the peak it left over the noise.
 - Counts: the plan's sets = imaged + skipped + failed, each set in one of the three, and the engine's own counts agree. The rule
   for missing sets of the night plan is applied again, to the sets that were imaged.
 - Records: provenance.json is the plan's: versions, tables, antennas, peel settings, parts that are off, AOFlagger's strategy and
@@ -17,7 +22,8 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
 - Not tested yet: the kept hour, which the engine does not write yet.
 
 Passed: every image gets the header cards of the strategy and of the engine's versions, the paths of products in provenance.json
-become those in the archive (hour.cmd stays the command that ran), and the attempt's folder takes the place of the archive's in one
+become those in the archive (hour.cmd stays the command that ran), the second tapered pass, the diffuse images and the compact model
+go from I/deep into I/diffuse, and the attempt's folder takes the place of the archive's in one
 rename, with ATTEMPT.json, COMPLETED.json and the attempt's configuration and log (engine/). An archive folder that held products
 before is never written into: it goes, whole, into the quarantine Run Quarantine_superseded_<attempt id>_<run label> beside the run,
 after the checksum of every file is in the manifest there (exclusions.supersede). Then the band-hour's attempts that have ended are
@@ -60,9 +66,24 @@ STEP = 'engine gate'
 THREADS = engine_step.COPY_THREADS                      # readers of Lustre on a node that may be recording
 SET_SECONDS = 10.0
 STAMP = r'(?P<stamp>\d{8}_\d{6})'
-DEEP = [f'I-Deep-{taper}-Robust-{robust}' for taper in ('Taper', 'NoTaper') for robust in ('0', '0.75')]
+TAPERED, UNTAPERED = ([f'I-Deep-{taper}-Robust-{robust}' for robust in ('0', '0.75')] for taper in ('Taper', 'NoTaper'))
+DEEP = TAPERED + UNTAPERED
+# The recipe's further products, by the imager's names (Robust-0.75 is robust -0.75, Robust+0.75 is +0.75); the compact model is what
+# was taken out of the visibilities for the diffuse images. They are filed in I/diffuse: other programs look for DEEP in I/deep.
+SECOND_PASS = [f'I-Deep-Taper2-Robust-{robust}' for robust in ('0', '0.75')]
+DIFFUSE = [f'I-Deep-Diffuse-Robust{robust}' for robust in ('-0', '-0.75', '+0.75')]
+COMPACT_MODEL = 'I-Deep-Diffuse-compact-model'
+OF_THE_RECIPE = UNTAPERED + SECOND_PASS + DIFFUSE       # with the recipe the imager makes the untapered images with it, or not at all
+IN_DIFFUSE = re.compile(r'\d+MHz-I-Deep-(Taper2|Diffuse)-')
 KINDS = ('dirty', 'image', 'psf', 'residual')
 TEN_MINUTE_IMAGES = 6
+CLEAN_EXCESS = 3.0                                      # the imager's own limit, above which it calls a CLEAN diverged
+# It is measured above this elevation (deg). An untapered image has the model of the large-scale step subtracted, which rings at the edge
+# of its area where the Galactic plane sets, and the residual holds the opposite pattern: a sound image at 46 MHz had 3.4 at 14 deg. Above
+# 15 deg none of 98 has more than 1.3. Of a tapered image, 2 of 13 CLEANs that diverged are seen only below 15 deg.
+LOWEST, LOWEST_UNTAPERED = 10.0, 15.0
+CLEAN_RECORD = ('diverged', 'stopped', 'niter_reached', 'max_major_reached', 'local_excess', 'mgain', 'nmajor', 'nit')     # always there
+CLEAN_MORE = ('nit_undone', 'residual_over_start', 'failed_at', 'repeats')
 MOST_NAMED = 20                                         # problems written out in REFUSED.json
 RECORDS = (exclusions.ATTEMPT_RECORD, exclusions.COMPLETED_RECORD, exclusions.REFUSAL_RECORD)
 KEPT_OF_ATTEMPT = ('config', 'engine.log', engine_step.RUN_RECORD, 'manifest.txt')      # go into <subband>/engine
@@ -90,8 +111,9 @@ def some(things, n=3):
 
 
 # ---- images --------------------------------------------------------------------------------------------------------------
-def find_images(folder, sb, problems):
-    """The band-hour's images by name: (every FITS file, {name: path} of the hour images, {Stokes: {stamp: path}} of the sets)."""
+def find_images(folder, sb, refused, problems):
+    """The band-hour's images by name: (every FITS file, {name: path} of the hour images, {(Stokes, kind): {stamp: path}} of the 10-minute
+    images, {Stokes: {stamp: path}} of the sets). refused: the products that the recipe refused; None: imaged without the recipe."""
     every = sorted(os.path.join(d, n) for d, _, names in os.walk(folder) for n in names if re.search(r'\.fits(\.f[zs])?$', n))
 
     def named(where, pattern):
@@ -99,14 +121,18 @@ def find_images(folder, sb, problems):
         hits = [(re.fullmatch(pattern, os.path.basename(p)), p) for p in every if os.path.dirname(p) == os.path.join(folder, where)]
         return {m['stamp']: p for m, p in hits if m}
 
-    hour = {}
-    for name, where, pattern in [(f'{p}-{k}', 'I/deep', f'{sb}-{re.escape(p)}-{k}-{STAMP}\\.fits') for p in DEEP for k in KINDS] + \
-                                [('V-Taper-Deep-image', 'V/deep', f'{sb}-V-Taper-Deep-image-{STAMP}\\.fits')]:
-        got = named(where, pattern)
-        if len(got) == 1:
+    hour, none = {}, set(OF_THE_RECIPE) - set(DEEP) if refused is None else set(refused)
+    made = {f'{p}-{k}': p not in none for p in DEEP + SECOND_PASS + DIFFUSE for k in KINDS}
+    made[COMPACT_MODEL] = not none & set(DIFFUSE)
+    for name, is_made in list(made.items()) + [('V-Taper-Deep-image', True)]:
+        where = f'{name[0]}/deep'
+        got = named(where, f'{sb}-{re.escape(name)}-{STAMP}\\.fits')
+        if IN_DIFFUSE.match(f'{sb}-{name}'):                                     # filed there already by a gate that was interrupted
+            got.update(named('I/diffuse', f'{sb}-{re.escape(name)}-{STAMP}\\.fits'))
+        if len(got) != is_made:
+            problems.files.append(f'{len(got)} files {name} in {where}, not {"one" if is_made else "none"}')
+        elif got:
             hour[name] = next(iter(got.values()))
-        else:
-            problems.files.append(f'{len(got)} files {name} in {where}, not one')
     ten = {(s, k): named(f'{s}/10min', f'{sb}-{s}-Taper-10min-{STAMP}-{k}\\.fits')
            for s, kinds in (('I', KINDS), ('V', ('image',))) for k in kinds}
     blocks = set().union(*ten.values())
@@ -117,7 +143,7 @@ def find_images(folder, sb, problems):
             for s, where, what in (('I', 'snapshots_clean', 'Clean'), ('V', 'snapshots', 'Pilot'))}
     if set(sets['I']) != set(sets['V']):
         problems.files.append(f"sets imaged in one Stokes only: {some(set(sets['I']) ^ set(sets['V']))}")
-    return every, hour, sets
+    return every, hour, ten, sets
 
 
 def check_image(path, sb):
@@ -137,13 +163,16 @@ def check_image(path, sb):
         why = 'all blank'
     elif not np.nan_to_num(data).any() and '-model' not in os.path.basename(path):
         why = 'all zero'
+    elif header.get('CLDIVERG'):
+        why = 'its CLEAN diverged (card CLDIVERG)'
     return why, header.get('DATE-OBS'), header.get('NSNAP'), header.get('VANTOUT', '')
 
 
-def check_images(folder, plan, problems):
-    """All tests of the files; returns (every FITS file, the hour images, the sets' stamps, {hour image: sets its header counts})."""
+def check_images(folder, plan, refused, problems):
+    """All tests of the files; returns (every FITS file, the hour images, the 10-minute images, the sets' stamps, {hour image: sets its
+    header counts})."""
     sb = plan['subband']
-    every, hour, sets = find_images(folder, sb, problems)
+    every, hour, ten, sets = find_images(folder, sb, refused, problems)
     with concurrent.futures.ThreadPoolExecutor(THREADS) as pool:
         got = dict(zip(every, pool.map(lambda p: check_image(p, sb), every)))
     problems.files += [f'{os.path.relpath(p, folder)}: {why}' for p, (why, *_) in got.items() if why]
@@ -161,7 +190,102 @@ def check_images(folder, plan, problems):
             off = [np.inf]
         if len(set(times)) > 1 or any(x >= SET_SECONDS for x in off):
             problems.files.append(f'set {stamp}: DATE-OBS {" and ".join(map(str, times))}')
-    return every, hour, set(sets['I']) | set(sets['V']), {name: got[p][2] for name, p in hour.items() if not got[p][0]}
+    return every, hour, ten, set(sets['I']) | set(sets['V']), {name: got[p][2] for name, p in hour.items() if not got[p][0]}
+
+
+# ---- the imager's CLEANs and its recipe ----------------------------------------------------------------------------------
+def imager_record(folder, plan, problems):
+    """The imager's own record of the hour, QA/<subband>-summary.json, and the products that its recipe refused: {} when it refused
+    none, None when the hour was imaged without the recipe, as the plan says."""
+    path = os.path.join(folder, 'QA', f"{plan['subband']}-summary.json")
+    try:
+        with open(path) as f:
+            summary = json.load(f)
+        recipe = summary.get('recipe')
+        if bool(recipe) != bool(plan['sky_prior']):
+            problems.records.append(f"the hour was imaged {'with' if recipe else 'without'} the recipe, planned the other way")
+        if not recipe:
+            return summary, None
+        used = {(f['path'], f['sha256']) for f in recipe['prior']['inputs']}
+        want = {(f['path'], f['sha256']) for f in (plan['sky_prior'] or {'files': []})['files']}
+        if used != want:
+            problems.records.append(f'the recipe started from {some(p for p, _ in used)}, not from the files of the plan')
+        refused, made = dict(recipe['refused']), set(recipe['products'])
+        if made & set(refused) or made | set(refused) != set(OF_THE_RECIPE):
+            problems.records.append(f'the recipe made {some(made, 9) or "nothing"} and refused {some(refused, 9) or "nothing"}: not each of its products once')
+        return summary, refused
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        problems.records.append(f"the imager's record cannot be used: {type(e).__name__}: {e}")
+        return {}, None
+
+
+def clean_excess(dirty, residual, lowest=LOWEST):
+    """The largest |residual| relative to the largest |dirty| within 1.5 beams, over the pixels above this elevation (deg) whose residual
+    is above 20 times its noise (that of the sky above 10 deg); 0 without such a pixel. A CLEAN leaves less than there was, except where
+    it diverges. The imager's own measure (ttcalx_imager/clean.py local_excess), made here from the files, but |dirty| counts as no less
+    than the dirty image's own noise: at 13 to 23 MHz that is large-scale emission, more than 10 times the residual's, and a source on a negative
+    part of it is almost canceled there (sound images reached 3.1 times without this, 1.8 with it; no diverged CLEAN of 785 measured
+    images changed)."""
+    from scipy.ndimage import maximum_filter
+    (was, header), (left, _) = (jupiter_flag_qa.load_image(p) for p in (dirty, residual))
+    scale, n = abs(header['CDELT2']), len(was)
+    y, x = (a - n // 2 for a in np.ogrid[:n, :n])
+    r = np.radians(scale) * np.hypot(y, x)
+    near = r <= np.cos(np.radians(LOWEST))
+
+    def noise(a):
+        v = a[near & np.isfinite(a) & (a != 0)]
+        return 1.4826 * np.median(np.abs(v - np.median(v))) if v.size else 0.0
+    least = max(noise(was), 1e-30)
+    high = (r <= np.cos(np.radians(lowest))) & (np.abs(np.nan_to_num(left)) > 20 * noise(left))
+    left = np.abs(np.nan_to_num(left))
+    if not high.any():
+        return 0.0
+    top = maximum_filter(np.abs(np.nan_to_num(was)), size=2 * int(round(1.5 * header['BMAJ'] / scale)) + 1)
+    return float((left[high] / np.maximum(top[high], least)).max())
+
+
+def check_cleans(plan, summary, hour, ten, problems):
+    """Refuses a CLEAN that diverged; returns the record of every CLEAN for COMPLETED.json. The diffuse images are not measured: their
+    dirty image holds no compact sources, so what the subtraction of one left can be above it in a sound image."""
+    def record(r):
+        out = {k: r[k] for k in CLEAN_RECORD}
+        last = r.get('last_cycle') or (r.get('majors') or [None])[-1]
+        if last:
+            out['peak_left_over_noise'] = round(last['peak'] / last['sigma'], 2) if last['sigma'] else None
+        return dict(out, **{k: r[k] for k in CLEAN_MORE if r.get(k) not in (None, [], 0)})
+    cleans, recipe = {}, summary.get('recipe') or {}
+    try:
+        products = summary.get('products') or {}
+        for tag, n in [(p, 1) for p in (TAPERED if recipe else DEEP)] + [('I-Taper-10min', TEN_MINUTE_IMAGES)]:
+            got = products.get(tag) or []
+            if len(got) != n:
+                problems.records.append(f'the imager records {len(got)} CLEANs of {tag}, not {n}')
+            cleans.update({tag if n == 1 else f'{tag}-{k}': record(r) for k, r in enumerate(got)})
+        steps = [dict(record(g), step=g['step'], ok=g['ok']) for g in recipe.get('gates') or [] if 'diverged' in g]
+    except (KeyError, TypeError, AttributeError, IndexError) as e:
+        problems.records.append(f"the imager's record of a CLEAN cannot be used: {type(e).__name__}: {e}")
+        return {}
+    problems.records += [f'the CLEAN of {tag} diverged ({len(r.get("repeats", []))} tries)' for tag, r in cleans.items() if r['diverged']]
+    pairs = {p: (hour.get(f'{p}-dirty'), hour.get(f'{p}-residual')) for p in TAPERED + UNTAPERED + SECOND_PASS}
+    pairs.update({f'I-Taper-10min at {t}': (p, ten['I', 'residual'].get(t)) for t, p in ten['I', 'dirty'].items()})
+    pairs = {k: p for k, p in pairs.items() if all(p)}
+
+    def measure(name):
+        try:
+            return clean_excess(*pairs[name], LOWEST_UNTAPERED if name in UNTAPERED else LOWEST)
+        except Exception as e:                           # whatever a broken file makes astropy or numpy raise
+            return e
+    with concurrent.futures.ThreadPoolExecutor(THREADS) as pool:
+        excess = dict(zip(pairs, pool.map(measure, pairs)))
+    for name, x in excess.items():
+        if isinstance(x, Exception):
+            if any(os.path.basename(p) in q for p in pairs[name] for q in problems.files):
+                continue                                 # the file is broken, and named
+            problems.files.append(f'{name}: dirty image and residual cannot be compared ({type(x).__name__}: {str(x)[:80]})')
+        elif not x <= CLEAN_EXCESS:
+            problems.records.append(f'{name}: the CLEAN left {x:.1f} times what the dirty image had at one place (limit {CLEAN_EXCESS:g}): it diverged')
+    return {'images': cleans, 'recipe': steps, 'excess_measured_here': {k: round(x, 3) for k, x in excess.items() if not isinstance(x, Exception)}}
 
 
 # ---- counts --------------------------------------------------------------------------------------------------------------
@@ -279,12 +403,23 @@ def write_cards(paths, flagger, engine):
         raise AttemptFailed(f'{len(bad)} images do not hold their header cards: {some(bad)}')
 
 
-def in_archive(record, made, archive):
+def file_diffuse(made):
+    """Moves the second tapered pass, the diffuse images and the compact model from I/deep into I/diffuse; returns {path the engine gave
+    it: its path now} of all that are there, also of those that an interrupted gate moved."""
+    deep, diffuse = (os.path.join(made, 'I', d) for d in ('deep', 'diffuse'))
+    for n in filter(IN_DIFFUSE.match, sorted(os.listdir(deep))):
+        os.makedirs(diffuse, exist_ok=True)
+        os.rename(os.path.join(deep, n), os.path.join(diffuse, n))
+    return {os.path.join(deep, n): os.path.join(diffuse, n) for n in (os.listdir(diffuse) if os.path.isdir(diffuse) else [])}
+
+
+def in_archive(record, made, archive, moved):
     """The engine's record with the paths of its products, which lie in the folder made, as they are in the archive."""
     if isinstance(record, dict):
-        return {k: v if k == 'cmd' else in_archive(v, made, archive) for k, v in record.items()}
+        return {k: v if k == 'cmd' else in_archive(v, made, archive, moved) for k, v in record.items()}
     if isinstance(record, list):
-        return [in_archive(v, made, archive) for v in record]
+        return [in_archive(v, made, archive, moved) for v in record]
+    record = moved.get(record, record) if isinstance(record, str) else record
     return archive + record[len(made):] if isinstance(record, str) and record.startswith(made + os.sep) else record
 
 
@@ -349,25 +484,32 @@ def judge(plan, out_root, archive, record, dry_run=False):
                 raise AttemptFailed(f'{attempt} was made for another plan than the present one')
         with open(os.path.join(made, 'provenance.json')) as f:
             prov = json.load(f)
-        every, hour, imaged, in_header = check_images(made, plan, problems)
+        summary, refused = imager_record(made, plan, problems)
+        every, hour, ten, imaged, in_header = check_images(made, plan, refused, problems)
         counts = check_counts(plan, prov, made, imaged, in_header, problems)
         flagger, peeled = check_records(plan, prov, made, run_record, imaged, problems)
         solutions = check_solutions(plan, prov, made, imaged, problems)
+        cleans = check_cleans(plan, summary, hour, ten, problems)
         if problems.refuse():
             return problems.refuse()
         logger.info(f"{plan['subband']}: passed: {len(every)} images, {counts['imaged']} of {counts['planned']} planned sets imaged, "
                     f"{len(counts['skipped'])} skipped, {len(counts['failed'])} failed")
+        for p, why in (refused or {}).items():
+            logger.warning(f"{plan['subband']}: the imager's recipe refused {p}: {why}")
         if dry_run and holds_products(archive):
             logger.info(f'the products that are in {archive} would go into a quarantine Run')
         if not dry_run:
+            moved = file_diffuse(made)
+            every, hour = [moved.get(p, p) for p in every], {k: moved.get(p, p) for k, p in hour.items()}
             write_cards(every, flagger, plan['engine'])
-            atomic_write_json(os.path.join(made, 'provenance.json'), in_archive(prov, made, archive))
+            atomic_write_json(os.path.join(made, 'provenance.json'), in_archive(prov, made, archive, moved))
 
             def checksums(paths):
                 return {os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': jupiter_flag_qa.sha256(p)} for p in paths}
             passed = dict(record, stage='engine gate', host=socket.gethostname(), slurm_job_id=os.environ.get('SLURM_JOB_ID'),
                           time_utc=engine_step._now(), engine=plan['engine'], sets=counts, aoflagger_flags=flagger, peeled_sources=peeled,
-                          images={'files': len(every), 'bytes': sum(map(os.path.getsize, every))},
+                          images={'files': len(every), 'bytes': sum(map(os.path.getsize, every))}, cleans=cleans,
+                          recipe_refused=refused,
                           hour_images=checksums(p for k, p in hour.items() if k.endswith(('-dirty', '-psf'))),
                           peeling_solutions=checksums(solutions))
             for which, r in ((exclusions.ATTEMPT_RECORD, record), (exclusions.COMPLETED_RECORD, passed)):
