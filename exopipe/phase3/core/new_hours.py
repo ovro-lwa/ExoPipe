@@ -143,7 +143,6 @@ def _discover(ps, hours, known):
             h = drv.new_hour(epoch, 'night', 'raw')
             h['raw_until'] = _iso(gone(epoch))
             hours[epoch] = h
-            known.add(epoch)
             ps.changed.add(epoch)
             ps.act(f'NEW HOUR {epoch} (night): {_iso(begin)} to {_iso(end)}, {share:.0%} of it within the Sun limits'
                    + (f'; no set after its end after {fr.RAW_GRACE_S:.0f} s: {", ".join(silent)}' if silent else ''))
@@ -159,8 +158,8 @@ def too_late(ps, hours, h):
     need = math.ceil((ahead + own) / places) * fr.ENGINE_JOB_S
     if _now() + need <= until:
         return None
-    return (f'its raw data in {_drv()._cfg().paths.RAW_BUFFER_ROOT} are deleted from {_iso(until)} on, before Phase 1 could have read them: '
-            f'{own} GPU jobs after {ahead} of the hours under way, on {places} places, take about {need / 3600:.1f} h'
+    return (f'its raw data in {_drv()._cfg().paths.RAW_BUFFER_ROOT} are deleted from {_iso(until)} on, before Phase 1 could have read '
+            f'them: {own} GPU jobs after {ahead} of the hours under way, on {places} places, take about {need / 3600:.1f} h'
             + (f' (it waited: {h["waiting_reason"]})' if h.get('waiting_reason') else ''))
 
 

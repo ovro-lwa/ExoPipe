@@ -357,6 +357,28 @@ def test_drive_tick_and_loop_end_with_2():
         for action in ('tick', 'loop'):
             r = _cli('drive', action, '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
             assert r.returncode == 2 and 'front.CAL_RECORDS names no folder' in r.stdout + r.stderr, r.stdout + r.stderr
+        r = _cli('drive', 'tick', '--dry-run', '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
+        assert r.returncode == 0 and 'without --dry-run, drive tick refuses: front.RAW_FIRST_NIGHT' in r.stdout, r.stdout + r.stderr
+
+
+def test_the_settings_of_the_front_end_do_not_reach_the_chain():
+    """A step with an allowance key refuses every setting that names a path; no step of the chain reads front.* or driver.*"""
+    with New('forward') as S:
+        own, mixed = os.path.join(S.d, 'own.cfg'), os.path.join(S.d, 'mixed.cfg')
+        with open(own, 'w') as f:
+            f.write("# a comment\n\nfront.CAL_ROOT = '/a/folder'   # driver.X\ndriver.POLL_S = 5\n")
+        with open(mixed, 'w') as f:
+            f.write('front.ENABLED = True\nsearch.X = 1\n')
+        fw = ['--config', own, '--set', 'front.CAL_ROOT=/a/folder', '--ruling-for', 'front.CAL_ROOT=F1', '--set', 'driver.POLL_S=5',
+              '--config', mixed, '--set', 'search.X=1', '--config', '/no/such/file']
+        assert driver.step_forward(fw) == ['--config', mixed, '--set', 'search.X=1', '--config', '/no/such/file']
+        assert driver.Pass(forward=fw).forward == fw                             # the driver's own jobs get all of them
+    for folder in ('steps', 'lib'):
+        for d, _, names in os.walk(os.path.join(REPO, 'exopipe', 'phase3', folder)):
+            for n in names:
+                if n.endswith('.py') and (folder, n) != ('steps', 'drive.py'):
+                    with open(os.path.join(d, n)) as f:
+                        assert not re.search(r'\b(CFG|cfg|_cfg\(\))\.(front|driver)\b', f.read()), n
 
 
 def test_a_new_hour_waits_while_the_front_end_is_off_and_lets_others_go():

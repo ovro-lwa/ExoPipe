@@ -49,8 +49,8 @@ class driver(_Section):
     # chosen node's scratch disk (site SCRATCH_ROOT[host]), and refused unless the disk's real free space minus every other
     # booking minus SCRATCH_FLOOR_BYTES holds them. The bookings are the hours' records (released when an hour finishes).
     # An hour that has submitted jobs keeps its node on every later booking (its scratch is there).
-    # SCRATCH_BOOK_BYTES: on lwacalim07 on 2026-12-29 the folders of the hours that ran through the chain (one at a time) held up to
-    # 11 GB, and the free space of the disk, which others use too, varied by 46 GB (every 2 min).
+    # SCRATCH_BOOK_BYTES: on lwacalim07 on 2026-12-29 the folders of one hour in the chain held up to 11 GB, and the free space of the
+    # disk varied by 46 GB in half an hour, with four hours in the chain and the work of others.
     # The 10-second and 1-minute searches, which the chain does not run now, need 520e9 (design section 2, table).
     SCRATCH_BOOK_BYTES = 50e9    # B per hour
     SCRATCH_FLOOR_BYTES = 200e9  # B kept free on that disk: below it the 10-minute search refuses to start (search_sublst.FAST_MIN_FREE_GB)
@@ -59,8 +59,9 @@ class driver(_Section):
     SHARED_BOOK = {}
     # Slurm resources of a stage job by the chain step's name (its first word: search, frames, ...); 'default' for the rest.
     # Every job gives --time and --mem (DefaultTime unset, DefMemPerNode UNLIMITED). Not measured: plan step 2 reads each
-    # stage's peak memory and time from sacct, which the driver records per submission.
-    STEP_RESOURCES = {'default': {'cpus': 16, 'mem': '100G', 'time': '06:00:00'}}
+    # stage's peak memory and time from sacct, which the driver records per submission. The time holds the longest step of 28 hours
+    # run on lwacalim07 from 2026-12-25 to 28, four at a time: a deep search, 8.5 h (6 of the 28 took longer than 6 h).
+    STEP_RESOURCES = {'default': {'cpus': 16, 'mem': '100G', 'time': '12:00:00'}}
     # Where STEP_RESOURCES come from. None = NOT MEASURED: the values above are placeholders (one set for every step), not a
     # measurement. The run of one hour end to end under Slurm (design plan step 2, cutover row 38) replaces STEP_RESOURCES with
     # each step's measured peak memory and time and sets this to that run's record (its ledger ID). The driver prints it in

@@ -62,9 +62,9 @@ refused; `drive retry --bp-table` names another while Phase 1 has made nothing).
 share one root rule (front.roots: the test roots in the refactor window, the production roots after the cutover); the chain
 of such an hour reads its own roots (front.chain_forward).
 
-Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request); Slurm configuration (plan
-step 1, cutover row 36: the partitions driver.PARTITIONS names, CpuSpecList, licenses; `drive loop` and `drive tick` refuse
-while sinfo does not list the partitions: partitions_refusal); the service that runs `drive loop`
+Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request);
+Slurm configuration (plan step 1, cutover row 36: the partitions driver.PARTITIONS names, CpuSpecList, licenses;
+`drive loop` and `drive tick` refuse while sinfo does not list the partitions: partitions_refusal); the service that runs `drive loop`
 (deploy/systemd/exopipe3-drive.service, installed by an administrator, or deploy/cron/exopipe3-drive-keep.sh from a crontab).
 """
 import datetime
@@ -667,14 +667,26 @@ def resources_line():
             'placeholders until one hour runs end to end under Slurm: driver.STEP_RESOURCES_MEASURED)')
 
 
+def _own_setting(option, value):
+    """Does a forwarded option set nothing but the driver's own sections, driver.* and front.*? --config FILE: every line of it."""
+    lines = [value]
+    if option == '--config':
+        try:
+            with open(value) as f:
+                lines = [x for x in (y.split('#', 1)[0].strip() for y in f) if x]
+        except OSError:                             # the step itself refuses it
+            return False
+    return all(x.startswith(('driver.', 'front.')) for x in lines)
+
+
 def step_forward(forward):
-    """The driver's forwarded arguments without its own section's --set / --ruling-for (driver.*): the steps get the rest
-    (a --config file goes to both)."""
+    """The driver's forwarded arguments without the settings of its own sections (_own_setting), which no step of the chain reads. A
+    step that holds a production allowance key refuses a run in which any setting names a path, so these must not reach it."""
     out, i = [], 0
     while i < len(forward):
         a = forward[i]
-        if a in ('--set', '--ruling-for') and i + 1 < len(forward):
-            if not forward[i + 1].startswith('driver.'):
+        if a in ('--set', '--ruling-for', '--config') and i + 1 < len(forward):
+            if not _own_setting(a, forward[i + 1]):
                 out += [a, forward[i + 1]]
             i += 2
             continue
@@ -1548,7 +1560,7 @@ def submit_waiting(ps, hours):
             elif start_hour(ps, hours, h):
                 inflight += 1
             elif pinned_node(h) or (h.get('waiting_reason') or '').startswith((front.NO_RECORD, front.OFF)):
-                continue                           # it waits for its own node, its night's calibration or the front end; not so the hours after it
+                continue                           # it waits for its own node, its night's calibration or the front end: only it
             else:
                 behind[part] = f'behind {h["epoch"]} ({h["waiting_reason"]})'
 

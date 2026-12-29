@@ -6,8 +6,9 @@ v2 path for test hours and reruns, off by default (front.ENABLED False). A produ
 output and enters here at the wideband step (`drive add --phase1-root <root>`: stages wb, p2, p2out).
 
 WHICH HOURS. An hour added (`drive add`, `drive tick --epochs`; or by the driver itself, core/new_hours.py: an hour that the array has
-just recorded) while front.ENABLED is True runs the front end from Phase 1, decided at its first start and kept in its record (h['front']); an hour added with --phase1-root runs it from the wideband
-step whatever front.ENABLED says; an hour found by discovery never does (its Phase 2 has ended).
+just recorded) while front.ENABLED is True runs the front end from Phase 1, decided at its first start and kept in its record
+(h['front']); an hour added with --phase1-root runs it from the wideband step whatever front.ENABLED says; an hour
+found by discovery never does (its Phase 2 has ended).
 
 THE ROOTS (one rule, roots()): Phase 1 writes under the Phase 1 root (in the refactor window its copies of the Jupiter-flagged
 integrations too, under <Phase 1 test root>/front.JUPITER_TEST_SUBDIR); Phase 2 reads Phase 1 there and writes only under the
@@ -218,8 +219,9 @@ def roots():
     front end is enabled) - THE ROOT RULE, its only place. After the cutover (paths.PRODUCTION_WRITES) and before it once ALLOW_KEY
     is entered: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT and front.JUPITER_ROOT (Phase 1's own,
     jupiter_flag_qa.JOVIAN_ROOT, where the Jovian chain reads; None after the cutover); else, in the refactor window:
-    paths.PHASE1_TEST_ROOT, PHASE2_TEST_ROOT, front.PHASE2_WORK_TEST_ROOT and <PHASE1_TEST_ROOT>/<front.JUPITER_TEST_SUBDIR>. The raw root is the hour's own (new_hours.raw_root). (Not a config.Derived key: a
-    derived key must change with each of its inputs, and the root not selected does not change it.)"""
+    paths.PHASE1_TEST_ROOT, PHASE2_TEST_ROOT, front.PHASE2_WORK_TEST_ROOT and <PHASE1_TEST_ROOT>/<front.JUPITER_TEST_SUBDIR>.
+    The raw root is the hour's own (new_hours.raw_root). (Not a config.Derived key: a derived key must change with
+    each of its inputs, and the root not selected does not change it.)"""
     p, fr = _cfg().paths, _cfg().front
     keyed = ALLOW_KEY in (p.PRODUCTION_WRITES_ALLOWED or {})
     prod = bool(p.PRODUCTION_WRITES or keyed)

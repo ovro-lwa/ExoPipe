@@ -25,9 +25,11 @@
                                                          # p1.<subband>, wb, p2, p2out; submitted by the driver, not by hand)
 
 Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's last write, driver.PHASE2_READY_FILE), just recorded
-         by the array (front.RAW_FIRST_NIGHT; core/new_hours.py) or added with `drive add`; the runner's chain record of each hour (runner.JOBS_ROOT/<job>/items/<epoch>.json); squeue and sacct
-         of the user's jobs. --set / --config / --ruling-for are forwarded into every step command (as `run submit` does), and
-         every step command gets --resume; --parity and --injected are refused (such runs are `run submit` jobs).
+         by the array (front.RAW_FIRST_NIGHT; core/new_hours.py) or added with `drive add`; the runner's chain record of each
+         hour (runner.JOBS_ROOT/<job>/items/<epoch>.json); squeue and sacct of the user's jobs.
+         --set / --config / --ruling-for are forwarded into every step command (as `run submit` does), except the settings of the
+         driver's own sections, driver.* and front.*, and a --config file with only such settings; every step command gets --resume;
+         --parity and --injected are refused (such runs are `run submit` jobs).
 Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, requests/, last_pass.json, alarms.log, LOCK); one runner
          job record per hour (`exopipe3 run status <job>` shows it); Slurm jobs <driver.JOB_PREFIX><epoch>.s<k> (stage k),
          .fin (the closing steps: the peel measurements and the email) and periodic.<name>; with front.ENABLED, the front end of
@@ -178,9 +180,11 @@ def run(args, run):
               f'hour waiting for its production record')
         return 0
     eps = _epochs(args.epochs) if args.epochs else ()
-    if a in ('tick', 'loop') and not args.dry_run:
+    if a in ('tick', 'loop'):
         why = driver.partitions_refusal(_pass(args, False)) or new_hours.refusal()
-        if why:
+        if why and args.dry_run:
+            print(f'without --dry-run, drive {a} refuses: {why}', flush=True)
+        elif why:
             from exopipe.phase3.core.record import Refusal
             raise Refusal(f'drive {a}: {why}; nothing submitted')
     if a == 'tick':
