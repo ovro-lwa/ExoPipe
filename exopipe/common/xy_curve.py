@@ -10,10 +10,12 @@ from before: 'fixed'.
 """
 from astropy.io import fits
 
+from exopipe.common import large_scale_step
+
 CARD = 'XYCURVE'
 FIXED = 'fixed'
 BAND_CARDS = ('FREQLO', 'FREQHI', 'FREQEFF', 'NCHANUSE')     # the frequencies that one image has data at (Phase 1's gate writes them)
-NIGHT_CARDS = (CARD, 'LEAKCOR', 'VANTOUT') + BAND_CARDS       # cards of one night's images: a co-add does not take them from its template
+NIGHT_CARDS = (CARD, 'LEAKCOR', 'VANTOUT') + BAND_CARDS + large_scale_step.CARDS       # cards of one night's images: a co-add does not take them from its template
 
 
 def of(header):

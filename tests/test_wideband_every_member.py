@@ -321,7 +321,7 @@ class _Pool:
         return map(fn, it)
 
 
-def _p2_stack(monkeypatch, run_dir, skip_bands=(), seen=None, curve=lambda path: 'fixed'):
+def _p2_stack(monkeypatch, run_dir, skip_bands=(), seen=None, curve=lambda path: 'fixed', without=lambda path: False):
     """({band image name: its stack inputs}, sorted Full variant keys, rows of the not-formed record); seen (a dict) gets
     'history', 'rms', 'tasks' (each Full task) and 'carveout' (rows of the carve-out record)"""
     import concurrent.futures
@@ -342,6 +342,7 @@ def _p2_stack(monkeypatch, run_dir, skip_bands=(), seen=None, curve=lambda path:
                      ('_create_one_full_product', lambda task: seen['tasks'].append(task) or full.append(task[0]) or 1)):
         monkeypatch.setattr(PA, name, fn)
     monkeypatch.setattr(PA.xy_curve, 'of_file', curve)              # the files are empty
+    monkeypatch.setattr(PA.large_scale_step, 'without', without)
     monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _Pool)
     PA._10min_accumulator.clear()
     PA.run_wideband_stacking(run_dir, skip_bands=set(skip_bands))

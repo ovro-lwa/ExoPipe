@@ -45,7 +45,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
 
-from exopipe.common import phase2_config as cfg, xy_curve
+from exopipe.common import large_scale_step, phase2_config as cfg, xy_curve
 from exopipe.common.image_names import of_kind
 from exopipe.phase2.hourly_resample import stack_card
 from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
@@ -353,7 +353,7 @@ def _stack_images(img_list, weights, out_path, history_str,
         # command line stays in HISTORY for imaging-parameter
         # provenance).
         for key in [k for k in list(ref_header.keys())
-                    if str(k).startswith('WSC') or k in xy_curve.BAND_CARDS]:
+                    if str(k).startswith('WSC') or k in xy_curve.BAND_CARDS + large_scale_step.CARDS]:
             del ref_header[key]
 
         ref_header['BTYPE'] = 'Intensity'
@@ -1012,6 +1012,9 @@ def _stack_for_band(run_dir, band_name, noise_subset,
             # Check if the selected candidate is actually dewarped
             if 'dewarped' not in os.path.basename(candidates[0]):
                 all_dewarped = False
+        if category != '10min' and pol == 'I' and large_scale_step.without(candidates[0]):
+            lacking.append(f"{int(row['freq'])}MHz")           # its extended emission is not the other members'
+            continue
         picked.append((row, candidates))
 
     product = (f"{pol} {category} {taper_kw} {robust_label}"

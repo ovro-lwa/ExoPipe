@@ -75,7 +75,7 @@ import os
 import re
 
 from exopipe.common.image_names import taper_kind
-from exopipe.common import xy_curve
+from exopipe.common import large_scale_step, xy_curve
 from exopipe.phase3.core.record import Refusal
 
 _PAT_OLD = re.compile(r'^(?P<sb>\d+MHz)-Pilot-Snapshot-(?P<ts>\d{8}_\d{6})-(?P<st>[IV])-image\.fits(?P<fz>\.f[sz])?$')
@@ -839,20 +839,31 @@ def curve_mismatch(path, product):
     return f'{product} made with X-Y calibration {has!r}, the Stokes V co-add takes nights of {want!r} (their leakage of Stokes I differs)'
 
 
+def step_mismatch(path, product):
+    """None when ``path`` has the emission of the imager's large-scale step or is of a kind without that step; else why its co-add does
+    not take it (common.large_scale_step)."""
+    try:
+        if not large_scale_step.without(path):
+            return None
+    except OSError as e:
+        return f'{product}: its header cannot be read: {e}'
+    return f'{product} from before the large-scale step, which diverged ({large_scale_step.CARD} = F): it lacks extended emission'
+
+
 def state_mismatch(sci_dir, scope, path, product):
     """B-03 same-state (Gregg 2026-10-14): None when ``path`` - the night's V or I-variant image - is in the same dewarp state
     as the night's survey image, whose flow aligns every product of the night; else why it is refused. A raw product on a
     dewarped survey image keeps its ionospheric warp (the survey's flow no longer carries it); a dewarped product on a raw
     survey image gets the raw flow's warp correction a second time. Both raw is kept: the flow was measured on that night's
     raw survey image, which carries the same warp. A V image is refused, too, when it was made with another X-Y calibration than
-    the nights of the co-add (curve_mismatch)."""
+    the nights of the co-add (curve_mismatch), a Stokes I image when its large-scale step diverged (step_mismatch)."""
     if path is None:
         return None
     surv, _raw = survey_image(sci_dir, scope)
     if surv is None:
         return f'{product}: no survey image of the night to take the flow from'
     if dewarped(path) == dewarped(surv):
-        return curve_mismatch(path, product)
+        return curve_mismatch(path, product) or step_mismatch(path, product)
     if dewarped(surv):
         return f'raw {product} on a dewarped survey image (its warp would stay: the flow is measured on the dewarped image)'
     return f'dewarped {product} on a raw survey image (the raw image\'s flow would apply its warp correction again)'
