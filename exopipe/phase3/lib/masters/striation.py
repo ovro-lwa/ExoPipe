@@ -92,8 +92,8 @@ def master_path(root, lst, band, variant):
 
 def pb_path(root, lst, band, variant):
     """The PB map the variant's PB-corrected sibling was divided by (pb_apply.deep_pb_name convention)."""
-    rob = VARIANTS[variant][1]
-    return f'{root}/{lst}_{band}/coadd_final/PB_deep_R075_{band}.fits' if rob == -0.75 else f'{root}/{lst}_{band}/coadd_final/PB_deep_{band}.fits'
+    from exopipe.phase3.lib.masters.pb_apply import cell_pb
+    return cell_pb(f'{root}/{lst}_{band}/coadd_final', band, VARIANTS[variant][1])
 
 
 class Cell:

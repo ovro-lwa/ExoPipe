@@ -173,8 +173,23 @@ def build(nsub_per_bin=DEFAULT_NSUB_PER_BIN, bands=('Red', 'Green', 'Blue'),
     return written
 
 
+def stokes_v_interpolator(path=BEAM_PATH):
+    """V -> V element of the Mueller matrix of the model beam, Re(X_theta Y_phi* - X_phi Y_theta*), each dipole normalized at
+    the zenith as the calibration does; called like BeamModel.interpolator with (frequency [Hz], theta [deg], phi [deg])."""
+    import h5py
+    from scipy.interpolate import RegularGridInterpolator
+    with h5py.File(path, 'r') as f:
+        fr, th, ph = f['freq_Hz'][:], np.degrees(f['theta_pts'][:]), np.degrees(f['phi_pts'][:])
+        X, Y = (np.array([f[f'{p}_pol_Efields/{c}'][:] for c in ('etheta', 'ephi')]) for p in 'XY')     # component, freq, theta, phi
+    for E in (X, Y):
+        E /= np.sqrt((np.abs(E[:, :, 0]) ** 2).sum(0).mean(-1))[None, :, None, None]
+    v = np.real(X[0] * np.conj(Y[1]) - X[1] * np.conj(Y[0]))
+    v *= np.sign(v[:, 0].mean(-1))[:, None, None]
+    return RegularGridInterpolator((fr, th, ph), v, bounds_error=False, fill_value=np.nan)
+
+
 def build_deep(nsub_per_bin=DEFAULT_NSUB_PER_BIN, bands=('Red', 'Green', 'Blue'),
-               out_dir=OUT_DIR, dry_run=False):
+               out_dir=OUT_DIR, dry_run=False, stokes='I'):
     """Build the 60-minute (deep) integrated PB for each subband -> PB_{sb}_deep.fits.
 
     This is the beam response integrated DIRECTLY over the full hour (all 6*nsub
@@ -184,9 +199,12 @@ def build_deep(nsub_per_bin=DEFAULT_NSUB_PER_BIN, bands=('Red', 'Green', 'Blue')
     15 x 7 = 105 set and makes "the mosaic uses the 60-min beam" explicit in the files.
     """
     os.makedirs(out_dir, exist_ok=True)
-    beam = BeamModel(BEAM_PATH)
-    beam.load_data()
-    interp = beam.interpolator
+    if stokes == 'V':
+        interp = stokes_v_interpolator()
+    else:
+        beam = BeamModel(BEAM_PATH)
+        beam.load_data()
+        interp = beam.interpolator
 
     all_offsets = np.concatenate(_sub_time_offsets(nsub_per_bin))  # 6*nsub over [-0.5,+0.5] h
     n_sub = len(all_offsets)
@@ -213,7 +231,7 @@ def build_deep(nsub_per_bin=DEFAULT_NSUB_PER_BIN, bands=('Red', 'Green', 'Blue')
                 acc += resp
             pbmap = (acc / n_sub).reshape((npix, npix)).astype(np.float32)
 
-            out = os.path.join(out_dir, f"PB_{sb}_deep.fits")
+            out = os.path.join(out_dir, f"PB_{sb}_deep{'_V' if stokes == 'V' else ''}.fits")
             if dry_run:
                 print(f"    {sb} deep: center={pbmap[npix//2, npix//2]:.4f}", flush=True)
                 continue
@@ -222,6 +240,8 @@ def build_deep(nsub_per_bin=DEFAULT_NSUB_PER_BIN, bands=('Red', 'Green', 'Blue')
             hdr['PBSCOPE'] = (sb, 'Subband scope')
             hdr['PBFREQ'] = (freq, '[Hz] subband center frequency')
             hdr['PBLSTBIN'] = (-1, 'Deep/60-min integration (not a 10-min bin)')
+            if stokes == 'V':
+                hdr['PBSTOKES'] = ('V', 'V -> V element of the Mueller matrix')
             hdr['PBWINDOW'] = ('deep-60min', 'Time-integration window')
             hdr['PBNSUB'] = (n_sub, 'Sub-times integrated over the full hour')
             hdr['PBBEAM'] = (os.path.basename(BEAM_PATH), 'Beam model')
@@ -243,12 +263,16 @@ if __name__ == "__main__":
     ap.add_argument('--deep', action='store_true',
                     help='build ONLY the 60-min deep maps (PB_{sb}_deep.fits); '
                          'the 90 10-min bins are unchanged')
+    ap.add_argument('--stokes', choices=['I', 'V'], default='I',
+                    help='V: the Stokes V beam (PB_{sb}_deep_V.fits); with --deep only')
     ap.add_argument('--dry-run', action='store_true',
                     help='print stats, do not write FITS')
     args = ap.parse_args()
+    if args.stokes == 'V' and not args.deep:
+        ap.error('--stokes V needs --deep')
     if args.deep:
         build_deep(nsub_per_bin=args.nsub, bands=tuple(args.bands),
-                   out_dir=args.out, dry_run=args.dry_run)
+                   out_dir=args.out, dry_run=args.dry_run, stokes=args.stokes)
     else:
         build(nsub_per_bin=args.nsub, bands=tuple(args.bands),
               out_dir=args.out, dry_run=args.dry_run)

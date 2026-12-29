@@ -458,7 +458,8 @@ def frame_ctx(c, stokes, d):
 
 
 def _sibling_ctx(ctx, c, stokes, plain):
-    pb = os.path.join(c.final, f'PB_deep_R075_{c.scope}.fits' if stokes == 'I' else f'PB_deep_{c.scope}.fits')
+    from exopipe.phase3.lib.masters.pb_apply import cell_pb
+    pb = cell_pb(c.final, c.scope, 'R075' if stokes == 'I' else 'R0', stokes)
     return dict(stokes=stokes, pb_path=pb if os.path.exists(pb) else None, plain_path=plain, floor=ctx.v['pb_floor'],
                 cell=c.cell)
 

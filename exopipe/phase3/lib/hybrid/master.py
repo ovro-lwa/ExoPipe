@@ -562,7 +562,9 @@ def diffuse_pb_map(run_dir, lst, scope, v='R075'):
     a weighting's combination can be missing where a subband's stack of that weighting refused, 2026-10-31)."""
     if scope in WIDEBANDS:
         r = _json(f'{run_dir}/{lst}_{scope}/{v}_lsrecon_wb.json')
+        PBA.same_beam([_getheader(f"{run_dir}/{lst}_{s['band']}/inputs/PB_deep_R075_{s['band']}.fits") for s in r['subbands']],
+                      f'{lst} {scope} diffuse beam')
         return sum(s['weight'] * diffuse_pb_map(run_dir, lst, s['band'])[0] for s in r['subbands']), f'ivw mean of {r["subbands"][0]["band"]}-{r["subbands"][-1]["band"]}'
     pbf = f'{run_dir}/{lst}_{scope}/inputs/PB_deep_R075_{scope}.fits'; ph = _getheader(pbf); pb = rd(pbf)
-    ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[scope]['center']), float(ph['PBBMAJ']))
+    ch = PBA.smearing_in_map(ph, pb.shape, scope)
     return pb / ch, os.path.basename(pbf) + ' / bandwidth-smearing term'

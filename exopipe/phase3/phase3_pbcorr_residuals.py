@@ -92,7 +92,7 @@ def do_cell(item):
     cell, pairs = item
     # PB step 2 (2026-10-01): Stokes I frames are Robust -0.75 -> PB_deep_R075, Stokes V Robust 0 -> PB_deep
     pp0 = pb_path(cell); scope = cell.split('_', 1)[1]
-    pmap = {'I': os.path.join(os.path.dirname(pp0), PB.deep_pb_name(scope, 'R075')), 'V': pp0}
+    pmap = {'I': os.path.join(os.path.dirname(pp0), PB.deep_pb_name(scope, 'R075')), 'V': PB.cell_pb(os.path.dirname(pp0), scope, 'R0', 'V')}
     done, errs = 0, []
     miss = [p for p in pmap.values() if not os.path.exists(p)]
     if miss:
