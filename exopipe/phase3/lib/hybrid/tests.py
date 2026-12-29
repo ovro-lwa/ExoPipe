@@ -233,7 +233,7 @@ def pbcorr_split(path, apparent=None, compact=None, pbs=None, **ctx):
     for pbf, band, w in pbs:
         ph = fits.getheader(pbf)
         pb = rd(pbf)
-        ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[band]['center']), float(ph['PBBMAJ']))
+        ch = PBA.smearing_in_map(ph, pb.shape, band)
         PBF = PBF + w * pb
         PBD = PBD + w * (pb / ch)
     valid = np.isfinite(PBF) & (PBF > PBA.PB_FLOOR) & np.isfinite(A) & np.isfinite(PBD) & (PBD > 0)
