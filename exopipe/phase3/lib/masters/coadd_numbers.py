@@ -15,7 +15,9 @@ its own installed subbands (LST 09h, measured by the refactor chat with every nu
 0.975), which the new wideband does not have; the weighted mean of its members' numbers is in HISTORY, HRSCALE over it is that step.
 FLUXVER is new (FLUX_VERSION): code that does not know HRSCALE refuses the files (membership.REQUIRED_FLUXVER). THERMNOI of
 a Stokes I image is the installed value x HRSCALE, that of the V image follows the noise of the new V image; IMGRMS follows the
-noise of the image itself. CONSTDIG stays: it is the md5 of the nights, not of pixels.
+noise of the image itself. CONSTDIG stays: it is the md5 of the nights, not of pixels. These noise cards are provisional: after the
+V cleaning and the beam-corrected images, coadd_cards.py sets THERMNOI, IMGRMS, the names and the md5 cards of all 12 images by the
+definitions of the installed co-adds. A cell is finished only after it.
 
 A wideband that had a master dewarp of its own loses it (its MDW cards go): its members carry theirs. In 16 of the 17 such cells
 its sources are then as close to VLSSr as in the installed co-add (at most 0.02 arcmin worse); 09h Red: 1.22 instead of 0.90
