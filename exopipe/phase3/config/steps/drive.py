@@ -183,9 +183,14 @@ class front(_Section):
     # Interpreter of Phase 1, the wideband step and Phase 2; None = the driver's own (sys.executable).
     # Phase 1 runs in pipeline_config.REQUIRED_CONDA_ENV (py38_orca_nkosogor), which has casacore.
     PYTHON = None
-    # The bandpass table has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as ExoPipe V1's
-    # pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start (core/front.py;
-    # `drive add` itself refuses a table that does not exist).
+    # The folder of the calibration's records, calibration_table_<night>.json, one per night, new or archived. GPU route: the record
+    # names the bandpass table (an hour waits until its night has one) and the antennas that stay out of Stokes V. CPU route: an
+    # hour of a night whose record names such antennas, or without a record, is refused. '' until the calibration of v2 runs: every
+    # hour is refused.
+    CAL_RECORDS = ''
+    # The bandpass table of the CPU route has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as
+    # ExoPipe V1's pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start
+    # (core/front.py; `drive add` itself refuses a table that does not exist).
     # The XY-phase table of every night (process_subband --xy_table), as production's
     XY_TABLE = '/lustre/gh/polcal/xyphase_delay_pos_3.8643ns.Xf'
     # Phase 1 flags: the last production ORCA run's flags (/opt/devel/nkosogor/nkosogor/distributed-pipeline
@@ -246,7 +251,7 @@ class front(_Section):
     ENGINE_PROGRAM = ('exopipe/phase1/engine_step.py', '--gate')
     WIDEBAND_PROGRAM = ('exopipe/phase1/post_process_science.py',)
     PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
-    # The GPU route. PLAN_FLAGS: night_plan.py's besides the hour's own, e.g. ('--unusable', '18MHz=no solutions'). ENGINE_FLAGS:
+    # The GPU route. PLAN_FLAGS: night_plan.py's besides the hour's own. ENGINE_FLAGS:
     # the engine's checkouts, ('--gsi', <path>, '--ttcalx', <path>), at the commits that engine_settings.py pins; empty until Gregg
     # has signed off the versions, and the hour is refused until then. ENGINE_WORK_ROOT: on the node's own disk.
     PLAN_FLAGS = ()
@@ -259,9 +264,9 @@ class front(_Section):
     ENGINE_SUBBAND_BYTES = 8e9
     # The nodes of the GPU jobs: this pool of the site file, NODE_POOLS[GPU_POOL] = [(host, jobs at a time), ...]. Slurm knows no
     # GPUs yet, so the driver names the node, the one with the fewest GPU jobs. A job that finds no free GPU within GPU_WAIT_S (s),
-    # or a recording node on which heavy work must wait (RECORDER_IDLE_CMD: exit 1, or no answer within RECORDER_ASK_S, s), ends
-    # as 'waiting': not a failure, and the driver leaves that node alone for GPU_PAUSE_S (s). A node without a recorder is not
-    # asked (runner.FREE_CORES_CMD).
+    # or no turn to load raw data within engine_settings.LOADING_WAIT_S, or a recording node on which heavy work must wait
+    # (RECORDER_IDLE_CMD: exit 1, or no answer within RECORDER_ASK_S, s), ends as 'waiting': not a failure, and the driver leaves
+    # that node alone for GPU_PAUSE_S (s). A node without a recorder is not asked (runner.FREE_CORES_CMD).
     GPU_POOL = 'phase1_gpu'
     GPU_WAIT_S = 600
     GPU_PAUSE_S = 900

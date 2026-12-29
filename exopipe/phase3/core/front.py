@@ -23,11 +23,18 @@ production root is refused.
 THE GATES AT THE FIRST START (the hour is refused; nothing is submitted): a root as above; a subband not among
 instrument.ALL_SUBBANDS (GPU route: nor 13 MHz, exopipe/common/imaged_subbands.py); front.SUBBANDS without one of
 instrument.ALL_SUBBANDS for a cell not listed in front.ALLOW_INCOMPLETE_CELLS_FILE (a listed cell's Phase 2 runs with
---allow_incomplete, as production's batch); no bandpass table named for the hour (`drive add --bp-table PATH`), or one that does not exist; front.XY_TABLE absent; front.PHASE1_SETTINGS naming a setting Phase 1 does not
-take. The bandpass table is ExoPipe V1's rule (pipeline_controller.pre_flight_audit: --bp_table and --xy_table are required
-and must exist): the operator names it; no default table, no waiting for one, no check of its quality. With --phase1-root (no
-Phase 1 runs, so no bandpass table): no Phase 1 run <root>/<LST>/<date>/Run_* (the latest is used). An hour that goes on after
-`drive retry` is checked again for its roots and, while a subband stage has not ended, for its bandpass table.
+--allow_incomplete, as production's batch); no usable bandpass table (below); front.XY_TABLE absent; front.PHASE1_SETTINGS naming
+a setting Phase 1 does not take. With --phase1-root (no Phase 1 runs, so no bandpass table): no Phase 1 run
+<root>/<LST>/<date>/Run_* (the latest is used). An hour that goes on after `drive retry` is checked again for its roots and,
+while a subband stage has not ended, for its bandpass table and (CPU route) for turned antennas.
+
+THE BANDPASS TABLE. GPU route: the one that the calibration's own record of the night names, in the folder front.CAL_RECORDS
+(night_plan.calibration_record). While the night has no record the hour waits, and lets the hours behind it go first. A record
+that names no table, does not hold for the whole hour, or does not say which antennas are turned (they stay out of Stokes V)
+refuses the hour. The record is written into the hour's spec: all its subbands have one table and one set of antennas. CPU route:
+ExoPipe V1's rule (pipeline_controller.pre_flight_audit: --bp_table and --xy_table are required and must exist): the operator names
+it (`drive add --bp-table PATH`); no default table, no waiting for one, no check of its quality. It cannot leave antennas out of
+Stokes V, so it makes no hour of a night whose record names turned ones, or that has no record (cpu_refusal).
 
 THE STAGES. One per subband of front.SUBBANDS ('p1.<subband>'), then 'wb' (post_process_science.py --defer_email over the
 hour's Phase 1 run), then 'p2' (phase2_controller.py --defer_email, on /fast), then 'p2out' (the copy-out, on Phase 2's node:
@@ -69,7 +76,8 @@ on that plan and the engine gate, judged as above by the same records in the arc
 its own refusal there. Each of these jobs goes to one node (--nodelist) of the site's pool NODE_POOLS[front.GPU_POOL]: the one
 with the fewest live GPU jobs of all hours, never more than the pool's number (gpu_node); when all are full the stage waits for
 the next pass. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
-read), or no free GPU (exit 75), ends 'waiting', is submitted again uncounted, and its node is left alone for front.GPU_PAUSE_S.
+read), or no free GPU or no turn to load raw data (exit 75), ends 'waiting', is submitted again uncounted, and its node is left
+alone for front.GPU_PAUSE_S.
 Refused at the first start besides the gates above: no pool, a pool's node without its GPUs in the site file (GPU_PCI_BUS), no
 engine named (front.ENGINE_FLAGS). `drive retry` with a subband not done plans the hour again.
 
@@ -87,7 +95,9 @@ reasons in its record (`drive status --all`). `drive retry` runs again every sta
 subband, the wideband step or Phase 2 runs again (the runner's retry rule); a copy-out not done runs Phase 2 again too (its
 /fast run may be gone). `drive retry --bp-table PATH` with another table than the spec's: while no subband is done and the
 Phase 1 run holds no image, the front end starts afresh with it (a new spec and run label; the old spec and stage records are
-kept in <driver root>/front/<epoch>.superseded_<UTC>); else refused, nothing runs.
+kept in <driver root>/front/<epoch>.superseded_<UTC>); else refused, nothing runs. So does `drive retry` of an hour of the GPU
+route when another calibration record counts for it than its spec's; once Phase 1 has made something, it goes on with its own record,
+and the subbands not done are refused if that one's table no longer holds for them (night_plan.check_inputs).
 """
 import json
 import os
@@ -98,6 +108,7 @@ import sys
 import time
 
 KINDS = ('plan', 'phase1', 'wideband', 'phase2', 'copyout')
+NO_RECORD = 'no calibration record of its night'
 ROUTES = ('cpu', 'gpu')
 ENDED = ('done', 'refused')
 SPEC = 'spec.json'
@@ -282,8 +293,20 @@ def hour_subbands(route):
     return (list(IMAGED_ONLY) if route == 'gpu' else []) + list(_cfg().instrument.ALL_SUBBANDS)
 
 
-def _config_refusal(rts, subbands, lst, date, entry, bp_table):
-    """(why a new front-end hour cannot start - a gate of the configuration - or None, the cell's allow-incomplete listing)."""
+def table_refusal(lst, date, bp_table):
+    """Why the CPU route cannot use the bandpass table that the operator named for the hour, or None."""
+    name_it = f'name one with `drive retry --epochs {lst}_{date} --bp-table PATH`'
+    if not bp_table:
+        return ('no bandpass table was named (`drive add --bp-table PATH`): Phase 1 needs --bp_table '
+                f'(pipeline_controller.pre_flight_audit); {name_it}')
+    if not os.path.exists(bp_table):
+        return f'the bandpass table {bp_table} (--bp-table) does not exist; {name_it}'
+    return None
+
+
+def _config_refusal(rts, subbands, lst, date, entry, no_table):
+    """(why a new front-end hour cannot start - a gate of the configuration - or None, the cell's allow-incomplete listing).
+    no_table: why the hour has no usable bandpass table, or None."""
     from exopipe.common import phase_roots
     cfg = _cfg()
     fr = cfg.front
@@ -302,12 +325,8 @@ def _config_refusal(rts, subbands, lst, date, entry, bp_table):
         return (f'front.SUBBANDS is {len(set(full) & set(subbands))} of the {len(full)} subbands (not {sorted(set(full) - set(subbands))}) '
                 f'and the cell "{lst} {date}" is not listed in front.ALLOW_INCOMPLETE_CELLS_FILE '
                 f'({fr.ALLOW_INCOMPLETE_CELLS_FILE}' + (f'; {note})' if note else ')')), False
-    name_it = f'name one with `drive retry --epochs {lst}_{date} --bp-table PATH`'
-    if not bp_table:
-        return ('no bandpass table was named (`drive add --bp-table PATH`): Phase 1 needs --bp_table '
-                f'(pipeline_controller.pre_flight_audit); {name_it}'), False
-    if not os.path.exists(bp_table):
-        return f'the bandpass table {bp_table} (--bp-table) does not exist; {name_it}', False
+    if no_table:
+        return no_table, False
     if not fr.XY_TABLE:
         return 'front.XY_TABLE is not set: Phase 1 needs --xy_table (pipeline_controller.pre_flight_audit)', False
     if not os.path.exists(fr.XY_TABLE):
@@ -317,7 +336,7 @@ def _config_refusal(rts, subbands, lst, date, entry, bp_table):
         return f'front.PHASE1_SETTINGS: {bad} are not Phase 1 settings (phase_roots.SETTINGS_KEYS)', False
     if fr.PHASE1_ROUTE not in ROUTES:
         return f'front.PHASE1_ROUTE = {fr.PHASE1_ROUTE!r} is none of {ROUTES}', False
-    why = gpu_refusal() if fr.PHASE1_ROUTE == 'gpu' else None
+    why = gpu_refusal() if fr.PHASE1_ROUTE == 'gpu' else cpu_refusal(lst, date)
     return why, allow and not why
 
 
@@ -355,6 +374,36 @@ def gpu_refusal():
     return None
 
 
+def calibration(lst, date):
+    """(the calibration record that counts for the hour, night_plan.calibration_record; its turned antennas; why there is none that can
+    be used). (None, None, None): the calibration has written no record of the hour's night yet."""
+    import datetime
+    from exopipe.common import exclusions as ex
+    from exopipe.phase1 import night_plan
+    folder = _cfg().front.CAL_RECORDS
+    if not folder:
+        return None, None, 'front.CAL_RECORDS names no folder: the calibration record of the hour\'s night cannot be read'
+    start = datetime.datetime.utcfromtimestamp(ex.lst_hour_starts(lst, date)[0])
+    first = night_plan.record_of_night(folder, start)
+    if not os.path.exists(night_plan.night_records(first)[0]):
+        return None, None, None
+    try:
+        cal = night_plan.calibration_record(first, start, start + datetime.timedelta(seconds=ex.SIDEREAL_HOUR_UTC_S))
+        return cal, night_plan.turned_antennas(cal)['correlator_numbers'], None
+    except ex.SubbandRefusal as e:
+        return None, None, str(e)
+
+
+def cpu_refusal(lst, date):
+    """Why Phase 1 on CPUs cannot make the hour, or None: its images of Stokes I and V hold the same antennas, and those that the
+    night's own calibration found turned stay out of Stokes V (Gregg 2026-12-29)."""
+    cal, turned, why = calibration(lst, date)
+    if not cal:
+        return why or f'{NO_RECORD} in {_cfg().front.CAL_RECORDS}, so whether antennas were turned is not known'
+    return (f"front.PHASE1_ROUTE is cpu, which cannot leave the turned antennas {', '.join(map(str, turned))} (correlator numbers) out "
+            'of Stokes V') if turned else None
+
+
 def external_run(root, lst, date):
     """(run label, None) of the latest Phase 1 run <root>/<lst>/<date>/Run_*, or (None, why there is none)."""
     import glob
@@ -364,7 +413,7 @@ def external_run(root, lst, date):
     return os.path.basename(runs[-1]), None
 
 
-def new_spec(h, rts, subbands, entry, run_label, bp_table, allow):
+def new_spec(h, rts, subbands, entry, run_label, bp_table, allow, cal_record=None):
     cfg = _cfg()
     fr = cfg.front
     r = _drv()._runner()
@@ -380,7 +429,7 @@ def new_spec(h, rts, subbands, entry, run_label, bp_table, allow):
             'python': fr.PYTHON or sys.executable, 'pkg_root': r._pkg_root(),
             'site_file': os.environ.get('EXOPIPE3_SITE', ''),
             'plan': {'program': list(fr.PLAN_PROGRAM), 'flags': list(fr.PLAN_FLAGS)} if gpu else None,
-            'phase1': ({'program': list(program), 'flags': list(flags), 'bp_table': bp_table,
+            'phase1': ({'program': list(program), 'flags': list(flags), 'bp_table': bp_table, 'cal_record': cal_record,
                         'xy_table': os.path.abspath(fr.XY_TABLE), 'settings': json.loads(json.dumps(fr.PHASE1_SETTINGS))}
                        if entry == 'phase1' else None),
             'wideband': {'program': list(fr.WIDEBAND_PROGRAM), 'flags': list(fr.WIDEBAND_FLAGS)},
@@ -400,31 +449,41 @@ def start(ps, hours, h):
     f = h.get('front')
     spec = _rjson(spec_path(epoch)) if f else None
     if spec is None:
-        why = None if h.get('phase1_root') else no_room(hours)
+        cfg = _cfg()
+        lst, _, date = epoch.partition('_')
+        entry = 'wideband' if h.get('phase1_root') else 'phase1'
+        run_label, bp, record, no_table = None, h.get('bp_table') or '', None, None
+        why = no_room(hours) if entry == 'phase1' else None
+        why = why and f'no room for its Phase 1: {why}'
+        if entry == 'phase1' and cfg.front.PHASE1_ROUTE == 'gpu':
+            h.pop('bp_table', None)
+            cal, _, no_table = calibration(lst, date)
+            if cal:
+                bp, record = cal['record']['table'], cal['path']
+            elif not no_table:                                  # nothing else is needed from the hours before it: they go on
+                why = f'{NO_RECORD} in {cfg.front.CAL_RECORDS}'
+        elif entry == 'phase1':
+            no_table = table_refusal(lst, date, bp)
         if why:
             if h.get('waiting_reason') != why:
-                ps.out(f'{epoch} waits: no room for its Phase 1: {why}')
+                ps.out(f'{epoch} waits: {why}')
                 ps.changed.add(epoch)
             h['waiting_reason'] = why
             return False
-        cfg = _cfg()
-        lst, _, date = epoch.partition('_')
         rts = roots()
-        entry = 'wideband' if h.get('phase1_root') else 'phase1'
-        run_label, bp = None, h.get('bp_table') or ''
         if entry == 'wideband':
             rts.update(phase1=h['phase1_root'], jupiter=None)           # no Phase 1 runs: no Jupiter copies
             subbands = list(cfg.instrument.ALL_SUBBANDS)
         else:
             subbands = list(cfg.front.SUBBANDS or hour_subbands(cfg.front.PHASE1_ROUTE))
-        why, allow = _config_refusal(rts, subbands, lst, date, entry, bp)
+        why, allow = _config_refusal(rts, subbands, lst, date, entry, no_table)
         if not why and entry == 'wideband':
             run_label, why = external_run(rts['phase1'], lst, date)
         if why:
             h['front'] = {'outcome': None, 'started': _now(), 'refused_at_start': True}
             end(ps, h, 'refused', f'front end not started: {why}')
             return True
-        spec = new_spec(h, rts, subbands, entry, run_label, bp, allow)
+        spec = new_spec(h, rts, subbands, entry, run_label, bp, allow, record)
         if not ps.dry:
             _wjson(spec_path(epoch), spec)
         f = {'started': _now(), 'entry': entry, 'route': spec['route'], 'run_label': spec['run_label'],
@@ -434,10 +493,13 @@ def start(ps, hours, h):
     else:
         why = root_refusal(spec['roots'])
         bp = (spec.get('phase1') or {}).get('bp_table')
-        if not why and bp and not os.path.exists(bp) and any(
+        if not why and bp and any(
                 kind_of(k) == 'phase1' and stage_record(epoch, k).get('status') not in ENDED for k in stage_keys(spec)):
-            why = (f'the bandpass table {bp} of its spec does not exist; put it back, or name another with `drive retry '
-                   f'--epochs {epoch} --bp-table PATH`')
+            if not os.path.exists(bp):
+                why = f'the bandpass table {bp} of its spec does not exist; put it back' + (
+                    '' if on_gpu(spec) else f', or name another with `drive retry --epochs {epoch} --bp-table PATH`')
+            elif not on_gpu(spec):
+                why = cpu_refusal(spec['lst'], spec['date'])
         if why:
             end(ps, h, 'refused', f'front end not resumed: {why}')
             return True
@@ -447,7 +509,8 @@ def start(ps, hours, h):
     ps.changed.add(epoch)
     rt = spec['roots']
     first = (f'Phase 1 {"on GPUs " if on_gpu(spec) else ""}x {len(spec["subbands"])} subbands '
-             f'(bandpass {spec["phase1"]["bp_table"]}), '
+             f'(bandpass {spec["phase1"]["bp_table"]}'
+             + (f', calibration record {spec["phase1"]["cal_record"]}' if spec['phase1'].get('cal_record') else '') + '), '
              if spec.get('entry', 'phase1') == 'phase1' else 'from the wideband step (Phase 1 run of --phase1-root), ')
     ps.act(f'FRONT {epoch} ({h["tier"]}): {first}wideband, Phase 2 --defer_email on /fast, copy-out; run '
            f'{spec["run_label"]}; Phase 1 root {rt["phase1"]}, Phase 2 work root {rt.get("phase2_work")}, Phase 2 root '
@@ -739,29 +802,38 @@ def retry(ps, hours, h, bp_table=None):
     runs again; a copy-out not done runs Phase 2 again too (its /fast run may be gone); its failure counts are reset. An hour
     refused before its spec was written starts afresh, with bp_table (`drive retry --bp-table`) as its bandpass table when given.
     So does an hour whose spec names another
-    table, while Phase 1 made nothing with that one: its old records are renamed, never read again. With a subband done, or an
-    image in its Phase 1 run, it is not retried (one hour never mixes two tables). Back to waiting."""
+    table (GPU route: another calibration record than the one that counts now), while Phase 1 made nothing with that one: its old
+    records are renamed, never read again. With a subband done, or an image in its Phase 1 run, an hour of the CPU route is not retried
+    with another table, and one of the GPU route goes on with its own (one hour never mixes two tables). Back to waiting."""
     drv = _drv()
     epoch = h['epoch']
     f = h.get('front') or {}
     spec = _rjson(spec_path(epoch)) if f else None
     again = []
     old = ((spec or {}).get('phase1') or {}).get('bp_table')
-    if bp_table and old and bp_table != old:
+    gpu = bool(old) and on_gpu(spec)
+    if gpu:
+        bp_table = None                                         # the record of the night names it
+        cal = calibration(spec['lst'], spec['date'])[0]
+        another = not cal or cal['path'] != spec['phase1']['cal_record']
+    else:
+        another = bp_table and old and bp_table != old
+    if another:
         from exopipe.common import exclusions
         run = phase1_run_dir(spec)
         made = [sb for sb in spec['subbands'] if stage_record(epoch, f'p1.{sb}').get('status') == 'done'
                 or exclusions.phase1_has_images(os.path.join(run, sb))]
-        if made:
+        if made and not gpu:
             ps.out(f'{epoch}: not retried with --bp-table {bp_table}: {len(made)} of {len(spec["subbands"])} subbands of its '
                    f'Phase 1 run {run} are done or hold images, made with the bandpass table {old}; `drive retry --epochs '
                    f'{epoch}` without --bp-table goes on with that one')
             return
-        aside = f'{hour_dir(epoch)}.superseded_{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}'
-        ps.act(f'{epoch}: Phase 1 made nothing with the bandpass table {old}; its spec and stage records are kept in {aside}')
-        if not ps.dry:
-            os.rename(hour_dir(epoch), aside)
-        spec = None
+        if not made:
+            aside = f'{hour_dir(epoch)}.superseded_{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}'
+            ps.act(f'{epoch}: Phase 1 made nothing with the bandpass table {old}; its spec and stage records are kept in {aside}')
+            if not ps.dry:
+                os.rename(hour_dir(epoch), aside)
+            spec = None
     if spec:
         keys = stage_keys(spec)
         recs = {k: stage_record(epoch, k) for k in keys}
@@ -950,7 +1022,7 @@ def _command(spec, key, t0):
         p1, attempt = spec['phase1'], int(stage_record(spec['epoch'], key).get('attempt', 0)) + 1
         out = os.path.join(hour_dir(spec['epoch']), 'plan', str(attempt))
         night = os.path.join(out, lst, date, spec['run_label'], 'night_plan.json')
-        argv += ['--date', date, '--lst', lst, '--run_label', spec['run_label'], '--bp_table', p1['bp_table'], '--xy_table',
+        argv += ['--date', date, '--lst', lst, '--run_label', spec['run_label'], '--cal_record', p1['cal_record'], '--xy_table',
                  p1['xy_table'], '--out', out, '--subbands'] + list(spec['subbands']) + list(spec['plan']['flags'])
 
         def check(rc):
@@ -989,7 +1061,7 @@ def _command(spec, key, t0):
 
         def check(rc):
             if rc == os.EX_TEMPFAIL and on_gpu(spec):
-                return 'waiting', f'no GPU of {_drv()._host()} was free within {_cfg().front.GPU_WAIT_S:.0f} s', {}
+                return 'waiting', f'{_drv()._host()} had no free GPU or no turn to load raw data (the job\'s log says which)', {}
             if rc == ex.REFUSED_EXIT_CODE:
                 t = _mtime(os.path.join(sb_dir, ex.REFUSAL_RECORD))
                 why = ex.phase1_refusal(sb_dir)

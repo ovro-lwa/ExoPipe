@@ -52,7 +52,7 @@ def _wjson(path, obj):
 def main():
     kind = sys.argv[1]
     p = argparse.ArgumentParser()
-    for a in ('--subband', '--lst_label', '--hour_date', '--run_label', '--bp_table', '--xy_table', '--run_dir', '--lst',
+    for a in ('--subband', '--lst_label', '--hour_date', '--run_label', '--bp_table', '--cal_record', '--xy_table', '--run_dir', '--lst',
               '--date', '--phase1_wait_max', '--night', '--out', '--work_root', '--gpu_wait_s'):
         p.add_argument(a)
     p.add_argument('--subbands', nargs='+')

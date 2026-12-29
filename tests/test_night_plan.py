@@ -12,6 +12,8 @@ absent, and one test runs the real readers on small real tables where it is pres
 6. A changed table, list or plan is found before the engine starts; an existing plan is never rewritten.
 7. The calibration record: names the table, its time and every subband's status; whatever does not agree refuses the hour, an
    'unusable' subband is a gap, and the plan says how much of a subband came from the template.
+8. The turned antennas that stay out of Stokes V: from the day after the last normal one until the repair, by whole hours, on
+   new and archived nights alike; a list that cannot be read refuses the hour.
 """
 import datetime
 import json
@@ -98,8 +100,8 @@ class Site:
 
     def plan(self, subbands=('41MHz', '50MHz'), run=RUN, **kw):
         kw.setdefault('engine', 'standin')
-        bp = None if kw.get('cal_record') else self.tables['bp']
-        return NP.plan_hour(LST, DATE, run, list(subbands), bp, self.tables['xy'], self.out, **kw)['subbands']
+        rec = kw.pop('cal_record', None) or self.record()
+        return NP.plan_hour(LST, DATE, run, list(subbands), rec, self.tables['xy'], self.out, **kw)['subbands']
 
     def record(self, change=lambda r: None, number=''):
         """The calibration's record of the bandpass table, as its sample of 2026-12-27; change(record) before it is written"""
@@ -107,7 +109,7 @@ class Site:
                 for sb, s, f in (('41MHz', 'solved', 0.0), ('50MHz', 'partly_filled', 0.0161))]
         rec = {'format': 1, 'night': DATE, 'table': self.tables['bp'], 'sha256': NP.table_sha256(self.tables['bp']), 'kind': 'night',
                'reason': 'best run', 'valid_from': '2026-10-28T00:41:16Z', 'valid_to': '2026-10-28T20:00:00Z', 'commit': '6314d46',
-               'runs': [], 'model_time': 'start', 'settings_file': 's.mat', 'run': 'calibration_2026-10-28_21h.B', 'subbands': rows}
+               'runs': [], 'turned_antennas': [], 'turned_from': ['calibration_2026-10-28_21h.B'], 'model_time': 'start', 'settings_file': 's.mat', 'run': 'calibration_2026-10-28_21h.B', 'subbands': rows}
         change(rec)
         path = os.path.join(os.path.dirname(self.tables['bp']), f'calibration_table_{DATE}{number}.json')
         with open(path, 'w') as f:
@@ -121,6 +123,48 @@ class Site:
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     return Site(tmp_path, monkeypatch)
+
+
+TURNED = [{'index': 349, 'turn_deg': 7.6}, {'index': 22, 'turn_deg': 7.2}]        # as a calibration record names them
+
+
+@pytest.mark.parametrize('rows,numbers', [(TURNED, [22, 349]), (TURNED[:1], [349]), ([], []), ([dict(TURNED[0], index=n) for n in (0, 351)], [0, 351])])
+def test_the_antennas_that_the_night_s_calibration_found_turned_stay_out_of_stokes_v(site, rows, numbers):
+    """Gregg 2026-12-29: "that night's calibration determines if there are turned antennas"; of a new night and an archived one"""
+    site.sets('41MHz', 358)
+    site.sets('50MHz', 358, channels=48)
+    assert all(r['status'] == 'planned' for r in site.plan(cal_record=site.record(_set(turned_antennas=rows))).values())
+    for sb in ('41MHz', '50MHz'):
+        assert NP.load_plan(site.night(), sb)['stokes_v_without'] == {
+            'correlator_numbers': numbers, 'antennas': rows, 'runs': ['calibration_2026-10-28_21h.B']}
+
+
+@pytest.mark.parametrize('change,said', [
+    (lambda r: r.pop('turned_antennas'), 'no calibration run measured them'), (lambda r: r.update(turned_antennas=None), 'no calibration run measured them'),
+    *((lambda r, rows=rows: r.update(turned_antennas=rows), 'its turned antennas cannot be used') for rows in (
+        [349], [{'turn_deg': 7.6}], [dict(TURNED[0], index='349')], [dict(TURNED[0], index=352)], [dict(TURNED[0], index=-1)],
+        [dict(TURNED[0], index=True)], [dict(TURNED[0], index=349.0)], TURNED[:1] * 2, 349))])
+def test_a_night_without_a_measurement_of_the_turns_is_refused(site, change, said):
+    site.sets('41MHz', 358)
+    assert all(r['status'] == 'refused' and said in r['reason'] for r in site.plan(cal_record=site.record(change)).values())
+
+
+@pytest.mark.parametrize('start,night', [('2026-12-27 19:59:59', '2026-12-27'), ('2026-12-27 20:00:00', '2026-12-28'), ('2026-12-28 08:00:00', '2026-12-28'),
+                                         ('2026-12-28 19:59:59', '2026-12-28'), ('2026-12-31 23:30:00', '2027-01-01')])
+def test_an_hour_from_20_utc_on_belongs_to_the_record_of_the_next_date(start, night):
+    """The calibration's nights go from local noon to noon (its table_choice.py)"""
+    assert NP.record_of_night('/cal', datetime.datetime.strptime(start, '%Y-%m-%d %H:%M:%S')) == f'/cal/calibration_table_{night}.json'
+
+
+def test_the_turned_antennas_of_a_later_record_do_not_change_a_plan(site):
+    """The subbands of an hour keep the antennas of the record it started with; the plan takes the very record it is given"""
+    site.sets('41MHz', 358)
+    first = site.record(_set(turned_antennas=TURNED))
+    site.record(_set(turned_antennas=TURNED[:1]), '_2')
+    site.plan(['41MHz'], cal_record=first)
+    plan = NP.load_plan(site.night(), '41MHz')
+    assert plan['stokes_v_without']['correlator_numbers'] == [22, 349] and plan['tables']['bandpass']['calibration']['record'] == first
+    NP.check_inputs(plan)
 
 
 def test_a_plan_holds_everything_the_engine_needs(site):
@@ -165,7 +209,7 @@ def test_more_than_40_percent_missing_refuses_a_new_hour_only(site, n, channels,
     r = site.plan(['41MHz'])['41MHz']
     assert r['status'] == status, r
     if n == 214:
-        assert r['reason'] == 'more than 40% of the sets are missing: 214 of the 358 sets that the hour has within the Sun limits (214 found, 0 cut by the Sun limits)'
+        assert r['reason'] == 'more than 40% of the sets are missing: 214 of the 358 sets that the hour has within the Sun limits (214 found, 0 cut by the Sun limits, 0 outside the time of the bandpass table)'
 
 
 def test_sun_limits_are_production_s():
@@ -245,17 +289,16 @@ def test_what_every_subband_shares_refuses_the_hour(site, monkeypatch, case):
     assert os.listdir(os.path.dirname(site.night())) == ['night_plan.json']
 
 
-@pytest.mark.parametrize('case', ['all flagged', 'absent', 'not finite', 'named by the operator'])
+@pytest.mark.parametrize('case', ['all flagged', 'absent', 'not finite'])
 def test_a_subband_without_usable_solutions_is_a_gap_by_name(site, case):
     site.sets('41MHz', 358)
     site.sets('50MHz', 358)
     site.windows['bp'][0] = window('41MHz', flagged=1.0 if case == 'all flagged' else 0.1, finite=case != 'not finite')
     if case == 'absent':
         del site.windows['bp'][0]
-    got = site.plan(unusable={'41MHz': 'phases 21 deg from the template'} if case == 'named by the operator' else None)
+    got = site.plan()
     assert got['41MHz']['status'] == 'gap' and got['50MHz']['status'] == 'planned', got
-    assert {'all flagged': 'is flagged', 'absent': '0 spectral windows', 'not finite': 'is not a number',
-            'named by the operator': '21 deg'}[case] in got['41MHz']['reason']
+    assert {'all flagged': 'is flagged', 'absent': '0 spectral windows', 'not finite': 'is not a number'}[case] in got['41MHz']['reason']
     with pytest.raises(SubbandRefusal, match='41MHz is not planned .gap'):
         NP.load_plan(site.night(), '41MHz')
 
@@ -269,8 +312,8 @@ def test_the_calibration_record_names_the_table(site):
     plan = NP.load_plan(site.night(), '50MHz')
     bp = plan['tables']['bandpass']
     assert (bp['path'], bp['sha256']) == (site.tables['bp'], NP.table_sha256(site.tables['bp']))
-    assert bp['calibration'] == {'record': path, 'record_sha256': NP._file_sha256(path), 'kind': 'night', 'run': 'calibration_2026-10-28_21h.B',
-                                 'commit': '6314d46', 'status': 'partly_filled', 'filled_fraction': 0.0161, 'reason': 'best run'}
+    assert bp['calibration'] == {'record': path, 'record_sha256': NP._file_sha256(path), 'holds_from': '2026-10-28T00:41:16Z',
+                                 'holds_to': '2026-10-28T20:00:00Z', 'kind': 'night', 'run': 'calibration_2026-10-28_21h.B', 'commit': '6314d46', 'status': 'partly_filled', 'filled_fraction': 0.0161, 'reason': 'best run'}
     assert 'calibration' not in plan['tables']['xy']
     NP.check_inputs(plan)
 
@@ -280,10 +323,13 @@ def _set(**kw):
 
 
 UTC = '%Y-%m-%dT%H:%M:%SZ'
+MINUTES = lambda n: datetime.timedelta(minutes=n)
 RECORD_REFUSED = {
-    'no table': (_set(table=None, sha256=None, kind='none', valid_from=None, valid_to=None, reason='no run passed'), 'names no table: no run passed'),
-    'ends in the hour': (_set(valid_to=(END - datetime.timedelta(minutes=1)).strftime(UTC)), 'not for the whole of'),
-    'starts in the hour': (_set(valid_from=(START + datetime.timedelta(minutes=1)).strftime(UTC)), 'not for the whole of'),
+    'no table': (_set(table=None, sha256=None, kind='none', reason='no run passed'), 'names no table: no run passed'),
+    'ends too early in the hour': (_set(valid_to=(END - MINUTES(24)).strftime(UTC)), 'no record that holds for 60% of'),
+    'starts too late in the hour': (_set(valid_from=(START + MINUTES(24)).strftime(UTC)), 'no record that holds for 60% of'),
+    'of another time': (_set(valid_to=(START - MINUTES(24)).strftime(UTC)), 'no record that holds for 60% of'),
+    'no time': (_set(valid_from=None), 'cannot be used: TypeError'),
     'other table': (_set(sha256='a' * 64), 'is not the recorded one: sha256'),
     'other time': (_set(model_time='middle'), 'is not the recorded one: model_time'),
     'other format': (_set(format=2), 'format 2, not 1'),
@@ -300,10 +346,21 @@ def test_a_calibration_record_that_does_not_fit_refuses_the_hour(site, case):
     assert got['41MHz']['status'] == 'refused' and said in got['41MHz']['reason'], got
 
 
-def test_a_table_holds_to_the_second_of_its_time(site):
-    site.sets('41MHz', 358)
-    later = (END + datetime.timedelta(seconds=1)).strftime(UTC)
-    assert site.plan(subbands=['41MHz'], cal_record=site.record(_set(valid_from=START.strftime(UTC), valid_to=later)))['41MHz']['status'] == 'planned'
+@pytest.mark.parametrize('channels', [192, 48])
+def test_the_sets_outside_the_table_s_time_are_left_out(site, channels):
+    """As missing ones: not used, counted against the 40 % of a new hour"""
+    paths = site.sets('41MHz', 358, channels=channels)
+    first, last = (t.replace(microsecond=0) for t in (START + MINUTES(10), END - MINUTES(5)))
+    rec = site.record(_set(valid_from=first.strftime(UTC), valid_to=last.strftime(UTC)))
+    assert site.plan(subbands=['41MHz'], cal_record=rec)['41MHz']['status'] == 'planned'
+    sets = NP.load_plan(site.night(), '41MHz')['sets']
+    want = [p for p in paths if first <= NP.set_start(p) < last]
+    assert sets['files'] == want and sets['outside_table'] == len(paths) - len(want) and 260 < len(want) < 275, sets
+    for p in want[:60]:
+        os.remove(p)
+    got = site.plan(subbands=['41MHz'], cal_record=rec, run='Run_fewer')['41MHz']
+    assert got['status'] == ('planned' if channels == 48 else 'refused'), got
+    assert channels == 48 or 'more than 40% of the sets are missing' in got['reason'] and 'outside the time of the bandpass table' in got['reason']
 
 
 @pytest.mark.parametrize('change, status, said', [
@@ -334,56 +391,63 @@ def test_the_highest_number_is_the_newest_record(site):
     assert NP.night_records(first)[0] == paths[2] and NP.night_records('/no/such/record.json') == ['/no/such/record.json']
 
 
-def _new_table_from(when):
-    return _set(valid_from=when.strftime(UTC), sha256='b' * 64)
+def _part(first, last, **kw):
+    return _set(valid_from=first.strftime(UTC), valid_to=last.strftime(UTC), **kw)
 
 
-MINUTES = lambda n: datetime.timedelta(minutes=n)
-LATER = {'a restart after the hour, new table': (_new_table_from(END + MINUTES(30)), None),
-         'a restart at the end of the hour': (_new_table_from(END + datetime.timedelta(seconds=1)), None),
-         'a restart in the hour, new table': (_new_table_from(START + MINUTES(30)), 'not for the whole of'),
-         'a restart after the hour, no new table': (_set(table=None, valid_from=(END + MINUTES(30)).strftime(UTC), valid_to=None), None),
-         'a restart in the hour, no new table': (_set(table=None, valid_from=(START + MINUTES(9)).strftime(UTC)), 'names no table'),
-         'no table and no time': (_set(table=None, valid_from=None, valid_to=None), 'names no table'),
-         'the same again': (_set(reason='more runs'), None),
-         'a restart in the hour': (_set(valid_to=(END - datetime.timedelta(minutes=9)).strftime(UTC)), 'not for the whole of'),
-         'a restart after the hour': (_set(valid_to=(END + datetime.timedelta(minutes=9)).strftime(UTC)), None),
-         'another table': (_set(sha256='b' * 64), 'now names another bandpass table'),
-         'no table': (_set(table=None), 'names no table'),
-         'this subband unusable': (lambda r: r['subbands'][0].update(status='unusable'), '41MHz is unusable'),
-         'the other subband unusable': (lambda r: r['subbands'][1].update(status='unusable'), None)}
+BEGIN, CLOSE = datetime.datetime(2026, 10, 28, 0, 41, 16), datetime.datetime(2026, 10, 28, 20)         # of the record that site.record() writes
+LATER = {'a restart after the hour': ([_part(BEGIN, END + MINUTES(9)), _part(END + MINUTES(14), CLOSE, table=None)], None),
+         'a restart in the hour': ([_part(BEGIN, END - MINUTES(9)), _part(END - MINUTES(4), CLOSE)], 'holds only until'),
+         'a restart in the hour, the part before it not written again': ([_part(END - MINUTES(4), CLOSE)], 'holds only until'),
+         'no table any more': ([_set(table=None, reason='no run passed')], 'names no table any more: no run passed'),
+         'another table': ([_set(sha256='b' * 64)], None),
+         'other antennas': ([_set(turned_antennas=TURNED)], None),
+         'this subband unusable': ([lambda r: r['subbands'][0].update(status='unusable')], '41MHz is unusable'),
+         'the other subband unusable': ([lambda r: r['subbands'][1].update(status='unusable')], None),
+         'the newest counts': ([_set(table=None), _set()], None)}
 
 
 @pytest.mark.parametrize('case', sorted(LATER))
 def test_a_later_record_is_read_when_the_engine_starts(site, case):
+    """The hour keeps its table while that holds for its sets, whatever later records of the same hours name: it never mixes two"""
     site.sets('41MHz', 358)
     site.plan(subbands=['41MHz'], cal_record=site.record())
     plan = NP.load_plan(site.night(), '41MHz')
-    change, said = LATER[case]
-    site.record(change, '_2')
+    changes, said = LATER[case]
+    for k, change in enumerate(changes, 2):
+        site.record(change, f'_{k}')
     if said is None:
         return NP.check_inputs(plan)
     with pytest.raises(SubbandRefusal, match=said):
         NP.check_inputs(plan)
 
 
-@pytest.mark.parametrize('restart, number', [(END + MINUTES(30), ''), (START + MINUTES(30), None), (START - MINUTES(30), '_2')])
-def test_a_restart_in_the_night_leaves_the_hours_before_it_their_table(site, restart, number):
-    site.sets('41MHz', 358)
-    first = site.record()
-    site.record(_set(valid_from=restart.strftime(UTC)), '_2')
-    got = site.plan(subbands=['41MHz'], cal_record=first)['41MHz']
+@pytest.mark.parametrize('restart, number', [(END + MINUTES(30), '_2'), (END - MINUTES(15), '_2'), (START + MINUTES(20), '_3'), (START - MINUTES(30), '_3'),
+                                             (START + MINUTES(30), None)])
+@pytest.mark.parametrize('again', [True, False])
+def test_an_hour_takes_the_part_of_the_night_that_holds_for_most_of_it(site, restart, number, again):
+    """again: the part before the restart is written again with its end; without that it ends where the next one begins"""
+    restart = restart.replace(microsecond=0)
+    paths = [site.record()] + ([site.record(_part(BEGIN, restart - MINUTES(5)), '_2')] if again else []) + [site.record(_part(restart, CLOSE), '_3')]
     if number is None:
-        assert got['status'] == 'refused' and '_2.json holds from' in got['reason'], got
+        with pytest.raises(SubbandRefusal, match='no record that holds for 60% of'):
+            NP.calibration_record(paths[0], START, END)
         return
-    assert got['status'] == 'planned', got
-    assert NP.load_plan(site.night(), '41MHz')['tables']['bandpass']['calibration']['record'] == first.replace('.json', number + '.json')
+    want = paths[-1] if number == '_3' else paths[-2]
+    assert {NP.calibration_record(p, START, END)['path'] for p in paths} == {want}
+    cal = NP.calibration_record(want, START, END, newest=False)
+    assert cal == NP.calibration_record(want, START, END) and cal['record'] and cal['sha256'] == NP._file_sha256(want)
+    assert (cal['from'], cal['to']) == ((restart, CLOSE) if number == '_3' else (BEGIN, restart - MINUTES(5 * again)))
 
 
-def test_one_table_or_one_record_not_both_nor_none(site):
-    for bp, rec in ((site.tables['bp'], site.record()), (None, None)):
-        with pytest.raises(ValueError, match='one of the two'):
-            NP.plan_hour(LST, DATE, RUN, ['41MHz'], bp, site.tables['xy'], site.out, engine='standin', cal_record=rec)
+def test_the_plan_takes_the_very_record_it_is_given(site):
+    """... as long as its part lasts"""
+    first = site.record()
+    site.record(_set(sha256='b' * 64), '_2')
+    assert NP.calibration_record(first, START, END)['path'] != first == NP.calibration_record(first, START, END, newest=False)['path']
+    site.record(_part(START + MINUTES(20), CLOSE), '_3')
+    with pytest.raises(SubbandRefusal, match='no record that holds for 60% of'):
+        NP.calibration_record(first, START, END, newest=False)
 
 
 def test_changes_after_the_plan_are_found(site):
@@ -423,18 +487,15 @@ def test_a_plan_is_never_rewritten_and_an_unfinished_one_is_cleared(site):
 
 def test_program_exit_status(site):
     site.sets('41MHz', 358)
-    args = ['--date', DATE, '--lst', LST, '--bp_table', site.tables['bp'], '--xy_table', site.tables['xy'], '--out', site.out,
+    args = ['--date', DATE, '--lst', LST, '--cal_record', site.record(), '--xy_table', site.tables['xy'], '--out', site.out,
             '--subbands', '41MHz', '--raw_root', site.raw]
     assert NP.main(args + ['--run_label', 'A', '--engine', 'standin']) == 0
     assert NP.main(args + ['--run_label', 'A', '--engine', 'standin']) == 3      # the plan exists
     assert NP.main(args + ['--run_label', 'B']) == 3                             # the real engine is not pinned
-    with pytest.raises(SystemExit):
-        NP.main(args + ['--run_label', 'C', '--unusable', '41MHz'])
-    with pytest.raises(SystemExit):                                              # a table and a record
-        NP.main(args + ['--run_label', 'D', '--engine', 'standin', '--cal_record', site.record()])
-    k = args.index('--bp_table')
-    assert NP.main(args[:k] + ['--cal_record', site.record()] + args[k + 2:] + ['--run_label', 'E', '--engine', 'standin']) == 0
-    assert NP.load_plan(site.night('E'), '41MHz')['tables']['bandpass']['calibration']['status'] == 'solved'
+    k = args.index('--cal_record')
+    with pytest.raises(SystemExit):                                              # no table without a record
+        NP.main(args[:k] + args[k + 2:] + ['--run_label', 'C', '--engine', 'standin'])
+    assert NP.load_plan(site.night('A'), '41MHz')['tables']['bandpass']['calibration']['status'] == 'solved'
 
 
 @pytest.mark.skipif(not HAVE_CASACORE, reason='casacore is not installed')
