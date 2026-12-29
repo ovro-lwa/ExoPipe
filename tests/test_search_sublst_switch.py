@@ -764,8 +764,9 @@ def test_listings():
     with World('listings') as W:
         lay = W.build()
         plan = _plan(W)
-        stat, reads, prints = [], [], []
-        walk, rd, fp = SW.walk, SW.read_csv, record.fingerprint
+        stat, reads, prints, read = [], [], [], []
+        walk, rd, fp, md5 = SW.walk, SW.read_csv, record.fingerprint, SW.md5_file
+        aside = [os.path.join(o, x[0]) for o, _n in SW.aside_dirs(lay) for x in walk(o) if x[1] == 'file']
 
         def w(root, stat_=True, **k):
             st = k.get('stat', stat_)
@@ -777,12 +778,14 @@ def test_listings():
             prints.append(p)
             return fp(p, *a, **k)
         with _patch((SW, 'walk', w), (SW, 'read_csv', lambda p: reads.append(os.path.basename(p)) or rd(p)),
-                    (record, 'fingerprint', f)):
+                    (record, 'fingerprint', f), (SW, 'md5_file', lambda p: read.append(p) or md5(p))):
             run, u = _promote(W, plan)
         assert u.status == 'done', (u.status, u.reason)
         want = [os.path.join(lay[k], c) for k in ('P', 'R') for c in SW.cells()] + [o for o, _n in SW.cat_dirs(lay)]
         night = [o for o, _n in SW.aside_dirs(lay)]
-        assert sorted(stat) == sorted(want + night), (sorted(stat), want)
+        assert sorted(stat) == sorted(want + night * 2), (sorted(stat), want)         # a night set aside: read before the go, listed after
+        n_read = [sum(p == f for p in read) for f in aside]
+        assert aside and set(n_read) == {1}, n_read
         assert reads.count('manifest_links.csv') <= 3, reads
         ins = [p for p in prints if '/tenmin_root_x2/' in p]
         assert len(ins) == len(set(ins)) > 0, (len(ins), len(set(ins)))

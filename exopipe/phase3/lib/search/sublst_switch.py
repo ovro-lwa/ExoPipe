@@ -1364,6 +1364,11 @@ def _apply(u, run, lay, plan, workers, leases, locks):
     why = space_problem(lay, copy_need(rows))
     if why:
         u.refuse(why)
+    # step B's digest of a night set aside, its files read now, not after the go (13 GB on /data07); there a file is read again
+    # unless its inode, size, mtime and ctime are as here
+    t0 = time.time()
+    aside = {(d, r['rel']): r for d in _aside_unread(lay, Q) for r in tree_rows('night', d, workers=workers)}
+    u.note(f'{len(aside)} entries of the night director(ies) to set aside read ({time.time() - t0:.0f} s)')
     checked = time.time()
     go = wait_for_go(run, lay, checked, what, leases, locks, copy_need(rows))
     u.meta['go'] = go
@@ -1387,7 +1392,7 @@ def _apply(u, run, lay, plan, workers, leases, locks):
         write_csv(os.path.join(Q, 'completeness.csv'), COMPLETE_COLS, comp)
         write_csv(os.path.join(Q, 'census_before.csv'), CENSUS_COLS, rows)      # last: with it a run counts as begun
     for step in (lambda: _self_contain(lay, rows, carry, Q),                       # A
-                 lambda: _aside(lay, rows, mover, Q, links, workers),              # B
+                 lambda: _aside(lay, rows, mover, Q, links, workers, aside),              # B
                  lambda: _move_cat(lay, rows, mover, want, full, Q, links),        # C
                  lambda: _move_cells(lay, rows, mover, want, full, Q, links),      # D
                  lambda: _records(lay, Q)):                                        # E
@@ -1666,8 +1671,15 @@ def _rows_then_absolutized(root, rows, mover, links, want, full):
     return now
 
 
-def _aside(lay, rows, mover, Q, links, workers):
-    """Step B: the night directories of search_sublst.SWITCH_NIGHTS_ASIDE renamed under sublst_nights/_superseded."""
+def _aside_unread(lay, Q):
+    """The night directories of step B, each where it is now, that manifest_nights_aside.csv does not hold yet."""
+    done = _done(os.path.join(Q, 'manifest_nights_aside.csv'), 'path_before')
+    return [d for d in ((o if os.path.lexists(o) else new) for o, new in aside_dirs(lay) if o not in done) if os.path.isdir(d)]
+
+
+def _aside(lay, rows, mover, Q, links, workers, carry=None):
+    """Step B: the night directories of search_sublst.SWITCH_NIGHTS_ASIDE renamed under sublst_nights/_superseded. ``carry``:
+    their rows of this run's full check (tree_rows)."""
     from exopipe.phase3.core import placement
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     man = os.path.join(Q, 'manifest_nights_aside.csv')
@@ -1693,7 +1705,7 @@ def _aside(lay, rows, mover, Q, links, workers):
             if os.path.lexists(new):
                 raise refusal(f'{new} exists: {o} cannot be set aside there')
         if o not in _done(man, 'path_before'):
-            nf, nb, dg = dir_digest(tree_rows('night', new if moved else o, workers=workers))
+            nf, nb, dg = dir_digest(tree_rows('night', new if moved else o, carry=carry, workers=workers))
             if not moved:
                 placement.make_dirs(os.path.dirname(new))
                 os.rename(o, new)
