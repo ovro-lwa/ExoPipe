@@ -227,12 +227,13 @@ def stub(vals, no_v=(), fail=0, exc=OSError):
     return measure
 
 
-def stub_arc(vals, stokes, rel=1.0e-7, dig=None, git=None):
+def stub_arc(vals, stokes, rel=1.0e-7, dig=None, git=None, ver=None):
     """archived(paths, vu) from ``vals``: the V frame rms off by ``rel`` (a float32 rounding), MSTRDIG / GITTAG as the
-    engine stamps them (``dig`` / ``git``: {key: value} overrides)."""
+    engine stamps them (``dig`` / ``git``: {key: value} overrides; ``ver``: MSTRHRV, the co-add's flux-scale version)."""
     def archived(paths, vu):
         return {k: dict(vu=vals[k]['vu'] * (1 + rel) if vu else None,
-                        MSTRDIG=(dig or {}).get(k, CONSTDIG[stokes]), GITTAG=(git or {}).get(k, GITTAG)) for k in paths}
+                        MSTRDIG=(dig or {}).get(k, CONSTDIG[stokes]), GITTAG=(git or {}).get(k, GITTAG),
+                        MSTRHRV=ver) for k in paths}
     return archived
 
 
@@ -470,6 +471,7 @@ def test_reconstruction(T):
     arc_cases = {
         'a V frame rms of an archived V residual off by 1e-4 (relative)': (stub_arc(v, 'V', rel=1e-4), 'differs'),
         'an archived residual of another Master digest': (stub_arc(v, 'V', dig={k0: 'other'}), 'MSTRDIG'),
+        'archived residuals of another flux-scale version of the co-add': (stub_arc(v, 'V', ver='hour-numbers-v1'), 'another flux scale'),
         'archived residuals of two code versions': (stub_arc(v, 'V', git={k0: 'deadbee'}), 'code versions'),
     }
     for what, (arc, want) in arc_cases.items():
