@@ -621,6 +621,7 @@ def test_as_committed_only_the_entered_keys_open():
     the peel measurements before the email, 2026-12-23),
     open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused
     everywhere."""
+    from exopipe.phase3.config import shared
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
     cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
@@ -632,6 +633,11 @@ def test_as_committed_only_the_entered_keys_open():
                        CAT: (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'sublst_nights'),
                              os.path.join(CFG.paths.TRANSIENTS_ROOT, 'grouping_sublst'), HEAVY_LOCK),
                        'pages:sublst:epoch': pages_roots() + (night_out(),),
+                       # after the pass over all nights: a new night's forced fluxes, pages and served version
+                       'forced:deep:epoch': (shared.DEEP_WORK, shared.DEEP_WRITER_LOCK),
+                       'pages:deep:epoch': (shared.DEEP_WORK, shared.DEEP_WRITER_LOCK),
+                       'serve:deep:epoch': (CFG.paths.TRANSIENTS_ROOT, shared.DEEP_VERSIONS, shared.DEEP_WRITER_LOCK,
+                                            CFG.serve.TWO_PORT_DIR),
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT,
                                              os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine')),
@@ -660,7 +666,8 @@ def test_as_committed_only_the_entered_keys_open():
     gen = os.path.join(CFG.masters.DEEP_GEN_ROOT, '_records')
     pages = {'pages:sublst:replace', 'pages:sublst:epoch'}  # the re-place and the per-hour pages: the same roots
     placed = os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLST10B')
-    for key in [None] + sorted(set(WANT_KEYS) | pages) + ['masters:deep:build-stats', 'masters:deep:provisional-identity',
+    # serve:deep:epoch opens the served-run root itself, as serve:deep:switch does: test_the_added_nights_keys
+    for key in [None] + sorted((set(WANT_KEYS) | pages) - {'serve:deep:epoch'}) + ['masters:deep:build-stats', 'masters:deep:provisional-identity',
                                                           'search:sublst:gate-backfill']:
         with allowance(key=key, committed=True):
             assert CFG.run_writes_allowed(sub) == (key in tenmin) and CFG.run_writes_allowed(tra) == (key == CAT), key
@@ -697,6 +704,24 @@ def test_as_committed_only_the_entered_keys_open():
         for d in ('search_BI/10h_41MHz_I', 'search_A/10h_41MHz_I', 'search_BI_retired_20260928_intable/10h_41MHz_I',
                   'search_Bx/10h_41MHz_I', '10h/10h_2026-12-12'):
             assert not CFG.run_writes_allowed(os.path.join(CFG.paths.SUBLST_ROOT, d)), d
+
+
+def test_the_added_nights_keys():
+    """The three per-hour steps after the deep catalog, as committed: the forced fluxes and the pages of an added night open the
+    deep run's work directory and its writer lock alone; the serve opens also the versions, the served-run root and the two-port
+    registry. None opens the unconverted run, the 10-minute catalogs' frozen state or a Master."""
+    from exopipe.phase3.config import shared
+    W, V, T = shared.DEEP_WORK, shared.DEEP_VERSIONS, CFG.paths.TRANSIENTS_ROOT
+    both = [W, f'{W}/_nights/10h/2026-12-12/night_catflux.csv', f'{W}/_per_hour/pages/Run_P3S5', shared.DEEP_WRITER_LOCK]
+    serve = [f'{V}/20270101T000000Z', f'{T}/_records/serve', f'{T}/review_hub/registry.json', f'{CFG.serve.TWO_PORT_DIR}/registry.json']
+    never = ['/fast/gh/main/phase3/Run_P3S5', os.path.join(CFG.catalog_sublst.CAT_ROOT, 'catalog_10h_B'), PHOT_ROOT, V + 'x',
+             os.path.join(CFG.paths.COADD_SB_ROOT, '10h_41MHz')]
+    for key in ('forced:deep:epoch', 'pages:deep:epoch', 'serve:deep:epoch'):
+        assert key in WANT_KEYS
+        with allowance(key=key, committed=True):
+            assert all(CFG.run_writes_allowed(p) for p in both), key
+            assert {CFG.run_writes_allowed(p) for p in serve} == {key == 'serve:deep:epoch'}, key
+            assert not any(CFG.run_writes_allowed(p) for p in never), key
 
 
 def pages_roots():
@@ -1806,7 +1831,7 @@ def test_the_ten_minute_size_rule_of_the_chain():
 TESTS = [test_the_key_names_exactly_the_chain_steps,
          test_a_deep_search_narrowed_to_some_of_the_hours_units_keeps_its_key,
          test_an_override_of_the_chain_never_makes_a_command_a_chain_step,
-         test_as_committed_only_the_entered_keys_open, test_the_cell_record_backfill_keys, test_the_tenmin_gate_backfill_key,
+         test_as_committed_only_the_entered_keys_open, test_the_added_nights_keys, test_the_cell_record_backfill_keys, test_the_tenmin_gate_backfill_key,
          test_a_keyed_run_never_repoints_a_path,
          # defined since the sub-LST pages and 10-minute frozen-state keys but missing from this list (never run by CI)
          test_the_sublst_pages_keys, test_the_tenmin_frozen_rebuild_key, test_the_tenmin_frozen_tablefilter_key,

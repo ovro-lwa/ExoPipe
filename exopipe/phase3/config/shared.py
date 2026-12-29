@@ -331,6 +331,17 @@ class paths(_Section):
         # trial of 2026-12-29 on LST 10h, this form on a converted copy: both Stokes V sets built (100 pages); of Stokes I 17
         # of 120 broad-band pages were built, no sub-band page, so the page index was not merged
         'pages:deep:rebuild': ('/data07/gh/phase3/transients', DEEP_WORK, DEEP_WRITER_LOCK),
+        # one new night on the served pages, after the per-hour deep catalog appended it (AFTER THE PASS: the steps refuse
+        # while the served version is not one of a finished pass over all nights): the forced fluxes in the night's directory
+        # (_nights/<LST>/<date>); the pages of the added nights beside the pass's own (_per_hour/pages), whose tables no
+        # per-hour step writes; the version that holds both, sealed and served. Their check: tests/test_deep_added_nights.py
+        # and the trial of 2026-12-29 on a reduced all-nights state of LST 10h (31 nights), 10h_2026-12-10 and 10h_2026-12-12
+        # added: 393 served detections became 425 and 442, none gone, no verdict changed; a second run changed no table; killed
+        # at 12 places and run again, the same tables and pages; excluded cell-nights left with that reason. The page server,
+        # its registration and its verification were stand-ins
+        'forced:deep:epoch': (DEEP_WORK, DEEP_WRITER_LOCK),
+        'pages:deep:epoch': (DEEP_WORK, DEEP_WRITER_LOCK),
+        'serve:deep:epoch': ('/data07/gh/phase3/transients', DEEP_VERSIONS, DEEP_WRITER_LOCK, '/lustre/gh/main/phase3/serve'),
         # the new version sealed and served: the pointer, the records and the review hub under the served-run root, the
         # versions' directory, the writer lock, the two-port registry. Its check: the rehearsal of 2026-12-22 on a copy of the
         # run with every table and 7 percent of its files: five publishes, exit 0; the dry form again on 2026-12-29 on a
@@ -397,13 +408,12 @@ class paths(_Section):
     #   'catalog:deep:epoch'    W (_nights/<LST>/<date> --out, _per_hour/nights.csv, the grouping state,
     #                           commit_pending.json)                                              enters after its check
     #   'forced:deep:epoch'     W (--out) + its writer lock
-    #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                 enters after its check
-    #   'pages:deep:epoch'      /data07/gh/phase3/transients (--out: _records/pages, the lease) + W
-    #                           (the pages and their merge)                                          enters after its check
+    #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                 ENTERED AFTER THE PASS
+    #   'pages:deep:epoch'      W (_per_hour/pages/Run_P3S5: the added nights' tables and pages, their records and
+    #                           lease) + its writer lock                                             ENTERED AFTER THE PASS
     #   'serve:deep:epoch'      /data07/gh/phase3/transients (--out: _records/serve; review_hub), W and its versions
-    #                           (served through the pointer), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR: the
-    #                           two-port registry)
-    #                                                                                                 enters after its check
+    #                           (served through the pointer) + its writer lock, /lustre/gh/main/phase3/serve
+    #                           (serve.TWO_PORT_DIR: the two-port registry)                          ENTERED AFTER THE PASS
     #   the deep switch (cli.PERHOUR_BACKFILLS, whole commands, once; V = /fast/gh/main/phase3/Run_P3S5.versions, W as above)
     #   'serve:deep:convert'    /data07/gh/phase3/transients (--out: _records/serve, the pointer Run_P3S5 and its temporary
     #                           name), /fast/gh/main/phase3/Run_P3S5 (moved into W), V, its writer lock
