@@ -48,6 +48,11 @@ snapshot (unit deep_<run>_snapshot)  the owed catch-up first (sublst_build.catch
        new unsealed version (versions.snapshot: under the writer lock, exclusive - no writer step writes it meanwhile - its
        manifest read ONCE and the clone made; never rewritten: a log keeps the path its writer was given); the served
        version's judgement journals (versions.journal_dirs) copied into it under the journal locks.
+       THE ADDED NIGHTS (lib/pages/overlay_deep.py): the tables and pages that the per-hour chain made of the nights added to
+       the all-nights pass, beside the frozen state in the work directory, are placed in the clone, in every publish; one that is
+       missing, unfinished, made on other tables or holding a cell-night excluded since REFUSES, before the clone, with the
+       command that is owed. With --epochs <item> (the chain's serve) the invocation is about that night: one that was not
+       added ends no-input, one that the served version shows, its publish finished, is skipped (unit deep_<run>_added_nights).
 views, test, carry  as above on the snapshot (no publish marker: nobody reads it yet).
 switch (unit deep_<run>_switch)  the snapshot's page index, the seal (every page's queue and view present, the index
        current, THE SERVED-REMOVALS GATE served_removals_approved - lib/serve/served_removals.py: a detection that the
@@ -117,8 +122,10 @@ import contextlib
 import copy
 import os
 import sys
+import time
 
 from exopipe.phase3.core.record import NoInput, Refusal
+from exopipe.phase3.lib.pages import overlay_deep
 from exopipe.phase3.lib.serve import (coalesce, common, exclusion_gate, flow, journals, mirror, queues, register, retired,
                                       scripts, servers, versions, views)
 from exopipe.phase3.lib.serve import served_removals as SR
@@ -424,8 +431,17 @@ def snapshot_stage(run, plan, state):
         W = versions.work_path(U)
         if not os.path.isdir(W):
             u.refuse(f'{U} is versioned but has no work directory {W} - not published')
-        v, info = versions.snapshot(U, W, note=_note(u))
+        t0 = time.time()
+        with versions.writer_lock(U):              # the added nights' pages are judged and cloned in one state of W
+            waited = round(time.time() - t0, 1)
+            _, added = overlay_deep.check(W, plan.label)
+            v, info = versions.snapshot(U, W, note=_note(u), without=overlay_deep.WORK_ONLY)
+        info['lock_wait_s'] += waited
         try:
+            placed, words = overlay_deep.apply(v.run, added)
+            u.note(f'the nights added to the all-nights pass: {words}')
+            u.meta['added_nights'] = placed
+            state['added_nights'] = placed
             cur = versions.served(U)
             J = versions.journal_dirs(cur.run, v.run)
             with versions.journal_locks(U, J):
@@ -851,6 +867,60 @@ def publish(args, run, plan, stages):
         flow.hub_stage(run, plan, state, remove=_hub_remove(plan))
     if 'verify' in stages:
         flow.verify_stage(run, plan)
+    if state.get('added_nights') and {'hub', 'verify'} <= set(stages) and not getattr(args, 'no_hub', False) \
+            and not [u for u in run.units if u.status in ('refused', 'error')]:
+        with run.unit(_added_unit(plan), stage='added-nights', tier='deep', version=v.vid) as u:
+            u.meta['added_nights'] = state['added_nights']
+            u.note(f'version {v.vid} shows the added nights and its pages are registered: '
+                   + ', '.join(f'{x["lst"]}_{x["night"]}' for x in state['added_nights']['nights']))
+            u.add_output(os.path.join(v.run, overlay_deep.APPLIED), 'deep_added_nights', test=False)
+
+
+def _added_unit(plan):
+    return f'deep_{plan.run_name}_added_nights'
+
+
+def added_night(run, plan, args):
+    """serve --epochs <item> (the per-hour chain; `newest`: whatever the added nights' pages hold now): True when a publish is
+    owed for it. False when the served version shows this state of the added nights and its publish finished (unit skipped-valid),
+    or when there is nothing to show (unit no-input, in words). Refusal when the night was added and its pages are not made."""
+    from exopipe.phase3.core import cells, record
+    want = None
+    if args.epochs.strip() != overlay_deep.NEWEST:
+        items = cells.expand_epochs(args.epochs)
+        if len(items) != 1:
+            raise Refusal(f'serve --tier deep --epochs takes ONE item <LST>_<YYYY-MM-DD> (got {len(items)})')
+        want = cells.parse_epoch(items[0])
+    W = versions.work_path(plan.U)
+    with versions.writer_lock(plan.U, f'the added nights of {plan.U}'):
+        with run.unit(f'deep_{plan.run_name}_added_night_wanted', stage='added-nights', tier='deep', epochs=args.epochs) as u:
+            O, r = overlay_deep.check(W, plan.label)
+            if not O:
+                raise NoInput(f'{args.epochs}: {r}')
+            if want and want not in [(x['lst'], x['night']) for x in r['nights']]:
+                if overlay_deep.registered(W, plan.label, want):
+                    u.refuse(f'{args.epochs} was added to the all-nights pass and its pages are not made: '
+                             f'{overlay_deep.owed_text(plan.label, args.epochs)}')
+                raise NoInput(f'{args.epochs} was not added to the all-nights pass: nothing of it is to be served')
+            cur = versions.served(plan.U)
+            if overlay_deep.standing_on(cur and cur.run, plan.label) != r['tie']:
+                u.refuse(f'the served version {cur and cur.vid} of {plan.U} was not made from the all-nights pass the nights were '
+                         f'added to: that pass is switched first, with its own checks - `exopipe3 serve --tier deep --run '
+                         f'{plan.label}`')
+            u.note(overlay_deep.words(r))
+            u.add_output(os.path.join(O, overlay_deep.RECORD), 'deep_overlay_record', test=False)
+    if u.status != 'done':
+        if u.status == 'no-input':
+            print(f'serve: {plan.run_name}: no input: {u.reason}', flush=True)
+        return False
+    cur, rec = versions.served(plan.U), record.load_record(run.out_root, 'serve', _added_unit(plan)) or {}
+    m = rec.get('meta') or {}
+    if cur and rec.get('status') == 'done' and m.get('version') == cur.vid \
+            and (m.get('added_nights') or {}).get('digest') == r['digest'] == overlay_deep.applied(cur.run).get('digest'):
+        from exopipe.phase3.lib.pages.common import mark_skipped
+        mark_skipped(run, f'deep_{plan.run_name}_snapshot', f'version {cur.vid} shows {overlay_deep.words(r)}; its pages are registered')
+        return False
+    return True
 
 
 def run(args, run, plan, stages):
@@ -875,6 +945,8 @@ def run(args, run, plan, stages):
             raise Refusal(f'{plan.U} is a versioned run: views, test and start publish one snapshot together (carry with them) '
                           f'- {", ".join(missing)} not selected; nothing done')
         from exopipe.phase3.lib.serve import sublst_build as SB
+        if getattr(args, 'epochs', None) and not added_night(run, plan, args):
+            return
         SB.coalesced(args, run, plan, rest, publish)
     elif rest:
         if not plan.parity and not versions.is_pointer(plan.U):
@@ -929,7 +1001,8 @@ def removals_describe(U, label):
             return [f'  served removals: not compared ({U} does not exist: a first publish)']
         if not os.path.isdir(W):
             return [f'  served removals: not compared (no work directory {W})']
-        lines = SR.dry_form(SR.deep_judge(st, SR.read_state(W, derive=True), W, approved), (), cur.run)
+        with overlay_deep.composed(W, label) as D:
+            lines = SR.dry_form(SR.deep_judge(st, SR.read_state(D, derive=True), D, approved), (), cur.run)
     except Refusal as e:
         return [f'  served removals: WOULD REFUSE THE SWITCH - {e}']
     return [f'  {x}' for x in lines]
@@ -942,8 +1015,9 @@ def labels_describe(U, label):
     if cur is None or not os.path.isdir(W):
         return []
     try:
-        moved = journals.moved_labels(cur.run, W, versions.journal_dirs(cur.run), at=cur.run, catalogs=lambda run, S: [
-            os.path.join(run, f'source_catalogs_{S}_{t}') for t in _S().DEEP_SINGLES_TIERS])
+        with overlay_deep.composed(W, label) as D:
+            moved = journals.moved_labels(cur.run, D, versions.journal_dirs(cur.run), at=cur.run, catalogs=lambda run, S: [
+                os.path.join(run, f'source_catalogs_{S}_{t}') for t in _S().DEEP_SINGLES_TIERS])
         why = _labels_refused(moved, label)
     except Refusal as e:
         return [f'  labels on their rows: WOULD REFUSE THE SWITCH - {e}']
@@ -1016,6 +1090,8 @@ def describe(plan, stages, args):
             print(f'  versioned publish: snapshot of {versions.work_path(plan.U)}, views/test/[carry] on it, seal, switch of '
                   f'{plan.U}, then the registration')
         if versioned(plan):
+            for line in overlay_deep.describe_publish(versions.work_path(plan.U), plan.label):
+                print(line)
             for line in removals_describe(plan.U, plan.label) + labels_describe(plan.U, plan.label):
                 print(line)
     if os.path.isdir(plan.U or '') and ('start' in stages or 'page-index' in stages):

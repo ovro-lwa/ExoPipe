@@ -190,7 +190,8 @@ class serve(_Section):
     # (fnmatch on the file name) never a served read, whatever SERVED_READS says: logs, and the catalog builder's records beside its
     # tables (lib/catalog/wraps/builder_grouping.py), which name the grouping table and the inputs where the pass wrote them, in the
     # work directory. The catalog and pages steps read them there; no page and no server does
-    SERVED_READS_NEVER = ('*.log', '*.log.*', 'builder_frozen.json', 'builder_delta.json', 'grouping_table.json')
+    SERVED_READS_NEVER = ('*.log', '*.log.*', 'builder_frozen.json', 'builder_delta.json', 'grouping_table.json',
+                          'builder_view.json', 'catalog_view.json')
     COALESCE_SLOT_DIR = '.coalesce'         # the coalescing builder's slot inside a run's versions root (lib/serve/coalesce.py)
     SUBLST_PAGE_CONTEXT_WORKERS = 16        # page_context_tenmin.py --workers on the placed version (sublst_cumulative.sh:298; the
                                             # 10-minute panels' run context as page text, Gregg 2026-10-22)
