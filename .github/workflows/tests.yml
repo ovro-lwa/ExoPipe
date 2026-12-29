@@ -12,6 +12,25 @@ permissions:
   contents: read
 jobs:
   data-free:
+    # the one result to wait for: every part passed
+    needs: part
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.part.result }}" = success
+  part:
+    # The test steps below run in 12 jobs side by side (one after the other they take an hour): .github/part.sh runs a step in one
+    # job only, the first in job 1, the second in job 2, and so on. A new step needs nothing but its two lines at the end.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    env:
+      PART: ${{ strategy.job-index }}
+      PARTS: ${{ strategy.job-total }}
+    defaults:
+      run:
+        shell: bash .github/part.sh {0}
     # pinned (2026-11-11): ubuntu-latest moved to Ubuntu 26.04, for which setup-python has no Python 3.8 build (the job failed
     # at set-up, before any test); 24.04 is the newest image with one. Move both together when the cluster environment moves.
     runs-on: ubuntu-24.04
