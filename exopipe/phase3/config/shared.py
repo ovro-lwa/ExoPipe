@@ -318,6 +318,8 @@ class paths(_Section):
         # (38 published attempts, 21,004 detections, its --out in scratch): every stage to the fork ended done or without
         # input, exit 0
         'catalog:deep:rejudge': (DEEP_WORK, DEEP_WRITER_LOCK),
+        # its forced photometry, the same two. Its check: the trial of 2026-12-29 on LST 10h: exit 0 in 79 s
+        'forced:deep:rejudge': (DEEP_WORK, DEEP_WRITER_LOCK),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
