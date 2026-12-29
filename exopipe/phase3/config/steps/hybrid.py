@@ -244,9 +244,19 @@ class hybrid_recon(_Section):
     CG_TOL = 1e-6
     CG_MAX = 3000
     #   NL 75: the large-scale step (prior weight, smoothing) and its conjugate-gradient solve
+    PRIOR_SCALE_REL = (0.6, 1.7)
+    PRIOR_SCALE_MEDIAN = {'18MHz': 0.778, '23MHz': 0.849, '27MHz': 0.976, '32MHz': 1.002, '36MHz': 0.924, '41MHz': 0.823, '46MHz': 0.873,
+                          '50MHz': 0.890, '55MHz': 0.917, '59MHz': 0.863, '64MHz': 0.752, '69MHz': 0.762, '73MHz': 0.736, '78MHz': 0.660,
+                          '82MHz': 0.673}
+    PRIOR_SCALE_MASTERS = ('ivw-mean-v3', 'fluxcorr-v2-20261001')
+    #   test_prior_fit: the fitted scale of the m-mode map lies strictly within 0.6-1.7 times the median of its band (Gregg 2026-12-27
+    #   left the choice to the deep chat). Median: 24 LST hours x 2 weightings of the Masters whose cards MSTRGEN and FLUXVER (first word)
+    #   are PRIOR_SCALE_MASTERS (table exopipe_ops/phase1_deepimg_dev_20261202/pr371_prior_fits_20261227.csv). The scale follows the
+    #   Masters' flux scale: other Masters refuse until their 48 fits per band (recon.prior_scale, which does not test) are entered here.
     PRIOR_SCALE_RANGE = (0.5, 2.0)
+    #   the limits of the reconstructions made with the LWA1 survey (before 2026-12-27), used when their records and headers are tested
     PRIOR_RMS_FRAC = 0.7
-    #   NL 639 (test_prior_fit): the prior's fitted scale strictly inside the range and the residual rms at most 0.7 of the data rms
+    #   NL 639 (test_prior_fit): the residual rms of the fit at most 0.7 of the data rms
     #   (0.6 until 2026-12-27, calibrated at 18-59 MHz; the reason for 0.7 is in test_prior_fit)
     COMPACT_TOL = 0.10
     COMPACT_TOL_LOW = 0.20
@@ -273,6 +283,7 @@ class hybrid_recon(_Section):
     #   each catalog's .gen.json sidecar names the Master md5 it was made from, checked against the Masters), as production's
     #   gate_inputs.PARENT_DIR does since 2026-11-18 02:07 UTC (DONE-20261118-NEAREST-MASTER-FIX-INSTALLED)
     RULED = {'PRIOR_SCALE_RANGE': 'R-GREGG-20261027-LSRECON-SCALE-BOUND-0P5-2P0-LEVEL-REFUSALS-STAY-GAPS-55MHZ-06H-R0-N-MINUS-1',
+             'PRIOR_SCALE_REL': 'R-20261227-SCALE-LIMIT-OF-THE-PRIOR-FIT-0.6-TO-1.7-TIMES-THE-BAND-MEDIAN-DECIDED',
              'COMPACT_TOL_LOW': 'R-GREGG-20261026-LSRECON-18-59MHZ-FLEET-APPROVED-KEEP-MASTERS-WIDEBAND-HIGH-PRIORITY-SPLIT-PB-COADD-ARCHIVE',
              'CLEAN_REGION': 'R-GREGG-20261028-HYBRID-NOTAPER-RERUN-APPROVED-CLEAN-TO-TRUE-HORIZON-HYBRID-RESIDUAL',
              'CASCADE': 'R-GREGG-20261028-HYBRID-NOTAPER-RERUN-APPROVED-CLEAN-TO-TRUE-HORIZON-HYBRID-RESIDUAL',
