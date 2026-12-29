@@ -332,6 +332,12 @@ class paths(_Section):
         # run with every table and 7 percent of its files: five publishes, exit 0; the dry form again on 2026-12-29 on a
         # converted copy of the trial of LST 10h
         'serve:deep:switch': ('/data07/gh/phase3/transients', DEEP_VERSIONS, DEEP_WRITER_LOCK, '/lustre/gh/main/phase3/serve'),
+        # the per-hour deep catalog (`catalog --tier deep --incremental --run P3S5 --epochs ITEM`), on the grouping state the
+        # pass froze: the night's directory (_nights/<LST>/<date>, --out), the night register (_per_hour/nights.csv), the
+        # grouping state and its commit record, all in the work directory, with its writer lock. Its check:
+        # tests/test_catalog_incremental_deep.py; a trial of one new night on the finished pass, before the feeder runs with
+        # this key
+        'catalog:deep:epoch': (DEEP_WORK, DEEP_WRITER_LOCK),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -391,7 +397,7 @@ class paths(_Section):
     #   'photometry:deep:epoch' /fast/gh/main/phase3/deep_forced/Run_P3S5 (epoch_<item>, --out)
     #                                          ENTERED (RESULT-20261222-PR267-BEAM-MAP-CHECK-ON-10H-20261212)
     #   'catalog:deep:epoch'    W (_nights/<LST>/<date> --out, _per_hour/nights.csv, the grouping state,
-    #                           commit_pending.json)                                              enters after its check
+    #                           commit_pending.json)                                              ENTERED AFTER THE PASS
     #   'forced:deep:epoch'     W (--out) + its writer lock
     #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                 enters after its check
     #   'pages:deep:epoch'      /data07/gh/phase3/transients (--out: _records/pages, the lease) + W

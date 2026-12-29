@@ -621,6 +621,7 @@ def test_as_committed_only_the_entered_keys_open():
     the peel measurements before the email, 2026-12-23),
     open only their own roots (and frames its one OPS file); every other key, and a run with none, is refused
     everywhere."""
+    from exopipe.phase3.config import shared
     from exopipe.phase3.lib.masters import tier_sublst as MT
     entered = {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items() if k.endswith(':epoch')}
     cache = '/fast/gh/main/phase3/pb_window_cache'          # the stacker's PB window cache (lib/masters/pb_apply.py)
@@ -635,6 +636,8 @@ def test_as_committed_only_the_entered_keys_open():
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT,
                                              os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine')),
+                       # after the first pass over all nights: the per-hour deep catalog, in that pass's work directory
+                       'catalog:deep:epoch': (shared.DEEP_WORK, shared.DEEP_WRITER_LOCK),
                        PHOT: (PHOT_ROOT,), 'peelqa:epoch': (CFG.paths.PEEL_QA_ROOT,)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:provisional-identity') == deep
