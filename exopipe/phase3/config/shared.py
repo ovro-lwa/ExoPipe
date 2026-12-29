@@ -175,20 +175,22 @@ class paths(_Section):
         # catalog root alone (catalog_<SFX>, collect_<SFX>, state_<SFX>, each only from absent, and the journal _placing/<SFX>, its
         # --out). The heavy-stage lock beside the root is opened, never created, so no root names it. Its check: the nine
         # staged builds placed by this command at 1f3b6091 on 2026-12-29, scratch shown at production's paths, every production
-        # root read-only and the key opened with this one root: CHECK PENDING (log /fast/gh/claude_tmp/tenmin_switch_20261229/
-        # count_1f3b6091/logs/chain.log, 'PLACED: nine', and place_<LST>.log beside it)
+        # root read-only and the key opened with this one root: nine of nine exit 0, 813,540 files (39.7 GB) copied and read
+        # back, 12:46 UTC (log /fast/gh/claude_tmp/tenmin_switch_20261229/count_1f3b6091/logs/chain.log,
+        # 'PLACED: nine', and place_<LST>.log beside it)
         'catalog:sublst:place': ('/fast/gh/main/phase3/sublst_catalogs',),                  # catalog_sublst.CAT_ROOT
         # the switch's re-rate: the deep omission decided again for the re-searched LSTs, every other row of the present table carried
         # byte for byte (cli.PERHOUR_BACKFILLS 'catalog:sublst:omit-splice'; lib/catalog/deep_omission.splice_tenmin; the
         # runbook's step 6): its own new directory alone (--out; cache/ and rerated/ inside), never over a finished splice. Its check:
         # this command at 1f3b6091 on 2026-12-29 on the nine placed builds, in the same scratch view, the key opened with this one
-        # root: CHECK PENDING (the same chain.log, 're-rate done', and omit.log beside it)
+        # root: exit 0 in 154 s, 1534 decisions, 275 omitted, 12:51 UTC (the same chain.log, 're-rate done', and omit.log beside it)
         'catalog:sublst:omit-splice': ('/data07/gh/phase3/transients/deep_omission_sublst_B_switch',),
         # the switch's regroup of the tier-wide 10-minute grouping on the splice table (cli.PERHOUR_BACKFILLS 'catalog:sublst:regroup';
         # lib/catalog/grouping_stage.regroup_key_refusal; the runbook's step 7): the grouping directory alone (--out: the tables, the
         # state, the records and the items' lock). Its check: this command at 1f3b6091 on 2026-12-29 over the 24 catalog directories
-        # and the present grouping's night directories, in the same scratch view, the key opened with this one root: CHECK PENDING
-        # (the same chain.log, 'regroup done', and regroup.log beside it)
+        # and the present grouping's night directories, in the same scratch view, the key opened with this one root: exit 0
+        # in 425 s, 39,134 identities in Stokes I and 36,339 in Stokes V, 12:58 UTC (the same chain.log, 'regroup done', and
+        # regroup.log beside it)
         'catalog:sublst:regroup': ('/data07/gh/phase3/transients/grouping_sublst',),
         # the sub-LST pages' one-time re-place of the 24 page runs from the frozen catalogs (2026-12-17;
         # cli.PERHOUR_BACKFILLS 'pages:sublst:replace'). Exactly what the run writes: --out
