@@ -1243,6 +1243,12 @@ def test_identity_writeback():
           'I_sb+I_wb', ur)
     res = [CT.identity_columns(p, grouping='design-b', tables=tables) for p in sorted(tier | uni)]
     check('identity_table content test (design B) passes on every written file', all(r[0] for r in res), res)
+    wcsv(f'{d}/run/source_catalogs_I_wb/Blue_sources_survivors.csv', cols, [])
+    r = CT.identity_columns(f'{d}/run/source_catalogs_I_wb/Blue_sources_survivors.csv', grouping='design-b', tables=tables)
+    check('identity_table content test: a table without a row needs no identity columns', r[0], r)
+    wcsv(f'{d}/run/source_catalogs_I_wb/Blue_sources_survivors.csv', cols, rd.values())
+    r = CT.identity_columns(f'{d}/run/source_catalogs_I_wb/Blue_sources_survivors.csv', grouping='design-b', tables=tables)
+    check('identity_table content test: a table with rows and without the columns fails', not r[0] and 'identity_n' in r[2], r)
     p0 = f'{d}/run/source_catalogs_I_sb/46MHz_sources_survivors.csv'
     cols_, rr = rcsv(p0)
     rr[0]['identity_id'] = 'J9999+9999'
