@@ -184,6 +184,12 @@ class paths(_Section):
         # this command at 1f3b6091 on 2026-12-29 on the nine placed builds, in the same scratch view, the key opened with this one
         # root: CHECK PENDING (the same chain.log, 're-rate done', and omit.log beside it)
         'catalog:sublst:omit-splice': ('/data07/gh/phase3/transients/deep_omission_sublst_B_switch',),
+        # the switch's regroup of the tier-wide 10-minute grouping on the splice table (cli.PERHOUR_BACKFILLS 'catalog:sublst:regroup';
+        # lib/catalog/grouping_stage.regroup_key_refusal; the runbook's step 7): the grouping directory alone (--out: the tables, the
+        # state, the records and the items' lock). Its check: this command at 1f3b6091 on 2026-12-29 over the 24 catalog directories
+        # and the present grouping's night directories, in the same scratch view, the key opened with this one root: CHECK PENDING
+        # (the same chain.log, 'regroup done', and regroup.log beside it)
+        'catalog:sublst:regroup': ('/data07/gh/phase3/transients/grouping_sublst',),
         # the sub-LST pages' one-time re-place of the 24 page runs from the frozen catalogs (2026-12-17;
         # cli.PERHOUR_BACKFILLS 'pages:sublst:replace'). Exactly what the run writes: --out
         # (pages.PRODUCTION_OUT['sublst']: the page runs, the night's staging, the lease, the run records), each
@@ -431,7 +437,7 @@ class paths(_Section):
     #                           lib/catalog/grouping_stage.regroup_key_refusal): /data07/gh/phase3/transients/grouping_sublst
     #                           (--out, grouping_stage.default_out: its tables, state, records and the items' lock). Every
     #                           input exactly the present grouping's, the all-nights directories every LST's catalog
-    #                           directory                                enters after its check (a sandbox run, the spec)
+    #                           directory                                                            ENTERED 2026-12-29
     #   'search:sublst:promote'  the switch's promotion of the 324 re-searched cells (cli.PERHOUR_BACKFILLS; lib/search/
     #                           sublst_switch, --out paths.SUBLST_ROOT exactly): /lustre/gh/main/phase3/sublst (search_B/<cell>
     #                           renamed, _quarantine/<search_sublst.SWITCH_RUN>/ with its manifests, _records/search),

@@ -1112,8 +1112,8 @@ def test_the_tenmin_regroup_key():
     10-minute switch's regroup on the splice table); without --group-mode regroup (another mode, none), with --lsts, --cells,
     --stokes, --group-stokes, --group-input, --group-new-state, another stage list, --epochs, --parity, an injection or the
     snapshot tier it has none, and the three arguments make no other command keyed. Its production location is the grouping
-    directory (the stage's default_out). Not entered (it enters after its check); under its planned root it opens that
-    directory alone - never the splice's, the pinned tables', a night's or a catalog directory."""
+    directory (the stage's default_out). Entered on 2026-12-29 with that directory as its one root and no OPS file: it opens
+    that directory alone - never the splice's, the pinned tables', a night's or a catalog directory."""
     from exopipe.phase3.lib.catalog import grouping_stage as GS
     from exopipe.phase3.steps import catalog as step
     k = GS.REGROUP_KEY
@@ -1142,11 +1142,11 @@ def test_the_tenmin_regroup_key():
               ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES, '--group-night-dir', '13h=/x/c']):
         assert backfill_key_of(a) is None, a
     assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
-    assert k not in CFG.paths.PRODUCTION_WRITES_ALLOWED and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
     U = GS.sublst_dir()
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED[k] == (U,) and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
     assert step.default_out(parser_of('catalog').parse_args(base[1:] + free)) == U == \
         '/data07/gh/phase3/transients/grouping_sublst'
-    with allowance(roots={k: (U,)}, key=k):
+    with allowance(key=k, committed=True):
         assert CFG.run_writes_allowed(os.path.join(U, 'grouping_I', 'detections.csv')) and \
             CFG.run_writes_allowed(os.path.join(U, '_records', 'catalog', 'replaced', 'x.json')) and g_out(U) is None
         for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission_sublst_B_switch', 'x'), U + '_x',
