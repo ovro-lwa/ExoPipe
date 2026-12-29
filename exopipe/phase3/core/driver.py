@@ -438,7 +438,7 @@ def run_stage(job, item, k):
     if cellwise:
         # the cells earlier steps of the hour refused: the unit framework refuses them in this step before any work
         # (record.UPSTREAM_ENV, code UPSTREAM-REFUSED) - the runner's chain rule
-        upstream = r.upstream_of(r.refused_cells_of(steps[:k]))
+        upstream = r.upstream_of(r.refused_cells_of(steps[:k]), full)
         if upstream:
             env[UPSTREAM_ENV] = json.dumps(upstream, sort_keys=True)
     print(f'\n===== {_now()} {_host()} slurm job {entry["slurm_job"]} (restart {entry["slurm_restart"]}) attempt '
