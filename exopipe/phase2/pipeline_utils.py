@@ -159,10 +159,10 @@ except Exception as e:
     try:
         whole = unknown_gains.flag(ms_path, bp_table, bp_map)
     except Exception as e:     # a set that keeps such data is not used
-        logger.error(f"Data in channels without a measured gain not flagged: {e}")
+        logger.error(f"Data beyond the bandpass solutions not flagged: {e}")
         return False
     if any(whole.values()):
-        logger.info(f"Channels without a measured gain, flagged: {', '.join(f'window {s}: {c}' for s, c in whole.items() if c)}")
+        logger.info(f"Channels beyond every antenna's bandpass solutions, flagged: {', '.join(f'window {s}: {c}' for s, c in whole.items() if c)}")
     return True
 
 
