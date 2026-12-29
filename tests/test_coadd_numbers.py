@@ -12,6 +12,7 @@ T5 the maker refuses an input with a number, an existing cell, a missing member,
    never gets the name coadd_final.
 T7 weights.csv goes with the cell, admissions.csv (md5 of the old pixels) does not; an installed cell without weights.csv refuses.
 T9 a dewarp accepted for a new cell (coadd_dewarp.py): I by the pipeline's own step, V with the same field; what must be refused.
+T10 the blank rim of a wideband at the horizon.
 T6 a file of the new version is refused by code that asks for the installed FLUXVER; pixel_factor contains the number.
 """
 import os
@@ -258,8 +259,12 @@ def main():
             fits.setval(f'{meas}/{LST}/maps/{sc}_warp_screen.fits', 'NANCHOR', value=anchors, ext=e)
     for sc, f in fields.items():
         save(sc, f)
-    row = lambda sc, cv: f'{LST},{sc},73MHz,OK,1.2,0.9,600,30.0,{cv},8.0,22.0,2026-12-29T00:00:00Z'
-    tab = table('mdw.csv', ['lst,scope,ref,status,med_before,med_after,n_anchors,anchor_off_med_as,cv_resid_med_as,warp_p50_as,warp_p95_as,measured_at',
+    os.makedirs(f'{meas}/in')
+    for sc in fields:       # the measurement reads a cell through a link of its own
+        os.makedirs(f'{meas}/in/{LST}_{sc}')
+        os.symlink(f'{three}/{LST}_{sc}/{C.I_ONLY}', f'{meas}/in/{LST}_{sc}/{C.DONE}')
+    row = lambda sc, cv, root=f'{meas}/in': f'{LST},{sc},73MHz,OK,{root}/{LST}_{sc},1.2,0.9,600,30.0,{cv},8.0,22.0,2026-12-29T00:00:00Z'
+    tab = table('mdw.csv', ['lst,scope,ref,status,input,med_before,med_after,n_anchors,anchor_off_med_as,cv_resid_med_as,warp_p50_as,warp_p95_as,measured_at',
                             row('23MHz', 20.0), row('Red', 21.0), row('27MHz', 27.0), row('32MHz', 20.0)])
     as32 = lambda f: tuple(np.asarray(x, np.float32).astype(float) for x in f)
     dewarp = lambda *sc: CDW.main([three, LST, *sc, '--table', tab, '--screens', meas, '--work', f'{TMP}/work'])
@@ -294,6 +299,32 @@ def main():
     save('32MHz', fields['32MHz'], 599)
     check('T9 a field of another measurement', refuses(lambda: dewarp('32MHz'), 'anchors') and C.I_ONLY in os.listdir(f'{three}/{LST}_32MHz')
           and not fits.getheader(f'{three}/{LST}_32MHz/{C.I_ONLY}/{C.V_PARENT}_32MHz.fits').get('MDWARP'))
+    shutil.rmtree(f'{TMP}/work/{LST}_32MHz_dewarp')
+    save('32MHz', fields['32MHz'])
+    other = table('mdw_other.csv', [open(tab).readline().strip(), row('32MHz', 20.0, SRC)])
+    check('T9 a field measured on the installed co-add', refuses(lambda: CDW.main([three, LST, '32MHz', '--table', other, '--screens', meas, '--work', f'{TMP}/work']), 'was measured on')
+          and not os.path.exists(f'{TMP}/work/{LST}_32MHz_dewarp'))
+    MD = __import__('exopipe.phase3.lib.dewarp.master_dewarp', fromlist=['x'])
+    saved_step = MD.apply_saved
+
+    def damaged(change):            # one output file of the pipeline's step is wrong
+        def step(lst, scope, *a):
+            n_files = saved_step(lst, scope, *a)
+            p = f"{os.environ['MDEWARP_OUT_ROOT']}/{lst}_{scope}/{MD.OUT_GEN}/{C.DONE}/{MD._out_name(C.V_PARENT + '_' + scope + '.fits', scope)}"
+            with fits.open(p, mode='update', memmap=False) as f:
+                change(f[0])
+            return n_files
+        return step
+
+    def pixel(u):
+        u.data[..., n // 2, n // 2] += 0.01 * np.nanmax(np.abs(u.data))
+
+    for what, change, word in (('a pixel', pixel, 'not the resampled file'), ('the number card', lambda u: u.header.set(C.CARD, 1.0), 'number changed')):
+        MD.apply_saved = damaged(change)
+        check(f'T9 a resampled file with {what} changed', refuses(lambda: dewarp('32MHz'), word) and C.I_ONLY in os.listdir(f'{three}/{LST}_32MHz') and not os.path.exists(CDW.field_path(three, f'{LST}_32MHz')))
+        MD.apply_saved = saved_step
+        shutil.rmtree(f'{TMP}/work/{LST}_32MHz_dewarp')
+        shutil.rmtree(f'{three}/{LST}_32MHz/{C.NEW}')
     make(three, 'Red', more=('--stokes', 'I'))
     red = pix2(three, 'Red', C.V_PARENT, C.I_ONLY)
     dewarp('Red')
@@ -306,12 +337,38 @@ def main():
     h, v23 = pix(three, '23MHz', C.V_IMAGE)
     check('T9 V of a subband: the same field and cards', CDW.same(v23, CDW.warp(pix(dst, '23MHz', C.V_IMAGE)[1].astype(np.float32), as32(fields['23MHz'])))
           and h['MDWARP'] is True and h['MDWDATE'] == fits.getheader(f'{three}/{LST}_23MHz/{C.DONE}/{C.V_PARENT}_23MHz.fits')['MDWDATE'])
+    real, table0 = PB.wideband_pb, PB.EMPIRICAL_TABLE
+    PB.wideband_pb, PB.EMPIRICAL_TABLE = (lambda *a, **k: (0.9 * beam if k['stokes'] == 'V' else beam, {'residual_pb': 't', 'stokes': k['stokes'], 'chromatic': None})), 'x'
+    PM = __import__('exopipe.phase3.lib.masters.pbcorr_masters', fromlist=['x'])
+    before = {p: os.stat(f'{three}/{LST}_23MHz/{C.DONE}/{p}').st_mtime_ns for p in os.listdir(f'{three}/{LST}_23MHz/{C.DONE}')}
+    got = PM.do_cell(three, f'{LST}_23MHz', variants=[C.V_IMAGE])
+    PB.wideband_pb, PB.EMPIRICAL_TABLE = real, table0
+    v23cf = f'{three}/{LST}_23MHz/{C.DONE}'
+    vmap = np.squeeze(fits.getdata(f'{v23cf}/{PB.deep_pb_name("23MHz", "R0", "V")}'))
+    check('T9 beam map of V with the field of the cell, Stokes I files untouched', got[0] == 1 and not got[2] and CDW.same(vmap, CDW.warp((0.9 * beam).astype(np.float32), as32(fields['23MHz'])))
+          and not CDW.same(vmap, 0.9 * beam) and PB.sibling_check(f'{v23cf}/{C.V_IMAGE}_pbcorr_23MHz.fits', f'{v23cf}/{C.V_IMAGE}_23MHz.fits', vmap)[0]
+          and all(os.stat(f'{v23cf}/{p}').st_mtime_ns == t for p, t in before.items()), str(got))
     w = np.array([weights[s] for s in cfg.SUBBAND_BANDS['Red']])
     want = CDW.warp(sum(k * pix(three, s, C.V_IMAGE)[1] for k, s in zip(w / w.sum(), cfg.SUBBAND_BANDS['Red'])).astype(np.float32), as32(fields['Red']))
     y, x = np.ogrid[:n, :n]
     inner = np.hypot(x - n // 2, y - n // 2) * np.radians(cd) < 0.85
     check('T9 V of a wideband: members, then its own field', np.nanmax(np.abs(pix(three, 'Red', C.V_IMAGE)[1] - want)[inner]) < 1e-5 * np.nanmax(np.abs(want))
           and not np.allclose(red[inner], pix(three, 'Red', C.V_PARENT)[1][inner]))
+
+    # T10 the rim of a wideband at the horizon: 3 pixels may turn blank, not more
+    rim, sine = f'{TMP}/rim', np.hypot(x - n // 2, y - n // 2) * np.radians(cd)
+    os.makedirs(rim)
+    for s in cfg.SUBBAND_BANDS['Red']:
+        os.symlink(f'{dst}/{LST}_{s}', f'{rim}/{LST}_{s}')
+    shutil.copytree(f'{dst}/{LST}_Red/{C.DONE}', f'{rim}/{LST}_Red/{C.NEW}')
+
+    def blank_rim(width):
+        for v in C.I_IMAGES:
+            d, g = fits.getdata(f'{dst}/{LST}_Red/{C.DONE}/{v}_Red.fits', header=True)
+            np.squeeze(d)[sine > 1 - width * np.radians(cd)] = np.nan
+            fits.writeto(f'{rim}/{LST}_Red/{C.NEW}/{v}_Red.fits', d, g, overwrite=True)
+        return lambda: C.content_test(SRC, rim, LST, 'Red', {(LST, k): (v, 0) for k, v in NUM.items()}, {}, 'I')
+    check('T10 a blank rim of 3 pixels passes, of 6 pixels not', bool(blank_rim(2.9)()) and refuses(blank_rim(6), 'NaN pixels differ'))
 
     done = [f'{dst}/{LST}_{s}/{C.DONE}' for s in (*cfg.ALL_SUBBANDS, *C.BANDS)]
     check('T7 weights.csv copied, admissions.csv not', all(open(f'{d}/weights.csv').read() == open(f'{d.replace(dst, SRC)}/weights.csv').read()

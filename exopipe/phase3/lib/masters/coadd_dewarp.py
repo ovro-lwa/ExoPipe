@@ -11,7 +11,8 @@ measured here. For a cell <dst>/<cell>/coadd_stokes_i:
   3. the field and its table row are kept in <dst>/dewarp_fields/<cell>_warp_screen.fits and <cell>_row.csv: Stokes V needs the
      same field (coadd_numbers.py --stokes V takes it from there), and so do positions measured in the old frame;
   4. the images before the dewarp move to <dst>/before_dewarp/<cell>, the new ones become <cell>/coadd_stokes_i.
-A cell that already has a master dewarp, that is not accepted in the table, or that is finished (coadd_final): REFUSED.
+A cell that already has a master dewarp, that is not accepted in the table, whose field was measured on other images than these, or
+that is finished (coadd_final): REFUSED.
 usage: coadd_dewarp.py <dst> <LST> <scope> [<scope> ...] --table <csv> --screens <dir>[,<dir>] --work <node-local folder>
 """
 import argparse
@@ -72,6 +73,9 @@ def dewarp_cell(dst, lst, scope, table, screens, work):
     here, keep, new = f'{dst}/{cell}/{C.I_ONLY}', f'{dst}/before_dewarp/{cell}', f'{dst}/{cell}/{C.NEW}'
     if not os.path.isdir(here) or any(os.path.exists(p) for p in (f'{dst}/{cell}/{C.DONE}', keep, new, field_path(dst, cell))):
         raise RuntimeError(f'{dst}/{cell}: no cell with Stokes I alone, or it already got a dewarp; REFUSING')
+    row = ([r for r in csv.DictReader(open(table)) if r['lst'] == lst and r['scope'] == scope] or [None])[-1]
+    if row is None or os.path.realpath(f"{row['input']}/{C.DONE}") != os.path.realpath(here):
+        raise RuntimeError(f"{cell}: its field was measured on {row and row['input']}, not on the images in {here}; REFUSING")
     tmp = f'{work}/{cell}_dewarp'
     if os.path.exists(tmp):
         raise RuntimeError(f'{tmp} exists; REFUSING')
@@ -108,7 +112,6 @@ def dewarp_cell(dst, lst, scope, table, screens, work):
             ok, why = same(pix(path), np.squeeze(warp(fits.getdata(f'{here}/{name}', memmap=False), field))), 'pixels are not the resampled file'
         if not ok:
             raise RuntimeError(f'{path}: {why}; REFUSING')
-    row = [r for r in csv.DictReader(open(table)) if r['lst'] == lst and r['scope'] == scope][-1]
     for d in ('dewarp_fields', 'before_dewarp'):
         os.makedirs(f'{dst}/{d}', exist_ok=True)
     with open(f'{dst}/dewarp_fields/{cell}_row.csv', 'w', newline='') as f:
