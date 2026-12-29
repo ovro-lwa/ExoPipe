@@ -97,8 +97,9 @@ so 20 min are left for the jobs that are reading.
 ## Order
 
 1. By hand, one hour of the last night: the settings without `front.RAW_FIRST_NIGHT`; `drive add --tier night --epochs <LST>_<date>`, then
-   `drive loop` in a terminal. (Without `--tier night` it is a backlog hour in 'lowprio', which any job in 'general' displaces.) Compare its
-   images with the production's of the same hour. `drive loop` also starts the daily jobs. For the trial, switch them off in the settings:
+   `drive loop --nodes deep` in a terminal. (`--nodes` names the pool of the Phase 3 nodes: without it, or `driver.NODE_POOL`, the hour ends
+   Phase 2 and then waits with "no nodes". Without `--tier night` it is a backlog hour in 'lowprio', which any job in 'general' displaces.)
+   Compare its images with the production's of the same hour. `drive loop` also starts the daily jobs. For the trial, switch them off in the settings:
 
    ```
    driver.PERIODIC[tess-orbits][every_h] = 0
@@ -108,7 +109,7 @@ so 20 min are left for the jobs that are reading.
 
    The first fetches a table from the web and replaces `tess/TESS_orbit_times.csv` in the operations folder; no key guards it. The other two
    delete superseded versions of review pages; the write guard refuses them today, so each would end with an alarm every day.
-2. `drive tick --dry-run` with all settings: it names the hours it would take, and says why a real start would be refused.
+2. `drive tick --dry-run --nodes deep` with all settings: it names the hours it would take, and says why a real start would be refused.
 3. The launcher: `deploy/cron/exopipe3-drive-keep.sh` in the crontab of the driver's user on one node, every 5 min; or, by an
    administrator, `deploy/systemd/exopipe3-drive.service`. Fill in `deploy/systemd/exopipe3-drive.env.example` for either. For cron, copy the
    script, its settings and the program of `ALERT_CMD` to the node's own disk, so that an alarm can leave when Lustre hangs.
