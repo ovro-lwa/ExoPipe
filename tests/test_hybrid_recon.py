@@ -42,7 +42,7 @@ def test_bind_equals_production():
                 LEVEL_LIMITS=(0.5, 1.6), DEC_BANDS=((40, 90), (10, 40), (-10, 10), (-20, -10), (-30, -20)), HYB_SMALL_LIMIT=5e-3,
                 CAVEAT_SCOPES=('64MHz', '69MHz', '73MHz', '78MHz', '82MHz', 'Blue', 'Full'), RECON_GEN='lsrecon-v3-horizon-grad',
                 ARCHIVE_MASTERS='/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000', PRIOR_SCALE_RANGE=(0.5, 2.0),
-                PRIOR_SCALE_REL=(0.6, 1.7), PRIOR_SCALE_MASTERS=('ivw-mean-v3', 'fluxcorr-v2-20261001'),
+                PRIOR_SCALE_REL=(0.6, 1.7), PRIOR_SCALE_MASTERS=('ivw-mean-v3', 'fluxcorr-v3-20261229'),
                 PRIOR_RMS_FRAC=0.7, COMPACT_TOL=0.10, COMPACT_TOL_LOW=0.20, COMPACT_N_MIN=50, COMPACT_N_SOURCES=200)
     # PRIOR_RMS_FRAC: production has 0.6 (recalibrated 2026-12-27 for the m-mode map at 78 and 82 MHz, recon.test_prior_fit)
     # CATALOGS: production's value, except the parent-catalog union rebuilt on the current Masters (2026-11-18, spec section 7)
@@ -69,7 +69,7 @@ def _good_record(band='46MHz', w='R075'):
     path, md5, _ants = CFG.hybrid_psf2x.REGISTRY[(band, w)]
     return dict(lst='18h', band=band, weighting=w, generation='lsrecon-v3-horizon-grad', psf2x=path, psf2x_md5=md5,
                 test_psf2x=dict(verdict='pass', core_rel_rms=0.05), prior=dict(sky_map='mmode', test_prior_backconversion=dict(median_ratio=1.0, verdict='pass')),
-                prior_fit=dict(scale=0.9, rms=0.1, data_rms=1.0, masters=['ivw-mean-v3', 'fluxcorr-v2-20261001']), clean=dict(residual_rms_test_region=0.5, dirty_rms_test_region=2.0),
+                prior_fit=dict(scale=0.9, rms=0.1, data_rms=1.0, masters=['ivw-mean-v3', 'fluxcorr-v3-20261229']), clean=dict(residual_rms_test_region=0.5, dirty_rms_test_region=2.0),
                 step=dict(cg_relative_residual=5e-7), test_compact_sources=dict(n=200, median=0.99),
                 test_large_scale_level=dict(ratio_by_dec_band={'+40..+90': 0.98, '+10..+40': 1.01}, verdict='pass'),
                 **_products())
@@ -94,11 +94,11 @@ def test_record_content_tests():
         mutate(r)
         res = _tests('hybrid_recon_record', r, lst='18h', band=band, weighting=w)
         return [k for k, v in res.items() if not v]
-    # 46 MHz: median 0.873, limits 0.524-1.484
-    assert only('prior_fit', lambda r: r['prior_fit'].update(scale=1.49)) == ['prior_fit']
-    assert only('prior_fit', lambda r: r['prior_fit'].update(scale=0.52)) == ['prior_fit']
-    assert only('prior_fit', lambda r: r['prior_fit'].update(scale=0.53)) == []
-    assert only('prior_fit', lambda r: r['prior_fit'].update(scale=1.19), band='82MHz') == ['prior_fit']           # limits 0.404-1.144
+    # 46 MHz: median 0.799, limits 0.479-1.358
+    assert only('prior_fit', lambda r: r['prior_fit'].update(scale=1.36)) == ['prior_fit']
+    assert only('prior_fit', lambda r: r['prior_fit'].update(scale=0.47)) == ['prior_fit']
+    assert only('prior_fit', lambda r: r['prior_fit'].update(scale=0.49)) == []
+    assert only('prior_fit', lambda r: r['prior_fit'].update(scale=1.04), band='82MHz') == ['prior_fit']           # limits 0.365-1.035
     assert only('prior_fit', lambda r: r['prior_fit'].update(masters=['ivw-mean-v3', 'fluxcorr-v3'])) == ['prior_fit']  # other Masters
     assert only('prior_fit', lambda r: r['prior_fit'].pop('masters')) == ['prior_fit']
     assert only('prior_fit', lambda r: r['prior_fit'].update(rms=0.65)) == []                       # a right map at 82 MHz: up to 0.63
@@ -128,7 +128,7 @@ def test_prior_scale_limits():
     M = CFG.hybrid_recon.PRIOR_SCALE_MASTERS
     assert sorted(CFG.hybrid_recon.PRIOR_SCALE_MEDIAN) == sorted({b for b, _w in CFG.hybrid_psf2x.REGISTRY})
     lo, hi = REC.prior_scale_limits('73MHz', M)
-    assert abs(lo - 0.6 * 0.736) < 1e-12 and abs(hi - 1.7 * 0.736) < 1e-12
+    assert abs(lo - 0.6 * 0.711) < 1e-12 and abs(hi - 1.7 * 0.711) < 1e-12
     assert REC.masters_of(dict(MSTRGEN=M[0], FLUXVER=M[1] + ' (LOO power-law smoothing k_b)')) == list(M)
     assert REC.prior_scale_limits('73MHz', None, 'survey') == (0.5, 2.0)                       # reconstructions before 2026-12-27
     for band, masters in (('73MHz', (M[0], 'fluxcorr-v3')), ('73MHz', None), ('90MHz', M)):

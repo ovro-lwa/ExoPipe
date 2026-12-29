@@ -245,13 +245,13 @@ class hybrid_recon(_Section):
     CG_MAX = 3000
     #   NL 75: the large-scale step (prior weight, smoothing) and its conjugate-gradient solve
     PRIOR_SCALE_REL = (0.6, 1.7)
-    PRIOR_SCALE_MEDIAN = {'18MHz': 0.778, '23MHz': 0.849, '27MHz': 0.976, '32MHz': 1.002, '36MHz': 0.924, '41MHz': 0.823, '46MHz': 0.873,
-                          '50MHz': 0.890, '55MHz': 0.917, '59MHz': 0.863, '64MHz': 0.752, '69MHz': 0.762, '73MHz': 0.736, '78MHz': 0.660,
-                          '82MHz': 0.673}
+    PRIOR_SCALE_MEDIAN = {'18MHz': 0.663, '23MHz': 0.735, '27MHz': 0.848, '32MHz': 0.864, '36MHz': 0.801, '41MHz': 0.766, '46MHz': 0.799,
+                          '50MHz': 0.803, '55MHz': 0.833, '59MHz': 0.795, '64MHz': 0.738, '69MHz': 0.747, '73MHz': 0.711, '78MHz': 0.618,
+                          '82MHz': 0.609}
     PRIOR_SCALE_MASTERS = ('ivw-mean-v3', 'fluxcorr-v3-20261229')
     #   test_prior_fit: the fitted scale of the m-mode map lies strictly within 0.6-1.7 times the median of its band (Gregg 2026-12-27
     #   left the choice to the deep chat). Median: 24 LST hours x 2 weightings of the Masters whose cards MSTRGEN and FLUXVER (first word)
-    #   are PRIOR_SCALE_MASTERS (table exopipe_ops/phase1_deepimg_dev_20261202/pr371_prior_fits_20261227.csv). The scale follows the
+    #   are PRIOR_SCALE_MASTERS (table exopipe_ops/flux_beam_review_20261228/prior_scale_new_coadds_20261229.csv). The scale follows the
     #   Masters' flux scale: other Masters refuse until their 48 fits per band (recon.prior_scale, which does not test) are entered here.
     PRIOR_SCALE_RANGE = (0.5, 2.0)
     #   the limits of the reconstructions made with the LWA1 survey (before 2026-12-27), used when their records and headers are tested
