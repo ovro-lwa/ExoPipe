@@ -12,7 +12,7 @@ class driver(_Section):
     (runner.CHAINS[CHAIN]) as Slurm jobs linked by afterok, reads progress from the runner's chain record of the hour (the
     stage records), resubmits a stage that ended without done, no-input or refused, books disk space before a chain is
     submitted, and submits the periodic jobs."""
-    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED', 'PARTITIONS')
+    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED', 'PARTITIONS', 'CUBES_LIST')
     # Driver state: hours/<epoch>.json (one per hour in flight or waiting; it holds the hour's Slurm submissions and its
     # space booking), finished/<epoch>.json, periodic.json, requests/ (drive add / retry), LOCK (one driver at a time).
     # None = <runner.JOBS_ROOT>/_driver, beside the runner's job records (the runner lists only jobs, never '_' entries).
@@ -60,6 +60,13 @@ class driver(_Section):
     # Destination bookings on shared storage: {path: (B per hour, B floor)}, checked with statvfs on the driver's host.
     # Empty until the per-hour product volume is measured (design plan step 2: one hour of Phase 2-3 as Slurm jobs).
     SHARED_BOOK = {}
+    # The 10-second cubes of new hours, made by the Snapshot fleet (core/cubes.py). CUBES_LIST: the file from which the fleet takes them
+    # first, one line "<LST> <date>" each (/lustre/gh/main/exopipe_ops/snapshot_batch/new_hours_v2.txt); None = the driver asks for none and
+    # no hour waits. The fleet needed 5.5 h for LST 05h of 2026-11-07 (one GPU, from its claim to the manifest), and its three nodes do
+    # about 18 hours of data per day. So a night of 11 hours takes it up to 15 h, and the wait allows for four such nights at once.
+    CUBES_LIST = None
+    CUBES_ALARM_H = 24.0         # h after the hour was asked for: one ALARM line
+    CUBES_WAIT_H = 72.0          # h after it: the chain goes on, and its 10-minute steps refuse an hour without cubes
     # Slurm resources of a stage job by the chain step's name (its first word: search, frames, ...); 'default' for the rest.
     # Every job gives --time and --mem (DefaultTime unset, DefMemPerNode UNLIMITED). Not measured: plan step 2 reads each
     # stage's peak memory and time from sacct, which the driver records per submission. The time holds the longest step of 28 hours
