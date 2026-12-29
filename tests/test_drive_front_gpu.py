@@ -57,8 +57,8 @@ def test_an_hour_from_its_plan_to_its_chain():
         night = os.path.join(front.hour_dir(E), 'plan', '1', '07h', DATE, spec['run_label'], 'night_plan.json')
         assert plan['status'] == 'done' and plan['night'] == night and plan['planned'] == list(SBS[1:]), plan
         assert plan['reason'] == '18MHz refused: the table has no solutions (fake)', plan
-        assert [_arg(call, a) for a in ('--lst', '--date', '--run_label', '--cal_record', '--xy_table')] == [
-            '07h', DATE, spec['run_label'], S.record(), S.xy] and call['argv'][-3:] == list(SBS) and call['roots']['raw'] == S.raw, call
+        assert [_arg(call, a) for a in ('--lst', '--date', '--run_label', '--cal_record', '--xy_table', '--xy_from', '--work_root')] == [
+            '07h', DATE, spec['run_label'], S.record(), S.xy, 'fixed', '/fast/engine'] and call['argv'][-3:] == list(SBS) and call['roots']['raw'] == S.raw, call
         S.tick()                                                                 # then one job per subband, each on a named node
         assert S.where() == {_pre('p1.18MHz'): 'gpuA', _pre('p1.23MHz'): 'gpuB', _pre('p1.27MHz'): 'gpuA'}, S.where()
         o = S.job_of('p1.18MHz')['opts']
@@ -75,6 +75,18 @@ def test_an_hour_from_its_plan_to_its_chain():
         assert S.calls('wb')[0]['argv'][:3] == ['wideband', '--run_dir', os.path.join(S.p1, '07h', DATE, spec['run_label'])]
         r = _cli('drive', 'status', '--all', '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
         assert 'front done: plan done; Phase 1 2/3 done, 1 refused; wideband done' in r.stdout, r.stdout + r.stderr
+
+
+def test_a_missing_pair_of_x_y_tables_is_shown_with_the_plan():
+    said = 'fixed X-Y table, no leakage correction: no curve for this night'
+    fixed = {'curve': 'fixed', 'reason': 'no curve for this night', 'switched_on': True}
+    for n, (xy, plan, reason) in enumerate(((fixed, 'done', said), (dict(fixed, switched_on=False), 'done', None),
+                                            (dict(fixed, curve='array-frame-2', reason=None), 'done', None),
+                                            (fixed, 'partial', '18MHz refused: the table has no solutions (fake); ' + said))):
+        with Gpu(f'gpu_xy{n}', plan={'plan': [plan], 'xy': xy}) as S:
+            S.tick([E])
+            S.run_ready()
+            assert (S.stage('plan')['status'], S.stage('plan').get('reason')) == ('done', reason), S.stage('plan')
 
 
 def test_no_node_gets_more_jobs_than_its_number():
@@ -112,6 +124,135 @@ def test_a_node_that_slurm_cannot_use_gets_no_job():
         assert set(S.where().values()) == {'gpuB'} and len(S.where()) == 3, S.where()
 
 
+def test_jobs_pending_on_a_node_that_goes_down_go_to_another():
+    """Uncounted, whatever the number of times; a running job is left to Slurm, a dry pass cancels nothing; with no other node the stage waits"""
+    import fake_slurm as FS
+
+    def nodes(**states):
+        with FS.State(S.state) as s:
+            s['nodes'] = states
+    with Gpu('gpu_goes_down', pool=(('gpuA', 3), ('gpuB', 3))) as S:
+        S.tick([E])
+        S.run_ready()
+        S.tick()
+        first = S.where()
+        assert set(first.values()) == {'gpuA', 'gpuB'} and len(first) == 3, first
+        S.mark(next(j for j, v in S.jobs().items() if v['name'] == _pre('p1.18MHz')), state='RUNNING', started=True)
+        nodes(gpuA='drained')
+        out = S.tick(dry=True)
+        assert any(l.startswith(f'DRY-RUN CANCEL {E}') for l in out) and len(S.jobs()) == 4 and S.where().get(_pre('p1.27MHz')) == 'gpuA', out
+        for down, up in (('gpuA', 'gpuB'), ('gpuB', 'gpuA'), ('gpuA', 'gpuB')):
+            nodes(**{down: 'down'})
+            out = S.tick() + S.tick()                                            # cancelled; then, once sacct says it never started, submitted
+            assert any(f'is pending on {down}, which Slurm reports down' in l for l in out), out
+            assert {k: v for k, v in S.where().items() if k != _pre('p1.18MHz')} == {_pre('p1.23MHz'): up, _pre('p1.27MHz'): up}, S.where()
+        assert S.job_of('p1.18MHz')['state'] == 'RUNNING' and S.hour(E)['front']['failures'] == {}
+        nodes(gpuA='down', gpuB='drained')
+        out = S.tick() + S.tick()
+        assert S.where() == {} and any('waits for a GPU node: gpuA is down; gpuB is drained' in l for l in out), out
+
+
+@pytest.mark.parametrize('node_goes_down', [False, True])
+def test_a_preempted_job_is_no_failure(node_goes_down):
+    """Slurm requeues it under its own number; an error in which the subband then ends is its first. If its node goes down before it runs
+    again, the driver takes it to another"""
+    import fake_slurm as FS
+    import time
+    plan = {'p1.18MHz': ['hang', 'hang'] + ['refuse_error'] * (not node_goes_down) + ['done']}
+    with Gpu('gpu_preempted', plan, pool=(('gpuA', 1), ('gpuB', 1)), front={'SUBBANDS': SBS[:1]}) as S:
+        def preempt():
+            n, j = len(S.calls('p1.18MHz')), S.job_of('p1.18MHz')
+            p = FS.start(S.state, j['id'])
+            t0 = time.time()
+            while len(S.calls('p1.18MHz')) == n:
+                assert time.time() - t0 < 60 and p.poll() is None
+                time.sleep(0.05)
+            FS.preempt(S.state, j['id'], p)
+            assert S.stage('p1.18MHz')['status'] == 'interrupted', S.stage('p1.18MHz')
+            return j
+        S.tick([E])
+        S.run_ready()
+        S.tick()
+        first = preempt()
+        assert not any('SUBMIT' in l or 'CANCEL' in l for l in S.tick()) and S.job_of('p1.18MHz')['id'] == first['id']
+        preempt()
+        if node_goes_down:
+            with FS.State(S.state) as s:
+                s['nodes'] = {'gpuA': 'down'}
+            S.tick()
+            assert S.where() == {_pre('p1.18MHz'): 'gpuB'} and S.hour(E)['front']['failures'].get('p1.18MHz', 0) == 0, S.hour(E)['front']
+        else:
+            S.run_ready()
+            rec = S.stage('p1.18MHz')
+            assert (rec['status'], rec['attempt']) == ('error', 3) and 'attempt 1 of 2' in rec['reason'], rec
+            S.tick()
+            assert S.hour(E)['front']['failures'] == {'p1.18MHz': 1}
+        S.run_ready()
+        assert S.stage('p1.18MHz')['status'] == 'done'
+
+
+def test_a_driver_that_dies_around_a_submission_submits_nothing_twice(monkeypatch):
+    """After an sbatch but before the hour is written: the next driver finds the job by its name. Every submission is on disk before the next"""
+    from exopipe.phase3.core import driver
+    real_submit, real_persist = driver.slurm.submit, driver._persist
+
+    def names():
+        return sorted(j['name'] for j in S.jobs().values())
+    with Gpu('gpu_dies', pool=(('gpuA', 3),)) as S:
+        def persist(ps, h):
+            if h['submissions']:
+                raise KeyboardInterrupt
+            return real_persist(ps, h)
+        for epochs, there, then in (([E], [_pre('plan')], [_pre('plan')]),
+                                    ((), [_pre('p1.18MHz'), _pre('plan')], [_pre(f'p1.{sb}') for sb in SBS] + [_pre('plan')])):
+            with monkeypatch.context() as m:
+                m.setattr(driver, '_persist', persist)
+                with pytest.raises(KeyboardInterrupt):
+                    S.tick(epochs)
+            assert names() == there and S.hour(E)['submissions'] == [], names()
+            S.tick()
+            S.run_ready()
+            assert names() == then, names()
+        assert [len(S.calls(f'p1.{sb}')) for sb in SBS] == [1, 1, 1] and len(S.calls('plan')) == 1
+    with Gpu('gpu_dies_later', pool=(('gpuA', 3),)) as S:
+        S.tick([E])
+        S.run_ready()
+
+        def submit(cmd, **kw):
+            if len(S.jobs()) == 3:
+                raise KeyboardInterrupt
+            return real_submit(cmd, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(driver.slurm, 'submit', submit)
+            with pytest.raises(KeyboardInterrupt):
+                S.tick()
+        assert [x['step'] for x in S.hour(E)['submissions']] == ['plan', 'p1.18MHz', 'p1.23MHz']
+        S.tick()
+        assert names() == [_pre(f'p1.{sb}') for sb in SBS] + [_pre('plan')]
+
+
+def test_repeated_waits_raise_an_alarm_with_the_engine_s_reason():
+    """Every third wait in a row of one stage, with the free memory that the engine step wrote; an end of another kind starts the count again;
+    a second look at the same job counts nothing"""
+    plan = {'p1.18MHz': ['wait', 'wait_memory', 'wait_memory', 'fail', 'wait', 'wait', 'done']}
+    with Gpu('gpu_alarm', plan, pool=(('gpuA', 3),)) as S:
+        S.tick([E])
+        S.run_ready()                                                            # the plan
+        said, reasons = [], []
+        for n in range(7):
+            S.tick()
+            S.run_ready()
+            reasons.append(S.stage('p1.18MHz').get('reason') or '')
+            for _ in range(2 if n == 0 else 1):                                  # twice: no job is counted twice
+                said += [(n + 1, l) for l in S.tick(dry=n == 0) if l.startswith('ALARM')]
+            sent = S.hour(E)['front'].get('sent_away', {}).get('p1.18MHz', [])
+            assert len(sent) == (0 if n == 0 else [1, 2, 3, 0, 1, 2, 0][n]), (n, sent)
+        assert S.stage('p1.18MHz')['status'] == 'done' and 'the job\'s log says which' in reasons[0], reasons
+        assert reasons[1].endswith(': a memory bank had less than 4 GiB free: 100.00, 3.90'), reasons
+        assert [n for n, _ in said] == [3] and said[0][1].startswith(f'ALARM {E}: p1.18MHz was sent away 3 times in a row, last by gpuA: ') \
+            and said[0][1].endswith('100.00, 3.90'), said
+
+
 @pytest.mark.parametrize('cause', ['no free GPU', 'recorder', 'no answer', 'no cores'])
 def test_waiting_is_not_failing(cause):
     """More waits than driver.RETRY allows failures, then the subband runs; its node is left alone in between"""
@@ -147,6 +288,25 @@ def test_waiting_is_not_failing(cause):
         S.run_ready()
         rec = S.stage('p1.18MHz')
         assert (rec['status'], rec['attempt'], rec['previous_status']) == ('done', 1, 'waiting'), rec
+
+
+def test_a_plan_that_cannot_read_the_raw_data_waits():
+    """More waits than driver.RETRY allows failures, an ALARM after the third, then the plan is made in the same folder and the hour goes on"""
+    with Gpu('gpu_unread', {'plan': ['unread'] * 4 + ['done']}, front={'SUBBANDS': SBS[:1]}) as S:
+        said = S.tick([E])
+        for _ in range(4):
+            S.run_ready()
+            rec = S.stage('plan')
+            assert (rec['status'], rec['attempt'], rec['reason']) == ('waiting', 0, 'the raw data cannot be read (fake)'), rec
+            said += S.tick()
+        assert [l for l in said if l.startswith('ALARM')] == [l for l in said if 'plan was sent away 3 times in a row' in l] != [], said
+        assert S.hour(E)['front']['failures'] == {} and not S.calls('p1.18MHz')
+        S.run_ready()
+        rec = S.stage('plan')
+        assert (rec['status'], rec['attempt'], rec['planned']) == ('done', 1, ['18MHz']) and f'{os.sep}plan{os.sep}1{os.sep}' in rec['night'], rec
+        S.tick()
+        S.run_ready()
+        assert S.stage('p1.18MHz')['status'] == 'done'
 
 
 def test_a_busy_node_is_left_alone_for_a_while():
@@ -217,7 +377,7 @@ def test_an_hour_waits_for_the_calibration_record_of_its_night():
         assert front.calibration('07h', DATE) == (None, None, None)
         S.record(night='2026-01-04')                                             # another night's
         out = S.tick([E])
-        why = f'no calibration record of its night in {S.cal}'
+        why = f'no calibration record of its night that counts for it in {S.cal}'
         assert any(l.startswith(f'{E} waits: {why}') for l in out) and S.names() == [] and S.hour(E)['waiting_reason'] == why, out
         assert not any(' waits: ' in l for l in S.tick())                        # said once
         S.record(table=S.xy)
@@ -237,7 +397,7 @@ def test_an_hour_waits_for_the_calibration_record_of_its_night():
 
 @pytest.mark.parametrize('change,words', [
     (dict(table=None, reason='no run passed'), 'names no table: no run passed'), (dict(valid_to='2026-01-03T05:00:00Z'), 'no record that holds for 60% of'),
-    (dict(turned_antennas=None), 'no calibration run measured them'), (dict(format=2), 'cannot be used')])
+    (dict(turned_antennas=None), 'no calibration run measured them'), (dict(format=3), 'cannot be used')])
 def test_a_record_that_gives_the_hour_no_table_refuses_it_until_a_later_one_does(change, words):
     with Gpu('gpu_bad_record') as S:
         first = S.record(**change)

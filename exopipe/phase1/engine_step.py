@@ -11,22 +11,25 @@ The engine makes no choice of its own: its configuration is its own template wit
   <Phase 1 root>/_engine_attempts/<LST>/<date>/<run label>/<subband>/<attempt id>, and holds a lock on it while it runs. So images
   of an earlier attempt are never taken for this one's and nothing unfinished stands in the archive. The engine gate
   (engine_gate.py) judges that folder, moves the products into the archive, and writes COMPLETED.json; this step never does.
-- Inputs: every table and flag list must have the plan's checksum, and the list of turned antennas must still give the plan's
-  antennas, before the engine starts and after it ended; the engine's two
+- Inputs: every table and flag list must have the plan's checksum, and the night's calibration records must still give the plan its
+  table (night_plan.check_inputs), before the engine starts and after it ended; the engine's two
   checkouts must be clean and at the plan's commits. Tables go into a new work folder by checked copy, under the name by which
   the engine looks for them, so it copies nothing and never meets an earlier attempt's copy. Sets stored as plain folders are
   staged on the node's disk by checked copy; tar files the engine checks itself. A cut flagmeta.bin refuses the band-hour.
+- Starting map: made here for the hour from the plan's files (sky_prior.py) and handed to the imager, which without it would leave
+  out the recipe: the second tapered pass, the large-scale step of the untapered images, and the diffuse images.
 - Copies and moves by the engine's worker are v2's safe ones (engine_sitecustomize).
 - GPU: one of this node's, by PCI bus number from the site file (GPU_PCI_BUS), under the lock that the other GPU programs take
   (GPU_LOCKS); a node that shows fewer GPUs than the site file names is an error, and a GPU in use without its lock is not taken.
-- Loading: one v2 job of a node loads raw data at a time, and only with memory free in every bank (engine_settings.LOADING_*), for
-  the sake of the node's recorders, and not after they lost packets (front.recorder_busy, asked again when the turn has come). The
-  turn comes before the GPU and ends when the engine's log says that all sets are read.
+- Loading: one v2 job of a node loads raw data at a time (engine_settings.LOADING_*). On a node with recorders it starts only with
+  memory free in every bank, and not after they lost packets (front.recorder_busy, asked again when the turn has come). The turn
+  comes before the GPU and ends when the engine's log says that all sets are read.
 - Afterwards nothing of the engine is left on the node: no process, no folder, none of its files in /dev/shm.
 
 Exit status: 0 = the engine ended without an error (engine_run.json in the attempt's folder, for the gate); 3
 (exclusions.REFUSED_EXIT_CODE) = refused, REFUSED.json written; 75 (os.EX_TEMPFAIL) = the node was busy (no free GPU within
---gpu_wait_s seconds, or no turn to load), nothing is wrong; 1 = the attempt failed and may be tried again. With --gate the engine
+--gpu_wait_s seconds, or no turn to load) or the raw data could not be read for another reason than that they are deleted, nothing is
+wrong; 1 = the attempt failed and may be tried again. With --gate the engine
 gate follows in the same process, after the GPU is free again, and the exit status is the gate's."""
 import argparse
 import concurrent.futures
@@ -55,7 +58,8 @@ if __name__ == '__main__':
 from exopipe._safe_copy import checked_copy                                                        # noqa: E402
 from exopipe.common import exclusions                                                              # noqa: E402
 from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal                            # noqa: E402
-from exopipe.phase1 import engine_settings, night_plan                                             # noqa: E402
+from exopipe.phase1 import engine_settings, night_plan, sky_prior                                  # noqa: E402
+from exopipe.phase1.image_grid import GRID                                                         # noqa: E402
 
 STEP = 'GPU engine'
 ATTEMPTS_DIR = '_engine_attempts'
@@ -84,15 +88,15 @@ def _now():
 
 
 # ---- the inputs ----------------------------------------------------------------------------------------------------------
-def check_checkout(path, commit, what):
-    """Refuses unless path is a clean git checkout at the commit."""
+def check_checkout(path, commit, what, untracked=False):
+    """Refuses unless path is a clean git checkout at the commit; untracked: files that git does not know count too."""
     def git(*args):
         r = subprocess.run(['git', '-c', f'safe.directory={path}', '-C', path] + list(args), stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, universal_newlines=True)
         if r.returncode:
             raise AttemptFailed(f'{what} {path}: git {args[0]} failed: {r.stderr.strip()}')
         return r.stdout.strip()
-    head, changed = git('rev-parse', 'HEAD'), git('status', '--porcelain', '--untracked-files=no')
+    head, changed = git('rev-parse', 'HEAD'), git('status', '--porcelain', f'--untracked-files={"normal" if untracked else "no"}')
     if head != commit or changed:
         raise SubbandRefusal(f'{what} {path} is at {head}{" with changed files" if changed else ""}, not the planned {commit}', step=STEP)
 
@@ -110,6 +114,13 @@ def check_settings(plan):
         raise SubbandRefusal(f'the pinned engine does not apply the plan\'s flags before the peel: {", ".join(ignored)}', step=STEP)
     if plan['stokes_v_without']['correlator_numbers'] and not engine_settings.V_EXCLUDE_APPLIED and plan['engine']['name'] != 'standin':
         raise SubbandRefusal('the pinned engine cannot leave the plan\'s turned antennas out of Stokes V', step=STEP)
+    curve, tables = plan['xy_calibration']['curve'], plan['tables']
+    if ('leakage' in tables) != (curve != engine_settings.FIXED_XY) or 'leakage' in tables and not night_plan.is_pair(
+            tables['xy']['path'], tables['leakage']['path']):
+        raise SubbandRefusal(f"the plan's X-Y tables {sorted(t['path'] for k, t in tables.items() if k != 'bandpass')} are not those of "
+                             f'the curve that it names, {curve}', step=STEP)
+    if 'leakage' in plan['tables'] and not engine_settings.XY_CURVE_TABLES:
+        raise SubbandRefusal('the plan has a leakage table, which is not switched on: the engine would ignore it', step=STEP)
     if not plan['antennas']['bad_correlator_numbers']:
         raise SubbandRefusal('the plan lists no bad antenna: the engine would look them up itself', step=STEP)
 
@@ -140,6 +151,25 @@ def check_placed(plan, work):
     return out
 
 
+def make_sky_prior(plan, work):
+    """Makes the hour's starting map for the imager's recipe, <work>/prior.npz, from the plan's files only; returns its path, or None
+    for a subband that is imaged without the recipe. The field center is the engine's: the middle of the LST hour, at the array."""
+    from astropy.coordinates import Angle
+    prior, sb = plan['sky_prior'], plan['subband']
+    if not prior:
+        return None
+    npix, scale = GRID[sb]
+    first, last = (night_plan.set_start(plan['sets']['files'][k]).isoformat() for k in (0, -1))
+    try:
+        made = sky_prior.build(sb, npix + npix % 2, scale, 15.0 * (int(plan['lst'].rstrip('h')) + 0.5), float(Angle(sky_prior.OVRO_DEC).deg),
+                               prior['freq_hz'], first, last, engine_settings.SKY_MAPS, engine_settings.SKY_MODEL,
+                               log=lambda *a: logger.info(' '.join(map(str, a))),
+                               sha256={os.path.basename(f['path']): f['sha256'] for f in prior['files']})
+        return sky_prior.write(made, os.path.join(work, 'prior.npz'))
+    except sky_prior.Refused as e:
+        raise SubbandRefusal(f'{sb}: no starting map for the imager: {e}', step=STEP) from e
+
+
 def out_of_cache(path, written=False):
     """Drops a file, or the files of a folder, from the node's page cache. An hour of archived sets, 34 GiB, would stay there and
     leave a memory bank without the free memory that the engine then waits for."""
@@ -150,13 +180,32 @@ def out_of_cache(path, written=False):
             os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
 
+def raw_size(path):
+    """Size of a raw file (B); None: there is no such file. Any other answer of the file system is its own trouble: a wait."""
+    try:
+        return os.stat(path).st_size
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise NodeBusy(f'the raw data cannot be read: {e}') from e
+
+
 def stage_sets(plan, work):
     """The sets as the engine will read them: tar files where they are, plain folders as checked copies in <work>/sets. An
     archived set's real-time flags (flagmeta.bin) lie beside the set in both cases: that is where the engine looks for them."""
     files, flags = plan['sets']['files'], []
+    gone = [f for f in files if raw_size(f) is None]
+    if gone:                                                     # refused, not failed: the hour's other subbands go on
+        root = os.path.abspath(os.path.join(gone[0], *[os.pardir] * 4))          # <root>/<subband>/<date>/<UTC hour>/<set>
+        try:
+            os.listdir(root)
+        except OSError as e:                                     # nothing is there because the file system is not
+            raise NodeBusy(f'the folder of the raw data cannot be read: {e}') from e
+        raise SubbandRefusal(f'{len(gone)} of the {len(files)} raw sets of the plan are not there any more, first {gone[0]} (the '
+                             'recorders\' own sets are deleted after about a day)', step=STEP)
     if plan['sets']['archived']:
         flags = [night_plan.flagmeta_path(f) for f in files]
-        cut = [f for f in flags if os.path.getsize(f) != engine_settings.FLAGMETA_BYTES]
+        cut = [f for f in flags if raw_size(f) != engine_settings.FLAGMETA_BYTES]
         if cut:
             raise SubbandRefusal(f'{len(cut)} real-time flag files do not have {engine_settings.FLAGMETA_BYTES} bytes, first '
                                  f'{cut[0]}', step=STEP)
@@ -181,7 +230,11 @@ def stage_sets(plan, work):
 
 
 # ---- the engine's configuration ------------------------------------------------------------------------------------------
-def write_config(plan, template, folder, out, work, shm, gpu, ttcalx):
+IMAGER_SRC = os.path.join('python', 'ttcalx_imager', 'src')      # in a checkout of TTCalX
+SAFE_COPIES = os.path.join(HERE, 'engine_sitecustomize')
+
+
+def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None):
     """Writes the engine's pipeline.yaml, cluster.yaml and subbands.yaml, and the plan, into folder: the template's values, over
     them those of engine_settings, over them the plan's. Whatever the template says of a planned value is lost, per band too."""
     es, eng, sets, conf = engine_settings, plan['engine'], plan['sets'], {}
@@ -194,13 +247,18 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx):
              chanbin=sets['chanbin'], data_root=os.path.dirname(sets['files'][0]), output_root=out,
              description='ExoPipe v2 engine step; plan.json beside this configuration')
     p['cal'].update(bp=plan['tables']['bandpass']['path'], xy=plan['tables']['xy']['path'],
+                    leakage=(plan['tables'].get('leakage') or {}).get('path'),
                     aoflagger_strategy=eng['aoflagger_strategy']['path'],
                     badants=','.join(map(str, plan['antennas']['bad_correlator_numbers'])))
     p['env']['ttcalx'] = ttcalx
     p['imaging'].pop('v_exclude_antennas', None)                 # an engine without this setting would refuse its name
     if plan['stokes_v_without']['correlator_numbers']:
         p['imaging']['v_exclude_antennas'] = plan['stokes_v_without']['correlator_numbers']
-    p['hour_imaging'].setdefault('env', {})['CUPY_CACHE_DIR'] = os.path.join(os.path.dirname(work), 'cupy_cache')   # stays
+    # The imager from the pinned checkout: without this path the engine takes the one installed in its Python environment. The worker
+    # replaces its own PYTHONPATH with this one, so that the safe copies (engine_env) are named here again.
+    p['hour_imaging'].setdefault('env', {}).update(CUPY_CACHE_DIR=os.path.join(os.path.dirname(work), 'cupy_cache'),        # stays
+                                                   PYTHONPATH=os.pathsep.join([SAFE_COPIES, os.path.join(ttcalx, IMAGER_SRC)]))
+    p['hour_imaging']['extra_args'] = ['--recipe-prior', prior] if prior else []       # without it the imager makes no recipe
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
     for peel in [p['peel']] + list((p.get('peel_overrides') or {}).values()):
         peel.update(fixed)
@@ -209,11 +267,13 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx):
     c['control'] = {'state_dir': os.path.join(out, '_state')}
     c['defaults']['work_root'] = work
     c['nodes'] = [{'alias': socket.gethostname().split('.')[0], 'gpus': [gpu]}]
+    # One grid for the images of the sets and of the hour: v2's. The hour imager has the same table in itself (bands.py).
+    conf['subbands'] = {'tiers': {sb: {'pixels': n, 'scale': scale} for sb, (n, scale) in GRID.items()},
+                        'bands': {int(sb.replace('MHz', '')): sb for sb in GRID}}
     os.makedirs(folder)
     for name, d in conf.items():
         with open(os.path.join(folder, f'{name}.yaml'), 'w') as f:
             yaml.safe_dump(d, f)
-    shutil.copyfile(os.path.join(template, 'subbands.yaml'), os.path.join(folder, 'subbands.yaml'))
     with open(os.path.join(folder, 'plan.json'), 'w') as f:
         json.dump(plan, f, indent=1)
 
@@ -221,7 +281,7 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx):
 def engine_env(out):
     """The engine's environment: safe copies, this process's own cores, and Lustre writes in the attempt's folder only."""
     env = {k: v for k, v in os.environ.items() if k != 'PYTHONHOME'}
-    env.update(PYTHONPATH=os.path.join(HERE, 'engine_sitecustomize'), NUMPY_MADVISE_HUGEPAGE='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
+    env.update(PYTHONPATH=SAFE_COPIES, NUMPY_MADVISE_HUGEPAGE='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
                CASARCFILES=engine_settings.CASARCFILES, GSI_ALLOWED_LUSTRE_WRITE_ROOT=out, GSI_NICE='10',
                GSI_TASKSET_CPUS=','.join(map(str, sorted(os.sched_getaffinity(0)))))
     return env
@@ -352,16 +412,21 @@ def wait_until(ready, wait_s, why, pause_s=5.0):
 
 def wait_for_memory():
     """Returns when every memory bank of the node has engine_settings.LOADING_FREE_GIB free."""
+    free = []
+
     def enough():
-        free = []
-        for path in glob.glob(MEMORY_BANKS):
+        free.clear()
+        for path in sorted(glob.glob(MEMORY_BANKS)):
             with open(path) as f:
-                free += [int(line.split()[-2]) / 1024 ** 2 for line in f if ' MemFree:' in line]
+                free.extend(int(line.split()[-2]) / 1024 ** 2 for line in f if ' MemFree:' in line)
         if not free:
             raise AttemptFailed(f'{MEMORY_BANKS} names no memory bank')
         return min(free) >= engine_settings.LOADING_FREE_GIB
-    wait_until(enough, engine_settings.MEMORY_WAIT_S,
-               f'a memory bank of this node had less than {engine_settings.LOADING_FREE_GIB} GiB free')
+    try:
+        wait_until(enough, engine_settings.MEMORY_WAIT_S,
+                   f'a memory bank of this node had less than {engine_settings.LOADING_FREE_GIB} GiB free')
+    except NodeBusy as e:
+        raise NodeBusy(f"{e}; free at the end, GiB per bank: {', '.join(f'{x:.2f}' for x in free)}") from None
 
 
 @contextlib.contextmanager
@@ -424,7 +489,7 @@ def clear_shared_memory():
                 shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
 
 
-def run_engine(cmd, env, log, timeout_s, loaded):
+def run_engine(cmd, env, log, timeout_s, loaded, cwd=None):
     """Runs the engine, output to log; returns its exit status. Calls loaded() when the log says that all sets are read. Nothing the
     engine started outlives this call, and its files in /dev/shm go too; should this process be killed outright, the engine keeps
     the locks of the GPU, of the turn to load and of the attempt's folders."""
@@ -433,7 +498,7 @@ def run_engine(cmd, env, log, timeout_s, loaded):
     clear_shared_memory()
     end, said = time.time() + timeout_s, ''
     with open(log, 'w') as f:
-        p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
+        p = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
                              close_fds=False)                                      # inheritable: the locks, nothing else
     try:
         with open(log, errors='replace') as f:
@@ -520,15 +585,19 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
             wait, said = front.recorder_busy()                                   # again: the wait for the turn may have been long
             if wait:
                 raise NodeBusy(f'heavy work must wait on this recording node: {said}')
+            recorders = said is not None                 # elsewhere the kernel makes room when the engine needs it: no wait for memory
             place_tables(plan, work)
+            prior = make_sky_prior(plan, work)
             manifest, config = os.path.join(out, 'manifest.txt'), os.path.join(out, 'config')
-            wait_for_memory()
+            if recorders:
+                wait_for_memory()
             sets = stage_sets(plan, work)
             with open(manifest, 'w') as f:
                 f.write('\n'.join(sets) + '\n')
             with gpu as index:
-                wait_for_memory()                                                # again: the wait for the GPU may have been long
-                write_config(plan, template, config, out, work, shm, index, ttcalx or '')
+                if recorders:
+                    wait_for_memory()                                            # again: the wait for the GPU may have been long
+                write_config(plan, template, config, out, work, shm, index, ttcalx or '', prior)
                 cmd = command + [str(index), config, subband.replace('MHz', ''), '0', manifest]
                 record.update(gpu=index, command=cmd, started_utc=_now())
                 logger.info(f'{subband}: engine started on GPU {index}: {" ".join(cmd)}')

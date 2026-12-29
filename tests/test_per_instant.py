@@ -133,6 +133,14 @@ def r_day():
     return render(templates()['daytime'])
 
 
+def twilight_words():
+    """The Sun limits' refusals (2025-01-12 13:00 UTC: the Sun passes -12 deg at 14:06 UTC): an hour and a 10-minute window outside, an
+    hour partly outside."""
+    from exopipe.common import sun_limits as SL
+    return SL.refusals(['2025-01-12T14:15:00', '2025-01-12T14:05:00', '2025-01-12T13:30:00'],
+                       ['2025-01-12T15:15:00', '2025-01-12T14:15:00', '2025-01-12T14:30:00'], 'refuse')
+
+
 CAT = ['cand_id', 'lst', 'date', 'band', 'stokes', 'cadence', 'ra', 'dec', 'snr']
 
 
@@ -184,7 +192,7 @@ def test_kinds():
     PI, RR = _PI(), _RR()
     T = templates()
     assert set(T) == {'pulsar-group', 'table', 'duplicate', 'excluded epoch', 'elevation floor', 'daytime', 'twilight',
-                      'daytime unreadable', 'jupiter-track', 'noise sanity', 'row-line', 'no ledger verdict', 'size', 'size limit',
+                      'sun limits', 'sun limits (part of the hour)', 'daytime unreadable', 'jupiter-track', 'noise sanity', 'row-line', 'no ledger verdict', 'size', 'size limit',
                       'axis ratio'}, sorted(T)
     # the reasons removal_rules' own functions and constants write
     _cols, size = RR.size_axis({'size_beams': '3.0', 'snr': '9', 'axis_ratio': '', 'axis_norm': ''}, size_step=True)
@@ -195,12 +203,15 @@ def test_kinds():
                'row-line': [RR.rowline_reason(10.0, 20.0, [(10.0, 20.0)])], 'size': [size], 'axis ratio': [axis],
                'size limit': [RR.size_limit_reason(v, 1.9, 1.684, 7.4) for v in ('gaussfit-size', 'axis-ratio')],
                'duplicate': [RR.DUPLICATE], 'excluded epoch': [RR.EXCLUDED], 'no ledger verdict': [RR.UNBACKED],
-               'daytime unreadable': [RR.DAYTIME_UNREADABLE]}
+               'daytime unreadable': [RR.DAYTIME_UNREADABLE],
+               'sun limits': twilight_words()[:2], 'sun limits (part of the hour)': twilight_words()[2:]}
     for kind, reasons in written.items():
         for r in reasons:
             assert r and PI.reason_kind(r)[0] == kind, (kind, r, PI.reason_kind(r))
             for probe in (r[:-1] + PROBE + r[-1:], r + PROBE, PROBE.strip() + ': ' + r):
                 assert PI.reason_kind(probe) == (None, None), (kind, probe)
+    hour = twilight_words()[2]                                           # a 10-minute window has no such case
+    assert (PI.reason_kind(hour, 'deep'), PI.reason_kind(hour, 'sublst')) == (('sun limits (part of the hour)', 'own'), ('sun limits (part of the hour)', None))
     # every template, rendered with and without its optional parts, classifies to its kind; with the probe to nothing
     for kind, node in T.items():
         for opt in (True, False):

@@ -62,7 +62,7 @@ class pages(_Section):
                    'strat': ('queue_strat_{S}.txt', 'queue_strat_{S}_map.csv')}   # deep_stratified_queue.py:92-100
     INDEX_NAMES = {'singles': '{band}_pages_index_{S}.csv', 'fork': '{band}_pages_index_{K}.csv'}   # build_i14:999-1004 (fork-index naming, M14 item 3)
     # ---- processes ------------------------------------------------------------------------------------------------
-    DEEP_PAGE_SHARDS = 12        # processes per page set; fork_serve_p3s5_20261008.sh:32 (production); p3s3_pass.sh:182 default 6
+    DEEP_PAGE_SHARDS = 6         # processes per page set, each reading frames from Lustre: at most 6 beside the recorders (2026-12-29; p3s3_pass.sh:182 default). It was 12 (fork_serve_p3s5_20261008.sh:32); the pages do not depend on it
     SUBLST_PAGE_SHARDS = {'I_sb': 10, 'V_sb': 3, 'I_wb': 2, 'V_wb': 2}   # processes; sublst_publish_lst.sh:31 (10, 3); sublst_pages_build.sh:14 (wb 2)
     SNAP_PAGES_NPROC = 12        # processes of the snapshot pages pass; snapshot_rechain_batch.sh:610 (--nproc ${RECHAIN_PAGES_NPROC:-12})
                                  # and :635-637: "12 panel workers, was 24 (2026-10-17): each worker holds 9-14 GB, so 24 (~300 GB)

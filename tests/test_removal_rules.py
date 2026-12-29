@@ -16,6 +16,7 @@ compares every file both write, byte for byte, and their printed conform lines:
       (kept, flagged), plus one printed line; and the port on the same rows under the size / axis rule (a merged ledger with
       the rule's columns) equals the patched script - 'replace' with P3_CONFORM_AXIS=0, 'second_gate' with it unset;
   (--full) every row of Run_P3S5 (about an hour each; by hand, not in the suite).
+The port runs without the Sun limits of 2026-12-27 in every band, which production's script does not have (tests/test_sun_limits.py).
 Unit checks: production's own small functions (taken from its source) against the port's; the frame-mid elevation; the
 refusal of every mode the port is not (the fork's, the 10-minute tier's).
 Run: python tests/test_removal_rules.py [--full]
@@ -83,6 +84,7 @@ from exopipe.phase3.config import CFG
 CFG.authorize(out=sys.argv[2])                                  # production's conventions: the deep elevation at mid-hour
 CFG.set('catalog_conform.DEEP_ELEV_EPOCH', 'mid-hour')          # (the ruled 'frame-mid' since B-02 step 3b; the parity file)
 from exopipe.phase3.lib.search import removal_rules as R
+R.sun_limits.refusals = lambda starts, ends, partly: [''] * len(starts)   # the Sun limits in every band are not production's rule
 if len(sys.argv) > 4:                                           # the axis step on the size / axis rule's attempts (the pending
     CFG.set('catalog_conform.CONFORM_AXIS_UNDER_RULE', sys.argv[4])   # patch's comparison; RULED, a non-production out)
 R.conform(sys.argv[2], size_step=sys.argv[3] == '1')

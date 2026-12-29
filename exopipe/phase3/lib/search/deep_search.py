@@ -266,6 +266,7 @@ def _append_locked(path, cols, rows):
 # file's columns, in the order deep_search writes them (units as written: rms in mJy).
 REFUSAL_COLUMNS = (
     ('_datadecisions_excluded.csv', 'lst,scope,date,attempt'),
+    ('_phase2_excluded.csv', 'lst,scope,date,reason,attempt'),
     ('_nightimage_excluded.csv', 'lst,scope,date,attempt'),
     ('_epochgate_excluded.csv', 'lst,scope,date,attempt'),
     ('_sanity_I_excluded.csv', 'lst,scope,date,qa3_rms_mjy,cell_median_qa3_rms_mjy,attempt'),
@@ -1276,6 +1277,8 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
         'STRIWIN': (0.0 if _STRIATION_OFF else float(8.0 * em * cd), '[deg] Striation window (8 x beam; 0 = not applied)'),
         'CADENCE': (cadence, 'Frame cadence'),
     }
+    if mh.get('HRSCVER'):       # the flux-scale version of the co-add (coadd_numbers.CARD_VER): MSTRDIG names its nights only
+        extra['MSTRHRV'] = (str(mh['HRSCVER'])[:68], 'Parent master flux-scale version (HRSCVER)')
     if cadence == '10min':
         # contract step 66 (2026-09-12): the archived 10-minute search frame carries its bin cards from the
         # subtracted frame (bin master name and digest, leave-one-out flag and N, night flux factor)
@@ -1563,9 +1566,10 @@ _WCS_CARD = re.compile(r'^(WCSAXES\w?|WCSNAME\w?|CTYPE\d+\w?|CRVAL\d+\w?|CRPIX\d
 #   - those arguments' cards in the standard header (core.products.write_standard_header = phase3_products.write_standard_header;
 #     none of its 11 committed versions names a card the newest lacks);
 #   less THERMNOI, the frame's noise card (decision (1) of 2026-10-16: "THERMNOI stays the frame's noise card").
-# The history adds no card beyond these 26.
+# The history adds no card beyond these 26. MSTRHRV (2026-12-29) is new: the parent co-add's flux-scale version.
 SEARCH_OWNED_CARDS = frozenset((
-    'BUNIT', 'TELESCOP', 'LOOMSTR', 'LOOEXCL', 'MSTRFILE', 'MSTRNSTK', 'MSTRCOOP', 'MSTRMJD', 'MSTRDIG', 'STRIWIN', 'CADENCE',
+    'BUNIT', 'TELESCOP', 'LOOMSTR', 'LOOEXCL', 'MSTRFILE', 'MSTRNSTK', 'MSTRCOOP', 'MSTRMJD', 'MSTRDIG', 'MSTRHRV', 'STRIWIN',
+    'CADENCE',
     'RUNLABEL', 'ORIGIN', 'PRODNAME', 'PBCORR', 'PBFILE',                                      # the frame writers' literals
     'EBMAJ', 'EBMIN', 'EBPA', 'IMGRMS', 'DEWARPED', 'ALIGNED', 'ALIGNREF', 'MSUB', 'MSUBFILE', 'SSUB'))   # the standard header's
 # the engine's record of each archive frame it wrote (P3_ARCHIVE_RECORD, set by the deep step): the frame it superseded, as used
@@ -1994,6 +1998,18 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
     if _ddrop:
         dates = [d for d in dates if d not in _ddrop]
         print(f'  {lst} {scope}: dropped {len(_ddrop)} data_decisions-excluded epoch(s): {_ddrop}')
+    # (0-p2) a subband that Phase 2 refused is not searched, nor a band with a refused member (core.exclusions.Admission; approved
+    # by Gregg 2026-12-27: no dewarping, wideband images, photometry or search for that subband). An append judges its own
+    # epochs only.
+    from exopipe.phase3.core.exclusions import Admission as _Adm
+    _p2r = _Adm().refusal
+    _p2d = {d: _p2r(lst, scope, _kd(d)) for d in dates if not included_dates or d in included_dates}
+    _p2d = {d: _w for d, _w in _p2d.items() if _w}
+    if _p2d:
+        dates = [d for d in dates if d not in _p2d]
+        with open(f'{_refdir}/{lst}_{scope}_phase2_excluded.csv', 'a', newline='') as _p2f:
+            csv.writer(_p2f, lineterminator='\n').writerows((lst, scope, d, _w, _attempt) for d, _w in sorted(_p2d.items()))
+        print(f'  {lst} {scope}: {len(_p2d)} epoch(s) that Phase 2 refused, not searched: {_p2d}')
     if _b02:                                                           # WAVE2 B-02 (step 3c): every night of the cell that
         _ddx = sorted(set(_ddrop) | {d for d in _noflow if _xtest(lst, scope, _kd(d))})   # WAVE2 B-02: data_decisions
         if _ddx:                                                       # WAVE2 B-02: excludes, with a flow or without, recorded -
@@ -2037,7 +2053,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                     _ef.write(f'{lst},{scope},{d},{_attempt}\n')
             print(f'  {lst} {scope}: EPOCH GATE - {len(_egd)} epoch(s) REFUSED from both searches: {_egd}')
     # WAVE2 B-30: epochs without a flow that the gates above do not refuse (data_decisions; deep: night-image, epoch gate)
-    _noflow = [d for d in _noflow if not _xtest(lst, scope, _kd(d))
+    _noflow = [d for d in _noflow if not _xtest(lst, scope, _kd(d)) and not _p2r(lst, scope, _kd(d))
                and not (cadence == 'deep' and (_kd(d) in _ngf or _kd(d) in _egf))]
     if _noflow:
         from exopipe.phase3.core import fallback      # WAVE2 B-30
@@ -2255,7 +2271,8 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                     sanity_min=SANITY_MIN_NIGHTS, beam_ratio=float(os.environ.get('P3_BEAM_GATE_RATIO', '1.5')),
                     beam_min=(10 ** 9 if os.environ.get('P3_BEAM_GATE_OFF') == '1' else BEAM_GATE_MIN_NIGHTS))
         _wbrd = dict(night_failed=_NGm.failed_dates, epoch_failed=_EGm.failed_dates, same_state_v=_same_state_refused_v,
-                     excluded=lambda _l, _m, _n: is_excluded(_l, _m, _n, _excl), beam_area=_WBA.beam_area)
+                     excluded=lambda _l, _m, _n: is_excluded(_l, _m, _n, _excl) or bool(_p2r(_l, _m, _n)),
+                     beam_area=_WBA.beam_area)
         _wbph = {_kd(d) for d in included_dates} if _ph else None   # PER-HOUR: an append's searched nights - a member night of them
         _recs = {_m: _WBA.member_record(f'{coadd_root()}/{lst}_{_m}', _m, lst, _wbp, _wbrd, perhour=_wbph,   # its tables miss refuses
                                         admitted=_ADS.nights(f'{coadd_root()}/{lst}_{_m}', _m, cadence))   # WAVE2 D-ADMIT: as the member's own search
@@ -2575,6 +2592,11 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 if not _pd and _lh.get('COADDOP') != _mh_own.get('COADDOP'):
                     raise RuntimeError(f'{lst} {scope} {_d}: LOO {stokes_tag} master COADDOP={_lh.get("COADDOP")!r} '
                                        f'!= {stokes_tag} master {_mh_own.get("COADDOP")!r} (no PARENTDG) - stale derivative; REFUSING')
+                from exopipe.phase3.lib.masters import loo_link as _LL     # the nights are equal, the flux scale may not be
+                _vd = _LL.version_differs(_lh, _mh_own)
+                if _vd:
+                    raise RuntimeError(f'{lst} {scope} {_d}: LOO {stokes_tag} master HRSCVER={_vd[0]!r} != {stokes_tag} central '
+                                       f'master {_vd[1]!r} - another flux scale; REFUSING')
             out[_d] = _load(_lp) if os.path.exists(_lp) else central
         _n = sum(1 for _d in dates if out[_d] is not central)
         if _n:
@@ -2806,7 +2828,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
     if _b02:                                                           # WAVE2 B-02: the DAYTIME GATE per frame (step 3a) - the
         _dfr = _RR.daytime_candidate_frames(lst, scope, ebase, dates, {'I': resid_I, 'V': resid_V},   # WAVE2 B-02: the
                                             {'I': skip_I_dates, 'V': skip_V_dates})   # WAVE2 B-02: conformance's rule, on the frames searched
-        _day = _RR.daytime_frames(_dfr)                                # WAVE2 B-02: (Sun up, twilight in a quarantined band, no times)
+        _day = _RR.daytime_frames(_dfr)                                # WAVE2 B-02: (Sun up, twilight, no times)
         if _day:                                                       # WAVE2 B-02
             skip_I_dates |= {d for (_st, d) in _day if _st == 'I'}     # WAVE2 B-02: that Stokes' search skips the frame - still
             skip_V_dates |= {d for (_st, d) in _day if _st == 'V'}     # WAVE2 B-02: archived, still in every population

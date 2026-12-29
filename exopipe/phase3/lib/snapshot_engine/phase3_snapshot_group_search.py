@@ -37,6 +37,7 @@ wideband whose scope is excluded under the deep rule (exopipe coadd_full_pipelin
 constituent subbands excluded, the ratified 18 MHz carve-out and [PERBAND] rows excepted, or a row of its own) is
 REFUSED - not built, not searched, a wideband_<G>_<Stokes>_REFUSED.txt marker says why.  An excluded subband's
 frames never enter any wideband (exclusion is absolute and total, CLAUDE.md 2).
+The same holds for a constituent that Phase 2 refused (phase3_snapshot_search.phase2_refused, Gregg 2026-12-27).
 
 RAM: 4 accumulator cubes + weights (~100 GB for the 4096^2 generation) —
 run this ALONE, after the per-subband sweep, never concurrently with it.
@@ -57,7 +58,8 @@ from scipy import ndimage
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from phase3_snapshot_search import (SCIENCE_SUBBANDS, _search_one_stokes, excluded_subbands, FLOW_MODE, flow_applies,
+from phase3_snapshot_search import (SCIENCE_SUBBANDS, _search_one_stokes, excluded_subbands, phase2_refused, FLOW_MODE,
+                                    flow_applies,
                                     NightRuleRefused, write_night_refusal,
                                     central_rms, discover_frames,
                                     load_warp_screen, read_frame, write_csv,
@@ -68,6 +70,14 @@ log = logging.getLogger("snapgroup")
 GROUPS = {"Red": SCIENCE_SUBBANDS[0:5],
           "Green": SCIENCE_SUBBANDS[5:10],
           "Blue": SCIENCE_SUBBANDS[10:15]}
+
+
+def phase2_refused_members(group, refused):
+    """The constituents of a wideband that Phase 2 refused and that keep it from being formed: any but 18 MHz, which only
+    leaves the wideband (as under the deep rule)."""
+    return [s for s in (SCIENCE_SUBBANDS if group == "Full" else GROUPS[group]) if s in refused and s != "18MHz"]
+
+
 # Instants accumulated at a time by accumulate() (speed only; identical products for every value).  0 = production's own loop,
 # unchanged.  Read from the environment at import; the step wiring that sets it from config comes with the next pull request.
 GROUP_THREADS = max(0, int(os.environ.get("P3_SNAP_GROUP_THREADS", "0")))
@@ -307,8 +317,19 @@ def _run_group_search(lst, date, stokes, out_dir, thresh, stage_root_fmt, nthrea
     sys.path.insert(0, "/lustre/gh/main/exopipe")
     from exopipe.phase3.coadd_full_pipeline import load_exclusions, is_excluded
     _ex = load_exclusions(scope=_excl_scope(lst, date))
+    p2 = phase2_refused(lst, date)
     refused_groups = {}
     for g in ("Red", "Green", "Blue", "Full"):
+        p2g = phase2_refused_members(g, p2)
+        if p2g:
+            refused_groups[g] = ("REFUSED: wideband %s of %s %s has constituents that Phase 2 refused (%s; Gregg 2026-12-27) - "
+                                 "not built, not searched" % (g, lst, date, "; ".join("%s: %s" % (s, p2[s]) for s in p2g)))
+            if g in outcome:
+                outcome[g] = "excluded"
+            log.warning(refused_groups[g])
+            with open(os.path.join(out_dir, "wideband_%s_%s_REFUSED.txt" % (g, stokes)), "w") as f:
+                f.write(refused_groups[g] + "\n")
+            continue
         if is_excluded(lst, g, date, _ex):
             subs = SCIENCE_SUBBANDS if g == "Full" else GROUPS[g]
             why = ("REFUSED: wideband %s of %s %s is excluded under the deep rule (coadd_full_pipeline.is_excluded; Q29, Gregg "
@@ -322,12 +343,16 @@ def _run_group_search(lst, date, stokes, out_dir, thresh, stage_root_fmt, nthrea
             with open(os.path.join(out_dir, "wideband_%s_%s_REFUSED.txt" % (g, stokes)), "w") as f:
                 f.write(why + "\n")
     if all(g in refused_groups for g in GROUPS):
-        raise SystemExit("REFUSED: every wideband of %s %s is excluded (data_decisions.csv) - no group search" % (lst, date))
+        raise SystemExit("REFUSED: every wideband of %s %s is excluded (data_decisions.csv) or has a constituent that Phase 2 "
+                         "refused - no group search" % (lst, date))
 
     # per-subband frame lists, screens, admissions
     sb_frames, sb_screens, sb_adm = {}, {}, {}
     excl = excluded_subbands(lst, date)
     for sb in SCIENCE_SUBBANDS:
+        if sb in p2:
+            log.warning("group build: %s dropped from all groups: Phase 2 refused it (%s)", sb, p2[sb])
+            continue
         if sb in excl:
             log.warning("group build: %s is EXCLUDED in data_decisions.csv for %s %s — "
                         "dropped from all groups (exclusion is absolute and total)", sb, lst, date)
@@ -604,9 +629,15 @@ def regen_group_cutouts(lst, date, group, stokes, out_dir):
     if is_excluded(lst, group, date, load_exclusions(scope=_excl_scope(lst, date))):
         log.warning("CUTOUTS-REGEN-WIDEBAND %s %s %s %s: excluded under the deep rule - not built", lst, date, group, stokes)
         return "excluded"
+    p2 = phase2_refused(lst, date)
+    if phase2_refused_members(group, p2):
+        log.warning("CUTOUTS-REGEN-WIDEBAND %s %s %s %s: Phase 2 refused %s - not built", lst, date, group, stokes,
+                    ", ".join(phase2_refused_members(group, p2)))
+        return "excluded"
     os.makedirs(out_dir, exist_ok=True)
     excl = excluded_subbands(lst, date)
     members = [sb for sb in GROUPS[group] if sb not in excl]
+    members = [sb for sb in members if sb not in p2]
     if not any(os.path.exists(_FlowCubeFrames(lst, date, [sb], stokes)._path(sb)) for sb in members):
         # no member subband of this group has a consolidated cube (e.g. 12h 2025-05-01: 73-82 MHz only) - the search built no such
         # wideband and there is nothing to regenerate (2026-10-26; before, run_group_search's 'no usable subbands' refused and retried)

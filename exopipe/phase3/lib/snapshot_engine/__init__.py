@@ -86,6 +86,10 @@ The pin (PIN_COMMIT / PIN_BLOBS below)
   PIN_BLOBS holds the git blob id of every ported file at the pin commit. Production keeps moving: tests/test_snapshot_engine.py
   reports every pinned file production has changed since (one explicit failure naming what to port), as tests/production_pin.py
   does for the ops ports. Moving the pin is a port round.
+  One change here goes ahead of the pin: the night rule of phase3_snapshot_search.py refuses a 10-second image outside the Sun
+  limits of exopipe/common/sun_limits.py in every band (Gregg 2026-12-27; at the pin only in a band the solar audit marks
+  QUARANTINE). Production's file needs the same change: the stacks, the chain, the forced photometry and the cutouts import its
+  night rule. tests/test_sun_limits.py compares the two and reports the difference.
 
 Still run or imported IN PLACE (not ported; resolved through the legacy clv15 root placed LAST on sys.path, or by an absolute path
 in the engine itself):
@@ -93,6 +97,11 @@ in the engine itself):
                                                           flow-field lookup)
   /lustre/gh/main/exopipe exopipe.phase3.coadd_full_pipeline   the exclusion reader of the wideband search (load_exclusions,
                                                           is_excluded)
+  exopipe/common/phase2_refusals.py of this tree          what Phase 2 refused of the hour (Gregg 2026-12-27): the search and the
+                                                          light curves refuse such a subband, no wideband is formed with it.
+                                                          Ahead of the pin: production's three files need the same reader
+                                                          (phase2_refused); the group search in place is refused without it
+                                                          (lib/search/tier_snapshot.group_search_reads_refusals)
   image_plane_correction (flow interpreter package)       the flow solver
 
 This module itself is import-safe and holds only the pin; nothing here is imported by the engine scripts.

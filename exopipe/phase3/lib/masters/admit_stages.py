@@ -13,7 +13,7 @@ while paths.PRODUCTION_WRITES is False, so until cutover a stage runs on a copy 
 import os
 import sys
 
-from exopipe.phase3.core import placement
+from exopipe.phase3.core import inputs as CI, placement
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.masters import provisional as PV
 
@@ -455,18 +455,20 @@ def prep_changed(prep):
     return sorted(p for p, fp in (prep.get('inputs') or {}).items() if not R.same_fingerprint(fp, R.fingerprint(p)))
 
 
-def v_status(co, sd, freq_str):
+def v_status(co, sd, freq_str, curve):
     """(V image to admit or None, what): the night's V image as the finder in force gives it; when it gives none although
     the night has one (core.inputs.stokes_v_image, the co-add's own choice), the same-state rule refused it - with its
-    reason (core.inputs.state_mismatch) - and that refusal is the admission's to record (sixth review)."""
-    from exopipe.phase3.core import inputs as CI
-    v = co.find_stokes_v_deep_image(sd, freq_str)
-    if v:
-        return v, 'admitted'
-    cand = CI.stokes_v_image(sd, freq_str)
-    if cand is None:
-        return None, 'no V image'
-    return None, f'refused (B-03 same-state): {CI.state_mismatch(sd, freq_str, cand, "V") or "the finder in force gives none"}'
+    reason (core.inputs.state_mismatch) - and that refusal is the admission's to record (sixth review). ``curve``: the X-Y
+    calibration of the cell's Stokes V co-add (core.inputs.v_master_curve), which is subtracted: a night of another has no V."""
+    with CI.v_nights_of(curve):
+        v = co.find_stokes_v_deep_image(sd, freq_str)
+        if v:
+            return v, 'admitted'
+        cand = CI.stokes_v_image(sd, freq_str)
+        if cand is None:
+            return None, 'no V image'
+        why = CI.state_mismatch(sd, freq_str, cand, 'V') or 'the finder in force gives none'
+    return None, f'refused (B-03 same-state): {why}'
 
 
 def admit_inputs(cell, args, co, out, held=()):
@@ -501,10 +503,10 @@ def admit_inputs(cell, args, co, out, held=()):
     inputs += [p for p in (os.path.join(cd, 'coadd_provisional', f'{v}_{sc}.fits') for _st, v in PROV) if os.path.exists(p)]
     inputs += [p for p in (PV.path_of(cd),) if os.path.exists(p)]   # their identity record, which the stage's gate reads
     inputs += A.screen_inputs(cell, A.master_path(cd), _cfg().masters_verify.DEWARP_SCREEN_RECORD)   # item 7
-    freq_str = DS._freq(sc)
+    freq_str, curve = DS._freq(sc), CI.v_master_curve(cd, sc)
     for d, sd, _img in todo:
         inputs += [os.path.join(W, 'prep', f'{d}_scaled.fits'), os.path.join(W, 'flow', f'{d}_scaled_flow.npy')]
-        v_img, _w = v_status(co, sd, freq_str)
+        v_img, _w = v_status(co, sd, freq_str, curve)
         bimg = co.beam_gate_image(lst, sc, d, sci=sd)
         inputs += [p for p in (v_img, bimg) if p]
         if co.HEADER_STANDARD == 'full':                 # WAVE2 OUTPUT: the V images the night's THERMNOI may be measured on
@@ -621,6 +623,7 @@ def admit_stage(cell, args, run, out, ran_now):
             for p in inputs:
                 u.add_input(p)
             ents = A.installed_reference(cell, cd)
+            curve = CI.v_master_curve(cd, sc)
 
             def fail(gate, why):
                 u.check(gate, False, detail=why[:400])
@@ -672,7 +675,7 @@ def admit_stage(cell, args, run, out, ran_now):
                                 pixel_factor=f'{factor:.9f}', guard_median=f'{med:.6f}', guard_median_source=med_src,
                                 build_stats_sha1=bs_sha1, commit=commit, utc=R.utcnow())
                     dests = {k: os.path.join(subd, f'{d}_{k[0]}_{k[1]}_{fl}.fits') for k in PRODUCTS}
-                    v_img, v_what = v_status(co, sd, freq_str)
+                    v_img, v_what = v_status(co, sd, freq_str, curve)
                     if v_img and fin_v is None:
                         v_img, v_what = None, 'no V master in the cell'
                     want = [k for k in PRODUCTS if k[0] == 'I' or v_img]
@@ -947,8 +950,9 @@ def plan_admit(cell, args, out, planned):
     lines.append(f'nights to admit: {[x[0] for x in todo] or "none (no input)"}; guard median {med} ({med_src})')
     sc = cell.split('_', 1)[1]
     has_v = any(e['stokes'] == 'V' and e['data'] is not None for e in ents)
+    curve = CI.v_master_curve(cd, sc)
     for d, sd, _img in todo:
-        v_img, v_what = v_status(co, sd, DS._freq(sc))
+        v_img, v_what = v_status(co, sd, DS._freq(sc), curve)
         if v_img and not has_v:
             v_img, v_what = None, 'no V master in the cell'
         lines.append(f'  {d}: subtracted/{d}_{{{"I,V" if v_img else "I"}}}_{{epoch,sub,clean}}_{sc}.fits [admitted_epoch]'

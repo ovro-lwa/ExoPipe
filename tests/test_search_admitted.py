@@ -221,9 +221,9 @@ def test_b02_units():
     kd = ('I', '05h', '78MHz', '2025-06-22')
     tw_q = RR.daytime_frames({kd: dusk}, quar={('05h', '2025-06-22'): {'78'}})
     tw_n = RR.daytime_frames({kd: dusk}, quar={})
-    check('daytime_frames: twilight refused in a band the solar audit quarantines that night, admitted elsewhere',
-          list(tw_q) == [('I', '2025-06-22')] and tw_q[('I', '2025-06-22')].startswith('twilight in a solar-audit QUARANTINE')
-          and tw_n == {}, (tw_q, tw_n))
+    check('daytime_frames: twilight refused in every band, with its own words in one the solar audit quarantines that night',
+          list(tw_q) == [('I', '2025-06-22')] == list(tw_n) and tw_q[('I', '2025-06-22')].startswith('twilight in a solar-audit QUARANTINE')
+          and tw_n[('I', '2025-06-22')].startswith('twilight: Sun -13.9 to -4.7 deg, the whole image'), (tw_q, tw_n))
     olda = os.environ.pop(RR.AUDIT_ENV, None)
     try:
         os.environ[RR.AUDIT_ENV] = CFG.search_tables.SOLAR_AUDIT          # the real audit, named as the step names it

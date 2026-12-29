@@ -265,7 +265,7 @@ for c, why in refused:
 FAKE_MEASURE = r'''#!/usr/bin/env python3
 """FAKE deep_forced_phot.py for tests/test_photometry.py: the production file layout (deep_forced_phot.py:197-333) with the
 PRODUCTION measure() function (extracted from the engine source) on synthetic frames and the engine's own lines of the elevation
-limit (those wraps/deep_phot_elevation.py replaces); targets, refusals and exclusions from fake_params.json; flags constant; radio positions 'template' at |S/N| >= 4."""
+limit and of the twilight refusal (those wraps/deep_phot_elevation.py replaces; no Sun here: the engine itself admits); targets, refusals and exclusions from fake_params.json; flags constant; radio positions 'template' at |S/N| >= 4."""
 import ast, csv, gzip, json, math, os, sys
 import numpy as np
 from astropy import units as u
@@ -286,6 +286,13 @@ MIN_EL = {'I': 20.0, 'V': 19.5}
 def elev(ra, dec, lst):
     ha = np.radians(lst - np.asarray(ra)); d = np.radians(np.asarray(dec))
     return np.degrees(np.arcsin(np.sin(d) * math.sin(LAT) + np.cos(d) * math.cos(LAT) * np.cos(ha)))
+
+
+def day_verdict(h):
+    el = np.array([-90.0])
+    if el.max() > 0:
+        return f'twilight in a solar-audit QUARANTINE band (Sun to {el.max():.1f} deg)'
+    return ''
 
 
 T_ra, T_dec = (np.array([t[i] for t in P['targets']]) for i in (2, 3))
@@ -313,9 +320,10 @@ for (lst, band) in mycells:
         S, date, path = r['stokes'], r['date'], r['path']
         why = ('excluded epoch (data_decisions)' if '%s_%s_%s' % (lst, band, date) in P['excluded'] else
                '3x per-Stokes noise gate' if (S == 'V' and date in badV) else '')
+        d, w, h = load(path)
+        why = why or ('DATE-OBS' in h and day_verdict(h))
         if why:
             FW.writerow([lst, band, date, S, path, 0, why, 0, 0]); continue
-        d, w, h = load(path)
         bmaj = float(h['BMAJ']); mjd = float(h['MJD-MID'])
         lstd = Time(mjd, format='mjd', scale='utc').sidereal_time('apparent', longitude=LOND * u.deg).deg
         nt = nc = 0
@@ -907,6 +915,31 @@ def test_deep_elevation_limit():
     bl = list(csv.DictReader(open(os.path.join(d, 'out', 'blank_000.csv')))) if r.returncode == 0 else []
     check('blank sky too: each of the 200 positions a frame samples holds a value, in a frame whose pixels below 18.5 deg hold none',
           [(x['stokes'], int(x['n'])) for x in bl] == [('I', 200), ('V', 200)], bl)
+    # the Sun limits (Gregg 2026-12-27): on 2025-01-12 the Sun passes -12 deg rising at 14:06 UTC
+    rows = []
+    for date, h0, h1 in (('2025-01-10', '12:30', '13:30'), ('2025-01-11', '13:30', '14:30'), ('2025-01-12', '14:15', '15:15')):
+        p = os.path.join(d, 'sun_%s.fits' % date)
+        with fits.open(os.path.join(d, 'frame_I.fits'), memmap=False) as f:
+            f[0].header['DATE-OBS'], f[0].header['DATE-END'] = '2025-01-12T%s:00' % h0, '2025-01-12T%s:00' % h1
+            f.writeto(p)
+        rows.append(['10h', '46MHz', date, 'I', p, os.path.join(d, 'pb_I.fits'), ''])
+    with open(fl, 'w', newline='') as f:
+        csv.writer(f).writerows([['lst', 'band', 'date', 'stokes', 'path', 'pb_path', 'thermnoi']] + rows)
+    got = {}
+    with patched(K, engine=lambda key, real=K.engine: eng if key == 'measure_deep' else real(key)):
+        for partly in ('refuse', 'admit'):
+            with patched(CFG.catalog_conform, SUN_HOUR_PARTLY_OUTSIDE=partly):
+                key, args = KD.measure_call([fl, 0, 1, os.path.join(d, 'sun_' + partly)])
+            r = subprocess.run([sys.executable, K.engine(key)] + [str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if r.returncode == 0:
+                with open(os.path.join(d, 'sun_' + partly, 'frames_000.csv'), newline='') as f:
+                    got[partly] = [(x['admitted'], x['reason']) for x in csv.DictReader(f)]
+    whole, part = (('0', 'twilight: Sun %s above the limits of -12 deg rising and -18 deg setting (Gregg 2026-12-27)' % x)
+                   for x in ('-10.3 to 0.6 deg, the whole image', '-18.8 to -7.5 deg, a part of the hour'))
+    check('an hour outside the Sun limits is refused in a band that no solar audit marks, with a reason the admission test knows; one '
+          'partly outside by the key catalog_conform.SUN_HOUR_PARTLY_OUTSIDE',
+          got == {'refuse': [('1', ''), part, whole], 'admit': [('1', ''), ('1', ''), whole]}
+          and any(re.match(x, whole[1]) for x in m.ADMISSION_REASONS['deep']), (got, r.stdout[-1500:]))
 
 
 def test_ports():
@@ -3526,7 +3559,8 @@ def test_in_place_whole_cells():
 FAKE_TIER = r'''#!/usr/bin/env python3
 """FAKE photometry_tier_cutouts_20261025.py for tests/test_photometry.py: the REAL tool's code (imported from its file) with its
 input roots DEEP / TROOT / SB pointed at the test's synthetic tree and p3s2_frames.master_path at the synthetic master
-(fake_params.json), then the tool's own __main__ logic (--root --tier --cells --workers) - its cell_job unchanged."""
+(fake_params.json), then the tool's own __main__ logic (--root --tier --cells --workers) - its cell_job unchanged. It has
+the real tool's one line assigning DEEP a literal, which wraps/tier_cutouts_run.py replaces."""
 import argparse, importlib.util, json, os, sys
 sys.path.insert(0, '/lustre/gh/main/clv15'); sys.path.insert(0, '/lustre/gh/main/exopipe_ops')
 P = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fake_params.json')))
@@ -3535,7 +3569,8 @@ if P.get('tier_samples'):       # tier_cut_samples: the writer's lists narrowed 
 spec = importlib.util.spec_from_file_location('ptc', P['tier_tool'])
 M = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(M)
-M.DEEP, M.TROOT, M.SB = P['deep_run'], P['tenmin_root'], P['tenmin_search']
+DEEP = ''
+M.DEEP, M.TROOT, M.SB = DEEP or P['deep_run'], P['tenmin_root'], P['tenmin_search']
 import p3s2_frames
 p3s2_frames.master_path = lambda lst, band, S: P['master'] if S == 'I' else None
 ap = argparse.ArgumentParser()
@@ -3611,6 +3646,38 @@ def tier_hwj_list():
         w.writeheader()
         w.writerows(src)
     return adhoc
+
+
+def same_planes(p, q):
+    """Two tier cutout files with the same pixels in every HDU (NaN equal to NaN) and the same tables, but for the column that
+    names each plane's source file."""
+    from astropy.io import fits
+
+    def content(h):
+        names = getattr(getattr(h.data, 'dtype', None), 'names', None)
+        return ({n: np.asarray(h.data[n]).tobytes() for n in names if n != 'source'} if names
+                else None if h.data is None else (h.data.shape, h.data.tobytes()))
+    with fits.open(p, memmap=False) as a, fits.open(q, memmap=False) as b:
+        return len(a) == len(b) and all(content(x) == content(y) for x, y in zip(a, b))
+
+
+def test_tier_cutouts_run_patch():
+    """wraps/tier_cutouts_run.py: the tool's literal line replaced, once; anything else refuses."""
+    from exopipe.phase3.lib.photometry.wraps import tier_cutouts_run as TW
+    src = "import os\nDEEP = '/a/b'         # links here\nd = '%s/x' % DEEP\n"
+    ns = {}
+    exec(TW.patch(src, "/w/it's"), ns)
+    bad = []
+    for s_ in (src.replace('DEEP =', 'DEPP ='), src + "DEEP = '/c'\n", src + "if d:\n    DEEP = 1\n", src.replace("'/a/b'", 'X')):
+        try:
+            TW.patch(s_, '/w')
+            bad.append(s_)
+        except TW.Refused:
+            pass
+    check('tier_cutouts_run: DEEP is the directory given; no literal line, two, or another assignment refuse',
+          ns['DEEP'] == "/w/it's" and ns['d'] == "/w/it's/x" and not bad, (ns.get('DEEP'), bad))
+    n = len(TW.LINE.findall(open(TIER_TOOL).read()))
+    check('... the present production tool has the line once', n == 1 and TW.patch(open(TIER_TOOL).read(), '/w'), n)
 
 
 def test_cutouts_tiers():
@@ -3937,13 +4004,36 @@ def tier_review_fixes(adhoc, root, tout, out):
         check('... the pointer a link to the tool\'s directory (the deep run before the conversion): planned '
               '(dry run, exit 0)', rc == 0 and 'C-MOVED' not in txt and 'WOULD REFUSE' not in txt
               and 'cutouts.deep.%s' % TIER_CELL in txt, txt[-600:])
+        # after the conversion: the pointer names a version and the literal's directory is gone, as the convert leaves it
+        deep, gone = cc.TIER_DEEP_RUN, os.path.join(TMP, 'cmoved', 'gone', name)
         point(VER)
-        with patched(cc, TIER_DEEP_RUN=os.path.join(TMP, 'cmoved', 'gone', name)):
+        with patched(cc, TIER_DEEP_RUN=gone):
+            check('the converted deep run: read from its work directory, and the tool given that directory',
+                  SC.tier_deep_run() == WORK and SC.tier_input_roots('deep') == [WORK] and SC.tier_deep_moved(WORK) is None
+                  and SC.tier_call(['--tier', 'deep'], WORK) == ('cutouts_tier_run', [K.engine('cutouts_tier'), WORK, '--tier', 'deep'])
+                  and SC.tier_call(['--tier', '10min']) == ('cutouts_tier', ['--tier', '10min']),
+                  (SC.tier_deep_run(), SC.tier_call(['--tier', 'deep'], WORK)))
             rc, txt = step(['photometry', '--stages', 'cutouts'] + common + ['--dry-run'])
-        check('C-MOVED: deep tier cutouts after the conversion (the pointer names a version, its writers read '
-              'R/work/<name>, the tool still names the old real directory, gone as the convert leaves it) refuse with '
-              'C-MOVED, not C-HOST (dry run, exit 2)',
-              rc == 2 and 'C-MOVED' in txt and WORK in txt and 'C-HOST' not in txt, txt[-600:])
+            check('... its work directory without the cell: refused, naming that directory (dry run, exit 2)',
+                  rc == 2 and 'C-CELLS' in txt and WORK in txt, txt[-600:])
+            os.rename(WORK, WORK + '.empty')
+            os.symlink(deep, WORK)                       # the synthetic residuals, where the convert moved them
+            conv = os.path.join(TMP, 'cmoved', 'genT')
+            rc, txt = step(['photometry', '--stages', 'cutouts'] + [x if x != root else conv for x in common] + ['--fresh'])
+            made = sorted(glob.glob(os.path.join(conv, 'HWJ', '64MHz', '*', '*_18h_deep_[IV].fits')))
+            rec = records(out).get('cutouts.deep.%s.HWJ' % TIER_CELL, {})
+            same = [os.path.basename(p) for p in made if not same_planes(p, p.replace(conv, root))]
+            check('... the tool\'s own cell_job through wraps/tier_cutouts_run.py on the work directory: done, the 4 cutouts '
+                  '(2 targets, Stokes I and V) of the plain run, pixel for pixel (%d here)' % len(made),
+                  rc == 0 and rec.get('status') == 'done' and len(made) == 4 and not same, (rc, rec.get('reason'), same, txt[-900:]))
+            os.unlink(WORK)
+            os.rename(WORK + '.empty', WORK)
+        with patched(cc, TIER_DEEP_RUN=gone):
+            point(deep)
+            rc, txt = step(['photometry', '--stages', 'cutouts'] + common + ['--dry-run'])
+            check('C-MOVED: the run\'s entry a plain link to another directory than the tool\'s literal refuses, not C-HOST '
+                  '(dry run, exit 2)', rc == 2 and 'C-MOVED' in txt and 'C-HOST' not in txt, txt[-600:])
+        point(VER)
         rc, txt = step(['photometry', '--tier', 'sublst', '--stages', 'cutouts'] + common[2:] + ['--dry-run'])
         check('... the 10-minute tier cutouts while the deep run is converted: planned (dry run, exit 0)',
               rc == 0 and 'C-MOVED' not in txt and 'WOULD REFUSE' not in txt
@@ -4259,6 +4349,7 @@ def main():
     test_engine_refusal_carry_on()
     test_cutouts_stamp()
     test_in_place_whole_cells()
+    test_tier_cutouts_run_patch()
     test_cutouts_tiers()
     test_sigterm_rollback()
     test_adhoc_and_selection(objs)

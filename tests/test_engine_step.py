@@ -13,6 +13,7 @@ No GPU and no real engine: the stand-in engine, or a few lines of Python in its 
 8. The GPU: free, locked, in use without its lock, missing. The real engine's command, environment and pinned checkouts.
 9. Loading: one job of a node at a time, the turn passed on when the engine has read its sets; memory free in every bank before.
 """
+import errno
 import fcntl
 import hashlib
 import json
@@ -24,11 +25,12 @@ import textwrap
 import threading
 import time
 
+import numpy as np
 import pytest
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_night_plan import DATE, LST, RUN, Site                                  # noqa: E402  (its small raw tree and plans)
+from test_night_plan import DATE, LST, RUN, Site, axis                                  # noqa: E402  (its small raw tree and plans)
 from exopipe.common import exclusions                                             # noqa: E402
 from exopipe.phase1 import engine_settings as ES, engine_step as EN               # noqa: E402
 from exopipe.phase3.config import CFG                                             # noqa: E402
@@ -67,11 +69,17 @@ class Bench(Site):
         monkeypatch.setattr(EN, 'MEMORY_BANKS', os.path.join(self.tmp, 'bank*'))
         self.banks(100, 100)
         monkeypatch.setattr(front, 'recorder_busy', lambda: (False, None))
+        self.priors = []                                                         # what the starting map was asked for
+        monkeypatch.setattr(EN.sky_prior, 'build', self.build_prior)
         self.source = os.path.join(self.tmp, 'archived', LST, DATE, 'Run_S', SB)
-        for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/c.fits', 'QA/q.json'):
+        for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/20261028_062634_41MHz-Clean-Snapshot-image.fits', 'QA/q.json'):
             os.makedirs(os.path.dirname(os.path.join(self.source, name)), exist_ok=True)
             with open(os.path.join(self.source, name), 'w') as f:
                 f.write(name * 100)
+
+    def build_prior(self, *a, log, sha256):
+        self.priors.append((a, sha256))
+        return dict(dict.fromkeys(('map', 'unit_K', 'sky'), np.ones((2, 2))), meta={'band': a[0]})
 
     def fake(self, code):
         """A few lines of Python in the stand-in's place; conf and manifest are its arguments, work its work folder"""
@@ -126,7 +134,7 @@ class Bench(Site):
     def left_on_the_node(self):
         return [n for root in (self.work, self.shm) if os.path.isdir(root) for n in os.listdir(root) if n not in ('.lock', '.loading', 'cupy_cache')]
 
-    def plain_archived_sets(self, n=3, flag_bytes=96):
+    def plain_archived_sets(self, n=4, flag_bytes=96):
         """n archived sets as folders with their real-time flags"""
         self.mp.setattr(ES, 'FLAGMETA_BYTES', 96)
         for p in self.sets(SB, n, channels=48):
@@ -155,8 +163,10 @@ def test_an_attempt_end_to_end(bench):
     assert rec['tables_after'] == {f'{s}.tab': EN.night_plan.table_sha256(bench.tables[s]) for s in ('bp', 'xy')}
     made = tree(os.path.join(out, LST, DATE, RUN, SB))
     prov = json.loads(made.pop('provenance.json'))
+    assert len(made.pop('QA/.v3_channels.jsonl').splitlines()) == 1                             # the stand-in's counts of its one set
+    assert set(json.loads(made.pop(f'QA/{SB}-summary.json'))) == {'products', 'recipe', 'qa', 'rejected'}        # the imager's record, the stand-in's own
     assert made == {k: v for k, v in tree(bench.source).items() if 'pbcorr' not in k}
-    assert prov['peel']['residual_guard'] is True and prov['peel']['guard_uvmask'] is True and prov['bad_antennas'] == '10,33'
+    assert prov['peel']['residual_guard'] is True and prov['peel']['guard_uvmask'] is True and prov['bad_antennas'] == '10,33,40'
     assert open(os.path.join(out, 'manifest.txt')).read().split() == files
     assert os.listdir(os.path.join(bench.images, LST, DATE, RUN, SB)) == ['ATTEMPT.json']      # the gate does the rest
     first = out
@@ -177,7 +187,7 @@ def test_the_configuration_is_the_plan_s(bench):
         old, new = (dict(leaves(yaml.safe_load(open(f'{d}/{name}.yaml')))) for d in (template, folder))
         assert [k for k in old if k in new and new[k] == old[k]] == []           # every value there is wrong on purpose
     assert (p['date'], p['lst_hours'], p['bands'], p['run_label'], p['output_root']) == (DATE, [1], [41], RUN, '/o')
-    assert (p['chanbin'], p['batch_size'], p['max_retries'], p['cal']['badants']) == (4, 300, 0, '10,33')
+    assert (p['chanbin'], p['batch_size'], p['max_retries'], p['cal']['badants']) == (4, 300, 0, '10,33,40')
     assert (p['cal']['bp'], p['cal']['xy']) == (bench.tables['bp'], bench.tables['xy'])
     want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
             'save_solutions': 'sky,rfi', 'ground_term_store': ''}
@@ -185,6 +195,54 @@ def test_the_configuration_is_the_plan_s(bench):
     assert p['peel_overrides'][18]['flag_zero'] is True
     assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
     assert json.load(open(f'{folder}/plan.json')) == plan
+    assert p['hour_imaging'] == {'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache',            # no starting map: no recipe
+                                                             'PYTHONPATH': f'{EN.HERE}/engine_sitecustomize:/ttcalx/python/ttcalx_imager/src'}}
+    s = yaml.safe_load(open(f'{folder}/subbands.yaml'))                # v2's grid for every subband, not the template's (it had 13 MHz at 0.037 deg)
+    assert {f'{b}MHz': (s['tiers'][t]['pixels'], s['tiers'][t]['scale']) for b, t in s['bands'].items()} == EN.GRID
+    assert len(EN.GRID) == 16 and EN.GRID['13MHz'] == EN.GRID['18MHz'] == (1507, 0.0767)
+
+
+def test_the_starting_map_is_made_and_handed_over(bench):
+    """From the plan's files, for the imager's own grid, field center and frequency; the engine finds it in its work folder"""
+    files = bench.sets(SB, 300)
+    bench.plan((SB,))
+    assert bench.run() == 0
+    (band, npix, scale, ra, dec, freq, first, last, maps, model), sums = bench.priors[0]
+    assert len(bench.priors) == 1 and (band, npix, scale, ra, maps, model) == (SB, 2358, 0.049, 22.5, ES.SKY_MAPS, ES.SKY_MODEL)
+    assert abs(dec - 37.2158492) < 1e-6 and abs(freq - axis(SB, 192)[0].mean()) < 1
+    assert [t.replace('-', '').replace(':', '').replace('T', '_') for t in (first, last)] == [os.path.basename(f)[:15] for f in (files[0], files[-1])]
+    assert sums == {n: hashlib.sha256(n.encode()).hexdigest() for n in ['41-AB-053-clean-map-v4-auto-astrom.fits', *EN.sky_prior.MODEL_FILES]}
+    out, rec = bench.attempt()
+    with open(f'{out}/config/pipeline.yaml') as f:
+        args = yaml.safe_load(f)['hour_imaging']['extra_args']
+    assert args == ['--recipe-prior', os.path.join(bench.work, rec['attempt_id'], 'prior.npz')] and not os.path.exists(args[1])
+
+
+def test_a_subband_without_a_sky_map_is_imaged_without_the_recipe(bench):
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    bench.change_plan(lambda p: p.update(sky_prior=None))
+    assert bench.run() == 0 and bench.priors == []
+    with open(f'{bench.attempt()[0]}/config/pipeline.yaml') as f:
+        assert yaml.safe_load(f)['hour_imaging']['extra_args'] == []
+
+
+def test_no_engine_without_the_starting_map(bench, monkeypatch):
+    """A map that cannot be used refuses the band-hour before any set is copied; one that changed after the plan, too"""
+    bench.plain_archived_sets()
+    bench.plan((SB,))
+
+    def refuse(*a, **k):
+        raise EN.sky_prior.Refused('blank pixels')
+    with monkeypatch.context() as m:
+        m.setattr(EN.sky_prior, 'build', refuse)
+        m.setattr(EN, 'stage_sets', None)
+        assert bench.run() == REFUSED
+    assert 'no starting map for the imager: blank pixels' in bench.archive('REFUSED.json')['reason'] and bench.left_on_the_node() == []
+    with open(bench.maps['lfsm_components.dat'], 'a') as f:
+        f.write('.')
+    assert bench.run() == REFUSED
+    assert 'lfsm_components.dat changed after the plan' in bench.archive('REFUSED.json')['reason']
 
 
 def test_the_turned_antennas_reach_the_configuration(bench):
@@ -198,12 +256,12 @@ def test_the_turned_antennas_reach_the_configuration(bench):
         assert yaml.safe_load(open(f'{folder}/pipeline.yaml'))['imaging'] == ({'v_exclude_antennas': numbers} if numbers else {})
 
 
-@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut'])
+@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut', 'sets deleted'])
 def test_refused_before_the_engine_starts(bench, case):
     if case == 'flags cut':
         bench.plain_archived_sets(flag_bytes=95)
     else:
-        bench.sets(SB, 300)
+        files = bench.sets(SB, 300)
     if case == 'one name':
         other = os.path.join(bench.tmp, 'other', 'bp.tab')
         shutil.copytree(bench.tables['xy'], other)
@@ -218,14 +276,45 @@ def test_refused_before_the_engine_starts(bench, case):
         bench.change_plan(lambda p: p['engine']['peel'].pop('flag_zero'))
     elif case == 'no antennas':
         bench.change_plan(lambda p: p['antennas'].update(bad_correlator_numbers=[]))
+    elif case == 'sets deleted':                                                 # the recorders' folder keeps them for a day
+        for f in files[:2]:
+            os.remove(f)
     bench.fake('raise SystemExit("must not start")')
     assert bench.run() == REFUSED
     said = {'table changed': 'changed after the plan', 'one name': 'same name', 'switch on': 'ground_term is switched on',
             'zeros not flagged': 'flag_zero is not on in the plan',
-            'no antennas': 'no bad antenna', 'flags cut': 'do not have 96 bytes'}[case]
+            'no antennas': 'no bad antenna', 'flags cut': 'do not have 96 bytes',
+            'sets deleted': '2 of the 300 raw sets of the plan are not there any more, first '}[case]
     rec = bench.archive('REFUSED.json')
     assert said in rec['reason'] and rec['attempt_id'] == bench.archive('ATTEMPT.json')['attempt_id'] and rec['exit_code'] == REFUSED
     assert 'exit_status' not in (bench.attempt()[1] or {})
+
+
+@pytest.mark.parametrize('what', ['EIO', 'ESHUTDOWN', 'EACCES', 'ENOTCONN', 'flags', 'root'])
+def test_raw_data_that_cannot_be_read_are_a_wait_not_a_refusal(bench, monkeypatch, what):
+    """Lustre answers with an error, or is not mounted: the sets may be there. (Deleted ones: 'sets deleted' above)"""
+    if what == 'flags':
+        bench.plain_archived_sets()
+    files = bench.sets(SB, 300) if what != 'flags' else []
+    bench.plan((SB,))
+    sets = json.load(open(os.path.join(os.path.dirname(bench.night()), f'{SB}.json')))['sets']['files']
+    raw, stat = os.path.abspath(os.path.join(sets[0], *['..'] * 4)), os.stat
+    assert os.path.relpath(sets[0], raw).split(os.sep)[0] == SB
+    if what == 'root':
+        os.rename(raw, raw + '_away')
+    else:
+        bad = EN.night_plan.flagmeta_path(sets[1]) if what == 'flags' else sets[1]
+
+        def broken(path, *a, **k):
+            if path == bad:
+                raise OSError(getattr(errno, what if what != 'flags' else 'EIO'), 'broken', path)
+            return stat(path, *a, **k)
+        monkeypatch.setattr(os, 'stat', broken)
+    bench.fake('raise SystemExit("must not start")')
+    status = bench.run()
+    monkeypatch.undo() if what != 'root' else None
+    assert status == os.EX_TEMPFAIL and bench.archive('REFUSED.json') is None
+    assert 'cannot be read' in bench.attempt()[1]['error'] and bench.attempt()[1]['error'].startswith('NodeBusy: ')
 
 
 def test_the_engine_s_own_failure_is_no_success(bench):
@@ -335,14 +424,14 @@ def test_plain_sets_are_staged_by_checked_copy(bench, monkeypatch):
     for f in map(EN.night_plan.flagmeta_path, files):                            # the real-time flags beside their set
         with open(f, 'rb') as h:
             want[os.path.basename(f)] = h.read()
-    assert len(files) == 3 and len(want) == 9 and tree(copy) == want
+    assert len(files) == 4 and len(want) == 12 and tree(copy) == want
     copies = [p for p in dropped if p.startswith(os.path.realpath(bench.work))]
-    assert len(dropped) == 18 and len(copies) == 9 and set(copies) <= set(synced)              # neither copy nor original is kept
+    assert len(dropped) == 24 and len(copies) == 12 and set(copies) <= set(synced)              # neither copy nor original is kept
     listed = open(os.path.join(bench.attempt()[0], 'engine.log')).read().split()
     assert [os.path.basename(p) for p in listed] == [os.path.basename(f) for f in files] and all(p.startswith(bench.work) for p in listed)
     usage = shutil.disk_usage(bench.tmp)
     monkeypatch.setattr(shutil, 'disk_usage', lambda p: usage._replace(free=10))
-    assert bench.run() == 1 and 'GB needed for 3 sets' in bench.attempt()[1]['error']
+    assert bench.run() == 1 and 'GB needed for 4 sets' in bench.attempt()[1]['error']
 
 
 def test_folders_of_killed_attempts_are_removed(bench):
@@ -382,6 +471,7 @@ def test_a_copied_plan_folder_starts_nothing(bench):
 
 
 def test_a_refusal_that_cannot_be_recorded_is_a_failure(bench, monkeypatch):
+    os.makedirs(bench.raw, exist_ok=True)
     bench.plan((SB,))                                                            # no sets: the subband is refused in the plan
     assert bench.run() == REFUSED
     write = exclusions.write_refusal_record
@@ -508,8 +598,8 @@ def staged(monkeypatch):
 @pytest.mark.parametrize('case, why', [
     ('another job loads', 'other jobs of this node were loading raw data'),
     ('packets were lost', 'must wait on this recording node: packets lost'),
-    ('little memory', 'less than 4 GiB free'),
-    ('little memory after the GPU', 'less than 4 GiB free'),
+    ('little memory', 'less than 4 GiB free for 0 s; free at the end, GiB per bank: 100.00, 3.90'),
+    ('little memory after the GPU', 'free at the end, GiB per bank: 3.90, 100.00'),
     ('no bank', 'names no memory bank')])
 def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch, staged, case, why):
     bench.sets(SB, 300)
@@ -517,6 +607,7 @@ def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch,
     monkeypatch.setattr(ES, 'LOADING_WAIT_S', 0)
     monkeypatch.setattr(ES, 'MEMORY_WAIT_S', 0)
     with open(os.path.join(bench.shm, '.loading'), 'w') as other, monkeypatch.context() as m:
+        m.setattr(front, 'recorder_busy', lambda: (False, ''))                   # recorders, and they lost nothing
         if case == 'another job loads':
             fcntl.flock(other, fcntl.LOCK_EX)
         elif case == 'little memory':
@@ -533,7 +624,7 @@ def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch,
         assert not os.path.exists(os.path.join(out, 'engine.log')) and bench.archive('REFUSED.json') is None
         assert why in rec['error']
         assert len(staged) == (case == 'little memory after the GPU')            # staging is loading too
-    bench.banks(4, 4)
+    bench.banks(3.9, 100)                                                        # a node without recorders does not wait for memory
     assert bench.run() == 0
 
 
@@ -547,7 +638,8 @@ def test_only_one_job_of_a_node_has_the_turn(bench, monkeypatch):
             pass
 
 
-def test_a_job_waits_for_its_turn_and_then_for_memory(bench, staged):
+def test_a_job_waits_for_its_turn_and_then_for_memory(bench, monkeypatch, staged):
+    monkeypatch.setattr(front, 'recorder_busy', lambda: (False, ''))
     bench.sets(SB, 300)
     bench.plan((SB,))
     bench.banks(100, 1)
@@ -598,7 +690,9 @@ def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch, tmp_path):
     env = dict(x.split('=', 1) for x in lines[1:] if '=' in x)
     assert env['GSI_ALLOWED_LUSTRE_WRITE_ROOT'] == out and env['GSI_TASKSET_CPUS'] == ','.join(map(str, sorted(os.sched_getaffinity(0))))
     assert env['PYTHONPATH'] == os.path.join(EN.HERE, 'engine_sitecustomize') and env['CUDA_DEVICE_ORDER'] == 'PCI_BUS_ID'
-    assert yaml.safe_load(open(f'{out}/config/pipeline.yaml'))['env']['ttcalx'] == repos['ttcalx']
+    conf = yaml.safe_load(open(f'{out}/config/pipeline.yaml'))
+    assert conf['env']['ttcalx'] == repos['ttcalx'] and conf['hour_imaging']['env']['PYTHONPATH'].split(':') == [
+        env['PYTHONPATH'], repos['ttcalx'] + '/python/ttcalx_imager/src']            # the safe copies and the pinned imager
     with open(os.path.join(repos['ttcalx'], 'a.jl'), 'w') as f:
         f.write('changed')
     assert bench.run(*both, source=False) == REFUSED and 'with changed files' in bench.archive('REFUSED.json')['reason']

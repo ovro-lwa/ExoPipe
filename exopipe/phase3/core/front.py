@@ -5,16 +5,18 @@ WHERE IT STANDS (plan/ORCHESTRATION_DESIGN_20261117.md section 5): production CP
 v2 path for test hours and reruns, off by default (front.ENABLED False). A production night's hour takes ORCA's Phase 1
 output and enters here at the wideband step (`drive add --phase1-root <root>`: stages wb, p2, p2out).
 
-WHICH HOURS. An hour added (`drive add`, `drive tick --epochs`) while front.ENABLED is True runs the front end from Phase 1,
-decided at its first start and kept in its record (h['front']); an hour added with --phase1-root runs it from the wideband
-step whatever front.ENABLED says; an hour found by discovery never does (its Phase 2 has ended).
+WHICH HOURS. An hour added (`drive add`, `drive tick --epochs`; or by the driver itself, core/new_hours.py: an hour that the array has
+just recorded) while front.ENABLED is True runs the front end from Phase 1, decided at its first start and kept in its record
+(h['front']); an hour added with --phase1-root runs it from the wideband step whatever front.ENABLED says; an hour
+found by discovery never does (its Phase 2 has ended).
 
 THE ROOTS (one rule, roots()): Phase 1 writes under the Phase 1 root (in the refactor window its copies of the Jupiter-flagged
 integrations too, under <Phase 1 test root>/front.JUPITER_TEST_SUBDIR); Phase 2 reads Phase 1 there and writes only under the
 /fast work root of its node, as production's; the copy-out writes the Phase 2 root, which the hour's Phase 3 chain reads. The
 production roots (paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT; the Jupiter copies where production puts them)
 after the cutover (paths.PRODUCTION_WRITES), the test roots (paths.PHASE1_TEST_ROOT, PHASE2_TEST_ROOT,
-front.PHASE2_WORK_TEST_ROOT) in the refactor window. Phase 1 reads its raw input under paths.RAW_ROOT. The roots are resolved
+front.PHASE2_WORK_TEST_ROOT) in the refactor window. Phase 1 reads its raw input where new_hours.raw_root says (the recorders' own
+place for a new hour, the archive for an older one). The roots are resolved
 once, at the hour's first start, written into its spec and passed to every program of the hour in the environment
 (exopipe/common/phase_roots), with Phase 1's models and settings (front.PHASE1_SETTINGS); the hour's Phase 3 chain then reads
 them as its paths.PHASE1_ROOT / PHASE2_ROOT (chain_forward). In the refactor window a root that is, holds or lies under a
@@ -57,7 +59,7 @@ OUTCOMES (run_stage: the stage's CONTENT decides with its exit code):
     missing_subbands.csv, wideband_not_formed.csv, and its report QA/wideband_email_deferred.json: no email was sent),
     refused_subbands.csv names exactly the refused subbands, missing_subbands.csv holds only its header (a cell listed in
     front.ALLOW_INCOMPLETE_CELLS_FILE: any), and wideband_not_formed.csv names only bands with a refused member (a listed
-    cell: or a missing one; exclusions.wideband_bands_not_formed); 'refused' on exit 3 with no subband done (every member refused:
+    cell: or a missing one; exclusions.wideband_bands_not_formed) and products that the imager's recipe refused for a member; 'refused' on exit 3 with no subband done (every member refused:
     post_process_science.stop_if_every_subband_refused); exit 3 with a subband done, or anything else: an error.
   plan (GPU route): 'done' when the exit is 0 and its night_plan.json names exactly the hour's subbands, at least one planned;
     'refused' on exit 3 with a night_plan.json that plans none of them (its reasons are the hour's); anything else: an error.
@@ -75,9 +77,10 @@ root>/front/<epoch>/plan/<attempt>, since a plan is never rewritten. A subband j
 on that plan and the engine gate, judged as above by the same records in the archive; a subband that the plan leaves out writes
 its own refusal there. Each of these jobs goes to one node (--nodelist) of the site's pool NODE_POOLS[front.GPU_POOL]: the one
 with the fewest live GPU jobs of all hours, never more than the pool's number (gpu_node); when all are full the stage waits for
-the next pass. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
-read), or no free GPU or no turn to load raw data (exit 75), ends 'waiting', is submitted again uncounted, and its node is left
-alone for front.GPU_PAUSE_S.
+the next pass. One that is pending on a node that Slurm reports down or drained is cancelled and submitted again, uncounted, to
+another. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
+read), or no free GPU, no turn to load raw data or raw data that the file system does not give (exit 75; the plan also: the last), ends
+'waiting', is submitted again uncounted, and its node is left alone for front.GPU_PAUSE_S. After every front.WAITS_ALARM waits of one stage in a row the driver writes an ALARM with the reason.
 Refused at the first start besides the gates above: no pool, a pool's node without its GPUs in the site file (GPU_PCI_BUS), no
 engine named (front.ENGINE_FLAGS). `drive retry` with a subband not done plans the hour again.
 
@@ -85,7 +88,8 @@ EACH PASS (advance, an hour in state 'front'): a stage with no record (or requeu
 turn has come. A stage whose job ended without done or refused (error, interrupted, or a 'running' record with no live job:
 killed) is resubmitted, one failure counted per ended attempt (a Slurm TIMEOUT is named; the time limit stays
 front.RESOURCES'). A job that wrote no record is waited for while sacct lists no end for it, counted once sacct shows it
-started (it died at launch), and resubmitted uncounted when it never started (cancelled or lost while pending). After
+started (it died at launch), and resubmitted uncounted when it never started (cancelled or lost while pending). A job that Slurm
+preempts is requeued by Slurm itself (sbatch --requeue): it stays live under its number and runs again, uncounted. After
 driver.RETRY failures a stage is given up, and once no stage job of the hour is live the hour ends 'failed'. Every subband
 stage refused: the hour ends 'refused' (the wideband step and Phase 2 never run). A refused wideband step ends the hour
 'refused'. The copy-out done: the front end is done, and the hour goes back to 'waiting' with its Phase 2 run (phase2_run) to
@@ -98,6 +102,12 @@ Phase 1 run holds no image, the front end starts afresh with it (a new spec and 
 kept in <driver root>/front/<epoch>.superseded_<UTC>); else refused, nothing runs. So does `drive retry` of an hour of the GPU
 route when another calibration record counts for it than its spec's; once Phase 1 has made something, it goes on with its own record,
 and the subbands not done are refused if that one's table no longer holds for them (night_plan.check_inputs).
+
+`drive retry` AND THE RAW DATA. While no subband is done, the hour's raw data are looked for anew: in the recorders' folder or, once they
+are deleted there, in the archive (new_hours.raw_root). Once one is done the hour keeps its folder; when that was the recorders' and it is
+deleted, its refused subbands stay refused. A new hour that has finished with refused subbands is run again by `drive retry` with those
+subbands, the wideband step, Phase 2 and a new Phase 3 chain while their raw data can still be had (lost_subbands); else, as an hour of
+`drive add` always, only its chain steps that did not end done run again.
 """
 import json
 import os
@@ -106,9 +116,11 @@ import signal
 import subprocess
 import sys
 import time
+import types
 
 KINDS = ('plan', 'phase1', 'wideband', 'phase2', 'copyout')
-NO_RECORD = 'no calibration record of its night'
+NO_RECORD = 'no calibration record of its night that counts for it'
+OFF = 'front.ENABLED is False'                        # a new hour (source 'raw') that has not started waits while it is
 ROUTES = ('cpu', 'gpu')
 ENDED = ('done', 'refused')
 SPEC = 'spec.json'
@@ -207,18 +219,24 @@ def phase1_run_dir(spec):
     return os.path.join(spec['roots']['phase1'], spec['lst'], spec['date'], spec['run_label'])
 
 
+ALLOW_KEY = 'front:epoch'                             # the front end's key in paths.PRODUCTION_WRITES_ALLOWED (not entered yet)
+
+
 def roots():
-    """{'phase1', 'phase2', 'phase2_work', 'jupiter', 'raw'}: the roots of a new front-end hour (and of discovery while the
-    front end is enabled) - THE ROOT RULE, its only place. After the cutover (paths.PRODUCTION_WRITES): paths.PHASE1_ROOT,
-    PHASE2_ROOT, front.PHASE2_WORK_ROOT, and jupiter None (Phase 1's own: jupiter_flag_qa.JOVIAN_ROOT, where the Jovian chain
-    reads); in the refactor window: paths.PHASE1_TEST_ROOT, PHASE2_TEST_ROOT, front.PHASE2_WORK_TEST_ROOT and
-    <PHASE1_TEST_ROOT>/<front.JUPITER_TEST_SUBDIR>. The raw root paths.RAW_ROOT either way. (Not a config.Derived key: a
-    derived key must change with each of its inputs, and the root not selected does not change it.)"""
+    """{'phase1', 'phase2', 'phase2_work', 'jupiter'}: the roots of a new front-end hour (and of discovery while the
+    front end is enabled) - THE ROOT RULE, its only place. After the cutover (paths.PRODUCTION_WRITES) and before it once ALLOW_KEY
+    is entered: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT and front.JUPITER_ROOT (Phase 1's own,
+    jupiter_flag_qa.JOVIAN_ROOT, where the Jovian chain reads; None after the cutover); else, in the refactor window:
+    paths.PHASE1_TEST_ROOT, PHASE2_TEST_ROOT, front.PHASE2_WORK_TEST_ROOT and <PHASE1_TEST_ROOT>/<front.JUPITER_TEST_SUBDIR>.
+    The raw root is the hour's own (new_hours.raw_root). (Not a config.Derived key: a derived key must change with
+    each of its inputs, and the root not selected does not change it.)"""
     p, fr = _cfg().paths, _cfg().front
-    prod = bool(p.PRODUCTION_WRITES)
+    keyed = ALLOW_KEY in (p.PRODUCTION_WRITES_ALLOWED or {})
+    prod = bool(p.PRODUCTION_WRITES or keyed)
     return {'phase1': p.PHASE1_ROOT if prod else p.PHASE1_TEST_ROOT, 'phase2': p.PHASE2_ROOT if prod else p.PHASE2_TEST_ROOT,
             'phase2_work': fr.PHASE2_WORK_ROOT if prod else fr.PHASE2_WORK_TEST_ROOT,
-            'jupiter': None if prod else os.path.join(p.PHASE1_TEST_ROOT, fr.JUPITER_TEST_SUBDIR), 'raw': p.RAW_ROOT}
+            'jupiter': (None if p.PRODUCTION_WRITES else fr.JUPITER_ROOT if keyed
+                        else os.path.join(p.PHASE1_TEST_ROOT, fr.JUPITER_TEST_SUBDIR))}
 
 
 WRITE_ROOTS = ('phase1', 'phase2', 'phase2_work', 'jupiter')
@@ -233,16 +251,17 @@ def production_roots():
 
 def root_refusal(rts):
     """Why the roots must not be written, or None: in the refactor window (paths.PRODUCTION_WRITES False) a write root
-    (WRITE_ROOTS, those set) that is, holds or lies under a production_roots() entry."""
+    (WRITE_ROOTS, those set) that is, holds or lies under a production_roots() entry and is not opened to ALLOW_KEY."""
     if _cfg().paths.PRODUCTION_WRITES:
         return None
     for name in WRITE_ROOTS:
-        if not rts.get(name):
+        if not rts.get(name) or _cfg().writes_allowed(ALLOW_KEY, rts[name]):
             continue
         for r in production_roots():
             if _under(rts[name], r) or _under(r, rts[name]):
                 return (f'refactor window (paths.PRODUCTION_WRITES False): the {name} root {rts[name]} is or overlaps the '
-                        f'production root {r} (a write root of the window must be a test root)')
+                        f'production root {r} (a write root of the window must be a test root, or one that '
+                        f'paths.PRODUCTION_WRITES_ALLOWED opens to {ALLOW_KEY!r})')
     return None
 
 
@@ -252,11 +271,11 @@ def root_refusal(rts):
 
 def wanted(h):
     """Does the hour run (or go on with) its front end before its Phase 3 chain? Decided at its first start (front.ENABLED,
-    or an hour added with --phase1-root; never an hour found by discovery) and kept in its record."""
+    or an hour added with --phase1-root, or a new hour of new_hours.py; never an hour found by discovery) and kept in its record."""
     f = h.get('front')
     if f is not None:
         return f.get('outcome') != 'done'
-    return ((bool(_cfg().front.ENABLED) or bool(h.get('phase1_root'))) and not h.get('job')
+    return ((bool(_cfg().front.ENABLED) or bool(h.get('phase1_root')) or h.get('source') == 'raw') and not h.get('job')
             and h.get('source') != 'discovered')
 
 
@@ -340,10 +359,21 @@ def _config_refusal(rts, subbands, lst, date, entry, no_table):
     return why, allow and not why
 
 
-def gpu_pool():
-    """[(host, jobs at a time)] of the GPU jobs: the site file's NODE_POOLS[front.GPU_POOL]; [] when it names none."""
-    name = _cfg().front.GPU_POOL
+def gpu_pool(name=None):
+    """[(host, jobs at a time)] of the GPU jobs: the site file's NODE_POOLS[name], of front.GPU_POOL unless told otherwise; [] when it
+    names none."""
+    name = name or _cfg().front.GPU_POOL
     return _drv()._runner().parse_nodes(name) if (_cfg().site.NODE_POOLS or {}).get(name) else []
+
+
+def not_ended(h):
+    """How many subbands of the hour, whose front end has started, have not ended."""
+    return sum(1 for sb in h['front'].get('subbands') or () if h['front']['stages'].get(f'p1.{sb}') not in ENDED)
+
+
+def open_subbands(hours):
+    """How many subbands of the hours under way on the GPU route have not ended."""
+    return sum(not_ended(h) for h in hours.values() if h.get('state') == 'front' and on_gpu(h.get('front') or {}))
 
 
 def no_room(hours):
@@ -353,10 +383,8 @@ def no_room(hours):
     fr = _cfg().front
     if fr.PHASE1_ROUTE != 'gpu':
         return None
-    open_sbs = sum(1 for h in hours.values() if h.get('state') == 'front' and on_gpu(h.get('front') or {})
-                   for sb in h['front']['subbands'] if h['front']['stages'].get(f'p1.{sb}') not in ENDED)
     need = fr.ENGINE_SUBBAND_BYTES * len(fr.SUBBANDS or hour_subbands('gpu'))
-    ok, text, _, codes = space.check([roots()['phase1']], need_bytes=need, booked_bytes=fr.ENGINE_SUBBAND_BYTES * open_sbs)
+    ok, text, _, codes = space.check([roots()['phase1']], need_bytes=need, booked_bytes=fr.ENGINE_SUBBAND_BYTES * open_subbands(hours))
     return None if ok else space.refusal_text(text, codes)
 
 
@@ -376,22 +404,25 @@ def gpu_refusal():
 
 def calibration(lst, date):
     """(the calibration record that counts for the hour, night_plan.calibration_record; its turned antennas; why there is none that can
-    be used). (None, None, None): the calibration has written no record of the hour's night yet."""
+    be used). (None, None, None): the calibration has written no record of the hour's night yet, or not its last (calibrations.py)."""
     import datetime
     from exopipe.common import exclusions as ex
     from exopipe.phase1 import night_plan
+    from exopipe.phase3.core import calibrations
     folder = _cfg().front.CAL_RECORDS
     if not folder:
         return None, None, 'front.CAL_RECORDS names no folder: the calibration record of the hour\'s night cannot be read'
-    start = datetime.datetime.utcfromtimestamp(ex.lst_hour_starts(lst, date)[0])
+    begin = ex.lst_hour_starts(lst, date)[0]
+    start, night = datetime.datetime.utcfromtimestamp(begin), calibrations.night_of(begin)
     first = night_plan.record_of_night(folder, start)
-    if not os.path.exists(night_plan.night_records(first)[0]):
+    if calibrations.waits(night, begin + ex.SIDEREAL_HOUR_UTC_S) or not os.path.exists(night_plan.night_records(first)[0]):
         return None, None, None
     try:
         cal = night_plan.calibration_record(first, start, start + datetime.timedelta(seconds=ex.SIDEREAL_HOUR_UTC_S))
         return cal, night_plan.turned_antennas(cal)['correlator_numbers'], None
     except ex.SubbandRefusal as e:
-        return None, None, str(e)
+        wait = isinstance(e, night_plan.NoTableYet) and calibrations.more_to_come(night)
+        return None, None, None if wait else str(e)
 
 
 def cpu_refusal(lst, date):
@@ -414,6 +445,7 @@ def external_run(root, lst, date):
 
 
 def new_spec(h, rts, subbands, entry, run_label, bp_table, allow, cal_record=None):
+    from exopipe.phase1 import engine_settings
     cfg = _cfg()
     fr = cfg.front
     r = _drv()._runner()
@@ -430,7 +462,8 @@ def new_spec(h, rts, subbands, entry, run_label, bp_table, allow, cal_record=Non
             'site_file': os.environ.get('EXOPIPE3_SITE', ''),
             'plan': {'program': list(fr.PLAN_PROGRAM), 'flags': list(fr.PLAN_FLAGS)} if gpu else None,
             'phase1': ({'program': list(program), 'flags': list(flags), 'bp_table': bp_table, 'cal_record': cal_record,
-                        'xy_table': os.path.abspath(fr.XY_TABLE), 'settings': json.loads(json.dumps(fr.PHASE1_SETTINGS))}
+                        'xy_table': os.path.abspath(fr.XY_TABLE), 'xy_from': 'record' if engine_settings.XY_CURVE_TABLES else 'fixed',
+                        'settings': json.loads(json.dumps(fr.PHASE1_SETTINGS))}
                        if entry == 'phase1' else None),
             'wideband': {'program': list(fr.WIDEBAND_PROGRAM), 'flags': list(fr.WIDEBAND_FLAGS)},
             'phase2': {'program': list(fr.PHASE2_PROGRAM), 'flags': p2_flags}}
@@ -439,7 +472,8 @@ def new_spec(h, rts, subbands, entry, run_label, bp_table, allow, cal_record=Non
 def start(ps, hours, h):
     """The hour's front end starts (or, after `drive retry`, goes on): its spec is written at the first start, it enters
     state 'front' (a window place of its tier) and its stages are submitted (advance). True when it started or ended (a gate
-    refused it); False when it must wait (the reason recorded: no partition, no room for its Phase 1)."""
+    refused it); False when it must wait (the reason recorded: no partition, no room for its Phase 1, its last sets)."""
+    from exopipe.phase3.core import new_hours
     drv = _drv()
     epoch = h['epoch']
     part = ps.partition_of(h['tier'])
@@ -455,22 +489,26 @@ def start(ps, hours, h):
         run_label, bp, record, no_table = None, h.get('bp_table') or '', None, None
         why = no_room(hours) if entry == 'phase1' else None
         why = why and f'no room for its Phase 1: {why}'
+        if h.get('source') == 'raw' and not cfg.front.ENABLED:
+            why = OFF
         if entry == 'phase1' and cfg.front.PHASE1_ROUTE == 'gpu':
             h.pop('bp_table', None)
             cal, _, no_table = calibration(lst, date)
             if cal:
                 bp, record = cal['record']['table'], cal['path']
-            elif not no_table:                                  # nothing else is needed from the hours before it: they go on
+            elif not no_table and why != OFF:                   # nothing else is needed from the hours before it: they go on
                 why = f'{NO_RECORD} in {cfg.front.CAL_RECORDS}'
         elif entry == 'phase1':
             no_table = table_refusal(lst, date, bp)
+        if entry == 'phase1' and not why and new_hours.raw_root(epoch) == cfg.paths.RAW_BUFFER_ROOT:
+            why = new_hours.incomplete(epoch)
         if why:
             if h.get('waiting_reason') != why:
                 ps.out(f'{epoch} waits: {why}')
                 ps.changed.add(epoch)
             h['waiting_reason'] = why
             return False
-        rts = roots()
+        rts = dict(roots(), raw=new_hours.set_raw_root(h))
         if entry == 'wideband':
             rts.update(phase1=h['phase1_root'], jupiter=None)           # no Phase 1 runs: no Jupiter copies
             subbands = list(cfg.instrument.ALL_SUBBANDS)
@@ -535,6 +573,11 @@ def _last_submission(h, key):
     subs = [x for x in h.get('submissions') or [] if x.get('kind') == 'front' and x.get('step') == key
             and not x.get('superseded')]                        # a job of a spec given up for another table (retry)
     return subs[-1] if subs else None
+
+
+def _attempt(rec):
+    """The name under which the driver counts the failure of the attempt that wrote this stage record"""
+    return f'{rec.get("slurm_job")}|{rec.get("started")}'
 
 
 def _started(acct):
@@ -609,7 +652,7 @@ def _plan(ps, h, recs, live, keys):
             sub.append((k, f'waited ({rec.get("host")}: {rec.get("reason")})'))
         elif s in ('error', 'interrupted', 'running'):
             what = s if s != 'running' else 'without recording an end (killed)'
-            failed(k, f'{rec.get("slurm_job")}|{rec.get("started")}',
+            failed(k, _attempt(rec),
                    f'stage {k} ended {what}' + (f': {rec["reason"]}' if rec.get('reason') else ''))
         else:
             sub.append((k, 'first submission'))
@@ -620,22 +663,59 @@ def _ts(text):
     return _drv()._ts(text)
 
 
-def gpu_node(ps):
-    """(host, None): where the next GPU job goes, the node of the pool with the fewest live GPU jobs of all hours (the first of
-    equals); or (None, why it must wait)."""
+def _why_sent_away(sb_dir, spec, sb, t0):
+    """Why engine_step.py ended with exit 75: the error in this attempt's own record (no turn to load, no free GPU, too little free
+    memory, with its numbers); without that record what the exit status means"""
+    from exopipe.common import exclusions as ex
+    from exopipe.phase1 import engine_step
+    lst, date = spec['epoch'].split('_')
+    att = (_rjson(os.path.join(sb_dir, ex.ATTEMPT_RECORD), {}) or {}).get('attempt_id')
+    run = os.path.join(engine_step.attempts_folder(spec['roots']['phase1'], lst, date, spec['run_label'], sb), str(att), engine_step.RUN_RECORD)
+    error = (_rjson(run, {}) or {}).get('error') if att and (_mtime(run) or 0) >= t0 else None
+    return f'{_drv()._host()}: {error.split(": ", 1)[-1]}' if error else \
+        f'{_drv()._host()} had no free GPU or no turn to load raw data (the job\'s log says which)'
+
+
+def left_alone(ps):
+    """The nodes that sent a job away as busy within the last front.GPU_PAUSE_S"""
+    from exopipe.phase3.core import calibrations
+    sent = [(h.get('front') or {}).get('waited', {}) for h in ps.hours.values()] + [calibrations.waited()]
+    return {host for x in sent for host, t in x.items() if time.time() - _ts(t) < _cfg().front.GPU_PAUSE_S}
+
+
+def cpu_exclude(ps):
+    """(nodes, None): where a stage without a GPU must not run (sbatch --exclude): every node of Slurm outside front.CPU_POOL ('' = none)
+    and those left alone (left_alone); or (None, why it must wait)."""
+    pool, alone = _cfg().front.CPU_POOL, left_alone(ps)
+    if not pool and not alone:
+        return [], None
+    every = ps.all_nodes()
+    if every is None:
+        return None, 'sinfo failed'
+    use = every & {host for host, _ in gpu_pool(pool)} if pool else every
+    if not use - alone:
+        return None, (f'{", ".join(sorted(use))} had no room within the last {_cfg().front.GPU_PAUSE_S:.0f} s' if use else
+                      f'the site file names no node (NODE_POOLS[{pool!r}])')
+    return sorted(every - (use - alone)), None
+
+
+def gpu_node(ps, pool=None):
+    """(host, None): where the next GPU job goes, the node of the pool (front.GPU_POOL unless told otherwise) with the fewest live
+    GPU jobs of all hours and calibrations (the first of equals); or (None, why it must wait)."""
+    from exopipe.phase3.core import calibrations
     fr, fronts = _cfg().front, [h for h in ps.hours.values() if h.get('front')]
     if ps.gpu_jobs is None:
         ps.gpu_jobs = {}
-        for x in (x for h in fronts for x in h.get('submissions') or [] if x.get('gpu') and x['jobid'] in ps.live):
-            ps.gpu_jobs[x['node']] = ps.gpu_jobs.get(x['node'], 0) + 1
-    left_alone = {host for h in fronts for host, t in h['front'].get('waited', {}).items()
-                  if time.time() - _ts(t) < fr.GPU_PAUSE_S}
+        for x in calibrations.jobs() + [x for h in fronts for x in h.get('submissions') or [] if x.get('gpu')]:
+            if x['jobid'] in ps.live:
+                ps.gpu_jobs[x['node']] = ps.gpu_jobs.get(x['node'], 0) + 1
+    alone = left_alone(ps)
     why, free = [], []
-    for i, (host, most) in enumerate(gpu_pool()):
+    for i, (host, most) in enumerate(gpu_pool(pool)):
         n = ps.gpu_jobs.get(host, 0)
         if n >= most:
             why.append(f'{host} has {n} of {most} jobs')
-        elif host in left_alone:
+        elif host in alone:
             why.append(f'{host} was busy within the last {fr.GPU_PAUSE_S:.0f} s')
         elif not _drv()._usable(ps, host):
             why.append(f'{host} is {ps.node_state(host)}')
@@ -643,7 +723,7 @@ def gpu_node(ps):
             free.append((n, i, host))
     if free:
         return min(free)[2], None
-    return None, '; '.join(why) or f'the site file names no node (NODE_POOLS[{fr.GPU_POOL!r}])'
+    return None, '; '.join(why) or f'the site file names no node (NODE_POOLS[{pool or fr.GPU_POOL!r}])'
 
 
 def submit_stage(ps, h, spec, key, why):
@@ -657,7 +737,14 @@ def submit_stage(ps, h, spec, key, why):
     part = ps.partition_of(h['tier'])
     kind = resource_kind(spec, key)
     res = dict(cfg.front.RESOURCES[kind])
-    node = None
+    node, exclude = None, None
+    lic = (cfg.front.LICENSES or {}).get(kind, cfg.driver.LICENSES) or None
+    wait = drv.license_wait(ps, lic)
+    if not wait and kind not in ('engine', 'copyout'):
+        exclude, wait = cpu_exclude(ps)
+    if wait:
+        ps.out(f'  {epoch} front stage {key}: waits: {wait}')
+        return False
     if kind == 'engine':
         node, busy = gpu_node(ps)
         if not node:
@@ -671,9 +758,9 @@ def submit_stage(ps, h, spec, key, why):
     argv = [sys.executable, '-m', 'exopipe.phase3', 'drive', 'front-stage', epoch, key, '--cores', 'none',
             '--set', f'runner.JOBS_ROOT={r.jobs_root()}'] + list(ps.forward)
     cmd = drv.shell_command(spec['pkg_root'], spec.get('site_file'), argv, cpus=res['cpus'])
-    lic = (cfg.front.LICENSES or {}).get(kind, cfg.driver.LICENSES) or None
     kw = dict(name=job_name(epoch, key), partition=part, time_limit=res['time'], mem=res['mem'], cpus=res['cpus'],
-              output=log_path(epoch, key), chdir=spec['pkg_root'], nodelist=node, dependency='singleton', licenses=lic)
+              output=log_path(epoch, key), chdir=spec['pkg_root'], nodelist=node, exclude=exclude, dependency='singleton',
+              licenses=drv.slurm_licenses(lic))
     ps.act(f'SUBMIT {epoch} front stage {key} ({kind}; partition {part}' + (f'; node {node}' if node else '')
            + (f'; licenses {lic}' if lic else '') + f'): {why}')
     if ps.dry:
@@ -689,7 +776,8 @@ def submit_stage(ps, h, spec, key, why):
         ps.out(f'  sbatch of {epoch} front stage {key} refused: {e}')
         return False
     h['submissions'].append({'kind': 'front', 'step': key, 'jobid': jid, 'submitted': _now(), 'why': why,
-                             'partition': part, 'node': node, 'acct': None})
+                             'partition': part, 'node': node, 'licenses': lic, 'acct': None})
+    ps.submitted.add(jid)
     if kind == 'engine':
         h['submissions'][-1]['gpu'] = True
         ps.gpu_jobs[node] = ps.gpu_jobs.get(node, 0) + 1
@@ -716,14 +804,22 @@ def advance(ps, h, spec=None):
     keys = stage_keys(spec)
     recs = {k: stage_record(epoch, k) for k in keys}
     live = live_jobs(ps, epoch, spec)
+    _leave_node(ps, h, recs, live)
     if not ps.dry:
         f['stages'] = {k: recs[k].get('status') for k in keys if recs[k]}
-        for x in h['submissions']:                  # the nodes that sent a job away as busy, and when (gpu_node)
-            rec = recs.get(x.get('step')) if x.get('gpu') else None
-            if rec and rec.get('status') == 'waiting' and str(rec.get('slurm_job')) == str(x['jobid']):
-                waited = f.setdefault('waited', {})
-                waited[x['node']] = max(waited.get(x['node'], ''), rec['finished'])
+        for x in h['submissions']:                  # the nodes that sent a job away as busy, and when (left_alone)
+            rec = recs.get(x.get('step')) or {}
+            if rec.get('status') == 'waiting' and str(rec.get('slurm_job')) == str(x['jobid']):
+                waited, node = f.setdefault('waited', {}), x['node'] or rec['host']
+                waited[node] = max(waited.get(node, ''), rec['finished'])
                 ps.changed.add(epoch)
+                sent = f.setdefault('sent_away', {}).setdefault(x['step'], [])
+                if x['jobid'] not in sent:
+                    sent.append(x['jobid'])
+                    if len(sent) % _cfg().front.WAITS_ALARM == 0:
+                        ps.out(f'ALARM {epoch}: {x["step"]} was sent away {len(sent)} times in a row, last by {node}: {rec.get("reason")}')
+        for k in [k for k in f.get('sent_away', {}) if (recs.get(k) or {}).get('status') in ENDED + ('error', 'interrupted')]:
+            del f['sent_away'][k]                   # it ran: counted again from the start
     if 'plan' in keys and not _one(ps, h, spec, recs, live, 'plan'):
         return
     p1 = [k for k in keys if kind_of(k) == 'phase1']
@@ -747,6 +843,21 @@ def advance(ps, h, spec=None):
         return
     if all(_one(ps, h, spec, recs, live, key) for key in ('wb', 'p2', 'p2out')):
         done(ps, h, recs['p2out'])
+
+
+def _leave_node(ps, h, recs, live):
+    """GPU jobs that are pending on a node that Slurm cannot use would wait there for ever: they are cancelled, and _plan submits them
+    again, to another node (gpu_node), without counting a failure. (A copy-out waits: Phase 2's run lies on that node.)"""
+    for k, jobs in list(live.items()):
+        last = _last_submission(h, k) or {}
+        node, ids = last.get('node'), [jid for jid, _, _ in jobs]
+        if not last.get('gpu') or any(state != 'PENDING' for _, state, _ in jobs) or _drv()._usable(ps, node):
+            continue
+        _drv()._cancel(ps, h, ids, f'{k} is pending on {node}, which Slurm reports {ps.node_state(node)}')
+        if not ps.dry:
+            del live[k]
+            if str(recs[k].get('slurm_job')) in ids:         # it had run there and was requeued: that was no failure either
+                h['front']['counted'][k] = _attempt(recs[k])
 
 
 def _one(ps, h, spec, recs, live, key):
@@ -776,6 +887,11 @@ def done(ps, h, rec):
            f'waits for its start')
     if ps.dry:
         return
+    if h.get('source') == 'raw' and f.get('refused'):
+        until = f' (until {h["raw_until"]})' if h.get('raw_until') else ''
+        ps.out(f'ALARM new hour {h["epoch"]} goes on without {len(f["refused"])} of its {len(f["subbands"])} subbands; `drive retry` runs them '
+               f'again once the hour has finished, while their raw data are there{until}: '
+               + '; '.join(f'{sb}: {why}' for sb, why in sorted(f['refused'].items())))
     f.update(outcome='done', finished=_now())
     h.update(state='waiting', phase2_run=rec.get('run_dir'), booking={}, waiting_reason=None,
              why_next='front end done')
@@ -792,12 +908,39 @@ def end(ps, h, outcome, why):
     if not ps.dry:
         h['front'].update(outcome=outcome, reason=why, finished=_now())
         drv._note(h, f'front end {outcome}: {why}')
+    if h.get('source') == 'raw':
+        ps.out(f'ALARM new hour {h["epoch"]} {outcome}: {why}')
     ps.changed.add(h['epoch'])
     drv.finish(ps, h, why)
 
 
+def raw_gone(epoch, spec):
+    """Does the hour's Phase 1 read from the recorders' folder, and are its raw data deleted there?"""
+    from exopipe.phase3.core import new_hours
+    root = _cfg().paths.RAW_BUFFER_ROOT
+    return spec['roots'].get('raw') == root and new_hours.raw_root(epoch) != root
+
+
+def stay_refused(ps, epoch, spec):
+    """The refused subband stages that `drive retry` leaves as they are, since their raw data are gone; says so"""
+    keys = [k for k in stage_keys(spec) if kind_of(k) == 'phase1' and stage_record(epoch, k).get('status') == 'refused']
+    if not keys or not raw_gone(epoch, spec):
+        return []
+    ps.out(f'{epoch}: {", ".join(keys)} stay refused: the raw data in {spec["roots"]["raw"]} are deleted')
+    return keys
+
+
+def lost_subbands(ps, h):
+    """The refused subbands of a new hour that has finished, which `drive retry` runs again: none once their raw data are gone."""
+    spec = _rjson(spec_path(h['epoch'])) if h.get('source') == 'raw' else None
+    if not spec or stay_refused(ps, h['epoch'], spec):
+        return []
+    return [sb for sb in spec['subbands'] if stage_record(h['epoch'], f'p1.{sb}').get('status') == 'refused']
+
+
 def retry(ps, hours, h, bp_table=None):
-    """`drive retry` of an hour that ended before its Phase 3 chain started (no runner job): every front stage not done runs
+    """`drive retry` of an hour that has no runner job (it ended before its Phase 3 chain started; or driver.retry_hour took the job
+    from it, since refused subbands run again): every front stage not done runs
     again (on the GPU route the plan too when a subband does), and every later stage when a subband, the wideband step or Phase 2
     runs again; a copy-out not done runs Phase 2 again too (its /fast run may be gone); its failure counts are reset. An hour
     refused before its spec was written starts afresh, with bp_table (`drive retry --bp-table`) as its bandpass table when given.
@@ -837,8 +980,17 @@ def retry(ps, hours, h, bp_table=None):
     if spec:
         keys = stage_keys(spec)
         recs = {k: stage_record(epoch, k) for k in keys}
-        again = [k for k in keys if recs[k].get('status') != 'done']
-        if any(kind_of(k) == 'phase1' for k in again):
+        if spec.get('entry', 'phase1') == 'phase1' and not any(kind_of(k) == 'phase1' and recs[k].get('status') == 'done' for k in keys):
+            from exopipe.phase3.core import new_hours
+            root = new_hours.set_raw_root(h)
+            if root != spec['roots'].get('raw'):
+                ps.act(f'{epoch}: no subband is done, and its raw data are now looked for in {root} (before: {spec["roots"].get("raw")})')
+                spec['roots']['raw'] = root
+                if not ps.dry:
+                    _wjson(spec_path(epoch), spec)
+        stay = stay_refused(ps, epoch, spec)
+        again = [k for k in keys if recs[k].get('status') != 'done' and k not in stay]
+        if any(kind_of(k) == 'phase1' for k in again) and not raw_gone(epoch, spec):
             again += ['plan']                               # what it refused or left out may be possible now
         if any(kind_of(k) == 'phase1' for k in again) or 'wb' in again:
             again = list(dict.fromkeys(again + ['wb', 'p2', 'p2out']))
@@ -849,7 +1001,7 @@ def retry(ps, hours, h, bp_table=None):
         ps.out(f'{epoch}: --bp-table {bp_table} does not apply: it enters at the wideband step (--phase1-root)')
     elif bp_table:
         h['bp_table'] = bp_table
-    ps.act(f'RETRY {epoch}: ended {h.get("outcome")} before its Phase 3 chain; '
+    ps.act(f'RETRY {epoch}: ended {h.get("outcome")}{"" if h.get("jobs_previous") else " before its Phase 3 chain"}; '
            + (f'front stages {", ".join(again)} run again' if again else
               ('its front end starts afresh' + (f' with the bandpass table {h["bp_table"]}' if h.get('bp_table') else '')
                if f and f.get('outcome') != 'done' else 'its Phase 3 chain starts')))
@@ -868,8 +1020,10 @@ def retry(ps, hours, h, bp_table=None):
         for x in h.get('submissions') or []:       # the old spec's jobs are not attempts of the new one (_last_submission)
             if x.get('kind') == 'front':
                 x['superseded'] = True
-    elif f and f.get('outcome') != 'done':
+    elif f and (again or f.get('outcome') != 'done'):
         f.update(failures={}, counted={}, given_up={}, outcome=None, reason=None)
+        f['stages'] = {k: s for k, s in (f.get('stages') or {}).items() if k not in again}
+    h.pop('late_alarm', None)
     h.update(state='waiting', failures={}, fin_failures=0, outcome=None, booking={}, waiting_reason=None,
              why_next='retry requested (drive retry)')
     drv._note(h, 'retry requested')
@@ -1023,12 +1177,17 @@ def _command(spec, key, t0):
         out = os.path.join(hour_dir(spec['epoch']), 'plan', str(attempt))
         night = os.path.join(out, lst, date, spec['run_label'], 'night_plan.json')
         argv += ['--date', date, '--lst', lst, '--run_label', spec['run_label'], '--cal_record', p1['cal_record'], '--xy_table',
-                 p1['xy_table'], '--out', out, '--subbands'] + list(spec['subbands']) + list(spec['plan']['flags'])
+                 p1['xy_table'], '--xy_from', p1.get('xy_from', 'fixed'), '--out', out, '--work_root', _cfg().front.ENGINE_WORK_ROOT,
+                 '--subbands'] + list(spec['subbands']) + list(spec['plan']['flags'])
 
         def check(rc):
+            if rc == os.EX_TEMPFAIL:
+                said = (_rjson(os.path.join(os.path.dirname(night), 'waiting.json'), {}) or {}).get('reason')
+                return 'waiting', said or f'exit {rc}: the raw data cannot be read', {}
             if rc not in (0, ex.REFUSED_EXIT_CODE):
                 return 'error', f'exit {rc}', {}
-            rows = (_rjson(night, {}) or {}).get('subbands') or {}
+            rec = _rjson(night, {}) or {}
+            rows, xy = rec.get('subbands') or {}, rec.get('xy_calibration') or {}
             planned = sorted(sb for sb, r in rows.items() if r.get('status') == 'planned')
             if set(rows) != set(spec['subbands']) or bool(planned) != (rc == 0):
                 return 'error', (f'exit {rc}, but {night} plans {planned or "nothing"} and names '
@@ -1038,6 +1197,8 @@ def _command(spec, key, t0):
                 if r.get('status') != 'planned':
                     left.setdefault(f'{r.get("status")}: {r.get("reason")}', []).append(sb)
             why = '; '.join(f'{", ".join(sbs)} {text}' for text, sbs in left.items())
+            if planned and xy.get('switched_on') and xy.get('curve') == 'fixed':
+                why += ('; ' if why else '') + f'fixed X-Y table, no leakage correction: {xy.get("reason")}'
             return ('done' if planned else 'refused'), why or None, {'night': night, 'planned': planned}
         return argv, env, check
     if kind == 'phase1':
@@ -1056,12 +1217,12 @@ def _command(spec, key, t0):
             env['CASA_USE_NO_LOCKING'] = '1'                                    # as pipeline_controller's worker wrap
             env['CASALOGFILE'] = os.path.join(log_dir, 'casa_pipeline_init.log')
         prev = stage_record(spec['epoch'], key)              # the job's record is written after this: the previous attempt's
-        attempt = int(prev.get('attempt', 0)) + 1 - int(prev.get('retry_base', 0))   # the attempt since the last drive retry
+        attempt = int(prev.get('attempt', 0)) + 1 - _not_counted(prev)      # the attempt since the last drive retry
         last = int(_cfg().driver.RETRY) + 1
 
         def check(rc):
             if rc == os.EX_TEMPFAIL and on_gpu(spec):
-                return 'waiting', f'{_drv()._host()} had no free GPU or no turn to load raw data (the job\'s log says which)', {}
+                return 'waiting', _why_sent_away(sb_dir, spec, sb, t0), {}
             if rc == ex.REFUSED_EXIT_CODE:
                 t = _mtime(os.path.join(sb_dir, ex.REFUSAL_RECORD))
                 why = ex.phase1_refusal(sb_dir)
@@ -1112,12 +1273,14 @@ def _command(spec, key, t0):
                 return 'error', (f'exit 0 but QA/missing_subbands.csv names {missing} missing (only its header is '
                                  f'accepted: the cell is not listed in front.ALLOW_INCOMPLETE_CELLS_FILE)'), {}
             may = ex.wideband_bands_not_formed(set(refused) | set(missing or ()))
-            bands = sorted(set(_csv_subbands(recs['wideband_not_formed.csv']) or ()))
-            extra = [b for b in bands if b not in may]
+            rows = [r[:2] for r in _csv_rows(recs['wideband_not_formed.csv']) or ()]
+            products = [f'{b} {product}' for b, product in rows if b not in may and _recipe_refused(run_dir, b, product)]
+            extra = sorted({b for b, product in rows if b not in may and f'{b} {product}' not in products})
             if extra:
                 return 'error', (f'exit 0 but QA/wideband_not_formed.csv names {extra} not formed, though none of their '
                                  f'members was refused' + (' or missing' if allow else '')), {}
-            return 'done', None, {'run_dir': run_dir, 'bands_not_formed': bands}
+            return 'done', None, {'run_dir': run_dir, 'bands_not_formed': sorted({b for b, _ in rows if b in may}),
+                                  'products_not_formed': products}
         return argv, env, check
     env.update(_cfg().front.PHASE2_ENV)
     label = 'Science_' + time.strftime('%Y%m%d_%H%M%S', time.gmtime())
@@ -1146,15 +1309,31 @@ def _command(spec, key, t0):
     return argv, env, check
 
 
-def _csv_subbands(path):
-    """Sorted first-column values (subbands, or bands) of a night record (header line skipped); None when unreadable."""
+def _csv_rows(path):
+    """The rows of a night record that name something (header line skipped); None when unreadable."""
     import csv
     try:
         with open(path, newline='') as f:
-            rows = list(csv.reader(f))
+            return [r for r in list(csv.reader(f))[1:] if r and r[0]]
     except OSError:
         return None
-    return sorted(r[0] for r in rows[1:] if r and r[0])
+
+
+def _csv_subbands(path):
+    """Sorted first-column values (subbands, or bands) of a night record; None when unreadable."""
+    rows = _csv_rows(path)
+    return rows if rows is None else sorted(r[0] for r in rows)
+
+
+def _recipe_refused(run_dir, band, product):
+    """Can the band's product ('I deep NoTaper Robust-0') not be formed because the imager's recipe refused that image of a member, by
+    the records of the engine gate? Such a subband is done: its other images are good."""
+    from exopipe.common import exclusions as ex
+    name = product.replace(' deep ', ' Deep ').replace(' ', '-')
+
+    def has(sb):
+        return name not in ((_rjson(os.path.join(run_dir, sb, ex.COMPLETED_RECORD), {}) or {}).get('recipe_refused') or {})
+    return bool(ex.wideband_gaps(band, [sb for sb in ex.wideband_members(band) if has(sb)]))
 
 
 def _prerequisite(spec, key):
@@ -1177,26 +1356,43 @@ def _prerequisite(spec, key):
     return None
 
 
-def recorder_busy():
-    """(must wait, why): may heavy work start on this node now? On a node where a data recorder runs (it holds cores,
-    runner.FREE_CORES_CMD) front.RECORDER_IDLE_CMD decides: exit 0 yes, 1 not now, any other status raises. A test that does not
-    answer in time (a heavily loaded node) means: wait."""
-    from exopipe.phase3.core.env import parse_cores
+def _ask_node(cmd):
+    return subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                          timeout=_cfg().front.RECORDER_ASK_S)
 
-    def ask(cmd):
-        return subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-                              timeout=_cfg().front.RECORDER_ASK_S)
+
+def has_recorder():
+    """Does a data recorder run on this node: does it hold cores (runner.FREE_CORES_CMD)? Unreadable means yes."""
+    from exopipe.phase3.core.env import parse_cores
+    free = _ask_node(_cfg().runner.FREE_CORES_CMD)
+    return not (free.returncode == 0 and set(range(os.cpu_count())) <= parse_cores(free.stdout))
+
+
+def recorder_busy():
+    """(must wait, why): may heavy work start on this node now? On a node with a data recorder front.RECORDER_IDLE_CMD decides:
+    exit 0 yes, 1 not now, any other status raises. A test that does not answer in time (a heavily loaded node) means: wait."""
     try:
-        free = ask(_cfg().runner.FREE_CORES_CMD)
-        if free.returncode == 0 and set(range(os.cpu_count())) <= parse_cores(free.stdout):
+        if not has_recorder():
             return False, None
-        r = ask(_cfg().front.RECORDER_IDLE_CMD)
+        r = _ask_node(_cfg().front.RECORDER_IDLE_CMD)
     except subprocess.TimeoutExpired as e:
         return True, f'no answer within {e.timeout:g} s from {e.cmd}'
     said = (r.stdout or r.stderr).strip()[-300:]
     if r.returncode not in (0, 1):
         raise RuntimeError(f'front.RECORDER_IDLE_CMD ended with status {r.returncode}: {said}')
     return r.returncode == 1, said
+
+
+def no_work_room(spec, kind):
+    """Why the node's own disk has no room for the files that a stage writes while it runs (front.WORK_BYTES), or None"""
+    from exopipe.phase3.core import space
+    fr = _cfg().front
+    need = (fr.WORK_BYTES or {}).get(kind)
+    if not need:
+        return None
+    ok, text, _, codes = space.local(fr.ENGINE_WORK_ROOT if kind == 'engine' else spec['roots']['phase2_work'],
+                                     types.SimpleNamespace(LOCAL_MIN_FREE_BYTES=fr.WORK_FLOOR_BYTES), need_bytes=need)
+    return None if ok else space.refusal_text(text, codes)
 
 
 def _term_class():
@@ -1213,6 +1409,13 @@ def _term_class():
                 except ProcessLookupError:
                     pass
     return _GroupTerm
+
+
+def _not_counted(prev):
+    """How many attempts of the stage do not count when it judges a refusal of kind 'error': those before the last `drive retry`
+    (retry_base), and the last one if Slurm itself ended this job and started it again (preempted, or its node failed)"""
+    requeued = prev.get('status') in ('running', 'interrupted') and prev.get('slurm_job') and prev['slurm_job'] == os.environ.get('SLURM_JOB_ID')
+    return int(prev.get('retry_base', 0)) + bool(requeued)
 
 
 def run_stage(epoch, key):
@@ -1236,8 +1439,8 @@ def run_stage(epoch, key):
              'slurm_restart': int(os.environ.get('SLURM_RESTART_COUNT') or 0)}
     if prev.get('status'):
         entry['previous_status'] = prev.get('status') if prev.get('status') != 'queued' else prev.get('previous_status')
-    if prev.get('retry_base'):
-        entry['retry_base'] = prev['retry_base']        # the attempts before the last `drive retry` (a kind-'error' refusal)
+    if _not_counted(prev):
+        entry['retry_base'] = _not_counted(prev)
 
     def close(status, rc, reason, extra=None):
         entry.update(status=status, rc=rc, finished=_now())
@@ -1253,7 +1456,11 @@ def run_stage(epoch, key):
     why = _prerequisite(spec, key)
     if why:
         return close('error', None, f'not run: {why}')
-    if resource_kind(spec, key) == 'engine':        # before the cores: a node that does not answer is a wait, not a failure
+    kind = resource_kind(spec, key)
+    why = no_work_room(spec, kind)
+    if why:
+        return close('waiting', None, f'no room for its files on this node: {why}')
+    if kind == 'engine':                            # before the cores: a node that does not answer is a wait, not a failure
         try:
             wait, said = recorder_busy()
         except Exception as e:                      # noqa: BLE001 - recorded, not lost
@@ -1264,6 +1471,10 @@ def run_stage(epoch, key):
     if cores is None:
         return close('error', None, f'placement: {why}')
     from exopipe.phase3.core.env import parse_cores
+    least = (_cfg().front.MIN_CORES or {}).get(kind, 1)
+    if len(parse_cores(cores)) < least:
+        return close('waiting', None, f'the job may use the cores {cores} (the others are the data recorder\'s) and needs {least} '
+                                      '(front.MIN_CORES)')
     try:
         argv, env, check = _command(spec, key, t0)
     except Exception as e:                          # noqa: BLE001 - a stage that cannot be built is recorded, not lost

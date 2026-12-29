@@ -1428,7 +1428,7 @@ SWITCH_FORMS = {
     'catalog:deep:rejudge': ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state'],
     'forced:deep:rejudge': ['forced', '--tier', 'deep', '--run', 'P3S5'],
     'catalog:deep:union': ['catalog', '--tier', 'deep', '--run', 'P3S5', '--from', 'union'],
-    'pages:deep:rebuild': ['pages', '--tier', 'deep', '--run', 'P3S5'],
+    'pages:deep:rebuild': ['pages', '--tier', 'deep', '--run', 'P3S5', '--deep-parent-dir', 'pass'],
     'serve:deep:switch': ['serve', '--tier', 'deep', '--run', 'P3S5'],
     'serve:deep:switch-to': ['serve', '--tier', 'deep', '--run', 'P3S5', '--switch-to', '20261222T120000Z'],
     'serve:deep:restore-pages': ['serve', '--tier', 'deep', '--run', 'P3S5', '--stages', 'restore-pages'],
@@ -1470,7 +1470,9 @@ def test_the_deep_switch_keys():
     for extra in (['--stages', 'publish'], ['--from', 'hub'], ['--until', 'publish'], ['--no-hub'], ['--port-offset', '1'],
                   ['--retire-plan', '/x/p.csv']):
         assert backfill_key_of(serve + extra) is None and backfill_key_of(back + extra) is None, extra
-    for a in (['catalog', '--tier', 'deep', '--run', 'P3S5'],                             # the grouping state not built new
+    for a in (['pages', '--tier', 'deep', '--run', 'P3S5'],                               # no parent snapshot: refused in pages
+              ['pages', '--tier', 'deep', '--run', 'P3S5', '--deep-parent-dir', '/x/parents'],     # another snapshot
+              ['catalog', '--tier', 'deep', '--run', 'P3S5'],                             # the grouping state not built new
               ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state', '--from', 'union'],
               ['catalog', '--tier', 'deep', '--run', 'P3S5', '--from', 'conform'],
               ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state', '--omit-lst-dir', '09h=/x'],

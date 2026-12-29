@@ -45,7 +45,8 @@ The non-member mark: production's residual carries no card of its own for it. Th
 the Master's weights record, which does not weight the night. No card is invented here.
 
 Failure modes (exit 2 = refused, the gate named in the record; nothing is written by a refused unit):
-  N-1  the night is excluded for the subband in data_decisions.csv, or the two exclusion readers disagree (G-M01).
+  N-1  the night is excluded for the subband in data_decisions.csv, or Phase 2 refused the subband, or the two exclusion
+       readers disagree (G-M01).
   N-2  no done admit record of the night under this run root (the stack stage has not run), or its plan files changed.
   N-3  a stack job of the night's plan is not complete by the evidence (G-S05: record not done, or no completion line).
   N-4  the night's stack is incomplete on disk: no admission record, the admission record and the window files disagree
@@ -87,12 +88,14 @@ import glob
 import os
 import re
 
+from exopipe.common import xy_curve
 from exopipe.phase3.core import record
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.masters import tier_sublst as TS
 
 STAGE = 'nonmember'
 PRODUCT_CLASS = 'sublst_nonmember_residual'
+OTHER_CURVE = 'N-14 other X-Y calibration'       # gate of a Stokes V window that is not subtracted (common/xy_curve.py)
 BATCH_STAGE = 'masters --tier sublst --stages loo'      # writes the window Masters and the member (leave-one-out) residuals
 STACK_STAGE = 'frames --tier sublst --stages stack'     # writes a night's window stacks (admit + stack)
 STACK_EVIDENCE = ('record', 'log')
@@ -156,11 +159,11 @@ def master_member(root, lst, sb, night):
 
 def member_unless_excluded(root, lst, sb, night):
     """master_member of a subband night that is not excluded; [] for an excluded one, whose own refusal (N-1 / T-1 / the
-    stack's) comes first. Excluded = the 10-minute tier's own reader (core.exclusions.for_tier('sublst')), as the tree and
+    stack's) comes first. Excluded = the 10-minute tier's own reader (core.exclusions.admission('sublst')), as the tree and
     wideband stages read it; the two-readers check G-M01 stays with the stages that run it. The one entry of every
     per-hour 10-minute stage (Gregg 2026-11-13). An unreadable weights record raises Refusal (_weights_of)."""
     from exopipe.phase3.core import exclusions
-    if exclusions.for_tier('sublst').is_excluded(lst, sb, night):
+    if exclusions.admission('sublst').is_excluded(lst, sb, night):
         return []
     return master_member(root, lst, sb, night)
 
@@ -470,6 +473,14 @@ def flux_scale(header):
 # assessment of one unit (read only: the plan of a dry run and the gates of a real run)
 # =====================================================================================================================
 
+def phase2_curve(lst, sb, night):
+    """The X-Y calibration named by the night's one-hour Stokes V image of Phase 2; None without such an image."""
+    from exopipe.phase3.core import inputs as I
+    sci = I.latest_science_dir(lst, night)
+    p = I.stokes_v_image(sci, sb[:-3]) if sci else None
+    return xy_curve.of_file(p) if p else None
+
+
 def assess(run, root, lst, cell, sb, stokes, how, ex):
     """Everything one unit needs to know before it writes, without writing: {'refuse': the unit's refusal or None,
     'items': [{'S', 'k', 'stack', 'master', 'weights', 'resid', 'n_weighted', 'refuse', 'gate'}] one per window stack of the
@@ -485,7 +496,8 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                          + f' - run `{STACK_STAGE} --epochs {cell}` first (with --fresh --supersede TAG over earlier '
                            f'products); no residual is written from a partial stack')
         return out
-    member, bad_master, bad_scale, bad_time = [], [], [], []
+    member, bad_master, bad_scale, bad_time, bad_curve = [], [], [], [], []
+    p2 = phase2_curve(lst, sb, night) if 'V' in windows else None
     for S in sorted(windows):
         mdir = os.path.join(root, f'{lst}_masters', sb, S)
         if not glob.glob(os.path.join(mdir, f'sublst_master_{lst}_{sb}_{S}_w[0-9].fits')):
@@ -523,6 +535,17 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
             if bad:
                 bad_master.append(f'{os.path.basename(mp)}: ' + '; '.join(bad))
                 continue
+            if S == 'V':
+                own, of_master = xy_curve.of(sh), xy_curve.of(mh)
+                if p2 not in (None, own):
+                    bad_curve.append(f'{os.path.basename(w)} {own!r}, the one-hour image {p2!r}')
+                    continue
+                if own != of_master:
+                    item['gate'] = OTHER_CURVE
+                    item['refuse'] = (f'N-14: w{k} Stokes V was made with X-Y calibration {own!r}, the installed window Master with '
+                                      f'{of_master!r} (their leakage of Stokes I differs): no residual until the window has a Master '
+                                      f'of {own!r}')
+                    continue
             try:
                 fs, fm = flux_scale(sh), flux_scale(mh)
             except RuntimeError as e:                         # FLUXBAKE without FLUXCORR (flux_correction.pixel_factor)
@@ -554,6 +577,9 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                          f'stack\'s pixels do not carry the flux correction: '
                          + '; '.join(bad_scale[:4]) + ' (one flux scale per window, Gregg 2026-10-07; production refuses the '
                                                       'window, clv15/phase3_sublst_loo.py:123-125)')
+    elif bad_curve:
+        out['refuse'] = (f'N-14: {cell} {sb}: Stokes V stack(s) that do not name the X-Y calibration of the night\'s images: '
+                         + '; '.join(bad_curve[:4]))
     elif bad_time:
         out['refuse'] = '; '.join(bad_time[:4])
     return out
@@ -565,12 +591,13 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
 
 def _exclusion_gate(lst, sb, night):
     """N-1, the stack stage's own checks on a night (tier_sublst.stage_admit and _stack_unit): the two exclusion readers
-    agree on (LST, subband, night) (G-M01, raises Refusal) and the night is not excluded. Returns (core Exclusions,
-    refusal or None)."""
+    agree on (LST, subband, night) (G-M01, raises Refusal), the night is not excluded and Phase 2 did not refuse it. Returns
+    (core Exclusions, refusal or None)."""
+    from exopipe.phase3.core.exclusions import Admission
     ex, _ = TS.exclusion_readers_agree(lst, sb, [night])
-    if ex.is_excluded(lst, sb, night):
-        return ex, (f'N-1: {lst} {sb} {night} is excluded in data_decisions.csv (core.exclusions): exclusion is absolute - '
-                    f'no residual of an excluded night')
+    why = Admission(ex).why(lst, sb, night)
+    if why:
+        return ex, f'N-1: {lst} {sb} {night}: {why} (core.exclusions): no residual of such a night'
     return ex, None
 
 
@@ -829,8 +856,8 @@ def nonmember_night(run, lst, night, sublst_root=None, subbands=None, stokes=('I
 # deep weights were frozen has no row there, so the per-hour chain puts it on the list in this one explicit step (agreed
 # with the refactor chat 2026-11-13; ruling: nights not in a Master are searched as non-members against the frozen
 # Masters, Gregg 2026-11-12). The step
-#   L-1 refuses a night excluded in data_decisions.csv in every subband it reads (exclusion is absolute); an excluded
-#       subband never counts as a reason to list the night;
+#   L-1 refuses a night excluded in data_decisions.csv, or refused by Phase 2, in every subband it reads (exclusion is
+#       absolute); such a subband never counts as a reason to list the night;
 #   L-2 reads each subband's frozen weights and writes nothing when every subband has a usable qa3_scale ('not needed':
 #       the stack admission takes such a night without the list). A listed night with member rows in some subbands is
 #       the normal state (the list is per night, membership per subband; production's readers subtract the weighted
@@ -972,13 +999,14 @@ def list_assess(lst, night, subbands=None, out_root=None):
     ``subbands``: None = every subband (what the stage passes: a line of the list switches the admission of the night in
     every subband, so a narrower read would decide from part of what the line changes; tests pass a subset).
     ``out_root``: the run's --out, for L-5. Raises Refusal when the two exclusion readers disagree (G-M01)."""
+    from exopipe.phase3.core.exclusions import Admission
     cell = f'{lst}_{night}'
     path = TS.nonmember_file()
     states = []
     for sb in (subbands or TS.subbands()):
         st = weights_state(lst, sb, night)
         ex, _ = TS.exclusion_readers_agree(lst, sb, [night])
-        st['excluded'] = bool(ex.is_excluded(lst, sb, night))
+        st['excluded'] = Admission(ex).is_excluded(lst, sb, night)
         states.append(st)
     need = [st['subband'] for st in states if not st['excluded'] and not st['usable']]
     cubes = [d for d in (os.path.join(TS.cube_root(), cell), os.path.join(TS.deepflow_root(), cell))
@@ -986,7 +1014,7 @@ def list_assess(lst, night, subbands=None, out_root=None):
     listed = night in TS.nonmember_nights(lst)
     a = dict(path=path, listed=listed, states=states, need=need, cubes=cubes, refuse=None)
     if states and all(st['excluded'] for st in states):
-        a['refuse'] = (f'L-1: {lst} {night} is excluded in data_decisions.csv in every subband read '
+        a['refuse'] = (f'L-1: {lst} {night} is excluded in data_decisions.csv, or refused by Phase 2, in every subband read '
                        f'({len(states)}): exclusion is absolute - an excluded night is never listed')
     elif not need:
         a['action'] = 'not-needed'

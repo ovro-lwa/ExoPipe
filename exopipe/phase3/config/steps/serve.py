@@ -115,6 +115,8 @@ class serve(_Section):
                                             # version the pointer or another link names, a held one, one being built and an
                                             # adopted one without its manifest; the others are retired only by `serve --stages
                                             # retire` (a dry run first, then --retire-plan)
+    RETIRE_FILES_PER_S = 80                 # files/s at which a retired version is deleted: the rule for large deletions on a node
+                                            # whose recorders are running
     LABEL_FILES = ('judgements.jsonl', 'merge_conflicts.jsonl')   # what a page server appends to in a labels directory: the
                                             # journal, and the conflicting verdicts of merged pages (label_identity
                                             # .MERGE_CONFLICTS); every switch carries the lines of both
@@ -185,7 +187,10 @@ class serve(_Section):
                                             # filters' tables (review_filters.py:92,101,236,269,301-326,389)
         'html': ('*.html', '*.htm'),
     }
-    SERVED_READS_NEVER = ('*.log', '*.log.*')   # (fnmatch on the file name) never a served read, whatever SERVED_READS says
+    # (fnmatch on the file name) never a served read, whatever SERVED_READS says: logs, and the catalog builder's records beside its
+    # tables (lib/catalog/wraps/builder_grouping.py), which name the grouping table and the inputs where the pass wrote them, in the
+    # work directory. The catalog and pages steps read them there; no page and no server does
+    SERVED_READS_NEVER = ('*.log', '*.log.*', 'builder_frozen.json', 'builder_delta.json', 'grouping_table.json')
     COALESCE_SLOT_DIR = '.coalesce'         # the coalescing builder's slot inside a run's versions root (lib/serve/coalesce.py)
     SUBLST_PAGE_CONTEXT_WORKERS = 16        # page_context_tenmin.py --workers on the placed version (sublst_cumulative.sh:298; the
                                             # 10-minute panels' run context as page text, Gregg 2026-10-22)

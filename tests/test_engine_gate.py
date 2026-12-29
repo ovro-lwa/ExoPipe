@@ -12,6 +12,7 @@ thing is broken at a time.
 7. Peeling solutions: missing, damaged, not named by the engine, of other sets than the images.
 8. A dry run changes nothing. A gate that is interrupted can be run again. The stand-in's images never enter the production archive.
 """
+import collections
 import csv
 import datetime
 import fcntl
@@ -19,6 +20,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -30,17 +32,18 @@ from astropy.io.fits.hdu import compressed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_engine_step import REFUSED, SB, Bench, tree                             # noqa: E402
 from test_night_plan import DATE, LST, RUN                                       # noqa: E402
-from exopipe.common import exclusions                                            # noqa: E402
+from exopipe.common import exclusions, xy_curve                                  # noqa: E402
 from exopipe.phase1 import aoflagger_step, engine_gate as EG, engine_settings as ES, engine_step as EN, jupiter_flag_qa   # noqa: E402
 from exopipe.phase3.config import CFG                                            # noqa: E402
 
 N, SIDE, SCALE = 12, 16, 0.049
-COMMITS = {'GSIVER': 'standin', 'TTCXVER': 'standin'}
+BAND = xy_curve.BAND_CARDS
+COMMITS = {'GSIVER': 'standin', 'TTCXVER': 'standin', 'XYCURVE': 'fixed', 'LEAKCOR': False}
 
 
 def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE):
     data = np.random.default_rng(len(path)).normal(size=(side, side)).astype('f4') if value is None else np.full((side, side), value, 'f4')
-    header = fits.Header({'CDELT2': scale, 'DATE-OBS': date_obs})
+    header = fits.Header({'CDELT2': scale, 'BMAJ': 2 * scale, 'DATE-OBS': date_obs})
     if n is not None:
         header['NSNAP'] = n
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -99,10 +102,11 @@ class GateBench(Bench):
         first = f'{times[0]:%Y-%m-%dT%H:%M:%S}.1'
         for kind in EG.KINDS + ('model',):
             value = 0.0 if kind == 'model' else None                             # a CLEAN that found nothing
-            for p in EG.DEEP:
+            for p in EG.DEEP + EG.SECOND_PASS + EG.DIFFUSE:
                 write_image(f'{self.source}/I/deep/{SB}-{p}-{kind}-{middle}.fits', first, N, value)
             for s in self.stamps[::2]:
                 write_image(f'{self.source}/I/10min/{SB}-I-Taper-10min-{s}-{kind}.fits', first, 2, value)
+        write_image(f'{self.source}/I/deep/{SB}-{EG.COMPACT_MODEL}-{middle}.fits', first, N)
         write_image(f'{self.source}/V/deep/{SB}-V-Taper-Deep-image-{middle}.fits', first, N)
         for s in self.stamps[::2]:
             write_image(f'{self.source}/V/10min/{SB}-V-Taper-10min-{s}-image.fits', first, 2)
@@ -157,35 +161,202 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
     archive = os.path.join(bench.images, LST, DATE, RUN, SB)
     got = tree(archive)
     images = sorted(k for k in got if '.fits' in k)
-    assert images == sorted(made) and len(images) == 2 * N + 4 * 5 + 6 * 5 + 1 + 6
+    moved = {k.replace('/deep/', '/diffuse/') if EG.IN_DIFFUSE.match(os.path.basename(k)) else k: k for k in made}
+    assert images == sorted(moved) and len(images) == 2 * N + 9 * 5 + 1 + 6 * 5 + 1 + 6 and sum('/diffuse/' in k for k in images) == 5 * 5 + 1
     assert set(got) - set(images) == {'ATTEMPT.json', 'COMPLETED.json', 'engine/config/cluster.yaml', 'engine/config/pipeline.yaml',
                                               'engine/config/plan.json', 'engine/config/subbands.yaml', 'engine/engine.log',
-                                              'engine/engine_run.json', 'engine/manifest.txt', 'QA/snapshot_qa.csv',
+                                              'engine/engine_run.json', 'engine/manifest.txt', 'QA/snapshot_qa.csv', f'QA/{SB}-summary.json', 'QA/.v3_channels.jsonl',
                                               'provenance.json'} | {f'peeling_solutions/{SB}_{DATE}_{LST}_{p}.npz' for p in ('sky', 'rfi')}
     want = dict(COMMITS, AOFSTRAT=os.path.basename(aoflagger_step.STRATEGY_FILE), AOFSHA=aoflagger_step.STRATEGY_SHA256,
                 AOFVER='none (stand-in)', AOFCOL='CORRECTED_DATA')
     for k in images:
         with fits.open(os.path.join(archive, k), memmap=False, disable_image_compression=True) as h, \
-                fits.open(os.path.join(bench.source, k), memmap=False, disable_image_compression=True) as old:
+                fits.open(os.path.join(bench.source, moved[k]), memmap=False, disable_image_compression=True) as old:
             i = -1 if k.endswith('.fz') else 0
-            assert {c: h[i].header[c] for c in want} == want and len(got[k]) - len(made[k]) in (0, 2880)      # a full header gets a block
+            assert {c: h[i].header[c] for c in want} == want and len(got[k]) - len(made[moved[k]]) in (0, 2880)      # a full header gets a block
             assert h[i].data.tobytes() == old[i].data.tobytes()
-            assert [str(c) for c in h[i].header.cards if c[0] not in want] == [str(c) for c in old[i].header.cards]
+            assert [str(c) for c in h[i].header.cards if c[0] not in want and c[0] not in BAND] == [str(c) for c in old[i].header.cards]
     done = bench.archive('COMPLETED.json')
     assert done['attempt_id'] == bench.archive('ATTEMPT.json')['attempt_id'] == name and done['stage'] == 'engine gate'
     assert done['sets'] == {'planned': N, 'expected': N, 'imaged': N, 'skipped': {}, 'failed': {}, 'left_out_of_hour_images': 0}
     assert done['peeled_sources']['sky:Cas A'] == {'selected': 12, 'subtracted': 11}
-    assert len(done['hour_images']) == 8 and all('dirty' in k or 'psf' in k for k in done['hour_images'])
+    assert len(done['hour_images']) == 18 and all('dirty' in k or 'psf' in k for k in done['hour_images'])
     for k, v in done['hour_images'].items():
-        path = os.path.join(archive, 'I', 'deep', k)
+        path = glob.glob(os.path.join(archive, 'I', 'd*', glob.escape(k)))[0]
         assert v == {'bytes': os.path.getsize(path), 'sha256': jupiter_flag_qa.sha256(path)}
     solutions = [os.path.join(archive, 'peeling_solutions', f'{SB}_{DATE}_{LST}_{p}.npz') for p in ('rfi', 'sky')]
     assert done['peeling_solutions'] == {os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': jupiter_flag_qa.sha256(p)} for p in solutions}
     prov = bench.archive('provenance.json')                                      # its paths are the archive's; the command is as it ran
     assert prov['peeling_solutions'] == prov['hour']['peel_solutions'] == solutions
+    assert sorted(prov['hour']['files']) == sorted(os.path.join(archive, k) for k in images if not k.startswith('snap'))
+    assert done['recipe_refused'] == {} and len(done['cleans']['images']) == 8 and len(done['cleans']['excess_measured_here']) == 6 + 6
     assert prov['hour']['cmd'][-1].startswith(os.path.join(bench.images, EN.ATTEMPTS_DIR)) and prov['bp_table'].endswith('bp.tab')
     assert exclusions.phase1_incomplete_attempt(archive) is None and exclusions.phase1_refusal(archive) is None
     assert not os.path.exists(os.path.join(bench.images, EN.ATTEMPTS_DIR, LST, DATE, RUN, SB))
+
+
+def summary(bench, change):
+    edit_json(bench.there(f'QA/{SB}-summary.json'), change)
+
+
+def refuse_products(bench, products, remove=True):
+    """The recipe refused these products and made no file of them"""
+    def change(d):
+        for p in products:
+            d['recipe']['products'].pop(p)
+            d['recipe']['refused'][p] = 'CLEAN diverged with horizon masks of 10 and 15 deg'
+    summary(bench, change)
+    for p in products if remove else ():
+        for f in glob.glob(os.path.join(bench.made(), 'I/deep', f'{SB}-{glob.escape(p)}-*')):
+            os.remove(f)
+
+
+@pytest.mark.parametrize('products', [EG.DIFFUSE, EG.OF_THE_RECIPE, ['I-Deep-Taper2-Robust-0']])
+def test_products_that_the_recipe_refused_may_be_missing(bench, products):
+    refuse_products(bench, products)
+    if 'I-Deep-Diffuse-Robust-0' in products:                                    # the compact model is made for the diffuse images only
+        assert bench.gate() == REFUSED and f'1 files {EG.COMPACT_MODEL} in I/deep, not none' in bench.archive('REFUSED.json')['reason']
+        os.remove(bench.there(f'I/deep/*{EG.COMPACT_MODEL}*'))
+    assert bench.gate() == 0
+    assert sorted(bench.archive('COMPLETED.json')['recipe_refused']) == sorted(products)
+
+
+def test_every_product_of_the_recipe_is_made_or_refused(bench):
+    """A file of a refused product, one that is missing without a word, and one that the record does not name"""
+    refuse_products(bench, ['I-Deep-Taper2-Robust-0'], remove=False)
+    os.remove(bench.there('I/deep/*Diffuse-Robust+0.75-image*'))
+    summary(bench, lambda d: d['recipe']['products'].pop('I-Deep-NoTaper-Robust-0'))
+    assert bench.gate() == REFUSED
+    r = bench.archive('REFUSED.json')
+    assert r['reason'].startswith('6 problems') and '1 files I-Deep-Taper2-Robust-0-image in I/deep, not none' in r['reason']
+    assert '0 files I-Deep-Diffuse-Robust+0.75-image in I/deep, not one' in r['reason'] and 'not each of its products once' in r['reason']
+
+
+def of(tag, k=0, **change):
+    return lambda d: d['products'][tag][k].update(change)
+
+
+@pytest.mark.parametrize('change, words', [
+    (of('I-Deep-Taper-Robust-0.75', diverged=True, repeats=[{}, {}, {}]), 'the CLEAN of I-Deep-Taper-Robust-0.75 diverged (3 tries)'),
+    (of('I-Taper-10min', 3, diverged=True), 'the CLEAN of I-Taper-10min-3 diverged'),
+    (lambda d: d['products']['I-Taper-10min'].pop(), 'the imager records 5 CLEANs of I-Taper-10min, not 6'),
+    (lambda d: d['products']['I-Deep-Taper-Robust-0'][0].pop('diverged'), "record of a CLEAN cannot be used: KeyError: 'diverged'"),
+    (lambda d: d.pop('recipe'), 'the hour was imaged without the recipe, planned the other way'),
+    (lambda d: d['recipe']['prior']['inputs'][0].update(sha256='0'), 'not from the files of the plan'),
+    (lambda d: d['recipe']['prior']['inputs'].pop(), 'not from the files of the plan'),
+    (lambda d: d['recipe'].pop('prior'), "the imager's record cannot be used: KeyError: 'prior'"),
+    (lambda d: d['recipe'].pop('refused'), "the imager's record cannot be used: KeyError: 'refused'"),
+])
+def test_an_imager_s_record_that_refuses(bench, change, words):
+    summary(bench, change)
+    assert bench.gate() == REFUSED
+    r = bench.archive('REFUSED.json')
+    assert words in r['reason'] and r['kind'] == 'gate'
+
+
+def test_no_record_of_the_imager(bench):
+    os.remove(bench.there(f'QA/{SB}-summary.json'))
+    assert bench.gate() == REFUSED and "the imager's record cannot be used: FileNotFoundError" in bench.archive('REFUSED.json')['reason']
+
+
+def test_an_hour_imaged_with_a_recipe_that_was_not_planned(bench):
+    bench.change_plan(lambda p: p.update(sky_prior=None))
+    assert bench.run() == 0
+    assert bench.gate() == REFUSED                                               # the source's images are those of a recipe
+    assert '1 files I-Deep-Taper2-Robust-0-image in I/deep, not none' in bench.archive('REFUSED.json')['reason']
+    for f in glob.glob(os.path.join(bench.made(), 'I/deep/*')):
+        if EG.IN_DIFFUSE.match(os.path.basename(f)):
+            os.remove(f)
+    summary(bench, lambda d: d['products']['I-Deep-NoTaper-Robust-0'][0].update(diverged=True))      # without it, CLEANs of their own
+    assert bench.gate() == REFUSED and 'the CLEAN of I-Deep-NoTaper-Robust-0 diverged' in bench.archive('REFUSED.json')['reason']
+    summary(bench, lambda d: d['products']['I-Deep-NoTaper-Robust-0'][0].update(diverged=False))
+    assert bench.gate() == 0 and bench.archive('COMPLETED.json')['recipe_refused'] is None
+
+
+def test_cleans_that_stopped_or_reached_a_limit_are_accepted_and_recorded(bench):
+    summary(bench, of('I-Taper-10min', 1, stopped=True, failed_at=[7, 9], local_excess=1.4, repeats=[{'mgain': 0.8}], residual_over_start=0.7,
+                      nit_undone=5, majors=[{'phase': 1, 'peak': 9.0, 'sigma': 1.0}, {'phase': 2, 'peak': 0.44, 'sigma': 0.2}]))
+    summary(bench, of('I-Deep-Taper-Robust-0', max_major_reached=True, niter_reached=True))
+    first = dict(step='I-Deep-Taper-Robust-0.75, horizon mask 10 deg', ok=False, residual_over_dirty=2.5, diverged=True, stopped=False, niter_reached=False,
+                 max_major_reached=False, local_excess=None, mgain=0.4, nmajor=3, nit=10, repeats=[], last_cycle={'phase': 2, 'peak': 3.0, 'sigma': 1.0})
+    second = dict(first, step='I-Deep-Taper-Robust-0.75, horizon mask 15 deg', ok=True, diverged=False)
+    summary(bench, lambda d: d['recipe']['gates'].extend([first, second, {'step': 'no CLEAN before it', 'ok': True}]))
+    assert bench.gate() == 0
+    cleans = bench.archive('COMPLETED.json')['cleans']
+    assert cleans['images']['I-Taper-10min-1'] == {
+        'diverged': False, 'stopped': True, 'niter_reached': False, 'max_major_reached': False, 'local_excess': 1.4, 'mgain': 0.8, 'nmajor': 1, 'nit': 0,
+        'peak_left_over_noise': 2.2, 'nit_undone': 5, 'residual_over_start': 0.7, 'failed_at': [7, 9], 'repeats': [{'mgain': 0.8}]}
+    assert cleans['images']['I-Deep-Taper-Robust-0']['max_major_reached'] is True
+    assert [(s['ok'], s['diverged'], s['peak_left_over_noise']) for s in cleans['recipe']] == [(False, True, 3.0), (True, False, 3.0)]
+
+
+@pytest.mark.parametrize('name', ['I/deep/*NoTaper-Robust-0.75-model*', 'I/10min/*-residual.fits', 'I/deep/*Diffuse-Robust-0-image*'])
+def test_the_card_of_a_diverged_clean_refuses(bench, name):
+    fits.setval(bench.there(name), 'CLDIVERG', value=True)
+    assert bench.gate() == REFUSED and 'its CLEAN diverged (card CLDIVERG)' in bench.archive('REFUSED.json')['reason']
+
+
+def excess_images(folder, factor, at=(260, 210), side=512, scale=0.3):
+    """A dirty image with one source, and a residual with factor times its peak a beam away from it"""
+    rng, y, x = np.random.default_rng(3), *np.mgrid[:side, :side]
+    source = np.exp(-4 * np.log(2) * ((y - at[0]) ** 2 + (x - at[1]) ** 2) / 4.0 ** 2)
+    paths = [os.path.join(folder, f'{n}.fits') for n in ('dirty', 'residual')]
+    for path, peak, dx in zip(paths, (100.0, 100.0 * factor), (0, 4)):
+        data = peak * np.roll(source, dx, 1) + rng.normal(size=(side, side))
+        fits.writeto(path, data.astype('f4'), fits.Header({'CDELT2': scale, 'BMAJ': 4 * scale}), overwrite=True)
+    return paths
+
+
+FINE = {'side': 1024, 'scale': 0.15}
+
+
+@pytest.mark.parametrize('factor, at, fine, want', [(0.1, (260, 210), {}, 0.0), (0.5, (260, 210), {}, 0.5), (3.2, (260, 210), {}, 3.2), (3.2, (256, 40), {}, 0.0),
+                                                    (3.2, (512, 127), FINE, 0.0), (3.2, (512, 142), FINE, 3.2)])
+def test_the_excess_of_a_clean(tmp_path, monkeypatch, factor, at, fine, want):
+    """Below 20 times the noise nothing counts, nor beyond 80 deg from the center: 188 pixels, or 376 of the fine grid, whose
+    horizon is at 382; the last two residuals are 381 and 366 pixels from its center"""
+    monkeypatch.setattr(jupiter_flag_qa, 'load_image', lambda p: (fits.getdata(p, memmap=False), fits.getheader(p)))
+    assert abs(EG.clean_excess(*excess_images(str(tmp_path), factor, at, **fine)) - want) < 0.05
+
+
+@pytest.mark.parametrize('lowest, want', [(EG.LOWEST, 3.2), (EG.LOWEST_UNTAPERED, 0.0)])
+def test_the_excess_counts_above_an_elevation(tmp_path, monkeypatch, lowest, want):
+    """The residual is 374 pixels from the center, at 12 deg; 15 deg is at 369"""
+    monkeypatch.setattr(jupiter_flag_qa, 'load_image', lambda p: (fits.getdata(p, memmap=False), fits.getheader(p)))
+    assert abs(EG.clean_excess(*excess_images(str(tmp_path), 3.2, (512, 134), **FINE), lowest) - want) < 0.1
+
+
+@pytest.mark.parametrize('structure, want', [(0.0, 60.0), (10.0, 60.0 / 14.8)])
+def test_a_source_that_large_scale_emission_cancels_is_no_diverged_clean(tmp_path, monkeypatch, structure, want):
+    """The dirty image has almost nothing where the residual has 60: compared with the emission (blocks of +-10, noise about 14.8) it is not much"""
+    monkeypatch.setattr(jupiter_flag_qa, 'load_image', lambda p: (fits.getdata(p, memmap=False), fits.getheader(p)))
+    paths = excess_images(str(tmp_path), 0.6)
+    y, x = np.mgrid[:512, :512] // 32
+    dirty = structure * np.where((y + x) % 2, 1.0, -1.0) + np.random.default_rng(4).normal(size=(512, 512)) * 0.01
+    dirty[230:290, 180:245] = 1.0
+    fits.writeto(paths[0], dirty.astype('f4'), fits.getheader(paths[0]), overwrite=True)
+    assert abs(EG.clean_excess(*paths) / want - 1) < 0.15
+    fits.writeto(paths[0], np.zeros((512, 512), 'f4'), fits.getheader(paths[0]), overwrite=True)
+    assert EG.clean_excess(*paths) > 1e6                         # an empty dirty image excuses nothing
+
+
+def test_a_residual_above_the_dirty_image_refuses(bench, monkeypatch):
+    """Whatever the imager says of it; but not in a diffuse image"""
+    asked = []
+    monkeypatch.setattr(EG, 'clean_excess', lambda d, r, lowest: asked.append((d, r, lowest)) or (3.1 if '10min' in d and bench.stamps[2] in d else 2.9))
+    assert bench.gate() == REFUSED
+    assert f'I-Taper-10min at {bench.stamps[2]}: the CLEAN left 3.1 times what the dirty image had' in bench.archive('REFUSED.json')['reason']
+    assert len(asked) == 12 and all(r == d.replace('-dirty', '-residual') and 'Diffuse' not in d and lowest == (15 if 'NoTaper' in d else 10)
+                                   for d, r, lowest in asked)
+
+
+def test_images_that_cannot_be_compared_are_no_sound_images(bench):
+    fits.delval(bench.there('I/deep/*I-Deep-Taper-Robust-0-dirty*'), 'BMAJ')
+    fits.setval(bench.there('I/deep/*I-Deep-Taper-Robust-0-residual*'), 'CDELT2', value=SCALE)
+    path = bench.there('I/deep/*I-Deep-Taper-Robust-0-residual*')
+    with fits.open(path, mode='update', memmap=False) as h:
+        h[0].data[..., 8, 8] = 1e6
+    assert bench.gate() == REFUSED and 'dirty image and residual cannot be compared' in bench.archive('REFUSED.json')['reason']
 
 
 def test_images_without_the_turned_antennas(bench):
@@ -217,6 +388,140 @@ def test_a_stokes_v_image_without_antennas_the_plan_keeps_is_refused(bench):
     assert bench.gate() == REFUSED
     r = bench.archive('REFUSED.json')
     assert r['kind'] == 'gate' and r['reason'].startswith("1 problems: 1 images do not leave out the plan's antennas"), r['reason']
+
+
+def counts(bench, change):
+    """Changes the engine's counts per channel, {stamp: line of the file}, and puts the sums into the imager's record"""
+    path = bench.there('QA/.v3_channels.jsonl')
+    with open(path) as f:
+        lines = {r['stem'][:15]: r for r in map(json.loads, f)}
+    change(lines)
+    with open(path, 'w') as f:
+        f.writelines(json.dumps(r) + '\n' for r in lines.values())
+    return lines
+
+
+def test_every_image_says_which_frequencies_its_data_cover(bench):
+    """Set i has data in the channels i to 30, one visibility more in each following set; the fourth set is not in the images of the hour"""
+    def change(lines):
+        for i, s in enumerate(bench.stamps):
+            lines[s]['unflagged'] = [i + 1 if i <= c <= 30 else 0 for c in range(48)]
+    lines = counts(bench, change)
+    left = [s for s in bench.stamps if s != bench.stamps[3]]
+    n = {s: sum(r['unflagged']) if s in left else 0 for s, r in lines.items()}
+
+    def record(d):
+        d['rejected'] = [3]
+        d['products']['I-Deep-Taper-Robust-0'][0]['npts'] = sum(n.values())
+        for k, r in enumerate(d['products']['I-Taper-10min']):
+            r['npts'] = n[bench.stamps[2 * k]] + n[bench.stamps[2 * k + 1]]
+    summary(bench, record)
+    bench.provenance(lambda p: p['hour']['qa'].update(excluded_from_hour=1))
+    for path in glob.glob(os.path.join(bench.made(), '[IV]', 'deep', '*.fits')):
+        fits.setval(path, 'NSNAP', value=N - 1)
+    assert bench.gate() == 0, bench.archive('REFUSED.json')
+    archive, seen = os.path.join(bench.images, LST, DATE, RUN, SB), collections.Counter()
+    for path in glob.glob(f'{archive}/**/*.fits*', recursive=True):
+        kind, stamp = os.path.basename(os.path.dirname(path)), re.search(r'\d{8}_\d{6}', os.path.basename(path))[0]
+        i = bench.stamps.index(stamp)
+        sets = [stamp] if kind.startswith('snapshots') else [s for s in bench.stamps[i:i + 2] if s in left] if kind == '10min' else left
+        data = [(f, k) for s in sets for f, k in zip(lines[s]['freqs_hz'], lines[s]['unflagged']) if k]
+        used = {f for f, _ in data}
+        with fits.open(path, memmap=False, disable_image_compression=True) as h:
+            header = h[-1 if path.endswith('.fz') else 0].header
+            assert [header[k] for k in BAND[:2] + BAND[3:]] == [min(used) - 5e4, max(used) + 5e4, len(used)], path
+            assert abs(header['FREQEFF'] - sum(f * k for f, k in data) / sum(k for _, k in data)) < 0.1, path
+        seen[kind] += 1
+    assert seen == {'snapshots': N, 'snapshots_clean': N, '10min': 6 * 6, 'deep': 4 * 5 + 1, 'diffuse': 5 * 5 + 1}
+
+
+@pytest.mark.parametrize('case, why', [('no file', 'cannot be used: FileNotFoundError'), ('a set without its line', 'cannot be used: KeyError'),
+                                       ('other channels in one set', 'the sets have different channels'),
+                                       ('one visibility more', 'unflagged visibilities in the sets of the 10-minute image 2, the imager took'),
+                                       ('an hour of other sets', 'unflagged visibilities in the sets of the hour, the imager took')])
+def test_images_whose_frequencies_are_not_known_are_refused(bench, case, why):
+    if case == 'no file':
+        os.remove(bench.there('QA/.v3_channels.jsonl'))
+    elif case == 'an hour of other sets':
+        summary(bench, lambda d: d['products']['I-Deep-Taper-Robust-0'][0].update(npts=1))
+    else:
+        counts(bench, {'a set without its line': lambda lines: lines.pop(bench.stamps[2]),
+                       'other channels in one set': lambda lines: lines[bench.stamps[2]]['freqs_hz'].reverse(),
+                       'one visibility more': lambda lines: lines[bench.stamps[2]]['unflagged'].__setitem__(0, 1 + lines[bench.stamps[2]]['unflagged'][0])}[case])
+    assert bench.gate() == REFUSED and why in bench.archive('REFUSED.json')['reason']
+
+
+def add_pair(bench):
+    """Gives the plan an X-Y phase and a leakage table made from a curve"""
+    tables = {}
+    for k, end in (('xy', 'Xf'), ('leakage', 'Df')):
+        tables[k] = os.path.join(bench.tmp, f'pair.{end}')
+        shutil.copytree(bench.tables['xy'], tables[k])
+        with open(os.path.join(tables[k], 'table.dat'), 'a') as f:
+            f.write(end)
+
+    def change(plan):
+        plan['tables'].update({k: dict(plan['tables']['xy'], path=p, sha256=EN.night_plan.table_sha256(p)) for k, p in tables.items()})
+        plan['xy_calibration'] = {'curve': 'array-frame-2', 'curve_sha256': 'c' * 64, 'reason': None, 'leakage_corrected': True}
+    bench.change_plan(change)
+    return tables
+
+
+@pytest.mark.parametrize('pair', [True, False])
+def test_every_image_names_its_x_y_calibration(tmp_path, monkeypatch, pair):
+    bench = GateBench(tmp_path, monkeypatch)
+    tables = {'xy': bench.tables['xy'], 'leakage': None}
+    if pair:
+        monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
+        tables = add_pair(bench)
+    assert bench.run() == 0
+    assert set(bench.attempt()[1]['tables_after']) == ({'bp.tab', 'pair.Xf', 'pair.Df'} if pair else {'bp.tab', 'xy.tab'})
+    assert bench.gate() == 0, bench.archive('REFUSED.json')
+    prov, archive = bench.archive('provenance.json'), os.path.join(bench.images, LST, DATE, RUN, SB)
+    assert (prov['xy_table'], prov['leakage_table']) == (tables['xy'], tables['leakage'])
+    want = ('array-frame-2', True) if pair else ('fixed', False)
+    assert (lambda x: (x['curve'], x['leakage_corrected']))(bench.archive('COMPLETED.json')['xy_calibration']) == want
+    files = [p for end in ('fits', 'fits.fz') for p in glob.glob(f'{archive}/**/*.{end}', recursive=True)]
+    assert len(files) > 10
+    for path in files:
+        with fits.open(path, memmap=False, disable_image_compression=True) as h:
+            header = h[-1 if path.endswith('.fz') else 0].header
+            assert (header['XYCURVE'], header['LEAKCOR']) == want, path
+
+
+@pytest.mark.parametrize('case', ['a pair called fixed', 'the fixed table called a curve', 'an X-Y table without its leakage'])
+def test_a_plan_whose_tables_are_not_those_of_its_curve_stops_the_engine(tmp_path, monkeypatch, case):
+    """The images' cards are written from the plan's note"""
+    bench = GateBench(tmp_path, monkeypatch)
+    monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
+    if case != 'the fixed table called a curve':
+        add_pair(bench)
+
+    def change(plan):
+        if case == 'an X-Y table without its leakage':
+            del plan['tables']['leakage']
+        else:
+            plan['xy_calibration']['curve'] = 'fixed' if case == 'a pair called fixed' else 'array-frame-2'
+    bench.change_plan(change)
+    assert bench.run() == REFUSED
+    assert 'are not those of the curve that it names' in bench.archive('REFUSED.json')['reason']
+
+
+def test_a_leakage_not_corrected_is_said_on_the_images(tmp_path, monkeypatch):
+    bench = GateBench(tmp_path, monkeypatch)
+    monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
+    add_pair(bench)
+    bench.change_plan(lambda plan: plan['xy_calibration'].update(leakage_corrected=False))
+    assert bench.run() == 0 and bench.gate() == 0, bench.archive('REFUSED.json')
+    path = glob.glob(f'{bench.images}/{LST}/{DATE}/{RUN}/{SB}/**/*image*.fits', recursive=True)[0]
+    assert fits.getheader(path)['XYCURVE'] == 'array-frame-2' and fits.getheader(path)['LEAKCOR'] is False
+
+
+def test_a_leakage_table_that_is_not_switched_on_stops_the_engine(tmp_path, monkeypatch):
+    bench = GateBench(tmp_path, monkeypatch)
+    add_pair(bench)
+    assert bench.run() == REFUSED
+    assert 'has a leakage table, which is not switched on' in bench.archive('REFUSED.json')['reason']
 
 
 def cut(path):
@@ -356,7 +661,7 @@ def at(*path, value):
 
 
 RECORDS = [(('subband',), '50MHz'), (('obs_date',), '2026-10-27'), (('lst_label',), '02h'), (('run_label',), 'Run_X'),
-           (('pipeline_version',), 'b9afbed5'), (('ttcalx_version',), 'ff11c3bc'), (('bp_table',), '/other/bp.tab'), (('xy_table',), None),
+           (('pipeline_version',), 'b9afbed5'), (('ttcalx_version',), 'ff11c3bc'), (('bp_table',), '/other/bp.tab'), (('xy_table',), None), (('leakage_table',), '/other/x.Df'),
            (('chanbin',), 1), (('bad_antennas',), '10'), (('bad_antennas',), None), (('peel', 'maxiter'), 3), (('peel', 'residual_guard'), False),
            (('peel', 'guard_uvmask'), None), (('peel', 'flag_zero'), False), (('peel', 'flag_zero'), None),
            (('peel', 'peel_fast'), True), (('peel', 'save_solutions'), 'sky'),
@@ -375,6 +680,20 @@ def test_a_record_that_is_not_the_plan_s_is_refused(bench, path, value):
     named = {'aoflagger_flags': 'AOFlagger', 'peeled_sources': 'peeled sources', 'bad_antennas': 'bad antennas',
              'flags_before_peel': 'flags before the peel'}.get(path[0], '.'.join(path) if path[0] == 'peel' else path[0])
     assert r['kind'] == 'gate' and named in r['reason'], r['reason']
+
+
+@pytest.mark.parametrize('imager', [None, {'commit': 'a' * 40}, {'commit': 'b' * 40, 'uncommitted_files': ['x.py']}, {'commit': 'b' * 40}],
+                         ids=['not named', 'another', 'changed', 'right'])
+def test_the_images_were_made_by_the_planned_imager(bench, imager):
+    """The engine finds its imager by a path of its own, not by that of the peel, which ttcalx_version names"""
+    def change(plan):
+        plan['engine'].update(ttcalx_commit='b' * 40)
+    bench.change_plan(change)
+    edit_json(os.path.join(bench.attempt()[0], 'config', 'plan.json'), change)
+    bench.provenance(lambda p: p.update(ttcalx_version='b' * 40, software={'imager': {'source_git': imager} if imager else {}}))
+    good = imager == {'commit': 'b' * 40}
+    assert bench.gate() == (0 if good else REFUSED)
+    assert good or 'imager: (' in bench.archive('REFUSED.json')['reason'], bench.archive('REFUSED.json')
 
 
 def test_what_the_engine_leaves_out_when_it_is_off_passes(bench):
@@ -539,7 +858,7 @@ def test_a_dry_run_changes_nothing(bench, caplog):
     assert bench.gate('--dry_run') == REFUSED and tree(bench.images) == before
 
 
-@pytest.mark.parametrize('when', ['records', 'rename'])
+@pytest.mark.parametrize('when', ['records', 'rename', 'cards'])
 def test_an_interrupted_gate_can_be_run_again(bench, monkeypatch, when):
     archive = os.path.join(bench.images, LST, DATE, RUN, SB)
     rename = os.rename
@@ -551,6 +870,8 @@ def test_an_interrupted_gate_can_be_run_again(bench, monkeypatch, when):
     with monkeypatch.context() as m:
         if when == 'records':
             m.setattr(EG, 'checked_copy', broken)
+        elif when == 'cards':                                                    # the diffuse images are in their folder already
+            m.setattr(EG, 'write_cards', lambda *a: open('/no/such/file'))
         else:
             made = bench.made()
             bench.made = lambda: made

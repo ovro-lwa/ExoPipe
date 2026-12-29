@@ -23,6 +23,9 @@ class instrument(_Section):
     del _p2
 
 
+# the roots the front end of the per-hour driver writes (the key 'front:epoch' below, not entered)
+_FRONT_ROOTS = ('/lustre/pipeline/exopipe/phase1', '/lustre/pipeline/exopipe/phase2', '/fast/gh/main/phase2',
+                '/lustre/gh/main/phase3/jupiter/phase1_flagged')
 # the roots the sub-LST pages write (paths.PRODUCTION_WRITES_ALLOWED 'pages:sublst:replace' and the per-hour key
 # 'pages:sublst:epoch': the same stages and place, so the same roots)
 _PAGES_SUBLST_ROOTS = (('/fast/gh/main/phase3/sublst_pages',)
@@ -61,6 +64,11 @@ DEEP_WAY_BACK_ROOTS = {
     'serve:deep:switch-to': ('/data07/gh/phase3/transients', '/fast/gh/main/phase3/Run_P3S5.versions'),
     'serve:deep:restore-pages': ('/data07/gh/phase3/transients', '/lustre/gh/main/phase3/serve')}
 DEEP_PUBLISH_KEYS = ('serve:deep:switch', 'serve:deep:epoch', 'pages:deep:epoch')
+# The served deep run Run_P3S5 as a versioned run (lib/serve/versions.py): its versions' directory, its work directory, which
+# every deep writer writes once the run is converted, and its writer lock, beside the versions' directory.
+DEEP_VERSIONS = '/fast/gh/main/phase3/Run_P3S5.versions'
+DEEP_WORK = f'{DEEP_VERSIONS}/work/Run_P3S5'
+DEEP_WRITER_LOCK = '/fast/gh/main/phase3/.Run_P3S5.versions.writer.lock'
 
 
 # the same for the sub-LST cumulative (Run_SLSTB): one command
@@ -107,11 +115,12 @@ class paths(_Section):
     # paths.PHASE1_ROOT / PHASE2_ROOT (core/front.chain_forward). front.ENABLED False: discovery reads PHASE2_ROOT, as before.
     PHASE1_TEST_ROOT = '/lustre/gh/main/exopipe_v2_test/phase1'
     PHASE2_TEST_ROOT = '/lustre/gh/main/exopipe_v2_test/phase2'
-    # Raw input of Phase 1 in the front end: <RAW_ROOT>/<subband>/<UT date>/<UT hour>/<set>.ms or .ms.tar, the 10-s sets
-    # averaged by the observatory (exopipe/phase2/pipeline_utils.find_archive_files_for_subband; passed as
-    # exopipe/common/phase_roots.py EXOPIPE_RAW_ROOT). The other raw route (a v2 reader of the tarred 10-s sets of
-    # /lustre/pipeline/slow) is not chosen and has no reader. retention.RAW_ROOT names the same tree for the retention step
-    # (its own key).
+    # Raw input of Phase 1 in the front end: <root>/<subband>/<UT date>/<UT hour>/<set>.ms or .ms.tar, one layout in both places and
+    # one finder (exopipe/phase2/pipeline_utils.find_archive_files_for_subband; passed as exopipe/common/phase_roots.py
+    # EXOPIPE_RAW_ROOT). RAW_BUFFER_ROOT: what the recorders write, every 10-s set with its 192 channels; the folder of a UTC hour is
+    # deleted 24 h 20 min after that hour began (seen on 2026-12-29). RAW_ROOT: the archive of night-time sets averaged to 48 channels. core/new_hours.raw_root says which of them an hour
+    # is read from. retention.RAW_ROOT names the archive for the retention step (its own key).
+    RAW_BUFFER_ROOT = '/lustre/pipeline/slow'
     RAW_ROOT = '/lustre/pipeline/night-time/averaged'
     PHASE3_ARCHIVE_ROOT = '/lustre/pipeline/exopipe/phase3'
     DATA_DECISIONS = '/lustre/gh/main/clv15/data_decisions.csv'    # Gregg's exclusions (read only; core/exclusions)
@@ -288,6 +297,45 @@ class paths(_Section):
         # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
         # fixes its launch epoch from it before any unit and refuses while it is absent; one launch begins the per-hour era.
         'archive:search_deep': ('/lustre/gh/main/phase3/archive_ops/frame_quarantine',),
+        # THE DEEP SWITCH (cli.PERHOUR_BACKFILLS), each command once and whole. First its way back, in the order it is given
+        # (the roots: DEEP_WAY_BACK_ROOTS): the served deep run named at an earlier sealed version again. Its check: rehearsed
+        # 2026-12-22 on a copy of the run holding every table (code of pull request 321): five switches back, exit 0 in 28 to
+        # 41 s, 1,070 of 1,073 tables and journals identical, the other three only longer; killed before and after the pointer
+        # moved, the next call finished it and every label was served once.
+        'serve:deep:switch-to': DEEP_WAY_BACK_ROOTS['serve:deep:switch-to'],
+        # then the former registry entries of the pages that publish retired. Its check: rehearsed on the same copy after each
+        # switch back: exit 0 in 2 min 24 s to 3 min 10 s, the same rows on the four pages as before the publish.
+        'serve:deep:restore-pages': DEEP_WAY_BACK_ROOTS['serve:deep:restore-pages'],
+        # the new search of 09h and 23h, 32 MHz, Stokes I: the roots of 'search:deep:epoch' (its replaced archive frames go
+        # into the quarantine first; gate G3 asks for both). Its check: run 2026-12-22 on a scratch copy: 21 min for both
+        # cells, 86 of 86 replaced frames in the quarantine with their checksums.
+        'search:deep:pulsar-cells': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
+                                     '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3',
+                                     '/lustre/gh/main/phase3/archive_ops/frame_quarantine'),
+        # the run's directory becomes its first sealed version: the pointer and the records under the served-run root, the
+        # directory moved into the versions' directory, that directory, the writer lock. Its check: rehearsed 2026-12-22 on a
+        # copy with every table and 7 percent of the files: 30 min, 26,490 files compared by content, none different, the same
+        # rows on the pages.
+        'serve:deep:convert': ('/data07/gh/phase3/transients', '/fast/gh/main/phase3/Run_P3S5', DEEP_VERSIONS, DEEP_WRITER_LOCK),
+        # the pass over the whole run: the work directory and the writer lock, never a sealed version; before the conversion
+        # its --out is the run's plain directory, which this key does not open. Its check: the trial of 2026-12-29 on LST 10h
+        # (38 published attempts, 21,004 detections, its --out in scratch): every stage to the fork ended done or without
+        # input, exit 0
+        'catalog:deep:rejudge': (DEEP_WORK, DEEP_WRITER_LOCK),
+        # its forced photometry, the same two. Its check: the trial of 2026-12-29 on LST 10h: exit 0 in 79 s
+        'forced:deep:rejudge': (DEEP_WORK, DEEP_WRITER_LOCK),
+        # the catalog stages that read the forced fluxes, the same two. Its check: the trial of 2026-12-29 on LST 10h: exit 0
+        # in 39 s
+        'catalog:deep:union': (DEEP_WORK, DEEP_WRITER_LOCK),
+        # the pages of the pass, in the work directory; the records and the lease under the served-run root. Its check: the
+        # trial of 2026-12-29 on LST 10h, this form on a converted copy: both Stokes V sets built (100 pages); of Stokes I 17
+        # of 120 broad-band pages were built, no sub-band page, so the page index was not merged
+        'pages:deep:rebuild': ('/data07/gh/phase3/transients', DEEP_WORK, DEEP_WRITER_LOCK),
+        # the new version sealed and served: the pointer, the records and the review hub under the served-run root, the
+        # versions' directory, the writer lock, the two-port registry. Its check: the rehearsal of 2026-12-22 on a copy of the
+        # run with every table and 7 percent of its files: five publishes, exit 0; the dry form again on 2026-12-29 on a
+        # converted copy of the trial of LST 10h
+        'serve:deep:switch': ('/data07/gh/phase3/transients', DEEP_VERSIONS, DEEP_WRITER_LOCK, '/lustre/gh/main/phase3/serve'),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -359,23 +407,23 @@ class paths(_Section):
     #   the deep switch (cli.PERHOUR_BACKFILLS, whole commands, once; V = /fast/gh/main/phase3/Run_P3S5.versions, W as above)
     #   'serve:deep:convert'    /data07/gh/phase3/transients (--out: _records/serve, the pointer Run_P3S5 and its temporary
     #                           name), /fast/gh/main/phase3/Run_P3S5 (moved into W), V, its writer lock
-    #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                  enters after its check
+    #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                      ENTERED 2026-12-29
     #   'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union'
-    #                           W (--out) + its writer lock                                          enter after their check
+    #                           W (--out) + its writer lock                                               ENTERED 2026-12-29
     #   'pages:deep:rebuild'    /data07/gh/phase3/transients (--out: _records/pages, the lease) + W + its writer lock
-    #                                                                                                 enters after its check
+    #                                                                                                     ENTERED 2026-12-29
     #   'serve:deep:switch'     /data07/gh/phase3/transients (--out: _records/serve, the pointer; review_hub), V (W, the
     #                           sealed versions, the journals' store, the coalescing slot) + its writer lock,
-    #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                     enters after its check
-    #   'serve:deep:switch-to'  /data07/gh/phase3/transients (--out, the pointer), V                  enters after its check
+    #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                         ENTERED 2026-12-29
+    #   'serve:deep:switch-to'  /data07/gh/phase3/transients (--out, the pointer), V                      ENTERED 2026-12-29
     #   'serve:deep:restore-pages'  /data07/gh/phase3/transients (--out), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)
-    #                                                                                                 enters after its check
+    #                                                                                                     ENTERED 2026-12-29
     #                           These two are the way back of a deep publish (DEEP_WAY_BACK_ROOTS): they enter no later than
     #                           the first of 'serve:deep:switch', 'serve:deep:epoch' and 'pages:deep:epoch'
     #                           (check_way_back: the configuration does not load otherwise)
     #   'search:deep:pulsar-cells'  the five roots of 'search:deep:epoch': the archive (a new search replaces the archived
     #                           frames of the cells' nights) and the records of the quarantine that takes those frames first
-    #                           (gate G3 refuses without both)                                       enters after its check
+    #                           (gate G3 refuses without both)                                           ENTERED 2026-12-29
     #   10-minute tier
     #   'frames:sublst:epoch'   /lustre/gh/main/phase3/sublst (paths.SUBLST_ROOT: <LST>/<LST>_<night>/ stacks, arm-A residuals,
     #                           <LST>_x2/ wideband, the tree entry, _records/, _plans/) + OPS file
@@ -456,8 +504,16 @@ class paths(_Section):
     #   the closing step before the hour's email (runner.CHAIN_FINALLY; it has no tier)
     #   'peelqa:epoch'          /lustre/gh/main/phase3/peel_qa (paths.PEEL_QA_ROOT: --out; <LST>/<date>/ the reductions, the
     #                           hour's products and its record, _records/)                            ENTERED 2026-12-23
-    #   No key: the 10-second tier (not covered by the ruling), `archive push --epochs` (its push class's own key,
-    #   archive:<class>), every whole-cell, --parity or injected run.
+    #   the last step of the chain, not covered by the ruling of 2026-12-14
+    #   'archive:epoch'         `archive push --epochs` (cli._allow_key; the push's own gate G2 asks for the same key):
+    #                           /lustre/pipeline/exopipe/phase3, the archive, and the records /lustre/gh/main/phase3/archive_ops
+    #                                                                                                  needs Gregg's ruling
+    #   the front end of the driver, Phase 1 and 2 of an hour (core/front.py), before the chain; not covered by that ruling either
+    #   'front:epoch'           _FRONT_ROOTS: the Phase 1 and Phase 2 trees, Phase 2's working folder on each node, and the
+    #                           copies for the Jovian processing. Until it is entered every hour of the front end goes to the
+    #                           test roots, and the keyed steps of its Phase 3 chain refuse it: a run with a key takes no other
+    #                           Phase 1 or 2 root than the configured one                               needs Gregg's ruling
+    #   No key: the 10-second tier (not covered by the ruling), every whole-cell, --parity or injected run.
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a
     # frozen master tree, a tier-rule pin). They are protected like the keys in PROTECTED (DESIGN 11.4, 11.6).
     PINNED_INPUTS = ()
@@ -922,7 +978,8 @@ class runner(_Section):
     # DECISION-20261114-PR21-ADMIT-STEPS-NOT-IN-EPOCH-CHAIN-YET). A step's exit 2 whose refused units all name their cell, with
     # nothing refused before or outside a unit, is recorded per cell (cell, unit, refusal code, reason) and the chain goes on
     # for the hour's other cells; every later step's units of a refused cell are refused without being opened (core/record.py,
-    # code UPSTREAM-REFUSED). The item then ends 'cells-refused' ("COMPLETE with N refused cells (...)"), never done. Any
+    # code UPSTREAM-REFUSED; what the admission of the night's one-hour images refuses is no refusal for the 10-second, 1-minute and
+    # 10-minute steps, runner.upstream_of). The item then ends 'cells-refused' ("COMPLETE with N refused cells (...)"), never done. Any
     # other refusal and every error stop the item as in the other chains.
     CELL_REFUSAL_CHAINS = ('epoch',)
     # Chains in which a step not yet allowed to write production does not stop the item (core/runner.py NOT_ALLOWED). Before

@@ -12,7 +12,7 @@ class driver(_Section):
     (runner.CHAINS[CHAIN]) as Slurm jobs linked by afterok, reads progress from the runner's chain record of the hour (the
     stage records), resubmits a stage that ended without done, no-input or refused, books disk space before a chain is
     submitted, and submits the periodic jobs."""
-    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED')
+    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED', 'PARTITIONS')
     # Driver state: hours/<epoch>.json (one per hour in flight or waiting; it holds the hour's Slurm submissions and its
     # space booking), finished/<epoch>.json, periodic.json, requests/ (drive add / retry), LOCK (one driver at a time).
     # None = <runner.JOBS_ROOT>/_driver, beside the runner's job records (the runner lists only jobs, never '_' entries).
@@ -26,19 +26,21 @@ class driver(_Section):
     # steps/notify.py). Mirror of exopipe/phase2/phase2_science_agg.py DEFERRED_EMAIL_FILE under the run's QA/.
     PHASE2_READY_FILE = 'QA/email_deferred.json'
     # Slurm partition per tier (design 5.2): 'night' = the real-time tier (hours found by discovery), 'backlog' = tier 0 (hours
-    # added by list, and the periodic jobs). The names of the prepared Slurm configuration (plan step 1, cutover row 36:
-    # plan/slurm_conf_20261124/slurm.conf.proposed - exopipe_night PriorityTier 2 PreemptMode off AllowGroups pipeline;
-    # exopipe_backlog PriorityTier 0 PreemptMode requeue AllowGroups pipeline,gh), not yet applied on 2026-12-08. A partition
+    # added by list, and the periodic jobs). In the Slurm configuration of 2026-12-29: {'night': 'general', 'backlog': 'lowprio'}, where
+    # a job of 'general' (PriorityTier 1) preempts one of 'lowprio' (0; it is requeued). The prepared configuration
+    # (plan/slurm_conf_20261124/slurm.conf.proposed; an administrator applies it) has partitions of ExoPipe's own:
+    # {'night': 'exopipe_night', 'backlog': 'exopipe_backlog'}. They are named in the settings of the driver, not here: without them
+    # `drive loop` submits nothing, the periodic jobs neither. A partition
     # sinfo does not list for the driver's user (not applied, or a group it may not use) is refused: `drive loop` / `drive
     # tick` exit 2 naming it, and an hour of that tier waits with the reason (core/driver.partition_refusal). None = not
     # configured: the driver submits nothing of that tier.
-    PARTITIONS = {'night': 'exopipe_night', 'backlog': 'exopipe_backlog'}
+    PARTITIONS = None
     # Nodes an hour's chain may run on: a site NODE_POOLS name or host[,host] (runner.parse_nodes). One node per hour, chosen
     # at submission as the node with the most booked-for room on its scratch disk; every stage of the hour runs there (the
     # runner's chain rule: one node runs every step of an item, which share node-local scratch). None = give --nodes.
     NODE_POOL = None
-    # Catch-up windows (design 5.3): hours in flight at once per tier (submitted and not finished), newest night first. Hours
-    # beyond the window wait in hours/ (MaxJobCount is 10,000 jobs; a chain is about 23 jobs).
+    # Catch-up windows (design 5.3): hours in flight at once per tier (submitted and not finished), in the order of
+    # core/driver._order_key. Hours beyond the window wait in hours/ (MaxJobCount is 10,000 jobs; a chain is about 23 jobs).
     WINDOW_HOURS = {'night': 24, 'backlog': 4}
     # Resubmissions of one stage of an hour that ended without done, no-input or refused (error, killed, timeout, node
     # failure, out of memory), counted per stage; after them the hour ends 'failed' and its closing steps run. The closing
@@ -48,17 +50,21 @@ class driver(_Section):
     # Space booking (design 5.3, requirement 9): before an hour's chain is submitted, SCRATCH_BOOK_BYTES are booked on the
     # chosen node's scratch disk (site SCRATCH_ROOT[host]), and refused unless the disk's real free space minus every other
     # booking minus SCRATCH_FLOOR_BYTES holds them. The bookings are the hours' records (released when an hour finishes).
-    # SCRATCH_BOOK_BYTES is a provisional default: plan step 2 (one hour of Phase 2-3 run as Slurm jobs) measures the per-hour
-    # scratch peak and sets it. An hour that has submitted jobs keeps its node on every later booking (its scratch is there).
-    SCRATCH_BOOK_BYTES = 520e9   # B per hour: /fast peak of the 10-s/1-min search per hour of data (design section 2 table)
-    SCRATCH_FLOOR_BYTES = 400e9  # B kept free on that disk (the 400 GB /fast floor of the speed-up runs, plan/STAGE_MAP_20261111.md)
+    # An hour that has submitted jobs keeps its node on every later booking (its scratch is there).
+    # Measured on lwacalim07 on 2026-12-29 (every 2 min for half an hour): the folders of one hour in the chain held up to 11 GB, and the
+    # free space of the disk varied by 46 GB, with four hours in the chain and the work of others.
+    # The 10-second and 1-minute searches, which the chain does not run now, need 520e9 (design section 2, table).
+    SCRATCH_BOOK_BYTES = 15e9    # B per hour: the 11 GB and a third
+    # B kept free on that disk: below 200 GB the 10-minute search refuses to start (search_sublst.FAST_MIN_FREE_GB); and the 46 GB
+    SCRATCH_FLOOR_BYTES = 250e9
     # Destination bookings on shared storage: {path: (B per hour, B floor)}, checked with statvfs on the driver's host.
     # Empty until the per-hour product volume is measured (design plan step 2: one hour of Phase 2-3 as Slurm jobs).
     SHARED_BOOK = {}
     # Slurm resources of a stage job by the chain step's name (its first word: search, frames, ...); 'default' for the rest.
     # Every job gives --time and --mem (DefaultTime unset, DefMemPerNode UNLIMITED). Not measured: plan step 2 reads each
-    # stage's peak memory and time from sacct, which the driver records per submission.
-    STEP_RESOURCES = {'default': {'cpus': 16, 'mem': '100G', 'time': '06:00:00'}}
+    # stage's peak memory and time from sacct, which the driver records per submission. The time holds the longest step of 28 hours
+    # run on lwacalim07 from 2026-12-25 to 28, four at a time: a deep search, 8.5 h (6 of the 28 took longer than 6 h).
+    STEP_RESOURCES = {'default': {'cpus': 16, 'mem': '100G', 'time': '12:00:00'}}
     # Where STEP_RESOURCES come from. None = NOT MEASURED: the values above are placeholders (one set for every step), not a
     # measurement. The run of one hour end to end under Slurm (design plan step 2, cutover row 38) replaces STEP_RESOURCES with
     # each step's measured peak memory and time and sets this to that run's record (its ledger ID). The driver prints it in
@@ -70,15 +76,22 @@ class driver(_Section):
     # measurements is not repeated for ever, and one stopped at this time limit is not repeated: the next closing job sends the
     # email, which says so (driver.run_finally).
     FINALLY_RESOURCES = {'cpus': 2, 'mem': '8G', 'time': '01:00:00'}
-    # sbatch --licenses of every stage job: 'lustre_heavy:1' once slurm.conf declares Licenses=lustre_heavy:6 (design 5.1,
-    # plan step 1). '' = none (no license is configured today; a request for an unknown license is refused by sbatch).
-    LICENSES = ''
+    # The licenses that every stage job of a Phase 3 chain requests, as sbatch --licenses; '' = none. front.LICENSES: those of the front
+    # end's jobs. At most 6 jobs that read or write Lustre heavily may run at once (design 5.1).
+    LICENSES = 'lustre_heavy:1'
+    # Slurm knows no licenses today and refuses a job that requests one. Therefore the driver counts those named here itself
+    # (core/driver.license_wait) and does not pass them to sbatch. 0 once slurm.conf has Licenses=lustre_heavy:6 (the prepared one).
+    LICENSE_LIMITS = {'lustre_heavy': 6}
     # Slurm job names: <prefix><epoch>.s<k> (stage k, 0-based), <prefix><epoch>.fin (closing job), <prefix>periodic.<name>.
     # The driver finds an hour's live jobs by these names (squeue), and links a stage to its parent with afterok plus
     # singleton (two jobs of one stage never run at once).
     JOB_PREFIX = 'exo3_'
     # How a chain step runs: <runner job's python> STEP_HEAD <step argv> (the runner's chain: python -m exopipe.phase3 <step>).
     STEP_HEAD = ('-m', 'exopipe.phase3')
+    # Every ALARM line of the driver's log is also appended to <driver root>/alarms.log and given to ALARM_CMD (a command line, e.g. a
+    # program that sends mail) as its one argument, '' = none; the same line once in ALARM_REPEAT_S.
+    ALARM_CMD = ''
+    ALARM_REPEAT_S = 3600        # s
     POLL_S = 60                  # s between two passes of `drive loop` (design 5.3: each minute)
     # Discovery back-off: an hour whose Phase 2 run is not ready is looked at again after a delay that starts at POLL_S and
     # doubles up to this cap (so a date that never becomes ready costs one Lustre look per cap, not one per pass); the cap is
@@ -101,8 +114,8 @@ class driver(_Section):
     # while a page built on them is served or saved (lib/serve/two_port.py take_holds; versions.py HOLDS), so a daily retire
     # never deletes a version a built page, a page being swapped in or a saved page state still reads. The hub must run that
     # code before the first scheduled retire (a front restart on a new tree also holds for the backends it adopts,
-    # Backends._holds_round). The per-LST runs Run_SLST<hh>B are versioned too and have no entry (the serve step documents
-    # retire for the cumulative sub-LST run and the deep run only).
+    # Backends._holds_round). The per-LST runs Run_SLST<hh>B are versioned too and have no entry: the pages step retires their
+    # older versions when it places a new one (lib/pages/tier_sublst.retire_older).
     PERIODIC = {'tess-orbits': {'argv': ('-m', 'exopipe.phase3.lib.pages.tess_orbits'), 'every_h': 24, 'tier': 'backlog',
                                 'cpus': 1, 'mem': '2G', 'time': '00:15:00'},
                 'serve-retire-sublst': {'argv': ('-m', 'exopipe.phase3', 'serve', '--tier', 'sublst', '--stages', 'retire',
@@ -159,11 +172,12 @@ class front(_Section):
     step (exopipe/phase1/post_process_science.py --defer_email), then Phase 2 with --defer_email on node-local /fast
     (exopipe/phase2/phase2_controller.py), then the copy-out of its run to the Phase 2 root on Lustre; each a stage with its
     record, resubmitted on failure (driver.RETRY), refusals recorded. Roots: core/front.roots (the one root rule:
-    paths.PHASE1_ROOT / PHASE2_ROOT after the cutover, PHASE1_TEST_ROOT / PHASE2_TEST_ROOT in the window); raw: paths.RAW_ROOT.
+    paths.PHASE1_ROOT / PHASE2_ROOT after the cutover, PHASE1_TEST_ROOT / PHASE2_TEST_ROOT in the window); raw:
+    core/new_hours.raw_root.
     plan/ORCHESTRATION_DESIGN_20261117.md section 5 keeps production CPU Phase 1 on ORCA/Celery: this is the v2 path for test
     hours and reruns, off by default; a production night's hour enters at the wideband step from ORCA's Phase 1 output
     (`drive add --phase1-root`)."""
-    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON')
+    NULLABLE_KEYS = ('SUBBANDS', 'PYTHON', 'RAW_FIRST_NIGHT')
     # Which hours run it: an hour added (`drive add`, `drive tick --epochs`) while ENABLED is True, decided at its first start
     # and kept in its record; never an hour found by discovery (its Phase 2 has ended). False = the driver as before (Phase 3
     # only). An hour added with `drive add --phase1-root <root>` enters at the wideband step whatever ENABLED says (an
@@ -173,6 +187,18 @@ class front(_Section):
     # Phase 1 of an hour, decided at its first start and kept in its record: 'cpu' (process_subband.py) or 'gpu' (the plan of the
     # hour, then per subband the GPU engine and its gate). Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md, approved 2026-12-27.
     PHASE1_ROUTE = 'cpu'
+    # The automatic start of new hours (core/new_hours.py): every hour <LST>_<date> with date >= RAW_FIRST_NIGHT ('YYYY-MM-DD', UT) that the
+    # array records. None = off: hours enter by `drive add` only. `drive loop` refuses to start with it while ENABLED is False,
+    # PHASE1_ROUTE is not 'gpu', or the GPU route would refuse every hour.
+    RAW_FIRST_NIGHT = None
+    # An hour of which a smaller share than this lies within Phase 1's Sun limits is not taken (0.6: as many sets may be missing for the
+    # Sun as may be missing for other reasons, engine_settings.MAX_MISSING_FRACTION).
+    RAW_DARK_SHARE = 0.6
+    RAW_GRACE_S = 1800           # s after an hour's end: from then on it is taken without the sets that have not arrived
+    # Mean run time of one GPU job, for the question whether an hour can still be read before its raw data are deleted: 31 GPU-minutes
+    # per subband and hour (STEP5B_GPU_PHASE1_DESIGN_20261130.md, run times: LST 07h 2026-12-09 at 50 MHz; the hardest one took 48);
+    # on 2026-12-29 two jobs side by side took 2,183 s at 82 MHz, 2,170 s at 78 MHz and about 1,870 s at 55 MHz each.
+    ENGINE_JOB_S = 2100
     # Phase 1 subbands of an hour; None = instrument.ALL_SUBBANDS (the 15 of 18-82 MHz), and on the GPU route 13 MHz too (images
     # and photometry only: exopipe/common/imaged_subbands.py; an hour without it is complete). A subset of the 15
     # is refused at the hour's start unless the cell is listed in ALLOW_INCOMPLETE_CELLS_FILE (then Phase 2 runs with
@@ -188,6 +214,14 @@ class front(_Section):
     # hour of a night whose record names such antennas, or without a record, is refused. '' until the calibration of v2 runs: every
     # hour is refused.
     CAL_RECORDS = ''
+    # The calibrations made by the driver itself (core/calibrations.py: when, which nights, and when the records count); off while
+    # either key is ''. CAL_CODE: a checkout of the calibration's repository at the commit that phase1/calibration_step.py pins.
+    # CAL_ROOT: a folder with the program's store of earlier runs (template_store), its file xy_antenna_pattern.npz, and results.
+    # CAL_BEAMFORMER: the folder from which the beamformer takes its tables, '' = v2 publishes none. Set it only when the daily
+    # calibration, which publishes them today, has been stopped (the cutover, Gregg's).
+    CAL_CODE = ''
+    CAL_ROOT = ''
+    CAL_BEAMFORMER = ''
     # The bandpass table of the CPU route has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as
     # ExoPipe V1's pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start
     # (core/front.py; `drive add` itself refuses a table that does not exist).
@@ -230,7 +264,8 @@ class front(_Section):
     PHASE2_WORK_TEST_ROOT = '/fast/gh/main/exopipe_v2_test/phase2'
     # Phase 1's copies of the Jupiter-flagged integrations (jupiter_flag_qa.JOVIAN_ROOT, production's
     # /lustre/gh/main/phase3/jupiter/phase1_flagged, a PRODUCTION_ROOTS path): in the window they go under the Phase 1 test
-    # root, <PHASE1_TEST_ROOT>/<JUPITER_TEST_SUBDIR>; after the cutover to production's (the Jovian chain reads it there).
+    # root, <PHASE1_TEST_ROOT>/<JUPITER_TEST_SUBDIR>; after the cutover to production's (the Jovian chain reads it there), JUPITER_ROOT.
+    JUPITER_ROOT = '/lustre/gh/main/phase3/jupiter/phase1_flagged'
     JUPITER_TEST_SUBDIR = '_jupiter/phase1_flagged'
     # The wideband step's flags besides --run_dir and --defer_email (always given). --skip_science: the stacks and the report only
     # (Phase 1's images are not beam-corrected: Phase 2 makes the flux check on corrected ones, Phase 3 photometry and searches)
@@ -248,6 +283,10 @@ class front(_Section):
     # The programs: a path under the package root, then fixed arguments (the data-free tests point them at a fake)
     PHASE1_PROGRAM = ('exopipe/phase1/process_subband.py', '--mode', 'hour')
     PLAN_PROGRAM = ('exopipe/phase1/night_plan.py',)
+    CAL_PROGRAM = ('exopipe/phase1/calibration_step.py',)
+    # The nodes of the calibration runs: this pool of the site file, as GPU_POOL below, but only nodes without a data recorder (the
+    # step refuses the others).
+    CAL_POOL = 'calibration'
     ENGINE_PROGRAM = ('exopipe/phase1/engine_step.py', '--gate')
     WIDEBAND_PROGRAM = ('exopipe/phase1/post_process_science.py',)
     PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
@@ -270,25 +309,42 @@ class front(_Section):
     GPU_POOL = 'phase1_gpu'
     GPU_WAIT_S = 600
     GPU_PAUSE_S = 900
+    # After every so many waits of one stage in a row an ALARM line: a cause that does not pass by itself (a memory bank that stays full)
+    # would else hold the hour until its raw data are gone.
+    WAITS_ALARM = 3
     RECORDER_IDLE_CMD = 'bash /lustre/gh/main/exopipe_ops/recorder_idle.sh'
     RECORDER_ASK_S = 60
+    # The nodes of the stages without a GPU (plan, wideband, Phase 2, Phase 1 on CPUs): this pool of the site file; Slurm chooses among
+    # them. '' = every node of the partition, also those lent to others.
+    CPU_POOL = ''
+    # The files that a stage writes on its node's own disk while it runs (B). It starts only when the disk holds them above
+    # WORK_FLOOR_BYTES, else it ends as 'waiting' and the node is left alone as above. The floor also covers the second GPU job of a
+    # node, if both start at once. engine: the engine's spill file, 38 GB, with a fifth to spare, and a copy of the raw sets, 37 GB
+    # with a tenth to spare (archived sets only). phase2: finished runs hold 27, 29 and 36 GB before the copy-out (three runs of
+    # December 2026), and the working files of a run beside them.
+    WORK_BYTES = {'engine': 90e9, 'phase2': 60e9}
+    WORK_FLOOR_BYTES = 100e9
+    # The fewest recorder-free cores with which a stage starts; with fewer it ends as 'waiting'. Slurm does not know the cores of the
+    # recorders yet: a job may be given some of them, and its programs are kept off those (driver.stage_cores).
+    MIN_CORES = {'engine': 8, 'phase2': 16}
     # Slurm resources per stage kind. Not measured. phase1: the Pipe_ and Image jobs of an exclusive node
     # (pipeline_config.get_image_resources: 32 CPUs, 128 GB); with --peel_sky or --peel_rfi the Peel array ran 4 sets at once
     # at 8 CPUs and 90 GB each, so 360G then. wideband: the Science_Agg job (16 CPUs, 64 GB). phase2: production's batch
     # capped a run at 5 h (run_phase2_batch_rbf.sh JOB_TIMEOUT 18000 s); 8 h kept here, and a resubmission after a Slurm
     # TIMEOUT says so in the hour's record and the driver's log. copyout: the Phase 2 run's copy to Lustre, its check, and
     # the removal of the /fast copy (on Phase 2's node). plan and engine (the GPU route's subband job): the engine is stopped after
-    # engine_settings.TIMEOUT_S (3 h); two of its jobs fit on a node with two GPUs, 26 recorder-free cores and 400 GB for one user.
+    # engine_settings.TIMEOUT_S (1.8 h), before it up to 1.3 h of waits; two of its jobs fit on a node with two GPUs, 26 recorder-free cores and 400 GB for one user.
+    # calibration: one run, stopped after calibration_step.TIMEOUT_S (1 h); before it a wait for the turn to load raw data.
     RESOURCES = {'phase1': {'cpus': 32, 'mem': '128G', 'time': '08:00:00'},
                  'plan': {'cpus': 4, 'mem': '16G', 'time': '01:00:00'},
-                 'engine': {'cpus': 12, 'mem': '100G', 'time': '05:00:00'},
+                 'engine': {'cpus': 12, 'mem': '100G', 'time': '04:00:00'},
+                 'calibration': {'cpus': 12, 'mem': '100G', 'time': '03:00:00'},
                  'wideband': {'cpus': 16, 'mem': '64G', 'time': '04:00:00'},
                  'phase2': {'cpus': 32, 'mem': '200G', 'time': '08:00:00'},
                  'copyout': {'cpus': 4, 'mem': '16G', 'time': '04:00:00'}}
-    # sbatch --licenses per stage kind (Lustre load: design 5.1, at most 6 Lustre-heavy workers). Slurm declares no license
-    # today ("No licenses configured in Slurm"), and sbatch refuses a request for an unknown one: these stages are not
-    # submitted (the hour records sbatch's refusal and waits) until slurm.conf declares Licenses=lustre_heavy:<n> (plan step
-    # 1), or the kind's entry is removed. A kind not listed requests driver.LICENSES.
+    # Licenses per stage kind (driver.LICENSES, driver.LICENSE_LIMITS); a kind not listed requests driver.LICENSES.
     # 'engine' requests none: it reads about 120 GB (358 sets) over its whole run, and holding a license that long would keep
     # Phase 2 and the copy-out waiting. The places of GPU_POOL are the limit: they are all the engine jobs there can be at once.
-    LICENSES = {'phase1': 'lustre_heavy:1', 'engine': '', 'phase2': 'lustre_heavy:1', 'copyout': 'lustre_heavy:1'}
+    # 'plan' reads headers, 'wideband' a few GB of images.
+    LICENSES = {'phase1': 'lustre_heavy:1', 'plan': '', 'engine': '', 'wideband': '', 'phase2': 'lustre_heavy:1',
+                'copyout': 'lustre_heavy:1'}

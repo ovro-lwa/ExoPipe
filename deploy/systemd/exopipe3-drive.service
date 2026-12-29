@@ -9,8 +9,8 @@
 #   2. install -m 0644 deploy/systemd/exopipe3-drive.service /etc/systemd/system/exopipe3-drive.service
 #      install -m 0644 deploy/systemd/exopipe3-drive-alert@.service /etc/systemd/system/exopipe3-drive-alert@.service
 #      systemctl daemon-reload
-#   3. preconditions, as pipeline: `sinfo -h -o %R` lists exopipe_night and exopipe_backlog (the Slurm configuration of
-#      cutover row 36 applied); `drive tick --dry-run` prints the expected actions (see the env file)
+#   3. preconditions, as pipeline: `sinfo -h -o %R` lists the partitions of driver.PARTITIONS; `drive tick --dry-run` prints the
+#      expected actions (see the env file)
 #   4. systemctl enable --now exopipe3-drive
 # Check: systemctl status exopipe3-drive; the log DRIVE_LOG; `exopipe3 drive status`.
 # Stop: systemctl stop exopipe3-drive - SIGTERM to the driver only (KillMode=mixed): the current pass finishes, then it
@@ -19,7 +19,7 @@
 # leaves it stopped and failed (RestartPreventExitStatus) and OnFailure= starts exopipe3-drive-alert@ (the ALARM line in
 # DRIVE_LOG, syslog, and ALERT_CMD of the env file). 75 (driver.EXIT_LOCK_HELD) - another driver holds the LOCK, which can
 # be transient (a `drive tick` by hand, the previous driver still exiting): a restart every 60 s, a standby that takes over
-# when the LOCK is free. Any other exit (a crash): a restart every 60 s, without limit; on systemd 239 an auto-restart does
+# when the LOCK is free. 74 (driver.EXIT_LATER) - the recorders' folder cannot be read now: a restart every 60 s. Any other exit (a crash): a restart every 60 s, without limit; on systemd 239 an auto-restart does
 # not enter the failed state, so it does not start the alert (the journal and DRIVE_LOG show each one).
 
 [Unit]

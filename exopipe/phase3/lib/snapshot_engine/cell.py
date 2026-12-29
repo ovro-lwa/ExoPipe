@@ -72,6 +72,7 @@ ALL_SUBBANDS = ['18MHz', '23MHz', '27MHz', '32MHz', '36MHz', '41MHz', '46MHz', '
                 '64MHz', '69MHz', '73MHz', '78MHz', '82MHz']                        # v10:48
 GROUPS = ('Red', 'Green', 'Blue')                                                   # v10:262
 OPS = '/lustre/gh/main/exopipe_ops'
+PHASE2_ROOT = '/lustre/pipeline/exopipe/phase2'                                      # the engine's PHASE2_ROOT
 # production's code, state and product trees, and the fleet's node-local ones: never a place this driver writes to
 PROTECTED = (OPS, '/lustre/gh/main/clv15', '/lustre/gh/main/exopipe', '/lustre/gh/main/phase3', '/lustre/pipeline',
              '/fast/gh/main/phase3', '/fast/pipeline')
@@ -298,6 +299,17 @@ class Cell(object):
             self.cores = r.stdout.strip()                 # leave the data-recorder cores alone (v10:47)
             if r.returncode != 0 or not self.cores:       # never unpinned: the engines would land on the recorders' cores
                 raise SystemExit('REFUSED %s no core list from node_free_cores.sh (exit %d) - give --cores' % (self.cell, r.returncode))
+        # what Phase 2 refused of the hour is neither staged, flowed nor searched (Gregg 2026-12-27); the group search reads the
+        # same record and forms no wideband with it
+        try:
+            refused = _phase2_refusals().refused(PHASE2_ROOT, self.lst, self.date)
+        except Exception as e:                            # noqa: BLE001 - unreadable: not known what may be searched
+            raise SystemExit('REFUSED %s what Phase 2 refused cannot be read: %s' % (self.cell, e))
+        for sb in [sb for sb in self.subbands if sb in refused]:
+            self.log('PHASE2-REFUSED %s %s left out: %s' % (self.cell, sb, refused[sb]))
+        self.subbands = [sb for sb in self.subbands if sb not in refused]
+        if not self.subbands:
+            raise SystemExit('REFUSED %s Phase 2 refused every subband asked for' % self.cell)
         self.cores_budget = a.cores_budget or _count_cores(self.cores)
         self.mem_budget_gb = a.mem_budget_gb or int(0.8 * _mem_available_gb())
         need = max(MEM_CUBE[band_class(sb)] if a.cubes else MEM_SEARCH[band_class(sb)] for sb in self.subbands)
@@ -892,6 +904,16 @@ def _fitsio():
     import importlib.util
     spec = importlib.util.spec_from_file_location('exopipe3_fitsio', os.path.join(HERE, os.pardir, os.pardir, 'core',
                                                                                   'fitsio.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _phase2_refusals():
+    """exopipe/common/phase2_refusals.py, loaded by its path as _fitsio."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('exopipe_phase2_refusals', os.path.join(HERE, os.pardir, os.pardir, os.pardir,
+                                                                                          'common', 'phase2_refusals.py'))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

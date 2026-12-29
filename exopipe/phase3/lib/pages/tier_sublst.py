@@ -1321,7 +1321,27 @@ def place_version(u, P, U, note, cat_dir, guard=None):
     if sw.get('adopted_error'):                        # U is switched: a refusal of the adopted run's own seal is recorded
         u.note(f'ADOPTED WITHOUT A MANIFEST: {sw["adopted"].vid} ({sw["adopted_error"][:300]}) - kept by retention')
     u.add_output(v.path('VERSION.json'), 'run_version', pointer=U)
+    retire_older(u, U, note)
     return sw
+
+
+def retire_older(u, U, note):
+    """Once U names its new version, the versions of U that retention no longer keeps are deleted (versions.retire as `serve
+    --retire-apply` runs it: the dry run, then that plan; adopted legacy runs stay). The daily retire of the driver covers the
+    cumulative and the deep run only, and each night's pages add a version to up to 24 LST runs. A failure here is a note: the
+    placement stands, and the next one retires what is left."""
+    from exopipe.phase3.lib.serve import versions
+    try:
+        if not any(act == 'retire' for _v, act, _why in versions.retention(U, keep_adopted=True)):
+            return
+        dry = versions.retire(U, note=f'{note}: older versions (dry run)', keep_adopted=True)
+        out = versions.retire(U, plan=dry['plan'], note=f'{note}: older versions', keep_adopted=True)
+    except Exception as e:                              # noqa: BLE001 - the new version is served
+        u.meta['retired'] = dict(error=f'{type(e).__name__}: {e}'[:500])
+        u.note(f'older versions of {U} NOT retired: {type(e).__name__}: {str(e)[:300]}')
+        return
+    u.meta['retired'] = dict(plan=dry['plan'], versions=out['retired'])
+    u.note(f'{len(out["retired"])} older version(s) of {U} retired: {", ".join(out["retired"][:5])}')
 
 
 def all_sets():

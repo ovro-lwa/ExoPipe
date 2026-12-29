@@ -194,6 +194,11 @@ def extract(cell, sb, stage, proto_root, master_dir, run_dir, samples_dir, out_d
         print("EXCLUDED: %s %s %s carries verdict 'exclude' in %s - REFUSING to extract light curves (no output written)"
               % (lst, date, sb, SS.DATA_DECISIONS), flush=True)
         raise SystemExit(3)
+    p2 = SS.phase2_refused(lst, date)
+    if sb in p2:
+        print("EXCLUDED: Phase 2 refused %s %s %s (%s) - REFUSING to extract light curves (no output written)"
+              % (lst, date, sb, p2[sb]), flush=True)
+        raise SystemExit(3)
     t_start = time.time()
     rows = load_rows(lst, sb, master_dir, run_dir, samples_dir)
     frames = discover_frames(lst, date, sb, stage_root=stage, flow_select=False)   # never toggle FLOW_MODE (2026-10-04)

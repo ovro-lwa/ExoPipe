@@ -3,12 +3,16 @@
 engine is, reads the same configuration, finds its tables in the same place, and puts the images of an existing band-hour of the
 same LST hour, night and subband where the engine puts its own: written on the node's disk, then moved with shutil.move. Its
 provenance.json has the engine's fields: what was asked for from the configuration, the counts from the images; it flagged nothing,
-and left no antenna out of Stokes V: the images only get the card that says so.
+and left no antenna out of Stokes V: the images only get the card that says so. Its record of the imager calls every CLEAN sound; with the
+recipe asked for, the products of it that the source does not have are called refused. Its counts of the visibilities per channel are
+made up: no data in the uppermost eighth of the subband.
 
     standin.py <source: a subband folder of an archived run> <gpu> <config folder> <band> <batch> <manifest>"""
+import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -18,6 +22,39 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(
 from exopipe.phase1.aoflagger_step import stamp                                                    # noqa: E402
 
 PRODUCTS = ('I', 'V', 'snapshots', 'snapshots_clean', 'QA', 'Movies', 'peeling_solutions')
+RECIPE = [f'I-Deep-{p}-Robust{r}' for p, robusts in (('Taper2', ('-0', '-0.75')), ('NoTaper', ('-0', '-0.75')), ('Diffuse', ('-0', '-0.75', '+0.75')))
+          for r in robusts]
+SOUND = dict(diverged=False, stopped=False, niter_reached=False, max_major_reached=False, local_excess=0.0, mgain=0.8, nmajor=1, nit=0, repeats=[],
+             majors=[{'phase': 2, 'peak': 0.0, 'sigma': 1.0}])
+
+
+def channels(out, band, rejected):
+    """Writes the counts per channel of the sets that are there; returns what the imager's record says of them: the sets, those left out
+    of the hour's images, and the samples in the hour's and in the 10-minute images"""
+    stamps = sorted(re.search(r'\d{8}_\d{6}', n)[0] for n in os.listdir(os.path.join(out, 'snapshots_clean')))
+    count = [[100 + i + c if c < 42 else 0 for c in range(48)] for i in range(len(stamps))]
+    with open(os.path.join(out, 'QA', '.v3_channels.jsonl'), 'w') as f:
+        for s, n in zip(stamps, count):
+            f.write(json.dumps({'stem': f'{s}_{band}MHz', 'freqs_hz': [int(band) * 1e6 + 1e5 * c for c in range(48)], 'width_hz': 1e5, 'unflagged': n}) + '\n')
+    n = [0 if i in rejected else sum(c) for i, c in enumerate(count)]
+    ends = [k * len(n) // 6 for k in range(7)]
+    return {'qa': [{'stem': f'{s}_{band}MHz'} for s in stamps], 'rejected': rejected}, sum(n), [sum(n[a:b]) for a, b in zip(ends, ends[1:])]
+
+
+def imager_record(out, subband, prior, plan, rejected):
+    """The imager's record of the images that are there"""
+    def there(folder, name):
+        return len(glob.glob(os.path.join(out, 'I', folder, f'{subband}-{glob.escape(name)}-image*')))
+    tags = [f'I-Deep-{t}-Robust-{r}' for t in ('Taper', 'NoTaper') for r in ('0', '0.75')]
+    sets, hour, ten = channels(out, subband[:-3], rejected)
+    record = dict(sets, products={t: [dict(SOUND, npts=hour)] * there('deep', t) for t in tags})
+    times = sorted(glob.glob(os.path.join(out, 'I', '10min', '*-image.fits')))
+    record['products']['I-Taper-10min'] = [dict(SOUND, npts=n) for n, _ in zip(ten, times)]
+    if prior:
+        made = [p for p in RECIPE if there('deep', p) or there('diffuse', p)]
+        record['recipe'] = {'products': {p: {} for p in made}, 'refused': {p: 'the source of the stand-in has none' for p in RECIPE if p not in made},
+                            'gates': [], 'prior': {'inputs': plan['sky_prior']['files']}}
+    return record
 
 
 def main(source, gpu, config, band, batch, manifest):
@@ -57,10 +94,15 @@ def main(source, gpu, config, band, batch, manifest):
         raise SystemExit(f'{source} holds no product')
     with open(os.path.join(config, 'plan.json')) as f:
         plan = json.load(f)
+    prior = p['hour_imaging']['extra_args']
+    if prior and not (prior[0] == '--recipe-prior' and os.path.getsize(prior[1])):
+        raise SystemExit(f'not a starting map for the recipe: {prior}')
+    os.makedirs(os.path.join(out, 'QA'), exist_ok=True)
     n = len(os.listdir(os.path.join(out, 'snapshots_clean')))
     skips, rejected = os.path.join(out, 'QA', '.v3_skipped.jsonl'), os.path.join(out, 'QA', 'pilot_qa_rejected.txt')
-    lines = {q: open(q).read().split('\n') if os.path.exists(q) else [] for q in (skips, rejected)}
-    count = {q: sum(bool(x.strip()) and not x.startswith('#') for x in v) for q, v in lines.items()}
+    lines = {q: [x for x in open(q).read().split('\n') if x.strip() and x[0] != '#'] if os.path.exists(q) else [] for q in (skips, rejected)}
+    with open(os.path.join(out, 'QA', f'{subband}-summary.json'), 'w') as f:
+        json.dump(imager_record(out, subband, prior, plan, [int(x.split()[0]) for x in lines[rejected]]), f)
     flags = {k: {'list_sha256': v['list_sha256'] if isinstance(v, dict) else None, 'sets': n}
              for k, v in plan['flags_before_peel'].items() if v}
     solutions = os.path.join(out, 'peeling_solutions')
@@ -71,12 +113,13 @@ def main(source, gpu, config, band, batch, manifest):
     with open(os.path.join(out, 'provenance.json'), 'w') as f:
         json.dump({'pipeline': 'stand-in', 'standin_source': os.path.abspath(source), 'pipeline_version': plan['engine']['gsi_commit'],
                    'ttcalx_version': plan['engine']['ttcalx_commit'], 'subband': subband, 'obs_date': p['date'],
-                   'lst_label': lst, 'run_label': p['run_label'], 'bp_table': p['cal']['bp'], 'xy_table': p['cal']['xy'],
+                   'lst_label': lst, 'run_label': p['run_label'], 'bp_table': p['cal']['bp'], 'xy_table': p['cal']['xy'], 'leakage_table': p['cal'].get('leakage'),
                    'bad_antennas': p['cal']['badants'], 'chanbin': p['chanbin'], 'peel': p['peel'], 'gpu': int(gpu),
-                   'imaging': p['imaging'],
+                   'imaging': p['imaging'], 'software': {'imager': {'source_git': {'commit': plan['engine']['ttcalx_commit']}}},
                    'n_snapshots_clean': n, 'flags_before_peel': flags, 'hour_v_own_mean': {'state': 'off'},
-                   'hour': {'n_records': n, 'n_skipped_inputs': count[skips], 'qa': {'excluded_from_hour': count[rejected]},
-                            'cmd': ['stand-in', os.path.join(out, 'I')], 'peel_solutions': solutions},
+                   'hour': {'n_records': n, 'n_skipped_inputs': len(lines[skips]), 'qa': {'excluded_from_hour': len(lines[rejected])},
+                            'cmd': ['stand-in', os.path.join(out, 'I')], 'peel_solutions': solutions,
+                            'files': sorted(glob.glob(os.path.join(out, '[IV]', '*', '*.fits')))},
                    'peeling_solutions': solutions,
                    'aoflagger_flags': {'strategy': os.path.basename(strategy), 'strategy_sha256': digest,
                                        'aoflagger_version': 'none (stand-in)', 'data_column': 'CORRECTED_DATA',

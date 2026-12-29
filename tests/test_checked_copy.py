@@ -463,7 +463,7 @@ def test_staging_record(tmp_path, monkeypatch):
                         lambda ms, *a: calls.append(('calibration', os.path.basename(ms))) or os.path.basename(ms) != bad_cal)
     _zero_stub(monkeypatch, calls, fail=bad_zero)
     _short_writer(monkeypatch, times=1, match=os.path.basename(found[3]))
-    valid = ps.stage_and_calibrate(found, work, '59MHz', 'bp', 'xy', str(tmp_path))
+    valid = ps.stage_and_calibrate(found, work, '59MHz', 'bp', 'xy', {'bad_correlator_numbers': [3, 7]})
     names = [os.path.basename(f) for f in found]
     assert [os.path.basename(v) for v in valid] == [n for n in names if n not in (bad_cal, bad_zero)]
     assert not os.path.exists(os.path.join(work, bad_cal)) and not os.path.exists(os.path.join(work, bad_zero))
@@ -516,7 +516,7 @@ def test_staging_record(tmp_path, monkeypatch):
     # the setup stage run again in this work directory: a new record, nothing of the earlier run's concat kept
     for v in valid:
         shutil.rmtree(v)
-    ps.stage_and_calibrate(found, work, '59MHz', 'bp', 'xy', str(tmp_path))
+    ps.stage_and_calibrate(found, work, '59MHz', 'bp', 'xy', {'bad_correlator_numbers': [3, 7]})
     rec = json.load(open(path))
     assert sorted(rec) == ['bad_antennas', 'copy_attempts_above_1', 'found', 'known_bad_flags', 'line_flags',
                            'removed_at_calibration', 'removed_at_known_bad_flag', 'removed_at_line_flag',
@@ -530,7 +530,7 @@ def test_staging_refusal_recorded(tmp_path, monkeypatch):
     os.makedirs(os.path.join(work, 'QA'))
     _short_writer(monkeypatch, times=None)
     with pytest.raises(S.ShortCopyError):
-        ps.stage_and_calibrate(found, work, '50MHz', 'bp', 'xy', str(tmp_path))
+        ps.stage_and_calibrate(found, work, '50MHz', 'bp', 'xy', {'bad_correlator_numbers': [3, 7]})
     rec = json.load(open(os.path.join(work, 'QA', 'staging_record_50MHz.json')))
     assert 'no complete copy in 3 attempts' in rec['staging_refused'] and 'staged' not in rec
     # staged again, now whole: the earlier refusal is not kept beside the sets staged
@@ -538,7 +538,7 @@ def test_staging_refusal_recorded(tmp_path, monkeypatch):
     monkeypatch.setattr(utils, 'run_antenna_flagging', lambda *a: True)
     monkeypatch.setattr(utils, 'apply_calibration', lambda *a: True)
     _zero_stub(monkeypatch, [])
-    ps.stage_and_calibrate(found, work, '50MHz', 'bp', 'xy', str(tmp_path))
+    ps.stage_and_calibrate(found, work, '50MHz', 'bp', 'xy', {'bad_correlator_numbers': [3, 7]})
     rec = json.load(open(os.path.join(work, 'QA', 'staging_record_50MHz.json')))
     assert 'staging_refused' not in rec and rec['staged'] == [os.path.basename(found[0])]
     assert rec['zero_flags'] == {os.path.basename(found[0]): {'zero_visibilities': 3, 'newly_flagged': 0}}

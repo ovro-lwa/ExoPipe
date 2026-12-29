@@ -69,15 +69,18 @@ def data_decisions_before(path):
     return path
 
 
-def _night(root, d, name, bands=('23MHz',), mtime=None):
-    """A synthetic Phase-2 night dir <root>/<d>/<name>/<band>/I/deep/ holding a survey image the co-add's finder takes."""
+def _night(root, d, name, bands=('23MHz',), mtime=None, start='08:00:00', end='08:59:20'):
+    """A synthetic Phase-2 night dir <root>/<d>/<name>/<band>/I/deep/ holding a survey image the co-add's finder takes; UTC times
+    of its hour: by default midnight at the site."""
+    from astropy.io import fits
     sd = os.path.join(root, d, name)
     img = None
     for b in bands:
         dd = os.path.join(sd, b, 'I', 'deep')
         os.makedirs(dd, exist_ok=True)
         img = os.path.join(dd, f'{b}-I-Taper-3561s-Robust-0.75-{d.replace("-", "")}_000000-image_dewarped.fits')
-        open(img, 'w').write('x')
+        h = fits.Header([('DATE-OBS', f'{d}T{start}'), ('DATE-END', f'{d}T{end}')])
+        fits.PrimaryHDU(header=h).writeto(img, overwrite=True)
         if mtime is not None:
             os.utime(img, (mtime, mtime))
     return sd, img
@@ -127,6 +130,9 @@ def test_nights_rule():
     entries.append(('2025-01-10',) + _night(p2, '2025-01-10', old, mtime=t + 86400 * 30))   # re-dewarped in place, later
     entries.append(('2025-01-11',) + _night(p2, '2025-01-11', 'Science_20260115_000000'))   # after weights.csv, before
     entries.append(('2025-01-12',) + _night(p2, '2025-01-12', 'Science_oddname'))          # the rewrite; undatable name
+    # the Sun passes -12 deg (rising) at 14:06 UTC on these days: an hour with its last images outside, and one entirely outside
+    entries.append(('2025-01-13',) + _night(p2, '2025-01-13', new, start='13:20:00', end='14:19:20'))
+    entries.append(('2025-01-14',) + _night(p2, '2025-01-14', new, start='14:20:00', end='14:59:20'))
     take, why = A.nights_to_admit('23h', '23MHz', cell, entries, _Ex({'2025-01-06'}), co)
     check('nights: only nights Phase 2 first had after the build (its weights.csv, not a later rewrite of '
           'residuals_provisional.csv), in no record, not excluded, not admitted, are taken',
@@ -134,9 +140,9 @@ def test_nights_rule():
     want = {'2025-01-01': 'installed build', '2025-01-02': 'installed build', '2025-01-03': 'Phase 2 had it before',
             '2025-01-04': A.ADMISSIONS, '2025-01-06': 'excluded', '2025-01-07': 'no survey image',
             '2025-01-08': 'Phase 2 had it before', '2025-01-10': 'Phase 2 had it before',
-            '2025-01-12': 'Phase 2 had it before'}
+            '2025-01-12': 'Phase 2 had it before', '2025-01-13': 'twilight: Sun ', '2025-01-14': 'the whole image above the limits'}
     check('nights: each other night says why (re-imaged after the build: seen in its old dir; re-dewarped later: seen; a '
-          'Science dir whose name carries no time counts as before)',
+          'Science dir whose name carries no time counts as before; outside the Sun limits, no band of it in the solar audit)',
           set(why) == set(want) and all(want[d] in why[d] for d in want) and old in why['2025-01-08']
           and 'Science_oddname' in why['2025-01-12'], why)
     with open(os.path.join(cell, 'coadd_final', A.ADMISSIONS), 'w', newline='') as f:
