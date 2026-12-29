@@ -10,7 +10,10 @@ stacks  for subbands: <out>/<cell>/{R075,R0}_{dirty_stack,dirty_halfA,dirty_half
         Before anything is written: the new Master (before its new dewarp) = the number x the Master the kept stack was tested
         against (its copy in the kept run), pixel by pixel; a Taper stack's nights = the new Taper Master's constituents.
 striation  for the units of hybrid.STRIATION_SELECTION: the kept striation model times the number, resampled with the same field, and
-        the new Master minus it, with its beam-corrected sibling: <restored>/<cell>/.
+        the new Master minus it, with its beam-corrected sibling: <restored>/<cell>/. A wideband (Blue) is the weighted sum of its
+        corrected subbands, not one number times the installed one: its model is multiplied by the wideband's HRSCALE (measured on
+        bright pixels); the pixel test then proves the kept model on the installed Master, and the numbers of the subbands may differ from
+        HRSCALE by WIDE_SPREAD at most: that part of the striation model is the error of this step.
 names   for every scope: links to the new co-adds under their product names, <names>/<LST>/<scope>/ (the archive's layout, read as
         hybrid.ARCHIVE_MASTERS). Run it when the cells are finished: a cell's folder is renamed when its Stokes V is put in.
 Every file is read back. A cell that is there already, or an input that does not fit: REFUSED.
@@ -34,6 +37,8 @@ from exopipe.phase3.lib.masters import coadd_dewarp as CD
 from exopipe.phase3.lib.masters import coadd_numbers as C
 from exopipe.phase3.lib.masters import pb_apply as PBA
 
+INSTALLED = '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000'      # the co-adds the kept stacks and models belong to
+WIDE_SPREAD = 0.10
 IDENTITY = 2e-6                                   # of the brightest pixel: float32 images, the number's card has 7 digits or more
 
 
@@ -183,11 +188,16 @@ def striation(dst, out, cell):
         path = f'{new}/I_deep_{u}_{scope}.fits'
         h, rh = fits.getheader(path), fits.getheader(rest[0])
         number, field = change(dst, cell, h)
-        before = f'{dst}/before_dewarp/{cell}/{os.path.basename(path)}' if field is not None else path
         S = pix(model[0])
-        d = differs(pix(before), number * (pix(rest[0]) + S))
+        if scope.endswith('MHz'):
+            d = differs(pix(f'{dst}/before_dewarp/{cell}/{os.path.basename(path)}' if field is not None else path), number * (pix(rest[0]) + S))
+        else:
+            d = differs(pix(f"{INSTALLED}/{lst}/{scope}/{os.path.basename(rest[0]).replace('_ssub-rst8', '')}"), pix(rest[0]) + S)
+            far = {b: x / number for b, x in member_numbers(dst, lst, scope).items() if abs(x / number - 1) > WIDE_SPREAD}
+            if far:
+                raise Refused(f'{cell} {u}: subband numbers / {C.CARD}: {far}, more than {WIDE_SPREAD} from 1; REFUSING')
         if not d <= IDENTITY:
-            raise Refused(f'{cell} {u}: the new Master is not {number} x (kept restored image + model) ({d:.1e} of its peak); REFUSING')
+            raise Refused(f'{cell} {u}: the Master is not {number} x (kept restored image + model) ({d:.1e} of its peak); REFUSING')
         M = changed(S, number, field)
         pn = parse_name(h['PRODNAME'])
         pn['proc'] = list(pn['proc']) + ['ssub-rst8']
@@ -205,6 +215,12 @@ def striation(dst, out, cell):
         os.rename(sib, f"{here}.part/{sh['PRODNAME']}")
     os.rename(f'{here}.part', here)
     return f'{cell}: {" ".join(units)}'
+
+
+def member_numbers(dst, lst, scope):
+    """{subband: its number} of a wideband's five subbands."""
+    from exopipe.common import phase2_config as cfg
+    return {b: float(fits.getheader(f'{folder(dst, f"{lst}_{b}")}/I_deep_Taper_R075_{b}.fits')[C.CARD]) for b in cfg.SUBBAND_BANDS[scope]}
 
 
 def names(dst, out, cell):
