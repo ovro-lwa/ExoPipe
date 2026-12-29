@@ -138,7 +138,7 @@ def _stokes_queue_sections():
 def _known_selection_lines():
     S = _S()
     H = S.QUEUE_HEADERS
-    known = set(H['deep_tier'][1:4]) | set(H['sublst_tier'][1:3])
+    known = set(H['deep_tier'][1:4]) | set(H['sublst_tier'][1:3]) | {H['sublst_multiples']}
     for ft in S.DEEP_FORK_TIERS:
         T = ft[1:].upper()
         known |= {H['deep_multi'][1].format(T=T), H['deep_multi'][2].format(T=T)}
