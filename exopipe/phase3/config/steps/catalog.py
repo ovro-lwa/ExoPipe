@@ -86,6 +86,7 @@ class catalog(_Section):
     DEEP_DEFAULT_UNTIL = 'fork'                           # a plain deep run stops after the fork: `exopipe3 forced` writes forced_* into the tier survivors in place (ops/p3s3_forced_phot.py:70-89) before union..list (`--from union`) [step]
     DEEP_ASSOC_KEYS = ('V_wb', 'I_wb', 'V_sb', 'I_sb')    # build order of the four primary catalogues; ops/p3s3_pass.sh:77 [step]
     DEEP_ASSOC_WORKERS = 1                                # associate keys built at a time (1 = today, serial: ops/p3s3_pass.sh:77-83); speed-up 11.1 (pure) allows 4 - memory of one build not measured [step]
+    DEEP_MERGE_COPY_WORKERS = 6                           # processes of the merge that copy candidate directories from Lustre (P3S3_MERGE_COPY_WORKERS; production's own default 16): at most 6 Lustre readers beside the recorders (2026-12-29); the same product for any number [step]
     DEEP_LOG = 'incremental.log'                          # the pass log every stage appends to (people read it; the run record is the state); ops/p3s3_pass.sh [step]
     DEEP_PYTHON = 'default'                               # site PYTHON key (default/flow/py36/casa/tess) of every deep in-place call: py38_orca_nkosogor = PY8, ops/p3s3_pass.sh:13 [step; core.legacy.run]
     PARENTS_COMMAND = 'exopipe3 masters --tier deep --stages sources --cells {cells}'   # named by the preflight refusal when a cell has no catalogue on its current master (decision item 6) [step]
@@ -344,7 +345,7 @@ class catalog_fitpos(_Section):
     the target design fits inside `search` (B-31); K per tier/Stokes is fitting.K_TEMPLATE (bound to the in-place literal)."""
     PROTECTED_KEYS = ('ON_CENTRE_MAX_FRAC', 'NIGHT_MODULE_SHA1')   # window-bound; a pin of in-place code
     TIERS = ('deep', 'sublst')                            # ops/p3s3_pass.sh:48-52 (deep labels only), sublst_catalogs.sh:213-217 [step]
-    NPROC = {'deep': 16, 'sublst': 16}                    # processes; ops/p3s3_pass.sh:49 (FITPOS_NPROC), sublst_catalogs.sh:215 (SUBLST_FITPOS_NPROC) [arg:--nproc]
+    NPROC = {'deep': 6, 'sublst': 16}                     # processes, each reading frames from Lustre (deep: at most 6 beside the recorders, 2026-12-29; it was 16; the same product for any number); ops/p3s3_pass.sh:49 (FITPOS_NPROC), sublst_catalogs.sh:215 (SUBLST_FITPOS_NPROC) [arg:--nproc]
     ON_CENTRE_PX = 0.01                                   # px, fitted position this close to a pixel centre counts; ops/deep_fit_positions.py:147, sublst_fit_positions.py:57
     ON_CENTRE_MAX_FRAC = 0.01                             # refuse above 1 per cent of fitted rows and above one row (chance 0.03 per cent;
                                                           # core.fitting.on_centre_excess; the production script's own D-G17 has no

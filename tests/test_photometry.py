@@ -3559,7 +3559,8 @@ def test_in_place_whole_cells():
 FAKE_TIER = r'''#!/usr/bin/env python3
 """FAKE photometry_tier_cutouts_20261025.py for tests/test_photometry.py: the REAL tool's code (imported from its file) with its
 input roots DEEP / TROOT / SB pointed at the test's synthetic tree and p3s2_frames.master_path at the synthetic master
-(fake_params.json), then the tool's own __main__ logic (--root --tier --cells --workers) - its cell_job unchanged."""
+(fake_params.json), then the tool's own __main__ logic (--root --tier --cells --workers) - its cell_job unchanged. It has
+the real tool's one line assigning DEEP a literal, which wraps/tier_cutouts_run.py replaces."""
 import argparse, importlib.util, json, os, sys
 sys.path.insert(0, '/lustre/gh/main/clv15'); sys.path.insert(0, '/lustre/gh/main/exopipe_ops')
 P = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fake_params.json')))
@@ -3568,7 +3569,8 @@ if P.get('tier_samples'):       # tier_cut_samples: the writer's lists narrowed 
 spec = importlib.util.spec_from_file_location('ptc', P['tier_tool'])
 M = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(M)
-M.DEEP, M.TROOT, M.SB = P['deep_run'], P['tenmin_root'], P['tenmin_search']
+DEEP = ''
+M.DEEP, M.TROOT, M.SB = DEEP or P['deep_run'], P['tenmin_root'], P['tenmin_search']
 import p3s2_frames
 p3s2_frames.master_path = lambda lst, band, S: P['master'] if S == 'I' else None
 ap = argparse.ArgumentParser()
@@ -3644,6 +3646,38 @@ def tier_hwj_list():
         w.writeheader()
         w.writerows(src)
     return adhoc
+
+
+def same_planes(p, q):
+    """Two tier cutout files with the same pixels in every HDU (NaN equal to NaN) and the same tables, but for the column that
+    names each plane's source file."""
+    from astropy.io import fits
+
+    def content(h):
+        names = getattr(getattr(h.data, 'dtype', None), 'names', None)
+        return ({n: np.asarray(h.data[n]).tobytes() for n in names if n != 'source'} if names
+                else None if h.data is None else (h.data.shape, h.data.tobytes()))
+    with fits.open(p, memmap=False) as a, fits.open(q, memmap=False) as b:
+        return len(a) == len(b) and all(content(x) == content(y) for x, y in zip(a, b))
+
+
+def test_tier_cutouts_run_patch():
+    """wraps/tier_cutouts_run.py: the tool's literal line replaced, once; anything else refuses."""
+    from exopipe.phase3.lib.photometry.wraps import tier_cutouts_run as TW
+    src = "import os\nDEEP = '/a/b'         # links here\nd = '%s/x' % DEEP\n"
+    ns = {}
+    exec(TW.patch(src, "/w/it's"), ns)
+    bad = []
+    for s_ in (src.replace('DEEP =', 'DEPP ='), src + "DEEP = '/c'\n", src + "if d:\n    DEEP = 1\n", src.replace("'/a/b'", 'X')):
+        try:
+            TW.patch(s_, '/w')
+            bad.append(s_)
+        except TW.Refused:
+            pass
+    check('tier_cutouts_run: DEEP is the directory given; no literal line, two, or another assignment refuse',
+          ns['DEEP'] == "/w/it's" and ns['d'] == "/w/it's/x" and not bad, (ns.get('DEEP'), bad))
+    n = len(TW.LINE.findall(open(TIER_TOOL).read()))
+    check('... the present production tool has the line once', n == 1 and TW.patch(open(TIER_TOOL).read(), '/w'), n)
 
 
 def test_cutouts_tiers():
@@ -3970,13 +4004,36 @@ def tier_review_fixes(adhoc, root, tout, out):
         check('... the pointer a link to the tool\'s directory (the deep run before the conversion): planned '
               '(dry run, exit 0)', rc == 0 and 'C-MOVED' not in txt and 'WOULD REFUSE' not in txt
               and 'cutouts.deep.%s' % TIER_CELL in txt, txt[-600:])
+        # after the conversion: the pointer names a version and the literal's directory is gone, as the convert leaves it
+        deep, gone = cc.TIER_DEEP_RUN, os.path.join(TMP, 'cmoved', 'gone', name)
         point(VER)
-        with patched(cc, TIER_DEEP_RUN=os.path.join(TMP, 'cmoved', 'gone', name)):
+        with patched(cc, TIER_DEEP_RUN=gone):
+            check('the converted deep run: read from its work directory, and the tool given that directory',
+                  SC.tier_deep_run() == WORK and SC.tier_input_roots('deep') == [WORK] and SC.tier_deep_moved(WORK) is None
+                  and SC.tier_call(['--tier', 'deep'], WORK) == ('cutouts_tier_run', [K.engine('cutouts_tier'), WORK, '--tier', 'deep'])
+                  and SC.tier_call(['--tier', '10min']) == ('cutouts_tier', ['--tier', '10min']),
+                  (SC.tier_deep_run(), SC.tier_call(['--tier', 'deep'], WORK)))
             rc, txt = step(['photometry', '--stages', 'cutouts'] + common + ['--dry-run'])
-        check('C-MOVED: deep tier cutouts after the conversion (the pointer names a version, its writers read '
-              'R/work/<name>, the tool still names the old real directory, gone as the convert leaves it) refuse with '
-              'C-MOVED, not C-HOST (dry run, exit 2)',
-              rc == 2 and 'C-MOVED' in txt and WORK in txt and 'C-HOST' not in txt, txt[-600:])
+            check('... its work directory without the cell: refused, naming that directory (dry run, exit 2)',
+                  rc == 2 and 'C-CELLS' in txt and WORK in txt, txt[-600:])
+            os.rename(WORK, WORK + '.empty')
+            os.symlink(deep, WORK)                       # the synthetic residuals, where the convert moved them
+            conv = os.path.join(TMP, 'cmoved', 'genT')
+            rc, txt = step(['photometry', '--stages', 'cutouts'] + [x if x != root else conv for x in common] + ['--fresh'])
+            made = sorted(glob.glob(os.path.join(conv, 'HWJ', '64MHz', '*', '*_18h_deep_[IV].fits')))
+            rec = records(out).get('cutouts.deep.%s.HWJ' % TIER_CELL, {})
+            same = [os.path.basename(p) for p in made if not same_planes(p, p.replace(conv, root))]
+            check('... the tool\'s own cell_job through wraps/tier_cutouts_run.py on the work directory: done, the 4 cutouts '
+                  '(2 targets, Stokes I and V) of the plain run, pixel for pixel (%d here)' % len(made),
+                  rc == 0 and rec.get('status') == 'done' and len(made) == 4 and not same, (rc, rec.get('reason'), same, txt[-900:]))
+            os.unlink(WORK)
+            os.rename(WORK + '.empty', WORK)
+        with patched(cc, TIER_DEEP_RUN=gone):
+            point(deep)
+            rc, txt = step(['photometry', '--stages', 'cutouts'] + common + ['--dry-run'])
+            check('C-MOVED: the run\'s entry a plain link to another directory than the tool\'s literal refuses, not C-HOST '
+                  '(dry run, exit 2)', rc == 2 and 'C-MOVED' in txt and 'C-HOST' not in txt, txt[-600:])
+        point(VER)
         rc, txt = step(['photometry', '--tier', 'sublst', '--stages', 'cutouts'] + common[2:] + ['--dry-run'])
         check('... the 10-minute tier cutouts while the deep run is converted: planned (dry run, exit 0)',
               rc == 0 and 'C-MOVED' not in txt and 'WOULD REFUSE' not in txt
@@ -4292,6 +4349,7 @@ def main():
     test_engine_refusal_carry_on()
     test_cutouts_stamp()
     test_in_place_whole_cells()
+    test_tier_cutouts_run_patch()
     test_cutouts_tiers()
     test_sigterm_rollback()
     test_adhoc_and_selection(objs)

@@ -60,7 +60,8 @@ DEEP_SECTIONS = ('catalog', 'catalog_merge', 'catalog_conform', 'catalog_fitpos'
 LIVE_KEYS = {
     'catalog': ('DEEP_RUN_LABEL', 'DEEP_LABEL_PREFIX', 'DEEP_FORK_SKIP_PREFIX', 'DEEP_STATE_DIR', 'DEEP_PARENT_SNAPSHOT',
                 'DEEP_PARENT_TEST_SAMPLE', 'INSTALL_LOCK', 'DEEP_STAGES', 'DEEP_DEFAULT_UNTIL', 'DEEP_ASSOC_KEYS',
-                'DEEP_ASSOC_WORKERS', 'DEEP_LOG', 'DEEP_PYTHON', 'PARENTS_COMMAND', 'BINDING_CHECK', 'FORCED_STEP'),
+                'DEEP_ASSOC_WORKERS', 'DEEP_MERGE_COPY_WORKERS', 'DEEP_LOG', 'DEEP_PYTHON', 'PARENTS_COMMAND', 'BINDING_CHECK',
+                'FORCED_STEP'),
     'catalog_merge': ('HARVEST_STOKES', 'HARVEST_SSH_SLEEP_S', 'HARVEST_DEST_ROOT', 'UNHARVESTED', 'TEST_BACKING_KEYS'),
     'catalog_conform': ('SIZE_STEP', 'TABLE_ELEV', 'MODE', 'DEEP_ELEV_EPOCH',   # MODE, DEEP_ELEV_EPOCH: B-02 steps 2 and 4 (the
                         'DEEP_ELEV_FUNCTION',                                   # (and the floor's function, 2026-12-19)
@@ -910,7 +911,7 @@ class DeepRun:
                 if os.path.exists(p):
                     u.add_input(p)
             u.add_input(c.paths.DATA_DECISIONS)
-            env = self.env(state_dir=state)
+            env = self.env({'P3S3_MERGE_COPY_WORKERS': str(c.catalog.DEEP_MERGE_COPY_WORKERS)}, state_dir=state)
             now = {(a['cell'], a['stokes'], a['node'], a['att'])
                    for a in self.attempts(state, u, os.path.join(d, 'published_attempts.log'))}
             with open(man, newline='') as f:
