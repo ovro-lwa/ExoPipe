@@ -38,6 +38,12 @@ os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
 import numpy as np                                                                  # noqa: E402
 from astropy.io import fits                                                         # noqa: E402
 
+for _m in ('bdsf', 'h5py'):    # GitHub's machine has neither; the admit stage loads phase2.cascade_dewarp, which imports bdsf
+    try:
+        __import__(_m)
+    except ImportError:
+        sys.modules[_m] = types.ModuleType(_m)
+
 import test_catalog_audit_sublst as AU                                              # noqa: E402
 import test_search_sublst_perhour_rerun as SE                                       # noqa: E402
 import test_sublst_refine_nonmember as RF                                           # noqa: E402
