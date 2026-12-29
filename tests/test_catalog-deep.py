@@ -653,6 +653,10 @@ def test_chain_to_fork_then_union_to_list():
         bad = [t for t in r['tests'] if not t['passed']]
         assert not bad, (unit, bad[:3])
         assert all(c.get('rc') == 0 for c in r['meta'].get('commands', [])), unit
+    # at most 6 processes read Lustre at once, in the merge's copies and in the fits (production's defaults: 16)
+    mg, ft = (rec(f'{LABEL}.{x}')['meta']['commands'] for x in ('merge', 'fitpos'))
+    assert mg[0]['script'].endswith('p3s3_merge.py') and mg[0]['env']['P3S3_MERGE_COPY_WORKERS'] == '6', mg[0]
+    assert ft[0]['args'][-2:] == ['--nproc', '6'], ft[0]['args']
     # the merge gate ran for real: duplicate + no-ledger rows refused, the rest accepted
     ref = rows(f'{U}/master_catalog_refused.csv')
     reasons = sorted(r['refusal_reason'] for r in ref)
