@@ -28,7 +28,7 @@ import pytest
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_night_plan import DATE, LST, RUN, TURNED, Site, turned_list                                  # noqa: E402  (its small raw tree and plans)
+from test_night_plan import DATE, LST, RUN, Site                                  # noqa: E402  (its small raw tree and plans)
 from exopipe.common import exclusions                                             # noqa: E402
 from exopipe.phase1 import engine_settings as ES, engine_step as EN               # noqa: E402
 from exopipe.phase3.config import CFG                                             # noqa: E402
@@ -588,7 +588,6 @@ def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch, tmp_path):
         assert bench.archive('REFUSED.json')['reason'].endswith(f': {ignored}')
     monkeypatch.setattr(ES, 'FLAGS_APPLIED', {'line_channels': True, 'known_bad_baselines': True, 'realtime_flags': False})
     bench.change_plan(lambda p: p['stokes_v_without'].update(correlator_numbers=[22]))
-    turned_list(monkeypatch, tmp_path, TURNED[1:])
     assert bench.run(*both, source=False) == REFUSED and 'out of Stokes V' in bench.archive('REFUSED.json')['reason']
     monkeypatch.setattr(ES, 'V_EXCLUDE_APPLIED', True)
     assert bench.run(source=False) == 1 and bench.run(*both) == 1                # no checkouts; the stand-in for a real plan

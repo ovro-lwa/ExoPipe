@@ -57,7 +57,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, 'tests'))
 from test_drive import CHAIN3, PY, Scenario, _cli  # noqa: E402
-from exopipe.phase1.engine_settings import TURNED_ANTENNAS  # noqa: E402  (the calibration's own list)
 
 FAKE_PHASE = os.path.join(REPO, 'tests', 'front_fake_phase.py')
 E = '07h_2026-01-03'
@@ -77,14 +76,7 @@ class Front(Scenario):
 
     def __enter__(self):
         super().__enter__()
-        from exopipe.phase1 import engine_settings as es
         from exopipe.phase3.config import CFG
-        self.turned_antennas = es.TURNED_ANTENNAS
-        if es.TURNED_ANTENNAS == TURNED_ANTENNAS:                                # the test names no list of its own: none is turned
-            es.TURNED_ANTENNAS = os.path.join(self.d, 'turned_antennas.json')
-            with open(es.TURNED_ANTENNAS, 'w') as f:
-                json.dump({'antennas': [{'index': 349, 'last_normal': '2024-02-13', 'first_turned': '2024-04-19',
-                                         'repaired': '2024-05-01T00:00:00Z'}]}, f)
         self.p1 = os.path.join(self.d, 'test_p1')
         self.p2 = os.path.join(self.d, 'test_p2')
         self.p2w = os.path.join(self.d, 'test_p2work')
@@ -95,7 +87,10 @@ class Front(Scenario):
         self.allow_file = os.path.join(self.d, 'allow_incomplete_cells.txt')
         with open(self.allow_file, 'w') as f:
             f.write('06h 2026-01-03\n' + ('07h 2026-01-03\n' if self.allow else ''))
-        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy,
+        self.cal = os.path.join(self.d, 'cal')
+        os.makedirs(self.cal)
+        self.record()
+        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy, CAL_RECORDS=self.cal,
                   ALLOW_INCOMPLETE_CELLS_FILE=self.allow_file, PHASE2_WORK_TEST_ROOT=self.p2w,
                   PHASE1_PROGRAM=(FAKE_PHASE, 'phase1'), WIDEBAND_PROGRAM=(FAKE_PHASE, 'wideband'),
                   PHASE2_PROGRAM=(FAKE_PHASE, 'phase2'), PHASE1_FLAGS=('--hot_baselines',),
@@ -112,10 +107,15 @@ class Front(Scenario):
         os.environ['FRONT_FAKE_PLAN'] = self.plan_path
         return self
 
-    def __exit__(self, *exc):
-        from exopipe.phase1 import engine_settings as es
-        es.TURNED_ANTENNAS = self.turned_antennas
-        super().__exit__(*exc)
+    def record(self, number='', night=DATE, **change):
+        """The calibration's record of a night, which names self.bp for all of it and no turned antenna; returns its path"""
+        rec = {'format': 1, 'night': night, 'table': self.bp, 'sha256': 'a' * 64, 'kind': 'night', 'commit': '4d37d8e', 'model_time': 'start',
+               'valid_from': '2026-01-01T00:00:00Z', 'valid_to': '2026-01-06T00:00:00Z', 'reason': '', 'subbands': [],
+               'turned_antennas': [], 'turned_from': ['r']}
+        path = os.path.join(self.cal, f'calibration_table_{night}{number}.json')
+        with open(path, 'w') as f:
+            json.dump(dict(rec, **change), f)
+        return path
 
     def tick(self, epochs=(), tier='backlog', dry=False):
         """A pass; the hours epochs are first requested as `drive add --bp-table` does."""

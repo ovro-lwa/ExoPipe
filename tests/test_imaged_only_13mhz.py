@@ -43,7 +43,7 @@ def test_the_plan_of_an_hour_has_13mhz_unless_other_subbands_are_named(monkeypat
     from exopipe.phase1 import night_plan as NP
     got = []
     monkeypatch.setattr(NP, 'plan_hour', lambda lst, date, label, subbands, *a: got.append(subbands) or {'subbands': {}})
-    args = ['--date', '2026-01-03', '--lst', '07h', '--run_label', 'x', '--bp_table', 'b', '--xy_table', 'x', '--out', str(tmp_path)]
+    args = ['--date', '2026-01-03', '--lst', '07h', '--run_label', 'x', '--cal_record', 'r', '--xy_table', 'x', '--out', str(tmp_path)]
     NP.main(args), NP.main(args + ['--subbands', '18MHz'])
     assert got == [list(IMAGED_SUBBANDS), ['18MHz']]
 

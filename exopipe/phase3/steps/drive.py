@@ -7,8 +7,10 @@
                                                          # cancelled or written
     exopipe3 drive add --epochs @backlog.txt             # backlog hours (tier 'backlog'), run newest night first
     exopipe3 drive add --epochs 13h_2026-11-30 --bp-table /lustre/pipeline/calibration/results/<...>.B.flagged
-                                                         # with front.ENABLED: from v2 Phase 1, calibrated with this
-                                                         # bandpass table (required; it must exist)
+                                                         # with front.ENABLED: from v2 Phase 1; on its CPU route
+                                                         # calibrated with this bandpass table (required; it must exist),
+                                                         # on its GPU route without --bp-table: the calibration record of
+                                                         # the night names it (front.CAL_RECORDS)
     exopipe3 drive add --epochs 13h_2026-11-30 --phase1-root /lustre/pipeline/exopipe/phase1
                                                          # from ORCA's Phase 1 output (after the cutover): the front
                                                          # end's wideband step, Phase 2 and copy-out, then Phase 3
@@ -60,11 +62,12 @@ def add_arguments(p):
     p.add_argument('step', nargs='?', type=int, help='chain step index, 0-based (stage)')
     p.add_argument('--epochs', help='hours <LST>_<date>: list or @file (add, retry, retention-skip, status; tick, loop: add '
                                     'them as backlog first, with no bandpass table: with front.ENABLED such an hour is '
-                                    'refused, use drive add --bp-table)')
+                                    'refused on the CPU route, use drive add --bp-table)')
     p.add_argument('--phase1-root', help='add: the hours enter the front end at the wideband step, from the latest Phase 1 '
                    'run <root>/<LST>/<date>/Run_* (ORCA\'s Phase 1 output of a production night); refused in the refactor '
                    'window when the root is a production root')
-    p.add_argument('--bp-table', help='add: the bandpass table Phase 1 of these hours calibrates with (with front.ENABLED; it '
+    p.add_argument('--bp-table', help='add: the bandpass table Phase 1 of these hours calibrates with (with front.ENABLED, CPU '
+                   'route only; it '
                    'must exist, and an hour with none is refused at its first start; not checked otherwise); retry: another '
                    'table, for an hour that waits or ended with no subband done and no image in its Phase 1 run')
     p.add_argument('--tier', default='backlog', choices=['backlog', 'night'], help='tier of hours added (add, tick --epochs)')
@@ -109,12 +112,15 @@ def _lock(action):
 
 
 def run(args, run):
+    from exopipe.phase3.config import CFG
     from exopipe.phase3.core import driver, slurm
     a = args.action
     if getattr(args, 'injected', False) or getattr(args, 'parity', False):
         raise SystemExit('refused: the driver runs the production chain; an injected or parity run is a `run submit` job')
     if args.bp_table and a not in ('add', 'retry'):
         raise SystemExit('--bp-table is an option of drive add and drive retry')
+    if args.bp_table and CFG.front.PHASE1_ROUTE == 'gpu':
+        raise SystemExit('refused: --bp-table: on the GPU route (front.PHASE1_ROUTE) the calibration record of the night names the table')
     if a == 'stage':
         if not (args.job and args.item and args.step is not None):
             raise SystemExit('drive stage needs JOB ITEM K')
