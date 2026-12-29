@@ -208,7 +208,7 @@ def _setup_env(monkeypatch, tmp_path, found=2, copy_error=None, lookup_error=Non
             raise U.MncLookupFailed(flag_error)
 
     def hour(start, end, name, logger, input_dir=None, scratch=None):
-        assert (start, end, name) == (START, END, '05h 2025-11-01') and scratch.endswith('46MHz')
+        assert (start, end, name) == (START, END, '05h 2025-11-01') and scratch.endswith('46MHz') and input_dir == args.input_dir
         if lookup_error:
             raise U.MncLookupFailed(lookup_error)
         return {'bad_correlator_numbers': [3]}
@@ -222,7 +222,7 @@ def _setup_env(monkeypatch, tmp_path, found=2, copy_error=None, lookup_error=Non
         return types.SimpleNamespace(returncode=0, stdout=f'Submitted batch job {100 + len(sbatch)}\n', stderr='')
     monkeypatch.setattr(PS, 'subprocess', types.SimpleNamespace(run=run, CalledProcessError=subprocess.CalledProcessError))
     args = types.SimpleNamespace(mode='setup', subband='46MHz', start_time=START, end_time=END, run_label='Run_test',
-                                 lst_label='05h', bp_table='bp', xy_table='xy', input_dir=None, hot_baselines=True,
+                                 lst_label='05h', bp_table='bp', xy_table='xy', input_dir='/in', hot_baselines=True,
                                  skip_cleanup=False)
     work = str(tmp_path / 'nvme' / '05h' / '2025-11-01' / 'Run_test' / '46MHz')
     archive = str(tmp_path / 'lustre' / '05h' / '2025-11-01' / 'Run_test' / '46MHz')

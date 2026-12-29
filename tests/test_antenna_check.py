@@ -97,6 +97,9 @@ def test_missing_data(channels):
     d[np.flatnonzero(of(20) & (A1 != A2))[:10]] = 0
     got = judged(d)
     assert np.flatnonzero(np.isnan(got)).tolist() == [7, 9, 13, 15] and np.flatnonzero(got == 1).tolist() == [2]
+    e = visibilities(channels)
+    e[of(22) & (A1 != A2), :channels * 9 // 20] = 0                              # its products alone: the channels that are there count
+    assert abs(AC.levels(A1, A2, e, 4 * KHZ24_10S)['cross'][22, 0] / 0.01 - 1) < 0.05
     d[A2 < 14] = 0                                                               # most of the array: no reference is made of it
     got = judged(d)
     assert np.isnan(got[:14]).all() and np.nansum(got) == 0
@@ -113,6 +116,17 @@ def test_nothing_seen(channels):
     lev = AC.levels(A1, A2, d, 4 * KHZ24_10S)
     assert abs(lev['pair'] - 1) < 0.03 and (AC.bad_in_set(lev) == 1).all()
     assert AC.levels(A1, A2, visibilities(channels, common=0.002), 4 * KHZ24_10S)['pair'] > AC.NO_SIGNAL
+
+
+@pytest.mark.parametrize('channels', [192, 48])
+def test_a_faint_sky(channels):
+    """Receivers with power that see no sky are found where the noise is the larger part of every product, and a third of such
+    antennas does not make the array blind"""
+    d, dead = visibilities(channels, common=0.0017), np.arange(1, N, 3)
+    of = np.isin(A1, dead) | np.isin(A2, dead)
+    d[of] = visibilities(channels, common=0, seed=2)[of]
+    lev = AC.levels(A1, A2, d, 4 * KHZ24_10S)
+    assert np.array_equal(np.flatnonzero(AC.bad_in_set(lev) == 1), dead) and AC.NO_SIGNAL < lev['pair'] < 2.5
 
 
 def test_the_sets_read():
@@ -139,6 +153,7 @@ def sets(monkeypatch):
     have = {}
 
     def read(path, scratch=None):
+        assert scratch == have.get('scratch')
         if isinstance(have[path], Exception):
             raise have[path]
         return have[path]
@@ -171,14 +186,18 @@ def test_the_hour_by_its_sets(sets):
     sets.update({p: levels_of(*([6] if i in (0, 1) else []), without=[7] + ([6] if i > 3 else [6, 8] if i == 3 else [])) for i, p in enumerate(P)})
     got = AC.check_sets(P, LOG)
     assert got['bad_correlator_numbers'] == [6, 7] and got['sets'][3] == {'set': '3.ms', 'bad': 0, 'without_data': 3, 'pair_over_noise': 3.0}
-    sets.update({p: levels_of(4, n=60 + i // 5) for i, p in enumerate(P)})
-    with pytest.raises(SubbandRefusal, match=r'the sets have \[60, 61\] antennas'):
-        AC.check_sets(P, LOG)
+    # a set with another number of antennas cannot be used
+    sets.update({p: levels_of(4, n=61 if i == 2 else 60) for i, p in enumerate(P)})
+    got = AC.check_sets(P + spare, LOG)
+    assert got['bad_correlator_numbers'] == [4] and '61 antennas, the sets before it have 60' in got['sets'][2]['error']
+    assert len(got['sets']) == 7
 
 
 def test_an_array_that_sees_nothing_refuses(sets):
     P = [f'/r/{i}.ms' for i in range(6)]
     sets.update({p: levels_of(4, pair=1.31 if i < 2 else 3.0) for i, p in enumerate(P)})
+    assert AC.check_sets(P, LOG)['bad_correlator_numbers'] == [4]
+    sets[P[5]] = levels_of(4, 9)                                                # one of the four that see: the two blind sets have no vote
     assert AC.check_sets(P, LOG)['bad_correlator_numbers'] == [4]
     sets[P[2]] = levels_of(4, pair=1.31)
     with pytest.raises(SubbandRefusal, match='more than half of the antennas are bad in 3 of 6 sets'):
@@ -216,6 +235,9 @@ def test_the_record(store):
     for t in (61016.2, 61000.0):                                                # 14.1 days old; none before the time
         with pytest.raises(SubbandRefusal, match='no usable antenna-health record in the 14 days'):
             AC.usable_record(t, '01h', [], LOG)
+    store[61016.0] = store[61002.1] = long                                      # the 14 days count from the hour, not from a record passed over
+    with pytest.raises(SubbandRefusal, match='nearest: MJD 61002.100; passed over'):
+        AC.usable_record(61016.2, '01h', [], LOG)
     store.clear()
     store.update({61000.0 + k: long for k in range(20)})
     with pytest.raises(SubbandRefusal, match="passed over: .*'listed': 191, 'confirmed': 0"):
@@ -237,15 +259,36 @@ def test_the_hours_list(store, sets, monkeypatch):
     def find(a, b, sb, logger, input_dir=None):
         asked.append(sb)
         assert (a, b, input_dir) == (start, start + datetime.timedelta(hours=1), '/in')
-        return [] if sb == '55MHz' else [f'/r/{sb}/{i}.ms' for i in range(4)]
+        return [] if sb == '55MHz' else [f'/r/{sb}/{i}.ms' for i in range(many)]
+    many = 4
     monkeypatch.setattr(PU, 'find_archive_files_for_subband', find)
     sets.update({f'/r/{sb}/{i}.ms': levels_of(4, 8) for sb in AC.SUBBANDS for i in range(4)})
+    sets['scratch'] = '/fast/x'
     store[61402.125] = [8, 50]
-    got = AC.hour_antennas(start, start + datetime.timedelta(hours=1), '10h 2026-12-29', LOG, input_dir='/in')
+    got = AC.hour_antennas(start, start + datetime.timedelta(hours=1), '10h 2026-12-29', LOG, input_dir='/in', scratch='/fast/x')
     assert got['bad_correlator_numbers'] == [4, 8, 50] and got['in_record'] == [8, 50] and got['ms'] == '10h 2026-12-29'
     assert got['own_check']['bad_correlator_numbers'] == [4, 8] and got['records_passed_over'] == []
     assert abs(got['requested_mjd'] - (61403 + 3.5 / 24)) < 1e-9 and got['matched_health_mjd'] == 61402.125     # the hour's middle
     assert asked == ['32MHz', '55MHz', '73MHz', '41MHz'] and len(got['own_check']['sets']) == 6
+    many = 358                                                                  # a whole hour: two sets in each of three subbands
+    sets.update({f'/r/{sb}/{i}.ms': levels_of(4, 8) for sb in AC.SUBBANDS for i in range(many)})
+    asked.clear()
+    read = []
+    monkeypatch.setattr(AC, 'check_sets', lambda paths, *a: read.extend(paths) or {'bad_correlator_numbers': [], 'sets': []})
+    AC.hour_antennas(start, start + datetime.timedelta(hours=1), '10h 2026-12-29', LOG, input_dir='/in', scratch='/fast/x')
+    assert asked == ['32MHz', '55MHz', '73MHz', '41MHz']
+    assert [p.split('/')[2] for p in read[:6]] == ['32MHz'] * 2 + ['73MHz'] * 2 + ['41MHz'] * 2 and len(read) == 12
+    monkeypatch.undo()
+
+
+def test_an_hour_with_one_set_in_each_subband(store, sets, monkeypatch):
+    """the search goes on to other subbands until the hour has enough"""
+    start, asked = datetime.datetime(2026, 12, 29, 3), []
+    monkeypatch.setattr(PU, 'find_archive_files_for_subband', lambda a, b, sb, logger, input_dir=None: asked.append(sb) or [f'/r/{sb}/0.ms'])
+    sets.update({f'/r/{sb}/0.ms': levels_of(4, 8) for sb in AC.SUBBANDS})
+    store[61402.125], sets['scratch'] = [8, 50], '/fast/x'
+    got = AC.hour_antennas(start, start + datetime.timedelta(hours=1), '10h 2026-12-29', LOG, input_dir='/in', scratch='/fast/x')
+    assert got['bad_correlator_numbers'] == [4, 8, 50] and len(got['own_check']['sets']) == 6 and len(asked) == 15
 
 
 def test_the_reader(tmp_path, monkeypatch):

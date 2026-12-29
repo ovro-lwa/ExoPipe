@@ -1023,7 +1023,7 @@ def _command(spec, key, t0):
         out = os.path.join(hour_dir(spec['epoch']), 'plan', str(attempt))
         night = os.path.join(out, lst, date, spec['run_label'], 'night_plan.json')
         argv += ['--date', date, '--lst', lst, '--run_label', spec['run_label'], '--cal_record', p1['cal_record'], '--xy_table',
-                 p1['xy_table'], '--out', out, '--subbands'] + list(spec['subbands']) + list(spec['plan']['flags'])
+                 p1['xy_table'], '--out', out, '--work_root', _cfg().front.ENGINE_WORK_ROOT, '--subbands'] + list(spec['subbands']) + list(spec['plan']['flags'])
 
         def check(rc):
             if rc not in (0, ex.REFUSED_EXIT_CODE):

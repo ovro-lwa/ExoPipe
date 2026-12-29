@@ -16,7 +16,7 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   column is empty: one without that file is left out, by name. A new (raw) hour with more than 40 % of its sets missing is
   refused; an archived one is not (rule of 2026-12-26). Sets that the Sun limits cut are not missing.
 - Channels: read from the first, middle and last set; 192 (raw) or 48 (archived, averaged by 4), anything else refused.
-- Antennas: one lookup per hour, at its middle; refused when it fails or its record is more than 30 h away.
+- Antennas: one list per hour, from the antenna-health record and our own check of the hour's sets (antenna_check.py).
 - Tables: --cal_record names one of the calibration's own records of the night (JSON files, the same for new and archived nights):
   the table, its sha256, the time it holds for, the status of every subband, and the antennas found turned about the vertical. A night
   runs from 20:00 UTC of the day before its date to 20:00 UTC (record_of_night). It has one record for each part (calibration_table_
@@ -398,8 +398,9 @@ def sky_prior_record(subband, freq):
     return {'files': files, 'freq_hz': sky_prior.image_frequency(freq[0], freq[-1])}
 
 
-def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine='gsi'):
-    """Write the plans of one LST hour; returns night_plan.json's record. Refuses to touch a run that already has one."""
+def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine='gsi', work_root=None):
+    """Write the plans of one LST hour; returns night_plan.json's record. Refuses to touch a run that already has one. work_root: a
+    folder on the node's own disk, where the antenna check unpacks one set at a time (0.8 GB); None: the system's temporary folder."""
     where = os.path.join(out, lst, date, run_label)
     night = os.path.join(where, NIGHT_FILE)
     if os.path.exists(night):
@@ -407,13 +408,15 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
     record = {'plan_version': PLAN_VERSION, 'lst': lst, 'date': date, 'run_label': run_label, 'subbands': {},
               'created_utc': datetime.datetime.utcnow().strftime(UTC)}
     os.makedirs(where, exist_ok=True)
+    if work_root:
+        os.makedirs(work_root, exist_ok=True)
     for old in os.listdir(where):                                # plans of an attempt that ended before its night_plan.json
         if re.fullmatch(r'\d+MHz\.json', old):
             os.remove(os.path.join(where, old))
     try:                                                         # what every subband shares: a refusal here refuses all
         start, end = hour_range(lst, date)
         cal = calibration_record(cal_record, start, end, newest=False)
-        shared = {'engine': engine_record(engine), 'antennas': antenna_check.hour_antennas(start, end, f'{lst} {date}', logger),
+        shared = {'engine': engine_record(engine), 'antennas': antenna_check.hour_antennas(start, end, f'{lst} {date}', logger, scratch=work_root),
                   'stokes_v_without': turned_antennas(cal)}
         bp = open_recorded_table(cal, engine)
         xy = open_table(xy_table, 'XY-phase')
@@ -494,6 +497,7 @@ def main(argv=None):
     ap.add_argument('--out', required=True)
     ap.add_argument('--subbands', nargs='+', default=list(IMAGED_SUBBANDS))
     ap.add_argument('--raw_root')
+    ap.add_argument('--work_root', help="a folder on the node's own disk")
     ap.add_argument('--engine', choices=('gsi', 'standin'), default='gsi')
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
@@ -502,7 +506,7 @@ def main(argv=None):
     planned = 0
     for lst in a.lst:
         try:
-            rec = plan_hour(lst, a.date, a.run_label, a.subbands, a.cal_record, a.xy_table, a.out, a.engine)
+            rec = plan_hour(lst, a.date, a.run_label, a.subbands, a.cal_record, a.xy_table, a.out, a.engine, a.work_root)
         except SubbandRefusal as e:
             logger.error(f'{lst} {a.date}: REFUSED: {e}')
             continue

@@ -92,6 +92,7 @@ class Site:
 
     def levels(self, path, scratch=None):
         """a set in which antennas 33 and 40 have no power"""
+        self.scratch = scratch
         power = np.ones((60, 2))
         power[[33, 40]] = 0
         return {'power': power, 'cross': np.ones((60, 2)), 'lost': np.zeros((60, 2)), 'pair': 3.0}
@@ -535,7 +536,8 @@ def test_program_exit_status(site):
     site.sets('41MHz', 358)
     args = ['--date', DATE, '--lst', LST, '--cal_record', site.record(), '--xy_table', site.tables['xy'], '--out', site.out,
             '--subbands', '41MHz', '--raw_root', site.raw]
-    assert NP.main(args + ['--run_label', 'A', '--engine', 'standin']) == 0
+    assert NP.main(args + ['--run_label', 'A', '--engine', 'standin', '--work_root', site.out + '/work']) == 0
+    assert site.scratch == site.out + '/work' and os.path.isdir(site.scratch)
     assert NP.main(args + ['--run_label', 'A', '--engine', 'standin']) == 3      # the plan exists
     assert NP.main(args + ['--run_label', 'B']) == 3                             # the real engine is not pinned
     k = args.index('--cal_record')
