@@ -381,6 +381,9 @@ def one_gpu(wait_s, pause_s=10.0):
             with contextlib.ExitStack() as held:
                 try:
                     locks = flow.required_gpu_locks(gpu, STEP)
+                except flow.Refusal as e:                            # no lock named, or its file is missing: waiting does not help
+                    raise AttemptFailed(str(e)) from None
+                try:
                     held.enter_context(flow.hold_locks(locks, 0))
                 except flow.Refusal as e:
                     why.append(str(e))

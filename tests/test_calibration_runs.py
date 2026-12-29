@@ -572,6 +572,11 @@ def test_a_calibration_goes_only_to_the_nodes_named_for_it(cal):
         CFG.site.NODE_POOLS['calibration'] = [('gpuB', 1)]
         out = S.tick()
         assert S.where()[JOB] == 'gpuB' and not any('ALARM' in l for l in out), (S.where(), out)
+        from exopipe.phase3.core import front
+        assert front.gpu_refusal() is None
+        CFG.site.GPU_LOCKS.pop('gpuB')                                           # its job would wait for ever
+        CFG.site.NODE_POOLS['phase1_gpu'] = [('gpuA', 2)]
+        assert 'names no lock (GPU_LOCKS) of GPU 0, 1 of gpuB, in its pool calibration' in front.gpu_refusal()
 
 
 def test_the_beamformer_gets_the_table_once_and_never_beside_another_publisher(cal):

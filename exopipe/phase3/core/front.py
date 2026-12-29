@@ -81,8 +81,9 @@ the next pass. One that is pending on a node that Slurm reports down or drained 
 another. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
 read), or no free GPU, no turn to load raw data or raw data that the file system does not give (exit 75; the plan also: the last), ends
 'waiting', is submitted again uncounted, and its node is left alone for front.GPU_PAUSE_S. After every front.WAITS_ALARM waits of one stage in a row the driver writes an ALARM with the reason.
-Refused at the first start besides the gates above: no pool, a pool's node without its GPUs in the site file (GPU_PCI_BUS), no
-engine named (front.ENGINE_FLAGS). `drive retry` with a subband not done plans the hour again.
+Refused at the first start besides the gates above: no pool; a node of it, or of the calibrations' (front.CAL_POOL), without its GPUs
+(GPU_PCI_BUS) or their locks (GPU_LOCKS) in the site file, or with more jobs at a time than GPUs; no engine named (front.ENGINE_FLAGS).
+`drive retry` with a subband not done plans the hour again.
 
 EACH PASS (advance, an hour in state 'front'): a stage with no record (or requeued) and no live job is submitted when its
 turn has come. A stage whose job ended without done or refused (error, interrupted, or a 'running' record with no live job:
@@ -390,13 +391,21 @@ def no_room(hours):
 
 def gpu_refusal():
     """Why no hour can run on GPUs with this configuration and site file, or None."""
+    from exopipe.phase3.lib.flow import steps_common as flow
     fr, site = _cfg().front, _cfg().site
     pool = gpu_pool()
     if not pool:
         return f'front.PHASE1_ROUTE is gpu, but the site file names no node for it (NODE_POOLS[{fr.GPU_POOL!r}])'
-    bare = [host for host, _ in pool if not (getattr(site, 'GPU_PCI_BUS', None) or {}).get(host)]
-    if bare:
-        return f'the site file names no GPU (GPU_PCI_BUS) of {", ".join(bare)}, in its pool {fr.GPU_POOL}'
+    for name in (fr.GPU_POOL, fr.CAL_POOL):                          # no pool at all for the calibrations: calibrations.submit says so
+        for host, most in gpu_pool(name):
+            cards = (getattr(site, 'GPU_PCI_BUS', None) or {}).get(host) or {}
+            if not cards:
+                return f'the site file names no GPU (GPU_PCI_BUS) of {host}, in its pool {name}'
+            if most > len(cards):
+                return f'the site file has {most} jobs at a time on {host} in its pool {name}, but names {len(cards)} GPU(s) of it (GPU_PCI_BUS)'
+            bare = [str(g) for g in sorted(cards) if not flow.site_gpu_locks(g, host)]
+            if bare:
+                return f'the site file names no lock (GPU_LOCKS) of GPU {", ".join(bare)} of {host}, in its pool {name}'
     if not fr.ENGINE_FLAGS:
         return 'front.ENGINE_FLAGS names no engine (--gsi <checkout> --ttcalx <checkout>)'
     return None

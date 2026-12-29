@@ -528,8 +528,12 @@ def test_one_gpu(tmp_path, monkeypatch):
     shown(first)
     with pytest.raises(EN.AttemptFailed, match='00000000:21:00.0 of the site file is missing'):
         pick()
+    shown(first, second)
+    monkeypatch.setattr(CFG.site, 'GPU_LOCKS', {}, raising=False)
+    with pytest.raises(EN.AttemptFailed, match='names no GPU lock'):                 # a wait would never end
+        pick()
     monkeypatch.setattr(CFG.site, 'GPU_PCI_BUS', {}, raising=False)
-    with pytest.raises(EN.AttemptFailed, match='names no GPU'):
+    with pytest.raises(EN.AttemptFailed, match='names no GPU for'):
         pick()
 
 
