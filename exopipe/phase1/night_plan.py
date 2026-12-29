@@ -30,6 +30,7 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   the time convention of its keyword ModelTime ('start' when absent) equal to the engine's.
 - Stokes V: the antennas that the record names as turned stay out of it (turned_antennas). A record of a night in which no run
   measured them refuses the hour.
+- Starting map: the files of the sky map from which the imager's recipe starts (sky_prior.py), with checksums; 13 MHz has none.
 
 check_inputs(plan) repeats every checksum and reads the calibration record that counts for the hour again; the engine step calls it
 before the engine starts and after it ended.
@@ -52,7 +53,7 @@ if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal     # noqa: E402
-from exopipe.phase1 import aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf   # noqa: E402
+from exopipe.phase1 import aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf, sky_prior   # noqa: E402
 
 PLAN_VERSION = 1
 NIGHT_FILE = 'night_plan.json'
@@ -358,7 +359,8 @@ def engine_record(engine):
     digest = _file_sha256(aoflagger_step.STRATEGY_FILE)
     if digest != aoflagger_step.STRATEGY_SHA256:
         raise SubbandRefusal(f'AOFlagger strategy {aoflagger_step.STRATEGY_FILE} has sha256 {digest}, not the ruled one', step=STEP)
-    return {'name': engine, 'gsi_commit': es.GSI_COMMIT, 'ttcalx_commit': es.TTCALX_COMMIT, 'peel': dict(es.PEEL),
+    gsi, ttcalx = (None, None) if engine == 'standin' else (es.GSI_COMMIT, es.TTCALX_COMMIT)      # they made none of its images
+    return {'name': engine, 'gsi_commit': gsi, 'ttcalx_commit': ttcalx, 'peel': dict(es.PEEL),
             'switches': dict(es.SWITCHES), 'time_convention': es.TIME_CONVENTION,
             'aoflagger_strategy': {'path': aoflagger_step.STRATEGY_FILE, 'sha256': digest}}
 
@@ -390,6 +392,22 @@ def turned_antennas(cal):
     except (ValueError, KeyError, TypeError) as e:
         raise SubbandRefusal(f"calibration record {cal['path']}: its turned antennas cannot be used: {type(e).__name__}: {e}", step=STEP) from e
     return {'correlator_numbers': numbers, 'antennas': rows, 'runs': rec.get('turned_from')}
+
+
+# ---- the sky map that the imager's recipe starts from --------------------------------------------------------------------
+def sky_prior_record(subband, freq):
+    """The plan's 'sky_prior': the files that sky_prior.py makes the hour's starting map from, with the checksums of the lists beside
+    them, and the frequency the imager will ask for; None for a subband without a map, which is imaged without the recipe."""
+    es = engine_settings
+    if int(subband.replace('MHz', '')) < sky_prior.LOWEST_BAND_MHZ:
+        return None
+    try:
+        paths = sky_prior.input_files(subband, es.SKY_MAPS, es.SKY_MODEL)
+        listed = {d: sky_prior.read_sums([os.path.join(d, 'SHA256SUMS')]) for d in (es.SKY_MAPS, es.SKY_MODEL)}
+        files = [{'path': p, 'sha256': listed[os.path.dirname(p)][os.path.basename(p)]} for p in paths]
+    except (OSError, KeyError, sky_prior.Refused) as e:
+        raise SubbandRefusal(f'{subband}: no starting map for the imager: {type(e).__name__}: {e}', step=STEP) from e
+    return {'files': files, 'freq_hz': sky_prior.image_frequency(freq[0], freq[-1])}
 
 
 def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine='gsi'):
@@ -426,6 +444,7 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
                         utc_range=[start.isoformat(), end.isoformat()], sets=sets,
                         tables={'bandpass': dict(table_for_subband(bp, 'bandpass', freq), calibration=source),
                                 'xy': table_for_subband(xy, 'XY-phase', freq)},
+                        sky_prior=sky_prior_record(sb, freq),
                         flags_before_peel={
                             'line_channels': dict(lcf.list_record(list_path, list_sha), path=list_path,
                                                   set_channels=[int(j) for j in np.flatnonzero(mask)],
@@ -454,13 +473,14 @@ def load_plan(night_file, subband):
 
 
 def check_inputs(plan):
-    """Refuses unless the tables, the AOFlagger strategy and the flag lists still have the plan's checksums, and the newest calibration
-    record of the plan's part of the night still has a table for all of the plan's sets and the subband. Which table, and which turned
-    antennas, is not compared: the subbands of an hour keep those of the record that the hour started with."""
+    """Refuses unless the tables, the AOFlagger strategy, the flag lists and the sky maps still have the plan's checksums, and the newest
+    calibration record of the plan's part of the night still has a table for all of the plan's sets and the subband. Which table, and
+    which turned antennas, is not compared: the subbands of an hour keep those of the record that the hour started with."""
     lists = (plan['engine']['aoflagger_strategy'], dict(plan['flags_before_peel']['line_channels']),
              plan['flags_before_peel']['known_bad_baselines'])
     named = [(t['path'], t['sha256'], table_sha256) for t in plan['tables'].values()]
     named += [(r.get('path') or r['list_path'], r.get('sha256') or r['list_sha256'], _file_sha256) for r in lists]
+    named += [(f['path'], f['sha256'], _file_sha256) for f in (plan['sky_prior'] or {'files': []})['files']]
     for path, want, digest in named:
         got = digest(path) if os.path.exists(path) else 'no such file'
         if got != want:
