@@ -373,14 +373,33 @@ def oom_windows(errors, ks, work, night):
     return [(k, ln) for k, ln in resource_errors(errors) if (k in missing if k is not None else bool(missing))]
 
 
-def assess(run, base, lst, night, sb):
-    """(refusal or None, arm-A assessment or None) of one unit, without writing: the exclusion gate and
-    sublst_nonmember.assess on the stack root ``base``."""
+def parts(base, lst, night):
+    """[(end of the unit's name, its Stokes)] of the night's units per subband: one of both Stokes; while its Stokes V waits
+    (core/v_state.py), one of Stokes I; for a night that waited, Stokes V in a unit of its own after it."""
+    from exopipe.phase3.core import v_state as VS
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
+    state = VS.night_state(base, lst, night)
+    if state is None:
+        return [('', ('I', 'V'))]
+    return [('', ('I',))] + ([(NM.V_PART, ('V',))] if state == VS.RELEASED else [])
+
+
+def residuals_now(x2, lst, sb, night, stokes):
+    """{(Stokes, window, night): path} of the night's x2 residuals on disk in ``stokes``."""
+    from exopipe.phase3.lib.flow import tests as T
+    return {key: p for key, p in T.residuals_on_disk(x2, lst, sb, {night}).items() if key[0] in stokes}
+
+
+def assess(run, base, lst, night, sb, stokes=('I', 'V')):
+    """(refusal or None, arm-A assessment or None) of one unit, without writing: the exclusion gate and
+    sublst_nonmember.assess on the stack root ``base``. A unit of Stokes V reads the Stokes I windows too: their flow
+    registers it."""
+    from exopipe.phase3.lib.masters import sublst_nonmember as NM
+    read = ('I', 'V') if 'V' in stokes else ('I',)
     ex, excluded = NM._exclusion_gate(lst, sb, night)
     if excluded:
         return excluded, None
-    a = NM.assess(run, base, lst, f'{lst}_{night}', sb, ('I', 'V'), NM.stack_evidence_kind(), ex)
+    a = NM.assess(run, base, lst, f'{lst}_{night}', sb, read, NM.stack_evidence_kind(), ex)
     if a['refuse']:
         return a['refuse'].replace('`masters --tier sublst --stages loo` writes (unit loo_', f'`{BATCH_STAGE}` aligns (unit refine_'), a
     ks, items, left = windows_to_align(a)
@@ -393,7 +412,7 @@ def assess(run, base, lst, night, sb):
     from exopipe.phase3.lib.flow import tests as T
     model = T.sublst_model(lst, sb, stack_root=os.path.join(base, lst), refresh=True)
     write = {k2 for k2 in items if k2 not in left}
-    owed = {(S, k) for (S, k, n) in model['expected'] if n == night}
+    owed = {(S, k) for (S, k, n) in model['expected'] if n == night and S in read}
     if write != owed:
         def show(x):
             return ', '.join(f'{S} w{k}' for S, k in sorted(x)) or 'none'
@@ -411,14 +430,13 @@ def assess(run, base, lst, night, sb):
     return None, a
 
 
-def early_gates(args, run, lst, sb, night):
+def early_gates(args, run, lst, sb, night, stokes=('I', 'V')):
     """The gates after the assessment that need no arm-A result, each before anything is moved or written:
     (refusal or None, gpu, lock, scratch root, x2 root, log, earlier residuals)."""
     from exopipe.phase3.core import fitsio, legacy
-    from exopipe.phase3.lib.flow import tests as T
     x2 = os.path.join(run.out_root, f'{lst}_x2')
     log = os.path.join(x2, 'logs', f'{lst}_{sb}.log')
-    old = T.residuals_on_disk(x2, lst, sb, {night})
+    old = residuals_now(x2, lst, sb, night, stokes)
     gpus = C.parse_gpus(args.gpus) or C.site_gpu_ids()
     if not gpus:
         return f'G-C11: no GPU id for {C.host()} (--gpus, or GPU_IDS in the site file)', None, None, None, x2, log, old
@@ -443,7 +461,7 @@ def early_gates(args, run, lst, sb, night):
     return why, gpus[0], lock, scratch, x2, log, old
 
 
-def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
+def refine_unit(u, args, run, lst, sb, night, base, plan_files=(), stokes=('I', 'V')):
     import time
     from concurrent.futures import ThreadPoolExecutor
     import numpy as np
@@ -465,7 +483,7 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
     if member:                                            # N-5 first: no-input, the batch chain's (Gregg 2026-11-13)
         u.meta['master_member'] = [list(x) for x in member]
         raise NoInput(NM.member_why(lst, night, sb, member))
-    why, a = assess(run, base, lst, night, sb)
+    why, a = assess(run, base, lst, night, sb, stokes)
     if a is not None:
         for p in NM._inputs(a, plan_files):
             u.add_input(p)
@@ -482,7 +500,7 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
                    f'leaves such a window out too')
         elif kind == 'other-curve':
             u.note(f'{S} w{k}: no residual - {items[(S, k)]["refuse"]}')
-    why, g, lock, scratch, x2, log, _old = early_gates(args, run, lst, sb, night)
+    why, g, lock, scratch, x2, log, _old = early_gates(args, run, lst, sb, night, stokes)
     if why:
         raise Refusal(why)
     timing['gates'] = round(time.time() - t0, 1)
@@ -578,7 +596,7 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
         fmed = flow_median_px(fl)
         for S in ('I', 'V'):
             it = items.get((S, k))
-            if it is None or (S, k) in left:
+            if it is None or (S, k) in left or S not in stokes:
                 continue
             if S == 'V':
                 d, hh = _read(it['stack'])
@@ -592,7 +610,7 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
     lease = x2_lease(x2, lst, sb, u.name)
     try:
         lease.acquire(say=u.note)
-        old = T.residuals_on_disk(x2, lst, sb, {night})           # again, now that no other unit of the subband writes
+        old = residuals_now(x2, lst, sb, night, stokes)           # again, now that no other unit of the subband writes
         why = log_gate(log, lst, sb)
         if old and not args.fresh:
             why = f'G-C5: {len(old)} x2 residual(s) of {cell} {sb} appeared under {x2} while the aligner ran'
@@ -620,7 +638,7 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=()):
         timing['residuals'] = round(time.time() - t0 - sum(timing.values()), 1)
         for ln in night_lines:
             u.note(ln)
-        SS.verdict(u, run, args, lst, sb, [night], rc_child=3 if n_ref else 0, named=written)   # each written with its PRODNAME
+        SS.verdict(u, run, args, lst, sb, [night], rc_child=3 if n_ref else 0, named=written, stokes=stokes)   # each written with its PRODNAME
         mine = {os.path.abspath(p) for p in written}
         failed = [t for t in u.failed_tests() if t.get('path') in mine]
         if failed:
@@ -697,7 +715,7 @@ def by_night(its):
     return [(lst, n, sbs) for (lst, n), sbs in sorted(out.items())]
 
 
-def resume_valid(run, base, lst, night, sb, plan_files, name):
+def resume_valid(run, base, lst, night, sb, plan_files, name, stokes=('I', 'V')):
     """--resume: (True, why) when the unit's record is done and still describes what an assessment finds NOW: no gate
     refuses, every input an assessment names is in the record with the same fingerprint (a new window stack, a Master
     installed since, a changed exclusion list or plan all show), the admitted night, the code and the config are
@@ -709,7 +727,7 @@ def resume_valid(run, base, lst, night, sb, plan_files, name):
     if not prev or prev.get('status') != 'done':
         return False, 'no done record'
     try:
-        why, a = assess(run, base, lst, night, sb)
+        why, a = assess(run, base, lst, night, sb, stokes)
     except Refusal as e:
         why, a = str(e), None
     if not why:
@@ -717,8 +735,8 @@ def resume_valid(run, base, lst, night, sb, plan_files, name):
         if new:
             why = f'an input the record does not name: {new[0]}'
     if not why:
-        have = {os.path.abspath(p) for p in T.residuals_on_disk(os.path.join(run.out_root, f'{lst}_x2'), lst, sb,
-                                                                 {night}).values()}
+        have = {os.path.abspath(p) for p in residuals_now(os.path.join(run.out_root, f'{lst}_x2'), lst, sb, night,
+                                                          stokes).values()}
         if have != {os.path.abspath(o['path']) for o in prev.get('outputs', [])}:
             why = 'the residuals on disk are not the record\'s outputs'
     if not why:
@@ -747,7 +765,7 @@ def stale_against_stacks(run, base, lst, sb, night, residuals):
     return f'the window stack {newest} is newer than {older[0]}: the night was aligned from earlier stacks' if older else None
 
 
-def perhour_done(run, base, lst, sb, night, name):
+def perhour_done(run, base, lst, sb, night, name, stokes=('I', 'V')):
     """A rerun of the per-hour chain's own step (the allowance key PERHOUR_KEY, not --fresh): why the unit stands, or None.
     It stands only when ALL hold: its last record is this stage's own 'done' of a per-hour run, of the same kind as this
     run (injected or ordinary; record.resume_check's rule); the night is not excluded now (N-1, else the unit runs and N-1
@@ -779,7 +797,7 @@ def perhour_done(run, base, lst, sb, night, name):
         return None
     x2 = os.path.join(run.out_root, f'{lst}_x2')
     outs = {os.path.abspath(o['path']) for o in rec.get('outputs', []) if o.get('path')}
-    have = {os.path.abspath(p) for p in T.residuals_on_disk(x2, lst, sb, {night}).values()}
+    have = {os.path.abspath(p) for p in residuals_now(x2, lst, sb, night, stokes).values()}
     if not outs or have != outs:
         return None
     if any(ln.startswith(f'{INCOMPLETE} {sb} {night}') for ln in (_log_lines(os.path.join(x2, 'logs', f'{lst}_{sb}.log'))
@@ -810,6 +828,7 @@ def run_stage(args, run, its, base):
     for lst, night, sbs in by_night(its):
         try:
             units, files, how = night_units(run, args, lst, night, sbs, base)
+            ends = parts(base, lst, night)
         except NoInput as e:
             with run.unit(f'{STAGE}_{lst}_{night}', tier='sublst', lst=lst, stage=STAGE):
                 raise NoInput(str(e))
@@ -822,16 +841,16 @@ def run_stage(args, run, its, base):
             with run.unit(f'{STAGE}_{lst}_{night}', tier='sublst', lst=lst, stage=STAGE):
                 raise NoInput(f'no stack job of the night\'s plan in this selection: nothing to align ({how})')
             continue
-        for sb in units:
-            name = unit_name(lst, sb, night)
-            if run.resume and not run.fresh and resume_valid(run, base, lst, night, sb, files, name)[0]:
+        for sb, (end, stokes) in [(sb, x) for sb in units for x in ends]:
+            name = unit_name(lst, sb, night) + end
+            if run.resume and not run.fresh and resume_valid(run, base, lst, night, sb, files, name, stokes)[0]:
                 u = run.unit(name, tier='sublst')
                 u.status, u.reason = 'skipped-valid', 'record done; inputs, admitted night, code, config unchanged; ' \
                                                       'outputs pass their content tests'
                 print(f'flow sublst {name}: skipped (--resume)')
                 continue
             try:
-                done = None if run.dry_run else perhour_done(run, base, lst, sb, night, name)
+                done = None if run.dry_run else perhour_done(run, base, lst, sb, night, name, stokes)
             except Exception as e:                        # noqa: BLE001 - a read that failed: the unit runs, its own gates decide
                 print(f'flow sublst {name}: does not stand ({type(e).__name__}: {e})')
                 done = None
@@ -841,7 +860,7 @@ def run_stage(args, run, its, base):
                 continue
             try:
                 with run.unit(name, tier='sublst', lst=lst, subband=sb) as u:
-                    refine_unit(u, args, run, lst, sb, night, base, files)
+                    refine_unit(u, args, run, lst, sb, night, base, files, stokes)
             except Exception as e:
                 print(f'flow sublst {name}: error {type(e).__name__}: {e}')
 
@@ -853,6 +872,7 @@ def plan_stage(args, run, its, base):
     for lst, night, sbs in by_night(its):
         try:
             units, _files, how = night_units(run, args, lst, night, sbs, base)
+            ends = parts(base, lst, night)
         except NoInput as e:
             print(f'[plan] {STAGE} {lst}_{night}: NO-INPUT - {e}')
             continue
@@ -862,12 +882,12 @@ def plan_stage(args, run, its, base):
             continue
         print(f'[plan] {STAGE} {lst}_{night}: {len(units)} unit(s) of {len(sbs)} selected subband(s) (plan: {how}); installed '
               f'window Masters under {os.path.join(base, C.cfg().flow_refine.MASTERS_DIR.format(lst=lst))}')
-        for sb in units:
-            name = unit_name(lst, sb, night)
-            if run.resume and not run.fresh and resume_valid(run, base, lst, night, sb, _files, name)[0]:
+        for sb, (end, stokes) in [(sb, x) for sb in units for x in ends]:
+            name = unit_name(lst, sb, night) + end
+            if run.resume and not run.fresh and resume_valid(run, base, lst, night, sb, _files, name, stokes)[0]:
                 print(f'[plan]   {name}: valid by its record, WOULD BE SKIPPED (--resume)')
                 continue
-            done = perhour_done(run, base, lst, sb, night, name)
+            done = perhour_done(run, base, lst, sb, night, name, stokes)
             if done:
                 print(f'[plan]   {name}: STANDS - {done}')
                 continue
@@ -877,9 +897,9 @@ def plan_stage(args, run, its, base):
                 if member:
                     print(f'[plan]   {name}: NO-INPUT - {NM.member_why(lst, night, sb, member)}')
                     continue
-                why, a = assess(run, base, lst, night, sb)
+                why, a = assess(run, base, lst, night, sb, stokes)
                 if not why:
-                    why, g = early_gates(args, run, lst, sb, night)[:2]
+                    why, g = early_gates(args, run, lst, sb, night, stokes)[:2]
             except Refusal as e:
                 why, a = str(e), None
             if why:
@@ -887,7 +907,7 @@ def plan_stage(args, run, its, base):
                 rc = 2
                 continue
             ks, items, left = windows_to_align(a)
-            n = sum(1 for (S, k) in items if (S, k) not in left)
-            print(f'[plan]   {unit_name(lst, sb, night)}: {len(ks)} window(s) to one aligner process (GPU {g}), {n} '
+            n = sum(1 for (S, k) in items if (S, k) not in left and S in stokes)
+            print(f'[plan]   {name}: {len(ks)} window(s) to one aligner process (GPU {g}), {n} '
                   f'residual(s) to write' + (f'; left out: {sorted(f"{S} w{k}" for S, k in left)}' if left else ''))
     return rc

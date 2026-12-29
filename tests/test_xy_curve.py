@@ -119,12 +119,12 @@ def test_an_unreadable_image_is_refused(cell):
 def test_an_admitted_night_has_stokes_v_when_the_co_add_is_of_its_calibration(cell, master, admitted):
     sd, cd = cell
     image(os.path.join(cd, 'coadd_final', 'V_deep_Taper_R0_23MHz.fits'), master)
-    curve = I.v_master_curve(cd, '23MHz')
     with IR.read_only():
-        got = {d: AS.v_status(co, sd[d], '23', curve) for d in sd}
+        got = {d: AS.v_status(co, sd[d], '23') for d in sd}
     other = ({OLD_NIGHT, NEW_NIGHT} - {admitted}).pop()
-    assert got[admitted] == (os.path.join(sd[admitted], V), 'admitted')
-    assert got[other][0] is None and got[other][1].startswith('refused (B-03 same-state): V made with X-Y calibration')
+    assert got == {d: (os.path.join(sd[d], V), 'admitted') for d in sd}
+    waits = {d: AS.v_wait(got[d][0], os.path.join(cd, 'coadd_final', 'V_deep_Taper_R0_23MHz.fits'), '05h_23MHz', d) for d in sd}
+    assert waits[admitted] is None and waits[other].startswith('waiting (V-WAIT: ')          # core/v_state.py
     assert I.v_master_curve(cd, 'Blue') is None and not IR.read_refusals(cd)
     assert takes(sd) == [OLD_NIGHT]                                            # afterwards a build's own rule holds again
 
@@ -159,7 +159,7 @@ def test_ten_minute_stokes_v_is_subtracted_within_one_calibration(of_stack, of_m
         u = NMT.unit(run, sb)
         assert u.status == 'done', u.reason
         assert t.residuals() == sorted(t.resid(sb, S, k) for S in ('I' if left else 'IV') for k in t.windows)
-        assert [r['gate'] for r in u.refused_items] == [NM.OTHER_CURVE] * (2 if left else 0), u.refused_items
+        assert not u.refused_items and [x.status for x in run.units if x.name == u.name + '_V'] == (['waiting'] if left else [])
         a = NM.assess(run, t.root, NMT.LST, NMT.CELL, sb, ('I', 'V'), NM.stack_evidence_kind(), NM._exclusion_gate(NMT.LST, sb, NMT.NEW)[0])
         assert set(NR.windows_to_align(a)[2].items()) == ({(('V', k), 'other-curve') for k in t.windows} if left else set())
 

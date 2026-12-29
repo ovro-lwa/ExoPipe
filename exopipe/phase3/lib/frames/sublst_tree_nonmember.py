@@ -153,6 +153,8 @@ def night_rows(cols, sdir, band, night, found, ks, hdr):
     for k in ks:
         key = '%sT%02d' % (night, k)
         for i, s in enumerate(('I', 'V')):
+            if s not in found[k]:           # its Stokes V waits, or was refused after it had waited (assess_night)
+                continue
             src = found[k][s]
             h = hdr[(k, s)]
             link = os.path.join(sdir, '%s_%s_sub_%s.fits' % (key, s, band))
@@ -196,10 +198,13 @@ def _cards(header):
 def assess_night(lst, band, night, x2, root, ex):
     """The night's own side of the unit, gates T-1 to T-5 (nothing here reads the band's tree): dict(refuse, ks, skipped,
     found {window: {Stokes: residual}}, hdr {(window, Stokes): residual header}, night_pb {window: the night's window
-    primary-beam map}, inputs, weight). ex = the 10-minute tier's exclusion reader (frames tier `exclusions()`)."""
+    primary-beam map}, inputs, weight, v_state). ex = the 10-minute tier's exclusion reader (frames tier `exclusions()`).
+    A window is presented when both Stokes have a residual (T-3). A night whose Stokes V waits or waited (v_state,
+    core/v_state.py) presents a window with its Stokes I alone when the night has its V stack: its V row follows."""
     from astropy.io import fits
+    from exopipe.phase3.core import v_state as VS
     from exopipe.phase3.lib.masters import tier_sublst as TS
-    n = dict(refuse=None, ks=[], skipped=[], found={}, hdr={}, night_pb={}, inputs=[], weight=None)
+    n = dict(refuse=None, ks=[], skipped=[], found={}, hdr={}, night_pb={}, inputs=[], weight=None, v_state=None)
     what = f'{lst}_{night} {band}'
     wts, wp = weights(lst, band)
     n['inputs'] += [p for p in (wp, TS.nonmember_file(), TS.cfg().paths.DATA_DECISIONS) if os.path.exists(p)]
@@ -220,9 +225,16 @@ def assess_night(lst, band, night, x2, root, ex):
                        f'pixels of the window primary-beam maps: `{BATCH_STAGE}` rebuilds the band\'s tree')
         return n
     found = night_residuals(x2, lst, night, band)
-    ks = sorted(k for k, st in found.items() if set(st) == {'I', 'V'})
+    n['v_state'] = VS.night_state(os.path.dirname(os.path.abspath(root)), lst, night)
+
+    def presented(k, st):
+        if set(st) == {'I', 'V'}:
+            return True
+        stack = os.path.join(root, f'{lst}_{night}', band, 'V', f'sublst_{lst}_{night}_{band}_V_w{k}.fits')
+        return set(st) == {'I'} and bool(n['v_state']) and (not band.endswith('MHz') or os.path.exists(stack))
+    ks = sorted(k for k, st in found.items() if presented(k, st))
     n['skipped'] = ['%s w%d (only %s)' % (night, k, ''.join(sorted(st))) for k, st in sorted(found.items())
-                    if set(st) != {'I', 'V'}]
+                    if k not in ks]
     if not ks:
         n['refuse'] = (f'T-3: {what}: no window with an x2 residual of both Stokes under '
                        f'{os.path.join(x2, f"{lst}_{night}", band)} ({len(found)} window(s) with one Stokes) - `flow --tier '
@@ -230,7 +242,7 @@ def assess_night(lst, band, night, x2, root, ex):
         return n
     n['ks'], n['found'] = ks, found
     for k in ks:
-        for s in ('I', 'V'):
+        for s in sorted(found[k]):
             h = fits.getheader(found[k][s])
             if 'BINMSTR' in h or 'LSTBIN' not in h or 'DURATION' not in h:
                 n['refuse'] = f'T-4: {found[k][s]} lacks LSTBIN/DURATION or carries BINMSTR'
@@ -247,12 +259,13 @@ def assess_night(lst, band, night, x2, root, ex):
 
 
 def assess(lst, band, night, x2, root, tree, cols, ex):
-    """What the unit would do, without writing: dict(refuse, action ('present' or 'already presented'), ks, skipped,
+    """What the unit would do, without writing: dict(refuse, action ('present' or 'already presented'), v_state, ks, skipped,
     lines (the new frames.csv, or None when unchanged), links [(link, residual)] to create, pb {window: target header}
     to write, inputs, weight, n_rows). assess_night (T-1 to T-5), then the band's tree (T-6 to T-9)."""
     from astropy.io import fits
+    from exopipe.phase3.core import v_state as VS
     n = assess_night(lst, band, night, x2, root, ex)
-    a = dict(refuse=n['refuse'], action=None, ks=n['ks'], skipped=n['skipped'], lines=None, links=[], pb={},
+    a = dict(refuse=n['refuse'], action=None, v_state=n['v_state'], ks=n['ks'], skipped=n['skipped'], lines=None, links=[], pb={},
              inputs=n['inputs'], weight=n['weight'], n_rows=0)
     if a['refuse']:
         return a
@@ -278,7 +291,8 @@ def assess(lst, band, night, x2, root, tree, cols, ex):
                        f'`{BATCH_STAGE}` rebuilds the band\'s tree; nothing is added to a tree that presents an excluded '
                        f'night')
         return a
-    if mine and [x[1] for x in mine] != [x[1] for x in new]:
+    earlier = [[x[1] for x in new]] + ([[x[1] for x in new if x[0][2] == 0]] if n['v_state'] == VS.RELEASED else [])
+    if mine and [x[1] for x in mine] not in earlier:          # (its Stokes I rows alone: presented while its Stokes V waited)
         a['refuse'] = (f'T-7: {what}: the night is in {fcsv} already with other rows ({len(mine)} row(s), {len(new)} to '
                        f'present) - `{BATCH_STAGE}` rebuilds the band\'s tree')
         return a
@@ -292,7 +306,7 @@ def assess(lst, band, night, x2, root, tree, cols, ex):
             a['links'].append((link, src))
     target = sorted(others + [(key, line, None) for key, line, _l, _s in new], key=lambda x: x[0])
     a['n_rows'] = len(target)
-    if not mine:
+    if len(mine) < len(new):
         a['lines'] = [','.join(cols) + '\r\n'] + [x[1] for x in target]
     n_now = {k: sum(1 for x in have if x[0][1] == k and x[0][2] == 0) for k in ks}
     n_target = {k: sum(1 for x in target if x[0][1] == k and x[0][2] == 0) for k in ks}
@@ -448,10 +462,14 @@ def wideband_gate(ctx, lst, band, night):
     from exopipe.phase3.core import record
     if band in set(ctx.C.instrument.ALL_SUBBANDS):
         return None
-    wb = f'{lst}_wideband_{band}_{night}'
-    rec = record.load_record(ctx.root, 'frames', wb)
-    st = rec.get('status') if rec else None
-    if st in (None, 'done', 'no-input'):
+    from exopipe.phase3.lib.frames import tier_sublst as F
+    for end, _stokes in F.night_parts(ctx, lst, night):
+        wb = f'{lst}_wideband_{band}_{night}{end}'
+        rec = record.load_record(ctx.root, 'frames', wb)
+        st = rec.get('status') if rec else None
+        if st not in (None, 'done', 'no-input'):
+            break
+    else:
         return None
     return (f'T-10: {lst}_{night} {band}: the night\'s wideband unit {wb} ended {st} ({str(rec.get("reason") or "")[:200]}): '
             f'the group\'s residuals of the night on disk are not that unit\'s, none enters the tree - complete `frames '
@@ -584,6 +602,9 @@ def stage(ctx, lst, nights):
                     apply(a, os.path.join(cdir, 'frames.csv'))
                 finally:
                     lease.release()
+                if a['v_state']:
+                    u.meta['v_state'] = a['v_state']
+                    u.note(f'Stokes V {a["v_state"]} (V-WAIT): a window is presented with its Stokes I; its Stokes V follows')
                 u.meta[STAGE] = dict(action=a['action'], windows=a['ks'], skipped=a['skipped'], weight=a['weight'],
                                      links_made=len(a['links']), frames_rows=a['n_rows'],
                                      frames_written=bool(a['lines']), pb_headers_written=sorted(a['pb']))

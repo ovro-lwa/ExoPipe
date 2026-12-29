@@ -92,6 +92,7 @@ EXCEPTIONS = {
     ('lib/hybrid/warp.py', 'derive_warp_screen', 'os.replace'): (
         2, 'stays bare: the warp-screen cache and its record, node-local (fitsio.scratch_root) and re-derivable, not a product'),
     ('lib/masters/admit.py', 'stale_admissions', 'os.replace'): (1, MOVED_ASIDE + ' - a stale admission'),
+    ('lib/masters/admit.py', 'write_reference', 'os.replace'): (1, MOVED_ASIDE + ' - the V reference of another V calibration'),
     ('lib/masters/admit_stages.py', 'move_aside', 'os.replace'): (1, MOVED_ASIDE + ' - earlier admit outputs'),
     ('lib/masters/admit_stages.py', 'move_aside_files', 'os.replace'): (1, MOVED_ASIDE + ' - earlier admit outputs'),
     ('lib/masters/deep_stages.py', '_place_build_stats', 'os.replace'): (

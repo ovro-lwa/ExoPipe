@@ -43,6 +43,7 @@ import os
 import re
 
 from exopipe.common.image_names import of_kind
+from exopipe.phase3.lib.search import admitted as ADS
 
 GROUPS = ('Red', 'Green', 'Blue', 'Full')
 EXCEPTION = '18MHz'          # the one member whose exclusion or failure never refuses a wideband (Gregg; module docstring)
@@ -203,13 +204,12 @@ def member_record(cell_dir, member, lst, p, readers, admitted=({}, {}), perhour=
         both.setdefault(d, []).append('sanity gate (qa3 rms %.1f > %g x median %.1f mJy)' % (x, p['sanity_x_both'], med))
     for d, (x, med) in s_i.items():
         i_only.setdefault(d, []).append('I sanity gate (qa3 rms %.1f > %g x median %.1f mJy)' % (x, p['sanity_x_i'], med))
-    vref = set(readers['same_state_v'](cell_dir)) | {d for d, r in adm.items()
-                                                     if str(r.get('v_products') or '').startswith('refused (B-03 same-state)')}
+    vref = set(readers['same_state_v'](cell_dir)) | ADS.same_state_v(adm)      # (refused, or waiting: core/v_state.py)
     for d in sorted(present):
         for st in ('I', 'V'):
             fp = os.path.join(cell_dir, 'subtracted', f'{d}_{st}_sub_{member}.fits')
             if st == 'V' and d in vref and not os.path.exists(fp):
-                v_only.setdefault(d, []).append('no V product by the build\'s rule (B-03 same-state)')
+                v_only.setdefault(d, []).append('no V product by the build\'s rule (B-03 same-state, or waiting: V-WAIT)')
                 continue
             if d in prod and not _beam_ok(fp):
                 both.setdefault(d, []).append('%s product without a positive beam' % st)

@@ -270,7 +270,9 @@ def missing_searches(lst, nights, arm, cfg=None, night_dir=None):
     night directory was judged with them (search_run), instead of the published ones."""
     from exopipe.phase3.core import cells
     cfg = cfg or _cfg()
+    from exopipe.phase3.core import v_state
     c, root = cfg.catalog_sublst, cfg.paths.SUBLST_ROOT
+    waits = v_state.noted_nights(root, lst)                       # their Stokes V search waits for a co-add: not missing
     out = {n: [] for n in nights}
     for b in [x for x in cells.scopes() if x != 'Full']:          # no Full band at 10 minutes
         for S in STOKES:
@@ -281,6 +283,8 @@ def missing_searches(lst, nights, arm, cfg=None, night_dir=None):
                     named += [x for r in csv.reader(f) for x in r]
             have = {(m.group(1), int(m.group(2))) for m in map(NIGHT_WINDOW.fullmatch, named) if m}
             for n in nights:
+                if S == 'V' and n in waits:
+                    continue
                 d = os.path.join(c.STACK_ROOT.format(root=root, lst=lst), f'{lst}_{n}', b, S)
                 want = {int(m.group(1)) for m in map(STACK_WINDOW.fullmatch, os.listdir(d) if os.path.isdir(d) else ()) if m}
                 left = {w for w in want if (n, w) not in have}

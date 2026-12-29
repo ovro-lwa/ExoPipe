@@ -509,6 +509,8 @@ def run_stage(job, item, k):
     if outcome is not None:
         entry['units'] = r.unit_counts(outcome)
         entry['unit_subbands'] = unit_subbands(outcome)      # the evidence of the production record (retention_subbands)
+        if r.waiting_of(outcome):
+            entry['waiting'] = r.waiting_of(outcome)
     if cells is not None:
         entry['refused_cells'] = cells
         entry['upstream_refused_units'] = sum(1 for u in outcome.get('units') or [] if u.get('upstream'))
