@@ -113,7 +113,7 @@ Manifests, in the quarantine Run:
   - manifest_nightcopy.csv (link, old_target, md5, bytes, files, how);
   - manifest_nights_aside.csv;
   - manifest_records.csv;
-  - census_before.csv, census_after.csv, completeness.csv;
+  - census_before.csv, census_after.csv, completeness.csv; census_not_listed.csv (the trees no census read);
   - content_test.jsonl;
   - promotion.json: the content-tested summary, with each manifest's sha256 and the counts."""
 import csv
@@ -147,7 +147,7 @@ COMPLETE_COLS = ('cell', 'ok', 'status', 'published', 'rule', 'env_rule', 'floor
 CATALOG_PRESENT, CATALOG_ZERO, CATALOG_MISSING = 'present', 'searched, 0 kept', 'missing'      # completeness 'catalog'
 APPENDED = ('manifest_cells.csv', 'manifest_catalog.csv', 'manifest_links.csv', 'manifest_nightcopy.csv',
             'manifest_nights_aside.csv', 'manifest_records.csv')
-MANIFESTS = APPENDED + ('census_before.csv', 'census_after.csv', 'completeness.csv')
+MANIFESTS = APPENDED + ('census_before.csv', 'census_after.csv', 'census_not_listed.csv', 'completeness.csv')
 REREAD_OWED = f'owed by {STAGE_AUDIT}'      # promotion.json 'reread': the contents of the moved files are read by the audit only
 SUMMARY, PLAN, AUDIT, TESTS = 'promotion.json', 'plan.json', 'audit.json', 'content_test.jsonl'
 WHY_CAT = 'quarantined: the 10-minute catalogue generation of a re-searched LST'
@@ -731,16 +731,25 @@ def _fmt(pattern, lay):
 
 def census_roots(lay):
     """The configured census roots (globs expanded; one that is itself a link is left out: what it names is read where it
-    stands). A pattern that matches nothing refuses: a census never skips a root it was told to read (e.g. on a node without
+    stands). A pattern that matches nothing, or links alone, refuses: a census never skips a root it was told to read (e.g. on a node without
     the transients tree)."""
     out = []
     for pat in cfg().search_sublst.SWITCH_CENSUS_ROOTS:
-        got = sorted(glob.glob(_fmt(pat, lay)))
+        got = [p for p in sorted(glob.glob(_fmt(pat, lay))) if not os.path.islink(p)]
         if not got:
             raise refusal(f'the census root {_fmt(pat, lay)} (search_sublst.SWITCH_CENSUS_ROOTS) does not exist on '
                           f'{os.uname()[1]}: the census would miss its links')
-        out += [p for p in got if not os.path.islink(p)]
+        out += got
     return out
+
+
+def census_not_listed(lay):
+    """[path] of the directories right under the transients root that no census reads: outside every census root and moved
+    tree. A clean census says nothing of them; go by their names in its note and in census_not_listed.csv."""
+    read = census_roots(lay) + [p for _k, o, n in moves(lay) for p in (o, n)]
+    with os.scandir(cfg().paths.TRANSIENTS_ROOT) as it:
+        return sorted(e.path for e in it if e.is_dir(follow_symlinks=False)
+                      and not any(_under(e.path, r) or _under(r, e.path) for r in read))
 
 
 def link_fate(link, lay):
@@ -1016,6 +1025,7 @@ def plan_stage(args, run):
         rows = census(lay, workers=workers)
         files = {'completeness.csv': write_csv(os.path.join(out, 'completeness.csv'), COMPLETE_COLS, comp),
                  'census.csv': write_csv(os.path.join(out, 'census.csv'), CENSUS_COLS, rows)}
+        u.note(f'the census of links: {len(rows)} link(s) that matter{census_note(lay, [], {})}')
         why = census_refusal(rows)
         if why:
             u.refuse(why + f' (the census is at {files["census.csv"]})')
@@ -1361,10 +1371,11 @@ def wait_for_go(run, lay, checked, what, leases, locks, need):
         time.sleep(s.SWITCH_GO_POLL_S)
 
 
-def census_note(gone, versions):
-    """What the notes say of the page versions a census read, and of what vanished while it was read."""
-    n = sum(versions.values())
-    return (f'; page versions: {n} by their manifests, {len(versions) - n} listed in full' if versions else '') + (
+def census_note(lay, gone, versions):
+    """What the notes say of the page versions a census read, of the trees it did not list, and of what vanished meanwhile."""
+    n, left = sum(versions.values()), [os.path.basename(p) for p in census_not_listed(lay)]
+    return (f'; NOT listed under {cfg().paths.TRANSIENTS_ROOT}: {len(left)} tree(s) of other tiers: {", ".join(left)}' if left
+            else '') + (f'; page versions: {n} by their manifests, {len(versions) - n} listed in full' if versions else '') + (
         f'; {len(gone)} director(ies) or link(s) outside the moved trees vanished while it was read, e.g. {gone[:5]}' if gone else '')
 
 
@@ -1373,7 +1384,7 @@ def _census_now(u, lay, Q, workers):
     t0 = time.time()
     gone, versions = [], {}
     rows = census(lay, workers=workers, gone=gone, versions=versions)
-    u.note(f'the census of links: {len(rows)} link(s) that matter ({time.time() - t0:.0f} s){census_note(gone, versions)}')
+    u.note(f'the census of links: {len(rows)} link(s) that matter ({time.time() - t0:.0f} s){census_note(lay, gone, versions)}')
     first = []
     if os.path.exists(os.path.join(Q, 'census_before.csv')):
         # a resumed run: the first census stands (its links found where the moves done so far left them); a link found
@@ -1452,6 +1463,7 @@ def _apply(u, run, lay, plan, workers, leases, locks):
         u.refuse(why)
     if not os.path.exists(os.path.join(Q, 'census_before.csv')):
         write_csv(os.path.join(Q, 'completeness.csv'), COMPLETE_COLS, comp)
+        write_csv(os.path.join(Q, 'census_not_listed.csv'), ('tree',), [dict(tree=p) for p in census_not_listed(lay)])
         write_csv(os.path.join(Q, 'census_before.csv'), CENSUS_COLS, rows)      # last: with it a run counts as begun
     for step in (lambda: _self_contain(lay, rows, carry, Q),                       # A
                  lambda: _aside(lay, rows, mover, Q, links, workers, aside),              # B
@@ -1472,7 +1484,7 @@ def _apply(u, run, lay, plan, workers, leases, locks):
     bad = census_after_problems(after, read_csv(os.path.join(Q, 'manifest_links.csv')))
     if bad:
         u.refuse(f'the census after the moves: {len(bad)} problem(s), e.g. {bad[:3]}')
-    u.note(f'F: the census after the moves is clean, {len(after)} link(s) ({time.time() - t0:.0f} s){census_note(gone, versions)}')
+    u.note(f'F: the census after the moves is clean, {len(after)} link(s) ({time.time() - t0:.0f} s){census_note(lay, gone, versions)}')
     summary = dict(finished=utc(), commit=getattr(run, 'commit', None), run=lay['run'], plan=plan['_path'],
                    plan_sha256=sha256_file(plan['_path']), layout=lay, cells=len(cells()),
                    reread=REREAD_OWED, go=go,

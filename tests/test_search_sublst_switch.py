@@ -1310,6 +1310,43 @@ def test_sealed_page_versions_in_the_census():
         assert gone == [os.path.join(vs[0].run, 'candidates/a/b/deep')], gone
 
 
+def test_production_census_roots():
+    """Production's roots under the transients root, the 10-minute trees: a link in one of them is found, a tree of another tier is
+    named as not listed, a pattern that matches nothing, or only links, refuses."""
+    with World('census_roots') as W, _patch((CFG.search_sublst, 'SWITCH_CENSUS_ROOTS', PROD_CENSUS_ROOTS[:-2])):
+        lay = W.build()
+        cell = os.path.join(lay['P'], SW.cells()[0])
+        other = os.path.join(W.tr, 'Run_P3S3', 'candidates', 'x', 'planted')
+        for d in ('Run_SLST07B.versions/v/x', 'deep_omission_sublst_x'):
+            os.makedirs(os.path.join(W.tr, d), exist_ok=True)
+        assert not SW.census_not_listed(lay), SW.census_not_listed(lay)
+        rows = SW.census(lay, workers=2)
+        planted = [os.path.join(W.tr, d, 'planted') for d in ('Run_SLSTB.prev_x/candidates/I/c', 'deep_omission_sublst_x/a/b')]
+        for p in planted + [other]:
+            os.makedirs(os.path.dirname(p))
+            os.symlink(cell, p)
+        now = SW.census(lay, workers=2)
+        assert sorted(r['link'] for r in now if r not in rows) == sorted(planted) and len(now) == len(rows) + 2
+        assert SW.census_not_listed(lay) == [os.path.join(W.tr, 'Run_P3S3')]
+        os.unlink(planted[1])                                   # no tree of SWITCH_LINK_FATES here: it would refuse the plan
+        run, u = _promote(W, _plan(W))
+        assert u.status == 'done', (u.status, u.reason)
+        said = f'; NOT listed under {W.tr}: 1 tree(s) of other tiers: Run_P3S3'
+        assert sum(said in str(n) for n in u.notes) == 3, u.notes
+        assert [r['tree'] for r in SW.read_csv(os.path.join(lay['QRUN'], 'census_not_listed.csv'))] == [os.path.join(W.tr, 'Run_P3S3')]
+        with open(os.path.join(lay['QRUN'], SW.SUMMARY)) as f:
+            assert 'census_not_listed.csv' in json.load(f)['files']
+        os.symlink('/nowhere', os.path.join(W.tr, 'only_a_link'))
+        for pat in ('{transients_root}/no_such_*', '{transients_root}/only_a_*'):
+            with _patch((CFG.search_sublst, 'SWITCH_CENSUS_ROOTS', PROD_CENSUS_ROOTS[:-2] + (pat,))):
+                try:
+                    SW.census(lay, workers=2)
+                except Refusal as e:
+                    assert 'does not exist on' in str(e), e
+                else:
+                    raise AssertionError(f'{pat}: no refusal')
+
+
 def test_no_catalog():
     """A unit without a master_catalog.csv is 'searched, 0 kept' only when its own ledgers prove it."""
     with World('nocat') as W:
