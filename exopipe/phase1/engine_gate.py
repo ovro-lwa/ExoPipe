@@ -393,7 +393,7 @@ def check_solutions(plan, prov, folder, imaged, problems):
 
 
 # ---- the frequencies of an image -------------------------------------------------------------------------------------------
-def covered(freqs, width, count):
+def channel_cards(freqs, width, count):
     """The cards of the channels that an image has data in; count: its unflagged visibilities per channel"""
     used = freqs[count > 0]
     return [('FREQLO', round(used.min() - width / 2, 1), '[Hz] lower edge of the lowest channel with data'),
@@ -424,7 +424,7 @@ def band_cards(folder, summary, every, problems):
         times = sorted({s for s, w in zip(stamps, where) if w == '10min'})
         for path, stamp, w in zip(every, stamps, where):
             count = np.array(sets[stamp]['unflagged']) if w.startswith('snapshots') else ten[times.index(stamp)] if w == '10min' else sum(ten)
-            cards[path] = covered(np.array(freqs), width, count)
+            cards[path] = channel_cards(np.array(freqs), width, count)
         return cards
     except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
         problems.records.append(f"the engine's counts per channel cannot be used: {type(e).__name__}: {e}")
