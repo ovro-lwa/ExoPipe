@@ -903,11 +903,14 @@ def grouped_night_refusal(lst, night, arm, ledger, job):
 
 
 def _coadd_inputs(coadd, band):
-    """The co-add files a search of the cell reads: the I R0 / R075 and V R0 Masters, the primary beam, the weights and the
-    search-tier table (residuals_provisional.csv)."""
+    """The co-add files a search of the cell reads: the I R0 / R075 and V R0 Masters, the primary beam (a cell with the empirical
+    beam: all its maps), the weights and the search-tier table (residuals_provisional.csv)."""
+    from exopipe.phase3.lib.masters import pb_apply as PB
     cf = os.path.join(coadd, 'coadd_final')
+    new = [PB.deep_pb_name(band, 'R0', 'V')] + [PB.peak_pb_name(band, r) for r in ('R0', 'R075')]
+    pbs = [PB.deep_pb_name(band, 'R0')] + [n for n in new if os.path.exists(os.path.join(cf, n))]
     return [os.path.join(cf, f'I_deep_Taper_R0_{band}.fits'), os.path.join(cf, f'I_deep_Taper_R075_{band}.fits'),
-            os.path.join(cf, f'V_deep_Taper_R0_{band}.fits'), os.path.join(cf, f'PB_deep_{band}.fits'),
+            os.path.join(cf, f'V_deep_Taper_R0_{band}.fits')] + [os.path.join(cf, n) for n in pbs] + [
             os.path.join(cf, 'weights.csv'), os.path.join(coadd, 'residuals_provisional.csv')]
 
 
