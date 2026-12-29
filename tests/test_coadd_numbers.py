@@ -11,6 +11,7 @@ T4 the content test refuses a changed pixel, a member that was not used, and a l
 T5 the maker refuses an input with a number, an existing cell, a missing member, the installed root as output; a refused cell
    never gets the name coadd_final.
 T7 weights.csv goes with the cell, admissions.csv (md5 of the old pixels) does not; an installed cell without weights.csv refuses.
+T9 a dewarp accepted for a new cell (coadd_dewarp.py): I by the pipeline's own step, V with the same field; what must be refused.
 T6 a file of the new version is refused by code that asks for the installed FLUXVER; pixel_factor contains the number.
 """
 import os
@@ -101,6 +102,10 @@ def leak_table(name='l.csv', version='l-test', bands=('32MHz',), coef=LEAK[2]):
 def make(dst, *scopes, numbers=None, leakage=None, src=SRC, more=()):
     return C.main([src, dst, LST, '--numbers', numbers or numbers_table(), '--leakage', leakage or leak_table(), '--work', f'{TMP}/work', *more,
                    '--scopes', *scopes])
+
+
+def pix2(root, scope, v, folder):
+    return fits.getdata(f'{root}/{LST}_{scope}/{folder}/{v}_{scope}.fits').astype(np.float64)
 
 
 def pix(root, scope, v):
@@ -235,6 +240,78 @@ def main():
                   and all(pix(two, s, C.V_IMAGE)[0][k] == pix(dst, s, C.V_IMAGE)[0][k] for k in (C.CARD, C.CARD_ERR, C.CARD_VER, 'THERMNOI', 'IMGRMS', 'FLUXVER')) for s in cells))
     check('T8 V a second time', refuses(lambda: make(two, '32MHz', more=('--stokes', 'V')), 'to add V to'))
     check('T8 THERMNOI', abs(pix(two, 'Red', C.V_PARENT)[0]['THERMNOI'] / (0.05 * pix(two, 'Red', C.V_PARENT)[0][C.CARD]) - 1) < 1e-5)
+
+    # T9 a dewarp accepted for a cell of the new version: I resampled by the pipeline's own step, V gets the same field
+    three, meas = f'{TMP}/three', f'{TMP}/meas'
+    CDW = __import__('exopipe.phase3.lib.masters.coadd_dewarp', fromlist=['x'])
+    make(three, *cfg.SUBBAND_BANDS['Red'], more=('--stokes', 'I'))
+    n, cd = grid['Red']
+    yy, xx = np.mgrid[:n, :n]
+    os.makedirs(f'{meas}/{LST}/maps')
+    edge = np.minimum(np.minimum(xx, yy), n - 1 - np.maximum(xx, yy)) > 2       # the frame cuts the horizon in this small image: no shift there
+    fields = {sc: (0.8 * np.sin(xx / 40.0 + k) * edge, 0.6 * np.cos(yy / 30.0 + k) * edge) for k, sc in enumerate(('23MHz', 'Red', '27MHz', '32MHz'))}
+
+    def save(sc, f, anchors=600):
+        fits.HDUList([fits.PrimaryHDU()] + [fits.ImageHDU(d.astype(np.float32), name=m) for m, d in zip(('SCREEN_X', 'SCREEN_Y'), f)]).writeto(
+            f'{meas}/{LST}/maps/{sc}_warp_screen.fits', overwrite=True)
+        for e in (1, 2):
+            fits.setval(f'{meas}/{LST}/maps/{sc}_warp_screen.fits', 'NANCHOR', value=anchors, ext=e)
+    for sc, f in fields.items():
+        save(sc, f)
+    row = lambda sc, cv: f'{LST},{sc},73MHz,OK,1.2,0.9,600,30.0,{cv},8.0,22.0,2026-12-29T00:00:00Z'
+    tab = table('mdw.csv', ['lst,scope,ref,status,med_before,med_after,n_anchors,anchor_off_med_as,cv_resid_med_as,warp_p50_as,warp_p95_as,measured_at',
+                            row('23MHz', 20.0), row('Red', 21.0), row('27MHz', 27.0), row('32MHz', 20.0)])
+    as32 = lambda f: tuple(np.asarray(x, np.float32).astype(float) for x in f)
+    dewarp = lambda *sc: CDW.main([three, LST, *sc, '--table', tab, '--screens', meas, '--work', f'{TMP}/work'])
+    beam = np.where(np.hypot(xx - n // 2, yy - n // 2) * np.radians(cd) < 1, np.sqrt(np.clip(1 - (np.hypot(xx - n // 2, yy - n // 2) * np.radians(cd)) ** 2, 0, 1)), np.nan)
+    f23 = f'{three}/{LST}_23MHz/{C.I_ONLY}'
+    for rob in ('R0', 'R075'):
+        h = PB.pb_map_header(fits.getheader(f'{f23}/I_deep_Taper_{rob}_23MHz.fits'))
+        for name, smear, m in ((PB.deep_pb_name('23MHz', rob), False, beam), (PB.peak_pb_name('23MHz', rob), True, 0.9 + 0.1 * beam)):
+            h['PBSMEAR'] = smear
+            fits.writeto(f'{f23}/{name}', m.astype(np.float32), h)
+        for v in C.I_IMAGES:
+            if v.endswith(rob):
+                PB.apply_pbcorr(f'{f23}/{v}_23MHz.fits', beam, f'{f23}/{v}_pbcorr_23MHz.fits')
+    os.rename(f'{f23}/{PB.peak_pb_name("23MHz", "R0")}', f'{TMP}/peak')
+    I23 = {v: fits.getdata(f'{three}/{LST}_23MHz/{C.I_ONLY}/{v}_23MHz.fits') for v in C.I_IMAGES}
+    check('T9 a beam map missing', refuses(lambda: dewarp('23MHz'), 'alone or with their beam maps') and C.I_ONLY in os.listdir(f'{three}/{LST}_23MHz'))
+    shutil.rmtree(f'{TMP}/work/{LST}_23MHz_dewarp')
+    shutil.move(f'{TMP}/peak', f'{f23}/{PB.peak_pb_name("23MHz", "R0")}')
+    dewarp('23MHz')
+    pb23 = np.squeeze(fits.getdata(f'{f23}/{PB.deep_pb_name("23MHz", "R075")}'))
+    check('T9 beam maps with the field, corrected images made again', CDW.same(pb23, CDW.warp(beam, as32(fields['23MHz']))) and len(os.listdir(f23)) == 13
+          and all(PB.sibling_check(f'{f23}/{v}_pbcorr_23MHz.fits', f'{f23}/{v}_23MHz.fits', pb23)[0] for v in C.I_IMAGES))
+    now = {v: f'{three}/{LST}_23MHz/{C.I_ONLY}/{v}_23MHz.fits' for v in C.I_IMAGES}
+    check('T9 I images resampled, number kept, field and images before kept',
+          all(CDW.same(fits.getdata(p), CDW.warp(I23[v], as32(fields['23MHz']))) and not CDW.same(fits.getdata(p), I23[v]) and fits.getheader(p)['MDWARP'] is True
+              and abs(fits.getheader(p)[C.CARD] - NUM['23MHz']) < 1e-9 for v, p in now.items())
+          and np.array_equal(fits.getdata(f'{three}/before_dewarp/{LST}_23MHz/{C.V_PARENT}_23MHz.fits'), I23[C.V_PARENT], equal_nan=True)
+          and os.path.exists(CDW.field_path(three, f'{LST}_23MHz')))
+    check('T9 not twice', refuses(lambda: dewarp('23MHz'), 'already got a dewarp'))
+    check('T9 a cell the gates did not accept', refuses(lambda: dewarp('27MHz'), 'not accepted'))
+    shutil.rmtree(f'{TMP}/work/{LST}_27MHz_dewarp')
+    save('32MHz', fields['32MHz'], 599)
+    check('T9 a field of another measurement', refuses(lambda: dewarp('32MHz'), 'anchors') and C.I_ONLY in os.listdir(f'{three}/{LST}_32MHz')
+          and not fits.getheader(f'{three}/{LST}_32MHz/{C.I_ONLY}/{C.V_PARENT}_32MHz.fits').get('MDWARP'))
+    make(three, 'Red', more=('--stokes', 'I'))
+    red = pix2(three, 'Red', C.V_PARENT, C.I_ONLY)
+    dewarp('Red')
+    fp = CDW.field_path(three, f'{LST}_23MHz')
+    shutil.copyfile(fp, f'{TMP}/keep')
+    shutil.copyfile(f'{meas}/{LST}/maps/Red_warp_screen.fits', fp)
+    check('T9 V with a field that is not that of the I images', refuses(lambda: make(three, '23MHz', more=('--stokes', 'V')), 'not the field'))
+    shutil.copyfile(f'{TMP}/keep', fp)
+    make(three, *cfg.SUBBAND_BANDS['Red'], 'Red', more=('--stokes', 'V'))
+    h, v23 = pix(three, '23MHz', C.V_IMAGE)
+    check('T9 V of a subband: the same field and cards', CDW.same(v23, CDW.warp(pix(dst, '23MHz', C.V_IMAGE)[1].astype(np.float32), as32(fields['23MHz'])))
+          and h['MDWARP'] is True and h['MDWDATE'] == fits.getheader(f'{three}/{LST}_23MHz/{C.DONE}/{C.V_PARENT}_23MHz.fits')['MDWDATE'])
+    w = np.array([weights[s] for s in cfg.SUBBAND_BANDS['Red']])
+    want = CDW.warp(sum(k * pix(three, s, C.V_IMAGE)[1] for k, s in zip(w / w.sum(), cfg.SUBBAND_BANDS['Red'])).astype(np.float32), as32(fields['Red']))
+    y, x = np.ogrid[:n, :n]
+    inner = np.hypot(x - n // 2, y - n // 2) * np.radians(cd) < 0.85
+    check('T9 V of a wideband: members, then its own field', np.nanmax(np.abs(pix(three, 'Red', C.V_IMAGE)[1] - want)[inner]) < 1e-5 * np.nanmax(np.abs(want))
+          and not np.allclose(red[inner], pix(three, 'Red', C.V_PARENT)[1][inner]))
 
     done = [f'{dst}/{LST}_{s}/{C.DONE}' for s in (*cfg.ALL_SUBBANDS, *C.BANDS)]
     check('T7 weights.csv copied, admissions.csv not', all(open(f'{d}/weights.csv').read() == open(f'{d.replace(dst, SRC)}/weights.csv').read()

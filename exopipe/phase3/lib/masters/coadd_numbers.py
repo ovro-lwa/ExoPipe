@@ -27,7 +27,8 @@ and the residuals of the installed cell.
 STOKES I ALONE (--stokes I): the four I images, in <dst>/<cell>/coadd_stokes_i, which no reader takes for a finished cell.
 --stokes V adds the V image to such a cell, made with the same number table, leaves the I files as they are and then renames the
 folder to coadd_final. Both ways give the same I files as --stokes IV (the default: all five). A cell that got a master dewarp
-in between is REFUSED for V: V needs the same displacement field.
+in between by coadd_dewarp.py: V is made as always and then resampled with the same displacement field, which that step keeps and
+which is proven on the cell's I image; any other dewarp of its own is REFUSED.
 
 A missing or repeated number, a mixed or draft version (--draft-ok: trial files), an input that already has the number, an
 output that exists, a file that fails its content test or the header validation: REFUSED. A cell is written into
@@ -185,16 +186,36 @@ def _dewarp_cards(h):
     return {k: h[k] for k in h if k.startswith('MDW') and k != 'MDWSTAT'}
 
 
+def _new_field(dst, cell, scope):
+    """The displacement field coadd_dewarp.py applied to the Stokes I images of a cell; a dewarp without its field: REFUSED."""
+    from exopipe.phase3.lib.masters import coadd_dewarp as CDW
+    field = CDW.field_of(dst, cell, scope)
+    if field is None:
+        raise RuntimeError(f'{cell}: its Stokes I images have a dewarp of their own, not that of the installed ones, and its field is not kept; REFUSING')
+    return field
+
+
+def _with_field(d, hdr, field, h_i):
+    """V resampled with the field of the I images, with their dewarp cards."""
+    from exopipe.phase3.lib.masters import coadd_dewarp as CDW
+    if hdr.get('MDWARP'):
+        raise RuntimeError('V already has a master dewarp; no dewarp on top of another; REFUSING')
+    for k in _dewarp_cards(h_i):
+        hdr[k] = (h_i[k], h_i.comments[k])
+    hdr['MDWSTAT'] = (h_i['MDWSTAT'], h_i.comments['MDWSTAT'])
+    hdr['HISTORY'] = 'mdewarp: resampled with the displacement field of the Stokes I images of this cell (coadd_dewarp.py)'
+    return CDW.warp(d, field)
+
+
 def new_subband(src, dst, lst, band, numbers, version, leakage, leak_version, stokes='IV'):
     """The plain images of one subband cell; returns the files written."""
     cell, images = f'{lst}_{band}', {}
     n, e = numbers[(lst, band)]
     if stokes == 'V':
-        have, _e, h = _number_of(dst, cell, band, version)
+        have, _e, h_i = _number_of(dst, cell, band, version)
         if abs(have / n - 1) > 1e-5:
             raise RuntimeError(f'{cell}: its Stokes I images have another number ({have}); REFUSING')
-        if _dewarp_cards(h) != _dewarp_cards(fits.getheader(f'{src}/{cell}/{DONE}/{V_PARENT}_{band}.fits')):
-            raise RuntimeError(f'{cell}: its Stokes I images have a dewarp of their own, not that of the installed ones; REFUSING')
+        field = _new_field(dst, cell, band) if _dewarp_cards(h_i) != _dewarp_cards(fits.getheader(f'{src}/{cell}/{DONE}/{V_PARENT}_{band}.fits')) else None
     for v in IMAGES[stokes]:
         hdr, old = _read(f'{src}/{cell}/{DONE}/{v}_{band}.fits')
         d = old
@@ -205,7 +226,10 @@ def new_subband(src, dst, lst, band, numbers, version, leakage, leak_version, st
             d = d - (leakage_map(hdr, np.squeeze(d).shape, *leakage[band]) * np.squeeze(i)).reshape(d.shape)
             hdr['LEAKVER'] = (leak_version[:60], 'I to V leakage map taken out, V - L x I')
             hdr['HISTORY'] = f'I to V leakage map L taken out: V - L x {V_PARENT}, before {CARD}'
-        images[v] = (d * n, hdr, old)
+        d = d * n
+        if stokes == 'V' and field:
+            d = _with_field(d, hdr, field, h_i)
+        images[v] = (d, hdr, old)
     return _write_cell(f'{dst}/{cell}/{NEW}', band, images, n, e, version, f'{CARD}: installed co-add x {n:.4f}')
 
 
@@ -227,9 +251,8 @@ def new_wideband(src, dst, lst, scope, numbers, version, leakage, leak_version, 
     from exopipe.phase2.phase2_science_agg import _stack_images
     cell, images = f'{lst}_{scope}', {}
     if stokes == 'V':
-        have, have_e, h = _number_of(dst, cell, scope, version)
-        if h.get('MDWARP'):
-            raise RuntimeError(f'{cell}: its Stokes I images have a dewarp of their own; REFUSING')
+        have, have_e, h_i = _number_of(dst, cell, scope, version)
+        field = _new_field(dst, cell, scope) if h_i.get('MDWARP') else None
     for v in IMAGES[stokes]:
         hdr, old = _read(f'{src}/{cell}/{DONE}/{v}_{scope}.fits')
         files, mw, subs, w = wideband_members(src, dst, lst, scope, v)
@@ -257,6 +280,8 @@ def new_wideband(src, dst, lst, scope, numbers, version, leakage, leak_version, 
         if v == V_IMAGE and taken:
             hdr['LEAKVER'] = (leak_version[:60], 'I to V leakage map taken out, V - L x I')
             hdr['HISTORY'] = f'I to V leakage map taken out of {len(taken)} of {len(subs)} subbands: ' + ' '.join(taken)
+        if stokes == 'V' and field:
+            d = _with_field(d, hdr, field, h_i)
         images[v] = (d.reshape(old.shape), hdr, old)
     if stokes == 'V':
         return _write_cell(f'{dst}/{cell}/{NEW}', scope, images, have, have_e, version, f'{CARD}: that of the Stokes I images of this '
@@ -282,30 +307,42 @@ def _on_grid(d, h, h1, shape):
 
 def content_test(src, dst, lst, scope, numbers, leakage, stokes='IV'):
     """Reads the files back; a difference REFUSES. Subband: new = number x (installed - L x I) in every pixel, same NaN pixels
-    (widebands: on the sky).
+    (widebands: on the sky, the rim of 3 pixels at the horizon may turn blank).
     Wideband: new = weighted mean of its new members, calculated here without the stacking code, within RMAX_TEST of the field
     center (differences below 1e-5 of the brightest pixel; Full, where Red and Green are regridded: 2e-4). Returns {image:
     (median, scatter, pixels) of bright new / installed / HRSCALE} for the report."""
-    res = {}
+    from exopipe.phase3.lib.masters import coadd_dewarp as CDW
+    res, fp = {}, CDW.field_path(dst, f'{lst}_{scope}')
+    field = CDW.read_field(fp) if stokes == 'V' and os.path.exists(fp) else None
     rd = lambda p: (fits.getheader(p), np.squeeze(fits.getdata(p, memmap=False)).astype(np.float64))
     for v in IMAGES[stokes]:
         name = f'{lst}_{scope}/{NEW}/{v}_{scope}.fits'
         (h0, a), (h1, b) = rd(f'{src}/{lst}_{scope}/{DONE}/{v}_{scope}.fits'), rd(f'{dst}/{name}')
         sine = _center_sine(h1, b.shape)
         inner, sky = sine < RMAX_TEST, sine < 1 if scope not in cfg.ALL_SUBBANDS else np.ones(b.shape, bool)
-        if not np.array_equal(np.isfinite(a)[sky], np.isfinite(b)[sky]):
+        fa, fb = np.isfinite(a), np.isfinite(b)
+        if scope not in cfg.ALL_SUBBANDS:       # a member's own dewarp moves its blank rim: up to 3 pixels at the horizon may turn blank
+            rim = (sine > 1 - 3 * abs(np.radians(h1['CDELT1']))) & fa
+            fa, fb = fa & ~rim, fb & ~rim
+        if field is None and not np.array_equal(fa[sky], fb[sky]):
             raise RuntimeError(f'{dst}/{name}: NaN pixels differ from the installed image; REFUSING')
         if scope in cfg.ALL_SUBBANDS:
             want, limit, where = a, 1e-6, np.isfinite(b)
             if v == V_IMAGE and scope in leakage:
                 want = a - leakage_map(h0, a.shape, *leakage[scope]) * rd(f'{src}/{lst}_{scope}/{DONE}/{V_PARENT}_{scope}.fits')[1]
             want = want * numbers[(lst, scope)][0]
+            if field:
+                want = CDW.warp(want, field)
+                if not np.array_equal(np.isfinite(want), where):
+                    raise RuntimeError(f'{dst}/{name}: NaN pixels differ from the resampled image; REFUSING')
         else:
             files, mw, _subs, _w = wideband_members(src, dst, lst, scope, v)
             want, limit = np.zeros(b.shape), 2e-4 if scope == 'Full' else 1e-5
             for f, w in zip(files, mw):
                 h, d = rd(f)
                 want += w / sum(mw) * (d if d.shape == b.shape else _on_grid(d, h, h1, b.shape))
+            if field:
+                want = CDW.warp(want, field)
             where = np.isfinite(b) & np.isfinite(want) & inner
             if where.sum() < 0.99 * (np.isfinite(b) & inner).sum():
                 raise RuntimeError(f'{dst}/{name}: the members do not cover it; REFUSING')

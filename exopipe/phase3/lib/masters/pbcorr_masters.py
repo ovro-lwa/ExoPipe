@@ -64,9 +64,11 @@ def dewarped_map(old_cf, scope, lst, bsrc, rob, new):
 MIN_OLD = 0.01        # of the field center
 
 
-def do_cell(root, cell, old_root=None):
+def do_cell(root, cell, old_root=None, variants=None):
     """The beam maps and PB-corrected siblings of one cell. old_root: the root of the installed cells, only for the new version of a
-    master-dewarped subband with the empirical beam (dewarped_map)."""
+    master-dewarped subband with the empirical beam (dewarped_map). variants: only these images (Stokes V, added to a cell of the
+    new version whose Stokes I products stay). A cell dewarped by coadd_dewarp.py: its maps get the field that step kept."""
+    from exopipe.phase3.lib.masters import coadd_dewarp as CDW
     lst, scope = cell.split('_', 1)
     cf = f'{root}/{cell}/coadd_final'
     if not os.path.isdir(cf):
@@ -79,7 +81,7 @@ def do_cell(root, cell, old_root=None):
     # beam source for a robust refuses that robust's siblings (never a fallback to the other map).
     maps = {}
     n_ok, n_skip, errs = 0, 0, []
-    for var in VARIANTS:
+    for var in variants or VARIANTS:
         src = f'{cf}/{var}_{scope}.fits'
         if not os.path.exists(src):
             continue
@@ -97,11 +99,15 @@ def do_cell(root, cell, old_root=None):
                 if not os.path.exists(bsrc):
                     raise RuntimeError(f'no {os.path.basename(bsrc)} to take the Robust {rob} beam from - REFUSING')
                 dewarped = bool(fits.getheader(bsrc).get('MDWARP'))
-                if dewarped and not (old_root and PB.EMPIRICAL_TABLE and re.match(r'^\d+MHz$', scope)):
+                kept = CDW.field_path(root, cell) if dewarped and PB.EMPIRICAL_TABLE else ''
+                kept = kept if os.path.exists(kept) else ''
+                if dewarped and not kept and not (old_root and PB.EMPIRICAL_TABLE and re.match(r'^\d+MHz$', scope)):
                     raise RuntimeError('master-dewarped cell: its PB maps must carry the cell\'s dewarp screen and are made '
                                        'by the dewarp install, not here - REFUSING')
                 pb_map, meta = PB.wideband_pb(scope, lst, bsrc, category='deep', stokes='V' if key == 'V' else 'I')
-                if dewarped:
+                if kept:
+                    pb_map = CDW.warp(pb_map, CDW.read_field(kept))
+                elif dewarped:
                     pb_map = dewarped_map(f'{old_root}/{cell}/coadd_final', scope, lst, bsrc, rob, pb_map)
                 ph = PB.pb_map_header(fits.getheader(bsrc))   # no SH* flux-scale cards, BUNIT blank (2026-11-16 ruling)
                 for k in ('PBCORR',):
