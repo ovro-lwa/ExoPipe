@@ -10,13 +10,18 @@ One LST hour, from the working cells <src>/<LST>_<scope>/coadd_final into a NEW 
   then       the V cleaning (vclean_masters' engine) on the new V images, the beam maps and the beam-corrected images.
 The number is in the pixels and in its own cards (HRSCALE, HRSCERR, HRSCVER); SHSCALE and FLUXCORR keep their values, and
 flux_correction.pixel_factor multiplies all three. HRSCALE of a wideband is measured: the median of new / installed over its
-bright pixels (Taper Robust -0.75); the weighted mean of its members' numbers is in HISTORY.
+bright pixels (Taper Robust -0.75). It holds the hour numbers AND the difference between the installed wideband and the sum of
+its own installed subbands (LST 09h, measured by the refactor chat with every number 1: Red 1.052, Green 1.003, Blue 0.990, Full
+0.975), which the new wideband does not have; the weighted mean of its members' numbers is in HISTORY, HRSCALE over it is that step.
 FLUXVER is new (FLUX_VERSION): code that does not know HRSCALE refuses the files (membership.REQUIRED_FLUXVER). THERMNOI
 follows the noise of the new V image, IMGRMS that of the image itself. CONSTDIG stays: it is the md5 of the nights, not of pixels.
 
 A wideband that had a master dewarp of its own loses it (its MDW cards go): its members carry theirs. In 16 of the 17 such cells
 its sources are then as close to VLSSr as in the installed co-add (at most 0.02 arcmin worse); 09h Red: 1.22 instead of 0.90
 arcmin. Run the master dewarp step (lib/dewarp/master_dewarp.py) on the new cells after their beam maps: its gates decide.
+
+weights.csv (nights and weights: the same) is copied. Not copied: admissions.csv (md5 of the old pixels), the leave-one-out co-adds
+and the residuals of the installed cell.
 
 A missing or repeated number, a mixed or draft version (--draft-ok: trial files), an input that already has the number, an
 output that exists, a file that fails its content test or the header validation: REFUSED. A cell is written into
@@ -26,6 +31,7 @@ usage: coadd_numbers.py <src> <dst> <LST> --numbers <csv> --leakage <csv> [--sco
 import argparse
 import csv
 import os
+import shutil
 import sys
 
 import numpy as np
@@ -216,7 +222,8 @@ def new_wideband(src, dst, lst, scope, numbers, version, leakage, leak_version, 
         raise RuntimeError(f'{cell}: {q.size} bright pixels, the level cannot be measured; REFUSING')
     return _write_cell(f'{dst}/{cell}/{NEW}', scope, images, np.median(q), np.sqrt(np.sum((w * ne[:, 1]) ** 2)), version,
                        f'{CARD}: made from its {len(files)} corrected members ' + ' '.join(os.path.basename(f)[len(v) + 1:-5] for f in files)
-                       + f'; number measured, weighted mean of the subband numbers {w @ ne[:, 0]:.4f}')
+                       + f'; number measured on bright pixels: holds the weighted mean of the subband numbers {w @ ne[:, 0]:.4f} and the step '
+                       f'between the installed {scope} and the sum of its installed members {np.median(q) / (w @ ne[:, 0]):.4f}')
 
 
 def _on_grid(d, h, h1, shape):
@@ -286,11 +293,15 @@ def main(argv=None):
         raise RuntimeError(f'{a.lst}: no number for {lost}, or a leakage map for an unknown band; REFUSING')
     print(f'{a.lst}: numbers {version}; leakage map {leak_version} taken out in {sorted(leakage) or "no band"}', flush=True)
     for s in a.scopes:
+        nights = f'{a.src}/{a.lst}_{s}/{DONE}/weights.csv'
+        if not os.path.exists(nights):
+            raise RuntimeError(f'{nights} is missing; REFUSING')
         if s in cfg.ALL_SUBBANDS:
             new_subband(a.src, a.dst, a.lst, s, numbers, version, leakage, leak_version)
         else:
             new_wideband(a.src, a.dst, a.lst, s, numbers, version, leakage, leak_version, a.work)
         r = content_test(a.src, a.dst, a.lst, s, numbers, leakage)
+        shutil.copyfile(nights, f'{a.dst}/{a.lst}_{s}/{NEW}/weights.csv')
         os.rename(f'{a.dst}/{a.lst}_{s}/{NEW}', f'{a.dst}/{a.lst}_{s}/{DONE}')
         print(f'{a.lst} {s}: written, read back, pixels as they should be; bright pixels new / installed / {CARD}: '
               + '; '.join(f'{v} ' + (f'{q[0]:.4f} (scatter {q[1]:.4f}, {q[2]} pixels)' if q else 'none') for v, q in r.items()), flush=True)

@@ -10,6 +10,7 @@ T3 a wideband is the weighted mean of its new members, also on two grids; its nu
 T4 the content test refuses a changed pixel, a member that was not used, and a leakage map in the wrong subband.
 T5 the maker refuses an input with a number, an existing cell, a missing member, the installed root as output; a refused cell
    never gets the name coadd_final.
+T7 weights.csv goes with the cell, admissions.csv (md5 of the old pixels) does not; an installed cell without weights.csv refuses.
 T6 a file of the new version is refused by code that asks for the installed FLUXVER; pixel_factor contains the number.
 """
 import os
@@ -62,6 +63,9 @@ def sky(n, cd, seed, bright):
 def cell(scope, n, cd, level, extra=None, root=SRC):
     folder = f'{root}/{LST}_{scope}/{C.DONE}'
     os.makedirs(folder)
+    for f in ('weights.csv', 'admissions.csv'):
+        with open(f'{folder}/{f}', 'w') as fh:
+            fh.write(f'date,weight\n2024-12-18,{scope}\n')
     for k, v in enumerate(C.I_IMAGES + (C.V_IMAGE,)):
         d = sky(n, cd, hash_(scope) + k, level * (0.02 if v == C.V_IMAGE else 40.0))
         h = fits.Header()
@@ -195,6 +199,13 @@ def main():
     check('T5 a refused cell has no coadd_final', refuses(lambda: make(f'{TMP}/bad', '50MHz'), 'refused here')
           and os.listdir(f'{TMP}/bad/{LST}_50MHz') == [C.NEW])
     C.content_test = real
+
+    done = [f'{dst}/{LST}_{s}/{C.DONE}' for s in (*cfg.ALL_SUBBANDS, *C.BANDS)]
+    check('T7 weights.csv copied, admissions.csv not', all(open(f'{d}/weights.csv').read() == open(f'{d.replace(dst, SRC)}/weights.csv').read()
+                                                           and not os.path.exists(f'{d}/admissions.csv') for d in done))
+    os.rename(f'{SRC}/{LST}_50MHz/{C.DONE}/weights.csv', f'{TMP}/w')
+    check('T7 an installed cell without weights.csv', refuses(lambda: make(f'{TMP}/now', '50MHz'), 'weights.csv is missing') and not os.path.exists(f'{TMP}/now'))
+    os.rename(f'{TMP}/w', f'{SRC}/{LST}_50MHz/{C.DONE}/weights.csv')
 
     h = pix(dst, '50MHz', C.V_PARENT)[0]
     check('T6 FLUXVER is not the installed one', not str(h['FLUXVER']).startswith(membership.REQUIRED_FLUXVER) and str(h['FLUXVER']).startswith(C.FLUX_VERSION))
