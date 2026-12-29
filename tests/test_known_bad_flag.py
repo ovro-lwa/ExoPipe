@@ -315,7 +315,7 @@ def _ps(monkeypatch, tmp_path, n_sets=3, lacking=None):
 
 def test_the_setup_stage_flags_each_set_with_the_shipped_list_and_records_it(tmp_path, monkeypatch):
     PS, found, work, calls, before = _ps(monkeypatch, tmp_path)
-    valid = PS.stage_and_calibrate(found, work, '46MHz', 'bp', 'xy', str(tmp_path))
+    valid = PS.stage_and_calibrate(found, work, '46MHz', 'bp', 'xy', {'bad_correlator_numbers': [3, 7]})
     names = [os.path.basename(f) for f in found]
     assert [os.path.basename(v) for v in valid] == names
     assert [k for k, n in calls] == ['zeros'] * 3 + ['lines'] * 3 + ['known_bad'] * 3 + ['antennas'] * 3 + ['calibration'] * 3
@@ -339,7 +339,7 @@ def test_the_setup_stage_flags_each_set_with_the_shipped_list_and_records_it(tmp
 def test_a_set_lacking_a_listed_antenna_refuses_the_subband(tmp_path, monkeypatch):
     PS, found, work, calls, before = _ps(monkeypatch, tmp_path, lacking='20251101_101100_46MHz.ms')
     with pytest.raises(EX.SubbandRefusal) as ei:
-        PS.stage_and_calibrate(found, work, '46MHz', 'bp', 'xy', str(tmp_path))
+        PS.stage_and_calibrate(found, work, '46MHz', 'bp', 'xy', {'bad_correlator_numbers': [3, 7]})
     assert ei.value.step == 'known_bad_flag' and EX.refusal_kind(ei.value) == ('gate', None)
     assert 'has no antenna LWA160' in str(ei.value), str(ei.value)
     names = [os.path.basename(f) for f in found]
