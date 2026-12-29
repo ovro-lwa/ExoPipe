@@ -320,6 +320,10 @@ class paths(_Section):
         'catalog:deep:rejudge': (DEEP_WORK, DEEP_WRITER_LOCK),
         # its forced photometry, the same two. Its check: the trial of 2026-12-29 on LST 10h: exit 0 in 79 s
         'forced:deep:rejudge': (DEEP_WORK, DEEP_WRITER_LOCK),
+        # every later pass over the whole run, the same two. Its check: the trial of 2026-12-29 on LST 10h over a grouping
+        # state made before 736 detections left: exit 0 in 11 min, the same grouping as a first pass, 10,238 of 10,242
+        # detections with the number they had
+        'catalog:deep:regroup': (DEEP_WORK, DEEP_WRITER_LOCK),
         # the catalog stages that read the forced fluxes, the same two. Its check: the trial of 2026-12-29 on LST 10h: exit 0
         # in 39 s
         'catalog:deep:union': (DEEP_WORK, DEEP_WRITER_LOCK),
@@ -412,6 +416,7 @@ class paths(_Section):
     #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                      ENTERED 2026-12-29
     #   'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union'
     #                           W (--out) + its writer lock                                               ENTERED 2026-12-29
+    #   'catalog:deep:regroup'  every later pass over the whole run: W (--out) + its writer lock             ENTERED AFTER THE PASS
     #   'pages:deep:rebuild'    /data07/gh/phase3/transients (--out: _records/pages, the lease) + W + its writer lock
     #                                                                                                     ENTERED 2026-12-29
     #   'serve:deep:switch'     /data07/gh/phase3/transients (--out: _records/serve, the pointer; review_hub), V (W, the

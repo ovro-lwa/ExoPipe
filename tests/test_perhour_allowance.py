@@ -1429,6 +1429,7 @@ def test_the_deep_rebase_key():
 SWITCH_FORMS = {
     'serve:deep:convert': ['serve', '--tier', 'deep', '--run', 'P3S5', '--stages', 'convert'],
     'catalog:deep:rejudge': ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state'],
+    'catalog:deep:regroup': ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-mode', 'regroup'],
     'forced:deep:rejudge': ['forced', '--tier', 'deep', '--run', 'P3S5'],
     'catalog:deep:union': ['catalog', '--tier', 'deep', '--run', 'P3S5', '--from', 'union'],
     'pages:deep:rebuild': ['pages', '--tier', 'deep', '--run', 'P3S5', '--deep-parent-dir', 'pass'],
@@ -1478,6 +1479,9 @@ def test_the_deep_switch_keys():
               ['catalog', '--tier', 'deep', '--run', 'P3S5'],                             # the grouping state not built new
               ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state', '--from', 'union'],
               ['catalog', '--tier', 'deep', '--run', 'P3S5', '--from', 'conform'],
+              ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-mode', 'batch'],
+              ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-mode', 'regroup', '--group-new-state'],
+              ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-mode', 'regroup', '--from', 'multiples'],
               ['catalog', '--tier', 'deep', '--run', 'P3S5', '--group-new-state', '--omit-lst-dir', '09h=/x'],
               ['forced', '--tier', 'deep', '--run', 'P3S5', '--stages', 'panels'],
               ['pages', '--tier', 'deep', '--run', 'P3S5', '--sets', 'I'],

@@ -310,6 +310,9 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      'serve:deep:convert': ('serve', ('--tier', 'deep', '--run', 'P3S5', '--stages', 'convert')),
                      # (2) the pass over the whole run, its grouping state built new
                      'catalog:deep:rejudge': ('catalog', ('--tier', 'deep', '--run', 'P3S5', '--group-new-state')),
+                     # every later pass over the whole run (a night excluded since, a Master made again: the per-hour catalog
+                     # refuses until then, D-I7, D-I8): the sources keep their numbers; then (3) to (6) as after the first
+                     'catalog:deep:regroup': ('catalog', ('--tier', 'deep', '--run', 'P3S5', '--group-mode', 'regroup')),
                      # (3) the catalogs' flux columns (forced.DEFAULT_STAGES['deep'])
                      'forced:deep:rejudge': ('forced', ('--tier', 'deep', '--run', 'P3S5')),
                      # (4) the catalog stages that read them
@@ -361,7 +364,7 @@ BACKFILL_FIXED_ARGS = {'pages:sublst:replace': ('cells', 'stokes'),
                        **{k: DEEP_SWITCH_FIXED for k in (
                            'serve:deep:convert', 'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union',
                            'pages:deep:rebuild', 'serve:deep:switch', 'serve:deep:switch-to', 'serve:deep:restore-pages',
-                           'search:deep:pulsar-cells')}}
+                           'search:deep:pulsar-cells', 'catalog:deep:regroup')}}
 # Arguments a form names by their presence, whatever their value: the version --switch-to goes back to is known only when
 # it is needed; lib/serve/deep refuses a name that is no complete sealed version of the run.
 BACKFILL_PRESENCE_ARGS = {'serve:deep:switch-to': ('switch_to',), 'serve:sublst:switch-to': ('switch_to',)}
