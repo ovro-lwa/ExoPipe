@@ -1889,6 +1889,9 @@ def main():
         pb_correct.check_beam_times(work_dir, subband_list)
         logger.info("\nSkipping dewarping")
     else:
+        from exopipe.phase2 import v_leakage                    # Stokes I to V leakage: off until v_leakage.TABLE is set
+        v_leakage.correct_hour(work_dir, [sb for sb in subband_list if sb not in args.imaged_only], logger,
+                               max_workers=min(args.workers, 8))
         pb_correct.correct_hour_at_middle(work_dir, subband_list, logger, max_workers=min(args.workers, 8))
         from exopipe.phase2 import hourly_resample
         from exopipe.phase2.cascade_dewarp import run_cascade_dewarping
