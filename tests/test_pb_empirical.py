@@ -13,6 +13,9 @@ T5 Stokes V reads the V map only; a missing map, an I map under the V name, a 10
 T6 a missing table or band refuses; members of different versions refuse.
 T7 the maps a cell gets (pbcorr_masters.do_cell): I maps without smearing, one V map, the peaks' map, and every sibling divided by
    the right one; without a table the two maps of before; smearing_in_map gives 1 for the new maps, the old factor for the old.
+T9 a table with a value that is not finite, a band listed twice, a draft or no version refuses; maps of different versions, or
+   with and without smearing, are not averaged.
+T10 Full: members on two grids, each with its own beam error; Stokes V after I in one process, and I again after V.
 T8 the corrected image: sibling_check passes, the header names the table and says the smearing is not included.
 """
 import os
@@ -46,12 +49,20 @@ def refuses(fn, exc=RuntimeError):
     return False
 
 
-def header():
-    h = fits.Header()
-    for k, v in dict(CTYPE1='RA---SIN', CTYPE2='DEC--SIN', CRVAL1=100.0, CRVAL2=37.2, CRPIX1=51.0, CRPIX2=51.0, CDELT1=-CD,
-                     CDELT2=CD).items():
+def header(n=N):
+    """zenith-centered SIN grid of n x n pixels over the same sky"""
+    h, c = fits.Header(), (n + 1) / 2
+    cd = CD * (N - 1) / (n - 1)
+    for k, v in dict(CTYPE1='RA---SIN', CTYPE2='DEC--SIN', CRVAL1=100.0, CRVAL2=37.2, CRPIX1=c, CRPIX2=c, CDELT1=-cd, CDELT2=cd).items():
         h[k] = v
     return h
+
+
+def sine(n=N):
+    """sine of the elevation on that grid, and the pixels well above the horizon"""
+    y, x = np.mgrid[0:n, 0:n]
+    r2 = ((x - (n - 1) / 2) ** 2 + (y - (n - 1) / 2) ** 2) * np.radians(CD * (N - 1) / (n - 1)) ** 2
+    return np.sqrt(np.clip(1 - r2, 0, None)), np.sqrt(r2) < 0.95
 
 
 def main():
@@ -164,6 +175,53 @@ def main():
     check('T6 a missing table refuses', refuses(lambda: get('50MHz')))
     PB.EMPIRICAL_TABLE = table('mixed.csv', version=lambda i: f'v{i % 2}')
     check('T6 mixed versions refuse', refuses(lambda: get('Green')))
+    for name, kw in (('nan', dict(blur='nan')), ('a negative blur', dict(blur=-1)), ('no version', dict(version=lambda i: '')),
+                     ('a draft', dict(version=lambda i: 'v1-draft'))):
+        PB.EMPIRICAL_TABLE = table(f'bad_{name.split()[-1]}.csv', **kw)
+        check(f'T9 {name} refuses', refuses(lambda: get('50MHz')))
+    good = table('good.csv')
+    lines = open(good).read().splitlines()
+    for name, more in (('twice', lines[1]), ('nan_a', '73MHz,nan,0.1,v-test,6')):
+        with open(f'{tmp}/{name}.csv', 'w') as f:
+            f.write('\n'.join(lines + [more]) + '\n')
+        PB.EMPIRICAL_TABLE = f'{tmp}/{name}.csv'
+        check(f'T9 {name} refuses', refuses(lambda: get('50MHz')))
+    PB.EMPIRICAL_TABLE = table('draft_ok.csv', version=lambda i: 'v1-draft')
+    os.environ['P3_PB_DRAFT_OK'] = '1'
+    check('T9 a draft on request', get('50MHz')[1]['residual_pb'] == 'v1-draft')
+    del os.environ['P3_PB_DRAFT_OK']
+    old_h, new_h, new2 = ({'PBRESID': 'r2'}, {'PBRESID': 'v-test', 'PBSMEAR': False}, {'PBRESID': 'v2', 'PBSMEAR': False})
+    check('T9 one beam', not refuses(lambda: PB.same_beam([new_h, dict(new_h)], 'x')) and not refuses(lambda: PB.same_beam([old_h, old_h], 'x')))
+    check('T9 different beams refuse', all(refuses(lambda: PB.same_beam(p, 'x')) for p in ([old_h, new_h], [new_h, new2])))
+
+    nb = 151                                    # the Full grid is the Blue one, finer than those of Red and Green
+    every = list(cfg.ALL_SUBBANDS)
+    coef.update({sb: (0.3 + 0.02 * i, -0.1 - 0.01 * i) for i, sb in enumerate(every) if sb not in green})
+    power = {sb: 1.5 + 0.05 * i for i, sb in enumerate(every)}
+    for sb in every:
+        n = nb if sb in cfg.SUBBAND_BANDS['Blue'] else N
+        sn, un = sine(n)
+        for name, f, c in ((f'PB_{sb}_deep.fits', 1.0, None), (f'PB_{sb}_deep_V.fits', 0.9, 'V')):
+            hh = header(n)
+            if c:
+                hh['PBSTOKES'] = c
+            fits.writeto(f'{tmp}/{name}', (f * sn ** power[sb]).astype(np.float32), hh, overwrite=True)
+    fits.writeto(PB._bin_path('73MHz', 0, tmp), np.ones((nb, nb), np.float32), header(nb))
+    with open(f'{tmp}/all.csv', 'w') as f:
+        f.write('band,a,b,version,blur_arcmin\n' + ''.join(f'{sb},{coef[sb][0]},{coef[sb][1]},v-all,6\n' for sb in every))
+    PB.EMPIRICAL_TABLE = f'{tmp}/all.csv'
+    PB._DEEP_CACHE.clear()
+    weights.update({sb: 1.0 + 0.3 * i for i, sb in enumerate(every)})
+    sn, _ = sine(nb)
+    ws = sum(weights[sb] for sb in every)
+    want = sum(weights[sb] * sn ** power[sb] * np.exp(coef[sb][0] * (sn - 1) + coef[sb][1] * (sn * sn - 1)) for sb in every) / ws
+    high = sn > 0.4
+    fi, mi = get('Full')
+    fv, mv = get('Full', stokes='V')
+    fi2, _ = get('Full')
+    check('T10 Full, every member its own error', np.allclose(fi[high], want[high], rtol=2e-3) and mi['residual_pb'] == 'v-all', f'{np.max(np.abs(fi[high] / want[high] - 1)):.1e}')
+    check('T10 V after I', np.allclose(fv[high], 0.9 * fi[high], rtol=1e-5) and mv['stokes'] == 'V')
+    check('T10 I after V', np.array_equal(fi, fi2))
     import shutil
     shutil.rmtree(tmp)
     print(f'{len(FAILED)} failed')

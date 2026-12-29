@@ -68,30 +68,59 @@ EMPIRICAL_TABLE = os.environ.get('P3_PB_EMPIRICAL', '')
 _EMPIRICAL = {}
 
 
+def _empirical_table(path):
+    """The rows of a table by band, read once. A band listed twice, a value that is not finite, a negative blur, a row without
+    a version, or a version named 'draft' (unless P3_PB_DRAFT_OK=1: tests and trial maps) REFUSES the whole table."""
+    if path in _EMPIRICAL:
+        return _EMPIRICAL[path]
+    if not os.path.exists(path):
+        raise RuntimeError(f'empirical beam: table missing ({path!r}); REFUSING')
+    import csv as _csv
+    rows = {}
+    with open(path) as fh:
+        for r in _csv.DictReader(fh):
+            band, version = r['band'], (r.get('version') or '').strip()
+            if band in rows:
+                raise RuntimeError(f'empirical beam: {band} listed twice in {path}; REFUSING')
+            try:
+                v = dict(a=float(r['a']), b=float(r['b']), blur=float(r['blur_arcmin']) / 60.0, version=version)
+            except (KeyError, TypeError, ValueError) as e:
+                raise RuntimeError(f'empirical beam: {band} in {path} has no number for a, b or blur_arcmin ({e!r}); REFUSING')
+            if not np.all(np.isfinite([v['a'], v['b'], v['blur']])) or v['blur'] < 0 or not version:
+                raise RuntimeError(f'empirical beam: {band} in {path}: values {v} not usable; REFUSING')
+            if 'draft' in version.lower() and os.environ.get('P3_PB_DRAFT_OK') != '1':
+                raise RuntimeError(f'empirical beam: {path} is a draft ({version}); REFUSING')
+            rows[band] = v
+    _EMPIRICAL[path] = rows
+    return rows
+
+
+def _empirical_row(band, path=None):
+    path = path or EMPIRICAL_TABLE
+    rows = _empirical_table(path)
+    if band not in rows:
+        raise RuntimeError(f'empirical beam: no row for {band} in {path}; REFUSING')
+    return rows[band]
+
+
 def empirical_coefficients(band, path=None):
     """(a, b, version) of a subband's beam error; a table or a band that is missing REFUSES."""
-    path = path or EMPIRICAL_TABLE
-    if path not in _EMPIRICAL:
-        if not os.path.exists(path):
-            raise RuntimeError(f'empirical beam: table missing ({path!r}); REFUSING')
-        import csv as _csv
-        with open(path) as fh:
-            _EMPIRICAL[path] = {r['band']: r for r in _csv.DictReader(fh)}
-    if band not in _EMPIRICAL[path]:
-        raise RuntimeError(f'empirical beam: no row for {band} in {path}; REFUSING')
-    r = _EMPIRICAL[path][band]
-    return float(r['a']), float(r['b']), str(r['version'])
+    r = _empirical_row(band, path)
+    return r['a'], r['b'], r['version']
 
 
 def source_blur_deg(band, path=None):
     """Extra width (FWHM, degrees) of a point source in the co-adds over the beam of the header, from the ionosphere and the
-    resampling; to be added to the beam in quadrature. A table without it REFUSES."""
-    path = path or EMPIRICAL_TABLE
-    empirical_coefficients(band, path)
-    v = _EMPIRICAL[path][band].get('blur_arcmin')
-    if v in (None, ''):
-        raise RuntimeError(f'empirical beam: no blur_arcmin for {band} in {path}; REFUSING')
-    return float(v) / 60.0
+    resampling; to be added to the beam in quadrature."""
+    return _empirical_row(band, path)['blur']
+
+
+def same_beam(headers, what):
+    """Beam maps that are averaged carry one beam: the same fitted error (PBRESID) and all with or all without the smearing
+    (PBSMEAR). Anything else REFUSES."""
+    s = {(str(h.get('PBRESID') or ''), h.get('PBSMEAR')) for h in headers}
+    if len(s) > 1:
+        raise RuntimeError(f'{what}: beam maps of different versions {sorted(map(str, s))}; REFUSING')
 
 
 def empirical_gain(hdr, shape, band):
@@ -662,7 +691,9 @@ def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=
 def peak_gain_map(scope, lst, master_path, hdr, shape, category='deep'):
     """Loss of a PEAK by bandwidth smearing on the grid of hdr (empirical beam only): the members' smearing_gain averaged with
     the weights of wideband_pb; the beam of the master scales as 1/frequency over a band's members, and the real size of a
-    source in the co-add (source_blur_deg) is added to it: a broader source loses less. Peak flux = pixel / beam map / this map; integrated fluxes and surface brightness do not use it."""
+    source in the co-add (source_blur_deg) is added to it: a broader source loses less. Peak flux = pixel /
+    beam map / this map; integrated fluxes and surface brightness do not use it. It does not depend on the time, only on the
+    beam of the image: for a 10-minute image give that image (or its master) as master_path."""
     mh = fits.getheader(master_path)
     bmaj, nu0 = float(mh['BMAJ']), float(mh.get('RESTFRQ') or 0.0)
     if not nu0 > 0:

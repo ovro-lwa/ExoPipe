@@ -58,8 +58,9 @@ def combine_wideband(lst, scope, v, run_dir):
         pbf = f'{wd}/inputs/{PBA.deep_pb_name(b, v)}'; ph = fits.getheader(pbf); pb = rd(pbf)
         ch = PBA.smearing_in_map(ph, pb.shape, b)
         subs.append(dict(band=b, hdr=h, span=s['span'], name=r['product']['prodname'], A=rd(r['product']['path']),
-                         C=rd(f'{wd}/{v}_lsrecon_compact_restored.fits'), pbf=pb, pbd=pb / ch, w=1.0 / float(tn) ** 2, thermnoi=float(tn),
+                         C=rd(f'{wd}/{v}_lsrecon_compact_restored.fits'), pbf=pb, pbh=ph, pbd=pb / ch, w=1.0 / float(tn) ** 2, thermnoi=float(tn),
                          thermnoi_source=tsrc, level=r.get('test_large_scale_level') or {}, prior=r.get('prior')))
+    PBA.same_beam([s['pbh'] for s in subs], f'{lst} {scope} {v}')
     for k in WCS_KEYS:
         if len({s['hdr'][k] for s in subs}) != 1:
             raise ReconRefusal(f'{lst} {scope} {v}: subband grids differ in {k} {[s["hdr"][k] for s in subs]} - REFUSING')
