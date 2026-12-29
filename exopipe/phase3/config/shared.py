@@ -61,6 +61,11 @@ DEEP_WAY_BACK_ROOTS = {
     'serve:deep:switch-to': ('/data07/gh/phase3/transients', '/fast/gh/main/phase3/Run_P3S5.versions'),
     'serve:deep:restore-pages': ('/data07/gh/phase3/transients', '/lustre/gh/main/phase3/serve')}
 DEEP_PUBLISH_KEYS = ('serve:deep:switch', 'serve:deep:epoch', 'pages:deep:epoch')
+# The served deep run Run_P3S5 as a versioned run (lib/serve/versions.py): its versions' directory, its work directory, which
+# every deep writer writes once the run is converted, and its writer lock, beside the versions' directory.
+DEEP_VERSIONS = '/fast/gh/main/phase3/Run_P3S5.versions'
+DEEP_WORK = f'{DEEP_VERSIONS}/work/Run_P3S5'
+DEEP_WRITER_LOCK = '/fast/gh/main/phase3/.Run_P3S5.versions.writer.lock'
 
 
 # the same for the sub-LST cumulative (Run_SLSTB): one command
@@ -303,6 +308,11 @@ class paths(_Section):
         'search:deep:pulsar-cells': ('/lustre/gh/main/phase3_collect', '/fast/gh/main/phase3/s2work_p3s5',
                                      '/fast/gh/main/phase3/p3s5_staging/attempts', '/lustre/pipeline/exopipe/phase3',
                                      '/lustre/gh/main/phase3/archive_ops/frame_quarantine'),
+        # the run's directory becomes its first sealed version: the pointer and the records under the served-run root, the
+        # directory moved into the versions' directory, that directory, the writer lock. Its check: rehearsed 2026-12-22 on a
+        # copy with every table and 7 percent of the files: 30 min, 26,490 files compared by content, none different, the same
+        # rows on the pages.
+        'serve:deep:convert': ('/data07/gh/phase3/transients', '/fast/gh/main/phase3/Run_P3S5', DEEP_VERSIONS, DEEP_WRITER_LOCK),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -374,7 +384,7 @@ class paths(_Section):
     #   the deep switch (cli.PERHOUR_BACKFILLS, whole commands, once; V = /fast/gh/main/phase3/Run_P3S5.versions, W as above)
     #   'serve:deep:convert'    /data07/gh/phase3/transients (--out: _records/serve, the pointer Run_P3S5 and its temporary
     #                           name), /fast/gh/main/phase3/Run_P3S5 (moved into W), V, its writer lock
-    #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                  enters after its check
+    #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                      ENTERED 2026-12-29
     #   'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union'
     #                           W (--out) + its writer lock                                          enter after their check
     #   'pages:deep:rebuild'    /data07/gh/phase3/transients (--out: _records/pages, the lease) + W + its writer lock
