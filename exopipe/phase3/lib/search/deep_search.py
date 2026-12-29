@@ -1277,6 +1277,8 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
         'STRIWIN': (0.0 if _STRIATION_OFF else float(8.0 * em * cd), '[deg] Striation window (8 x beam; 0 = not applied)'),
         'CADENCE': (cadence, 'Frame cadence'),
     }
+    if mh.get('HRSCVER'):       # the flux-scale version of the co-add (coadd_numbers.CARD_VER): MSTRDIG names its nights only
+        extra['MSTRHRV'] = (str(mh['HRSCVER'])[:68], 'Parent master flux-scale version (HRSCVER)')
     if cadence == '10min':
         # contract step 66 (2026-09-12): the archived 10-minute search frame carries its bin cards from the
         # subtracted frame (bin master name and digest, leave-one-out flag and N, night flux factor)
@@ -1564,9 +1566,10 @@ _WCS_CARD = re.compile(r'^(WCSAXES\w?|WCSNAME\w?|CTYPE\d+\w?|CRVAL\d+\w?|CRPIX\d
 #   - those arguments' cards in the standard header (core.products.write_standard_header = phase3_products.write_standard_header;
 #     none of its 11 committed versions names a card the newest lacks);
 #   less THERMNOI, the frame's noise card (decision (1) of 2026-10-16: "THERMNOI stays the frame's noise card").
-# The history adds no card beyond these 26.
+# The history adds no card beyond these 26. MSTRHRV (2026-12-29) is new: the parent co-add's flux-scale version.
 SEARCH_OWNED_CARDS = frozenset((
-    'BUNIT', 'TELESCOP', 'LOOMSTR', 'LOOEXCL', 'MSTRFILE', 'MSTRNSTK', 'MSTRCOOP', 'MSTRMJD', 'MSTRDIG', 'STRIWIN', 'CADENCE',
+    'BUNIT', 'TELESCOP', 'LOOMSTR', 'LOOEXCL', 'MSTRFILE', 'MSTRNSTK', 'MSTRCOOP', 'MSTRMJD', 'MSTRDIG', 'MSTRHRV', 'STRIWIN',
+    'CADENCE',
     'RUNLABEL', 'ORIGIN', 'PRODNAME', 'PBCORR', 'PBFILE',                                      # the frame writers' literals
     'EBMAJ', 'EBMIN', 'EBPA', 'IMGRMS', 'DEWARPED', 'ALIGNED', 'ALIGNREF', 'MSUB', 'MSUBFILE', 'SSUB'))   # the standard header's
 # the engine's record of each archive frame it wrote (P3_ARCHIVE_RECORD, set by the deep step): the frame it superseded, as used
@@ -2589,6 +2592,11 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 if not _pd and _lh.get('COADDOP') != _mh_own.get('COADDOP'):
                     raise RuntimeError(f'{lst} {scope} {_d}: LOO {stokes_tag} master COADDOP={_lh.get("COADDOP")!r} '
                                        f'!= {stokes_tag} master {_mh_own.get("COADDOP")!r} (no PARENTDG) - stale derivative; REFUSING')
+                from exopipe.phase3.lib.masters import loo_link as _LL     # the nights are equal, the flux scale may not be
+                _vd = _LL.version_differs(_lh, _mh_own)
+                if _vd:
+                    raise RuntimeError(f'{lst} {scope} {_d}: LOO {stokes_tag} master HRSCVER={_vd[0]!r} != {stokes_tag} central '
+                                       f'master {_vd[1]!r} - another flux scale; REFUSING')
             out[_d] = _load(_lp) if os.path.exists(_lp) else central
         _n = sum(1 for _d in dates if out[_d] is not central)
         if _n:

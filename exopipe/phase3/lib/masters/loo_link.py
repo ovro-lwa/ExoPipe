@@ -15,6 +15,10 @@ The parts of the rule, each a function of the two primary headers (any mapping w
                   without PARENTDG (a build before PARENTDG) is one when its COADDOP differs from the parent's
   digest_problem  digest_stale as a problem line (legacy=True: the search's rule); legacy=False is T3's own form, the raw
                   equality PARENTDG == the parent's CONSTDIG (check_rebuild.py:77), which a fresh build always meets
+  version_differs the flux-scale version of the co-adds, card HRSCVER (coadd_numbers.CARD_VER: one number per LST hour and band
+                  in the pixels). PARENTDG and CONSTDIG name the nights, not the pixels: they are equal between a LOO master of
+                  one version and a parent of another, so digest_stale and digest_problem (both forms) compare it as well; no
+                  card = the co-adds of 2026-09/10
   ncoadd_problem  T3's NCOADD rule: the LOO master's NCOADD is its parent's - 1
   looexcl_problem LOOEXCL is the night the name leaves out (the masters' loo_master test, the Release 1 header repair)
   link_problems   the rule G-R5 applies: digest_problem (the search's), ncoadd_problem and looexcl_problem
@@ -64,16 +68,29 @@ def parent_name(name):
     return f"{g['st']}_deep_{g['taper']}_{g['rob']}{g['sh'] or ''}{g['md'] or ''}_{g['fl']}.fits"
 
 
+def scale_version(h):
+    """The flux-scale version a co-add's pixels carry (card HRSCVER), '' for the co-adds made before it."""
+    return str(h.get('HRSCVER') or '').strip()
+
+
+def version_differs(lh, ph):
+    """None, or (the LOO master's flux-scale version, its parent's) when they differ: other pixels under the same nights."""
+    a, b = scale_version(lh), scale_version(ph)
+    return None if a == b else (a, b)
+
+
 def digest_stale(lh, ph):
     """The search engine's LOO rule (D-G16): None when the LOO master (header ``lh``) is a current derivative of its parent
-    (header ``ph``), else ('PARENTDG', parentdg, constdig) or ('COADDOP', the LOO's COADDOP, the parent's)."""
+    (header ``ph``), else ('PARENTDG', parentdg, constdig), ('COADDOP', the LOO's COADDOP, the parent's) or ('HRSCVER', the
+    LOO's flux-scale version, the parent's)."""
     pd = str(lh.get('PARENTDG', '') or '')
     cd = str(ph.get('CONSTDIG', '') or '')
     if pd and cd and pd != cd:
         return ('PARENTDG', pd, cd)
     if not pd and lh.get('COADDOP') != ph.get('COADDOP'):
         return ('COADDOP', lh.get('COADDOP'), ph.get('COADDOP'))
-    return None
+    v = version_differs(lh, ph)
+    return ('HRSCVER',) + v if v else None
 
 
 def digest_problem(lh, ph, legacy=True):
@@ -82,12 +99,15 @@ def digest_problem(lh, ph, legacy=True):
     if not legacy:
         if lh.get('PARENTDG') != ph.get('CONSTDIG'):
             return f"PARENTDG {lh.get('PARENTDG')!r} is not the parent's CONSTDIG {ph.get('CONSTDIG')!r}"
-        return None
+        v = version_differs(lh, ph)
+        return f"HRSCVER {v[0]!r} is not the parent's {v[1]!r}: another flux scale" if v else None
     s = digest_stale(lh, ph)
     if s is None:
         return None
     if s[0] == 'PARENTDG':
         return f'PARENTDG {s[1]!r} is not the parent\'s CONSTDIG {s[2]!r}: a stale derivative (the search refuses it, D-G16)'
+    if s[0] == 'HRSCVER':
+        return f"HRSCVER {s[1]!r} is not the parent's {s[2]!r}: another flux scale (the search refuses it, D-G16)"
     return (f'no PARENTDG, and COADDOP {s[1]!r} is not the parent\'s {s[2]!r}: a stale derivative (the search refuses it, '
             f'D-G16)')
 

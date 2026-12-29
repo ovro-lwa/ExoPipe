@@ -825,6 +825,11 @@ def backfill_tenmin_attempt(att, cell, stokes, tree, masters, measure, excluded,
     if dg and dg != {cd}:
         return no(f'the archived residuals\' MSTRDIG {sorted(dg)[:2]} is not the current {stokes} Master\'s CONSTDIG {cd}: the '
                   f'Master changed since the attempt')
+    from exopipe.phase3.lib.masters import loo_link as LL                      # MSTRDIG names the nights, not the flux scale
+    ver, av = LL.scale_version(mh), {str(x.get('MSTRHRV') or '').strip() for x in arc.values()}
+    if arc and av != {ver}:
+        return no(f'the archived residuals\' MSTRHRV {sorted(av)[:2]} is not the current {stokes} Master\'s HRSCVER {ver!r}: '
+                  f'another flux scale')
     out = []
     for s in ('I', 'V'):                                                       # the search tier, per Stokes
         rm = {k: vals[k].get(s) for k in D if vals[k].get(s) is not None}
@@ -1019,7 +1024,7 @@ def tenmin_archived(master_i, min_elevation, threads=4):
                     hd, a = h[0].header, np.squeeze(h[0].data).astype(float)
             else:
                 hd = _header(p)                    # an I job: the header cards only
-            r = dict(MSTRDIG=hd.get('MSTRDIG'), GITTAG=hd.get('GITTAG'), vu=None)
+            r = dict(MSTRDIG=hd.get('MSTRDIG'), MSTRHRV=hd.get('MSTRHRV'), GITTAG=hd.get('GITTAG'), vu=None)
             if vu:
                 with _MASK_LOCK:
                     hmask = _tenmin_hmask(master_i, a.shape, min_elevation)

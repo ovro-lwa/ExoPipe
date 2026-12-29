@@ -354,6 +354,8 @@ def preview(c, stokes, excl, included=None, tier='deep'):
             if stale and stale[0] == 'PARENTDG':
                 pd, cd = stale[1], stale[2]
                 loo[d] = f'LOO STALE (PARENTDG {pd[:8]} != CONSTDIG {cd[:8]}): the engine REFUSES (D-G16)'
+            elif stale and stale[0] == 'HRSCVER':
+                loo[d] = f'LOO STALE (HRSCVER {stale[1]!r} != {stale[2]!r}, another flux scale): the engine REFUSES (D-G16)'
             elif stale:
                 loo[d] = 'LOO STALE (legacy, COADDOP differs): the engine REFUSES (D-G16)'
             else:
