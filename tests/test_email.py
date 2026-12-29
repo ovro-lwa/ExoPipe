@@ -1308,7 +1308,7 @@ def test_notify_holds_the_email_until_every_chain_step_is_allowed():
         assert ('serve --tier sublst', 'serve:sublst:epoch', 'sublst') in held and all(k for _n, k, _t in held), held
         assert not any(n in ('catalog --tier sublst', 'pages --tier sublst') for n, _k, _t in held), held
         # the archive push names what it pushes with --tier: no tier of the chain, so it never holds the email
-        assert ('archive push', 'archive', None) in held, held
+        assert ('archive push', 'archive:epoch', None) in held, held
         assert {t for _n, _k, t in held} == {'deep', 'sublst', 'snapshot', None}, held
         rd = _run_dir(os.path.join(d, 'phase2'))
         CFG.paths.PHASE1_ROOT, CFG.notify.SEND = os.path.join(d, 'phase1'), True
@@ -1319,7 +1319,7 @@ def test_notify_holds_the_email_until_every_chain_step_is_allowed():
         py = ['/x/bin/python3', '-m', 'exopipe.phase3']
         cmds = {'na': (['search', '--tier', 'deep'], None),
                 'na_snap': (['frames', '--tier', 'snapshot', '--epochs', item], 'frames'),
-                'na_arch': (['archive', 'push', '--epochs', item], 'archive'),
+                'na_arch': (['archive', 'push', '--epochs', item], 'archive:epoch'),
                 'na_sub': (['pages', '--tier', 'sublst', '--epochs', item], 'pages:sublst:epoch'),
                 'na_deep_pages': (['pages', '--run', 'P3S5', '--deep-parent-dir', 'pass', '--epochs', item],
                                   'pages:deep:epoch'),

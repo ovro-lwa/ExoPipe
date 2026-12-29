@@ -260,7 +260,8 @@ class front(_Section):
     PHASE2_WORK_TEST_ROOT = '/fast/gh/main/exopipe_v2_test/phase2'
     # Phase 1's copies of the Jupiter-flagged integrations (jupiter_flag_qa.JOVIAN_ROOT, production's
     # /lustre/gh/main/phase3/jupiter/phase1_flagged, a PRODUCTION_ROOTS path): in the window they go under the Phase 1 test
-    # root, <PHASE1_TEST_ROOT>/<JUPITER_TEST_SUBDIR>; after the cutover to production's (the Jovian chain reads it there).
+    # root, <PHASE1_TEST_ROOT>/<JUPITER_TEST_SUBDIR>; after the cutover to production's (the Jovian chain reads it there), JUPITER_ROOT.
+    JUPITER_ROOT = '/lustre/gh/main/phase3/jupiter/phase1_flagged'
     JUPITER_TEST_SUBDIR = '_jupiter/phase1_flagged'
     # The wideband step's flags besides --run_dir and --defer_email (always given). --skip_science: the stacks and the report only
     # (Phase 1's images are not beam-corrected: Phase 2 makes the flux check on corrected ones, Phase 3 photometry and searches)

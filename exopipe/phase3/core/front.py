@@ -210,18 +210,23 @@ def phase1_run_dir(spec):
     return os.path.join(spec['roots']['phase1'], spec['lst'], spec['date'], spec['run_label'])
 
 
+ALLOW_KEY = 'front:epoch'                             # the front end's key in paths.PRODUCTION_WRITES_ALLOWED (not entered yet)
+
+
 def roots():
     """{'phase1', 'phase2', 'phase2_work', 'jupiter'}: the roots of a new front-end hour (and of discovery while the
-    front end is enabled) - THE ROOT RULE, its only place. After the cutover (paths.PRODUCTION_WRITES): paths.PHASE1_ROOT,
-    PHASE2_ROOT, front.PHASE2_WORK_ROOT, and jupiter None (Phase 1's own: jupiter_flag_qa.JOVIAN_ROOT, where the Jovian chain
-    reads); in the refactor window: paths.PHASE1_TEST_ROOT, PHASE2_TEST_ROOT, front.PHASE2_WORK_TEST_ROOT and
-    <PHASE1_TEST_ROOT>/<front.JUPITER_TEST_SUBDIR>. The raw root is the hour's own (new_hours.raw_root). (Not a config.Derived key: a
+    front end is enabled) - THE ROOT RULE, its only place. After the cutover (paths.PRODUCTION_WRITES) and before it once ALLOW_KEY
+    is entered: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT and front.JUPITER_ROOT (Phase 1's own,
+    jupiter_flag_qa.JOVIAN_ROOT, where the Jovian chain reads; None after the cutover); else, in the refactor window:
+    paths.PHASE1_TEST_ROOT, PHASE2_TEST_ROOT, front.PHASE2_WORK_TEST_ROOT and <PHASE1_TEST_ROOT>/<front.JUPITER_TEST_SUBDIR>. The raw root is the hour's own (new_hours.raw_root). (Not a config.Derived key: a
     derived key must change with each of its inputs, and the root not selected does not change it.)"""
     p, fr = _cfg().paths, _cfg().front
-    prod = bool(p.PRODUCTION_WRITES)
+    keyed = ALLOW_KEY in (p.PRODUCTION_WRITES_ALLOWED or {})
+    prod = bool(p.PRODUCTION_WRITES or keyed)
     return {'phase1': p.PHASE1_ROOT if prod else p.PHASE1_TEST_ROOT, 'phase2': p.PHASE2_ROOT if prod else p.PHASE2_TEST_ROOT,
             'phase2_work': fr.PHASE2_WORK_ROOT if prod else fr.PHASE2_WORK_TEST_ROOT,
-            'jupiter': None if prod else os.path.join(p.PHASE1_TEST_ROOT, fr.JUPITER_TEST_SUBDIR)}
+            'jupiter': (None if p.PRODUCTION_WRITES else fr.JUPITER_ROOT if keyed
+                        else os.path.join(p.PHASE1_TEST_ROOT, fr.JUPITER_TEST_SUBDIR))}
 
 
 WRITE_ROOTS = ('phase1', 'phase2', 'phase2_work', 'jupiter')
@@ -236,16 +241,17 @@ def production_roots():
 
 def root_refusal(rts):
     """Why the roots must not be written, or None: in the refactor window (paths.PRODUCTION_WRITES False) a write root
-    (WRITE_ROOTS, those set) that is, holds or lies under a production_roots() entry."""
+    (WRITE_ROOTS, those set) that is, holds or lies under a production_roots() entry and is not opened to ALLOW_KEY."""
     if _cfg().paths.PRODUCTION_WRITES:
         return None
     for name in WRITE_ROOTS:
-        if not rts.get(name):
+        if not rts.get(name) or _cfg().writes_allowed(ALLOW_KEY, rts[name]):
             continue
         for r in production_roots():
             if _under(rts[name], r) or _under(r, rts[name]):
                 return (f'refactor window (paths.PRODUCTION_WRITES False): the {name} root {rts[name]} is or overlaps the '
-                        f'production root {r} (a write root of the window must be a test root)')
+                        f'production root {r} (a write root of the window must be a test root, or one that '
+                        f'paths.PRODUCTION_WRITES_ALLOWED opens to {ALLOW_KEY!r})')
     return None
 
 

@@ -87,8 +87,17 @@ def refusal():
     elif not os.path.isdir(cfg.paths.RAW_BUFFER_ROOT):
         why = f'the recorders\' folder paths.RAW_BUFFER_ROOT = {cfg.paths.RAW_BUFFER_ROOT} cannot be read on this node'
     else:
-        why = front.gpu_refusal() or front.root_refusal(front.roots())
+        why = front.gpu_refusal() or front.root_refusal(front.roots()) or not_writable(front.roots())
     return why and f'front.RAW_FIRST_NIGHT = {first!r}: {why}'
+
+
+def not_writable(roots):
+    """Why this user cannot write the results of the front end, or None (its working folder is another node's: not asked here)"""
+    from exopipe.phase3.core import space
+    for name in ('phase1', 'phase2', 'jupiter'):
+        if roots.get(name) and not os.access(space.existing_ancestor(roots[name]), os.W_OK | os.X_OK):
+            return f'user {space.run_user()} cannot write in {roots[name]}, the {name} root'
+    return None
 
 
 def dark_share(date):

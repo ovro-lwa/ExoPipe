@@ -13,7 +13,7 @@ import pytest
 
 sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))]
 from exopipe.phase3.core import driver, front, new_hours                                             # noqa: E402
-from test_drive import _cli                                                                        # noqa: E402
+from test_drive import _cli, REPO                                                                        # noqa: E402
 from test_drive_front import DATE, E, SBS, _pre                                                    # noqa: E402
 from test_drive_front_gpu import Gpu                                                               # noqa: E402
 
@@ -303,6 +303,53 @@ def test_the_driver_does_not_start_where_every_new_hour_would_be_refused(change,
             os.rmdir(S.buffer)
         why = new_hours.refusal()
         assert (why is None) == (said is None) and (said or '') in (why or ''), why
+
+
+def test_the_key_of_the_front_end():
+    """Entered in no commit yet. Its roots are the four that the front end writes in production"""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.config.shared import _FRONT_ROOTS
+    CFG.reset()
+    p, fr = CFG.paths, CFG.front
+    assert front.ALLOW_KEY == 'front:epoch' and front.ALLOW_KEY not in p.PRODUCTION_WRITES_ALLOWED and not p.PRODUCTION_WRITES
+    assert _FRONT_ROOTS == (p.PHASE1_ROOT, p.PHASE2_ROOT, fr.PHASE2_WORK_ROOT, fr.JUPITER_ROOT)
+    with open(os.path.join(REPO, 'exopipe', 'phase1', 'jupiter_flag_qa.py')) as f:
+        assert f'\nJOVIAN_ROOT = "{fr.JUPITER_ROOT}"' in f.read()
+    assert front.roots()['phase1'] == p.PHASE1_TEST_ROOT and front.root_refusal(front.roots()) is None
+
+
+def test_with_its_key_the_front_end_writes_production_and_the_chain_needs_no_other_root(monkeypatch):
+    from exopipe.phase3.config import CFG
+    with New('key') as S:
+        prod = {k: os.path.join(S.d, 'production', k) for k in front.WRITE_ROOTS}
+        for key, name in (('paths.PHASE1_ROOT', 'phase1'), ('paths.PHASE2_ROOT', 'phase2'), ('front.PHASE2_WORK_ROOT', 'phase2_work'),
+                          ('front.JUPITER_ROOT', 'jupiter')):
+            CFG.set(key, prod[name])
+        S.record_sets(BEGIN, END + 120)
+        S.tick()
+        assert S.spec()['roots']['phase1'] == S.p1 and len(front.chain_forward(S.hour(E))) == 4        # not entered: as before
+        assert 'production root' in front.root_refusal(prod)
+        for left_out in front.WRITE_ROOTS:
+            monkeypatch.setattr(CFG.paths, 'PRODUCTION_WRITES_ALLOWED', {front.ALLOW_KEY: [r for k, r in prod.items() if k != left_out]})
+            assert front.roots() == prod
+            if left_out != 'jupiter':                                            # in this test it lies under no production root
+                assert f'the {left_out} root {prod[left_out]} is or overlaps' in front.root_refusal(prod)
+                assert 'refactor window' in new_hours.refusal()
+        monkeypatch.setattr(CFG.paths, 'PRODUCTION_WRITES_ALLOWED', {front.ALLOW_KEY: tuple(prod.values())})
+        assert front.root_refusal(prod) is None and new_hours.refusal() is None
+        assert front.root_refusal(S.spec()['roots']) is None                     # an hour under way keeps its test roots
+        S.dark({'08h': 1.0})
+        S.record_sets(END, END + 3800)
+        S.now = END + 3900
+        S.tick()
+        e8 = f'08h_{DATE}'
+        assert {k: S.spec(e8)['roots'][k] for k in prod} == prod and front.chain_forward(S.hour(e8)) == []
+
+
+def test_a_user_who_cannot_write_the_results_does_not_start(monkeypatch):
+    with New('user') as S:
+        monkeypatch.setattr(os, 'access', lambda path, mode: path != S.d)        # the test roots lie there, not made yet
+        assert new_hours.refusal().endswith(f'cannot write in {S.p1}, the phase1 root')
 
 
 def test_drive_tick_and_loop_end_with_2():
