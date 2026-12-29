@@ -57,9 +57,9 @@ def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE):
 
 
 def write_solutions(folder, stamps):
-    """The merged files of both passes of the peel, as the engine names them"""
+    """The merged file of the peel's pass, as the engine names it"""
     os.makedirs(folder, exist_ok=True)
-    for stage in ('sky', 'rfi'):
+    for stage in ('sky',):
         np.savez_compressed(f'{folder}/{SB}_{DATE}_{LST}_{stage}.npz', gains=np.random.default_rng(1).normal(size=(4, 8, len(stamps))),
                             ms_names=np.array([f'{s}_{SB}_avg.ms' for s in stamps]))
 
@@ -166,7 +166,7 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
     assert set(got) - set(images) == {'ATTEMPT.json', 'COMPLETED.json', 'engine/config/cluster.yaml', 'engine/config/pipeline.yaml',
                                               'engine/config/plan.json', 'engine/config/subbands.yaml', 'engine/engine.log',
                                               'engine/engine_run.json', 'engine/manifest.txt', 'QA/snapshot_qa.csv', f'QA/{SB}-summary.json', 'QA/.v3_channels.jsonl',
-                                              'provenance.json'} | {f'peeling_solutions/{SB}_{DATE}_{LST}_{p}.npz' for p in ('sky', 'rfi')}
+                                              'provenance.json'} | {f'peeling_solutions/{SB}_{DATE}_{LST}_{p}.npz' for p in ('sky',)}
     want = dict(COMMITS, AOFSTRAT=os.path.basename(aoflagger_step.STRATEGY_FILE), AOFSHA=aoflagger_step.STRATEGY_SHA256,
                 AOFVER='none (stand-in)', AOFCOL='CORRECTED_DATA')
     for k in images:
@@ -184,7 +184,7 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
     for k, v in done['hour_images'].items():
         path = glob.glob(os.path.join(archive, 'I', 'd*', glob.escape(k)))[0]
         assert v == {'bytes': os.path.getsize(path), 'sha256': jupiter_flag_qa.sha256(path)}
-    solutions = [os.path.join(archive, 'peeling_solutions', f'{SB}_{DATE}_{LST}_{p}.npz') for p in ('rfi', 'sky')]
+    solutions = [os.path.join(archive, 'peeling_solutions', f'{SB}_{DATE}_{LST}_{p}.npz') for p in ('sky',)]
     assert done['peeling_solutions'] == {os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': jupiter_flag_qa.sha256(p)} for p in solutions}
     prov = bench.archive('provenance.json')                                      # its paths are the archive's; the command is as it ran
     assert prov['peeling_solutions'] == prov['hour']['peel_solutions'] == solutions
@@ -599,8 +599,8 @@ FILES = {
     'a 10-minute V image missing': ('V/10min/*', os.remove, 'no 10-minute V image file of'),
     'a set in Stokes I only': ('snapshots/*Pilot*', os.remove, 'one Stokes only'),
     'no solutions of the sky': ('peeling_solutions/*_sky.npz', os.remove, 'sky.npz does not open (FileNotFoundError'),
-    'cut solutions': ('peeling_solutions/*_rfi.npz', lambda p: os.truncate(p, os.path.getsize(p) // 2), 'rfi.npz does not open (BadZipFile'),
-    'one damaged byte of the gains': ('peeling_solutions/*_rfi.npz', lambda p: damage(p), 'rfi.npz does not open'),
+    'cut solutions': ('peeling_solutions/*_sky.npz', lambda p: os.truncate(p, os.path.getsize(p) // 2), 'sky.npz does not open (BadZipFile'),
+    'one damaged byte of the gains': ('peeling_solutions/*_sky.npz', lambda p: damage(p), 'sky.npz does not open'),
     'solutions that are no npz of the engine': ('peeling_solutions/*_sky.npz', lambda p: np.savez(p, gains=[1]), 'does not open (KeyError'),
     'another time in V': ('snapshots/*Pilot*', lambda p: write_image(p, '2026-10-28T06:26:40.1'), 'DATE-OBS'),
 }
@@ -703,7 +703,7 @@ RECORDS = [(('subband',), '50MHz'), (('obs_date',), '2026-10-27'), (('lst_label'
            (('pipeline_version',), 'b9afbed5'), (('ttcalx_version',), 'ff11c3bc'), (('bp_table',), '/other/bp.tab'), (('xy_table',), None), (('unknown_gains',), 'fill'), (('leakage_table',), '/other/x.Df'),
            (('chanbin',), 1), (('bad_antennas',), '10'), (('bad_antennas',), None), (('peel', 'maxiter'), 3), (('peel', 'residual_guard'), False),
            (('peel', 'guard_uvmask'), None), (('peel', 'flag_zero'), False), (('peel', 'flag_zero'), None),
-           (('peel', 'peel_fast'), True), (('peel', 'save_solutions'), 'sky'),
+           (('peel', 'peel_fast'), True), (('peel', 'save_solutions'), 'sky,rfi'), (('peel', 'rfi'), True),
            (('peel', 'ground_term_store'), '/store'), (('hour_v_own_mean', 'state'), 'applied'), (('hour_v_own_mean',), None),
            (('aoflagger_flags',), None), (('aoflagger_flags', 'strategy_sha256'), 'a' * 64), (('aoflagger_flags', 'data_column'), 'DATA'),
            (('flags_before_peel',), None), (('flags_before_peel', 'line_channels'), None), (('flags_before_peel', 'known_bad_baselines'), None),
@@ -754,12 +754,12 @@ def test_solutions_of_other_sets_than_the_images_are_refused(bench, stamps, word
     write_solutions(f'{bench.made()}/peeling_solutions', bench.stamps[stamps])
     assert bench.gate() == REFUSED
     r = bench.archive('REFUSED.json')
-    assert r['reason'].count(words) == 2 and r['kind'] == 'gate' and r['reason'].startswith('2 problems'), r['reason']
+    assert r['reason'].count(words) == 1 and r['kind'] == 'gate' and r['reason'].startswith('1 problems'), r['reason']
 
 
-@pytest.mark.parametrize('left', [0, 1])
-def test_solutions_that_the_engine_does_not_name_are_refused(bench, left):
-    bench.provenance(lambda p: (p.update(peeling_solutions=p['peeling_solutions'][:left]), p['hour'].update(peel_solutions_error='disk full')))
+@pytest.mark.parametrize('named', [lambda s: [], lambda s: s + [s[0].replace('_sky', '_rfi')]], ids=['none', "the emitter's too"])
+def test_solutions_that_the_engine_does_not_name_are_refused(bench, named):
+    bench.provenance(lambda p: (p.update(peeling_solutions=named(p['peeling_solutions'])), p['hour'].update(peel_solutions_error='disk full')))
     assert bench.gate() == REFUSED
     r = bench.archive('REFUSED.json')
     assert 'peeling solutions: the engine names' in r['reason'] and '(disk full)' in r['reason'] and r['kind'] == 'error', r['reason']

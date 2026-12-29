@@ -194,7 +194,7 @@ def test_the_configuration_is_the_plan_s(bench):
         'line_channels': {'list_sha256': lines['list_sha256'], 'channels': {41: lines['set_channels']}},
         'known_bad_baselines': {'list_sha256': known['list_sha256']}, 'realtime_flags': False} and len(known['list_sha256']) == 64
     want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
-            'save_solutions': 'sky,rfi', 'ground_term_store': ''}
+            'rfi': False, 'save_solutions': 'sky', 'ground_term_store': ''}
     assert p['peel'] == want and p['peel_overrides'][18]['guard_uvmask'] is True and p['peel_overrides'][18]['maxiter'] == 5
     assert p['peel_overrides'][18]['flag_zero'] is True
     assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
@@ -273,7 +273,7 @@ def test_an_archived_night_s_flags_reach_the_configuration(bench):
     assert before['line_channels']['channels'] == {41: sorted({c // 4 for c in lines['raw_channels']})} and max(lines['raw_channels']) > 47
 
 
-@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut', 'sets deleted'])
+@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'emitter', 'no antennas', 'flags cut', 'sets deleted'])
 def test_refused_before_the_engine_starts(bench, case):
     if case == 'flags cut':
         bench.plain_archived_sets(flag_bytes=95)
@@ -291,6 +291,8 @@ def test_refused_before_the_engine_starts(bench, case):
         bench.change_plan(lambda p: p['engine']['switches'].update(ground_term=True))
     elif case == 'zeros not flagged':                                            # a plan made before the setting was required
         bench.change_plan(lambda p: p['engine']['peel'].pop('flag_zero'))
+    elif case == 'emitter':                                                      # an old plan does not name it: the template has it on
+        bench.change_plan(lambda p: p['engine']['peel'].pop('rfi'))
     elif case == 'no antennas':
         bench.change_plan(lambda p: p['antennas'].update(bad_correlator_numbers=[]))
     elif case == 'sets deleted':                                                 # the recorders' folder keeps them for a day
@@ -299,7 +301,7 @@ def test_refused_before_the_engine_starts(bench, case):
     bench.fake('raise SystemExit("must not start")')
     assert bench.run() == REFUSED
     said = {'table changed': 'changed after the plan', 'one name': 'same name', 'switch on': 'ground_term is switched on',
-            'zeros not flagged': 'flag_zero is not on in the plan',
+            'zeros not flagged': 'flag_zero is not on in the plan', 'emitter': 'rfi is not off in the plan',
             'no antennas': 'no bad antenna', 'flags cut': 'do not have 96 bytes',
             'sets deleted': '2 of the 300 raw sets of the plan are not there any more, first '}[case]
     rec = bench.archive('REFUSED.json')

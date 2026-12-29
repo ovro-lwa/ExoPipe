@@ -19,7 +19,7 @@ wideband_per_hour: true
 calcache_cleanup: run
 dispatch_band_order: [82, 18]
 cal: {bp: template, xy: template, unknown_gains: fill, flags_before_peel: template, aoflagger_strategy: template, badants: null}
-peel: {maxiter: 0, residual_guard: false, guard_uvmask: false, ground_term_store: template}
+peel: {maxiter: 0, residual_guard: false, rfi: true, guard_uvmask: false, ground_term_store: template}
 peel_overrides:
   18: {maxiter: 0, residual_guard: false, guard_uvmask: false}
 imaging: {v_exclude_antennas: [0]}

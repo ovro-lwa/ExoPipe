@@ -238,7 +238,7 @@ def test_a_plan_holds_everything_the_engine_needs(site):
     known = p['flags_before_peel']['known_bad_baselines']
     assert known['list_version'] == 2 and known['pairs'] == 741
     assert p['engine']['peel'] == {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
-                                   'save_solutions': 'sky,rfi'}
+                                   'rfi': False, 'save_solutions': 'sky'}
     assert not any(p['engine']['switches'].values()) and p['engine']['time_convention'] == 'start'
     assert {k: (t['path'], t['sha256']) for k, t in p['tables'].items()} == {
         k: (site.tables[s], NP.table_sha256(site.tables[s])) for k, s in (('bandpass', 'bp'), ('xy', 'xy'))}
@@ -312,7 +312,7 @@ def test_other_channel_counts_are_refused(site):
 
 
 @pytest.mark.parametrize('case', ['lookup fails', 'record 15 days old', 'other time convention', 'engine not pinned', 'guard off',
-                                  'zeros not flagged', 'no XY table'])
+                                  'zeros not flagged', 'emitter', 'no XY table'])
 def test_what_every_subband_shares_refuses_the_hour(site, monkeypatch, case):
     site.sets('41MHz', 358)
     site.sets('50MHz', 358)
@@ -332,12 +332,14 @@ def test_what_every_subband_shares_refuses_the_hour(site, monkeypatch, case):
         monkeypatch.setitem(ES.PEEL, 'guard_uvmask', False)
     elif case == 'zeros not flagged':
         monkeypatch.delitem(ES.PEEL, 'flag_zero')
+    elif case == 'emitter':
+        monkeypatch.setitem(ES.PEEL, 'rfi', True)
     else:
         shutil.rmtree(site.tables['xy'])
     got = site.plan(**kw)
     want = {'lookup fails': 'did not answer', 'record 15 days old': 'no usable antenna-health record in the 14 days before', 'other time convention': 'made with the middle',
             'engine not pinned': 'not pinned', 'guard off': 'guard_uvmask is not on',
-            'zeros not flagged': 'flag_zero is not on', 'no XY table': 'is not a directory'}[case]
+            'zeros not flagged': 'flag_zero is not on', 'emitter': 'rfi is not off', 'no XY table': 'is not a directory'}[case]
     assert [r['status'] for r in got.values()] == ['refused'] * 2 and all(want in r['reason'] for r in got.values()), got
     assert os.listdir(os.path.dirname(site.night())) == ['night_plan.json']
 

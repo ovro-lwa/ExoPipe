@@ -18,9 +18,17 @@ TIME_CONVENTION = 'start'
 # solutions are kept for every hour: the diffractive scale is measured from them, and the engine's count of peeled sources, which
 # the engine gate requires, comes with them.
 # flag_zero: lost packets arrive as exact zeros without a flag; the engine flags them before the peel (its own default is off).
-PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
-        'save_solutions': 'sky,rfi'}
-MUST_BE_ON = ('residual_guard', 'guard_uvmask', 'flag_zero')      # no plan is made, and no engine started, without them
+# rfi: the peel's own solution for the emitter on the ground, on in the engine's template. Its free gains per antenna and channel
+# take flux from every source in the sky: 0.9 % (82 MHz) to 1.8 % (41 and 73 MHz) in the sets where the guards accept it.
+PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False, 'rfi': False,
+        'save_solutions': 'sky'}
+MUST_BE = {'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'rfi': False}      # or no plan is made and no engine started
+
+
+def not_as_ruled(peel):
+    """'<setting> is not on', of every setting of MUST_BE that peel (settings, or a plan's) does not have as it must be"""
+    return ', '.join(f'{k} is not {"on" if v else "off"}' for k, v in MUST_BE.items() if peel.get(k) is not v)
+
 
 # Parts of the engine that stay off until Gregg turns them on.
 SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': False}
