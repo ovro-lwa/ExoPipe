@@ -384,16 +384,21 @@ def wait_until(ready, wait_s, why, pause_s=5.0):
 
 def wait_for_memory():
     """Returns when every memory bank of the node has engine_settings.LOADING_FREE_GIB free."""
+    free = []
+
     def enough():
-        free = []
-        for path in glob.glob(MEMORY_BANKS):
+        free.clear()
+        for path in sorted(glob.glob(MEMORY_BANKS)):
             with open(path) as f:
-                free += [int(line.split()[-2]) / 1024 ** 2 for line in f if ' MemFree:' in line]
+                free.extend(int(line.split()[-2]) / 1024 ** 2 for line in f if ' MemFree:' in line)
         if not free:
             raise AttemptFailed(f'{MEMORY_BANKS} names no memory bank')
         return min(free) >= engine_settings.LOADING_FREE_GIB
-    wait_until(enough, engine_settings.MEMORY_WAIT_S,
-               f'a memory bank of this node had less than {engine_settings.LOADING_FREE_GIB} GiB free')
+    try:
+        wait_until(enough, engine_settings.MEMORY_WAIT_S,
+                   f'a memory bank of this node had less than {engine_settings.LOADING_FREE_GIB} GiB free')
+    except NodeBusy as e:
+        raise NodeBusy(f"{e}; free at the end, GiB per bank: {', '.join(f'{x:.2f}' for x in free)}") from None
 
 
 @contextlib.contextmanager

@@ -564,8 +564,8 @@ def staged(monkeypatch):
 @pytest.mark.parametrize('case, why', [
     ('another job loads', 'other jobs of this node were loading raw data'),
     ('packets were lost', 'must wait on this recording node: packets lost'),
-    ('little memory', 'less than 4 GiB free'),
-    ('little memory after the GPU', 'less than 4 GiB free'),
+    ('little memory', 'less than 4 GiB free for 0 s; free at the end, GiB per bank: 100.00, 3.90'),
+    ('little memory after the GPU', 'free at the end, GiB per bank: 3.90, 100.00'),
     ('no bank', 'names no memory bank')])
 def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch, staged, case, why):
     bench.sets(SB, 300)
