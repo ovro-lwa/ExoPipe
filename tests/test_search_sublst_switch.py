@@ -32,6 +32,7 @@ catalogue directories carry no LST suffix, and 23h, with the self-contained and 
 Synthetic files only. Run standalone:  python tests/test_search_sublst_switch.py"""
 import contextlib
 import csv
+import glob
 import json
 import os
 import re
@@ -124,6 +125,7 @@ class World:
         self.cat = os.path.join(self.fp, 'sublst_catalogs')                      # catalog_sublst.CAT_ROOT
         self.stop = os.path.join(self.d, 'ops', 'STOP')
         self.leases = os.path.join(self.d, 'leases')
+        self.go, self.jobs = os.path.join(self.d, 'ops', 'GO_PROMOTE'), os.path.join(self.d, 'jobs')
         self.ddec = _w(os.path.join(self.d, 'ops', 'data_decisions.csv'), 'lst,scope,date\n')
         s = CFG.search_sublst
         self.items = [
@@ -142,7 +144,10 @@ class World:
                                       '{cat_parent}/sublst_pages')),
             (s, 'SWITCH_LEGACY_WRITERS', (f'{WRITER}_*.sh',)),
             (s, 'SWITCH_MIN_FREE_TB', 0.0), (s, 'SWITCH_READERS', 2), (s, 'LEASE_ROOT', self.leases),
-            (s, 'LEASE_HEARTBEAT_S', 1), (CFG, 'allow_key', None)]
+            (s, 'LEASE_HEARTBEAT_S', 1), (CFG, 'allow_key', None), (CFG.runner, 'JOBS_ROOT', self.jobs),
+            (s, 'SWITCH_GO_FILE', self.go), (s, 'SWITCH_GO_POLL_S', 0.02), (s, 'SWITCH_GO_MAX_H', 24), (s, 'SWITCH_GO_SAY_S', 1800),
+            # a valid go file follows each run's READY line, unless a test gives its own (_promote)
+            (SW, 'say', lambda line: line.startswith('READY: ') and _go(self, _run_id(line)))]
         self.saved = []
 
     def __enter__(self):
@@ -307,10 +312,36 @@ def _plan(W, name='plan'):
     return out
 
 
-def _promote(W, plan):
+def _summary(W, name='counts/summary.json', faults=(), asks=(), unmatched=()):
+    return _w(os.path.join(W.d, name), json.dumps(dict(faults=list(faults), asks=list(asks),
+                                                       record=dict(unmatched_approvals=list(unmatched)))))
+
+
+def _go(W, run, counts=None, at=None):
+    """A go file as the runbook writes it: under another name first, then renamed."""
+    p = _w(W.go + '.new', json.dumps(dict(run=run, counts=counts or _summary(W))))
+    if at:
+        os.utime(p, (at, at))
+    os.replace(p, W.go)
+
+
+def _run_id(line):
+    return json.loads(line[line.index('{"run"'):].rsplit('}', 1)[0] + '}')['run']
+
+
+def _promote(W, plan, lines=None, on=None):
+    """The promotion; ``on(line)`` is called for every line of its wait (without it: World's own, a valid go file)."""
     W.allow()
     _w(W.stop, 'stop')
-    return _run(SW.STAGE_APPLY, W.lus, plan)
+
+    own = SW.say
+
+    def said(line):
+        if lines is not None:
+            lines.append(line)
+        (on or own)(line)
+    with _patch((SW, 'say', said)):
+        return _run(SW.STAGE_APPLY, W.lus, plan)
 
 
 def test_end_to_end():
@@ -549,6 +580,182 @@ def test_a_file_changed_after_the_plan():
         _resumed(W, lay)
         how = {r['path_before']: r['how'] for r in SW.read_csv(os.path.join(lay['QRUN'], 'manifest_cells.csv'))}
         assert how[f] == 'read' and sum(v == 'read' for v in how.values()) == 1, [k for k, v in how.items() if v == 'read']
+
+
+ITEM = '20261229T054456Z_epoch_09h_2026-11-14'
+
+
+def _job(W, status, chain='epoch', job=ITEM):
+    item = job.split('_', 2)[2]
+    _w(os.path.join(W.jobs, job, 'job.json'), json.dumps(dict(chain=chain)))
+    _w(os.path.join(W.jobs, job, 'items.txt'), item + '\n')
+    _w(os.path.join(W.jobs, job, 'items', f'{item}.json'), json.dumps(dict(status=status)))
+
+
+def _untouched(W, lay):
+    assert sorted(SW.cell_states(lay)[0].values()) == ['initial'] * 4 and os.path.isdir(os.path.join(W.cat, 'catalog_B'))
+    assert not os.path.exists(lay['QRUN']), os.listdir(lay['QRUN'])
+    assert os.path.islink(os.path.join(SW.night_dir('23h', '2026-12-08'), 'search.log'))
+
+
+def test_the_wait_for_the_go_file():
+    """The wait ends only by a valid go file: each file that does not count, and each thing missing when it comes, is refused in
+    words with nothing changed; the valid file that follows lets the same run go on."""
+    now = time.time
+    cases = [
+        ('foreign', lambda W, r: _go(W, 'search_20261229T000000Z_other_1'), "names the run 'search_20261229T000000Z_other_1'"),
+        ('older', lambda W, r: _go(W, r, at=now() - 60), 'an older go does not count'),
+        ('late', lambda W, r: _go(W, r, at=now() + 25 * 3600), 'more than 24 h after the full check ended'),
+        ('no_json', lambda W, r: _w(W.go, r), 'cannot be read as {"run": ..., "counts": ...}'),
+        ('no_counts', lambda W, r: _w(W.go, json.dumps(dict(run=r))), "KeyError: 'counts'"),
+        ('relative', lambda W, r: _go(W, r, 'summary.json'), 'no absolute path'),
+        ('faults', lambda W, r: _go(W, r, _summary(W, 'bad/summary.json', faults=['x'])), 'gate did not pass'),
+        ('asks', lambda W, r: _go(W, r, _summary(W, 'bad/summary.json', asks=['x'])), '1 page rows labeled real'),
+        ('unmatched', lambda W, r: _go(W, r, _summary(W, 'bad/summary.json', unmatched=['x'])), '1 approvals that match nothing'),
+        ('no_summary', lambda W, r: _go(W, r, os.path.join(W.d, 'none.json')), 'cannot be read as one (FileNotFoundError'),
+        ('empty_summary', lambda W, r: _go(W, r, _w(os.path.join(W.d, 'e.json'), '{}')), "cannot be read as one (KeyError: 'faults')"),
+        ('stop', lambda W, r: (os.unlink(W.stop), _go(W, r)), 'STOP file'),
+        ('item', lambda W, r: (_job(W, 'running'), _go(W, r)), f"1 per-hour item(s) have not ended: ['{ITEM}: running']"),
+        ('queued', lambda W, r: (_job(W, 'queued'), _go(W, r)), f'{ITEM}: queued'),
+        ('no_items', lambda W, r: (os.unlink(os.path.join(W.jobs, ITEM, 'items.txt')), _go(W, r)), f'{ITEM}: unreadable'),
+        ('space', lambda W, r: (setattr(CFG.search_sublst, 'SWITCH_MIN_FREE_TB', 1e6), _go(W, r)), 'would leave less than 1000000.0 TB'),
+    ]
+    with World('go') as W:
+        lay = W.build()
+        plan = _plan(W)
+        tb = CFG.search_sublst.SWITCH_MIN_FREE_TB
+        # jobs that do not count: an ended item, a held one, one of another chain
+        _job(W, 'done', job='20261228T115238Z_epoch_05h_2026-11-15')
+        _job(W, 'queued', job='20261227T115238Z_epoch_06h_2026-11-15')
+        _w(os.path.join(W.jobs, '20261227T115238Z_epoch_06h_2026-11-15', 'HOLD'), '')
+        _job(W, 'running', chain='search', job='20261217T211638Z_tenmin_research')
+        rid, todo, seen = [], list(cases), []
+
+        def on(line):
+            if line.startswith('READY: '):
+                rid.append(_run_id(line))
+            elif line.startswith('GO REFUSED: '):
+                name, _do, text = cases[len(seen)]
+                assert text in line and 'Nothing is changed; the run still waits, for a NEW go file' in line, (name, line)
+                seen.append(name)
+                _untouched(W, lay)
+                _w(W.stop, 'stop')
+                CFG.search_sublst.SWITCH_MIN_FREE_TB = tb
+                _job(W, 'done')
+            elif line.startswith('GO: '):
+                assert not todo and len(seen) == len(cases), (line, seen)
+                return
+            else:
+                raise AssertionError(line)
+            if todo:
+                todo.pop(0)[1](W, rid[0])
+            else:
+                _go(W, rid[0])
+        lines = []
+        run, u = _promote(W, plan, lines, on)
+        assert u.status == 'done' and seen == [c[0] for c in cases] and rid == [run.run_id], (u.status, u.reason, seen)
+        assert 'tree(s) still to move' in lines[0] and 'Nothing is changed yet' in lines[0], lines[0]
+        s = json.load(open(os.path.join(lay['QRUN'], SW.SUMMARY)))
+        assert s['go']['run'] == run.run_id and s['go']['counts_sha256'] == SW.sha256_file(s['go']['counts']), s['go']
+    # no go file at all: one line now and then, a refusal at the end, nothing changed, the leases and locks given back
+    with World('go_never') as W:
+        lay = W.build()
+        plan = _plan(W)
+        CFG.search_sublst.SWITCH_GO_MAX_H, CFG.search_sublst.SWITCH_GO_SAY_S = 1.5 / 3600, 0.4
+        lines = []
+        run, u = _promote(W, plan, lines, lambda line: None)
+        assert u.status == 'refused' and 'no valid go file' in u.reason and 'nothing was changed' in u.reason, u.reason
+        assert 2 <= sum(x.startswith('WAITING: ') for x in lines) <= 4 and len(lines) <= 5, lines
+        _untouched(W, lay)
+        assert not glob.glob(os.path.join(W.leases, '*', 'holders', '*.json'))
+
+
+def test_the_locks_are_free_during_the_wait():
+    """The heavy-stage lock and the items' lock are free while the run waits, held from the go file to the end; a go that comes
+    while one is held is refused, the other given back; the leases are held all the time, and a lost one ends the run."""
+    import fcntl
+
+    def free(p):
+        with open(p, 'a') as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                return False
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import incremental_sublst as IS
+    with World('go_locks') as W:
+        lay = W.build()
+        heavy = _w(os.path.join(W.fp, 'sublst_heavy.lock'), '')
+        items = _w(os.path.join(GS.sublst_dir(), IS.NIGHT_LOCK), '')
+        plan = _plan(W)
+        rid, held, at = [], [], []
+
+        def on(line):
+            at.append((line.split(':')[0], free(heavy), free(items), len(glob.glob(os.path.join(W.leases, '*', 'holders', '*.json')))))
+            if line.startswith('READY: '):
+                rid.append(_run_id(line))
+                held.append(open(items, 'a'))
+                fcntl.flock(held[0], fcntl.LOCK_EX)
+            elif held:
+                held.pop().close()
+            _go(W, rid[0])
+        with _patch((GS, 'recorded_inputs', lambda d, S: (None, []))):        # a grouping directory with the lock file alone
+            run, u = _promote(W, plan, None, on)
+        assert u.status == 'done', (u.status, u.reason)
+        n = len(SW.cells()) * 2
+        assert at == [('READY', True, True, n), ('GO REFUSED', True, False, n), ('GO', False, False, n)], at
+        assert free(heavy) and free(items)
+    with World('go_lease') as W:
+        lay = W.build()
+        plan = _plan(W)
+
+        def on(line):
+            if line.startswith('READY: '):
+                os.unlink(sorted(glob.glob(os.path.join(W.leases, '*', 'holders', '*.json')))[0])
+                _go(W, _run_id(line))
+        run, u = _promote(W, plan, None, on)
+        assert u.status == 'refused' and '1 cell lease(s) of this run are gone' in u.reason, u.reason
+        _untouched(W, lay)
+
+
+def test_a_change_during_the_wait():
+    """A file added to a cell, a link into a cell from outside the known trees, and an input of the search written during the wait
+    refuse after the go, before the first change; a night directory that a per-hour item adds with links into a cell is in the
+    census that the promotion works on."""
+    def cell(W, lay):
+        _w(os.path.join(lay['R'], f'19h_{BAND}_I', 'added.csv'))
+
+    def link(W, lay):
+        os.symlink(os.path.join(lay['P'], f'19h_{BAND}_V', 'v110_out'), os.path.join(W.tr, 'stray'))
+
+    def source(W, lay):
+        rec = json.load(open(sorted(glob.glob(os.path.join(lay['RREC'], '*19h*_I.json')))[0]))
+        p = [x for x in SW._judged_inputs(rec) if os.path.isfile(x)][0]
+        with open(p, 'ab') as f:
+            f.write(b'x')
+    for do, text in ((cell, 'added.csv: new since the plan'), (link, 'link(s) of the census have no fate'),
+                     (source, 'is not complete by its own ledgers')):
+        with World(f'go_{do.__name__}') as W:
+            lay = W.build()
+            plan = _plan(W)
+            run, u = _promote(W, plan, None, lambda x: (do(W, lay), _go(W, _run_id(x))) if x.startswith('READY: ') else None)
+            assert u.status == 'refused' and text in u.reason, (do.__name__, u.status, u.reason)
+            _untouched(W, lay)
+    with World('go_night') as W:
+        lay = W.build()
+        plan = _plan(W)
+        nd = SW.night_dir('19h', '2026-12-28')
+        new = os.path.join(nd, 'v110_products', f'19h_{BAND}')
+
+        def night(x):
+            if x.startswith('READY: '):
+                os.makedirs(os.path.dirname(new))
+                os.symlink(os.path.join(lay['P'], f'19h_{BAND}_V', 'v110_out'), new)
+                _go(W, _run_id(x))
+        run, u = _promote(W, plan, None, night)
+        assert u.status == 'done', (u.status, u.reason)
+        assert os.readlink(new) == os.path.join(lay['Q'], f'19h_{BAND}_V', 'v110_out'), os.readlink(new)
 
 
 def test_listings():

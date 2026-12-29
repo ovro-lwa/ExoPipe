@@ -26,7 +26,19 @@ THREE STAGES (`exopipe3 search --tier sublst --stages <stage>`, each run alone):
                  chat 2026-12-29); it may run beside the steps between. audit.json names the promotion it read by the
                  sha256 of its promotion.json. Writes under --out only.
 
-CHECKS (each refuses before any write; `promote` runs them all again):
+THE GO FILE (the refactor chat 2026-12-29). `promote` makes every check and the full check of every tree still to move,
+changes nothing, prints one line READY: ... with its run id, and waits for search_sublst.SWITCH_GO_FILE:
+{"run": <the run id>, "counts": <the counts' summary.json>}. The check may so run beside the counts and the last per-hour
+items. The file counts only when it was made after the full check ended, at most SWITCH_GO_MAX_H hours after it, and
+names this run (go_problem). Then these are asked (ready_problem): the STOP file, no legacy writer, no per-hour item that
+has not ended, the leases still held, the counts' gate passed, the free space, the two locks. Whatever fails is said in
+the log (GO REFUSED: ...) and the run goes on waiting, unchanged, for a new file; without a valid one it refuses after
+SWITCH_GO_MAX_H hours. After a valid go, and before the first change, the checks below run once more (an input file whose
+inode, size, mtime and ctime are as this run read them is not read again), the census is made again, and the names, kinds
+and link targets of every tree still to move are listed again; a difference refuses the run. Nothing of a check is kept
+for a later start: a killed run checks again and needs a new go file.
+
+CHECKS (each refuses before any write; `promote` runs them all again, before the wait and after the go):
   - The research search is complete by its own ledgers, never by done markers (O3; research_complete):
       - the record is done, and it published the research cell itself (published.dir is never respelled);
       - the envelope rule was in force (size_rule.json and the engine's environment), at the configured elevation floor;
@@ -45,9 +57,9 @@ CHECKS (each refuses before any write; `promote` runs them all again):
     in one of the three states of a resumable promotion (initial; quarantined; promoted); any other combination refuses.
   - The leases and locks (O4):
       - every cell lease of the 324 cells (search_sublst-cell-<cell>_<S>-*: any existing publish digest, plus the digests
-        of the production and the research cell) is taken here. A live holder refuses the stage, and no search can start
-        while it runs;
-      - the node's heavy-stage lock and the 10-minute items' lock are taken without waiting.
+        of the production and the research cell) is taken here, before the full check, and held to the end. A live holder
+        refuses the stage, and no search of these cells can start while it runs or waits;
+      - the node's heavy-stage lock and the 10-minute items' lock are taken without waiting, after the go file.
   - search_sublst.SWITCH_STOP_FILE exists (the feeder submits nothing: O2).
   - No process on this node runs a legacy writer of the cells (search_sublst.SWITCH_LEGACY_WRITERS). The hazard is
     exopipe_ops staged_20261011_frozen_code/sublst_run_lst.sh:48: between a cell's quarantine and its promotion, its
@@ -582,10 +594,24 @@ def research_complete(name, rec, cell_dir, research_cell, excluded_now=None, pro
     return not why, row
 
 
-def completeness(lay, state, workers=1):
+def completeness(lay, state, workers=1, seen=None):
     """[row] of research_complete over the 324 units, each read where its research cell is now (``state``). An input file that
-    several units read is fingerprinted once per run; ``workers`` files, then units, at a time."""
+    several units read is fingerprinted once; ``workers`` files, then units, at a time. ``seen`` ({path: (inode, size,
+    mtime_ns and ctime_ns, fingerprint)}, filled here): given again by the same run, an input whose four are unchanged is not
+    read again."""
     from exopipe.phase3.core.record import fingerprint
+    seen = {} if seen is None else seen
+
+    def identity(p):
+        try:
+            st = os.stat(p)
+        except OSError:
+            seen.pop(p, None)
+            return fingerprint(p)
+        key = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)       # before the file is read
+        if seen.get(p, (None,))[0] != key:
+            seen[p] = (key, fingerprint(p))
+        return seen[p][1]
 
     def load(c):
         rp = os.path.join(lay['RREC'], f'sublst-{lay["arm"]}_{c}.json')
@@ -596,7 +622,7 @@ def completeness(lay, state, workers=1):
             return None, dict(cell=c, ok=False, why=f'the research record {rp} cannot be read ({e})')
     recs = dict(zip(cells(), in_parallel(load, cells(), workers)))
     paths = sorted({p for rec, _no in recs.values() if rec for p in _judged_inputs(rec)})
-    now = dict(zip(paths, in_parallel(fingerprint, paths, workers)))
+    now = dict(zip(paths, in_parallel(identity, paths, workers)))
 
     def one(c):
         rec, no = recs[c]
@@ -842,6 +868,10 @@ class LeaseSet:
                 except OSError:
                     pass
 
+    def lost(self):
+        """[name] of the leases taken here whose holder file is gone (a taker held them for stale: this process stood still)."""
+        return [os.path.basename(L.dir) for L in self.held if not os.path.exists(L.path)]
+
     def release(self):
         self._stop.set()
         for L in self.held:
@@ -884,7 +914,7 @@ def legacy_writers():
 
 
 # ---- the checks and the plan ----------------------------------------------------------------------------------------
-def checks(lay, plan_only, workers=1):
+def checks(lay, plan_only, workers=1, seen=None):
     """The read-only checks (refusals raised): STOP file, legacy writers, cell states, completeness. ``plan_only``: every
     cell must be in its initial state, and the STOP file is not required. Returns (states, completeness rows)."""
     s = cfg().search_sublst
@@ -900,7 +930,7 @@ def checks(lay, plan_only, workers=1):
     if plan_only and any(v != 'initial' for v in st.values()):
         raise refusal(f'{sum(v != "initial" for v in st.values())} cell(s) were moved already: a plan is made before the '
                       f'promotion')
-    rows = completeness(lay, st, workers)
+    rows = completeness(lay, st, workers, seen)
     no = [r for r in rows if not r['ok']]
     if no:
         raise refusal(f'the research search is not complete by its own ledgers in {len(no)} cell(s) (O3): '
@@ -1086,8 +1116,6 @@ class LinkRows:
 
 def apply_stage(args, run):
     """`promote`: see the module docstring (steps A-F)."""
-    from exopipe.phase3.lib.catalog import grouping_stage as GS
-    from exopipe.phase3.lib.catalog import incremental_sublst as IS
     lay = layout()
     why = apply_refusal(run, lay)
     if why:
@@ -1101,40 +1129,190 @@ def apply_stage(args, run):
     workers = readers()
     with run.unit(f'{STAGE_APPLY}_sublst-{lay["arm"]}', tier='sublst', stage=STAGE_APPLY) as u:
         u.add_input(plan['_path'])
-        _st, comp = checks(lay, plan_only=False, workers=workers)
-        leases = LeaseSet(run, lay)
-        heavy = night = None
+        leases, locks = LeaseSet(run, lay), Locks(lay)
         try:
-            n = leases.take()
-            heavy = heavy_lock_nowait(os.path.join(os.path.dirname(lay['CAT']), 'sublst_heavy.lock'))
-            lk = os.path.join(GS.sublst_dir(), IS.NIGHT_LOCK)
-            if os.path.exists(lk):          # never created here (the grouping directory is not the promotion's to write)
-                try:
-                    night = GS._Lock(lk, 'the 10-minute switch\'s promotion', wait_s=0).__enter__()
-                except GS.StageRefusal as e:
-                    raise refusal(str(e)) from None
-            u.note(f'{n} cell lease(s) held; heavy-stage lock {"held" if heavy else "absent"}; items\' lock '
-                   f'{"held" if night else "absent (no lock file)"}')
-            _apply(u, run, lay, plan, comp, workers)
+            u.note(f'{leases.take()} cell lease(s) held')
+            _apply(u, run, lay, plan, workers, leases, locks)
         finally:
-            if night is not None:
-                night.__exit__(None, None, None)
-            if heavy is not None:
-                heavy.close()
+            locks.release()
             leases.release()
 
 
-def _apply(u, run, lay, plan, comp, workers):
+class Locks:
+    """The node's heavy-stage lock and the 10-minute items' lock, taken after the go file (the running backlog items need them
+    until then) and kept to the end."""
+
+    def __init__(self, lay):
+        self.lay, self.heavy, self.night = lay, None, None
+
+    def take(self):
+        """Both, without waiting; a refusal leaves neither held. Returns the note."""
+        from exopipe.phase3.lib.catalog import grouping_stage as GS
+        from exopipe.phase3.lib.catalog import incremental_sublst as IS
+        try:
+            self.heavy = heavy_lock_nowait(os.path.join(os.path.dirname(self.lay['CAT']), 'sublst_heavy.lock'))
+            lk = os.path.join(GS.sublst_dir(), IS.NIGHT_LOCK)
+            if os.path.exists(lk):          # never created here (the grouping directory is not the promotion's to write)
+                try:
+                    self.night = GS._Lock(lk, 'the 10-minute switch\'s promotion', wait_s=0).__enter__()
+                except GS.StageRefusal as e:
+                    raise refusal(str(e)) from None
+        except BaseException:
+            self.release()
+            raise
+        return (f'heavy-stage lock {"held" if self.heavy else "absent"}; items\' lock '
+                f'{"held" if self.night else "absent (no lock file)"}')
+
+    def release(self):
+        if self.night is not None:
+            self.night.__exit__(None, None, None)
+        if self.heavy is not None:
+            self.heavy.close()
+        self.heavy = self.night = None
+
+
+# ---- the wait for the go file ---------------------------------------------------------------------------------------
+def say(line):
+    """One line of the wait in the run's log."""
+    print(f'{utc()} {line}', flush=True)
+
+
+def open_items():
+    """['<job>: <state>'] of the per-hour chain's jobs (runner.CHAINS['epoch']) with an item that has not ended, a held job
+    left out. A job whose files cannot be read counts as one."""
+    from exopipe.phase3.core import runner
+    out = []
+    for j in runner.list_jobs(10 ** 6):
+        try:
+            if runner.load_job(j).get('chain') != 'epoch':
+                continue
+            state, _by = runner.job_state(j)
+        except (OSError, SystemExit) as e:
+            state = f'unreadable ({e})'
+        if state not in ('finished', 'held'):
+            out.append(f'{j}: {state}')
+    return out
+
+
+def counts_problem(path):
+    """Why the counts' summary.json does not say that the removals gate passed, or None. The gate's own rule
+    (served_removals.refusal and .answer): no loss without a rule, no page row labeled real, no unmatched approval."""
+    try:
+        with open(path) as f:
+            c = json.load(f)
+        got = {'losses without a rule': c['faults'], 'page rows labeled real': c['asks'],
+               'approvals that match nothing': c['record']['unmatched_approvals']}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return f'the counts\' summary {path} cannot be read as one ({type(e).__name__}: {e})'
+    if not all(isinstance(v, list) for v in got.values()):
+        return f'the counts\' summary {path} does not hold the gate\'s three lists'
+    bad = [f'{len(v)} {k}' for k, v in got.items() if v]
+    return f'the counts\' gate did not pass ({path}): {", ".join(bad)}' if bad else None
+
+
+def go_problem(path, st, run_id, checked):
+    """(the go file's content, None) or (None, why it does not count). ``st``: its lstat; ``checked``: the end of this run's
+    full check (epoch seconds; Lustre keeps whole seconds)."""
+    if not os.path.isfile(path) or os.path.islink(path):
+        return None, f'{path} is not a file'
+    if int(st.st_mtime) < int(checked):
+        return None, (f'it was made {utc_of(st.st_mtime)}, before this run\'s full check ended ({utc_of(checked)}): an older go '
+                      f'does not count')
+    if st.st_mtime - checked > float(cfg().search_sublst.SWITCH_GO_MAX_H) * 3600:
+        return None, f'it was made more than {cfg().search_sublst.SWITCH_GO_MAX_H} h after the full check ended ({utc_of(checked)})'
+    try:
+        with open(path) as f:
+            go = json.load(f)
+        rid, counts = go['run'], go['counts']
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return None, f'it cannot be read as {{"run": ..., "counts": ...}} ({type(e).__name__}: {e})'
+    if rid != run_id:
+        return None, f'it names the run {rid!r}; this run is {run_id!r}'
+    if not isinstance(counts, str) or not os.path.isabs(counts):
+        return None, f'its "counts" is no absolute path ({counts!r})'
+    return dict(run=rid, counts=counts, made=utc_of(st.st_mtime)), None
+
+
+def utc_of(t):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))
+
+
+def ready_problem(lay, go, leases, need):
+    """Why the promotion may not start now although the go file is valid, or None. Asked after the go file: the STOP file,
+    this node's legacy writers, the per-hour items, the leases, the counts' gate, the free space."""
     s = cfg().search_sublst
-    Q = lay['QRUN']
-    for m in APPENDED:
-        whole_lines(os.path.join(Q, m))
-    n = clear_interrupted(Q)
-    if n:
-        u.note(f'{n} link(s) under a temporary name, left by a run stopped inside one link change, cleared')
+    if not os.path.exists(s.SWITCH_STOP_FILE):
+        return f'the feeder\'s STOP file {s.SWITCH_STOP_FILE} does not exist'
+    lw = legacy_writers()
+    if lw:
+        return f'{len(lw)} legacy writer(s) of the 10-minute cells run on this node: {lw[:3]}'
+    it = open_items()
+    if it:
+        return f'{len(it)} per-hour item(s) have not ended: {it[:4]}'
+    lost = leases.lost()
+    if lost:
+        raise refusal(f'{len(lost)} cell lease(s) of this run are gone ({lost[:3]}): a search may have written since the full '
+                      f'check; start again')
+    return counts_problem(go['counts']) or space_problem(lay, need)
+
+
+def space_problem(lay, need):
+    if not need:
+        return None
+    lim = float(cfg().search_sublst.SWITCH_MIN_FREE_TB)
+    sv = os.statvfs(lay['NIGHTS'])
+    free = sv.f_bavail * sv.f_frsize
+    if free - need >= lim * 1e12:
+        return None
+    return (f'{lay["NIGHTS"]}: {free / 1e12:.3f} TB free; the night copies need {need / 1e12:.3f} TB and would leave less than '
+            f'{lim} TB (search_sublst.SWITCH_MIN_FREE_TB)')
+
+
+def wait_for_go(run, lay, checked, what, leases, locks, need):
+    """Wait, nothing changed yet, until search_sublst.SWITCH_GO_FILE is a go for this run and everything the promotion requires
+    holds; returns its content, the locks taken. A go file that does not count, or one that comes while something is
+    missing, is refused in words in the log (GO REFUSED) and the wait goes on: a new file is needed. Refuses the run when
+    SWITCH_GO_MAX_H hours have passed since the full check. One stat of the file per SWITCH_GO_POLL_S and the leases'
+    heartbeats are all it asks of Lustre."""
+    from exopipe.phase3.core.record import Refusal
+    s = cfg().search_sublst
+    path, end = s.SWITCH_GO_FILE, checked + float(s.SWITCH_GO_MAX_H) * 3600
+    say(f'READY: the full check ended {utc_of(checked)}: {what}. Nothing is changed yet. Waiting until {utc_of(end)} for '
+        f'{path} with {json.dumps(dict(run=run.run_id, counts="<the summary.json of the counts>"))}')
+    judged, said = None, time.time()
+    while True:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            st = None
+        now = None if st is None else (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if now is not None and now != judged:
+            judged = now
+            go, why = go_problem(path, st, run.run_id, checked)
+            why = why or ready_problem(lay, go, leases, need)
+            if not why:
+                try:
+                    note = locks.take()
+                    say(f'GO: {path}, made {go["made"]}, counts {go["counts"]}; {note}')
+                    return dict(go, file=path, checked=utc_of(checked), counts_sha256=sha256_file(go['counts']))
+                except Refusal as e:
+                    why = str(e)
+            say(f'GO REFUSED: {why}. Nothing is changed; the run still waits, for a NEW go file')
+        if time.time() > end:
+            raise refusal(f'no valid go file {path} within {s.SWITCH_GO_MAX_H} h after the full check ended ({utc_of(checked)}): '
+                          f'nothing was changed; start again (the check is made again)')
+        if time.time() - said >= s.SWITCH_GO_SAY_S:
+            said = time.time()
+            say(f'WAITING: for {path} naming {run.run_id}, until {utc_of(end)}; nothing is changed yet')
+        time.sleep(s.SWITCH_GO_POLL_S)
+
+
+def _census_now(u, lay, Q, workers):
+    """The census rows this run works on: the first census of the promotion with, in a resumed run, the links new since."""
     t0 = time.time()
     rows = census(lay, workers=workers)
     u.note(f'the census of links: {len(rows)} link(s) that matter ({time.time() - t0:.0f} s)')
+    first = []
     if os.path.exists(os.path.join(Q, 'census_before.csv')):
         # a resumed run: the first census stands (its links found where the moves done so far left them); a link found
         # now that it does not hold, at its place before those moves, is added and must have a fate of its own
@@ -1144,16 +1322,25 @@ def _apply(u, run, lay, plan, comp, workers):
         for o, n in done_moves(lay):
             back.add(n, o)
         rows = [r for r in rows if r['link'] not in old and back.now(r['link']) not in old]
-        why = census_refusal(rows)
-        if why:
-            u.refuse(f'links new since the first census: {why}')
-        rows = first + rows
-    else:
-        why = census_refusal(rows)
-        if why:
-            u.refuse(why)
-        write_csv(os.path.join(Q, 'completeness.csv'), COMPLETE_COLS, comp)
-        write_csv(os.path.join(Q, 'census_before.csv'), CENSUS_COLS, rows)      # last: with it a run counts as begun
+    why = census_refusal(rows)
+    if why:
+        u.refuse(f'links new since the first census: {why}' if first else why)
+    return first + rows
+
+
+def _apply(u, run, lay, plan, workers, leases, locks):
+    """The full check, the wait for the go file, everything asked again, then steps A-F (module docstring)."""
+    Q = lay['QRUN']
+    seen = {}
+    t0 = time.time()
+    _st, comp = checks(lay, plan_only=False, workers=workers, seen=seen)
+    u.note(f'the research search is complete by its own ledgers ({len(seen)} input files read; {time.time() - t0:.0f} s)')
+    for m in APPENDED:                      # leftovers of an earlier run of this promotion only
+        whole_lines(os.path.join(Q, m))
+    n = clear_interrupted(Q)
+    if n:
+        u.note(f'{n} link(s) under a temporary name, left by a run stopped inside one link change, cleared')
+    rows = _census_now(u, lay, Q, workers)
     want = {}
     for k in ('before_P.csv', 'before_R.csv', 'before_cat.csv'):
         for r in read_csv(plan['files'][k]['path']):
@@ -1171,15 +1358,34 @@ def _apply(u, run, lay, plan, comp, workers):
         + [('R', os.path.join(lay['R'], c)) for c in cells() if st.get(c) in ('initial', 'quarantined')]
     full = dict(zip([root for _t, root in pre],
                     in_parallel(lambda x: _checked_rows(x[0], x[1], want, carry, links), pre, workers)))
-    u.note(f'{len(pre)} tree(s) still to move, {sum(len(v) for v in full.values())} entries, equal their before-manifests; '
-           f'{sum(r["how"] == "read" for v in full.values() for r in v)} file(s) read again ({time.time() - t0:.0f} s)')
+    what = (f'{len(pre)} tree(s) still to move, {sum(len(v) for v in full.values())} entries, equal their before-manifests; '
+            f'{sum(r["how"] == "read" for v in full.values() for r in v)} file(s) read again ({time.time() - t0:.0f} s)')
+    u.note(what)
+    why = space_problem(lay, copy_need(rows))
+    if why:
+        u.refuse(why)
+    checked = time.time()
+    go = wait_for_go(run, lay, checked, what, leases, locks, copy_need(rows))
+    u.meta['go'] = go
+    u.note(f'the go file {go["file"]} of {go["made"]} names this run; counts {go["counts"]}; waited {time.time() - checked:.0f} s')
+    # after the go: everything asked before the wait is asked again, then the first change
+    t0 = time.time()
+    now, comp = checks(lay, plan_only=False, workers=workers, seen=seen)
+    if now != st:
+        u.refuse(f'cells changed their state during the wait: {[c for c in cells() if now.get(c) != st.get(c)][:4]}')
+    u.note(f'after the go: the STOP file, the cells\' states and the research search\'s completeness hold ({time.time() - t0:.0f} s)')
+    rows = _census_now(u, lay, Q, workers)
+    t0 = time.time()
+    in_parallel(lambda x: _names_now(x[1], want, links), pre, workers)
+    u.note(f'after the go: names, kinds and link targets of the {len(pre)} tree(s) still equal their before-manifests '
+           f'({time.time() - t0:.0f} s)')
     need = copy_need(rows)
-    if need:
-        sv = os.statvfs(lay['NIGHTS'])
-        free = sv.f_bavail * sv.f_frsize
-        if free - need < float(s.SWITCH_MIN_FREE_TB) * 1e12:
-            u.refuse(f'{lay["NIGHTS"]}: {free / 1e12:.3f} TB free; the night copies need {need / 1e12:.3f} TB and would '
-                     f'leave less than {s.SWITCH_MIN_FREE_TB} TB (search_sublst.SWITCH_MIN_FREE_TB)')
+    why = space_problem(lay, need)
+    if why:
+        u.refuse(why)
+    if not os.path.exists(os.path.join(Q, 'census_before.csv')):
+        write_csv(os.path.join(Q, 'completeness.csv'), COMPLETE_COLS, comp)
+        write_csv(os.path.join(Q, 'census_before.csv'), CENSUS_COLS, rows)      # last: with it a run counts as begun
     for step in (lambda: _self_contain(lay, rows, carry, Q),                       # A
                  lambda: _aside(lay, rows, mover, Q, links, workers),              # B
                  lambda: _move_cat(lay, rows, mover, want, full, Q, links),        # C
@@ -1201,7 +1407,7 @@ def _apply(u, run, lay, plan, comp, workers):
     u.note(f'F: the census after the moves is clean, {len(after)} link(s) ({time.time() - t0:.0f} s)')
     summary = dict(finished=utc(), commit=getattr(run, 'commit', None), run=lay['run'], plan=plan['_path'],
                    plan_sha256=sha256_file(plan['_path']), layout=lay, cells=len(cells()),
-                   reread=REREAD_OWED,
+                   reread=REREAD_OWED, go=go,
                    files={m: sha256_file(os.path.join(Q, m)) for m in MANIFESTS if os.path.exists(os.path.join(Q, m))})
     write_json(os.path.join(Q, SUMMARY), summary)
     u.meta['promotion'] = {k: v for k, v in summary.items() if k != 'layout'}
@@ -1427,6 +1633,16 @@ def _checked_rows(tree, root, want, carry, links):
     return now
 
 
+def _names_now(root, want, links):
+    """The entries of ``root`` as listed now, by name only; refused unless names, kinds and link targets equal the before-manifest."""
+    now = [dict(rel=rel, kind=kind, target=tgt) for rel, kind, _st, tgt in walk(root, stat=False)]
+    diff = same_tree(_as_planned(root, now, links.made), want.get(root, []), fields=('kind', 'target'))
+    if diff:
+        raise refusal(f'{root} changed between this run\'s full check and its move ({len(diff)} entries, e.g. {diff[:3]}): it is '
+                      f'not moved')
+    return now
+
+
 def _rows_at_move(root, full, want, links):
     """The rows of ``root`` for the manifest, at its move: those of this run's full check (``full``), each link with its target as
     it is now. Names, kinds and link targets are listed again, no stat, and must equal the before-manifest: every cell lease
@@ -1434,11 +1650,7 @@ def _rows_at_move(root, full, want, links):
     the contents after the move."""
     if root not in full:
         raise refusal(f'{root} was not in this run\'s full check: it is not moved')
-    now = [dict(rel=rel, kind=kind, target=tgt) for rel, kind, _st, tgt in walk(root, stat=False)]
-    diff = same_tree(_as_planned(root, now, links.made), want.get(root, []), fields=('kind', 'target'))
-    if diff:
-        raise refusal(f'{root} changed between this run\'s full check and its move ({len(diff)} entries, e.g. {diff[:3]}): it is '
-                      f'not moved')
+    now = _names_now(root, want, links)
     target = {r['rel']: r['target'] for r in now}
     return [dict(r, target=target[r['rel']]) for r in full.pop(root)]
 

@@ -617,6 +617,12 @@ class search_sublst(_Section):
     SWITCH_RUN = 'Run_TENMIN_SWITCH_20261222'   # the quarantine Run: <SUBLST_ROOT>/_quarantine/<it> and <SWITCH_CAT_QUARANTINE>/<it>
     SWITCH_CAT_QUARANTINE = '/fast/gh/main/phase3/_quarantine'   # the catalogue generation's quarantine (a rename on /fast)
     SWITCH_STOP_FILE = '/lustre/gh/main/exopipe_ops/refactor_20261012/perhour_backlog_20261215/STOP'   # the feeder's (O2)
+    SWITCH_GO_FILE = '/lustre/gh/main/exopipe_ops/refactor_20261012/perhour_backlog_20261215/GO_PROMOTE'   # the promotion waits for it
+                                            # after its full check and before its first change (the refactor chat, 2026-12-29):
+                                            # {"run": <the run id of its READY line>, "counts": <the counts' summary.json>}
+    SWITCH_GO_MAX_H = 24                    # hours from the end of the full check to the go file; later refuses
+    SWITCH_GO_POLL_S = 30                   # s between looks for the go file
+    SWITCH_GO_SAY_S = 1800                  # s between the log's WAITING lines
     SWITCH_ADDED_NIGHTS = {'23h': ('2026-12-08',)}   # (LST, nights) whose windows may have entered the tree after the search
                                             # (the 12-08 night pass of 2026-12-20, retry 20261220T093337Z_epoch_23h_2026-12-08);
                                             # measured: the only added night in the 324 cells (p7/scan_research.json, 2026-12-22)
@@ -663,7 +669,7 @@ class search_sublst(_Section):
                       'V110_PA_NULL', 'V110_PA_NULL_MD5', 'SIZE_ENVELOPE', 'SIZE_ENVELOPE_MD5', 'SIZE_ENVELOPE_V',
                       'SIZE_ENVELOPE_V_MD5', 'SIZE_ENVELOPE_FRAMES',
                       'SWITCH_RESEARCH_ROOT', 'SWITCH_LSTS', 'SWITCH_RUN', 'SWITCH_CAT_QUARANTINE', 'SWITCH_STOP_FILE',
-                      'SWITCH_ADDED_NIGHTS', 'SWITCH_NIGHT_PASS_INPUTS', 'SWITCH_SELF_CONTAIN', 'SWITCH_NIGHTS_ASIDE',
+                      'SWITCH_GO_FILE', 'SWITCH_GO_MAX_H', 'SWITCH_ADDED_NIGHTS', 'SWITCH_NIGHT_PASS_INPUTS', 'SWITCH_SELF_CONTAIN', 'SWITCH_NIGHTS_ASIDE',
                       'SWITCH_NIGHTS_LEFT_OUT', 'SWITCH_CENSUS_ROOTS', 'SWITCH_LINK_FATES', 'SWITCH_LEGACY_WRITERS', 'SWITCH_MIN_FREE_TB')
 
 
