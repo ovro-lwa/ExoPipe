@@ -1639,7 +1639,7 @@ def input_paths(item, f):
     if c.search_detect.SIZE_RULE == 'envelope':                                   # the size / axis rule's calibration product
         from exopipe.phase3.lib.search import size_rule as SZ
         small.append(SZ.resolve(SZ.append_product('deep', item.stokes, f.get('base_run'))[0]))
-    small += sorted(glob.glob(os.path.join(cf, f'PB_deep*_{item.scope}.fits')))
+    small += sorted(p for k in ('deep', 'peak') for p in glob.glob(os.path.join(cf, f'PB_{k}*_{item.scope}.fits')))
     small = [p for p in small if p and os.path.exists(p)]
     if f.get('base_attempt'):
         small += sorted(glob.glob(os.path.join(f['base_attempt'], 'transients', 'Run_*', '*.csv')))

@@ -124,7 +124,8 @@ def pick_i_master(coadd_final_dir, scope):
 
 
 def write_vclean_sibling(cf, scope, master=None, out=None):
-    """Write V_deep_Taper_R0_clean_pbcorr_{scope}.fits = the cleaned master / the cell's STORED PB_deep map (PB > floor), with
+    """Write V_deep_Taper_R0_clean_pbcorr_{scope}.fits = the cleaned master / the cell's STORED Stokes V beam map
+    (pb_apply.cell_pb, PB > floor), with
     the PB provenance of the cell's V_deep_Taper_R0 sibling (same map, same run: PBMODEL/PBCHROM/PBRESID/PBNDATE) and the
     PBMETHOD/PBWINDOW/BEAMMOD cards phase3_pbcorr_masters.do_cell writes. The cleaning engine is not run. ``master`` / ``out``:
     the cleaned master read and the sibling file written, when not the cell's own (build_vclean_cell: the staged copy of a new
@@ -139,7 +140,7 @@ def write_vclean_sibling(cf, scope, master=None, out=None):
         rh = fits.getheader(ref, memmap=False)
         meta = dict(pb_model=rh.get('PBMODEL', 'v1-2026-07-04'), chromatic=rh.get('PBCHROM'), residual_pb=rh.get('PBRESID'),
                     n_dates=rh.get('PBNDATE', -1), n_missing=rh.get('PBMISS'))
-    pb_map = np.squeeze(fits.getdata(f'{cf}/PB_deep_{scope}.fits', memmap=False)).astype(np.float64)
+    pb_map = np.squeeze(fits.getdata(PB.cell_pb(cf, scope, 'R0', 'V'), memmap=False)).astype(np.float64)
     PB.apply_pbcorr(out_ap, pb_map, out_pb, meta=meta)          # pb_apply reads with the package's switch (use_memmap False)
     with fits.open(out_pb, mode='update', memmap=False) as h:
         h[0].header['PBMETHOD'] = ('time-integrated-library', 'canonical (2026-07-11)')
@@ -173,7 +174,7 @@ def build_vclean_cell(coadd_root, cell, tmp_root=None, skip_existing=True):
     # the sibling equals the cleaned master / the cell's CURRENT PB_deep map; otherwise only the sibling is regenerated. The
     # existence-only skip let PB step 2's map rewrite (2026-10-01) leave 19 siblings stale by up to 5.6 per cent.
     if skip_existing and os.path.exists(out_pb) and os.path.exists(out_ap):
-        pbp = f'{cf}/PB_deep_{scope}.fits'
+        pbp = PB.cell_pb(cf, scope, 'R0', 'V')
         if not os.path.exists(pbp):
             return cell, 'NO PB MAP'
         # 2026-11-10: a self-consistent pair is skipped only when it was cleaned from the CURRENT V master (VCSRC); a stale pair
@@ -196,7 +197,7 @@ def build_vclean_cell(coadd_root, cell, tmp_root=None, skip_existing=True):
     ip = pick_i_master(cf, scope)
     if ip is None:
         return cell, 'NO SANE I MASTER'
-    pbp = f'{cf}/PB_deep_{scope}.fits'
+    pbp = PB.cell_pb(cf, scope, 'R0', 'V')
     if not os.path.exists(pbp):
         return cell, 'NO PB MAP'
     tmp_root = tmp_root or TMP_ROOT
@@ -312,7 +313,7 @@ def _refresh(cell, root, tmp_root, mdw_table, check_only):
     ip = pick_i_master(cf, scope)
     if ip is None:
         return cell, 'NO SANE I MASTER'
-    pbp = f'{cf}/PB_deep_{scope}.fits'
+    pbp = PB.cell_pb(cf, scope, 'R0', 'V')
     if not os.path.exists(pbp):
         return cell, 'NO PB MAP'
     pb_map = np.squeeze(fits.getdata(pbp, memmap=False))

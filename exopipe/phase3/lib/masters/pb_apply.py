@@ -234,11 +234,11 @@ def deep_pb_name(scope, robust, stokes='I'):
     """File name of a cell's deep PB map for products of one robust weighting (PB step 2, Gregg 2026-10-01): the
     bandwidth-smearing factor uses that weighting's beam. 'R075'/'-0.75' -> PB_deep_R075_<scope>.fits (I Taper/NoTaper
     Robust -0.75: the survey master, the Stokes I search frames); 'R0'/'0' -> PB_deep_<scope>.fits (every Robust 0
-    product incl. Stokes V). Anything else REFUSES. With the empirical beam stokes='V' has its own map,
-    PB_deep_V_<scope>.fits; without it a Stokes V product keeps the Robust 0 map."""
+    product incl. Stokes V). Anything else REFUSES. stokes='V': PB_deep_V_<scope>.fits, the Stokes V map of the empirical
+    beam (a name only: which map a cell's Stokes V products are divided by is cell_pb's answer)."""
     if stokes not in ('I', 'V'):
         raise ValueError(f'unknown Stokes parameter {stokes!r}')
-    if stokes == 'V' and EMPIRICAL_TABLE:
+    if stokes == 'V':
         return f'PB_deep_V_{scope}.fits'
     r = str(robust).replace('+', '')
     if r in ('R075', '-0.75'):
@@ -246,6 +246,44 @@ def deep_pb_name(scope, robust, stokes='I'):
     if r in ('R0', '0', '0.0'):
         return f'PB_deep_{scope}.fits'
     raise ValueError(f'unknown robust weighting {robust!r} for the deep PB map')
+
+
+def empirical_cell(cf, scope):
+    """True when the maps in a cell folder carry the empirical beam (PB_deep_<scope>.fits has PBSMEAR False). The maps decide, not
+    the environment: a cell written before keeps its two maps and its Stokes V products the Robust 0 one."""
+    p = f'{cf}/PB_deep_{scope}.fits'
+    return os.path.exists(p) and fits.getheader(p).get('PBSMEAR') is False
+
+
+def cell_pb(cf, scope, robust, stokes='I'):
+    """Path of the beam map a product of the cell folder cf is divided by; the file may be missing (the caller refuses)."""
+    return f"{cf}/{deep_pb_name(scope, robust, 'V' if stokes == 'V' and empirical_cell(cf, scope) else 'I')}"
+
+
+def cell_pb_names(cf, scope):
+    """The beam maps a cell folder must hold: one per robust weighting; with the empirical beam also the Stokes V map and the two
+    maps of a peak's smearing loss."""
+    names = [deep_pb_name(scope, 'R0'), deep_pb_name(scope, 'R075')]
+    if empirical_cell(cf, scope):
+        names += [deep_pb_name(scope, 'R0', 'V'), peak_pb_name(scope, 'R0'), peak_pb_name(scope, 'R075')]
+    return names
+
+
+def peak_beam(pb_path):
+    """The map a PEAK flux is divided by, for the image that pb_path belongs to: a map written before the empirical beam as it is
+    (the smearing is in it), a new one times the smearing loss of a peak at the same robust weighting (Stokes V: Robust 0).
+    Integrated fluxes and pixels are divided by pb_path itself. A missing or different loss map REFUSES."""
+    h, d = fits.getheader(pb_path), np.squeeze(fits.getdata(pb_path, memmap=False)).astype(np.float64)
+    if h.get('PBSMEAR', True) is not False:
+        return d
+    folder, name = os.path.split(pb_path)
+    p = os.path.join(folder, name.replace('PB_deep_V_', 'PB_peak_', 1).replace('PB_deep_', 'PB_peak_', 1))
+    if p == pb_path or not os.path.exists(p):
+        raise RuntimeError(f'{pb_path}: no map of the smearing loss of a peak beside it; REFUSING')
+    ph, k = fits.getheader(p), np.squeeze(fits.getdata(p, memmap=False)).astype(np.float64)
+    if ph.get('PBSMEAR') is not True or ph.get('PBRESID') != h.get('PBRESID') or k.shape != d.shape:
+        raise RuntimeError(f'{p} does not belong to {name} (PBRESID {ph.get("PBRESID")!r} and {h.get("PBRESID")!r}); REFUSING')
+    return d * k
 
 
 def peak_pb_name(scope, robust):

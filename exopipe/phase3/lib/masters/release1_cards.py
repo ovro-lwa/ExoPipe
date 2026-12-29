@@ -11,7 +11,7 @@ sibling card-key gate as a refusing gate. Cards are written into the working fil
 written once and equals its working source (the install's archive audit compares md5).
 
 SCOPE = the repair's class 'coadd' of the central run (header_repair_release1.py:1094-1113): the cell's masters (every coadd_final
-file coadd._MASTER_RE names: plain, pbcorr, cleaned Stokes V) and its two PB maps (PB_deep_<s>, PB_deep_R075_<s>), plus the cell's
+file coadd._MASTER_RE names: plain, pbcorr, cleaned Stokes V) and its PB maps (pb_apply.cell_pb_names), plus the cell's
 provenance_nights.csv. Not here (as in install_cell.sh, which runs --classes coadd only): the deep class (epoch images, search
 frames, leave-one-out masters - the re-search writes them), the hybrid run, the mosaics, and the MDWMED1 update of
 R-GREGG-20261111-MDWMED1-EXCEPTION (a one-time correction of 94 archived cells; the gate below still refuses an uncorrected value).
@@ -311,12 +311,13 @@ class CellCards:
         self.nprov = {}
         self.aof_present = {}             # date -> any member subband's provenance.json holds an AOF_RECORD record
         self._p2 = {}
-        found = []
+        from exopipe.phase3.lib.masters.pb_apply import cell_pb_names
+        found, pb_names = [], cell_pb_names(final_dir, scope)
         for f in sorted(os.listdir(final_dir)):
             m = _MASTER_RE.match(f) if f.endswith('.fits') else None
             if m:
                 self.masters.append(f)
-            elif f in (f'PB_deep_{scope}.fits', f'PB_deep_R075_{scope}.fits'):
+            elif f in pb_names:
                 self.pbmaps.append(f)
             else:
                 continue
@@ -700,7 +701,7 @@ def dewarp_only_cards(path, ref_dewarped):
     (PBdiffuse_deep_<scope>.fits, made by the hybrid step after the apply, lib/hybrid/master.py) inherits its reconstruction
     master's MDWSTAT - 'refused: ...' in a not-dewarped LST, 'applied' in a dewarped one - so even an all-dewarped reference
     does not make a PBdiffuse map's MDWSTAT the apply's. Only a PB_deep map's MDWSTAT is the apply's alone ('applied', :288)."""
-    pbdeep = os.path.basename(path).startswith('PB_deep_')
+    pbdeep = os.path.basename(path).startswith(('PB_deep_', 'PB_peak_'))
     return frozenset(k for k in DEWARP_APPLY_CARDS if k != 'MDWSTAT' or (pbdeep and ref_dewarped))
 
 

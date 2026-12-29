@@ -343,7 +343,7 @@ def _plain_of(path):
 def pbcorr_matches_plain(path, pb_path=None, plain_path=None, floor=None, cell=None, **ctx):
     """Sibling only (plain frame: n/a). Search-frame sibling (phase3_deep.py:787-822; the pb_apply.sibling_check rule with
     the search-frame floor search_detect.PB_FLOOR = 0.05, carried in no card): PBCORR True; PBFILE = the robust-matched map
-    (I -> PB_deep_R075_<scope>, V -> PB_deep_<scope>; 10 min -> PB_bin<k>); PRODNAME has _pbcorr_dewarped_; sibling x PB
+    (I -> PB_deep_R075_<scope>, V -> PB_deep_<scope>, or PB_deep_V_<scope> in a cell with the empirical beam; 10 min -> PB_bin<k>); PRODNAME has _pbcorr_dewarped_; sibling x PB
     == plain within 1e-5 relative where PB > floor, NaN at or below it, PB and floor compared in float32 as the writer
     does. When the PB map cannot be located on this node:
     plain / sibling must lie in (floor, 1] (the PB values) wherever both are non-zero."""
@@ -361,7 +361,10 @@ def pbcorr_matches_plain(path, pb_path=None, plain_path=None, floor=None, cell=N
     if cad == '10min':
         ok_pb = bool(re.match(rf'^PB_bin\d+_{re.escape(str(scope))}\.fits$', pbfile))
     else:
-        ok_pb = pbfile == (f'PB_deep_R075_{scope}.fits' if s == 'I' else f'PB_deep_{scope}.fits')
+        from exopipe.phase3.lib.masters.pb_apply import cell_pb
+        folder = os.path.dirname(pb_path or _resolve_pb(path, hdr, cell) or '')      # no map on this node: either Stokes V name
+        ok_pb = (pbfile == os.path.basename(cell_pb(folder, scope, 'R075' if s == 'I' else 'R0', s))
+                 or (not folder and s == 'V' and pbfile == f'PB_deep_V_{scope}.fits'))
     if not ok_pb:
         return False, pbfile, f'PBFILE {pbfile!r} is not the robust-matched map for Stokes {s} ({cad})'
     if '_pbcorr_dewarped_' not in str(hdr.get('PRODNAME', '')):

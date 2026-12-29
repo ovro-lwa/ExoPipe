@@ -72,7 +72,7 @@ def kind_of(path):
     b = os.path.basename(path)
     if b.startswith('PBdiffuse_deep_'):
         return 'pbdiffuse'
-    if b.startswith('PB_deep_'):
+    if b.startswith(('PB_deep_', 'PB_peak_')):
         return 'pb'
     return 'product'
 
