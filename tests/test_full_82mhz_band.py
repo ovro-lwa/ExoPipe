@@ -84,6 +84,7 @@ def test_the_calibration_flags_no_channel_of_the_82mhz_subband_by_its_frequency(
     monkeypatch.setattr(PU, 'flagdata', lambda **k: flags.append(k))
     monkeypatch.setattr(PU, 'pt', types.SimpleNamespace(table=FakeTable))
     monkeypatch.setattr(PU, 'calculate_spwmap', lambda *a: [0])
+    monkeypatch.setattr(PU.unknown_gains, 'flag', lambda *a: {0: []})     # by the table's solutions: tests/test_unknown_gains.py
     monkeypatch.setattr(PU.subprocess, 'run',
                         lambda argv, **k: ran.append(argv) or subprocess.CompletedProcess(argv, 0, '', ''))
     ms = str(tmp_path / '20261223_082000_82MHz.ms')

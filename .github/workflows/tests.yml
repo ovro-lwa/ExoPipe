@@ -367,6 +367,8 @@ jobs:
         run: python tests/test_known_bad_flag.py
       - name: the 82 MHz subband keeps its channels at and above 85 MHz (Gregg 2026-12-23) - the calibration flags nothing by frequency, no Phase 1 or 2 code cuts there
         run: python tests/test_full_82mhz_band.py
+      - name: data beyond an antenna's first or last bandpass solution are flagged after the calibration (CPU route) - the channels per antenna and feed, a hole between solutions kept, also one that all antennas share
+        run: python tests/test_unknown_gains.py
       - name: hour Stokes V without each baseline's own-hour mean (peel-port item 9) - the mean of XY and YX is zero where subtracted, XX, YY, flags and the source column unchanged, the study's number, only the hour V step reads the column, step 5b before imaging, an interrupted image run still removes the column, more than one spectral window refused, the record counts the entries left unsubtracted
         run: python tests/test_hour_v_item9.py
       - name: the Jupiter check of flagged integrations runs tested code only (gate J30) - production's QA module and this package's own, which differs only in when the output root is read, both accepted by name, a third version refused by the gate and by the content test, this package's own files equal to their pins
