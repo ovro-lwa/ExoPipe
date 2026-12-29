@@ -318,7 +318,7 @@ def _config_refusal(rts, subbands, lst, date, entry, bp_table):
         return f'front.PHASE1_SETTINGS: {bad} are not Phase 1 settings (phase_roots.SETTINGS_KEYS)', False
     if fr.PHASE1_ROUTE not in ROUTES:
         return f'front.PHASE1_ROUTE = {fr.PHASE1_ROUTE!r} is none of {ROUTES}', False
-    why = gpu_refusal() if fr.PHASE1_ROUTE == 'gpu' else None
+    why = gpu_refusal() if fr.PHASE1_ROUTE == 'gpu' else cpu_refusal(date)
     return why, allow and not why
 
 
@@ -354,6 +354,21 @@ def gpu_refusal():
     if not fr.ENGINE_FLAGS:
         return 'front.ENGINE_FLAGS names no engine (--gsi <checkout> --ttcalx <checkout>)'
     return None
+
+
+def cpu_refusal(date):
+    """Why Phase 1 on CPUs cannot make an hour of that UTC date, or None: its images of Stokes I and V hold the same antennas, and
+    the turned ones stay out of the Stokes V of new data (Gregg 2026-12-29; engine_settings.V_WITHOUT_TURNED_FROM)."""
+    import datetime
+    from exopipe.common.exclusions import SubbandRefusal
+    from exopipe.phase1 import night_plan
+    day = datetime.datetime.strptime(date, '%Y-%m-%d')
+    try:
+        out = night_plan.turned_antennas(day, day + datetime.timedelta(days=2))['correlator_numbers']   # the hour may end a day later
+    except SubbandRefusal as e:
+        return str(e)
+    return (f"front.PHASE1_ROUTE is cpu, which cannot leave the turned antennas {', '.join(map(str, out))} (correlator numbers) out "
+            'of Stokes V') if out else None
 
 
 def external_run(root, lst, date):

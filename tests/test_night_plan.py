@@ -129,6 +129,10 @@ TURNED = [{'index': 349, 'name': 'LWA264', 'turn_deg': 7.4, 'last_normal': '2026
           {'index': 22, 'name': 'LWA330', 'turn_deg': 7.2, 'last_normal': None, 'first_turned': '2026-04-19', 'repaired': None}]
 
 
+def _days(last_normal, first_turned):
+    return {'last_normal': last_normal, 'first_turned': first_turned}
+
+
 def turned_list(monkeypatch, tmp_path, rows, since=DATE):
     path = tmp_path / 'turned.json'
     path.write_text(rows if isinstance(rows, str) else json.dumps({'antennas': rows}))
@@ -138,10 +142,10 @@ def turned_list(monkeypatch, tmp_path, rows, since=DATE):
 
 
 @pytest.mark.parametrize('change,out', [                                         # the hour: 2026-10-28 06:26:38.9 to 07:26:29.1 UTC
-    ({}, True), ({'last_normal': '2026-10-27'}, True), ({'last_normal': '2026-10-28'}, False), ({'last_normal': '2026-11-15'}, False),
-    ({'last_normal': None, 'first_turned': '2026-10-28'}, True), ({'last_normal': None, 'first_turned': '2026-10-29'}, False),
-    ({'repaired': '2026-10-28T06:26:38Z'}, False), ({'repaired': '2026-10-28T06:26:39Z'}, True), ({'repaired': '2026-10-28'}, False),
-    ({'repaired': '2026-10-28T07:30:00Z'}, True), ({'repaired': '2026-10-29'}, True)])
+    ({}, True), (_days('2026-10-27', '2026-11-14'), True), (_days('2026-10-28', '2026-11-14'), False),
+    (_days('2026-10-28', '2026-10-28'), True), (_days(None, '2026-10-28'), True), (_days(None, '2026-10-29'), False),
+    ({'repaired': '2026-10-28T06:26:38Z'}, False), ({'repaired': '2026-10-28T06:26:39Z'}, True),
+    ({'repaired': '2026-10-28T07:30:00Z'}, True)])
 def test_a_turned_antenna_stays_out_of_stokes_v_until_its_repair(site, monkeypatch, tmp_path, change, out):
     path = turned_list(monkeypatch, tmp_path, [dict(TURNED[0], **change), TURNED[1]])
     site.sets('41MHz', 358)
@@ -152,9 +156,21 @@ def test_a_turned_antenna_stays_out_of_stokes_v_until_its_repair(site, monkeypat
     assert (got['list_path'], got['list_sha256']) == (path, NP._file_sha256(path))
 
 
-@pytest.mark.parametrize('rows', ['', '{}', [dict(TURNED[0], index='349')], [dict(TURNED[0], index=352)], [dict(TURNED[0], index=True)],
-                                  [TURNED[0], TURNED[0]], [{k: v for k, v in TURNED[0].items() if k != 'repaired'}],
-                                  [dict(TURNED[0], last_normal='13 Feb 2026')], [dict(TURNED[0], last_normal=None, first_turned=None)]])
+def test_an_antenna_that_turned_during_the_hour_stays_out(monkeypatch, tmp_path):
+    """An hour over midnight UTC, and an antenna that is known to be turned from the second day on"""
+    turned_list(monkeypatch, tmp_path, [dict(TURNED[0], **_days('2026-10-29', '2026-11-14'))])
+    midnight = datetime.datetime(2026, 10, 30)
+    for start, numbers in ((midnight - MINUTES(30), [349]), (midnight - MINUTES(60), []), (midnight, [349])):
+        assert NP.turned_antennas(start, start + MINUTES(60))['correlator_numbers'] == numbers
+
+
+@pytest.mark.parametrize('rows', ['', '{}', '{"antennas": ""}', [], [dict(TURNED[0], index='349')], [dict(TURNED[0], index=352)],
+                                  [dict(TURNED[0], index=True)], [TURNED[0], TURNED[0]],
+                                  [{k: v for k, v in TURNED[0].items() if k != 'repaired'}],
+                                  [dict(TURNED[0], last_normal='13 Feb 2026')], [dict(TURNED[0], **_days(None, None))],
+                                  [dict(TURNED[0], **_days('2027-02-13', '2026-04-19'))],                  # a wrong year
+                                  [dict(TURNED[0], repaired='2026-03-10T12:00:00Z')],                      # of an earlier turn
+                                  [dict(TURNED[0], repaired='2026-10-28')]])                               # before or after the hour?
 def test_a_list_of_turned_antennas_that_cannot_be_used_refuses_the_hour(site, monkeypatch, tmp_path, rows):
     turned_list(monkeypatch, tmp_path, rows)
     site.sets('41MHz', 358)
@@ -166,6 +182,29 @@ def test_hours_before_the_ruling_keep_every_antenna_in_stokes_v(site, monkeypatc
     site.sets('41MHz', 358)
     site.plan(('41MHz',))
     assert NP.load_plan(site.night(), '41MHz')['stokes_v_without'] == {'correlator_numbers': [], 'reason': 'the hour is before 2026-10-29'}
+
+
+LATER_LISTS = {'another antenna': ([dict(TURNED[0], index=52)] + TURNED, r'\[22, 52, 349\] stay out .* planned \[22, 349\]'),
+               'repaired before the hour': ([dict(TURNED[0], repaired='2026-10-28T01:00:00Z'), TURNED[1]], r'\[22\] stay out'),
+               'all repaired before the hour': ([dict(r, repaired='2026-10-28T01:00:00Z') for r in TURNED], 'none stay out'),
+               'emptied': ([], 'cannot be used'), 'damaged': ('{"antennas": [', 'cannot be used'),
+               'repaired after the hour': ([dict(r, repaired='2026-10-28T19:00:00Z') for r in TURNED], None),
+               'turned after the hour': (TURNED + [dict(TURNED[0], index=52, **_days('2026-10-28', '2026-10-30'))], None)}
+
+
+@pytest.mark.parametrize('case', sorted(LATER_LISTS))
+def test_the_list_of_turned_antennas_is_read_again_when_the_engine_starts(site, monkeypatch, tmp_path, case):
+    turned_list(monkeypatch, tmp_path, TURNED)
+    site.sets('41MHz', 358)
+    site.plan(('41MHz',))
+    plan = NP.load_plan(site.night(), '41MHz')
+    NP.check_inputs(plan)
+    rows, said = LATER_LISTS[case]
+    turned_list(monkeypatch, tmp_path, rows)
+    if said is None:
+        return NP.check_inputs(plan)
+    with pytest.raises(SubbandRefusal, match=said):
+        NP.check_inputs(plan)
 
 
 def test_a_plan_holds_everything_the_engine_needs(site):

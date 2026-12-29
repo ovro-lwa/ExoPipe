@@ -257,6 +257,30 @@ def test_refused_at_the_start(change, words):
         assert S.names() == []
 
 
+def test_the_cpu_route_makes_no_hour_of_new_data_while_antennas_are_turned(monkeypatch, tmp_path):
+    """It cannot leave them out of Stokes V: refused from the ruling's date on, before it, and once all are repaired, not"""
+    from exopipe.phase1 import engine_settings as es
+    from exopipe.phase3.core import front
+    row = {'index': 349, 'last_normal': '2025-11-15', 'first_turned': '2025-12-01', 'repaired': None}
+    path = tmp_path / 'turned.json'
+    path.write_text(json.dumps({'antennas': [row]}))
+    monkeypatch.setattr(es, 'TURNED_ANTENNAS', str(path))
+    monkeypatch.setattr(es, 'V_WITHOUT_TURNED_FROM', DATE)
+    with Gpu('gpu_cpu_turned', front={'PHASE1_ROUTE': 'cpu'}) as S:
+        out = S.tick([E])
+        assert any(l.startswith(f'FRONT END {E}: refused') and 'cannot leave the turned antennas 349' in l for l in out), out
+        assert S.names() == []
+    path.write_text(json.dumps({'antennas': [dict(row, repaired=f'{DATE}T00:00:00Z')]}))
+    assert front.cpu_refusal(DATE) is None
+    path.write_text('')
+    assert 'cannot be used' in front.cpu_refusal(DATE)
+    monkeypatch.setattr(es, 'V_WITHOUT_TURNED_FROM', '2026-12-29')
+    assert front.cpu_refusal(DATE) is None
+    with Gpu('gpu_cpu_before', front={'PHASE1_ROUTE': 'cpu'}) as S:
+        S.tick([E])
+        assert S.names()
+
+
 def test_an_hour_waits_for_room_on_the_phase1_disk():
     """Room for one hour: the second waits, uncounted, until the subbands of the first have ended; and the CPU route does not ask"""
     import shutil
