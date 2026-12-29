@@ -433,7 +433,7 @@ class DeepRun:
         own = {k: '' for k in os.environ if k.startswith(ENV_PREFIXES)}
         own.update({'P3S_LABEL': self.label, 'P3_CADENCE': 'deep',
                     'P3_TABLE_ELEV': '1' if c.catalog_conform.TABLE_ELEV['deep'] else '0',
-                    'P3S3_COLLECT_ROOTS': self.view_root if self.night else ':'.join(c.catalog.COLLECT_ROOTS),
+                    'P3S3_COLLECT_ROOTS': ':'.join(self.collect_roots()),
                     'P3S3_STATE_DIR': state_dir or self.state_dir(),
                     'P3S2_ROOTS_CSV': c.catalog.DEEP_ROOTS_CSV, 'P3S_RUN_DIR': self.U,
                     'FORK_RUN_DIR': self.U, 'FORK_OUT_DIR': self.U, 'FORK_TEST_CELLS': '',
@@ -505,6 +505,11 @@ class DeepRun:
         u.meta.setdefault('commands', []).append(entry)
         return rc
 
+    def collect_roots(self):
+        """The roots the run's published attempts lie under: catalog.COLLECT_ROOTS; of a night pass its view alone, which
+        holds each attempt cut to the night under the attempt's own name (night_view.build_deep)."""
+        return [self.view_root] if self.night else list(self.cfg.catalog.COLLECT_ROOTS)
+
     def attempts(self, state, u=None, log=None):
         """ops/p3s3_sources.py <stokes...> run in place (core.legacy.run) with the stage environment: the published
         attempts, parsed from its own output (deep_ported.parse_sources_output). Without a unit (--dry-run) the output
@@ -526,7 +531,7 @@ class DeepRun:
                 shutil.rmtree(tmpd, ignore_errors=True)
         if res.rc != 0:
             raise Refusal(f'ops/p3s3_sources.py exit {res.rc}: {res.tail.splitlines()[-1:] if res.tail else ""}')
-        return deep_ported.parse_sources_output(text, self.label, c.catalog.COLLECT_ROOTS)
+        return deep_ported.parse_sources_output(text, self.label, self.collect_roots())
 
     def move_aside(self, path, u=None):
         """Move a previous-pass product or stage dir out of the way (never deleted): <label>/_superseded/<run id>/<rel>."""
