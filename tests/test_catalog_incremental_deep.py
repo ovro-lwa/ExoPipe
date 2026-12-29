@@ -694,6 +694,31 @@ def test_the_view_refuses_attempts_outside_the_in_search_rules_and_refuses_cells
         assert 'holds no record of its refused cells' in raises(_Refused, INC._view, rr, _Unit(), st, out, CFG)
 
 
+def test_the_harvest_names_the_attempts_of_the_view():
+    """The harvest compares the attempts production's p3s3_sources.py names (cell, Stokes, node and time; the module prints no
+    directory) with the night view's: under the view, also while the collect root holds the attempt of the same name."""
+    from exopipe.phase3.lib.catalog import deep_chain as DC
+    root = tmp('hv')
+    atts = [attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000000')]
+    view = os.path.join(tmp('hv_out'), 'view')
+    NV.build_deep(atts, view, LABEL, NIGHT)
+    envs = []
+
+    def sources(script, argv, env=None, log=None, **k):
+        envs.append(env['P3S3_COLLECT_ROOTS'])
+        with open(log, 'w') as f:
+            f.write(f'{LST}_46MHz V nodeA 20261201T000000 harvested\n')
+        return argparse.Namespace(rc=0, tail='')
+    with Patch((CFG.catalog, 'COLLECT_ROOTS', (root,)), (DC.legacy, 'run', sources),
+               (DC.DeepRun, 'script', lambda self, n: n)):
+        for night, want in ((NIGHT, NV.deep_attempt_view(view, LOW, atts[0])), (None, atts[0]['dir'])):
+            d = object.__new__(DC.DeepRun)
+            d.cfg, d.label, d.U, d.night, d.view_root = CFG, LABEL, root, night, view if night else None
+            got = [a['dir'] for a in d.attempts(root)]
+            assert [os.path.realpath(x) for x in got] == [os.path.realpath(want)], (night, got)
+    assert envs == [view, root], envs
+
+
 def test_the_deep_view_cuts_each_attempt_to_the_night_and_names_them_in_its_state():
     root = tmp('dv')
     atts = [attempt(root, 'nodeA', f'{LST}_46MHz', 'V', '20261201T000000'),
