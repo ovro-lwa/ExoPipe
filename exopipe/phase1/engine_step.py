@@ -16,6 +16,8 @@ The engine makes no choice of its own: its configuration is its own template wit
   checkouts must be clean and at the plan's commits. Tables go into a new work folder by checked copy, under the name by which
   the engine looks for them, so it copies nothing and never meets an earlier attempt's copy. Sets stored as plain folders are
   staged on the node's disk by checked copy; tar files the engine checks itself. A cut flagmeta.bin refuses the band-hour.
+- Starting map: made here for the hour from the plan's files (sky_prior.py) and handed to the imager, which without it would leave
+  out the recipe: the second tapered pass, the large-scale step of the untapered images, and the diffuse images.
 - Copies and moves by the engine's worker are v2's safe ones (engine_sitecustomize).
 - GPU: one of this node's, by PCI bus number from the site file (GPU_PCI_BUS), under the lock that the other GPU programs take
   (GPU_LOCKS); a node that shows fewer GPUs than the site file names is an error, and a GPU in use without its lock is not taken.
@@ -55,7 +57,8 @@ if __name__ == '__main__':
 from exopipe._safe_copy import checked_copy                                                        # noqa: E402
 from exopipe.common import exclusions                                                              # noqa: E402
 from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal                            # noqa: E402
-from exopipe.phase1 import engine_settings, night_plan                                             # noqa: E402
+from exopipe.phase1 import engine_settings, night_plan, sky_prior                                  # noqa: E402
+from exopipe.phase1.image_grid import GRID                                                         # noqa: E402
 
 STEP = 'GPU engine'
 ATTEMPTS_DIR = '_engine_attempts'
@@ -140,6 +143,25 @@ def check_placed(plan, work):
     return out
 
 
+def make_sky_prior(plan, work):
+    """Makes the hour's starting map for the imager's recipe, <work>/prior.npz, from the plan's files only; returns its path, or None
+    for a subband that is imaged without the recipe. The field center is the engine's: the middle of the LST hour, at the array."""
+    from astropy.coordinates import Angle
+    prior, sb = plan['sky_prior'], plan['subband']
+    if not prior:
+        return None
+    npix, scale = GRID[sb]
+    first, last = (night_plan.set_start(plan['sets']['files'][k]).isoformat() for k in (0, -1))
+    try:
+        made = sky_prior.build(sb, npix + npix % 2, scale, 15.0 * (int(plan['lst'].rstrip('h')) + 0.5), float(Angle(sky_prior.OVRO_DEC).deg),
+                               prior['freq_hz'], first, last, engine_settings.SKY_MAPS, engine_settings.SKY_MODEL,
+                               log=lambda *a: logger.info(' '.join(map(str, a))),
+                               sha256={os.path.basename(f['path']): f['sha256'] for f in prior['files']})
+        return sky_prior.write(made, os.path.join(work, 'prior.npz'))
+    except sky_prior.Refused as e:
+        raise SubbandRefusal(f'{sb}: no starting map for the imager: {e}', step=STEP) from e
+
+
 def out_of_cache(path, written=False):
     """Drops a file, or the files of a folder, from the node's page cache. An hour of archived sets, 34 GiB, would stay there and
     leave a memory bank without the free memory that the engine then waits for."""
@@ -181,7 +203,7 @@ def stage_sets(plan, work):
 
 
 # ---- the engine's configuration ------------------------------------------------------------------------------------------
-def write_config(plan, template, folder, out, work, shm, gpu, ttcalx):
+def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None):
     """Writes the engine's pipeline.yaml, cluster.yaml and subbands.yaml, and the plan, into folder: the template's values, over
     them those of engine_settings, over them the plan's. Whatever the template says of a planned value is lost, per band too."""
     es, eng, sets, conf = engine_settings, plan['engine'], plan['sets'], {}
@@ -201,6 +223,7 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx):
     if plan['stokes_v_without']['correlator_numbers']:
         p['imaging']['v_exclude_antennas'] = plan['stokes_v_without']['correlator_numbers']
     p['hour_imaging'].setdefault('env', {})['CUPY_CACHE_DIR'] = os.path.join(os.path.dirname(work), 'cupy_cache')   # stays
+    p['hour_imaging']['extra_args'] = ['--recipe-prior', prior] if prior else []       # without it the imager makes no recipe
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
     for peel in [p['peel']] + list((p.get('peel_overrides') or {}).values()):
         peel.update(fixed)
@@ -521,6 +544,7 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
             if wait:
                 raise NodeBusy(f'heavy work must wait on this recording node: {said}')
             place_tables(plan, work)
+            prior = make_sky_prior(plan, work)
             manifest, config = os.path.join(out, 'manifest.txt'), os.path.join(out, 'config')
             wait_for_memory()
             sets = stage_sets(plan, work)
@@ -528,7 +552,7 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
                 f.write('\n'.join(sets) + '\n')
             with gpu as index:
                 wait_for_memory()                                                # again: the wait for the GPU may have been long
-                write_config(plan, template, config, out, work, shm, index, ttcalx or '')
+                write_config(plan, template, config, out, work, shm, index, ttcalx or '', prior)
                 cmd = command + [str(index), config, subband.replace('MHz', ''), '0', manifest]
                 record.update(gpu=index, command=cmd, started_utc=_now())
                 logger.info(f'{subband}: engine started on GPU {index}: {" ".join(cmd)}')

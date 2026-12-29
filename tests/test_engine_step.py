@@ -24,11 +24,12 @@ import textwrap
 import threading
 import time
 
+import numpy as np
 import pytest
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_night_plan import DATE, LST, RUN, Site                                  # noqa: E402  (its small raw tree and plans)
+from test_night_plan import DATE, LST, RUN, Site, axis                                  # noqa: E402  (its small raw tree and plans)
 from exopipe.common import exclusions                                             # noqa: E402
 from exopipe.phase1 import engine_settings as ES, engine_step as EN               # noqa: E402
 from exopipe.phase3.config import CFG                                             # noqa: E402
@@ -67,11 +68,17 @@ class Bench(Site):
         monkeypatch.setattr(EN, 'MEMORY_BANKS', os.path.join(self.tmp, 'bank*'))
         self.banks(100, 100)
         monkeypatch.setattr(front, 'recorder_busy', lambda: (False, None))
+        self.priors = []                                                         # what the starting map was asked for
+        monkeypatch.setattr(EN.sky_prior, 'build', self.build_prior)
         self.source = os.path.join(self.tmp, 'archived', LST, DATE, 'Run_S', SB)
         for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/c.fits', 'QA/q.json'):
             os.makedirs(os.path.dirname(os.path.join(self.source, name)), exist_ok=True)
             with open(os.path.join(self.source, name), 'w') as f:
                 f.write(name * 100)
+
+    def build_prior(self, *a, log, sha256):
+        self.priors.append((a, sha256))
+        return dict(dict.fromkeys(('map', 'unit_K', 'sky'), np.ones((2, 2))), meta={'band': a[0]})
 
     def fake(self, code):
         """A few lines of Python in the stand-in's place; conf and manifest are its arguments, work its work folder"""
@@ -155,6 +162,7 @@ def test_an_attempt_end_to_end(bench):
     assert rec['tables_after'] == {f'{s}.tab': EN.night_plan.table_sha256(bench.tables[s]) for s in ('bp', 'xy')}
     made = tree(os.path.join(out, LST, DATE, RUN, SB))
     prov = json.loads(made.pop('provenance.json'))
+    assert set(json.loads(made.pop(f'QA/{SB}-summary.json'))) == {'products', 'recipe'}        # the imager's record, the stand-in's own
     assert made == {k: v for k, v in tree(bench.source).items() if 'pbcorr' not in k}
     assert prov['peel']['residual_guard'] is True and prov['peel']['guard_uvmask'] is True and prov['bad_antennas'] == '10,33'
     assert open(os.path.join(out, 'manifest.txt')).read().split() == files
@@ -185,6 +193,50 @@ def test_the_configuration_is_the_plan_s(bench):
     assert p['peel_overrides'][18]['flag_zero'] is True
     assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
     assert json.load(open(f'{folder}/plan.json')) == plan
+    assert p['hour_imaging'] == {'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache'}}           # no starting map: no recipe
+
+
+def test_the_starting_map_is_made_and_handed_over(bench):
+    """From the plan's files, for the imager's own grid, field center and frequency; the engine finds it in its work folder"""
+    files = bench.sets(SB, 300)
+    bench.plan((SB,))
+    assert bench.run() == 0
+    (band, npix, scale, ra, dec, freq, first, last, maps, model), sums = bench.priors[0]
+    assert len(bench.priors) == 1 and (band, npix, scale, ra, maps, model) == (SB, 2358, 0.049, 22.5, ES.SKY_MAPS, ES.SKY_MODEL)
+    assert abs(dec - 37.2158492) < 1e-6 and abs(freq - axis(SB, 192)[0].mean()) < 1
+    assert [t.replace('-', '').replace(':', '').replace('T', '_') for t in (first, last)] == [os.path.basename(f)[:15] for f in (files[0], files[-1])]
+    assert sums == {n: hashlib.sha256(n.encode()).hexdigest() for n in ['41-AB-053-clean-map-v4-auto-astrom.fits', *EN.sky_prior.MODEL_FILES]}
+    out, rec = bench.attempt()
+    with open(f'{out}/config/pipeline.yaml') as f:
+        args = yaml.safe_load(f)['hour_imaging']['extra_args']
+    assert args == ['--recipe-prior', os.path.join(bench.work, rec['attempt_id'], 'prior.npz')] and not os.path.exists(args[1])
+
+
+def test_a_subband_without_a_sky_map_is_imaged_without_the_recipe(bench):
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    bench.change_plan(lambda p: p.update(sky_prior=None))
+    assert bench.run() == 0 and bench.priors == []
+    with open(f'{bench.attempt()[0]}/config/pipeline.yaml') as f:
+        assert yaml.safe_load(f)['hour_imaging']['extra_args'] == []
+
+
+def test_no_engine_without_the_starting_map(bench, monkeypatch):
+    """A map that cannot be used refuses the band-hour before any set is copied; one that changed after the plan, too"""
+    bench.plain_archived_sets()
+    bench.plan((SB,))
+
+    def refuse(*a, **k):
+        raise EN.sky_prior.Refused('blank pixels')
+    with monkeypatch.context() as m:
+        m.setattr(EN.sky_prior, 'build', refuse)
+        m.setattr(EN, 'stage_sets', None)
+        assert bench.run() == REFUSED
+    assert 'no starting map for the imager: blank pixels' in bench.archive('REFUSED.json')['reason'] and bench.left_on_the_node() == []
+    with open(bench.maps['lfsm_components.dat'], 'a') as f:
+        f.write('.')
+    assert bench.run() == REFUSED
+    assert 'lfsm_components.dat changed after the plan' in bench.archive('REFUSED.json')['reason']
 
 
 def test_the_turned_antennas_reach_the_configuration(bench):
