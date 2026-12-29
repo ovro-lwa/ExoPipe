@@ -97,8 +97,17 @@ def recorded_past(subband, t):
 
 
 # ---- which hours ---------------------------------------------------------------------------------------------------------
-def refusal():
-    """Why `drive loop` and `drive tick` must not start with this configuration (every new hour would be refused), or None."""
+def away():
+    """Why no new hour can be looked for now, or None: the recorders' folder cannot be read. That can pass by itself (driver.EXIT_LATER)."""
+    cfg = _drv()._cfg()
+    if cfg.front.RAW_FIRST_NIGHT is None or os.path.isdir(cfg.paths.RAW_BUFFER_ROOT):
+        return None
+    return f'the recorders\' folder paths.RAW_BUFFER_ROOT = {cfg.paths.RAW_BUFFER_ROOT} cannot be read on this node'
+
+
+def refusal(partition=None):
+    """Why `drive loop` and `drive tick` must not start with this configuration (every new hour would be refused), or None. partition:
+    that of --partition."""
     cfg, front = _drv()._cfg(), _front()
     fr, first = cfg.front, cfg.front.RAW_FIRST_NIGHT
     if first is None:
@@ -109,10 +118,10 @@ def refusal():
         why = f'new hours need the front end on GPUs: front.ENABLED is {fr.ENABLED}, front.PHASE1_ROUTE {fr.PHASE1_ROUTE!r}'
     elif not fr.CAL_RECORDS:
         why = 'front.CAL_RECORDS names no folder of calibration records'
-    elif not os.path.isdir(cfg.paths.RAW_BUFFER_ROOT):
-        why = f'the recorders\' folder paths.RAW_BUFFER_ROOT = {cfg.paths.RAW_BUFFER_ROOT} cannot be read on this node'
+    elif not (partition or (cfg.driver.PARTITIONS or {}).get('night')):
+        why = 'driver.PARTITIONS names no Slurm partition for the tier \'night\''
     else:
-        why = front.gpu_refusal() or front.root_refusal(front.roots()) or not_writable(front.roots())
+        why = away() or front.gpu_refusal() or front.root_refusal(front.roots()) or not_writable(front.roots())
     return why and f'front.RAW_FIRST_NIGHT = {first!r}: {why}'
 
 
@@ -170,6 +179,8 @@ def _discover(ps, hours, known):
     fr, now = _drv()._cfg().front, _now()
     if not fr.RAW_FIRST_NIGHT:
         return
+    if away():                                      # else its hours would look as if they had no sets
+        raise OSError(away())
     for date in [_iso(now - 86400 * k)[:10] for k in range(LOOK_BACK_D, -1, -1)]:
         if date < fr.RAW_FIRST_NIGHT:
             continue

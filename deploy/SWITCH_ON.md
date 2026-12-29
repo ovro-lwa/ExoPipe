@@ -26,12 +26,11 @@ GPU_PCI_BUS = {'lwacalim00': {0: '00000000:81:00.0'}}                  # its GPU
 GPU_PCI_BUS.update({f'lwacalim0{i}': {0: '00000000:01:00.0', 1: '00000000:21:00.0'} for i in (2, 4, 5, 6)})
 ```
 
-Slurm's partitions need no line: `driver.PARTITIONS` names 'general' and 'lowprio', which exist.
-
 Settings file, given to the driver as `--config <absolute path>` (one `section.KEY = value` per line). Only `driver.*` and `front.*`
 belong in it: the driver keeps such a file from the steps of the chain, which refuse every setting that names a path.
 
 ```
+driver.PARTITIONS = {'night': 'general', 'backlog': 'lowprio'}
 front.ENABLED = True
 front.PHASE1_ROUTE = 'gpu'
 front.CPU_POOL = 'phase2'
@@ -42,7 +41,8 @@ front.CAL_ROOT = '<its folder>'
 front.RAW_FIRST_NIGHT = '<YYYY-MM-DD, UT>'
 ```
 
-`driver.FIRST_NIGHT` (hours whose Phase 2 another program made) stays None.
+`driver.PARTITIONS` names Slurm's partitions of today for the two tiers; without that line the driver submits nothing, the daily jobs
+(`driver.PERIODIC`) neither. `driver.FIRST_NIGHT` (hours whose Phase 2 another program made) stays None.
 
 ## What an hour then does not get
 

@@ -205,6 +205,8 @@ def _persist(ps, h):
 
 EXIT_LOCK_HELD = 75          # `drive loop` / `drive tick` when another driver holds the LOCK (EX_TEMPFAIL): a wait, not a
 #                             refusal that needs a person - the systemd unit restarts on it, and stops on exit 2
+EXIT_LATER = 74              # `drive loop` / `drive tick` when they must not start now, but that can pass by itself (EX_IOERR: the
+#                             recorders' folder cannot be read, new_hours.away): both launchers try again
 
 
 class LockHeld(Refusal):
@@ -817,7 +819,8 @@ def slurm_licenses(text):
 
 def license_wait(ps, text):
     """Why a job that requests these licenses must wait, or None. Of the names in driver.LICENSE_LIMITS each live job of a front end
-    holds what it requested, pending or running, and each hour in its Phase 3 chain one stage's request (driver.LICENSES)."""
+    holds what it requested, pending or running, and each hour in its Phase 3 chain one stage's request (driver.LICENSES). So only this
+    driver's own jobs count: not those of other programs or users, nor the driver's GPU and calibration jobs, which request none."""
     limits = _cfg().driver.LICENSE_LIMITS or {}
     for name, n in licenses(text).items():
         if limits.get(name):

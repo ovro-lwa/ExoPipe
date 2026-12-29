@@ -553,11 +553,16 @@ def test_a_retry_looks_for_the_raw_data_anew_while_no_subband_is_done(late):
 @pytest.mark.parametrize('change, said', [
     ({}, None), ({'RAW_FIRST_NIGHT': 'tonight'}, 'no date'), ({'ENABLED': False}, 'front.ENABLED is False'),
     ({'PHASE1_ROUTE': 'cpu'}, "front.PHASE1_ROUTE 'cpu'"), ({'CAL_RECORDS': ''}, 'CAL_RECORDS names no folder'),
-    ({'ENGINE_FLAGS': ()}, 'front.ENGINE_FLAGS names no engine'), ({'GPU_POOL': 'other'}, "NODE_POOLS['other']"), ('buffer', 'cannot be read')])
+    ({'ENGINE_FLAGS': ()}, 'front.ENGINE_FLAGS names no engine'), ({'GPU_POOL': 'other'}, "NODE_POOLS['other']"), ('buffer', 'cannot be read'),
+    ('partition', "no Slurm partition for the tier 'night'")])
 def test_the_driver_does_not_start_where_every_new_hour_would_be_refused(change, said):
-    with New('refusal', front={} if change == 'buffer' else change) as S:
+    from exopipe.phase3.config import CFG
+    with New('refusal', front={} if isinstance(change, str) else change) as S:
         if change == 'buffer':
             os.rmdir(S.buffer)
+        elif change == 'partition':
+            CFG.set('driver.PARTITIONS', None)
+            assert new_hours.refusal('general') is None
         why = new_hours.refusal()
         assert (why is None) == (said is None) and (said or '') in (why or ''), why
 
@@ -616,6 +621,21 @@ def test_drive_tick_and_loop_end_with_2():
             assert r.returncode == 2 and 'front.CAL_RECORDS names no folder' in r.stdout + r.stderr, r.stdout + r.stderr
         r = _cli('drive', 'tick', '--dry-run', '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
         assert r.returncode == 0 and 'without --dry-run, drive tick refuses: front.RAW_FIRST_NIGHT' in r.stdout, r.stdout + r.stderr
+
+
+def test_a_recorders_folder_that_cannot_be_read_ends_them_with_74_and_takes_no_hour():
+    """It may be back in a minute: no refusal for which a person must act. A driver that runs already does not take its hours for empty"""
+    with New('away') as S:
+        S.now = END + 1801
+        os.rmdir(S.buffer)
+        for _ in range(2):
+            assert [l for l in S.tick() if 'ALARM new hours not looked for: OSError' in l and 'cannot be read on this node' in l]
+        assert S.hours() == []
+        for action in ('tick', 'loop'):
+            r = _cli('drive', action, '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
+            assert r.returncode == driver.EXIT_LATER == 74 and 'cannot be read on this node; nothing submitted' in r.stdout, r.stdout + r.stderr
+        os.mkdir(S.buffer)
+        assert any('NEW HOUR' in l for l in S.tick())
 
 
 def test_the_settings_of_the_front_end_do_not_reach_the_chain():

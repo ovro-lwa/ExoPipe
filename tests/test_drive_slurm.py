@@ -7,7 +7,7 @@ import pytest
 
 sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))]
 from exopipe.phase3.core import driver, front, slurm                                               # noqa: E402
-from test_drive import FREE, FS                                                                    # noqa: E402
+from test_drive import FREE, FS, REPO                                                              # noqa: E402
 from test_drive_front import DATE, E, Front                                                        # noqa: E402
 from test_drive_front_gpu import Gpu                                                               # noqa: E402
 
@@ -28,13 +28,29 @@ def test_the_configuration_is_the_one_of_today():
     from exopipe.phase3.config import CFG
     CFG.reset()
     d, fr = CFG.driver, CFG.front
-    assert d.PARTITIONS == {'night': 'general', 'backlog': 'lowprio'} and d.LICENSE_LIMITS == {'lustre_heavy': 6}
+    assert d.LICENSE_LIMITS == {'lustre_heavy': 6}
     asked = {k: (v, driver.slurm_licenses(v)) for k, v in fr.LICENSES.items()}
     assert asked == dict(dict.fromkeys(('plan', 'engine', 'wideband'), ('', None)),
                          **dict.fromkeys(('phase1', 'phase2', 'copyout'), ('lustre_heavy:1', None)))
     assert set(fr.RESOURCES) - set(fr.LICENSES) == {'calibration'} and driver.slurm_licenses(d.LICENSES) is None
     CFG.set('driver.LICENSE_LIMITS', {'lustre_heavy': 0})                        # the prepared slurm.conf
     assert driver.slurm_licenses(d.LICENSES) == 'lustre_heavy:1'
+    CFG.reset()
+
+
+def test_without_partitions_the_driver_submits_nothing():
+    """The default. The settings file names them, as SWITCH_ON.md writes it"""
+    from exopipe.phase3.config import CFG
+    CFG.reset()
+    assert CFG.driver.PARTITIONS is None
+    with Front('no_partition', PERIODIC=dict(CFG.driver.PERIODIC['tess-orbits'])) as S:
+        CFG.set('driver.PARTITIONS', 'None')
+        S.tick([E], tier='night')
+        assert S.jobs() == {} and S.hour(E)['waiting_reason'].startswith('no Slurm partition for tier night')
+    with open(os.path.join(REPO, 'deploy', 'SWITCH_ON.md')) as f:
+        line, = [l.strip() for l in f if l.startswith('driver.PARTITIONS = ')]
+    CFG.set(*line.split(' = ', 1))
+    assert CFG.driver.PARTITIONS == {'night': 'general', 'backlog': 'lowprio'}
     CFG.reset()
 
 

@@ -12,7 +12,7 @@ class driver(_Section):
     (runner.CHAINS[CHAIN]) as Slurm jobs linked by afterok, reads progress from the runner's chain record of the hour (the
     stage records), resubmits a stage that ended without done, no-input or refused, books disk space before a chain is
     submitted, and submits the periodic jobs."""
-    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED')
+    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED', 'PARTITIONS')
     # Driver state: hours/<epoch>.json (one per hour in flight or waiting; it holds the hour's Slurm submissions and its
     # space booking), finished/<epoch>.json, periodic.json, requests/ (drive add / retry), LOCK (one driver at a time).
     # None = <runner.JOBS_ROOT>/_driver, beside the runner's job records (the runner lists only jobs, never '_' entries).
@@ -26,13 +26,15 @@ class driver(_Section):
     # steps/notify.py). Mirror of exopipe/phase2/phase2_science_agg.py DEFERRED_EMAIL_FILE under the run's QA/.
     PHASE2_READY_FILE = 'QA/email_deferred.json'
     # Slurm partition per tier (design 5.2): 'night' = the real-time tier (hours found by discovery), 'backlog' = tier 0 (hours
-    # added by list, and the periodic jobs): those of the Slurm configuration of 2026-12-29, where a job of 'general' (PriorityTier 1)
-    # preempts one of 'lowprio' (0; it is requeued). The prepared configuration (plan/slurm_conf_20261124/slurm.conf.proposed; an
-    # administrator applies it) has partitions of ExoPipe's own: {'night': 'exopipe_night', 'backlog': 'exopipe_backlog'}. A partition
+    # added by list, and the periodic jobs). In the Slurm configuration of 2026-12-29: {'night': 'general', 'backlog': 'lowprio'}, where
+    # a job of 'general' (PriorityTier 1) preempts one of 'lowprio' (0; it is requeued). The prepared configuration
+    # (plan/slurm_conf_20261124/slurm.conf.proposed; an administrator applies it) has partitions of ExoPipe's own:
+    # {'night': 'exopipe_night', 'backlog': 'exopipe_backlog'}. They are named in the settings of the driver, not here: without them
+    # `drive loop` submits nothing, the periodic jobs neither. A partition
     # sinfo does not list for the driver's user (not applied, or a group it may not use) is refused: `drive loop` / `drive
     # tick` exit 2 naming it, and an hour of that tier waits with the reason (core/driver.partition_refusal). None = not
     # configured: the driver submits nothing of that tier.
-    PARTITIONS = {'night': 'general', 'backlog': 'lowprio'}
+    PARTITIONS = None
     # Nodes an hour's chain may run on: a site NODE_POOLS name or host[,host] (runner.parse_nodes). One node per hour, chosen
     # at submission as the node with the most booked-for room on its scratch disk; every stage of the hour runs there (the
     # runner's chain rule: one node runs every step of an item, which share node-local scratch). None = give --nodes.

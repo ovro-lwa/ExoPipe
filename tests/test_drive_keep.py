@@ -1,5 +1,7 @@
 """How `exopipe3 drive loop` is kept running and how its alarms leave it: driver.alarm, and deploy/cron/exopipe3-drive-keep.sh with a
 fake driver."""
+import fcntl
+import glob
 import os
 import signal
 import subprocess
@@ -80,6 +82,7 @@ def test_a_failed_pass_is_an_alarm(monkeypatch):
 class Keep:
     def __init__(self, tmp_path):
         self.d, self.root = str(tmp_path), str(tmp_path / 'root')
+        self.environ = dict(os.environ, TMPDIR=self.path('tmp', folder=True))
         self.path('code', folder=True)
         with open(self.path('python'), 'w') as f:
             f.write(FAKE.format(d=self.d))
@@ -89,6 +92,11 @@ class Keep:
             os.chmod(self.path(p), 0o755)
         self.status(0)
         self.env()
+
+    def local(self, name=''):
+        """The launcher's own lock on the node, or the time of an hourly alarm"""
+        found, = [f for f in glob.glob(os.path.join(self.d, 'tmp', 'exopipe3-drive-keep.*' + name)) if name or f[-1].isdigit()]
+        return found
 
     def path(self, name, folder=False):
         p = os.path.join(self.d, name)
@@ -108,7 +116,8 @@ class Keep:
             f.write(str(n))
 
     def call(self):
-        r = subprocess.run([KEEP, self.path('env')], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=30)
+        r = subprocess.run([KEEP, self.path('env')], env=self.environ, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True, timeout=30)
         return r.returncode, r.stdout
 
     def alarms(self):
@@ -132,7 +141,7 @@ def aged(path, minutes):
 
 def test_it_starts_the_driver_and_never_a_second_one(keep):
     open(keep.path('run'), 'w').close()
-    p = subprocess.Popen([KEEP, keep.path('env')])
+    p = subprocess.Popen([KEEP, keep.path('env')], env=keep.environ)
     for _ in range(100):
         if keep.started():
             break
@@ -167,6 +176,17 @@ def test_after_a_refusal_a_person_must_act(keep):
     assert keep.call() == (0, '') and keep.started() == 2
 
 
+def test_a_refusal_that_can_pass_is_tried_again(keep):
+    keep.status(driver.EXIT_LATER)
+    for _ in range(3):
+        assert keep.call() == (0, '')
+    assert keep.started() == 3 and not os.path.exists(os.path.join(keep.root, 'STOP'))
+    assert len(keep.alarms()) == 1 and 'cannot start now and is tried again every 5 min: last line of the log' in keep.alarms()[0]
+    aged(keep.local('.later'), 61)
+    keep.call()
+    assert len(keep.alarms()) == 2
+
+
 def test_another_driver_s_lock_is_no_alarm(keep):
     keep.status(75)
     os.makedirs(keep.root)
@@ -174,12 +194,49 @@ def test_another_driver_s_lock_is_no_alarm(keep):
         f.write('host other pid 1')
     assert keep.call() == (0, '') and keep.call() == (0, '') and keep.started() == 2 and not keep.alarms()
     assert lines(keep.path('log'))[-1] == f'another driver holds {keep.root}/LOCK: host other pid 1'
+    open(os.path.join(keep.root, 'last_pass.json'), 'w').close()
+    aged(os.path.join(keep.root, 'LOCK'), 300)
+    keep.call()
+    assert not keep.alarms()
+    aged(os.path.join(keep.root, 'last_pass.json'), 300)                         # it was started by hand and hangs
+    keep.call(), keep.call()
+    assert len(keep.alarms()) == 1 and 'has ended no pass for 30 min: host other pid 1' in keep.alarms()[0]
+
+
+def test_when_lustre_hangs_the_alarm_leaves_first_and_the_call_ends(keep):
+    """A named pipe that nobody reads stands for a file on a Lustre that does not answer: whoever opens it waits"""
+    keep.env(DRIVE_LUSTRE_S='1')
+    os.makedirs(keep.root)
+    for name in ('keep.lock', 'alarms.log'):
+        os.mkfifo(os.path.join(keep.root, name))
+    assert keep.call()[0] == 1 and keep.call()[0] == 1 and not keep.started()
+    assert len(lines(keep.path('sent'))) == 1 and f'{keep.root} cannot be written within 1 s' in lines(keep.path('sent'))[0]
+
+
+def test_calls_do_not_pile_up_behind_one_that_hangs(keep):
+    assert keep.call() == (0, '') and keep.started() == 1
+    with open(keep.local()) as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        assert keep.call() == (0, '') and not keep.alarms()
+        aged(keep.local(), 31)
+        keep.call(), keep.call()
+    assert keep.started() == 1 and len(keep.alarms()) == 1 and 'has hung for 30 min' in keep.alarms()[0]
+    assert keep.call() == (0, '') and keep.started() == 2
+
+
+def test_the_last_line_of_the_settings_may_lack_its_newline(keep):
+    with open(keep.path('env')) as f:
+        text = f.read()
+    with open(keep.path('env'), 'w') as f:
+        f.write(text.rstrip('\n'))
+    keep.status(1)
+    assert text.splitlines()[-1].startswith('ALERT_CMD=') and keep.call() == (0, '') and len(lines(keep.path('sent'))) == 1
 
 
 def test_a_driver_that_hangs_is_an_alarm_once_an_hour(keep):
     open(keep.path('run'), 'w').close()
-    p = subprocess.Popen([KEEP, keep.path('env')])
-    lock, last, told = (os.path.join(keep.root, n) for n in ('keep.lock', 'last_pass.json', 'keep.alarm'))
+    p = subprocess.Popen([KEEP, keep.path('env')], env=keep.environ)
+    lock, last = (os.path.join(keep.root, n) for n in ('keep.lock', 'last_pass.json'))
     while not keep.started():
         time.sleep(0.1)
     aged(lock, 31)
@@ -193,7 +250,7 @@ def test_a_driver_that_hangs_is_an_alarm_once_an_hour(keep):
     aged(lock, 31)
     keep.call(), keep.call()
     assert len(keep.alarms()) == 1 and 'has ended no pass for 30 min' in keep.alarms()[0]
-    aged(told, 61)
+    aged(keep.local('.pass'), 61)
     keep.call()
     assert len(keep.alarms()) == 2 and keep.started() == 1
     os.remove(keep.path('run'))
