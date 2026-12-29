@@ -992,6 +992,7 @@ def advance(ps, h):
         from exopipe.phase3.core import front
         front.advance(ps, h)
         return
+    from exopipe.phase3.core import cubes
     cfg = _cfg()
     r = _runner()
     epoch = h['epoch']
@@ -1058,7 +1059,10 @@ def advance(ps, h):
     if mine and not dep_never:
         _node_unusable(ps, h, j, rec, jobs, k)     # pending on a node Slurm cannot use: cancelled, back to waiting
         return                                     # else the open stage's job is pending or running: wait
-    others = [jid for key, js in jobs.items() if key != 'fin' for jid, _, _ in js]
+    before = [x for key, js in jobs.items() if key != 'fin' for x in js]
+    if any(st in ('RUNNING', 'COMPLETING') for _, st, _ in before) and cubes.end_of(h, j, k)[0] == k:
+        return                                     # the last stage before the wait for the cubes leaves Slurm by itself
+    others = [jid for jid, _, _ in before]
     k0 = k
     if dep_never:
         why = f'stage {k + 1}\'s job waits on a parent job that failed ({DEP_NEVER}) although the record shows the parent done'
@@ -1712,8 +1716,10 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
     (`drive retry --code`): its runner job's steps run from that commit from now on (runner.repin_code) - an hour that
     ended not-allowed needs the commit whose allowance lets its steps write. ``bp_table`` (`drive retry --bp-table`): another
     bandpass table for its Phase 1, while that has made nothing (front.retry), else the hour is not retried; an hour still
-    waiting for its first start only takes the table. A new hour that finished without some subbands runs those again
-    (front.lost_subbands), and then a new chain, whose --resume skips the units whose inputs are the same."""
+    waiting for its first start only takes the table. A new hour that finished without some subbands, or waits for its 10-second
+    cubes without them (cubes.still), runs those again (front.lost_subbands), and then a new chain, whose --resume skips the
+    units whose inputs are the same."""
+    from exopipe.phase3.core import cubes, front
     w = hours.get(epoch)
     if (w and bp_table and w['state'] == 'waiting' and w.get('source') != 'discovered'
             and not (w.get('front') or w.get('job') or w.get('phase1_root'))):
@@ -1721,17 +1727,26 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
         w['bp_table'] = bp_table
         ps.changed.add(epoch)
         return
-    if epoch in hours:
-        ps.out(f'{epoch}: still {hours[epoch]["state"]}; retry applies to finished hours')
+    held = bool(w) and cubes.still(ps, w)          # no job of it is live: its refused subbands may run again before the cubes come
+    if w and not held:
+        ps.out(f'{epoch}: still {w["state"]}; retry applies to finished hours')
         return
-    h = _rjson(hour_path(epoch, finished=True))
+    h = w or _rjson(hour_path(epoch, finished=True))
     if not h:
         ps.out(f'{epoch}: no finished hour of the driver; nothing to retry')
         return
-    from exopipe.phase3.core import front
     lost = front.lost_subbands(ps, h) if h.get('job') and not bp_table else []
+    if held and not lost:
+        ps.out(f'{epoch}: {h["waiting_reason"]}; no refused subband of it can run again: nothing to retry')
+        return
     if lost:
-        ps.act(f'{epoch}: finished without {", ".join(lost)}: they run again, then a new Phase 3 chain (the last one: runner job {h["job"]})')
+        ps.act(f'{epoch}: {"waits" if held else "finished"} without {", ".join(lost)}: they run again, then a new Phase 3 chain '
+               f'(the last one: runner job {h["job"]})')
+        if held and not ps.dry:                    # the chain it leaves ends here: no open item stays behind
+            old = _runner().item_state(h['job'], epoch)
+            close_record(_runner().load_job(h['job']), old, 'refused')
+            old.update(finished=_now(), failed_reason=f'{", ".join(lost)} run again: a new chain follows')
+            _write_item(h['job'], epoch, old)
         h.setdefault('jobs_previous', []).append(h['job'])
         h.update(job=None, node=None, counted={})
         for x in h.get('submissions') or []:

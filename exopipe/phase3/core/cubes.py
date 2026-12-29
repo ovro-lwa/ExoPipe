@@ -1,20 +1,22 @@
-"""The 10-second cubes of an hour, which the Snapshot fleet makes outside v2 and the 10-minute steps of the chain read (gate
-G-S02 of lib/masters/tier_sublst.py). `exopipe3 drive` asks the fleet for them and lets the hour wait. Off while
-driver.CUBES_LIST is None: nothing is asked for, and the 10-minute stack step refuses an hour without cubes.
+"""The 10-second cubes of an hour, which the Snapshot fleet makes outside v2 and the 10-minute steps of the chain read (gate G-S02 of
+lib/masters/tier_sublst.py). `exopipe3 drive` asks the fleet for them and lets the hour wait. Off while driver.CUBES_LIST is None:
+nothing is asked for, and the 10-minute stack step refuses an hour without cubes.
 
-ASKING (ask, each pass). An hour that has its Phase 2 run and no cubes yet gets one line "<LST> <date>" at the end of driver.CUBES_LIST, the
-hours of one pass in the order of their time. Every worker of the fleet takes the first line without a claim there before it goes on with
-its own list. The fleet reads the production archive of Phase 1: an hour that reads other roots (front.chain_forward) is neither asked for
-nor waits.
+ASKING (ask, each pass). An hour whose front end is done (or which entered with its Phase 2 run) and which has no cubes yet gets
+one line "<LST> <date>" at the end of driver.CUBES_LIST, the hours of one pass in the order of their time. Every worker of the
+fleet takes the first line without a claim there before it goes on with its own list. The fleet reads the production archive of
+Phase 1: an hour that reads other roots (front.chain_forward) is neither asked for nor waits.
 
-WAITING (hold). The chain is submitted up to the first step that reads the cubes (cube_step). When the steps before it have ended and the
-cubes are not there, the hour goes back to 'waiting': it keeps its node, where its scratch is, and holds no booking, no window place and no
-license. It goes on in the pass that finds the cubes complete: the fleet writes MANIFEST.txt last, after the md5 test of the copies, and
-the last line of that file last.
+WAITING (hold). The chain is submitted up to the first step that reads the cubes (cube_step). When the steps before it have ended
+and the cubes are not there, the hour goes back to 'waiting': it keeps its node, where its scratch is, and holds no booking, no
+window place and no license. It goes on in the pass that finds the cubes complete: the fleet writes MANIFEST.txt last, after the
+md5 test of the copies. A repair of the cubes adds lines after its "COMPLETE" (429 of 679 manifests on 2026-12-29). Refused
+subbands can run again meanwhile: `drive retry` of an hour that waits here sends them through the front end, and a new chain
+follows (driver.retry_hour).
 
-WITHOUT CUBES. driver.CUBES_ALARM_H after they were asked for, an ALARM line names the hour, once. driver.CUBES_WAIT_H after it,
-the chain goes on: its stack step refuses, the hour ends 'refused', and `drive retry` runs the steps that are left when the cubes
-are there."""
+WITHOUT CUBES. driver.CUBES_ALARM_H after the first pass that wanted them, an ALARM line names the hour, once. driver.CUBES_WAIT_H
+after that pass the chain goes on, whether the list could be written or not: its stack step refuses, the hour ends 'refused', and
+`drive retry` runs the steps that are left when the cubes are there."""
 import os
 import time
 
@@ -35,13 +37,13 @@ def manifest(epoch):
 
 
 def complete(epoch):
-    """Are the hour's cubes on Lustre? The last line of their manifest begins with "COMPLETE <epoch> "."""
+    """Are the hour's cubes on Lustre? A line of their manifest begins with "COMPLETE <epoch> "."""
     try:
         with open(manifest(epoch)) as f:
             lines = f.read().splitlines()
     except OSError:                                              # not made yet, or not readable now: the hour waits
         return False
-    return bool(lines) and lines[-1].startswith(f'COMPLETE {epoch} ')
+    return any(x.startswith(f'COMPLETE {epoch} ') for x in lines)
 
 
 def cube_step(j):
@@ -63,30 +65,37 @@ def ask(ps, hours):
     drv, cfg = _drv(), _drv()._cfg().driver
     new = []
     for h in sorted((h for h in hours.values() if _concerned(h)), key=lambda h: drv.hour_utc_range(h['epoch'])[0]):
-        c = h.get('cubes')
-        if c and (c.get('late') or _hours_since(c['asked']) < cfg.CUBES_ALARM_H) or complete(h['epoch']):
+        c = h.get('cubes') or {}
+        if complete(h['epoch']):
             continue
-        if not c:
+        if not c.get('asked'):
             new.append(h)
-        elif not ps.dry:
+        if c and not c.get('late') and _hours_since(c['since']) >= cfg.CUBES_ALARM_H and not ps.dry:
             c['late'] = drv._now()
             ps.changed.add(h['epoch'])
-            ps.out(f'ALARM {h["epoch"]}: no 10-second cubes {cfg.CUBES_ALARM_H:g} h after they were asked for in {cfg.CUBES_LIST}; '
-                   f'its 10-minute steps wait for them until {cfg.CUBES_WAIT_H:g} h, then they refuse the hour')
+            ps.out(f'ALARM {h["epoch"]}: no 10-second cubes {cfg.CUBES_ALARM_H:g} h after they were wanted (in {cfg.CUBES_LIST}: '
+                   f'{c.get("asked") or "not written"}); its 10-minute steps wait for them until {cfg.CUBES_WAIT_H:g} h, then they '
+                   f'refuse the hour')
     if not new:
         return
     lines = [h['epoch'].replace('_', ' ') for h in new]
-    ps.act(f'CUBES asked for: {", ".join(lines)} ({cfg.CUBES_LIST})')
+    failed = None
+    if not ps.dry:
+        try:
+            _append(cfg.CUBES_LIST, lines)
+        except OSError as e:
+            failed = f'the 10-second cubes of {", ".join(lines)} could not be asked for: {type(e).__name__}: {e}; again in the next pass'
+    if failed is None:
+        ps.act(f'CUBES asked for: {", ".join(lines)} ({cfg.CUBES_LIST})')
+    elif any(not h.get('cubes') for h in new):                   # once for an hour, not every pass
+        ps.out(f'ALARM {failed}')
     if ps.dry:
         return
-    try:
-        _append(cfg.CUBES_LIST, lines)
-    except OSError as e:
-        ps.out(f'ALARM the 10-second cubes of {", ".join(lines)} could not be asked for: {type(e).__name__}: {e}; again in the next pass')
-        return
     for h in new:
-        h['cubes'] = {'asked': drv._now()}
-        drv._note(h, f'10-second cubes asked for in {cfg.CUBES_LIST}')
+        if failed and h.get('cubes'):
+            continue
+        h['cubes'] = dict(h.get('cubes') or {'since': drv._now()}, asked=None if failed else drv._now())
+        drv._note(h, failed or f'10-second cubes asked for in {cfg.CUBES_LIST}')
         drv._persist(ps, h)
         ps.changed.add(h['epoch'])
 
@@ -106,9 +115,9 @@ def missing(h):
     """Why the hour must wait before the first step that reads its cubes, or None: they are there, the fleet does not make them, or
     driver.CUBES_WAIT_H is over"""
     c = h.get('cubes') or {}
-    if not _concerned(h) or complete(h['epoch']) or c and _hours_since(c['asked']) >= _drv()._cfg().driver.CUBES_WAIT_H:
+    if not _concerned(h) or complete(h['epoch']) or c and _hours_since(c['since']) >= _drv()._cfg().driver.CUBES_WAIT_H:
         return None
-    return f'{WAITS}, asked for {c["asked"]}' if c else WAITS
+    return f'{WAITS}, asked for {c["asked"]}' if c.get('asked') else WAITS
 
 
 def end_of(h, j, k0):
@@ -136,7 +145,8 @@ def still(ps, h):
         return False
     drv = _drv()
     j = drv._runner().load_job(h['job'])
-    if drv.open_step(j, drv._runner().item_state(h['job'], h['epoch'])) != cube_step(j):
+    k = cube_step(j)
+    if k is None or drv.open_step(j, drv._runner().item_state(h['job'], h['epoch'])) != k:
         return False
     if h.get('waiting_reason') != why:
         h['waiting_reason'] = why

@@ -41,7 +41,7 @@ def asked(S):
 
 
 def make(S, epoch, last=None):
-    """The manifest of the hour's cubes, ending with the line last"""
+    """The manifest of the hour's cubes, ending with the line(s) last"""
     os.makedirs(os.path.join(S.cubes, epoch), exist_ok=True)
     with open(os.path.join(S.cubes, epoch, 'MANIFEST.txt'), 'w') as f:
         f.write(f'{epoch}_82MHz_V_flowcube.fits md5=0 copy-OK\n' + (last or f'COMPLETE {epoch} cubes=30 subbands=15') + '\n')
@@ -54,11 +54,11 @@ def stages(S, epoch):
 
 
 def older(S, epoch, hours):
-    """The hour was asked for so many hours earlier"""
+    """The hour's cubes were wanted so many hours earlier"""
     import time
     from exopipe.phase3.core import driver
     h = driver.load_hours()[epoch]
-    h['cubes']['asked'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(driver._ts(h['cubes']['asked']) - hours * 3600))
+    h['cubes']['since'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(driver._ts(h['cubes']['since']) - hours * 3600))
     driver._wjson(driver.hour_path(epoch), h)
 
 
@@ -104,6 +104,38 @@ def test_an_hour_with_cubes_is_not_asked_for():
         assert asked(S) == '03h 2026-01-02\n' and stages(S, B) == ['s0'], stages(S, B)
 
 
+def test_repaired_cubes_are_cubes():
+    with Cubes('cubes_rescaled') as S:                             # 429 of 679 manifests on 2026-12-29 go on after their COMPLETE
+        make(S, A, f'COMPLETE {A} cubes=30 subbands=15\n2026-11-15T04:20:37Z RESCALED {A}_69MHz_V_flowcube.fits md5=a6 FSAPPLD=0.99')
+        make(S, B, f'RESCALED {B}_69MHz_V_flowcube.fits\nCOMPLETE {A} cubes=30')          # another hour's name
+        S.tick([A, B])
+        assert asked(S) == '03h 2026-01-02\n' and stages(S, A) == ['s0', 's1', 's2'] and stages(S, B) == ['s0'], asked(S)
+
+
+def test_the_last_stage_before_the_wait_ends_by_itself():
+    import fake_slurm as FS
+    with Cubes('cubes_leaving') as S:
+        S.tick([A])
+        S.run_ready()
+        for state, held in (('RUNNING', False), ('COMPLETED', True)):       # its record says done; squeue lists it a little longer
+            with FS.State(S.state) as s:
+                j, = [x for x in s['jobs'].values() if x['name'].endswith('.s0')]
+                j.update(state=state, pid=None, rc=None if state == 'RUNNING' else 0)
+            out = S.tick()
+            assert not any('CANCEL' in l for l in out) and any('HOLD' in l for l in out) is held, (state, out)
+        assert S.hour(A)['state'] == 'waiting', S.hour(A)
+
+
+def test_the_real_chain_waits_before_its_stack_step():
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import cubes, runner
+    CFG.reset()
+    steps = runner.chain_steps('epoch')
+    k = cubes.cube_step({'chain_steps': steps})
+    assert 'nonmember-list,stack,nonmember' in str(steps[k]), steps[k]
+    assert not any('sublst' in str(s) for s in steps[:k]), steps[:k]
+
+
 def test_the_cubes_come_while_the_steps_before_run():
     with Cubes('cubes_early') as S:
         S.tick([A])
@@ -117,6 +149,14 @@ def test_a_chain_without_the_step_and_a_driver_without_the_list():
     with Cubes('cubes_nostep', chain=[CHAIN[0], CHAIN[2]]) as S:
         S.tick([A])
         assert stages(S, A) == ['s0', 's1'], stages(S, A)
+        for _ in range(3):
+            S.run_ready()
+            S.tick()
+        assert S.hour(A)['state'] == 'finished', S.hour(A)
+        from exopipe.phase3.core import driver
+        driver.request('retry', [A], None)                         # its closing steps alone run again: they need no cubes
+        S.tick()
+        assert S.hour(A)['state'] != 'waiting', S.hour(A)
     with Scenario('cubes_off', CHAIN) as S:
         S.tick([A])
         assert stages(S, A) == ['s0', 's1', 's2'] and 'cubes' not in S.hour(A), S.hour(A)
@@ -138,10 +178,18 @@ def test_a_list_that_cannot_be_written():
     with Cubes('cubes_err') as S:
         with mock.patch.object(cubes, '_append', side_effect=OSError(28, 'No space left on device')):
             out = S.tick([A])
-        assert any(l.startswith('ALARM the 10-second cubes of 05h 2026-01-01 could not be asked for: OSError') for l in out), out
-        assert 'cubes' not in S.hour(A) and stages(S, A) == ['s0'], S.hour(A)
+            assert any(l.startswith('ALARM the 10-second cubes of 05h 2026-01-01 could not be asked for: OSError') for l in out), out
+            S.run_ready()
+            out = S.tick()                                         # it waits, and the alarm does not come again
+            assert S.hour(A)['state'] == 'waiting' and not any('ALARM' in l or 'CUBES asked' in l for l in out), out
+            older(S, A, 71.9)
+            assert any(l.startswith(f'ALARM {A}: no 10-second cubes') and 'not written' in l for l in S.tick())
+            assert stages(S, A) == ['s0'] and not S.hour(A)['cubes']['asked'], S.hour(A)
         S.tick()
-        assert asked(S) == '05h 2026-01-01\n' and S.hour(A)['cubes'], S.hour(A)
+        assert asked(S) == '05h 2026-01-01\n' and S.hour(A)['cubes']['asked'], S.hour(A)
+        older(S, A, 0.2)
+        S.tick()                                                   # the 72 h count from the first pass that wanted them
+        assert stages(S, A) == ['s0', 's1', 's2'], stages(S, A)
 
 
 def test_cubes_that_do_not_come():
@@ -223,6 +271,37 @@ def test_an_hour_through_the_front_end():
                     assert asked(S) is None and stages(S, FRONT_E) == ['s0', 's1', 's2'], stages(S, FRONT_E)
                 else:
                     assert asked(S) == f'07h {DATE}\n' and stages(S, FRONT_E) == ['s0'], (asked(S), stages(S, FRONT_E))
+
+
+def test_refused_subbands_run_again_while_the_hour_waits():
+    from exopipe.phase3.core import driver, front, runner
+    from test_drive_new_hours import BEGIN, E, END, New
+    S = New('cubes_lost', plan={'p1.23MHz': ['refuse', 'done']})
+    S.chain = CHAIN
+    with S, mock.patch.object(front, 'chain_forward', lambda h: []):
+        ready(S)
+        S.record_sets(BEGIN, END + 120)
+        S.now = END + 181
+        for _ in range(14):
+            S.tick()
+            S.run_ready()
+        S.tick()
+        h = S.hour(E)
+        assert h['state'] == 'waiting' and h['waiting_reason'].startswith('its 10-second cubes'), h
+        first = h['job']
+        driver.request('retry', [E], None)
+        out = S.tick()
+        assert any('waits without 23MHz: they run again' in l for l in out), out
+        assert runner.job_state(first)[0] == 'finished', runner.job_state(first)           # no open item stays behind
+        for _ in range(14):
+            S.run_ready()
+            S.tick()
+        h = S.hour(E)
+        assert h['state'] == 'waiting' and h['job'] != first and h['waiting_reason'].startswith('its 10-second cubes'), h
+        assert front.stage_record(E, 'p1.23MHz')['status'] == 'done' and asked(S).count('\n') == 1, asked(S)
+        driver.request('retry', [E], None)
+        out = S.tick()
+        assert any('nothing to retry' in l for l in out) and S.hour(E)['job'] == h['job'], out
 
 
 if __name__ == '__main__':

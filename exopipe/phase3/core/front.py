@@ -931,7 +931,8 @@ def stay_refused(ps, epoch, spec):
 
 
 def lost_subbands(ps, h):
-    """The refused subbands of a new hour that has finished, which `drive retry` runs again: none once their raw data are gone."""
+    """The refused subbands of a new hour whose chain has ended or stands still, which `drive retry` runs again: none once their
+    raw data are gone."""
     spec = _rjson(spec_path(h['epoch'])) if h.get('source') == 'raw' else None
     if not spec or stay_refused(ps, h['epoch'], spec):
         return []
@@ -1001,7 +1002,7 @@ def retry(ps, hours, h, bp_table=None):
         ps.out(f'{epoch}: --bp-table {bp_table} does not apply: it enters at the wideband step (--phase1-root)')
     elif bp_table:
         h['bp_table'] = bp_table
-    ps.act(f'RETRY {epoch}: ended {h.get("outcome")}{"" if h.get("jobs_previous") else " before its Phase 3 chain"}; '
+    ps.act(f'RETRY {epoch}: {"ended " + h["outcome"] if h.get("outcome") else "not ended"}{"" if h.get("jobs_previous") else " before its Phase 3 chain"}; '
            + (f'front stages {", ".join(again)} run again' if again else
               ('its front end starts afresh' + (f' with the bandpass table {h["bp_table"]}' if h.get('bp_table') else '')
                if f and f.get('outcome') != 'done' else 'its Phase 3 chain starts')))
@@ -1029,7 +1030,8 @@ def retry(ps, hours, h, bp_table=None):
     drv._note(h, 'retry requested')
     hours[epoch] = h
     drv._wjson(drv.hour_path(epoch), h)
-    os.unlink(drv.hour_path(epoch, finished=True))
+    if os.path.exists(drv.hour_path(epoch, finished=True)):      # not there for an hour that waited for its 10-second cubes
+        os.unlink(drv.hour_path(epoch, finished=True))
 
 
 def status_text(h, live=None):

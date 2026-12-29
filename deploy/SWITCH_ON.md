@@ -52,11 +52,13 @@ driver.CUBES_LIST = '/lustre/gh/main/exopipe_ops/snapshot_batch/new_hours_v2.txt
 
 ## What an hour then does not get
 
-The 10-minute steps need the hour's 10-second cubes, which the Snapshot fleet makes outside v2, about 5.5 h after it has taken the hour. With
-`driver.CUBES_LIST` the driver asks the fleet for them once Phase 2 is done, runs the one-hour steps, and goes on with the 10-minute steps when
-the cubes are there (`exopipe/phase3/core/cubes.py`). An alarm comes after 24 h; after 72 h the steps refuse the hour, and `drive retry`
-runs them later. Without that line they refuse every new hour, and they refuse an hour of the trial, whose folders the fleet does not read.
-Subbands that `drive retry` adds to an hour after its cubes were made stay without 10-minute images: the fleet makes them once per hour.
+The 10-minute steps need the hour's 10-second cubes, which the Snapshot fleet makes outside v2, about 5.5 h after it has taken the hour.
+With `driver.CUBES_LIST` the driver asks the fleet for them once Phase 2 is done, runs the steps before them (the one-hour search,
+photometry, catalog and forced photometry), and goes on when the cubes are there (`exopipe/phase3/core/cubes.py`). The one-hour pages, the
+serve steps and the archive push come after the 10-minute steps in the chain, so they wait, too. An alarm comes after 24 h; after 72 h the
+10-minute steps refuse the hour, and `drive retry` runs what is left later. Without that line they refuse every new hour, and they refuse an
+hour of the trial, whose folders the fleet does not read. Subbands that `drive retry` adds to an hour after its cubes were made stay without
+10-minute images: the fleet makes them once per hour.
 
 The 10-second steps have no key. The email is held until every deep and 10-minute step has its key.
 
@@ -69,11 +71,12 @@ so 20 min are left for the jobs that are reading.
   `/lustre/pipeline/night-time/averaged`, if its averaged sets are there; else it is lost to v2.
 - An hour under way loses the subbands that are not read by then: each is refused, and the hour goes on with the others. One alarm comes when
   the rest cannot be read in time or 2 h are left, another when the hour goes on without some of its subbands, whatever the reason.
-- `drive retry` of a new hour that has finished runs its refused subbands again, then the wideband step, Phase 2 and the Phase 3 chain, as
-  long as their raw data are there. It does so also when only a step of the chain had failed. Nothing is retried by itself.
+- `drive retry` of a new hour that has finished, or that waits for its 10-second cubes, runs its refused subbands again, then the wideband
+  step, Phase 2 and the Phase 3 chain, as long as their raw data are there. It does so also when only a step of the chain had failed.
+  Nothing is retried by itself.
 - The limit: once one subband is done, the hour keeps the folder from which it was read. When that was the recorders' folder, the refused
-  subbands can be run again only until it is deleted, even if the archive has their averaged sets, and the hour must have finished before.
-  While no subband is done, a retry takes whichever folder has the data.
+  subbands can be run again only until it is deleted, even if the archive has their averaged sets, and the hour must have finished, or have
+  reached its wait for the cubes, before. While no subband is done, a retry takes whichever folder has the data.
 
 ## Slurm: who displaces whom
 
