@@ -200,6 +200,31 @@ def main():
           and os.listdir(f'{TMP}/bad/{LST}_50MHz') == [C.NEW])
     C.content_test = real
 
+    # T8 Stokes I alone, V added later: the same bytes as all five at once
+    two, md5 = f'{TMP}/two', lambda p: __import__('hashlib').md5(open(p, 'rb').read()).hexdigest()
+    cells = (*cfg.SUBBAND_BANDS['Red'], 'Red')
+    make(two, *cells, more=('--stokes', 'I'))
+    names = [f'{v}_{s}.fits' for s in cells for v in C.I_IMAGES]
+    where = lambda n, root, f: f"{root}/{LST}_{n.rsplit('_', 1)[1][:-5]}/{f}/{n}"
+    sums = {n: md5(where(n, two, C.I_ONLY)) for n in names}
+    check('T8 Stokes I alone: no coadd_final, no V, I images as in the full run',
+          all(sorted(os.listdir(f'{two}/{LST}_{s}')) == [C.I_ONLY] and not [f for f in os.listdir(f'{two}/{LST}_{s}/{C.I_ONLY}') if f[0] == 'V'] for s in cells)
+          and all(m == md5(where(n, dst, C.DONE)) for n, m in sums.items()))
+    check('T8 not made twice', refuses(lambda: make(two, '32MHz', more=('--stokes', 'I')), 'overwrite') and refuses(lambda: make(two, '32MHz'), 'overwrite'))
+    check('T8 V of a wideband before its members', refuses(lambda: make(two, 'Red', more=('--stokes', 'V')), 'members missing'))
+    check('T8 V with another number table', refuses(lambda: make(two, '32MHz', numbers=numbers_table('o.csv', version='v-2'), more=('--stokes', 'V')), 'not one number'))
+    f32 = where(f'{C.V_PARENT}_32MHz.fits', two, C.I_ONLY)
+    shutil.copyfile(f32, f'{TMP}/keep')
+    fits.setval(f32, 'MDWARP', value=True)
+    check('T8 V of a cell dewarped since', refuses(lambda: make(two, '32MHz', more=('--stokes', 'V')), 'dewarp'))
+    shutil.copyfile(f'{TMP}/keep', f32)
+    make(two, *cells, more=('--stokes', 'V'))
+    check('T8 V added: I files untouched, V = that of the full run', all(m == md5(where(n, two, C.DONE)) for n, m in sums.items())
+          and all(sorted(os.listdir(f'{two}/{LST}_{s}')) == [C.DONE] and np.array_equal(pix(two, s, C.V_IMAGE)[1], pix(dst, s, C.V_IMAGE)[1], equal_nan=True)
+                  and all(pix(two, s, C.V_IMAGE)[0][k] == pix(dst, s, C.V_IMAGE)[0][k] for k in (C.CARD, C.CARD_ERR, C.CARD_VER, 'THERMNOI', 'IMGRMS', 'FLUXVER')) for s in cells))
+    check('T8 V a second time', refuses(lambda: make(two, '32MHz', more=('--stokes', 'V')), 'to add V to'))
+    check('T8 THERMNOI', abs(pix(two, 'Red', C.V_PARENT)[0]['THERMNOI'] / (0.05 * pix(two, 'Red', C.V_PARENT)[0][C.CARD]) - 1) < 1e-5)
+
     done = [f'{dst}/{LST}_{s}/{C.DONE}' for s in (*cfg.ALL_SUBBANDS, *C.BANDS)]
     check('T7 weights.csv copied, admissions.csv not', all(open(f'{d}/weights.csv').read() == open(f'{d.replace(dst, SRC)}/weights.csv').read()
                                                            and not os.path.exists(f'{d}/admissions.csv') for d in done))

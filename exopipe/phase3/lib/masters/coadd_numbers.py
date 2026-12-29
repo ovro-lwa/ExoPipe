@@ -13,8 +13,9 @@ flux_correction.pixel_factor multiplies all three. HRSCALE of a wideband is meas
 bright pixels (Taper Robust -0.75). It holds the hour numbers AND the difference between the installed wideband and the sum of
 its own installed subbands (LST 09h, measured by the refactor chat with every number 1: Red 1.052, Green 1.003, Blue 0.990, Full
 0.975), which the new wideband does not have; the weighted mean of its members' numbers is in HISTORY, HRSCALE over it is that step.
-FLUXVER is new (FLUX_VERSION): code that does not know HRSCALE refuses the files (membership.REQUIRED_FLUXVER). THERMNOI
-follows the noise of the new V image, IMGRMS that of the image itself. CONSTDIG stays: it is the md5 of the nights, not of pixels.
+FLUXVER is new (FLUX_VERSION): code that does not know HRSCALE refuses the files (membership.REQUIRED_FLUXVER). THERMNOI of
+a Stokes I image is the installed value x HRSCALE, that of the V image follows the noise of the new V image; IMGRMS follows the
+noise of the image itself. CONSTDIG stays: it is the md5 of the nights, not of pixels.
 
 A wideband that had a master dewarp of its own loses it (its MDW cards go): its members carry theirs. In 16 of the 17 such cells
 its sources are then as close to VLSSr as in the installed co-add (at most 0.02 arcmin worse); 09h Red: 1.22 instead of 0.90
@@ -23,10 +24,16 @@ arcmin. Run the master dewarp step (lib/dewarp/master_dewarp.py) on the new cell
 weights.csv (nights and weights: the same) is copied. Not copied: admissions.csv (md5 of the old pixels), the leave-one-out co-adds
 and the residuals of the installed cell.
 
+STOKES I ALONE (--stokes I): the four I images, in <dst>/<cell>/coadd_stokes_i, which no reader takes for a finished cell.
+--stokes V adds the V image to such a cell, made with the same number table, leaves the I files as they are and then renames the
+folder to coadd_final. Both ways give the same I files as --stokes IV (the default: all five). A cell that got a master dewarp
+in between is REFUSED for V: V needs the same displacement field.
+
 A missing or repeated number, a mixed or draft version (--draft-ok: trial files), an input that already has the number, an
 output that exists, a file that fails its content test or the header validation: REFUSED. A cell is written into
-<dst>/<cell>/coadd_unchecked, which becomes coadd_final when its content test has passed.
-usage: coadd_numbers.py <src> <dst> <LST> --numbers <csv> --leakage <csv> [--scopes 18MHz ... Full] [--draft-ok]
+<dst>/<cell>/coadd_unchecked, which becomes coadd_final (Stokes I alone: coadd_stokes_i) when its content test has passed.
+usage: coadd_numbers.py <src> <dst> <LST> --numbers <csv> [--leakage <csv>] [--stokes IV|I|V]
+       [--scopes 18MHz ... Full] [--draft-ok]
 """
 import argparse
 import csv
@@ -46,7 +53,8 @@ I_IMAGES = ('I_deep_Taper_R0', 'I_deep_Taper_R075', 'I_deep_NoTaper_R0', 'I_deep
 V_IMAGE, V_PARENT = 'V_deep_Taper_R0', 'I_deep_Taper_R0'
 BANDS = ('Red', 'Green', 'Blue')
 FLUX_VERSION = 'fluxcorr-v3-20261229'       # SHSCALE x FLUXCORR x HRSCALE; FLUXVER of every file made here
-NEW, DONE = 'coadd_unchecked', 'coadd_final'
+NEW, DONE, I_ONLY = 'coadd_unchecked', 'coadd_final', 'coadd_stokes_i'
+IMAGES = {'IV': I_IMAGES + (V_IMAGE,), 'I': I_IMAGES, 'V': (V_IMAGE,)}
 RMAX_TEST = 0.9                             # the wideband test reads pixels nearer to the field center than this (sine)
 
 
@@ -114,18 +122,36 @@ def _read(path):
     return hdr, data
 
 
+def _folder(dst, cell, v):
+    """The folder of a finished member of the new version: coadd_final, or for a Stokes I image coadd_stokes_i while V is missing."""
+    f = f'{dst}/{cell}/{DONE}'
+    return f'{dst}/{cell}/{I_ONLY}' if v != V_IMAGE and not os.path.isdir(f) else f
+
+
+def _number_of(dst, cell, scope, version):
+    """(number, error) in the finished Stokes I images of a cell that gets its V image; made with another table, or dewarped
+    after they were made (V would need the same displacement field): REFUSED."""
+    if not os.path.isdir(f'{dst}/{cell}/{I_ONLY}') or os.path.exists(f'{dst}/{cell}/{DONE}'):
+        raise RuntimeError(f'{dst}/{cell}: no cell with Stokes I alone to add V to; REFUSING')
+    hs = [fits.getheader(f'{dst}/{cell}/{I_ONLY}/{v}_{scope}.fits') for v in I_IMAGES]
+    if {(h[CARD], h[CARD_ERR], h[CARD_VER]) for h in hs} != {(hs[0][CARD], hs[0][CARD_ERR], version[:60])}:
+        raise RuntimeError(f'{dst}/{cell}: its Stokes I images carry {hs[0][CARD_VER]}, not one number of {version}; REFUSING')
+    return hs[0][CARD], hs[0][CARD_ERR], hs[0]
+
+
 def _write_cell(folder, scope, images, number, err, version, note):
     """The new files of one cell from ``images`` = {image: (new pixels, installed header, installed pixels)}: the header (standard,
     stamped) gets the number, FLUXVER and the noise cards of the new pixels, and is validated after writing."""
-    if os.path.exists(folder) or os.path.exists(f'{os.path.dirname(folder)}/{DONE}'):
-        raise RuntimeError(f'{os.path.dirname(folder)} exists; REFUSING to overwrite')
+    cell = os.path.dirname(folder)
+    if any(os.path.exists(f'{cell}/{f}') for f in (NEW, DONE) + ((I_ONLY,) if I_IMAGES[0] in images else ())):
+        raise RuntimeError(f'{cell} exists; REFUSING to overwrite')
     os.makedirs(folder)
     ratio = {v: central_rms_jy(np.squeeze(d)) / central_rms_jy(np.squeeze(o)) for v, (d, _h, o) in images.items()}
     out = []
     for v, (d, hdr, _o) in images.items():
-        for card, k in (('THERMNOI', V_IMAGE), ('IMGRMS', v)):
+        for card, k in (('THERMNOI', ratio[v] if v == V_IMAGE else float(number)), ('IMGRMS', ratio[v])):
             if hdr.get(card) is not None:
-                hdr[card] = (round(float(hdr[card]) * ratio[k], 9), hdr.comments[card])
+                hdr[card] = (round(float(hdr[card]) * k, 9), hdr.comments[card])
         hdr['FLUXVER'] = (f"{FLUX_VERSION} = {str(hdr.get('FLUXVER', '')).split(' ')[0]} x {CARD}", 'flux scale in the pixels')
         hdr[CARD] = (round(float(number), 6), 'number of this LST hour and band, in the pixels')
         hdr[CARD_ERR] = (round(float(err), 6), f'random error of {CARD}')
@@ -154,15 +180,19 @@ def _bright_ratio(new, old, h):
     return b[k] / a[k]
 
 
-def new_subband(src, dst, lst, band, numbers, version, leakage, leak_version):
-    """The five plain images of one subband cell; returns the files written."""
+def new_subband(src, dst, lst, band, numbers, version, leakage, leak_version, stokes='IV'):
+    """The plain images of one subband cell; returns the files written."""
     cell, images = f'{lst}_{band}', {}
     n, e = numbers[(lst, band)]
-    for v in I_IMAGES + (V_IMAGE,):
+    if stokes == 'V':
+        have, _e, h = _number_of(dst, cell, band, version)
+        if abs(have / n - 1) > 1e-5 or bool(h.get('MDWARP')) != bool(fits.getheader(f'{src}/{cell}/{DONE}/{V_PARENT}_{band}.fits').get('MDWARP')):
+            raise RuntimeError(f'{cell}: its Stokes I images have another number ({have}) or a dewarp of their own; REFUSING')
+    for v in IMAGES[stokes]:
         hdr, old = _read(f'{src}/{cell}/{DONE}/{v}_{band}.fits')
         d = old
         if v == V_IMAGE and band in leakage:
-            i = images[V_PARENT][2]
+            i = images[V_PARENT][2] if V_PARENT in images else _read(f'{src}/{cell}/{DONE}/{V_PARENT}_{band}.fits')[1]
             if np.squeeze(i).shape != np.squeeze(d).shape:
                 raise RuntimeError(f'{cell}: V and its Stokes I image differ in shape; REFUSING')
             d = d - (leakage_map(hdr, np.squeeze(d).shape, *leakage[band]) * np.squeeze(i)).reshape(d.shape)
@@ -182,14 +212,18 @@ def wideband_members(src, dst, lst, scope, v):
         raise RuntimeError(f'{lst} {scope} {v}: a member without weight {members}; REFUSING')
     subs = [s for b in (BANDS if scope == 'Full' else (scope,)) for s in sub[b]]
     w = np.array([weights[s] for s in subs])
-    return [f'{dst}/{lst}_{m}/{DONE}/{v}_{m}.fits' for m in members], list(members.values()), subs, w / w.sum()
+    return [f"{_folder(dst, f'{lst}_{m}', v)}/{v}_{m}.fits" for m in members], list(members.values()), subs, w / w.sum()
 
 
-def new_wideband(src, dst, lst, scope, numbers, version, leakage, leak_version, work):
-    """The five plain images of one wideband cell from the NEW images of its members."""
+def new_wideband(src, dst, lst, scope, numbers, version, leakage, leak_version, work, stokes='IV'):
+    """The plain images of one wideband cell from the NEW images of its members."""
     from exopipe.phase2.phase2_science_agg import _stack_images
     cell, images = f'{lst}_{scope}', {}
-    for v in I_IMAGES + (V_IMAGE,):
+    if stokes == 'V':
+        have, have_e, h = _number_of(dst, cell, scope, version)
+        if h.get('MDWARP'):
+            raise RuntimeError(f'{cell}: its Stokes I images have a dewarp of their own; REFUSING')
+    for v in IMAGES[stokes]:
         hdr, old = _read(f'{src}/{cell}/{DONE}/{v}_{scope}.fits')
         files, mw, subs, w = wideband_members(src, dst, lst, scope, v)
         lost = [os.path.basename(f) for f in files if not os.path.exists(f)]
@@ -217,6 +251,9 @@ def new_wideband(src, dst, lst, scope, numbers, version, leakage, leak_version, 
             hdr['LEAKVER'] = (leak_version[:60], 'I to V leakage map taken out, V - L x I')
             hdr['HISTORY'] = f'I to V leakage map taken out of {len(taken)} of {len(subs)} subbands: ' + ' '.join(taken)
         images[v] = (d.reshape(old.shape), hdr, old)
+    if stokes == 'V':
+        return _write_cell(f'{dst}/{cell}/{NEW}', scope, images, have, have_e, version, f'{CARD}: that of the Stokes I images of this '
+                           f'cell; V made from the V images of its {len(files)} corrected members')
     q = _bright_ratio(*(images['I_deep_Taper_R075'][k] for k in (0, 2, 1)))
     if q.size < 30:
         raise RuntimeError(f'{cell}: {q.size} bright pixels, the level cannot be measured; REFUSING')
@@ -236,7 +273,7 @@ def _on_grid(d, h, h1, shape):
     return map_coordinates(d, [yy, xx], order=1, mode='constant', cval=np.nan)
 
 
-def content_test(src, dst, lst, scope, numbers, leakage):
+def content_test(src, dst, lst, scope, numbers, leakage, stokes='IV'):
     """Reads the files back; a difference REFUSES. Subband: new = number x (installed - L x I) in every pixel, same NaN pixels
     (widebands: on the sky).
     Wideband: new = weighted mean of its new members, calculated here without the stacking code, within RMAX_TEST of the field
@@ -244,7 +281,7 @@ def content_test(src, dst, lst, scope, numbers, leakage):
     (median, scatter, pixels) of bright new / installed / HRSCALE} for the report."""
     res = {}
     rd = lambda p: (fits.getheader(p), np.squeeze(fits.getdata(p, memmap=False)).astype(np.float64))
-    for v in I_IMAGES + (V_IMAGE,):
+    for v in IMAGES[stokes]:
         name = f'{lst}_{scope}/{NEW}/{v}_{scope}.fits'
         (h0, a), (h1, b) = rd(f'{src}/{lst}_{scope}/{DONE}/{v}_{scope}.fits'), rd(f'{dst}/{name}')
         sine = _center_sine(h1, b.shape)
@@ -279,30 +316,39 @@ def main(argv=None):
     p.add_argument('dst')
     p.add_argument('lst')
     p.add_argument('--numbers', required=True)
-    p.add_argument('--leakage', required=True)
+    p.add_argument('--leakage', help='needed for V')
     p.add_argument('--work', required=True, help='node-local scratch folder')
     p.add_argument('--scopes', nargs='*', default=list(cfg.ALL_SUBBANDS) + list(BANDS) + ['Full'])
+    p.add_argument('--stokes', choices=sorted(IMAGES), default='IV', help='I: without V, not a finished cell; V: added to such cells')
     p.add_argument('--draft-ok', action='store_true', help='accept tables whose version says draft: trial files only')
     a = p.parse_args(argv)
     if os.path.realpath(a.src) == os.path.realpath(a.dst) or os.path.realpath(a.dst).startswith(os.path.realpath(a.src) + '/'):
         raise RuntimeError('the new version needs a root of its own; REFUSING')
     numbers, version = read_numbers(a.numbers, a.draft_ok)
-    leakage, leak_version = read_leakage(a.leakage, a.draft_ok)
+    if a.stokes != 'I' and not a.leakage:
+        raise RuntimeError('Stokes V needs --leakage (a table without bands: no band is corrected); REFUSING')
+    leakage, leak_version = read_leakage(a.leakage, a.draft_ok) if a.stokes != 'I' else ({}, '')
     lost = [b for b in cfg.ALL_SUBBANDS if (a.lst, b) not in numbers]
     if lost or set(leakage) - set(cfg.ALL_SUBBANDS):
         raise RuntimeError(f'{a.lst}: no number for {lost}, or a leakage map for an unknown band; REFUSING')
-    print(f'{a.lst}: numbers {version}; leakage map {leak_version} taken out in {sorted(leakage) or "no band"}', flush=True)
+    print(f'{a.lst}: Stokes {a.stokes}; numbers {version}' + ('' if a.stokes == 'I' else f'; leakage map {leak_version} taken out in {sorted(leakage) or "no band"}'), flush=True)
     for s in a.scopes:
         nights = f'{a.src}/{a.lst}_{s}/{DONE}/weights.csv'
         if not os.path.exists(nights):
             raise RuntimeError(f'{nights} is missing; REFUSING')
         if s in cfg.ALL_SUBBANDS:
-            new_subband(a.src, a.dst, a.lst, s, numbers, version, leakage, leak_version)
+            new_subband(a.src, a.dst, a.lst, s, numbers, version, leakage, leak_version, a.stokes)
         else:
-            new_wideband(a.src, a.dst, a.lst, s, numbers, version, leakage, leak_version, a.work)
-        r = content_test(a.src, a.dst, a.lst, s, numbers, leakage)
-        shutil.copyfile(nights, f'{a.dst}/{a.lst}_{s}/{NEW}/weights.csv')
-        os.rename(f'{a.dst}/{a.lst}_{s}/{NEW}', f'{a.dst}/{a.lst}_{s}/{DONE}')
+            new_wideband(a.src, a.dst, a.lst, s, numbers, version, leakage, leak_version, a.work, a.stokes)
+        r = content_test(a.src, a.dst, a.lst, s, numbers, leakage, a.stokes)
+        cell = f'{a.dst}/{a.lst}_{s}'
+        if a.stokes == 'V':
+            os.rename(f'{cell}/{NEW}/{V_IMAGE}_{s}.fits', f'{cell}/{I_ONLY}/{V_IMAGE}_{s}.fits')
+            os.rmdir(f'{cell}/{NEW}')
+            os.rename(f'{cell}/{I_ONLY}', f'{cell}/{DONE}')
+        else:
+            shutil.copyfile(nights, f'{cell}/{NEW}/weights.csv')
+            os.rename(f'{cell}/{NEW}', f'{cell}/{I_ONLY if a.stokes == "I" else DONE}')
         print(f'{a.lst} {s}: written, read back, pixels as they should be; bright pixels new / installed / {CARD}: '
               + '; '.join(f'{v} ' + (f'{q[0]:.4f} (scatter {q[1]:.4f}, {q[2]} pixels)' if q else 'none') for v, q in r.items()), flush=True)
     return 0
