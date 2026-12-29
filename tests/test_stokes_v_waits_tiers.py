@@ -11,7 +11,9 @@ without a waiting Stokes V:
   4. the 10-minute search: the Stokes V unit waits and touches nothing; released, it needs a Stokes V residual of every window; one
      night through the tree, the search and its catalog, subband and wideband: Stokes I runs, Stokes V is recorded as waiting
   5. the catalog: a waiting search is not a missing one; the short-tier decision on a deep refusal gives no verdict on it (not ABSENT)
-  6. the one-hour tier: admissions.csv, the search unit, the wideband members, the later Stokes V columns, the reference copy
+  6. the one-hour tier: admissions.csv, the search unit, the wideband members, the later Stokes V columns, the reference copy; the
+     admit stage itself on a small cell (a night waits for the V Master and for the provisional one; its V comes later, in its own row;
+     a V image or Master whose calibration cannot be read refuses Stokes V alone); the co-adds of nights of two calibrations
 
 Run standalone:  python tests/test_stokes_v_waits_tiers.py [test name ...]
 """
@@ -100,6 +102,29 @@ def test_the_refine_aligns_stokes_i_and_later_stokes_v():
         assert sorted(now) == sorted(ref) and all(np.array_equal(now[p], ref[p], equal_nan=True) for p in ref)
         r = s.run()                                                                   # a retry: every unit stands
         assert set(got(r.units).values()) == {'skipped-valid'} and len(r.units) == 4, why(r.units)
+
+
+def test_the_refines_content_test_owes_no_waiting_stokes_v():
+    """flow.tests.sublst_model: what the x2 residuals of a subband must hold. Without a note, and once released, both Stokes."""
+    from exopipe.phase3.lib.flow import tests as FTESTS
+    d, lst, sb, night = tempfile.mkdtemp(prefix='v_waits_model_'), '04h', '41MHz', '2026-12-20'
+    try:
+        nights = ['2025-01-01', '2025-01-02', '2025-01-03', night]
+        for n in nights:
+            for S in 'IV':
+                p = os.path.join(d, lst, f'{lst}_{n}', sb, S, f'sublst_{lst}_{n}_{sb}_{S}_w0.fits')
+                os.makedirs(os.path.dirname(p))
+                fits.writeto(p, np.zeros((3, 3), np.float32))
+        with WB.Patch((FTESTS, '_weights', lambda *a: ({n: float(n != night) for n in nights}, 'w'))):
+            for state, owed in ((None, 'IV'), (VS.WAITING, 'I'), (VS.RELEASED, 'IV')):
+                if state:
+                    note(d, lst, night, state)
+                want = {(S, 0, n) for S in 'IV' for n in nights if n != night or S in owed}
+                got_ = FTESTS.sublst_model(lst, sb, stack_root=os.path.join(d, lst), refresh=True)['expected']
+                assert got_ == want, (state, got_ ^ want)
+    finally:
+        FTESTS._MODEL_CACHE.clear()
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # =====================================================================================================================
@@ -193,20 +218,26 @@ def test_the_wideband_group_of_stokes_i_and_later_of_stokes_v():
 # 3. the tree
 # =====================================================================================================================
 
+def v_stack(t, k):
+    """An (empty) Stokes V stack of the new night in window ``k``."""
+    p = os.path.join(t.root, TR.LST, f'{TR.LST}_{TR.NEW}', TR.SB, 'V', f'sublst_{TR.LST}_{TR.NEW}_{TR.SB}_V_w{k}.fits')
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, 'w').close()
+
+
 def test_the_tree_presents_stokes_i_and_later_stokes_v():
     with TR.Tree() as t:                                                              # not waiting: T-3 as before
         for k in t.new_windows:
             os.remove(t.resid(TR.NEW, 'V', k))
+            v_stack(t, k)                                                             # (its V stacks are there, no residual of them)
+        t.write_log()
         TR.refused(t, 'T-3')
     with TR.Tree() as t:
         v = {t.resid(TR.NEW, 'V', k): open(t.resid(TR.NEW, 'V', k), 'rb').read() for k in t.new_windows}
         [os.remove(p) for p in v]
         note(t.root, TR.LST, TR.NEW, VS.WAITING)
         TR.refused(t, 'T-3')                                                          # no V stack: nothing to make Stokes V from
-        for k in t.new_windows:
-            p = os.path.join(t.root, TR.LST, f'{TR.LST}_{TR.NEW}', TR.SB, 'V', f'sublst_{TR.LST}_{TR.NEW}_{TR.SB}_V_w{k}.fits')
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            open(p, 'w').close()
+        [v_stack(t, k) for k in t.new_windows]
         t.write_log()                                                                 # (the refine after the stacks: S-G8)
         r, _ = t.run()
         u = TR.unit(r)
@@ -299,9 +330,7 @@ def test_a_night_whose_stokes_v_waits_is_searched_and_cataloged_in_stokes_i():
             [os.remove(t.resid(TR.NEW, 'V', k)) for k in t.new_windows]
             note(t.root, TR.LST, TR.NEW, VS.WAITING)
             for k in t.new_windows if band != 'Red' else ():
-                p = os.path.join(t.root, TR.LST, f'{TR.LST}_{TR.NEW}', band, 'V', f'sublst_{TR.LST}_{TR.NEW}_{band}_V_w{k}.fits')
-                os.makedirs(os.path.dirname(p), exist_ok=True)
-                open(p, 'w').close()
+                v_stack(t, k)
             for sb in CFG.instrument.ALL_SUBBANDS if band == 'Red' else (band,):      # the refine of every member
                 with WB.Patch((TR, 'SB', sb)):
                     t.write_log()
@@ -485,8 +514,14 @@ def test_the_admission_of_a_waiting_night():
             assert 'no row of' in str(e)
         else:
             raise AssertionError('Stokes V of a night without a row was written')
-        # an unreadable image or Master refuses
+        # an unreadable image or Master refuses; such a night is not owed, and holds up no other
         t.image(t.imgs[a], NEW)
+        AS.write_admissions(t.cd, [dict(rows[a], v_products=wait)], v_only=True)
+        assert AS.v_owed(t.cd, '41MHz') == [a]
+        good = open(t.m_v, 'rb').read()
+        open(t.m_v, 'wb').write(good[:1000])
+        assert AS.v_owed(t.cd, '41MHz') == []
+        open(t.m_v, 'wb').write(good)
         with fits.open(t.imgs[a], mode='update') as h:
             h[0].header['XYCURVE'] = 5
         try:
@@ -495,6 +530,246 @@ def test_the_admission_of_a_waiting_night():
             assert 'V-STATE' in str(e) and t.imgs[a] in str(e)
         else:
             raise AssertionError('an unreadable card was read as a state')
+        assert AS.v_owed(t.cd, '41MHz') == []
+
+
+def rows_of(cd):
+    with open(os.path.join(cd, 'coadd_final', 'admissions.csv'), newline='') as f:
+        rows = list(csv.DictReader(f))
+    assert len({r['date'] for r in rows}) == len(rows), rows                          # one row a night
+    return {r['date']: r for r in rows}
+
+
+@contextlib.contextmanager
+def admit_cell(nights, master=VS.FIXED, prov=VS.FIXED):
+    """admit_stages.admit_stage on a cell of its own with the night images of ``nights`` {date: State}. The stage, its Stokes V rules, the
+    finders, the products and admissions.csv are the production's; the measurements of the co-add module are stand-ins (the night's
+    stage-2 value is its mean minus that of the provisional Master)."""
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.masters import (admit as A, admit_stages as AS, build_stats as BS, coadd as CO, deep_stages as DS,
+                                            flux_correction as FC, input_resolver as IR, shflux as SH)
+    root = tempfile.mkdtemp(prefix='v_waits_admit_')
+    cell_, sc = '04h_41MHz', '41MHz'
+    cd, out = os.path.join(root, cell_), os.path.join(root, 'out')
+    W = os.path.join(cd, A.ADMIT_DIR)
+    grid = dict(CTYPE1='RA---SIN', CTYPE2='DEC--SIN', CRVAL1=10.0, CRVAL2=40.0, CDELT1=-0.1, CDELT2=0.1, CRPIX1=3.0, CRPIX2=3.0)
+    val = {}
+
+    def image(p, state, x, **cards):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        fits.writeto(p, np.full((5, 5), x, np.float32), fits.Header(dict(grid, BUNIT='Jy/beam', **cards)), overwrite=True)
+        VS.stamp(p, state)
+        return p
+
+    def write(p, d, h=None):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        fits.writeto(p, d.astype(np.float32), h if h is not None else fits.Header(grid), overwrite=True)
+        return True
+    try:
+        m = {v: os.path.join(cd, 'coadd_final', f'{v}_{sc}.fits') for v in ('I_deep_Taper_R075', 'V_deep_Taper_R0')}
+        m_i, m_v = m['I_deep_Taper_R075'], m['V_deep_Taper_R0']
+        prov_v = os.path.join(cd, 'coadd_provisional', f'V_deep_Taper_R0_{sc}.fits')
+        image(m_i, VS.FIXED, 1.0, CONSTDIG='a' * 16)
+        image(m_v, master, 1.0, CONSTDIG='b' * 16)
+        image(prov_v, prov, 2.0)
+        image(prov_v.replace('V_deep_Taper_R0', 'I_deep_Taper_R075'), VS.FIXED, 2.0)
+        open(os.path.join(cd, 'coadd_final', BS.FILE), 'w').write('{}')
+        sci, img, v = {}, {}, {}
+        for i, (d, state) in enumerate(sorted(nights.items())):
+            sci[d] = os.path.join(root, 'phase2', '04h', d, 'Science_1')
+            img[d] = image(os.path.join(sci[d], sc, 'I', 'deep', f'{sc}-I-Taper-3600s-Robust-0.75-image_dewarped.fits'), VS.FIXED, 5.0)
+            v[d] = image(os.path.join(sci[d], sc, 'V', 'deep', f'{sc}-V-Taper-3600s-Robust-0-image_dewarped.fits'), state, 7.0 + i)
+            for sub_, f in (('prep', f'{d}_scaled.fits'), ('flow', f'{d}_scaled_flow.npy')):
+                os.makedirs(os.path.join(W, sub_), exist_ok=True)
+                open(os.path.join(W, sub_, f), 'w').close()
+
+        class Co:
+            THERMNOI_RECORD, CAUGHT, EpochHeaderRefusal = [], None, CO.EpochHeaderRefusal
+            load_image, _constituent_dates = staticmethod(CO.load_image), staticmethod(CO._constituent_dates)
+            find_stokes_v_deep_image = staticmethod(IR.find_stokes_v_deep_image)
+            _flow_freshness = staticmethod(lambda *a: [])
+            _product_mapping = beam_gate_image = epoch_standard_header = staticmethod(lambda *a, **k: None)
+            measure_scale2 = staticmethod(lambda *a: ([1.0, 0.0, 0.0], 20))
+            _epoch_content_arrays = staticmethod(lambda *a: (True, '', 1.0, 20))
+            compute_residual_rms = staticmethod(lambda x, ref, mask, margin_frac: float(np.mean(x - ref)))
+
+            @staticmethod
+            def final_night(d, sd, im, fref, w, prep, *a):
+                p = os.path.join(prep, f'{d}_I.fits')
+                write(p, CO.load_image(im)[0])
+                return dict(i_out=p, gate=dict(verdict='pass'), qa3_in=True, params=dict(
+                    flow=None, scale_map=None, regrid=None, qa3_scale=1.0, qa3_window='inside', qa3_rms=1.0))
+
+            @staticmethod
+            def process_variant_image(src, flow, scale, hdr, shape, dest, mapping):
+                return write(dest, CO.load_image(src)[0])
+
+            @staticmethod
+            def subtract_night(d, sd, im, i_out, v_out, c, n, med, ref, fin_v, wcs, mask, bp, hdr, shape, native, fl, fs, first_scale):
+                for S, p, r in (('I', i_out, ref), ('V', v_out, fin_v)):
+                    if os.path.exists(p):
+                        x = CO.load_image(p)[0]
+                        for kind, y in (('epoch', x), ('sub', x - r), ('clean', x - r)):
+                            write(os.path.join(native, f'{d}_{S}_{kind}_{fl}.fits'), y)
+        ref = dict(data=np.ones((5, 5)), wcs=None, beam_pix=3.0, horizon_mask=np.zeros((5, 5), bool), tmpl_hdr=fits.Header(grid),
+                   target_shape=(5, 5))
+        ents = [dict(stokes=S, path=p, constdig=x * 16) for S, p, x in (('I', m_i, 'a'), ('V', m_v, 'b'))]
+        flows = [dict(path=os.path.join(W, 'flow', f'{d}_scaled_flow.npy'), **{'class': 'flow'}) for d in nights]
+        rule = dict(OUTLIER_SIGMA=4.0, LOW_OUTLIER_SIGMA=4.0, BEAM_GATE_RATIO=2.0)
+
+        def go(*dates):
+            """({'<date>_<Stokes>': {(gate, reason)} of its refused products}, the unit) of the stage over ``dates``."""
+            todo = [(d, sci[d], img[d]) for d in dates]
+            prep = dict(run_id='p', meta=dict(admit=dict(dates=[dict(date=d, align_img=img[d]) for d in dates])))
+            run = record.Run('masters', ['t'], out, CFG)
+            with WB.Patch((AS, 'cell_tree', lambda *a: cd), (DS, 'inplace', lambda o: ({'coadd': Co}, None)),
+                          (AS, 'population_problem', lambda *a: None), (A, 'installed_reference', lambda *a, **k: ents),
+                          (AS, 'admit_inputs', lambda *a, **k: (todo, [], prep, dict(run_id='f', outputs=flows))),
+                          (AS, 'admit_gates', lambda *a, **k: (dict(I=m_i, V=m_v), 1.0, 'test', 1.0, None)),
+                          (DS, 'scale_row', lambda *a: None), (FC, 'load_table', lambda *a: None), (AS, 'reference_dict', lambda *a: ref),
+                          (BS, 'read', lambda c: dict(stage2=dict(I={}, V={}), beam_gate={})), (BS, 'settings_in_force', lambda *a: rule),
+                          (SH, 'bake', lambda x, h, *a: (x, h)), (validate, 'run', lambda *a, **k: [])):
+                AS.admit_stage(cell_, types.SimpleNamespace(deep_installed_root=root), run, out, {})
+            u, refused = run.units[-1], collections.defaultdict(set)
+            for x in u.refused_items:
+                refused[os.path.basename(x['path'])[:12]].add((x['gate'], x['reason']))
+            return dict(refused), u
+
+        def products(d):
+            return {f[11:-len(f'_{sc}.fits')]: open(os.path.join(cd, 'subtracted', f), 'rb').read()
+                    for f in sorted(os.listdir(os.path.join(cd, 'subtracted'))) if f.startswith(d)}
+        yield types.SimpleNamespace(cd=cd, sc=sc, m_i=m_i, m_v=m_v, prov_v=prov_v, v=v, image=image, go=go, products=products,
+                                    owed=lambda: AS.v_owed(cd, sc))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+I3, V3 = ['I_clean', 'I_epoch', 'I_sub'], ['V_clean', 'V_epoch', 'V_sub']
+OLDN, A1, A2 = '2025-10-14', '2026-12-20', '2026-12-21'
+
+
+def test_the_admit_stage_makes_stokes_i_and_later_stokes_v():
+    from exopipe.phase3.lib.masters import admit_stages as AS
+    with admit_cell({OLDN: VS.FIXED, A1: NEW, A2: NEW}) as t:
+        refused_, u = t.go(OLDN, A1)
+        assert u.status == 'done' and not refused_, (u.status, u.reason, refused_)
+        assert sorted(t.products(OLDN)) == I3 + V3 and sorted(t.products(A1)) == I3, sorted(t.products(A1))
+        one = rows_of(t.cd)
+        assert one[OLDN]['v_products'] == 'admitted' and float(one[OLDN]['stage2_v_rms_mjy']) == 5000.0, one[OLDN]
+        assert VS.is_waiting(one[A1]['v_products']) and t.m_v in one[A1]['v_products'], one[A1]
+        assert (one[A1]['verdict'], one[A1]['stage2_v_rms_mjy'], one[A1]['v_image']) == ('admitted', '', t.v[A1])
+        # a V Master of the new nights beside the provisional one of before: the night's stage-2 value would be against that one
+        t.image(t.m_v, NEW, 3.0, CONSTDIG='c' * 16)
+        assert t.owed() == []
+        refused_, u = t.go(A2)
+        two = rows_of(t.cd)
+        assert VS.is_waiting(two[A2]['v_products']) and t.prov_v in two[A2]['v_products'] and not refused_, two[A2]
+        assert two[A2]['stage2_v_rms_mjy'] == '' and sorted(t.products(A2)) == I3
+        # both are of the new nights: Stokes V alone, in the night's own row
+        t.image(t.prov_v, NEW, 4.0)
+        assert t.owed() == [A1, A2]
+        i_was = t.products(A1)
+        refused_, u = t.go(A1)
+        now, made = rows_of(t.cd), t.products(A1)
+        assert u.status == 'done' and not refused_ and sorted(made) == I3 + V3, (u.status, u.reason, refused_)
+        assert {k: made[k] for k in I3} == i_was and list(now) == list(two), list(now)
+        assert (now[OLDN], now[A2]) == (two[OLDN], two[A2])
+        assert {k: x for k, x in now[A1].items() if k not in AS.V_COLS} == {k: x for k, x in two[A1].items() if k not in AS.V_COLS}
+        assert now[A1]['v_products'] == 'admitted' and float(now[A1]['stage2_v_rms_mjy']) == 4000.0, now[A1]        # 8 - 4 Jy/beam
+        assert t.owed() == [A2]
+
+
+def test_an_unreadable_stokes_v_image_or_master_refuses_stokes_v_alone():
+    def spoil(p, how):
+        raw = open(p, 'rb').read()
+        if how == 'card':
+            with fits.open(p, mode='update', memmap=False) as h:
+                h[0].header['XYCURVE'] = 5
+        else:
+            open(p, 'wb').write({'empty': b'', 'garbage': bytes(5760), 'cut': raw[:1000]}[how])
+    for how in ('empty', 'garbage', 'cut', 'card'):
+        with admit_cell({OLDN: VS.FIXED, A1: VS.FIXED}) as t:
+            spoil(t.v[A1], how)
+            refused_, u = t.go(OLDN, A1)
+            rows = rows_of(t.cd)
+            assert u.status == 'done' and sorted(t.products(OLDN)) == I3 + V3 and sorted(t.products(A1)) == I3, (how, u.status, u.reason)
+            said = rows[A1]['v_products']
+            assert rows[A1]['verdict'] == 'admitted' and said.startswith('refused (B-03 same-state): V-STATE: ' + t.v[A1]), (how, said)
+            assert list(refused_) == [A1 + '_V'] and {g for g, _r in refused_[A1 + '_V']} == {'admit.v_same_state'}, (how, refused_)
+    for which in ('m_v', 'prov_v'):                                                    # a V Master: every night's Stokes V, no Stokes I
+        with admit_cell({OLDN: VS.FIXED}) as t:
+            spoil(getattr(t, which), 'card')
+            refused_, u = t.go(OLDN)
+            row = rows_of(t.cd)[OLDN]
+            assert u.status == 'done' and sorted(t.products(OLDN)) == I3 and list(refused_) == [OLDN + '_V'], (which, u.status, u.reason)
+            assert row['verdict'] == 'admitted' and getattr(t, which) in row['v_products'] and 'V-STATE' in row['v_products'], row
+
+
+def test_a_one_hour_co_add_of_two_calibrations_refuses():
+    """The final co-add's own statements (coadd.run_final_lst_freq, its Stokes V part) and the whole provisional one, on small images."""
+    import ast
+    import textwrap
+    from exopipe.phase3.lib.masters import coadd as CO, membership as MB
+    d = tempfile.mkdtemp(prefix='v_waits_coadd_')
+    leak = VS.State('fixed', 'corrected', 'none')                                     # (the finders tell the curves apart, not the tables)
+    nights = ['2027-01-01', '2027-01-02', '2027-01-03']
+    try:
+        hdr = fits.Header([('BMAJ', 0.2), ('BMIN', 0.2), ('BPA', 0.0), ('CDELT1', -0.1), ('CDELT2', 0.1), ('CTYPE1', 'RA---SIN'),
+                           ('CTYPE2', 'DEC--SIN'), ('CRPIX1', 3.0), ('CRPIX2', 3.0), ('CRVAL1', 10.0), ('CRVAL2', 40.0)])
+
+        def image(name, state):
+            p = os.path.join(d, name)
+            fits.writeto(p, np.random.RandomState(1).normal(1, 1, (20, 20)).astype(np.float32), hdr, overwrite=True)
+            VS.stamp(p, state)
+            return p
+
+        def aligned(src, flow, scale, tmpl, shape, dest, *a):
+            fits.writeto(dest, fits.getdata(src), hdr, overwrite=True)                # as process_variant_image: the template's header
+            return True
+
+        def final(work):
+            src = open(CO.__file__).read()
+            fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == 'run_final_lst_freq')
+            text = '\n'.join(src.splitlines()[fn.lineno - 1:fn.end_lineno])
+            block = text[text.index('    # Also create V co-add\n'):text.index('    # ── weights + third-stage QA record')]
+            ns = dict(vars(CO), dates=[(n, n, None) for n in nights], freq_str='41', prep_dir=work, final_dir=work, lst='04h', fl='41MHz',
+                      date_params={n: dict(flow=None, scale_map=None, regrid=None, weight=1.0) for n in nights}, tmpl_hdr=hdr,
+                      target_shape=(20, 20), good_dates_deep=set(nights), _span_sources={}, stamp_master_span=lambda *a, **k: None,
+                      process_variant_image=aligned, _product_mapping=lambda *a: None, find_stokes_v_deep_image=lambda sd, f: v[sd])
+            exec(textwrap.dedent(block), ns)
+            return ns['final_v_path']
+
+        def provisional(work):
+            cell_ = os.path.join(work, '04h_41MHz')
+            os.makedirs(os.path.join(cell_, 'flow'))
+            dates = [(n, n, i_img) for n in nights]
+            with WB.Patch((CO, '_workdir_base', lambda: work), (CO, '_ensure_reference_fingerprint', lambda *a: None),
+                          (CO, 'discover_dates', lambda *a: dates), (CO, 'admit_night', lambda *a: True),
+                          (CO, '_select_reference', lambda *a: dates[0]), (CO, '_grid_refused_dates', lambda *a: {}),
+                          (CO, '_flow_freshness', lambda *a: []), (CO, '_modal_grid_template', lambda *a: (hdr, (20, 20))),
+                          (CO, 'build_template_header', lambda *a: (hdr, (20, 20))), (CO, '_off_grid', lambda *a: False),
+                          (CO, '_reference_astrom_ok', lambda *a, **k: True), (CO, 'get_midpoint_time', lambda *a: None),
+                          (CO, 'measure_flux_scale', lambda *a: (None, [1.0, 0.0, 0.0], 20)), (CO, '_require_flow', lambda *a: None),
+                          (CO, '_night_flux_dc', lambda *a: (1.0, 1.0)), (CO, 'process_variant_image', aligned),
+                          (CO, '_product_mapping', lambda *a: None), (CO, 'find_stokes_v_deep_image', lambda sd, f: v[sd]),
+                          (CO, 'CUTOVER_DATE', '2020-01-01'), (CO, 'coadd_beam_gate', lambda *a: (set(), None)),
+                          (MB, 'write_verdict', lambda *a: None)):
+                assert CO.run_provisional_lst_freq('04h', '41', set())
+            return os.path.join(cell_, 'coadd_provisional', 'V_deep_Taper_R0_41MHz.fits')
+        i_img = image('I.fits', VS.FIXED)
+        for build in (final, provisional):
+            for i, states in enumerate(([leak] * 3, [VS.FIXED] * 3, [leak, leak, VS.FIXED], [VS.FIXED, leak, leak])):
+                v = {n: image(f'{n}_V.fits', s_) for n, s_ in zip(nights, states)}
+                work = os.path.join(d, f'{build.__name__}{i}')
+                os.makedirs(work)
+                try:
+                    made = build(work)
+                except Refusal as e:
+                    assert len(set(states)) == 2 and 'images of different Stokes V calibration' in str(e), (build.__name__, states, e)
+                else:
+                    assert len(set(states)) == 1 and VS.of_file(made) == states[0], (build.__name__, states)      # its nights' state
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_the_v_reference_copy_follows_the_new_master():
@@ -534,9 +809,10 @@ def test_the_v_reference_copy_follows_the_new_master():
 
 
 def test_the_deep_catalog_of_a_night_without_a_stokes_v_attempt():
-    """The night's V table stands on the all-nights pass's size limits when the night has no V attempt; one with an attempt under
-    other limits refuses as before."""
+    """The night's V table stands on the all-nights pass's size limits when its Stokes V waits (admissions.csv); a night with an attempt
+    under other limits, and one whose attempt is missing for another reason, refuse as before."""
     from exopipe.phase3.lib.catalog import delta_build as DB, grouping_stage as GS, incremental_deep as INC, night_view as NV
+    from exopipe.phase3.lib.masters import admit as A
     from exopipe.phase3.lib.search import size_rule as SZ
     root = tempfile.mkdtemp(prefix='v_waits_delta_')
     try:
@@ -546,7 +822,13 @@ def test_the_deep_catalog_of_a_night_without_a_stokes_v_attempt():
         st = dict(frozen_from=os.path.join(root, 'F'), frozen_records={'V_sb': os.path.join(root, 'rec')}, masters_changed={},
                   size_rule=dict(rule='new'), night='2026-12-20', lst='04h')
 
-        def delta(stokes):
+        def delta(stokes, *v_products):
+            for i, x in enumerate(v_products):
+                p = os.path.join(root, 'deep', f'04h_{41 + 5 * i}MHz', 'coadd_final', A.ADMISSIONS)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, 'w') as f:
+                    f.write('date,verdict,v_products\n2025-10-14,admitted,waiting (another night)\n'
+                            + (f'2026-12-20,admitted,{x}\n' if x else ''))
             with open(os.path.join(root, 'view', NV.MANIFEST), 'w') as f:
                 json.dump(dict(attempts={f'04h_41MHz_{S}': dict(stokes=S) for S in stokes}), f)
             d = types.SimpleNamespace(size_rule=lambda: dict(rule='none'), view_root=os.path.join(root, 'view'), grouping_mode='x',
@@ -554,10 +836,15 @@ def test_the_deep_catalog_of_a_night_without_a_stokes_v_attempt():
             run = record.Run('catalog', ['t'], os.path.join(root, 'out'), CFG)
             with WB.Patch((DB, 'merge', lambda *a: {}), (GS, 'covers', lambda *a: []), (SZ, 'catalog_env', lambda r: {}),
                           (GS, 'builder_env', lambda *a, **k: dict(rule=k['size_rule']['rule'])), (GS, 'builder_runner', lambda: 'b'),
-                          (record.UnitRecord, 'add_input', lambda *a, **k: None)):
+                          (record.UnitRecord, 'add_input', lambda *a, **k: None), (CFG.paths, 'COADD_SB_ROOT', os.path.join(root, 'deep')),
+                          (A, 'admitted_rows', lambda c: {r['date']: r for r in A._rows(os.path.join(c, 'coadd_final', A.ADMISSIONS))})):
                 return INC._delta(run, d, st, run.out_root, 'PROD', 'V_sb', 'table', 'sha', [], [])[0].reason
-        assert 'the builder ran' in delta('I'), delta('I')
-        assert "searched under the size rule 'none'" in delta('IV'), delta('IV')
+        wait = 'waiting (V-WAIT: x)'
+        for v in ((wait, ''), ('', wait), ('refused (B-03 same-state): x', wait)):
+            assert 'the builder ran' in delta('I', *v), (v, delta('I', *v))
+        for stokes, v in (('IV', (wait, wait)), ('I', ('', '')), ('I', ('admitted', '')), ('I', (wait, 'admitted')),
+                          ('I', ('refused (B-03 same-state): x', 'no V image'))):
+            assert "searched under the size rule 'none'" in delta(stokes, *v), (stokes, v, delta(stokes, *v))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

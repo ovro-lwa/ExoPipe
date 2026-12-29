@@ -13,7 +13,6 @@ while paths.PRODUCTION_WRITES is False, so until cutover a stage runs on a copy 
 import os
 import sys
 
-from exopipe.common import xy_curve
 from exopipe.phase3.core import inputs as CI, placement
 from exopipe.phase3.core import v_state as VS
 from exopipe.phase3.core.record import NoInput, Refusal
@@ -57,13 +56,27 @@ def nights(cell, args, co, held=()):
 
 def v_owed(cd, sc, only=None):
     """[night] (of ``only``, None: every one) admitted into the cell's Stokes I Master whose Stokes V waited (core/v_state.py;
-    admissions.csv v_products) and whose V image has the calibration of the V Master installed now: the stage admits its Stokes V alone."""
+    admissions.csv v_products) and whose V image has the calibration of the V Master and of the provisional one (v_provisional) installed
+    now: the stage admits its Stokes V alone. With a V Master or an image that cannot be read none is owed: Stokes I and other nights go on."""
     wait = {d: r for d, r in v_waiting(cd).items() if only is None or d in only}
     m_v = os.path.join(cd, 'coadd_final', f'V_deep_Taper_R0_{sc}.fits')
     if not wait or not os.path.exists(m_v):
         return []
-    now = VS.of_file(m_v)
-    return sorted(d for d, r in wait.items() if VS.of_file(r['v_image']) == now)
+
+    def state(p):
+        try:
+            return VS.of_file(p)
+        except Refusal:
+            return None
+    now = {state(p) for p in (m_v, v_provisional(cd, sc)) if p}
+    return [] if None in now else sorted(d for d, r in wait.items() if {state(r['v_image'])} == now)
+
+
+def v_provisional(cd, sc):
+    """The cell's provisional V Master, or None: a night's stage-2 value (stage2_v_rms_mjy, which the search-tier gate judges) is its
+    residual against this one, so that it must have the night's calibration as the V Master must."""
+    p = os.path.join(cd, 'coadd_provisional', f'V_deep_Taper_R0_{sc}.fits')
+    return p if os.path.exists(p) else None
 
 
 def v_alone(co, m_i, m_v):
@@ -84,13 +97,16 @@ def v_waiting(cd):
     return {d: r for d, r in A.admitted_rows(cd).items() if VS.is_waiting(r.get('v_products'))}
 
 
-def v_wait(v_img, m_v, cell, date, members=()):
-    """The v_products entry of a night whose Stokes V waits, else None: the V Master has another calibration, or holds the night
-    (``members``: v_alone) - its V residual then comes from the batch steps, without the night itself (masters/v_waiting.py)."""
-    a, b = VS.of_file(v_img), VS.of_file(m_v)
+def v_wait(v_img, m_v, cell, date, members=(), prov=None):
+    """The v_products entry of a night whose Stokes V waits, else None: the V Master or the provisional one (``prov``: v_provisional) has
+    another calibration, or the V Master holds the night (``members``: v_alone) - its V residual then comes from the batch steps,
+    without the night itself (masters/v_waiting.py)."""
+    a, b, what = VS.of_file(v_img), VS.of_file(m_v), 'the V Master ' + m_v
+    if a == b and prov:
+        b, what = VS.of_file(prov), 'the provisional V Master ' + prov
     if a == b and date not in members:
         return None
-    why = VS.reason(*cell.split('_', 1), date, a, b, 'the V Master ' + m_v) if a != b else (
+    why = VS.reason(*cell.split('_', 1), date, a, b, what) if a != b else (
         f'{VS.CODE}: LST {cell.replace("_", ", ", 1)}, {date}: Stokes V waits for its residual without the night itself: the night is a '
         f'member of the V Master {m_v} (not of the I Master)')
     return f'{VS.WAITING} ({why})'
@@ -503,9 +519,14 @@ def v_status(co, sd, freq_str):
     """(V image to admit or None, what): the night's V image as the finder in force gives it; when it gives none although
     the night has one (core.inputs.stokes_v_image, the co-add's own choice), the same-state rule refused it - with its
     reason (core.inputs.state_mismatch) - and that refusal is the admission's to record (sixth review). Its X-Y
-    calibration is not judged here: a night of another than the cell's Stokes V co-add waits (v_wait)."""
+    calibration is not judged here: a night of another than the cell's Stokes V co-add waits (v_wait). One whose calibration
+    cannot be read (an empty or cut file, a card that is no name) is refused in Stokes V alone."""
     cand = CI.stokes_v_image(sd, freq_str)
-    with CI.v_nights_of(xy_curve.of_file(cand) if cand else None):
+    try:
+        curve = VS.of_file(cand).curve if cand else None
+    except Refusal as e:
+        return None, f'refused (B-03 same-state): {e}'
+    with CI.v_nights_of(curve):
         v = co.find_stokes_v_deep_image(sd, freq_str)
         if v:
             return v, 'admitted'
@@ -720,7 +741,7 @@ def admit_stage(cell, args, run, out, ran_now):
             bs_sha1 = _sha1(os.path.join(cd, 'coadd_final', BS.FILE))
             ref_md5 = A.master_identity(cd)[1]                         # the master's pixels (its CONSTDIG names its nights only)
             m_i, m_v = (next((e['path'] for e in ents if e['stokes'] == s), None) for s in ('I', 'V'))
-            v_members = v_alone(co, m_i, m_v)
+            v_members, prov_v = v_alone(co, m_i, m_v), v_provisional(cd, sc)
             owed = v_owed(cd, sc, [x[0] for x in todo])
             n_adm = n_ref = 0
             decided = []                                               # the nights given a row by this run (eighth review)
@@ -735,18 +756,17 @@ def admit_stage(cell, args, run, out, ran_now):
                     v_img, v_what = v_status(co, sd, freq_str)
                     if v_img and fin_v is None:
                         v_img, v_what = None, 'no V master in the cell'
-                    late, v_kept, why = d in owed, v_img, None         # late: its Stokes I is admitted, the V products alone
+                    late, v_kept = d in owed, v_img                    # late: its Stokes I is admitted, the V products alone
                     try:
-                        wait = v_wait(v_img, m_v, cell, d, v_members) if v_img else None
-                    except Refusal as e:                               # its V calibration cannot be read: the night, by name
-                        why = str(e)
-                    if why is None and late and (wait or not v_img):
-                        why = wait or f'its Stokes V waited and has no image now ({v_what})'
-                    if why:
+                        wait = v_wait(v_img, m_v, cell, d, v_members, prov_v) if v_img else None
+                    except Refusal as e:                               # a V Master's calibration cannot be read: V alone
+                        v_img, v_what, wait = None, f'refused (B-03 same-state): {e}', None
+                    if late and (wait or not v_img):
                         for k in PRODUCTS:
-                            if k[0] == 'V' or not late:
+                            if k[0] == 'V':
                                 u.plan(dests[k], 'admitted_epoch')
-                                u.refuse_item(dests[k], f'{d}: {why}', gate='admit.v_state')
+                                u.refuse_item(dests[k], f'{d}: ' + (wait or f'its Stokes V waited and has no image to admit now ({v_what})'),
+                                              gate='admit.v_state')
                         continue
                     if v_img and wait:                                 # another calibration than the V Master: Stokes V waits
                         v_img, v_what = None, wait
@@ -1029,17 +1049,16 @@ def plan_admit(cell, args, out, planned):
     sc = cell.split('_', 1)[1]
     has_v = any(e['stokes'] == 'V' and e['data'] is not None for e in ents)
     m_i, m_v = (next((e['path'] for e in ents if e['stokes'] == s), None) for s in ('I', 'V'))
-    v_members = v_alone(co, m_i, m_v)
+    v_members, prov_v = v_alone(co, m_i, m_v), v_provisional(cd, sc)
     owed = v_owed(cd, sc, [x[0] for x in todo])
     for d, sd, _img in todo:
         v_img, v_what = v_status(co, sd, DS._freq(sc))
         if v_img and not has_v:
             v_img, v_what = None, 'no V master in the cell'
         try:
-            wait = v_wait(v_img, m_v, cell, d, v_members) if v_img else None
+            wait = v_wait(v_img, m_v, cell, d, v_members, prov_v) if v_img else None
         except _Ref as e:
-            gates.append(str(e))
-            continue
+            v_img, v_what, wait = None, f'refused (B-03 same-state): {e}', None
         if d in owed and (wait or not v_img):
             gates.append(f'{d}: {wait or v_what}')
             continue

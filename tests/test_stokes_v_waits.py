@@ -13,6 +13,9 @@ calibration are installed. Everything else of the hour runs.
      state has its Stokes I residuals and one waiting unit per subband, named with the LST, subband, date and both states, and the
      note that names the stacks to keep; a retry changes nothing; an unreadable card refuses; one subband still waiting holds the whole
      night; once the V Masters have the state the Stokes V residuals are made, Stokes I stays as it was
+     The one-hour wait of the night holds its 10-minute Stokes V; one night has one calibration; the subtraction itself checks it, too
+  3b. the batch steps: a stack carries the calibration of its cube; nights of two calibrations refuse the V Masters alone, with what is
+     on disk kept, and Stokes I runs; the V Masters of a root of new nights carry their calibration, and release the nights they serve
   4. the chain 'epoch-v': its steps hold the hour's own allowance keys, its 10-minute search takes Stokes V alone
   5. `run waiting` and the item list waiting:<LST>: ready, waiting, member
 
@@ -101,8 +104,15 @@ def test_the_state_of_an_image():
         assert VS.of_file(p) == full
         VS.stamp(p, VS.FIXED)                                    # its header copied from an image of another state
         assert VS.of_file(p) == VS.FIXED and not any(k in fits.getheader(p) for k in VS.CARDS)
-        open(p, 'wb').write(b'not a FITS file')
-        refuses(lambda: VS.of_file(p), 'V-STATE', p)
+        with fits.open(p, mode='update', memmap=False) as h:                          # a header of three blocks, the cards in the last
+            for i in range(80):
+                h[0].header[f'CARD{i}'] = i
+        VS.stamp(p, full)
+        long = open(p, 'rb').read()
+        assert VS.of_file(p) == full and b'XYCURVE' not in long[:5760]
+        for bad in (b'', b'not a FITS file', bytes(5760), raw[:1000], long[:5760]):   # empty, foreign, zeros, a header cut short
+            open(p, 'wb').write(bad)
+            refuses(lambda: VS.of_file(p), 'V-STATE', p)
         refuses(lambda: VS.of_file(p + '.absent'), 'V-STATE')
         # the note: absent is no answer 'waits'; a corrupt one refuses
         assert VS.night_state(d, LST, NIGHT) is None and VS.noted_nights(d, LST) == set()
@@ -206,6 +216,19 @@ def test_the_chain_goes_on_and_says_that_stokes_v_waits():
             assert st['summary'] == 'COMPLETE (2 steps)' and t == 'Phase 3 chain: done (2 steps: 2 done).', (st['summary'], t)
             assert not any('waiting' in s for s in st['steps'])
     assert "entry['waiting'] = r.waiting_of(outcome)" in open(driver.__file__).read()       # the Slurm driver records the same
+
+
+def test_the_raw_data_of_a_waiting_subband_is_not_released():
+    """driver.retention_subbands: a subband whose Stokes V waits has not gone through the pipeline."""
+    from exopipe.phase3.core import driver
+    sbs = tuple(CFG.instrument.ALL_SUBBANDS)
+    units = {sb: {'done': 2} for sb in sbs}
+    units['41MHz'] = {'done': 1, 'waiting': 1}
+    job = {'chain_steps': [['s1', '--epochs', 'E']]}
+    with NB.Patch((CFG.driver, 'RETENTION_EVIDENCE_STEPS', ('s1',))):
+        keep, why = driver.retention_subbands(job, {'epoch': f'{LST}_{NIGHT}', 'outcome': 'done'},
+                                              {'status': 'done', 'steps': [{'status': 'done', 'unit_subbands': units}]})
+    assert why is None and [sb for sb in sbs if sb not in keep] == ['41MHz'], (keep, why)
 
 
 # =====================================================================================================================
@@ -328,6 +351,211 @@ def test_the_later_run_under_the_hours_key_leaves_stokes_i_standing():
                 assert r.exit_code() == record.EXIT_DONE
         finally:
             CFG.allow_key = old
+
+
+def hour_row(t, sb, state, v_products):
+    """The night's row in admissions.csv of the one-hour cell <LST>_<sb>, its V image of ``state`` and the cell's I Master."""
+    from exopipe.phase3.lib.masters import admit as A, admit_stages as AS
+    cd = os.path.join(CFG.paths.COADD_SB_ROOT, f'{LST}_{sb}')
+    os.makedirs(os.path.join(cd, 'coadd_final'), exist_ok=True)
+    v = os.path.join(cd, 'night_V.fits')
+    for p, cards in ((v, []), (A.master_path(cd), [('CONSTDIG', 'a' * 16)])):
+        fits.writeto(p, np.ones((4, 4), np.float32), fits.Header([('BUNIT', 'Jy/beam')] + cards), overwrite=True)
+    VS.stamp(v, state)
+    dig, md5 = A.master_identity(cd)
+    AS.write_admissions(cd, [dict(date=NIGHT, verdict='admitted', v_products=v_products, v_image=v, reference_constdig=dig,
+                                  reference_md5=md5)])
+    return v
+
+
+def test_a_one_hour_wait_holds_the_tenmin_stokes_v():
+    """ONE answer for the night: its one-hour Stokes V waits, its window Masters have its calibration already."""
+    with night_tree(XYCURVE=CURVE) as t:
+        install_masters(t, t.sbs, XYCURVE=CURVE)
+        hour_row(t, SB1, NEW, 'waiting (V-WAIT: the one-hour V Master is the old one)')
+        r, _ = t.run()
+        assert states(r) == {SB1: 'done', SB1 + '_V': 'waiting', SB2: 'done', SB2 + '_V': 'waiting'}, states(r)
+        assert 'the one-hour V Master is the old one' in r.units[1].reason and VS.night_state(t.root, LST, NIGHT) == VS.WAITING
+        os.remove(os.path.join(CFG.paths.COADD_SB_ROOT, f'{LST}_{SB1}', 'coadd_final', 'admissions.csv'))
+        hour_row(t, SB1, NEW, 'admitted')
+        r, _ = t.run(stokes=('V',))
+        assert states(r) == {SB1 + '_V': 'done', SB2 + '_V': 'done'}, [(u.name, u.reason) for u in r.units]
+
+
+def test_one_night_has_one_calibration():
+    """The 10-minute stacks against the night's one-hour V image: another set of leakage tables refuses; the I to V map may differ."""
+    for state, want in ((VS.FIXED, 'refused'), (VS.State('fixed', 'corrected', 'v3'), 'done')):
+        with night_tree(LEAKCOR=True) as t:
+            install_masters(t, t.sbs, LEAKCOR=True)
+            img = hour_row(t, SB2, state, 'admitted')
+            r, _ = t.run()
+            assert {u.status for u in r.units} == {want}, (state, [(u.name, u.status, u.reason) for u in r.units])
+            if want == 'refused':
+                assert all('one night has one calibration' in u.reason and img in u.reason for u in r.units) and not t.residuals()
+
+
+def test_the_subtraction_itself_checks_the_calibration():
+    """sublst_nonmember.assess: also for a caller that did not ask v_night, no V stack against a Master of another state."""
+    from exopipe.phase3.core.exclusions import Exclusions
+    with night_tree(LEAKCOR=True) as t:
+        run = record.Run('frames', ['t'], t.root, CFG)
+        ask = lambda S: NM.assess(run, t.root, LST, f'{LST}_{NIGHT}', SB1, S, 'record', Exclusions())['refuse']    # noqa: E731
+        assert ask(['I']) is None
+        why = ask(['I', 'V'])
+        assert why and why.startswith('V-STATE') and 'corrected' in why, why
+        install_masters(t, [SB1], LEAKCOR=True)
+        assert ask(['I', 'V']) is None
+
+
+def test_an_unreadable_one_hour_image_does_not_stop_stokes_i():
+    """The 10-minute step reads the one-hour V image's calibration, too: one that cannot be read is refused there, by its own step."""
+    with night_tree() as t:
+        p = os.path.join(t.dir, 'empty_V.fits')
+        open(p, 'w').close()
+        from exopipe.phase3.core import inputs as CI
+        with NB.Patch((CI, 'latest_science_dir', lambda *a, **k: t.dir), (CI, 'stokes_v_image', lambda *a, **k: p)):
+            r, _ = t.run()
+        assert states(r) == {SB1: 'done', SB2: 'done'} and len(t.residuals()) == 16, [(u.name, u.status, u.reason) for u in r.units]
+
+
+# =====================================================================================================================
+# 3b. the batch steps
+# =====================================================================================================================
+
+def test_a_stack_carries_the_calibration_of_its_cube():
+    """The stacker copies the header of the I Master's grid or of one frame: the stack unit names the state of the cube's frames."""
+    from exopipe.phase3.core import exclusions, validate
+    full = VS.State(CURVE, 'corrected', 'v3')
+    d = tempfile.mkdtemp(prefix='v_stack_')
+    try:
+        cell = f'{LST}_{NIGHT}'
+        cards = fits.Header([(k, v) for k, v, _c in VS.cards_of(full)]).tostring(sep='\n')
+        for S in 'IV':
+            t = fits.BinTableHDU.from_columns([fits.Column('source_file', '20A', array=['a.fits', 'b.fits']),
+                                               fits.Column('header', '900A', array=[cards, cards]),
+                                               fits.Column('blank', 'L', array=[False, False])], name='FRAME_TABLE')
+            p = os.path.join(d, 'cubes', cell, f'{cell}_{SB1}_{S}_flowcube.fits')
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            fits.HDUList([fits.PrimaryHDU(), t]).writeto(p)
+        some = os.path.join(d, 'some')
+        open(some, 'w').write('x')
+
+        def engine(u, stage, short, args, log, *a, **k):
+            S = args[args.index('--stokes') + 1]
+            P = TS.stack_products(d, LST, cell, SB1, S)
+            os.makedirs(P['dir'])
+            for w in range(2):
+                fits.writeto(os.path.join(P['dir'], f'sublst_{cell}_{SB1}_{S}_w{w}.fits'), np.zeros((3, 3), np.float32))
+            return 'done', f'SUBLST {cell} {SB1} {S} windows=2', []
+        run = record.Run('frames', ['t'], d, CFG)
+        no_rule = types.SimpleNamespace(why=lambda *a: None)
+        with NB.Patch((TS, 'run_engine', engine), (TS, 'master_path', lambda *a: some), (TS, 'frozen_weights', lambda *a: some),
+                      (TS, 'pins_ok', lambda: ([], [])), (TS, 'script', lambda *a: some),
+                      (TS, 'solar_audit_path', lambda: some), (exclusions, 'admission', lambda *a, **k: no_rule),
+                      (validate, 'run', lambda *a, **k: [])):
+            TS._stack_unit(run, TS.Opts(), d, LST, cell, SB1, ['I', 'V'], os.path.join(d, 'cubes'), [])
+        assert run.units[-1].status == 'done', run.units[-1].reason
+        for S, want in (('I', VS.FIXED), ('V', full)):
+            got = {VS.of_file(os.path.join(d, LST, cell, SB1, S, f'sublst_{cell}_{SB1}_{S}_w{w}.fits')) for w in range(2)}
+            assert got == {want}, (S, got)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def loo_root(states):
+    """A 10-minute root with one V and one I stack of each night {night: State}; ``go()`` runs the loo stage on it with a stand-in for
+    clv15/phase3_sublst_loo.py: one Master per Stokes from every stack under the root, whose header names the curve alone, and the
+    residual of every night beside its stack (none of ``lack``)."""
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.flow import tests as FTESTS
+    d = tempfile.mkdtemp(prefix='v_loo_')
+    calls, lack = [], set()
+    try:
+        some = os.path.join(d, 'weights.csv')
+        open(some, 'w').write('x')
+        with open(os.path.join(d, 'decisions.csv'), 'w') as f:
+            f.write('lst,subband,date,verdict,reason\n23h,82MHz,2029-12-31,exclude,another cell\n')
+        root = os.path.join(d, 'root')
+
+        def stack(n, S):
+            return os.path.join(root, LST, f'{LST}_{n}', SB1, S, f'sublst_{LST}_{n}_{SB1}_{S}_w0.fits')
+        for n, state in states.items():
+            for S in 'IV':
+                os.makedirs(os.path.dirname(stack(n, S)))
+                fits.writeto(stack(n, S), np.ones((3, 3), np.float32), fits.Header([('BUNIT', 'Jy/beam')]))
+                open(os.path.join(os.path.dirname(stack(n, S)), f'admission_{LST}_{n}_{SB1}_{S}.csv'), 'w').close()
+            VS.stamp(stack(n, 'V'), state)
+        mdir = os.path.join(root, f'{LST}_masters', SB1)
+
+        def engine(u, stage, short, args, log, *a, **k):
+            S = args[args.index('--stokes') + 1]
+            calls.append(S)
+            nights = [n for n in sorted(states) if os.path.exists(stack(n, S))]
+            h = fits.Header([(k, v) for k, v, _c in VS.cards_of(VS.of_file(stack(nights[0], S))) if k == 'XYCURVE'])
+            os.makedirs(os.path.join(mdir, S))
+            fits.writeto(os.path.join(mdir, S, f'sublst_master_{LST}_{SB1}_{S}_w0.fits'), np.ones((3, 3), np.float32), h)
+            made = [n for n in nights if n not in lack]
+            for n in made:
+                fits.writeto(stack(n, S)[:-5] + '_resid_loo.fits', np.zeros((3, 3), np.float32), h)
+            return 'done', f'SUBLST-LOO {LST} {SB1} {S} windows=1 residuals={len(made)} refused_night=0', []
+        run = record.Run('masters', ['t'], root, CFG)
+
+        def go():
+            del calls[:]
+            sel = TS.Selection()
+            sel.lsts, sel.subbands = [LST], [SB1]
+            jobs = [(f'{LST}_{n}', SB1, ['I', 'V'], d) for n in sorted(states)]
+            with NB.Patch((TS, 'run_engine', engine), (TS, 'frozen_weights', lambda *a: some), (TS, 'pins_ok', lambda: ([], [])),
+                          (TS, 'script', lambda *a: some), (TS, 'load_plan', lambda *a, **k: (jobs, [], 'the test')),
+                          (TS, 'stack_gate', lambda *a: ([], [])),
+                          (FTESTS, '_weights', lambda *a: ({n: 1.0 for n in states}, some)), (validate, 'run', lambda *a, **k: []),
+                          (CFG.paths, 'DATA_DECISIONS', os.path.join(d, 'decisions.csv'))):
+                TS.stage_loo(run, TS.Opts(workers=1), sel, root)
+            return run.units[-1]
+        yield types.SimpleNamespace(root=root, mdir=mdir, calls=calls, lack=lack, go=go, stack=stack)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+OLD_NIGHTS = [f'2025-01-{x:02d}' for x in range(1, 5)]
+NEW_NIGHTS = [f'2027-01-{x:02d}' for x in range(1, 11)]
+
+
+def test_nights_of_two_calibrations_refuse_the_v_masters_alone():
+    old = {n: VS.FIXED for n in OLD_NIGHTS}
+    for other in (NEW, VS.State('fixed', 'corrected', 'none')):                       # the curve, or the leakage tables alone
+        with loo_root({**old, NEW_NIGHTS[0]: other}) as t:
+            kept = {os.path.join(t.mdir, 'V', f'sublst_master_{LST}_{SB1}_V_w0.fits'): b'the V Master of before',
+                    t.stack(OLD_NIGHTS[0], 'V')[:-5] + '_resid_loo.fits': b'its residual'}
+            for p, b in kept.items():
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                open(p, 'wb').write(b)
+            VS.write_note(t.root, LST, NEW_NIGHTS[0], VS.WAITING, 'r', {SB1: 'why'})
+            u = t.go()
+            assert t.calls == ['I'], (other, t.calls, u.reason)                       # Stokes I is made, no V Master is
+            assert [(x['gate'], os.path.basename(x['path'])) for x in u.refused_items] == [('loo.v_xy_curve', 'V')], u.refused_items
+            assert u.status == 'refused' and u.reason.startswith(f'G-S06: loo engine refused {LST} {SB1} V: '), u.reason
+            assert OLD_NIGHTS[0] in u.reason and NEW_NIGHTS[0] in u.reason, u.reason
+            assert {p: open(p, 'rb').read() for p in kept} == kept
+            assert os.path.exists(os.path.join(t.mdir, 'I', f'sublst_master_{LST}_{SB1}_I_w0.fits'))
+            assert VS.night_state(t.root, LST, NEW_NIGHTS[0]) == VS.WAITING
+
+
+def test_the_v_masters_of_a_root_of_new_nights():
+    """New 10-minute Stokes V Masters (masters/tier_sublst.py): a root that holds the new nights alone. A noted night is released by its
+    V residual, not by the run."""
+    full = VS.State(CURVE, 'corrected', 'v3')
+    with loo_root({n: full for n in NEW_NIGHTS[:9]}) as t:                            # 9 nights: too few for a new calibration
+        assert t.go().status == 'refused' and t.calls == ['I']
+    with loo_root({n: full for n in NEW_NIGHTS}) as t:
+        t.lack.add(NEW_NIGHTS[1])                                                     # the engine refused this night
+        for n in NEW_NIGHTS[:2]:
+            VS.write_note(t.root, LST, n, VS.WAITING, 'r', {SB1: 'why'})
+        u = t.go()
+        assert u.status == 'done' and t.calls == ['I', 'V'], (u.status, u.reason)
+        assert VS.of_file(os.path.join(t.mdir, 'V', f'sublst_master_{LST}_{SB1}_V_w0.fits')) == full
+        assert [VS.night_state(t.root, LST, n) for n in NEW_NIGHTS[:3]] == [VS.RELEASED, VS.WAITING, None]
 
 
 # =====================================================================================================================

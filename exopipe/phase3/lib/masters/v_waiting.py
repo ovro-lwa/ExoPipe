@@ -6,7 +6,8 @@ night's note (core/v_state.py V_WAITING.json) and its window stacks. Each night 
   READY    every V co-add it needs is installed with the night's calibration: `run submit --chain epoch-v` can run it
   WAITING  at least one is not
   MEMBER   the night is one of the nights of an installed V co-add: subtracted from it, it would subtract part of itself. Its V
-           residuals are made without the night itself by the batch steps (chain 'sublst-lst'; masters and search --tier deep --cells)
+           residuals are made without the night itself by the batch steps: 10-minute with the V Masters (masters/tier_sublst.py,
+           "New 10-minute Stokes V Masters"), one-hour masters and search --tier deep --cells
 A header, record or note that cannot be read REFUSES the LST."""
 import glob
 import os
@@ -35,8 +36,9 @@ def nights(lst):
             waits.append(cell)
             if os.path.exists(m_v) and d in co._constituent_dates(fits.getheader(m_v)):
                 member.append(f'a member of the V Master {m_v}')
-            elif not AS.v_owed(cd, sc, [d]):
-                still.append(row['v_products'])
+            elif not AS.v_owed(cd, sc, [d]):                          # why now: another co-add than the row names may hold it up
+                still.append(os.path.exists(m_v) and AS.v_wait(row['v_image'], m_v, cell, d, prov=AS.v_provisional(cd, sc))
+                             or row['v_products'])
         note = VS.read_note(root, lst, d) or {}
         if note.get('state') == VS.WAITING:
             cell = f'{lst}_{d}'

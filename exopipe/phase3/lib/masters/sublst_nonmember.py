@@ -521,11 +521,15 @@ def flux_scale(header):
 # =====================================================================================================================
 
 def phase2_curve(lst, sb, night):
-    """The X-Y calibration named by the night's one-hour Stokes V image of Phase 2; None without such an image."""
+    """The X-Y calibration named by the night's one-hour Stokes V image of Phase 2; None without such an image, or one whose header
+    cannot be read (the one-hour tier refuses its Stokes V: admit_stages.v_status)."""
     from exopipe.phase3.core import inputs as I
     sci = I.latest_science_dir(lst, night)
     p = I.stokes_v_image(sci, sb[:-3]) if sci else None
-    return xy_curve.of_file(p) if p else None
+    try:
+        return xy_curve.of_file(p) if p else None
+    except OSError:
+        return None
 
 
 def assess(run, root, lst, cell, sb, stokes, how, ex):

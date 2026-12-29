@@ -2723,6 +2723,7 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
 
     i_aligned = [] if ref_date == 'MASTER' else [(ref_date, ref_i_path, ref_weight)]
     v_aligned = [(ref_date, ref_v_path, ref_weight)] if (ref_v_path and ref_date != 'MASTER') else []
+    v_states = {d: _VS.of_file(ref_v_src) for d, _p, _w in v_aligned}     # the Stokes V calibration of each night (core/v_state.py)
 
     # ── Target dates ──
     for date, sci_dir, align_img_path in target_dates:
@@ -2847,6 +2848,7 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
                                       tmpl_hdr, target_shape, v_out, _product_mapping(v_src, align_img_path, regrid_coords))
                 if os.path.exists(v_out):
                     v_aligned.append((date, v_out, weight))
+                    v_states[date] = _VS.of_file(v_src)
                 else:
                     print(f"    {date}: V frame could not be aligned ({os.path.basename(v_src)}) - V DROPPED for this epoch (I kept)")
 
@@ -2870,11 +2872,13 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
 
     prov_v_path = None
     if len(v_aligned) >= MIN_DATES_FOR_V:
+        v_state = _VS.of_all(v_states, f'{lst} {fl}: the nights of the provisional V co-add')
         prov_v_path = f'{prov_dir}/V_deep_Taper_R0_{fl}.fits'
         coadd_inverse_variance(
             [p for _, p, _ in v_aligned],
             [w for _, _, w in v_aligned],
             prov_v_path, tmpl_hdr, curve=V_XY_CURVE)
+        _VS.stamp(prov_v_path, v_state)                        # an admitted night is compared with it (admit_stages.v_wait)
 
     # ── Residual analysis ──
     # STAGE 2 = the NON-MATCHED residual rms of the night against the provisional master (Gregg 2026-09-01, "non-matched throughout is

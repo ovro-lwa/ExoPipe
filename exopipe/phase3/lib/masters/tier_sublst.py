@@ -20,6 +20,19 @@ Stages, in this order (default --stages = masters.DEFAULT_STAGES['sublst'] = pre
   frames --tier sublst --stages nonmember, implemented in lib/masters/sublst_nonmember.py on this module's helpers
   (class sublst_nonmember_residual). loo stays the only writer of window Masters and of member (leave-one-out) residuals.
 
+New 10-minute Stokes V Masters (nights of another V calibration: core/v_state.py, V-WAIT). The loo engine makes one V Master per window
+from every night under its root and subtracts it from each of them, so with nights of two calibrations under one LST the unit refuses
+Stokes V (gate loo.v_xy_curve; the V Masters and residuals on disk stay), makes Stokes I and ends refused (G-S06). The new V Masters are
+made in a root of their own:
+  1. the one-hour V co-add of the new nights (masters_build.V_XY_CURVE, at least MIN_DATES_FOR_NEW_V nights) gives the night weights;
+  2. the new nights' stack folders ('keep' in their V_WAITING.json) and stack records are COPIED into an empty product root, not
+     linked: the engine writes each residual beside its stack;
+  3. `masters --tier sublst --stages loo --stokes V --lsts <LST> --sublst-jobs FILE --out <that root>`;
+  4. its <LST>_masters/<sb>/V replace the installed ones, and the residuals of the nights in them go beside those nights' stacks. The
+     other waiting nights are then 'ready' (`exopipe3 run waiting`).
+Two parts have no code yet: the engine reads the weights of 1 from the frozen records only, one file per LST and subband for both Stokes
+(FROZEN_RECORDS_DIR), whose rows also name the members to Stokes I and to the search tree; and 4 has no command.
+
 Items: --lsts 09h (prep, loo, sources; admit/stack over the LST's nights); --cells <LST>_<night>[_<subband>] (core.cells
 night_cell: stack and admit restricted to those nights / subbands); --epochs <LST>_<date> when the step declares it;
 --sublst-worklist FILE (production 'LST NIGHT' lines). Default nights of an LST = the cube-root cells holding a COMPLETE
@@ -1956,20 +1969,28 @@ def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
                 u.add_input(p)
         if not stacks:
             raise NoInput(f'no window stacks of {lst} {sb} under {sroot}')
-        # the engine subtracts one V Master from every night under the root: nights of two V calibrations refuse here
+        # the engine subtracts one V Master from every night under the root: nights of two V calibrations refuse Stokes V, before
+        # its earlier Masters and residuals are moved aside; Stokes I runs (NEW 10-MINUTE STOKES V MASTERS, module docstring)
         v_stacks = [p for p in stacks if os.path.basename(os.path.dirname(p)) == 'V']
-        v_state = VS.of_all({os.path.basename(p): VS.of_file(p) for p in v_stacks}, f'{lst} {sb} window stacks') if v_stacks else None
-        clear_earlier(run, opts, u, [os.path.join(mroot, sb)] +
-                      sorted(glob.glob(os.path.join(sroot, f'{lst}_*', sb, '[IV]', '*_resid_loo.fits'))), f'{lst} {sb} loo')
+        v_state = v_why = None
+        try:
+            v_state = VS.of_all({os.path.basename(p): VS.of_file(p) for p in v_stacks}, f'{lst} {sb} window stacks') if v_stacks else None
+        except Refusal as e:
+            v_why = str(e)
+        curve = None
+        if 'V' in stokes and not v_why:
+            curve, v_why = v_masters_curve(lst, sb, v_stacks)
+        made = [S for S in stokes if S == 'I' or not v_why]
+        clear_earlier(run, opts, u, [os.path.join(mroot, sb, S) for S in made] +
+                      sorted(p for S in made for p in glob.glob(os.path.join(sroot, f'{lst}_*', sb, S, '*_resid_loo.fits'))),
+                      f'{lst} {sb} loo')
         engine_refused = []
         for S in stokes:
             log = os.path.join(sroot, 'logs', f'loo_{lst}_{sb}_{S}.log')
-            if S == 'V':
-                curve, why = v_masters_curve(lst, sb, [p for p in stacks if p.split(os.sep)[-2] == 'V'])
-                if why:
-                    u.refuse_item(os.path.join(mroot, sb, S), why, gate='loo.v_xy_curve')
-                    engine_refused.append(f'{S}: {why[:300]}')
-                    continue
+            if S not in made:
+                u.refuse_item(os.path.join(mroot, sb, S), v_why, gate='loo.v_xy_curve')
+                engine_refused.append(f'{S}: {v_why[:500]}')
+                continue
             st, why, lines = run_engine(u, 'loo', 'loo', ['--root', sroot, '--master-root', mroot, '--lst', lst,
                                                           '--subband', sb, '--stokes', S],
                                         log, rf'^SUBLST-LOO {lst} {sb} {S} windows=', unbuffered=True)

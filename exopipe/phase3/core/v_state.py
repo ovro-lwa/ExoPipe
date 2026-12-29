@@ -2,8 +2,8 @@
 
 A night calibrated with a new X-Y phase curve, or with leakage tables, has another Stokes V than the nights before it. A search that
 subtracts a multi-night Stokes V co-add of the earlier state would find the difference of the tables. The one-hour search subtracts
-the V Master and the 10-minute search the window's V Master: for such a night the two wait until a co-add of the night's own state is
-installed (Gregg 2026-12-28, R-GREGG-20261228-NEW-STOKES-V-COADDS-FROM-10-NIGHTS-20-BETTER). The 10-second and 1-minute searches
+the V Master (and judges a night by its residual against the provisional one) and the 10-minute search the window's V Master: for such
+a night the two wait until co-adds of the night's own state are installed (Gregg 2026-12-28, R-GREGG-20261228-NEW-STOKES-V-COADDS-FROM-10-NIGHTS-20-BETTER). The 10-second and 1-minute searches
 subtract their own hour's median, and Stokes I has no such state: they never wait.
 
 STATE = (curve, tables, leakage), from three header cards:
@@ -43,13 +43,12 @@ def of_cards(cards, name):
 
 
 def of_file(path):
-    """The State of the FITS image ``path`` (its primary header only)."""
-    from exopipe.phase3.core.record import fits_primary_cards
+    """The State of the FITS image ``path`` (its primary header only). An empty, cut or foreign file REFUSES."""
+    from astropy.io import fits
     try:
-        cards = fits_primary_cards(path)
-    except OSError as e:
+        return of_cards(fits.getheader(path, memmap=False), path)           # (raises on a header without its END card)
+    except (OSError, fits.VerifyError) as e:
         raise Refusal(f'{GATE}: {path}: its header cannot be read ({e}), so its Stokes V calibration is not known')
-    return of_cards(cards, path)
 
 
 def of_all(states, what):
@@ -60,7 +59,7 @@ def of_all(states, what):
     if len(found) != 1:
         raise Refusal(f'{GATE}: {what}: ' + ('no image to take the Stokes V calibration from' if not found else
                       'images of different Stokes V calibration: ' + '; '.join(
-                          f'{text(s)}: {", ".join(n[:5])}{" ..." if len(n) > 5 else ""}' for s, n in sorted(found.items()))))
+                          f'{text(s)}: {len(n)} image(s), {", ".join(n[:2])}{" ..." if len(n) > 2 else ""}' for s, n in sorted(found.items()))))
     return next(iter(found))
 
 
