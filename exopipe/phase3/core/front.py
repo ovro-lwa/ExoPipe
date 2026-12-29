@@ -77,7 +77,8 @@ root>/front/<epoch>/plan/<attempt>, since a plan is never rewritten. A subband j
 on that plan and the engine gate, judged as above by the same records in the archive; a subband that the plan leaves out writes
 its own refusal there. Each of these jobs goes to one node (--nodelist) of the site's pool NODE_POOLS[front.GPU_POOL]: the one
 with the fewest live GPU jobs of all hours, never more than the pool's number (gpu_node); when all are full the stage waits for
-the next pass. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
+the next pass. One that is pending on a node that Slurm reports down or drained is cancelled and submitted again, uncounted, to
+another. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
 read), or no free GPU or no turn to load raw data (exit 75), ends 'waiting', is submitted again uncounted, and its node is left
 alone for front.GPU_PAUSE_S. After every front.WAITS_ALARM waits of one stage in a row the driver writes an ALARM with the reason.
 Refused at the first start besides the gates above: no pool, a pool's node without its GPUs in the site file (GPU_PCI_BUS), no
@@ -87,7 +88,8 @@ EACH PASS (advance, an hour in state 'front'): a stage with no record (or requeu
 turn has come. A stage whose job ended without done or refused (error, interrupted, or a 'running' record with no live job:
 killed) is resubmitted, one failure counted per ended attempt (a Slurm TIMEOUT is named; the time limit stays
 front.RESOURCES'). A job that wrote no record is waited for while sacct lists no end for it, counted once sacct shows it
-started (it died at launch), and resubmitted uncounted when it never started (cancelled or lost while pending). After
+started (it died at launch), and resubmitted uncounted when it never started (cancelled or lost while pending). A job that Slurm
+preempts is requeued by Slurm itself (sbatch --requeue): it stays live under its number and runs again, uncounted. After
 driver.RETRY failures a stage is given up, and once no stage job of the hour is live the hour ends 'failed'. Every subband
 stage refused: the hour ends 'refused' (the wideband step and Phase 2 never run). A refused wideband step ends the hour
 'refused'. The copy-out done: the front end is done, and the hour goes back to 'waiting' with its Phase 2 run (phase2_run) to
@@ -565,6 +567,11 @@ def _last_submission(h, key):
     return subs[-1] if subs else None
 
 
+def _attempt(rec):
+    """The name under which the driver counts the failure of the attempt that wrote this stage record"""
+    return f'{rec.get("slurm_job")}|{rec.get("started")}'
+
+
 def _started(acct):
     """Did the ended job of this sacct record start? Nodes assigned or time elapsed; an end sacct never listed (account():
     'unknown' after driver.STALE_ACCT_S) counts as started (it may have)."""
@@ -637,7 +644,7 @@ def _plan(ps, h, recs, live, keys):
             sub.append((k, f'waited ({rec.get("host")}: {rec.get("reason")})'))
         elif s in ('error', 'interrupted', 'running'):
             what = s if s != 'running' else 'without recording an end (killed)'
-            failed(k, f'{rec.get("slurm_job")}|{rec.get("started")}',
+            failed(k, _attempt(rec),
                    f'stage {k} ended {what}' + (f': {rec["reason"]}' if rec.get('reason') else ''))
         else:
             sub.append((k, 'first submission'))
@@ -789,6 +796,7 @@ def advance(ps, h, spec=None):
     keys = stage_keys(spec)
     recs = {k: stage_record(epoch, k) for k in keys}
     live = live_jobs(ps, epoch, spec)
+    _leave_node(ps, h, recs, live)
     if not ps.dry:
         f['stages'] = {k: recs[k].get('status') for k in keys if recs[k]}
         for x in h['submissions']:                  # the nodes that sent a job away as busy, and when (left_alone)
@@ -827,6 +835,21 @@ def advance(ps, h, spec=None):
         return
     if all(_one(ps, h, spec, recs, live, key) for key in ('wb', 'p2', 'p2out')):
         done(ps, h, recs['p2out'])
+
+
+def _leave_node(ps, h, recs, live):
+    """GPU jobs that are pending on a node that Slurm cannot use would wait there for ever: they are cancelled, and _plan submits them
+    again, to another node (gpu_node), without counting a failure. (A copy-out waits: Phase 2's run lies on that node.)"""
+    for k, jobs in list(live.items()):
+        last = _last_submission(h, k) or {}
+        node, ids = last.get('node'), [jid for jid, _, _ in jobs]
+        if not last.get('gpu') or any(state != 'PENDING' for _, state, _ in jobs) or _drv()._usable(ps, node):
+            continue
+        _drv()._cancel(ps, h, ids, f'{k} is pending on {node}, which Slurm reports {ps.node_state(node)}')
+        if not ps.dry:
+            del live[k]
+            if str(recs[k].get('slurm_job')) in ids:         # it had run there and was requeued: that was no failure either
+                h['front']['counted'][k] = _attempt(recs[k])
 
 
 def _one(ps, h, spec, recs, live, key):
@@ -1138,7 +1161,7 @@ def _command(spec, key, t0):
             env['CASA_USE_NO_LOCKING'] = '1'                                    # as pipeline_controller's worker wrap
             env['CASALOGFILE'] = os.path.join(log_dir, 'casa_pipeline_init.log')
         prev = stage_record(spec['epoch'], key)              # the job's record is written after this: the previous attempt's
-        attempt = int(prev.get('attempt', 0)) + 1 - int(prev.get('retry_base', 0))   # the attempt since the last drive retry
+        attempt = int(prev.get('attempt', 0)) + 1 - _not_counted(prev)      # the attempt since the last drive retry
         last = int(_cfg().driver.RETRY) + 1
 
         def check(rc):
@@ -1332,6 +1355,13 @@ def _term_class():
     return _GroupTerm
 
 
+def _not_counted(prev):
+    """How many attempts of the stage do not count when it judges a refusal of kind 'error': those before the last `drive retry`
+    (retry_base), and the last one if Slurm itself ended this job and started it again (preempted, or its node failed)"""
+    requeued = prev.get('status') in ('running', 'interrupted') and prev.get('slurm_job') and prev['slurm_job'] == os.environ.get('SLURM_JOB_ID')
+    return int(prev.get('retry_base', 0)) + bool(requeued)
+
+
 def run_stage(epoch, key):
     """The body of a front stage's Slurm job: run the stage's program and record its outcome, judged on its content
     (module docstring). Exit 0 done, 2 refused, 75 waiting, 143 interrupted, 1 otherwise. Requeue-safe: a stage its record shows
@@ -1353,8 +1383,8 @@ def run_stage(epoch, key):
              'slurm_restart': int(os.environ.get('SLURM_RESTART_COUNT') or 0)}
     if prev.get('status'):
         entry['previous_status'] = prev.get('status') if prev.get('status') != 'queued' else prev.get('previous_status')
-    if prev.get('retry_base'):
-        entry['retry_base'] = prev['retry_base']        # the attempts before the last `drive retry` (a kind-'error' refusal)
+    if _not_counted(prev):
+        entry['retry_base'] = _not_counted(prev)
 
     def close(status, rc, reason, extra=None):
         entry.update(status=status, rc=rc, finished=_now())

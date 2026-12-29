@@ -112,6 +112,113 @@ def test_a_node_that_slurm_cannot_use_gets_no_job():
         assert set(S.where().values()) == {'gpuB'} and len(S.where()) == 3, S.where()
 
 
+def test_jobs_pending_on_a_node_that_goes_down_go_to_another():
+    """Uncounted, whatever the number of times; a running job is left to Slurm, a dry pass cancels nothing; with no other node the stage waits"""
+    import fake_slurm as FS
+
+    def nodes(**states):
+        with FS.State(S.state) as s:
+            s['nodes'] = states
+    with Gpu('gpu_goes_down', pool=(('gpuA', 3), ('gpuB', 3))) as S:
+        S.tick([E])
+        S.run_ready()
+        S.tick()
+        first = S.where()
+        assert set(first.values()) == {'gpuA', 'gpuB'} and len(first) == 3, first
+        S.mark(next(j for j, v in S.jobs().items() if v['name'] == _pre('p1.18MHz')), state='RUNNING', started=True)
+        nodes(gpuA='drained')
+        out = S.tick(dry=True)
+        assert any(l.startswith(f'DRY-RUN CANCEL {E}') for l in out) and len(S.jobs()) == 4 and S.where().get(_pre('p1.27MHz')) == 'gpuA', out
+        for down, up in (('gpuA', 'gpuB'), ('gpuB', 'gpuA'), ('gpuA', 'gpuB')):
+            nodes(**{down: 'down'})
+            out = S.tick() + S.tick()                                            # cancelled; then, once sacct says it never started, submitted
+            assert any(f'is pending on {down}, which Slurm reports down' in l for l in out), out
+            assert {k: v for k, v in S.where().items() if k != _pre('p1.18MHz')} == {_pre('p1.23MHz'): up, _pre('p1.27MHz'): up}, S.where()
+        assert S.job_of('p1.18MHz')['state'] == 'RUNNING' and S.hour(E)['front']['failures'] == {}
+        nodes(gpuA='down', gpuB='drained')
+        out = S.tick() + S.tick()
+        assert S.where() == {} and any('waits for a GPU node: gpuA is down; gpuB is drained' in l for l in out), out
+
+
+@pytest.mark.parametrize('node_goes_down', [False, True])
+def test_a_preempted_job_is_no_failure(node_goes_down):
+    """Slurm requeues it under its own number; an error in which the subband then ends is its first. If its node goes down before it runs
+    again, the driver takes it to another"""
+    import fake_slurm as FS
+    import time
+    plan = {'p1.18MHz': ['hang', 'hang'] + ['refuse_error'] * (not node_goes_down) + ['done']}
+    with Gpu('gpu_preempted', plan, pool=(('gpuA', 1), ('gpuB', 1)), front={'SUBBANDS': SBS[:1]}) as S:
+        def preempt():
+            n, j = len(S.calls('p1.18MHz')), S.job_of('p1.18MHz')
+            p = FS.start(S.state, j['id'])
+            t0 = time.time()
+            while len(S.calls('p1.18MHz')) == n:
+                assert time.time() - t0 < 60 and p.poll() is None
+                time.sleep(0.05)
+            FS.preempt(S.state, j['id'], p)
+            assert S.stage('p1.18MHz')['status'] == 'interrupted', S.stage('p1.18MHz')
+            return j
+        S.tick([E])
+        S.run_ready()
+        S.tick()
+        first = preempt()
+        assert not any('SUBMIT' in l or 'CANCEL' in l for l in S.tick()) and S.job_of('p1.18MHz')['id'] == first['id']
+        preempt()
+        if node_goes_down:
+            with FS.State(S.state) as s:
+                s['nodes'] = {'gpuA': 'down'}
+            S.tick()
+            assert S.where() == {_pre('p1.18MHz'): 'gpuB'} and S.hour(E)['front']['failures'].get('p1.18MHz', 0) == 0, S.hour(E)['front']
+        else:
+            S.run_ready()
+            rec = S.stage('p1.18MHz')
+            assert (rec['status'], rec['attempt']) == ('error', 3) and 'attempt 1 of 2' in rec['reason'], rec
+            S.tick()
+            assert S.hour(E)['front']['failures'] == {'p1.18MHz': 1}
+        S.run_ready()
+        assert S.stage('p1.18MHz')['status'] == 'done'
+
+
+def test_a_driver_that_dies_around_a_submission_submits_nothing_twice(monkeypatch):
+    """After an sbatch but before the hour is written: the next driver finds the job by its name. Every submission is on disk before the next"""
+    from exopipe.phase3.core import driver
+    real_submit, real_persist = driver.slurm.submit, driver._persist
+
+    def names():
+        return sorted(j['name'] for j in S.jobs().values())
+    with Gpu('gpu_dies', pool=(('gpuA', 3),)) as S:
+        def persist(ps, h):
+            if h['submissions']:
+                raise KeyboardInterrupt
+            return real_persist(ps, h)
+        for epochs, there, then in (([E], [_pre('plan')], [_pre('plan')]),
+                                    ((), [_pre('p1.18MHz'), _pre('plan')], [_pre(f'p1.{sb}') for sb in SBS] + [_pre('plan')])):
+            with monkeypatch.context() as m:
+                m.setattr(driver, '_persist', persist)
+                with pytest.raises(KeyboardInterrupt):
+                    S.tick(epochs)
+            assert names() == there and S.hour(E)['submissions'] == [], names()
+            S.tick()
+            S.run_ready()
+            assert names() == then, names()
+        assert [len(S.calls(f'p1.{sb}')) for sb in SBS] == [1, 1, 1] and len(S.calls('plan')) == 1
+    with Gpu('gpu_dies_later', pool=(('gpuA', 3),)) as S:
+        S.tick([E])
+        S.run_ready()
+
+        def submit(cmd, **kw):
+            if len(S.jobs()) == 3:
+                raise KeyboardInterrupt
+            return real_submit(cmd, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(driver.slurm, 'submit', submit)
+            with pytest.raises(KeyboardInterrupt):
+                S.tick()
+        assert [x['step'] for x in S.hour(E)['submissions']] == ['plan', 'p1.18MHz', 'p1.23MHz']
+        S.tick()
+        assert names() == [_pre(f'p1.{sb}') for sb in SBS] + [_pre('plan')]
+
+
 def test_repeated_waits_raise_an_alarm_with_the_engine_s_reason():
     """Every third wait in a row of one stage, with the free memory that the engine step wrote; an end of another kind starts the count again;
     a second look at the same job counts nothing"""

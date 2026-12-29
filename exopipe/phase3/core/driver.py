@@ -1104,6 +1104,9 @@ def _node_unusable(ps, h, j, rec, jobs, k):
            f'reports {state}')
     ids = [jid for key, js in jobs.items() if key != 'fin' for jid, _, _ in js]
     _cancel(ps, h, ids, why)
+    s = (rec.get('steps') or [])[k:k + 1]
+    if s and str(s[0].get('slurm_job')) in ids and not ps.dry:   # it had run there and Slurm requeued it (preempted): no failure (advance)
+        h.setdefault('counted', {})[str(k)] = f'{s[0].get("slurm_job")}|{s[0].get("started")}'
     ps.act(f'REBOOK {h["epoch"]}: {why}; ' + (f'its stages ran on {node} (scratch): it waits for that node' if bound else
                                               'no stage has run: booked again on any usable node'))
     if ps.dry:

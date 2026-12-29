@@ -236,6 +236,16 @@ def wait(path, jid, p, timeout=300):
     return rc
 
 
+def preempt(path, jid, p, timeout=60):
+    """What Slurm does to a running job that a partition of higher priority displaces (PreemptMode=REQUEUE, sbatch --requeue): SIGTERM to
+    its processes, then it is pending again under its own number"""
+    os.killpg(p.pid, signal.SIGTERM)
+    rc = p.wait(timeout=timeout)
+    with State(path) as s:
+        s['jobs'][jid].update(state='PENDING', pid=None)
+    return rc
+
+
 def run_ready(path, env=None, limit=200):
     """Run every eligible job, one at a time, in id order, until none is eligible; [(id, name, state, rc)]."""
     done = []
