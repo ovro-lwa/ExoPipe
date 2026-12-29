@@ -248,7 +248,7 @@ class hybrid_recon(_Section):
     PRIOR_SCALE_MEDIAN = {'18MHz': 0.778, '23MHz': 0.849, '27MHz': 0.976, '32MHz': 1.002, '36MHz': 0.924, '41MHz': 0.823, '46MHz': 0.873,
                           '50MHz': 0.890, '55MHz': 0.917, '59MHz': 0.863, '64MHz': 0.752, '69MHz': 0.762, '73MHz': 0.736, '78MHz': 0.660,
                           '82MHz': 0.673}
-    PRIOR_SCALE_MASTERS = ('ivw-mean-v3', 'fluxcorr-v2-20261001')
+    PRIOR_SCALE_MASTERS = ('ivw-mean-v3', 'fluxcorr-v3-20261229')
     #   test_prior_fit: the fitted scale of the m-mode map lies strictly within 0.6-1.7 times the median of its band (Gregg 2026-12-27
     #   left the choice to the deep chat). Median: 24 LST hours x 2 weightings of the Masters whose cards MSTRGEN and FLUXVER (first word)
     #   are PRIOR_SCALE_MASTERS (table exopipe_ops/phase1_deepimg_dev_20261202/pr371_prior_fits_20261227.csv). The scale follows the

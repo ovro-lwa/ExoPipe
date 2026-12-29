@@ -1,0 +1,225 @@
+"""The hybrid route's inputs for the new co-add version (lib/masters/coadd_numbers.py), made from the kept ones.
+
+A co-add of the new version is the installed one times one number (card HRSCALE), and in a newly dewarped cell resampled with its
+field (coadd_dewarp.py). The kept stacks hold the same nights with the same weights, so the new version's stacks are the kept ones
+times that number, resampled with that field; the Phase 1 images are not read again. The stages recon, wideband, hybrid and full
+then run as they are, with --out = the folder written here (--from recon).
+
+stacks  for subbands: <out>/<cell>/{R075,R0}_{dirty_stack,dirty_halfA,dirty_halfB}.fits and _stack.json, the PSF stacks (peak 1, not
+        scaled: links), {T075,T0}_residual_stack.fits and _stack.json, and inputs/ (copies of the new Masters and beam maps).
+        Before anything is written: the new Master (before its new dewarp) = the number x the Master the kept stack was tested
+        against (its copy in the kept run), pixel by pixel; a Taper stack's nights = the new Taper Master's constituents.
+striation  for the units of hybrid.STRIATION_SELECTION: the kept striation model times the number, resampled with the same field, and
+        the new Master minus it, with its beam-corrected sibling: <restored>/<cell>/.
+names   for every scope: links to the new co-adds under their product names, <names>/<LST>/<scope>/ (the archive's layout, read as
+        hybrid.ARCHIVE_MASTERS). Run it when the cells are finished: a cell's folder is renamed when its Stokes V is put in.
+Every file is read back. A cell that is there already, or an input that does not fit: REFUSED.
+usage: python3 -m exopipe.phase3.lib.hybrid.rescale stacks|striation|names <co-add folder> <output folder> <cell> [<cell> ...]
+"""
+import csv
+import glob
+import json
+import os
+import shutil
+import sys
+
+import numpy as np
+from astropy.io import fits
+
+from exopipe.phase3.core.products import build_name, parse_name
+from exopipe.phase3.lib.hybrid.common import TAPER_OF, VARIANT, diag_header
+from exopipe.phase3.lib.install.steps_common import md5
+from exopipe.phase3.lib.masters import coadd as CFP
+from exopipe.phase3.lib.masters import coadd_dewarp as CD
+from exopipe.phase3.lib.masters import coadd_numbers as C
+from exopipe.phase3.lib.masters import pb_apply as PBA
+
+IDENTITY = 2e-6                                   # of the brightest pixel: float32 images, the number's card has 7 digits or more
+
+
+class Refused(RuntimeError):
+    pass
+
+
+def pix(path):
+    return np.squeeze(fits.getdata(path, memmap=False)).astype(np.float64)
+
+
+def folder(dst, cell):
+    """The cell's images: with Stokes V (finished), or Stokes I alone."""
+    p = [d for d in (f'{dst}/{cell}/{C.DONE}', f'{dst}/{cell}/{C.I_ONLY}') if os.path.isdir(d)]
+    if len(p) != 1:
+        raise Refused(f'{dst}/{cell}: {len(p)} image folders; REFUSING')
+    return p[0]
+
+
+def kept_run(band):
+    from exopipe.phase3.config import CFG
+    return CFG.hybrid.LSRECON_RUNS['R1' if int(band[:-3]) < 60 else 'R2']
+
+
+def differs(a, b):
+    """Largest difference in units of b's brightest pixel; infinite when the blank pixels differ."""
+    ok = np.isfinite(b)
+    if a.shape != b.shape or not np.array_equal(np.isfinite(a), ok):
+        return float('inf')
+    return float(np.max(np.abs(a[ok] - b[ok])) / np.max(np.abs(b[ok])))
+
+
+def change(dst, cell, h):
+    """(number, field or None) of a cell whose Master has the header h."""
+    if h.get(C.CARD_VER) is None or h.get(C.CARD) is None:
+        raise Refused(f'{cell}: its Master has no {C.CARD}; REFUSING')
+    p = CD.field_path(dst, cell)
+    return float(h[C.CARD]), CD.read_field(p) if os.path.exists(p) else None
+
+
+def changed(a, number, field):
+    """An image of the installed version -> the new version."""
+    a = (a * number).astype(np.float32)
+    return a if field is None else CD.warp(a, field)
+
+
+def write(path, data, header):
+    fits.writeto(path, data.astype(np.float32), header, checksum=False)
+    if not np.array_equal(np.squeeze(fits.getdata(path, memmap=False)), np.squeeze(data).astype(np.float32), equal_nan=True):
+        raise Refused(f'{path}: read back differently; REFUSING')
+
+
+def stacks(dst, out, cell):
+    lst, band = cell.split('_')
+    new, old, here, part = folder(dst, cell), f'{kept_run(band)}/{cell}', f'{out}/{cell}', f'{out}/{cell}.part'
+    if os.path.exists(here) or os.path.exists(part):
+        raise Refused(f'{here}(.part) exists; REFUSING')
+    os.makedirs(f'{part}/inputs')
+    done = []
+    for v, t in TAPER_OF.items():
+        master = f'I_deep_NoTaper_{v}_{band}.fits'
+        mh = fits.getheader(f'{new}/{master}')
+        number, field = change(dst, cell, mh)
+        before = f'{dst}/before_dewarp/{cell}/{master}' if field is not None else f'{new}/{master}'
+        d = differs(pix(before), number * pix(f'{old}/inputs/{master}'))
+        if not d <= IDENTITY:
+            raise Refused(f'{cell} {v}: the new Master is not {number} x the Master of the kept stack ({d:.1e} of its peak); REFUSING')
+        if field is not None and not differs(pix(f'{new}/{master}'), np.squeeze(CD.warp(fits.getdata(before, memmap=False), field)).astype(np.float64)) <= IDENTITY:
+            raise Refused(f'{cell} {v}: the field is not the one of the new Master; REFUSING')
+        with open(f'{old}/{v}_stack.json') as f:
+            rec = json.load(f)
+        if not str(rec['test_stack_rebuild'].get('verdict', '')).startswith('pass') and not rec['test_stack_rebuild'].get('hybrid_scale_admission'):
+            raise Refused(f'{old}/{v}_stack.json: rebuild test {rec["test_stack_rebuild"].get("verdict")}; REFUSING')
+        for k in ('dirty_stack', 'dirty_halfA', 'dirty_halfB'):
+            write(f'{part}/{v}_{k}.fits', changed(pix(f'{old}/{v}_{k}.fits'), number, field), diag_header(mh, f'{k} x {number}' + (', dewarped' if field is not None else '')))
+        os.symlink(os.path.realpath(f'{old}/{v}_psf_stack.fits'), f'{part}/{v}_psf_stack.fits')
+        for name in (master, PBA.deep_pb_name(band, v)):
+            shutil.copyfile(f'{new}/{name}', f'{part}/inputs/{name}')
+        rec['inputs'] = {n: dict(installed=f'{new}/{n}', md5=md5(f'{part}/inputs/{n}')) for n in sorted({master, PBA.deep_pb_name(band, 'R075'), PBA.deep_pb_name(band, 'R0')})
+                         if os.path.exists(f'{part}/inputs/{n}') or shutil.copyfile(f'{new}/{n}', f'{part}/inputs/{n}')}
+        finish(rec, number, field, old, v, part)
+        th = fits.getheader(f'{new}/I_deep_{VARIANT[t][0]}_{band}.fits')
+        if not os.path.exists(f'{old}/{t}_stack.json'):
+            done.append(f'{t}: no kept residual stack')
+            continue
+        with open(f'{old}/{t}_stack.json') as f:
+            rec = json.load(f)
+        a, b = sorted(n['date'] for n in rec['span_master']['nights']), sorted(CFP._constituent_dates(th))
+        if a != b or th.get(C.CARD) != mh.get(C.CARD):
+            raise Refused(f'{cell} {t}: the kept residual stack is of other nights or the numbers differ: {sorted(set(a) ^ set(b))}; REFUSING')
+        write(f'{part}/{t}_residual_stack.fits', changed(pix(f'{old}/{t}_residual_stack.fits'), number, field), diag_header(th, f'residual_stack x {number}' + (', dewarped' if field is not None else '')))
+        finish(rec, number, field, old, t, part)
+    os.rename(part, here)
+    return f'{cell}: number {number}' + (', new dewarp' if field is not None else '') + ''.join(f'; {x}' for x in done)
+
+
+def finish(rec, number, field, old, v, part):
+    """The kept stack's record with its brightness limits on the new scale."""
+    test = rec['test_stack_rebuild']
+    for k in ('max_abs_diff', 'rms_diff', 'master_peak', 'master_rms'):
+        if isinstance(test.get(k), (int, float)):
+            test[k] *= number
+    adm = test.get('hybrid_scale_admission')
+    if adm:
+        for k in [k for k, x in adm.items() if isinstance(x, float) and ('rms' in k or 'max' in k) and 'frac' not in k and 'ratio' not in k]:
+            adm[k] *= number
+    rec['made_from'] = dict(stack=os.path.realpath(f'{old}/{v}_stack.json'), number=number, new_dewarp=field is not None)
+    if field is not None:
+        rec['master_dewarp'] = True
+    with open(f'{part}/{v}_stack.json', 'w') as f:
+        json.dump(rec, f, indent=1)
+
+
+def striation(dst, out, cell):
+    from exopipe.phase3.config import CFG
+    lst, scope = cell.split('_')
+    with open(CFG.hybrid.STRIATION_SELECTION) as f:
+        units = [r['variant'] for r in csv.DictReader(f) if (r['lst'], r['band']) == (lst, scope)]
+    if not units:
+        return f'{cell}: not in the selection'
+    new, old, here = folder(dst, cell), f'/lustre/gh/main/phase3/lsrecon/striation_restored_20261022/{cell}', f'{out}/{cell}'
+    if os.path.exists(here):
+        raise Refused(f'{here} exists; REFUSING')
+    os.makedirs(f'{here}.part')
+    for u in units:
+        tok = 'Robust-0.75' if u == 'Taper_R075' else 'Robust+0.0'
+        g = glob.glob(f'{old}/{scope}_I_deep_Taper_{tok}_*ssub-rst8_LST{lst}_*.fits')
+        model = [p for p in g if p.endswith('_striationmodel.fits')]
+        rest = [p for p in g if not p.endswith('_striationmodel.fits') and '_pbcorr_' not in p]
+        if len(model) != 1 or len(rest) != 1:
+            raise Refused(f'{old}: {len(rest)} restored images and {len(model)} models of {u}; REFUSING')
+        path = f'{new}/I_deep_{u}_{scope}.fits'
+        h, rh = fits.getheader(path), fits.getheader(rest[0])
+        number, field = change(dst, cell, h)
+        before = f'{dst}/before_dewarp/{cell}/{os.path.basename(path)}' if field is not None else path
+        S = pix(model[0])
+        d = differs(pix(before), number * (pix(rest[0]) + S))
+        if not d <= IDENTITY:
+            raise Refused(f'{cell} {u}: the new Master is not {number} x (kept restored image + model) ({d:.1e} of its peak); REFUSING')
+        M = changed(S, number, field)
+        pn = parse_name(h['PRODNAME'])
+        pn['proc'] = list(pn['proc']) + ['ssub-rst8']
+        name = build_name(**pn)
+        for k in ('SSUB', 'STRMETH', 'STRWIN', 'STRZONE', 'STRNBR', 'STRIDXB', 'STRIDXA', 'STRCOV', 'STRSRC', 'STRKIND'):
+            if k in rh:
+                h[k] = (rh[k], rh.comments[k])
+        h['PRODNAME'] = (name, 'Phase 3 product name (grammar; CONTINUE cards)')
+        h['HISTORY'] = f'striation model of 2026-10-22 x {number}' + (', resampled with the new dewarp' if field is not None else '') + ', taken out of this Master'
+        write(f'{here}.part/{name}', np.squeeze(pix(path) - M).reshape(fits.getdata(path, memmap=False).shape), h)
+        write(f'{here}.part/{name[:-5]}_striationmodel.fits', M, diag_header(h, 'striation model'))
+        pb = f'{new}/{PBA.deep_pb_name(scope, u.split("_")[1])}'
+        sib = PBA.apply_pbcorr(f'{here}.part/{name}', pix(pb).astype(np.float32), f'{here}.part/pbcorr.tmp', meta=None)
+        sh = fits.getheader(sib)
+        os.rename(sib, f"{here}.part/{sh['PRODNAME']}")
+    os.rename(f'{here}.part', here)
+    return f'{cell}: {" ".join(units)}'
+
+
+def names(dst, out, cell):
+    lst, scope = cell.split('_')
+    new, here = folder(dst, cell), f'{out}/{lst}/{scope}'
+    os.makedirs(here)
+    n = 0
+    for p in sorted(glob.glob(f'{new}/*.fits')):
+        b = os.path.basename(p)
+        name = b if b.startswith('PB_') else fits.getheader(p).get('PRODNAME')
+        if not name or os.path.lexists(f'{here}/{name}'):
+            raise Refused(f'{p}: no product name, or {name} twice; REFUSING')
+        os.symlink(p, f'{here}/{name}')
+        n += 1
+    return f'{cell}: {n} files'
+
+
+def main(argv=None):
+    a = sys.argv[1:] if argv is None else argv
+    if len(a) < 4 or a[0] not in ('stacks', 'striation', 'names'):
+        sys.exit(__doc__)
+    bad = 0
+    for cell in a[3:]:
+        try:
+            print(globals()[a[0]](a[1], a[2], cell), flush=True)
+        except (Refused, RuntimeError, OSError) as e:
+            bad += 1
+            print(f'{cell} REFUSED: {e}', flush=True)
+    return 2 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
