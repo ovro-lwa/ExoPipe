@@ -49,11 +49,12 @@ class driver(_Section):
     # chosen node's scratch disk (site SCRATCH_ROOT[host]), and refused unless the disk's real free space minus every other
     # booking minus SCRATCH_FLOOR_BYTES holds them. The bookings are the hours' records (released when an hour finishes).
     # An hour that has submitted jobs keeps its node on every later booking (its scratch is there).
-    # SCRATCH_BOOK_BYTES: on lwacalim07 on 2026-12-29 the folders of one hour in the chain held up to 11 GB, and the free space of the
-    # disk varied by 46 GB in half an hour, with four hours in the chain and the work of others.
+    # Measured on lwacalim07 on 2026-12-29 (every 2 min for half an hour): the folders of one hour in the chain held up to 11 GB, and the
+    # free space of the disk varied by 46 GB, with four hours in the chain and the work of others.
     # The 10-second and 1-minute searches, which the chain does not run now, need 520e9 (design section 2, table).
-    SCRATCH_BOOK_BYTES = 50e9    # B per hour
-    SCRATCH_FLOOR_BYTES = 200e9  # B kept free on that disk: below it the 10-minute search refuses to start (search_sublst.FAST_MIN_FREE_GB)
+    SCRATCH_BOOK_BYTES = 15e9    # B per hour: the 11 GB and a third
+    # B kept free on that disk: below 200 GB the 10-minute search refuses to start (search_sublst.FAST_MIN_FREE_GB); and the 46 GB
+    SCRATCH_FLOOR_BYTES = 250e9
     # Destination bookings on shared storage: {path: (B per hour, B floor)}, checked with statvfs on the driver's host.
     # Empty until the per-hour product volume is measured (design plan step 2: one hour of Phase 2-3 as Slurm jobs).
     SHARED_BOOK = {}

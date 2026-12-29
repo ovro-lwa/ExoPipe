@@ -44,6 +44,13 @@ front.RAW_FIRST_NIGHT = '<YYYY-MM-DD, UT>'
 
 `driver.FIRST_NIGHT` (hours whose Phase 2 another program made) stays None.
 
+## What an hour then does not get
+
+The 10-minute images need the hour's 10-second cubes, which the Snapshot fleet makes outside v2: until they exist, the 10-minute
+steps refuse the hour's cells (`drive retry` runs them later). The 10-second steps have no key. The email is held until every deep and
+10-minute step has its key. An hour that no GPU could read within a day is refused with an alarm; its data are lost to v2 unless their
+averaged sets are in `/lustre/pipeline/night-time/averaged`.
+
 ## Order
 
 1. By hand, one hour of the last night: the settings without `front.RAW_FIRST_NIGHT`; `drive add --epochs <LST>_<date>`, then
