@@ -193,7 +193,8 @@ def test_the_configuration_is_the_plan_s(bench):
     assert p['peel_overrides'][18]['flag_zero'] is True
     assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
     assert json.load(open(f'{folder}/plan.json')) == plan
-    assert p['hour_imaging'] == {'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache'}}           # no starting map: no recipe
+    assert p['hour_imaging'] == {'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache',            # no starting map: no recipe
+                                                             'PYTHONPATH': f'{EN.HERE}/engine_sitecustomize:/ttcalx/python/ttcalx_imager/src'}}
 
 
 def test_the_starting_map_is_made_and_handed_over(bench):
@@ -650,7 +651,9 @@ def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch, tmp_path):
     env = dict(x.split('=', 1) for x in lines[1:] if '=' in x)
     assert env['GSI_ALLOWED_LUSTRE_WRITE_ROOT'] == out and env['GSI_TASKSET_CPUS'] == ','.join(map(str, sorted(os.sched_getaffinity(0))))
     assert env['PYTHONPATH'] == os.path.join(EN.HERE, 'engine_sitecustomize') and env['CUDA_DEVICE_ORDER'] == 'PCI_BUS_ID'
-    assert yaml.safe_load(open(f'{out}/config/pipeline.yaml'))['env']['ttcalx'] == repos['ttcalx']
+    conf = yaml.safe_load(open(f'{out}/config/pipeline.yaml'))
+    assert conf['env']['ttcalx'] == repos['ttcalx'] and conf['hour_imaging']['env']['PYTHONPATH'].split(':') == [
+        env['PYTHONPATH'], repos['ttcalx'] + '/python/ttcalx_imager/src']            # the safe copies and the pinned imager
     with open(os.path.join(repos['ttcalx'], 'a.jl'), 'w') as f:
         f.write('changed')
     assert bench.run(*both, source=False) == REFUSED and 'with changed files' in bench.archive('REFUSED.json')['reason']

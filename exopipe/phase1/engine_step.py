@@ -203,6 +203,10 @@ def stage_sets(plan, work):
 
 
 # ---- the engine's configuration ------------------------------------------------------------------------------------------
+IMAGER_SRC = os.path.join('python', 'ttcalx_imager', 'src')      # in a checkout of TTCalX
+SAFE_COPIES = os.path.join(HERE, 'engine_sitecustomize')
+
+
 def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None):
     """Writes the engine's pipeline.yaml, cluster.yaml and subbands.yaml, and the plan, into folder: the template's values, over
     them those of engine_settings, over them the plan's. Whatever the template says of a planned value is lost, per band too."""
@@ -222,7 +226,10 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
     p['imaging'].pop('v_exclude_antennas', None)                 # an engine without this setting would refuse its name
     if plan['stokes_v_without']['correlator_numbers']:
         p['imaging']['v_exclude_antennas'] = plan['stokes_v_without']['correlator_numbers']
-    p['hour_imaging'].setdefault('env', {})['CUPY_CACHE_DIR'] = os.path.join(os.path.dirname(work), 'cupy_cache')   # stays
+    # The imager from the pinned checkout: without this path the engine takes the one installed in its Python environment. The worker
+    # replaces its own PYTHONPATH with this one, so that the safe copies (engine_env) are named here again.
+    p['hour_imaging'].setdefault('env', {}).update(CUPY_CACHE_DIR=os.path.join(os.path.dirname(work), 'cupy_cache'),        # stays
+                                                   PYTHONPATH=os.pathsep.join([SAFE_COPIES, os.path.join(ttcalx, IMAGER_SRC)]))
     p['hour_imaging']['extra_args'] = ['--recipe-prior', prior] if prior else []       # without it the imager makes no recipe
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
     for peel in [p['peel']] + list((p.get('peel_overrides') or {}).values()):
@@ -244,7 +251,7 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
 def engine_env(out):
     """The engine's environment: safe copies, this process's own cores, and Lustre writes in the attempt's folder only."""
     env = {k: v for k, v in os.environ.items() if k != 'PYTHONHOME'}
-    env.update(PYTHONPATH=os.path.join(HERE, 'engine_sitecustomize'), NUMPY_MADVISE_HUGEPAGE='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
+    env.update(PYTHONPATH=SAFE_COPIES, NUMPY_MADVISE_HUGEPAGE='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
                CASARCFILES=engine_settings.CASARCFILES, GSI_ALLOWED_LUSTRE_WRITE_ROOT=out, GSI_NICE='10',
                GSI_TASKSET_CPUS=','.join(map(str, sorted(os.sched_getaffinity(0)))))
     return env
