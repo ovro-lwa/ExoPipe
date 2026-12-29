@@ -46,6 +46,31 @@ RMS = 'dirty-rms gate: 3.1x the median'
 ROWS = {'82MHz': FLUX, '18MHz': RMS, '13MHz': 'Phase 1 refused', '73MHz': PR.LISTED}
 ENGINE = os.path.join(REPO, 'exopipe', 'phase3', 'lib', 'snapshot_engine')
 CLV15 = '/lustre/gh/main/clv15'
+# the functions that admit a subband of an hour, or say which are admitted: each asks core/exclusions.Admission (twice: named twice)
+ASKS = {
+    'followup/snapshots.py': 'snap_refusal',
+    'lib/curves/plan.py': 'plan_cell',
+    'lib/flow/steps_snapshot.py': '_resumable flow_subband plan',
+    'lib/flow/steps_sublst.py': 'excluded_stacks',
+    'lib/forced/wide_search.py': 'search_band',
+    'lib/frames/deep_step.py': '_residuals_unit _residuals_unit print_plan',
+    'lib/frames/tier_sublst.py': 'exclusions',
+    'lib/install/steps_enqueue.py': 'rerun_nights',
+    'lib/masters/admit.py': 'nights_to_admit refused_by_phase2',
+    'lib/masters/coadd.py': 'discover_dates',
+    'lib/masters/sublst_nonmember.py': '_exclusion_gate list_assess member_unless_excluded',
+    'lib/masters/tier_sublst.py': '_loo_unit _stack_unit admit_plan stack_gates_now stage_admit',
+    'lib/photometry/campaign.py': 'enumerate_units',
+    'lib/photometry/fluxscale.py': 'generation_job members_read',
+    'lib/photometry/hour_account.py': '_unlisted',
+    'lib/photometry/steps_cutouts.py': 'cutout_admitted snapshot_unit stage_snapshot_cutouts',
+    'lib/search/deep_step.py': 'preflight',
+    'lib/search/tier_snapshot.py': 'preflight',
+    'lib/search/tier_sublst.py': 'preflight',
+    'lib/status/steps_coverage.py': 'deep_coverage',
+    'lib/status/steps_rebuild.py': 'cell_row',
+    'lib/status/tests.py': 'coverage_rows rebuild_due_rule',
+}
 N, FAILS = [0], []
 
 
@@ -74,6 +99,17 @@ def setting(obj, **new):
     finally:
         for k, v in old.items():
             setattr(obj, k, v)
+
+
+@contextlib.contextmanager
+def added(module, **new):
+    """Names put before the built-in ones in a module."""
+    vars(module).update(new)
+    try:
+        yield
+    finally:
+        for k in new:
+            delattr(module, k)
 
 
 def record(root, lst, night, rows, run='Science_20261227_120000', header=PR.HEADER):
@@ -138,6 +174,14 @@ def test_reader(root):
     check('a flux-scale test that refuses a subband the file does not name refuses', 'refuses 50MHz' in why, why)
     record(t, LST, '2025-02-09', {'50MHz': FLUX})
     check('... and passes when it does', inputs.phase2_refused(LST, '2025-02-09', t) == {'50MHz': FLUX})
+    def denied(*a):
+        raise PermissionError(13, 'Permission denied', *a)
+    with setting(os, listdir=denied):
+        why = raises(Refusal, inputs.phase2_refused, LST, DAY)
+    check('an archive that cannot be listed refuses: it is never taken for an hour without runs', 'cannot be read' in why, why)
+    with added(PR, open=denied):
+        why = raises(Refusal, inputs.phase2_refused, LST, DAY)
+    check('... nor a file that cannot be opened for one that is not there', 'cannot be read' in why, why)
     r = subprocess.run([sys.executable, '-I', '-S', os.path.join(REPO, 'exopipe', 'common', 'phase2_refusals.py')], stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT)
     check('it loads by its path with the standard library alone', r.returncode == 0, r.stdout)
@@ -156,6 +200,16 @@ def test_admission():
           and A.path == CFG.paths.DATA_DECISIONS and EX.Admission(A).listed is A.listed)
     check('4. what judges archived results does not see it', not EX.for_tier('snapshot').is_excluded(LST, '82MHz', DAY)
           and not EX.load().is_excluded(LST, 'Blue', DAY) and not EX.for_tier('sublst').is_excluded(LST, 'Full', OTHER))
+
+
+def test_every_place_asks():
+    lost = []
+    for f, names in ASKS.items():
+        with open(os.path.join(REPO, 'exopipe', 'phase3', f)) as g:
+            found = {n.name: sum(isinstance(c, ast.Call) and getattr(c.func, 'attr', getattr(c.func, 'id', '')) in ('admission', 'Admission')
+                                 for c in ast.walk(n)) for n in ast.walk(ast.parse(g.read())) if isinstance(n, ast.FunctionDef)}
+        lost += [f'{f}:{n}' for n in set(names.split()) if found.get(n, 0) < names.split().count(n)]
+    check("every place that admits asks for Phase 2's refusals beside the list", not lost, lost)
 
 
 def test_masters(root):
@@ -206,9 +260,33 @@ def test_masters(root):
     stack = {(sb, d): TS.stack_gates_now(LST, sb, d, [p], p, p, [p])[0] for sb in ('82MHz', '78MHz') for d in (DAY, OTHER)}
     check('10-minute stacks: the refused subband of the night is not stacked, the others are', [k for k, v in stack.items() if v] == [('82MHz', DAY)]
           and FLUX in stack['82MHz', DAY], stack)
+    from exopipe.phase3.core import env
+    weights = os.path.join(root, 'weights.csv')
+    with open(weights, 'w') as f:
+        f.write(f'date,qa3_scale\n{DAY},1.0\n{OTHER},1.0\n')
+    clv15 = dict(phase3_snapshot_cube={}, phase3_tier_rules=dict(flux_scale_failed=lambda *a: ''),
+                 phase3_snapshot_search=dict(night_verdict=lambda *a: '', frames_from_gpu=lambda *a: False))
+    old = {k: sys.modules.get(k) for k in clv15}
+    sys.modules.update({k: types.SimpleNamespace(**v) for k, v in clv15.items()})
+    try:
+        with setting(env, legacy=lambda: None), setting(TS, cube_root=lambda: root, deepflow_root=lambda: root, frozen_weights=lambda *a: weights,
+                                                        nonmember_nights=lambda lst: {}):
+            jobs, deep, drop = TS.admit_plan(LST, [CELL, f'{LST}_{OTHER}'], ['82MHz', '78MHz'])
+    finally:
+        for k, m in old.items():
+            sys.modules.pop(k) if m is None else sys.modules.update({k: m})
+    check('... nor planned, and the plan says why', {j.rsplit(' ', 1)[0] for j in jobs + deep} == {f'{CELL} 78MHz', f'{LST}_{OTHER} 82MHz', f'{LST}_{OTHER} 78MHz'}
+          and len(drop) == 1 and drop[0].startswith(f'{CELL} 82MHz ') and FLUX in drop[0], (jobs, deep, drop))
     with setting(TS, exclusion_readers_agree=lambda *a: (EX.for_tier('sublst'), None)):
         got = {(sb, d): NM._exclusion_gate(LST, sb, d)[1] for sb in ('82MHz', '78MHz') for d in (DAY, OTHER)}
     check('... and gets no residual as a night outside the Masters', [k for k, v in got.items() if v] == [('82MHz', DAY)], got)
+    stacks = [f'/s/{LST}_{d}/82MHz/I/x_{d}.fits' for d in (DAY, OTHER)]
+
+    def loo(found):
+        block(TS.__file__, 'p2 = {n: why for n in sorted({p.split(os.sep)[-4]', 'for p in inputs:', dict(
+            os=os, lst=LST, sb='82MHz', ex=EX.admission('sublst'), stacks=found, u=types.SimpleNamespace(refuse=lambda why: (_ for _ in ()).throw(Refusal(why)))))
+    check('... and a stack of the refused night made earlier refuses the window Masters', FLUX in raises(Refusal, loo, stacks) and OTHER not in raises(Refusal, loo, stacks)
+          and raises(Refusal, loo, stacks[1:]) == '')
     from exopipe.phase3.lib.flow import steps_sublst as FS
     model = dict(stacks={0: {DAY: 1, OTHER: 1}, 1: {DAY: 1}})
     check('... nor a flow', FS.excluded_stacks(model, LST, '82MHz')[1] == [DAY] and FS.excluded_stacks(model, LST, '78MHz')[1] == [])
@@ -262,6 +340,13 @@ def test_searches(root):
     with setting(SN, engine_dir=lambda: ENGINE):
         new = SN.group_search_reads_refusals()
     check('... and a group search in place that does not know them is told from one that does', (old, new) == (False, True))
+
+    def ask(reads, **p):
+        ns = dict(vars(SN), stages=['widebands'], cell=CELL, plan=dict(plan, refuse='', **p), group_search_reads_refusals=lambda: reads)
+        block(SN.__file__, "if 'widebands' in stages and plan['phase2_groups']", '    if run.dry_run:', ns)
+        return ns['plan']['refuse']
+    check('... the first is not run on an hour with a band to leave out, and is on any other', FLUX in ask(False) and 'Blue' in ask(False)
+          and ask(True) == '' == ask(False, phase2_groups=[]), ask(False))
 
 
 def test_frames_and_flow():
@@ -444,7 +529,7 @@ def main():
         open(gpu, 'w').close()
         work = lambda n: (os.makedirs(os.path.join(tmp, n)), os.path.join(tmp, n))[1]     # noqa: E731
         with setting(CFG.paths, PHASE2_ROOT=root, DATA_DECISIONS=dd, SNAPSHOT_GPU_FRAME_CELLS=gpu):
-            for fn, own in ((test_reader, True), (test_admission, False), (test_masters, True), (test_searches, True), (test_frames_and_flow, False),
+            for fn, own in ((test_reader, True), (test_admission, False), (test_every_place_asks, False), (test_masters, True), (test_searches, True), (test_frames_and_flow, False),
                             (test_photometry, True), (test_other_steps, True), (test_engine, True)):
                 try:
                     fn(*([work(fn.__name__)] if own else []))
