@@ -1775,6 +1775,7 @@ def periodic(ps):
 
 def tick(ps, explicit=(), explicit_tier='backlog'):
     """One pass (module docstring). Returns the pass (its actions)."""
+    from exopipe.phase3.core import calibrations
     hours = load_hours()
     known = set(hours) | finished_epochs()
     applied = apply_requests(ps, hours, known)
@@ -1787,6 +1788,7 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
         _save(ps, hours, applied)
         return ps
     ps.live, ps.hours = live, hours
+    calibrations.advance(ps)                       # before the hours: they wait for it, and it gets a GPU first
     account(ps, hours)
     for h in [x for x in hours.values() if x['state'] == 'accounting']:
         settle(ps, h)
@@ -1795,6 +1797,7 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
         advance(ps, h)
     submit_waiting(ps, hours)
     periodic(ps)
+    calibrations.remember(ps)
     _save(ps, hours, applied)
     if not ps.dry:
         _wjson(os.path.join(root(), 'last_pass.json'), {'time': _now(), 'host': _host(), 'pid': os.getpid(),
@@ -1854,6 +1857,8 @@ def status_lines(live=None, epochs=None, finished=False):
     lp = _rjson(os.path.join(root(), 'last_pass.json'))
     if lp:
         out.append(f'last pass {lp["time"]} on {lp["host"]} pid {lp["pid"]}')
+    from exopipe.phase3.core import calibrations
+    out += calibrations.status_lines()
     ps = Pass()
     ps.live = live or {}
     for e in sorted(hours, key=lambda x: _order_key(hours[x]), reverse=True):

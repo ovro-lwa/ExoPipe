@@ -62,7 +62,7 @@ FAKE_PHASE = os.path.join(REPO, 'tests', 'front_fake_phase.py')
 E = '07h_2026-01-03'
 DATE = '2026-01-03'
 SBS = ('18MHz', '23MHz', '27MHz')
-KINDS = ('plan', 'phase1', 'engine', 'wideband', 'phase2', 'copyout')        # front.RESOURCES
+KINDS = ('plan', 'phase1', 'engine', 'wideband', 'phase2', 'copyout', 'calibration')        # front.RESOURCES
 
 
 class Front(Scenario):
