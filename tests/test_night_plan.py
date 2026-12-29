@@ -16,6 +16,7 @@ absent, and one test runs the real readers on small real tables where it is pres
    new and archived nights alike; a list that cannot be read refuses the hour.
 """
 import datetime
+import hashlib
 import json
 import os
 import shutil
@@ -41,7 +42,7 @@ for name, attrs in (('casacore', ()), ('casacore.tables', ('table',)), ('casatas
 HAVE_CASACORE = getattr(sys.modules['casacore.tables'], 'table', None) is not None
 
 from exopipe.common.exclusions import SubbandRefusal                             # noqa: E402
-from exopipe.phase1 import engine_settings as ES, line_channel_flag as LCF, night_plan as NP   # noqa: E402
+from exopipe.phase1 import engine_settings as ES, line_channel_flag as LCF, night_plan as NP, sky_prior as SP   # noqa: E402
 from exopipe.phase2 import pipeline_utils as PU                                  # noqa: E402
 
 DATE, LST, RUN = '2026-10-28', '01h', 'Run_T'
@@ -78,6 +79,15 @@ class Site:
                                                               'windows': self.windows['bp' if p == self.tables['bp'] else 'xy']})
         monkeypatch.setattr(NP, 'set_channels', lambda p: self.channels[p.split('/')[-4]])
         monkeypatch.setattr(PU, 'lookup_bad_antennas', self.lookup)
+        self.maps = {}                                                           # the sky map's files, by name, and the lists beside them
+        for what, names in (('SKY_MAPS', [SP.MAP_NAME.format(band=b) for b in SP.MAP_BANDS]), ('SKY_MODEL', SP.MODEL_FILES)):
+            folder = tmp_path / what.lower()
+            folder.mkdir()
+            monkeypatch.setattr(ES, what, str(folder))
+            for n in names:
+                (folder / n).write_text(n)
+                self.maps[n] = str(folder / n)
+            (folder / 'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(n.encode()).hexdigest()}  {n}\n' for n in names))
 
     def lookup(self, mjd, name, logger):
         self.mjd = mjd
@@ -126,6 +136,34 @@ def site(tmp_path, monkeypatch):
 
 
 TURNED = [{'index': 349, 'turn_deg': 7.6}, {'index': 22, 'turn_deg': 7.2}]        # as a calibration record names them
+
+
+def test_the_sky_map_that_the_recipe_starts_from(site):
+    """Named with the checksums of the lists beside the files; none at 13 MHz; an unlisted or changed file refuses"""
+    site.sets('50MHz', 300)
+    assert site.plan(('50MHz',))['50MHz']['status'] == 'planned'
+    plan = NP.load_plan(site.night(), '50MHz')
+    names = ['50-AB-053-clean-map-v4-auto-astrom.fits', *SP.MODEL_FILES]
+    assert plan['sky_prior']['files'] == [{'path': site.maps[n], 'sha256': hashlib.sha256(n.encode()).hexdigest()} for n in names]
+    assert abs(plan['sky_prior']['freq_hz'] - axis('50MHz', 192)[0].mean()) < 1 and abs(axis('50MHz', 48)[0].mean() - axis('50MHz', 192)[0].mean()) < 1
+    assert NP.sky_prior_record('13MHz', axis('13MHz', 192)[0]) is None
+    assert NP.sky_prior_record('18MHz', axis('18MHz', 48)[0])['files'][0]['path'] == site.maps['36-AB-053-clean-map-v4-auto-astrom.fits']
+    NP.check_inputs(plan)
+    with open(site.maps[names[0]], 'a') as f:
+        f.write('.')
+    with pytest.raises(SubbandRefusal, match='50-AB-053.* changed after the plan was written'):
+        NP.check_inputs(plan)
+    with open(os.path.join(ES.SKY_MODEL, 'SHA256SUMS'), 'w') as f:
+        f.write('')
+    with pytest.raises(SubbandRefusal, match='no starting map for the imager: KeyError'):
+        NP.sky_prior_record('50MHz', axis('50MHz', 192)[0])
+    os.remove(os.path.join(ES.SKY_MAPS, 'SHA256SUMS'))
+    assert 'no starting map' in site.plan(('50MHz',), run='Run_U')['50MHz']['reason']
+
+
+def test_the_stand_in_s_plan_names_no_version_of_the_engine(site, monkeypatch):
+    monkeypatch.setattr(ES, 'GSI_COMMIT', 'a' * 40)
+    assert [NP.engine_record(e)[k] for e in ('standin', 'gsi') for k in ('gsi_commit', 'ttcalx_commit')] == [None, None, 'a' * 40, ES.TTCALX_COMMIT]
 
 
 @pytest.mark.parametrize('rows,numbers', [(TURNED, [22, 349]), (TURNED[:1], [349]), ([], []), ([dict(TURNED[0], index=n) for n in (0, 351)], [0, 351])])
