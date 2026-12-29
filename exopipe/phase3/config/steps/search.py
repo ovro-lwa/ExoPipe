@@ -636,7 +636,8 @@ class search_sublst(_Section):
                                             # outside them (and outside every moved tree) refuses the stage as unclassified
     SWITCH_LEGACY_WRITERS = ('sublst_run_lst.sh', 'sublst_run_lst_nocat.sh', 'sublst_search_pass.sh', 'sublst_catalogs.sh',
                              'sublst_publish_lst.sh', 'sublst_resume_from_*.sh', 'sublst_rebuild_*.sh')   # basenames (fnmatch)
-    SWITCH_MIN_FREE_TB = 1.0                # TB that must stay free after the night copies (the refactor chat 2026-12-22 (a))
+    SWITCH_MIN_FREE_TB = 0.1                # TB that must stay free after the night copies (the refactor chat 2026-12-29; 1.0 until
+                                            # then, its own number of 2026-12-22 (a): /data07 has 0.25 TB free, the copies are 0.09)
     SWITCH_READERS = 6                      # md5 reader threads (at most 6 Lustre-heavy workers)
     RULED = {'MIN_ELEVATION_DEG': 'R-BATTERY-CARD-SECTION-9-APPROVED-10MIN-ELEVATION-25-VHF-LABEL-ONLY-RATIO-2',
              'MIN_EPOCHS': 'R-SEARCH-MIN-EPOCHS-3-FOR-THIS-RUN',
