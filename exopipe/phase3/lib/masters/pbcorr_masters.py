@@ -39,6 +39,7 @@ VARIANTS = ['I_deep_Taper_R0', 'I_deep_Taper_R075', 'I_deep_NoTaper_R0',
             # cent (ledger RESULT-FLUX-REBAKE-CONTENT-TEST; Gregg "preamble approved")
             'V_deep_Taper_R0_clean']
 BEAMMOD = 'OVRO-LWA_MROsoil_updatedheight.h5'
+PEAK_CHROM_VERSION = 'bs-sqbp-sin-v1'      # card PBCHROM of the maps of a peak's smearing loss (empirical beam)
 
 def do_cell(root, cell):
     lst, scope = cell.split('_', 1)
@@ -97,7 +98,7 @@ def do_cell(root, cell):
                     if key != 'V':
                         pk = ph.copy()
                         pk['PBSMEAR'] = (True, 'ONLY the smearing loss of a peak, no beam')
-                        pk['PBCHROM'] = ('bs-sqbp-sin-v1', 'bandwidth smearing, sine of the angle')
+                        pk['PBCHROM'] = (PEAK_CHROM_VERSION, 'bandwidth smearing, sine of the angle')
                         fits.writeto(f'{cf}/{PB.peak_pb_name(scope, rob)}',
                                      PB.peak_gain_map(scope, lst, bsrc, ph, pb_map.shape), pk, overwrite=True)
                 fits.writeto(f'{cf}/{PB.deep_pb_name(scope, rob, "V" if key == "V" else "I")}',

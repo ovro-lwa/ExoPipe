@@ -194,6 +194,29 @@ def main():
             got2 = TMA.pb_at('wb', '09h', '50MHz', ra, dec, st)
             SBA._pb_cache.clear()
             check(f'T12 {tag} catalog divisor, Stokes {st} from {f}', np.isclose(got, want_v) and np.isclose(got2, want_v), f'{got:.4f} {got2:.4f} {want_v:.4f}')
+        from exopipe.phase3.lib.masters import tests as MT
+        from exopipe.phase3.lib.search import tier_sublst as TS
+        for f in want_names:
+            for t in (MT.both_maps, MT.three_factor_cards, MT.values):
+                r = t(f'{cf}/{f}')
+                check(f'T13 {tag} content test {t.__name__}, {f}', r[0] and (t is not MT.both_maps or r[1] == len(want_names)), str(r))
+        for f in sorted(x for x in os.listdir(cf) if '_pbcorr' in x):
+            r = MT.sibling_check(f'{cf}/{f}')
+            check(f'T13 {tag} content test of {f}', r[0] and r[1] > 0 and (not f.startswith('V_') or f'x {vmap}' in r[2]), str(r))
+        check(f'T13 {tag} inputs of a 10-minute search', [os.path.basename(x) for x in TS._coadd_inputs(os.path.dirname(cf), '50MHz')][3:-2]
+              == ([old[0], vmap, 'PB_peak_50MHz.fits', 'PB_peak_R075_50MHz.fits'] if emp else [old[0]]))
+        if emp:
+            for f, key, val in (('PB_deep_V_50MHz.fits', 'PBSTOKES', 'I'), ('PB_peak_50MHz.fits', 'PBSMEAR', False), (old[0], 'PBCHROM', 'bs-sqbp-v1')):
+                h0 = fits.getheader(f'{cf}/{f}')
+                with fits.open(f'{cf}/{f}', mode='update') as hd:
+                    hd[0].header[key] = val
+                r = MT.three_factor_cards(f'{cf}/{f}')
+                check(f'T13 {f} with {key} = {val!r} fails', not r[0], str(r))
+                fits.update(f'{cf}/{f}', fits.getdata(f'{cf}/{f}'), h0)
+            os.rename(f'{cf}/{vmap}', f'{cf}/away')
+            r = MT.both_maps(f'{cf}/{old[0]}')
+            check('T13 a missing Stokes V map fails', not r[0] and vmap in r[2], str(r))
+            os.rename(f'{cf}/away', f'{cf}/{vmap}')
         PB.EMPIRICAL_TABLE = emp
         if emp:
             with fits.open(f'{cf}/PB_peak_50MHz.fits', mode='update') as hd:

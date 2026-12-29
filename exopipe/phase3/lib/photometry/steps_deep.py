@@ -30,13 +30,15 @@ import os
 import re
 import subprocess
 import tempfile
+from astropy.io import fits
 from exopipe.phase3.core.runner import UnitPool
 
 from exopipe.phase3.core import cells as C
 from exopipe.phase3.core import placement, record
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.catalog import deep_records
-from exopipe.phase3.lib.photometry import hour_account
+from exopipe.phase3.lib.masters import pb_apply
+from exopipe.phase3.lib.photometry import beam_map, hour_account
 from exopipe.phase3.lib.photometry import steps_common as K
 
 
@@ -286,7 +288,9 @@ def frame_inputs(cells, roots, par, src, dirs, eps):
         read += [p, p + '.gen.json', os.path.join(d, f.MASTER_NAME.format(band=band))]
         read += [q for q in (dirs.get((x, S)) if eps else os.path.join(src or '', f.FRAME_SUBDIR[S], x) for S in ('I', 'V'))
                  if q]
-        named += [os.path.join(d, n) for n in sorted({v.format(band=band) for v in f.PB_NAME.values()} | {f.WEIGHTS_NAME})]
+        named += [os.path.join(d, n) for n in sorted({v.format(band=band) for v in f.PB_NAME.values()} | {f.WEIGHTS_NAME}
+                                                     | {pb_apply.deep_pb_name(band, 'R0', 'V')}       # a cell with the empirical beam
+                                                     | {pb_apply.peak_pb_name(band, r) for r in ('R0', 'R075')})]
     return read, named
 
 
@@ -635,11 +639,29 @@ def stage_stage(run, args):
         miss = [p for p in alln if not os.path.exists(stg + p)]
         if miss:
             u.refuse('S-STAGE: %d of %d listed inputs not staged under %s (e.g. %s)' % (len(miss), len(alln), stg, miss[:3]))
+        stage_with_beam_maps(hosts, rows, stg, u, run)
         write_rows(out09, cols, rows)
         u.meta.update(frame_list_sha1=K.sha1_file(out09), n_staged=len(alln), source_list_sha1=K.sha1_file(src))
         u.add_output(sl, 'photometry_stage_list')
         u.add_output(out09, 'photometry_frame_list')
     return run.units[-1:]
+
+
+def stage_with_beam_maps(hosts, rows, stg, u, run):
+    """Copy what a staged map of the empirical beam is read with (beam_map.companions: other files of its folder, which only its
+    header tells and no row names) from the host of the map; listed in the record (with_beam_maps). ``rows`` name staged paths."""
+    maps = {r['pb_path'][len(stg):] for r in rows if r['pb_path'].startswith(stg + '/')}
+    for h, ps in sorted(hosts.items()):
+        more = sorted({x for p in maps & set(ps) for x in beam_map.companions(p, fits.getheader(stg + p))} - set(ps))
+        if not more:
+            continue
+        lst = os.path.join(K.logs_dir(run), 'stage_files_%s_with_beam_maps.txt' % h)
+        K.write_text_atomic(lst, '\n'.join(more) + '\n')
+        copy_from(h, lst, stg, u, run)
+        miss = [p for p in more if not os.path.exists(stg + p)]
+        if miss:
+            u.refuse('S-STAGE: %d of %d files read with a beam map not staged under %s (e.g. %s)' % (len(miss), len(more), stg, miss[:3]))
+        u.meta.setdefault('with_beam_maps', []).extend(more)
 
 
 def copy_from(host, listfile, dst, u, run):
@@ -764,14 +786,15 @@ def stage_measure(run, args):
                 for p in sorted({r[k] for r in my for k in ('weights_path', 'parent_path') if r[k]}):
                     u.add_input(p)
                 # frames (9-39 MB FITS, no DATASUM): size + mtime + processing cards, never a full sha1 of every frame (spec
-                # blocker 8: 16,697 frames per run). The beam maps, two per cell, with their sha1, taken before the engine
+                # blocker 8: 16,697 frames per run). The beam maps, with what is read with them, with their sha1, taken before the engine
                 # reads them: T7 divides by the same bytes
                 pb = {}
                 for p in sorted({r['path'] for r in my}):
                     u.inputs[os.path.abspath(p)] = record.fingerprint(p, hash_limit_bytes=0)
                 for p in sorted({r['pb_path'] for r in my if r['pb_path']}):
-                    u.inputs[os.path.abspath(p)] = record.fingerprint(p, hash_limit_bytes=os.path.getsize(p))
-                    pb[p] = u.inputs[os.path.abspath(p)]['sha1']
+                    for q in [p] + beam_map.companions(p, fits.getheader(p)):
+                        u.inputs[os.path.abspath(q)] = record.fingerprint(q, hash_limit_bytes=os.path.getsize(q))
+                        pb[q] = u.inputs[os.path.abspath(q)]['sha1']
                 u.set_admitted(adm)
                 fo = os.path.join(outd, 'forced_%03d.csv.gz' % s)
                 bo = os.path.join(outd, 'blank_%03d.csv' % s)

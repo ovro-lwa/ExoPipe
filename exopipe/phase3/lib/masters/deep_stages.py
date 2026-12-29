@@ -778,8 +778,12 @@ def pbmaps(cell, args, run, out, ran_now):
             u.add_input(os.path.join(fd, f'{v}_{sc}.fits'))
         for p in [s.PB_RESIDUAL_V2_TABLE] + sorted(glob.glob(os.path.join(s.PB_LIBRARY, 'PB_*_deep.fits'))):
             u.add_input(p)
-        for name in s.PB_MAP_NAMES.values():
-            u.plan(os.path.join(fd, name.format(scope=sc)), 'pb_map')
+        maps = [n.format(scope=sc) for n in s.PB_MAP_NAMES.values()]
+        if pb_apply.EMPIRICAL_TABLE:                                      # P3_PB_EMPIRICAL: the empirical beam (Gregg 2026-12-29)
+            u.add_input(pb_apply.EMPIRICAL_TABLE)
+            maps += [pb_apply.deep_pb_name(sc, 'R0', 'V')] + [pb_apply.peak_pb_name(sc, r) for r in ('R0', 'R075')]
+        for name in maps:
+            u.plan(os.path.join(fd, name), 'pb_map')
         for v in plains:
             u.plan(os.path.join(fd, f'{v}_pbcorr_{sc}.fits'), 'pbcorr_sibling')
         pre = pb_qa_inputs(fd, lst, sc)                                   # WAVE2 B-30: before anything is written
@@ -790,8 +794,8 @@ def pbmaps(cell, args, run, out, ran_now):
         u.note(f'do_cell ({n_ok}, {n_skip}, {errs})')
         if errs or n_skip:
             u.refuse(f'pbcorr_masters.do_cell: {n_skip} corrupt variant(s) skipped, errors {errs[:4]} (G-M21)')
-        for name in s.PB_MAP_NAMES.values():
-            u.add_output(os.path.join(fd, name.format(scope=sc)), 'pb_map', cell=cell)
+        for name in maps:
+            u.add_output(os.path.join(fd, name), 'pb_map', cell=cell)
         for v in plains:
             u.add_output(os.path.join(fd, f'{v}_pbcorr_{sc}.fits'), 'pbcorr_sibling', cell=cell)
         cards = dict((v, (nd, nm)) for v, nd, nm in pb_qa_missing(fd, sc, plains))      # WAVE2 B-30: the cards cross-check
