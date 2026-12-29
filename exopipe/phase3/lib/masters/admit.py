@@ -184,9 +184,9 @@ def nights_to_admit(lst, scope, cell_dir, entries, ex, co, nights=None, held=())
 
     entries: the cell's Phase-2 nights as the co-add discovers them, [(date, science dir, survey image)]; ex: the exclusions
     (core.exclusions); co: the co-add module (its finders). A night is admitted when data_decisions.csv does not exclude it,
-    admissions.csv does not hold it, no record of the installed build names it (seen_nights: measured, refused before
-    measuring, refused as an input) and Phase 2 first had it after the build fixed its night set (build_time: the
-    final stage's weights.csv): no Science dir of the night named before that time holds the cell's survey image
+    Phase 2 did not refuse it (exclusions.Admission), admissions.csv does not hold it, no record of the installed build names it
+    (seen_nights: measured, refused before measuring, refused as an input) and Phase 2 first had it after the build fixed its
+    night set (build_time: the final stage's weights.csv): no Science dir of the night named before that time holds the cell's survey image
     (science_dirs_before) - so a night the build saw stays out however it was refused, recorded or not, and whatever was
     rewritten since (a rebuild decides). nights: when given (dates; the stage converts --epochs; [] = none), only those; a
     named night that does not qualify is reported with its reason. held: nights whose admissions.csv rows do not count here
@@ -194,7 +194,9 @@ def nights_to_admit(lst, scope, cell_dir, entries, ex, co, nights=None, held=())
     review); a run passes none.
     Returns ([(date, sci_dir, img)], {date: reason})."""
     import time as _time
+    from exopipe.phase3.core.exclusions import Admission
     from exopipe.phase3.lib.masters import deep_stages as DS
+    ex = Admission(ex)
     build_record(cell_dir)                                   # the night record must exist
     t_path, t_build = build_time(cell_dir)
     seen = seen_nights(cell_dir)
@@ -206,7 +208,7 @@ def nights_to_admit(lst, scope, cell_dir, entries, ex, co, nights=None, held=())
         if want is not None and d not in want:
             continue
         if ex.is_excluded(lst, scope, d):
-            why[d] = 'excluded in data_decisions.csv'
+            why[d] = ex.why(lst, scope, d)
         elif d in done:
             why[d] = f'already in coadd_final/{ADMISSIONS}'
         elif d in seen:
@@ -235,7 +237,7 @@ def nights_to_admit(lst, scope, cell_dir, entries, ex, co, nights=None, held=())
                     take.append((d, sd, img))
     if want is not None:
         for d in sorted(want - {x[0] for x in entries}):
-            why[d] = 'no Phase-2 night of this cell'
+            why[d] = ex.refusal(lst, scope, d) or 'no Phase-2 night of this cell'
     return take, why
 
 
@@ -527,19 +529,21 @@ def left_out_for_sun(cell_dir, violations):
 
 def membership(cell_dir, violations, policy=None):
     """(violations, reports) of a cell from membership.verify's ``violations`` (this process's or a child's), read with the Sun
-    limits (left_out_for_sun) and with the cell's admitted nights: under 'admitted' each admitted night's absent-night
-    violation leaves the violations and is reported as '<lst> <band> <date>: admitted <utc> into the installed master, rebuild
-    pending'. Every other violation stays; under 'absent' nothing changes."""
-    viol, sun = left_out_for_sun(cell_dir, violations)
+    limits (left_out_for_sun), with what Phase 2 refused (refused_by_phase2) and with the cell's admitted nights: under 'admitted'
+    each admitted night's absent-night violation leaves the violations and is reported as '<lst> <band> <date>: admitted <utc>
+    into the installed master, rebuild pending'. Every other violation stays; under 'absent' nothing changes."""
+    viol, reports = left_out_for_sun(cell_dir, violations)
+    viol, p2 = refused_by_phase2(viol)
+    reports += p2
     if admitted_policy(policy) != 'admitted' or not viol:
-        return viol, sun
+        return viol, reports
     rows = admitted_rows(cell_dir)
     if not rows:
-        return viol, sun
+        return viol, reports
     from exopipe.phase3.lib.masters.membership import cell_band
     lst, band = cell_band(cell_dir)
     which = {absent_violation(lst, band, d): d for d in rows}
-    keep, reports = [], sun
+    keep = []
     for v in viol:
         d = which.get(v)
         if d is None:
@@ -570,6 +574,23 @@ def keep_held_18(violations):
                        '(18 MHz exception; "enforce going forward, no rebuild now")')
         if rest:
             keep.append(head + IN_MASTER + '; '.join(rest))
+    return keep, reports
+
+
+def refused_by_phase2(violations):
+    """(violations, reports): a night that membership.verify names as absent from the co-add record and whose subband Phase 2 refused
+    (a band: a member; core.exclusions.Admission) never enters a rebuilt record (coadd.discover_dates): its old residual may remain,
+    so it is reported, not a violation."""
+    import re
+    from exopipe.phase3.core.exclusions import Admission
+    keep, reports, p2 = [], [], Admission()
+    for v in violations:
+        m = re.match(r'(\S+) (\S+) (\S+): ', v)
+        why = p2.refusal(*m.groups()) if m and v == absent_violation(*m.groups()) else ''
+        if why:
+            reports.append(f'{m.group(0)}not in the co-add record: {why}')
+        else:
+            keep.append(v)
     return keep, reports
 
 

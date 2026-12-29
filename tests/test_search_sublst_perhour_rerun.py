@@ -173,7 +173,8 @@ def _preflight(root, stokes, ledger_dates, key=TS.PERHOUR_KEY, rec=None, fresh=F
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
     from exopipe.phase3.lib.search import deep_step
-    ex = types.SimpleNamespace(admitted=lambda lst, band, nights: [n for n in nights if n not in excluded],
+    ex = types.SimpleNamespace(is_excluded=lambda lst, band, n: n in excluded,
+                               admitted=lambda lst, band, nights: [n for n in nights if n not in excluded],
                                excluded_constituents=lambda lst, band, nights: [n for n in nights if n in excluded])
     troot = os.path.join(root, '_transients') if grouping else None
     with _Cfg(key, root, troot):
@@ -309,7 +310,7 @@ def test_preflight_stands_only_with_every_window_and_the_own_record():
 def _stand_plan(pub, date=NIGHT):
     return dict(cell=CELL, stokes='I', arm='B', publish=pub, label='SLST03B', date=date, refuse='', noinput='',
                 stand=f'done by the hour\'s own sub-LST search search_hour_run: ... {date}', gates=[], tree='t', coadd='c',
-                windows=[], excluded_nights=[], included_dates=[date], admitted=[date], inputs=[])
+                windows=[], excluded_nights=[], phase2_refused={}, included_dates=[date], admitted=[date], inputs=[])
 
 
 def test_run_unit_stands_without_opening_the_unit():
@@ -418,7 +419,8 @@ def _append_preflight(root, stokes, rec_rule):
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
     from exopipe.phase3.lib.search import size_rule as SZ
-    ex = types.SimpleNamespace(admitted=lambda lst, band, nights: list(nights), excluded_constituents=lambda *a: [])
+    ex = types.SimpleNamespace(is_excluded=lambda *a: False, admitted=lambda lst, band, nights: list(nights),
+                               excluded_constituents=lambda *a: [])
     with _Cfg(TS.PERHOUR_KEY, root):
         _unit, led, _tree, _coadd = _cell(root, stokes, [])
         if rec_rule == 'envelope':

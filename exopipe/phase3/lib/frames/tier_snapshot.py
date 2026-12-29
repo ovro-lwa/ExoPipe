@@ -219,6 +219,7 @@ class _Ctx:
         self.would_refuse = 0
         self.planned = 0
         self.stages = ()
+        self.phase2_out = {}                    # the cell's subbands Phase 2 refused, with the reason (without_refused)
         self.explicit_stage_root = getattr(args, 'snap_stage_root', None)
         self._scratch, self.scratch_err = None, None
         try:
@@ -303,6 +304,9 @@ def run(args, run):
     if not ctx.dry:
         refuse_production_writes([ctx.product_root(k) for k in ('snapshot_cubes', 'snapshot_movies', 'snapshot_fleet_out')])
     for cell, lst, date, sbs in items:
+        sbs = without_refused(ctx, cell, lst, date, sbs, stages)
+        if not sbs:
+            continue
         for st in stages:
             if st == 'stage':
                 stage_stage(ctx, cell, lst, date, sbs)
@@ -323,6 +327,27 @@ def run(args, run):
         plan(f'plan: {ctx.planned} unit(s); {ctx.would_refuse} gate(s) would refuse')
         return 2 if ctx.would_refuse else (0 if ctx.planned else 3)
     return None
+
+
+def without_refused(ctx, cell, lst, date, sbs, stages):
+    """The subbands of the cell that Phase 2 did not refuse (core/exclusions.Admission.refusal): a refused one is not staged, not
+    cubed and in no movie (approved by Gregg 2026-12-27: no dewarping, wideband images, photometry or search for that
+    subband). None left: every stage of the cell ends without input."""
+    from exopipe.phase3.core.record import NoInput
+    ex = exclusions()
+    ctx.phase2_out = {sb: ex.refusal(lst, sb, date) for sb in sbs if ex.refusal(lst, sb, date)}
+    left = [sb for sb in sbs if sb not in ctx.phase2_out]
+    if ctx.phase2_out:
+        (plan if ctx.dry else say)(f'  {cell}: left out: {"; ".join(ctx.phase2_out.values())}')
+    if not left and not ctx.dry:
+        for st in stages:
+            name = f'{cell}_{st}'
+            if ctx.run.upstream_refused(name, tier=TIER, stage=st, cell=cell):   # refused upstream (core/record.py)
+                continue
+            with ctx.run.unit(name, tier=TIER, stage=st, cell=cell) as u:
+                u.set_admitted([])
+                raise NoInput(f'no subband of {cell} is left: {"; ".join(ctx.phase2_out.values())}')
+    return left
 
 
 def clean_stage(ctx, cell):
@@ -446,6 +471,9 @@ def stage_stage(ctx, cell, lst, date, sbs):
         ex = exclusions()
         u.set_admitted([f'{date}/{sb}' for sb in sbs if not ex.is_excluded(lst, sb, date)])
         excl = [sb for sb in sbs if ex.is_excluded(lst, sb, date)]
+        if ctx.phase2_out:
+            u.meta['phase2_refused'] = ctx.phase2_out
+            u.note(f'not staged: {"; ".join(ctx.phase2_out.values())}')
         if excl:
             u.note(f'excluded in data_decisions but staged as today (cube pass has no exclusion test; B13): {excl}')
         fg = free_gb(d)

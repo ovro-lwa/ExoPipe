@@ -810,6 +810,10 @@ def test_lightcurves_refuse_an_excluded_cell_band():
             calls.append((lst, date))
             return {'41MHz'}
 
+        @staticmethod
+        def phase2_refused(lst, date):
+            return {'50MHz': 'flux-scale test: made here'}
+
     class _Read(Exception):
         pass
 
@@ -828,6 +832,11 @@ def test_lightcurves_refuse_an_excluded_cell_band():
             assert e.code == 3, f'exit {e.code}, expected 3'
         assert not os.path.exists(out), 'the refused extract created its output directory'
         assert calls == [('06h', '2025-01-07')], calls
+        try:
+            ns['extract']('06h_2025-01-07', '50MHz', d, d, d, d, d, out)
+            raise AssertionError('a cell-band that Phase 2 refused was not refused')
+        except SystemExit as e:
+            assert e.code == 3 and not os.path.exists(out), (e.code, 'the refused extract created its output directory')
         try:
             ns['extract']('06h_2025-01-07', '46MHz', d, d, d, d, d, out)
             raise AssertionError('load_rows was not reached for a band not excluded')

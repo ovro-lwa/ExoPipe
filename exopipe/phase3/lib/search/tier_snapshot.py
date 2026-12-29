@@ -229,18 +229,25 @@ def preflight(args, run, cell, only_sb=None):
     stage = stage_root(args, cell, run.dry_run)
     sbs = subbands_of(args, only_sb)
     plan = dict(cell=cell, lst=lst, date=date, stage=stage, subbands=sbs, staged={}, gates=[], refuse=None,
-                inputs=[], zero_vis={}, excluded={}, excluded_groups={}, n_staged=0)
+                inputs=[], zero_vis={}, excluded={}, excluded_groups={}, phase2_refused={}, phase2_groups=[], n_staged=0)
 
     def gate(name, ok, detail):
         plan['gates'].append((name, bool(ok), detail))
         return ok
 
     from exopipe.phase3.core import exclusions
-    ex = exclusions.for_tier('snapshot')
-    plan['excluded'] = {sb: True for sb in s.SUBBANDS if ex.is_excluded(lst, sb, date)}
+    ex = exclusions.admission('snapshot')
+    plan['excluded'] = {sb: True for sb in s.SUBBANDS if ex.listed.is_excluded(lst, sb, date)}
     plan['excluded_groups'] = {g: True for g in s.GROUPS if ex.is_excluded(lst, g, date)}
-    if not sbs:
-        plan['refuse'] = f'no subband selected for {cell} (--scopes)'
+    # what Phase 2 refused is not searched, staged or not, and no wideband is formed with it (Gregg 2026-12-27)
+    plan['phase2_refused'] = {sb: ex.refusal(lst, sb, date) for sb in s.SUBBANDS if ex.refusal(lst, sb, date)}
+    plan['phase2_groups'] = [g for g in s.GROUPS if ex.refusal(lst, g, date)]
+    plan['subbands'] = [sb for sb in sbs if sb not in plan['phase2_refused']]
+    if not plan['subbands']:
+        plan['untouched'] = bool(sbs)
+        plan['refuse'] = (f'no subband of {cell} is left to search: '
+                          + '; '.join(plan['phase2_refused'][sb] for sb in sbs) if sbs else
+                          f'no subband selected for {cell} (--scopes)')
         return plan
     if not gate('stage.present', os.path.isdir(stage), stage):
         plan['untouched'] = True          # nothing staged, nothing opened: a cell searched earlier keeps its done record
@@ -250,6 +257,8 @@ def preflight(args, run, cell, only_sb=None):
     n_img = n_list = n_left = 0
     per = {}
     for sb in s.SUBBANDS:
+        if sb in plan['phase2_refused']:
+            continue
         imgs, flowed, left = _staged(stage, sb)
         fl = os.path.join(stage, sb, '.filelist')
         nl = 0
@@ -559,8 +568,16 @@ def search_widebands(u, plan, out, env, parallel):
     return res
 
 
+def group_search_reads_refusals():
+    """True when the group search that runs asks which subbands Phase 2 refused (phase2_refused of lib/snapshot_engine's
+    phase3_snapshot_search.py; the engine runs in place from clv15)."""
+    with open(os.path.join(engine_dir(), 'phase3_snapshot_group_search.py')) as f:
+        return 'phase2_refused(' in f.read()
+
+
 def wideband_completeness(u, plan, out):
-    """v9:246-264 in Python: each Stokes' outcome record exists and every group is accounted for."""
+    """v9:246-264 in Python: each Stokes' outcome record exists and every group is accounted for. A group with a member that
+    Phase 2 refused is accounted for only as excluded."""
     s = cfg().search_snapshot
     bad = []
     for st in ('V', 'I'):
@@ -575,7 +592,7 @@ def wideband_completeness(u, plan, out):
             ok = (v in ('excluded', 'no-members', 'too-few-frames')
                   or (v == 'searched' and os.path.exists(os.path.join(out, f'runinfo_{grp}_{st}_{s.MODE}.json')))
                   or (v == 'night-refused' and os.path.exists(os.path.join(out, f'nightrefused_{grp}_{st}_{s.MODE}.json'))))
-            if not ok:
+            if not ok or (grp in plan.get('phase2_groups', ()) and v != 'excluded'):
                 bad.append(f'{grp}_{st}:{v}')
     from exopipe.phase3.core import fallback
     few, gskip = [], []
@@ -768,6 +785,8 @@ def _print_plan(plan, stages, out, ship_dir):
     print(f"  staged frames: {plan['stage']}  ({plan['n_staged']} frames; per subband {plan['staged'] or 'none'})")
     print(f"  excluded in data_decisions: subbands {sorted(plan['excluded']) or 'none'}; groups "
           f"{sorted(plan['excluded_groups']) or 'none'}")
+    if plan['phase2_refused']:
+        print(f"  not searched: {'; '.join(plan['phase2_refused'].values())}")
     for name, ok, det in plan['gates']:
         print(f"  gate {'PASS' if ok else 'STOP'} {name}: {det}")
     if plan['refuse']:
@@ -804,6 +823,10 @@ def run_unit(args, run, item, cell, only_sb, stages, inject=None):
         stages = [x for x in stages if x != 'subbands']
     if skip_groups:
         stages = [x for x in stages if x != 'widebands']
+    if 'widebands' in stages and plan['phase2_groups'] and not plan['refuse'] and not group_search_reads_refusals():
+        plan['refuse'] = (f'{cell}: the group search of {engine_dir()} does not read what Phase 2 refused and would form '
+                          f'{", ".join(plan["phase2_groups"])} with {"; ".join(plan["phase2_refused"].values())}: it needs '
+                          f'phase2_refused of lib/snapshot_engine (or search the subbands alone: --snap-bands subbands)')
     if run.dry_run:
         try:
             out = work_dir(args, unit)
@@ -834,12 +857,15 @@ def run_unit(args, run, item, cell, only_sb, stages, inject=None):
                   inject=inject) as u:
         u.meta.update(stages=stages, gates=plan['gates'], staged=plan['staged'], zero_vis=plan['zero_vis'],
                       excluded_subbands=sorted(plan['excluded']), excluded_groups=sorted(plan['excluded_groups']),
+                      phase2_refused=plan['phase2_refused'],
                       code=dict(clv15=H.git_head(engine_dir()), exopipe_main=H.git_head('/lustre/gh/main/exopipe')))
         for name, ok, det in plan['gates']:
             u.check(f'preflight:{name}', ok, detail=det)
         if plan['refuse']:
             u.refuse(plan['refuse'], untouched=plan.get('untouched', False))
         u.set_admitted(admitted)
+        if plan['phase2_refused']:
+            u.note(f'not searched: {"; ".join(plan["phase2_refused"].values())}')
         for p in plan['inputs']:
             if isinstance(p, str):
                 u.add_input(p)

@@ -135,7 +135,7 @@ def drift_guard(note):
 
 def excluded_stacks(model, lst, sb):
     from exopipe.phase3.core import exclusions
-    E = exclusions.for_tier('sublst')
+    E = exclusions.admission('sublst')
     nights = sorted({n for nd in model['stacks'].values() for n in nd})
     return E.path, [n for n in nights if E.is_excluded(lst, sb, n)]
 
@@ -206,7 +206,7 @@ def refine_unit(u, args, run, lst, sb, nights):
     all_nights = sorted({n for nd in model['stacks'].values() for n in nd})
     u.set_admitted([n for n in all_nights if n not in excl])
     if excl:
-        msg = f'G-C12: window stacks of nights excluded in data_decisions.csv: {excl}'
+        msg = f'G-C12: window stacks of nights excluded in data_decisions.csv or refused by Phase 2: {excl}'
         if fr.EXCLUDED_STACK == 'refuse':
             raise Refusal(msg + ' (the stacks predate the exclusion; rebuild them with masters --tier sublst)')
         u.note(msg + ' (flow_refine.EXCLUDED_STACK=record: production behaviour)')

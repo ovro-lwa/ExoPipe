@@ -1111,15 +1111,15 @@ def imaged_only_done(h):
     stage of this hour's front end ended done (images in the archive), Phase 2 was copied out and verified, and Phase 2 took
     them: the run holds their hour images in Stokes I and V. Phase 2 can leave a subband out with no more than a line in its
     log (an incomplete Phase 1 attempt); an excluded one is renamed <subband>.excluded and is in excluded_subbands.csv."""
+    from exopipe.common import phase2_refusals
     from exopipe.common.imaged_subbands import IMAGED_ONLY
     f, run = h.get('front') or {}, h.get('phase2_run')
     if f.get('outcome') != 'done' or not run or not os.path.isdir(run):
         return ()
-    path = os.path.join(run, 'excluded_subbands.csv')
-    excluded = set()
-    if os.path.lexists(path):
-        with open(path) as fh:
-            excluded = {line.split(',')[0] for line in fh}
+    try:
+        excluded = phase2_refusals.of_run(run)
+    except (phase2_refusals.Unreadable, OSError, KeyError):     # not known what Phase 2 left out: no evidence
+        return ()
 
     def taken(sb):
         return all(any(os.path.isfile(i) and os.path.getsize(i) > 0

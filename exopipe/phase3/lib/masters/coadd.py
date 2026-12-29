@@ -1233,7 +1233,10 @@ def classify_variant(filename, stokes, depth, is_sub):
 
 
 def discover_dates(lst, freq_str):
-    """Find all processed dates for this (lst, freq)."""
+    """Find all processed dates for this (lst, freq). A night of which Phase 2 refused the subband (a band: a member other than
+    18 MHz) is not one of them, whatever images are there (core.exclusions.Admission; Gregg 2026-12-27)."""
+    from exopipe.phase3.core.exclusions import Admission
+    refused = Admission(phase2_root=PHASE2_ROOT)
     dates = []
     lst_dir = f'{PHASE2_ROOT}/{lst}'
     if not os.path.isdir(lst_dir):
@@ -1251,7 +1254,10 @@ def discover_dates(lst, freq_str):
         else:
             img = find_wideband_alignment_image(sci_dir, freq_str, lst, date)
 
-        if img:
+        why = refused.refusal(lst, freq_str, date) if img else ''
+        if why:
+            print(f'  {lst} {freq_str} {date}: not taken - {why}')
+        elif img:
             dates.append((date, sci_dir, img))
 
     return dates
@@ -4615,7 +4621,8 @@ def run_final_lst_freq(lst, freq_str, exclusions):
                            f'comes only from master nights (Gregg 2026-10-11); REFUSING the build')
     from exopipe.phase3.lib.masters import membership as _MB3
     shutil.copy2(f'{workdir}/{_MB3.VERDICT_FILE}', f'{final_dir}/{_MB3.VERDICT_FILE}')
-    _mv = _ADM.left_out_for_sun(workdir, _MB3.verify(workdir, exclusions))[0]      # a night left out above for the Sun is rightly out
+    # a night left out above for the Sun is rightly out, one that Phase 2 refused rightly absent
+    _mv = _ADM.refused_by_phase2(_ADM.left_out_for_sun(workdir, _MB3.verify(workdir, exclusions))[0])[0]
     if _mv:
         raise RuntimeError(f'{lst} {fl}: MEMBERSHIP CONTENT TEST FAILED ({len(_mv)}): ' + ' | '.join(_mv[:5]) + ' - REFUSING the build')
     print(f"  {lst} {fl}: membership content test PASS (stage 2 {_MB3.STAGE2_METRIC}; stage-3 window; night / epoch checks; exclusions)")

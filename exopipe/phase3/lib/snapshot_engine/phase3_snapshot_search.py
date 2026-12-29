@@ -1869,6 +1869,18 @@ def excluded_subbands(lst, date, path=DATA_DECISIONS):
     return out
 
 
+def phase2_refused(lst, date):
+    """{subband: reason} of the subbands Phase 2 refused in the newest run of the hour (its excluded_subbands.csv, read by
+    exopipe/common/phase2_refusals.py of this tree).  Gregg 2026-12-27: no dewarping, wideband images, photometry or search of
+    such a subband.  Apart from excluded_subbands, which also judges archived results: the ruling removes none of those."""
+    import importlib.util
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "common", "phase2_refusals.py")
+    spec = importlib.util.spec_from_file_location("exopipe_phase2_refusals_standalone", os.path.normpath(p))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.refused(PHASE2_ROOT, lst, date)
+
+
 GPU_FRAME_ROOT = "/lustre/pipeline/snapshots_gpu_pipeline"
 SNAPSHOT_GPU_READMIT_TAG = "[SNAPSHOT-GPU-READMITTED"   # = exopipe coadd_full_pipeline.SNAPSHOT_GPU_READMIT_TAG
 
@@ -1933,6 +1945,11 @@ def main():
     if args.subband in excluded_subbands(args.lst, args.date):
         print("EXCLUDED: %s %s %s carries verdict 'exclude' in %s — REFUSING to search "
               "(no output written)" % (args.lst, args.date, args.subband, DATA_DECISIONS))
+        raise SystemExit(3)
+    p2 = phase2_refused(args.lst, args.date)
+    if args.subband in p2:
+        print("EXCLUDED: Phase 2 refused %s %s %s (%s) - REFUSING to search (no output written)"
+              % (args.lst, args.date, args.subband, p2[args.subband]))
         raise SystemExit(3)
     if args.cutouts_from_cubes:
         if args.inject:

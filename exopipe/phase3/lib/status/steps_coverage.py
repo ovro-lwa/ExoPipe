@@ -6,7 +6,7 @@ in any Science run - completeness_scan_20260907.py:22-35). A row is a GAP when i
 residual in the working tree (<COADD_SB_ROOT>/<cell>/subtracted/<date>_I_sub_<scope>.fits): neither co-added nor searched
 by omission rather than by a ruling (the scan's definition).
 Census class (precedence of completeness_census_20260821.py:49-60, current roots):
-  excluded         core.exclusions.is_excluded(lst, scope, date)
+  excluded         core.exclusions.Admission: excluded in data_decisions.csv, or refused by Phase 2's newest run of the hour
   ok               archived epoch image (I) and archived search frames (I and V) of paths.ARCHIVE_RUN
   never-attempted  no installed master I_deep_Taper_R075_<scope>.fits in the working tree
   recover-local    residual in the working tree (the archive lacks a product)
@@ -144,6 +144,8 @@ def searched_dates(label, cells_wanted):
 
 def deep_coverage(cells_spec, ex, workers=None, archive=None, searched=None, note=print):
     """Rows of the deep coverage table for the selected cells."""
+    from exopipe.phase3.core.exclusions import Admission
+    ex = Admission(ex)
     C = K.cfg()
     CC = C.status_coverage
     archive = CC.ARCHIVE_COLUMNS if archive is None else archive

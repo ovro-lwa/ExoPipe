@@ -66,8 +66,7 @@ def rerun_nights(cdir, lst, scope, mode):
                               f'search admits (install_enqueue.RERUN_NIGHTS = searchable)')
             with open(p) as f:
                 cand -= {r['date'] for r in csv.DictReader(f) if r.get('verdict') == 'FAIL'}
-    ex = exclusions.load()
-    return sorted(d for d in cand if not ex.is_excluded(lst, scope, d))
+    return exclusions.admission().admitted(lst, scope, cand)
 
 
 def write_rerun_file(path, per_cell, working_root, mode):
