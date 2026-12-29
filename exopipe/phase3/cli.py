@@ -314,8 +314,9 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
                      'forced:deep:rejudge': ('forced', ('--tier', 'deep', '--run', 'P3S5')),
                      # (4) the catalog stages that read them
                      'catalog:deep:union': ('catalog', ('--tier', 'deep', '--run', 'P3S5', '--from', 'union')),
-                     # (5) the run's pages
-                     'pages:deep:rebuild': ('pages', ('--tier', 'deep', '--run', 'P3S5')),
+                     # (5) the run's pages; their figures read the parent snapshot of the pass above (catalog.PARENT_FROM_PASS:
+                     # refused unless that pass finished), without which every page set refuses (pages.PARENT_DIR)
+                     'pages:deep:rebuild': ('pages', ('--tier', 'deep', '--run', 'P3S5', '--deep-parent-dir', 'pass')),
                      # (6) the new version sealed and served
                      'serve:deep:switch': ('serve', ('--tier', 'deep', '--run', 'P3S5')),
                      # the switch back to an earlier sealed version, whichever is named (BACKFILL_PRESENCE_ARGS)
