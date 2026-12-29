@@ -66,6 +66,22 @@ def field_of(dst, cell, scope):
     return field
 
 
+def name_after_dewarp(hdr):
+    """The product name of an image says 'mdewarp' exactly when the image had the master dewarp (card MDWARP), as in the archive: the
+    installed name is no longer right after a new dewarp, nor for a wideband made again without its old one. The names of beam maps
+    never carry the word."""
+    from exopipe.phase3.core.products import build_name, parse_name
+    old = hdr['PRODNAME']
+    f = parse_name(old)
+    if 'pbmap' in f['proc']:
+        return old
+    f['proc'] = [t for t in f['proc'] if t != 'mdewarp'] + (['mdewarp'] if hdr.get('MDWARP') is True else [])
+    name = build_name(**f)
+    if name != old:
+        hdr['PRODNAME'] = (name, hdr.comments['PRODNAME'])
+    return name
+
+
 def dewarp_cell(dst, lst, scope, table, screens, work):
     from exopipe.phase3.lib.dewarp import master_dewarp as MD
     from exopipe.phase3.lib.masters import pb_apply as PB
@@ -101,6 +117,8 @@ def dewarp_cell(dst, lst, scope, table, screens, work):
     for name in sorted(names, key=lambda x: '_pbcorr_' in x):
         path = f'{new}/{name}'
         shutil.copyfile(f'{tmp}/out/{cell}/{MD.OUT_GEN}/{C.DONE}/{MD._out_name(name, scope)}', path)
+        with fits.open(path, mode='update', memmap=False) as f:
+            name_after_dewarp(f[0].header)
         h, h0 = fits.getheader(path), fits.getheader(f'{here}/{name}')
         if h.get('MDWARP') is not True or any(h.get(c) != h0.get(c) for c in (C.CARD, C.CARD_ERR, C.CARD_VER, 'FLUXVER', 'PBSMEAR')):
             raise RuntimeError(f'{path}: without MDWARP, or its number changed; REFUSING')
