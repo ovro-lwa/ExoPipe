@@ -50,9 +50,11 @@ CHILD_PURE_CALLS = ('_deep_path',)
 # is the sha256 of production's module. A change to one of these files re-runs G-D0b against production on a node and updates
 # its pin in the same pull request.
 # measured 2026-11-25 on lwacalim07: each equals the sha256 of production's module at exopipe 4c7098c (G-D0b passes)
+# except pb_apply.py, changed on this branch on 2026-12-29 (empirical beam, off without its table): G-D0b refuses the Master dewarp step
+# until production's copy is changed too; the per-hour chain does not use that step
 CHILD_PINS = {
     'exopipe/phase3/lib/dewarp/master_dewarp.py': 'fe1f0f989633b9ef95000c641de0331c3c6bee7c1071f155ce60f872134d4e6a',
-    'exopipe/phase3/lib/masters/pb_apply.py': '8a056352a4e199fd3875a0a26b4a5386e6d7a8fb7bf39560774f2c801e89676d',
+    'exopipe/phase3/lib/masters/pb_apply.py': '8a6c2482d9e79f5183839c96939441664d9d645e98b5814c8e3ade08cd5597d2',
     'exopipe/phase2/cascade_dewarp.py': 'c213471afd2f62c0dccd5e0568555d31ea0357b1b027f14230494d4e1b68a0bd',
     'exopipe/phase2/extractor_pb_75.py': '50a0f0cb61cabb3c91bef8e6e163b0df80dc252d83c492bbbe03f5bcbb16c156',
     'exopipe/common/phase2_config.py': '97995cf23641bf7c421953aa4ce6f6e381e15f564dd0a99c1f9ba5876e4a7c58',

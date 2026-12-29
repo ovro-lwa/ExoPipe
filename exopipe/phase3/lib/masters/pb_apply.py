@@ -54,6 +54,85 @@ _RESID_CACHE = {}
 # restores it for comparison runs only, never production. A band absent from the per-band
 # residual table REFUSES (no silent fallback).
 # ─────────────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# EMPIRICAL BEAM (Gregg 2026-12-29, R-GREGG-20261229-FLUX-SCALE-AND-PRIMARY-BEAM-REDESIGN-APPROVED items 3-5). With
+# P3_PB_EMPIRICAL naming a table (band, a, b, version) the map is
+#   model beam x exp(a (s - 1) + b (s^2 - 1)),  s = sine of the elevation = cosine of the angle from the field center,
+# the error of the model beam fitted together with one flux number per LST hour and band to the INTEGRATED fluxes of the same
+# sources in several hours (exopipe_ops/flux_beam_review_20261228/beam_fit.py). Factor (3) is replaced. Factor (2), the
+# bandwidth smearing, lowers peaks and leaves integrated fluxes and surface brightness: it is NOT in the map; peak fluxes are
+# divided by peak_gain_map() as well. Stokes V uses the V -> V element of the model's Mueller matrix (PB_{sb}_deep_V.fits,
+# tools/build_pb_library.py --deep --stokes V). '' (default) = the three factors above, unchanged.
+# ─────────────────────────────────────────────────────────────────────────────
+EMPIRICAL_TABLE = os.environ.get('P3_PB_EMPIRICAL', '')
+_EMPIRICAL = {}
+
+
+def _empirical_table(path):
+    """The rows of a table by band, read once. A band listed twice, a value that is not finite, a negative blur, a row without
+    a version, or a version named 'draft' (unless P3_PB_DRAFT_OK=1: tests and trial maps) REFUSES the whole table."""
+    if path in _EMPIRICAL:
+        return _EMPIRICAL[path]
+    if not os.path.exists(path):
+        raise RuntimeError(f'empirical beam: table missing ({path!r}); REFUSING')
+    import csv as _csv
+    rows = {}
+    with open(path) as fh:
+        for r in _csv.DictReader(fh):
+            band, version = r['band'], (r.get('version') or '').strip()
+            if band in rows:
+                raise RuntimeError(f'empirical beam: {band} listed twice in {path}; REFUSING')
+            try:
+                v = dict(a=float(r['a']), b=float(r['b']), blur=float(r['blur_arcmin']) / 60.0, version=version)
+            except (KeyError, TypeError, ValueError) as e:
+                raise RuntimeError(f'empirical beam: {band} in {path} has no number for a, b or blur_arcmin ({e!r}); REFUSING')
+            if not np.all(np.isfinite([v['a'], v['b'], v['blur']])) or v['blur'] < 0 or not version:
+                raise RuntimeError(f'empirical beam: {band} in {path}: values {v} not usable; REFUSING')
+            if 'draft' in version.lower() and os.environ.get('P3_PB_DRAFT_OK') != '1':
+                raise RuntimeError(f'empirical beam: {path} is a draft ({version}); REFUSING')
+            rows[band] = v
+    _EMPIRICAL[path] = rows
+    return rows
+
+
+def _empirical_row(band, path=None):
+    path = path or EMPIRICAL_TABLE
+    rows = _empirical_table(path)
+    if band not in rows:
+        raise RuntimeError(f'empirical beam: no row for {band} in {path}; REFUSING')
+    return rows[band]
+
+
+def empirical_coefficients(band, path=None):
+    """(a, b, version) of a subband's beam error; a table or a band that is missing REFUSES."""
+    r = _empirical_row(band, path)
+    return r['a'], r['b'], r['version']
+
+
+def source_blur_deg(band, path=None):
+    """Extra width (FWHM, degrees) of a point source in the co-adds over the beam of the header, from the ionosphere and the
+    resampling; to be added to the beam in quadrature."""
+    return _empirical_row(band, path)['blur']
+
+
+def same_beam(headers, what):
+    """Beam maps that are averaged carry one beam: the same fitted error (PBRESID) and all with or all without the smearing
+    (PBSMEAR). Anything else REFUSES."""
+    s = {(str(h.get('PBRESID') or ''), h.get('PBSMEAR')) for h in headers}
+    if len(s) > 1:
+        raise RuntimeError(f'{what}: beam maps of different versions {sorted(map(str, s))}; REFUSING')
+
+
+def empirical_gain(hdr, shape, band):
+    """exp(a (s - 1) + b (s^2 - 1)) on the zenith-centered SIN grid of hdr; 1 at the field center, NaN below the horizon."""
+    a, b, ver = empirical_coefficients(band)
+    theta, above = _grid_theta_deg(hdr, shape)
+    s = np.cos(np.radians(theta))
+    g = np.exp(a * (s - 1.0) + b * (s * s - 1.0)).astype(np.float32)
+    g[~above] = np.nan
+    return g, ver
+
+
 CHAN_AVG_HZ = float(os.environ.get('P3_CHAN_AVG_HZ', '96000'))
 CHROM_VERSION = 'bs-sqbp-v1'
 THREE_FACTOR = os.environ.get('P3_PB_THREE_FACTOR', '1') != '0'
@@ -85,6 +164,18 @@ def chromatic_gain(hdr, shape, freq_hz, bmaj_deg, dnu_hz=None):
     g[~above] = np.nan
     _CHROM_CACHE[key] = (g, CHROM_VERSION)
     return g, CHROM_VERSION
+
+
+def smearing_gain(hdr, shape, freq_hz, bmaj_deg, dnu_hz=None):
+    """Bandwidth smearing of a peak with the SINE of the angle from the field center: in a SIN image a source moves by
+    l x dnu/nu, l = sine of the angle, and the beam has the same size in l everywhere (chromatic_gain uses the angle itself)."""
+    from scipy.special import erf
+    dnu = CHAN_AVG_HZ if dnu_hz is None else float(dnu_hz)
+    theta, above = _grid_theta_deg(hdr, shape)
+    k = np.sqrt(np.log(2.0)) * (dnu / float(freq_hz)) * (np.degrees(np.sin(np.radians(theta))) / float(bmaj_deg))
+    g = np.where(k > 1e-6, np.sqrt(np.pi) / (2.0 * np.maximum(k, 1e-6)) * erf(k), 1.0).astype(np.float32)
+    g[~above] = np.nan
+    return g
 
 
 _RESID2 = None
@@ -139,17 +230,35 @@ QA_ROOT = "/lustre/pipeline/exopipe/phase2"
 PB_FLOOR = 0.1
 
 
-def deep_pb_name(scope, robust):
+def deep_pb_name(scope, robust, stokes='I'):
     """File name of a cell's deep PB map for products of one robust weighting (PB step 2, Gregg 2026-10-01): the
     bandwidth-smearing factor uses that weighting's beam. 'R075'/'-0.75' -> PB_deep_R075_<scope>.fits (I Taper/NoTaper
     Robust -0.75: the survey master, the Stokes I search frames); 'R0'/'0' -> PB_deep_<scope>.fits (every Robust 0
-    product incl. Stokes V). Anything else REFUSES."""
+    product incl. Stokes V). Anything else REFUSES. With the empirical beam stokes='V' has its own map,
+    PB_deep_V_<scope>.fits; without it a Stokes V product keeps the Robust 0 map."""
+    if stokes not in ('I', 'V'):
+        raise ValueError(f'unknown Stokes parameter {stokes!r}')
+    if stokes == 'V' and EMPIRICAL_TABLE:
+        return f'PB_deep_V_{scope}.fits'
     r = str(robust).replace('+', '')
     if r in ('R075', '-0.75'):
         return f'PB_deep_R075_{scope}.fits'
     if r in ('R0', '0', '0.0'):
         return f'PB_deep_{scope}.fits'
     raise ValueError(f'unknown robust weighting {robust!r} for the deep PB map')
+
+
+def peak_pb_name(scope, robust):
+    """File name of the map of the peaks' bandwidth-smearing loss (empirical beam: it is not in the PB map)."""
+    return deep_pb_name(scope, robust).replace('PB_deep_', 'PB_peak_', 1)
+
+
+def smearing_in_map(ph, shape, band):
+    """The bandwidth-smearing factor contained in a deep PB map with header ph: 1 everywhere for a map written with PBSMEAR
+    False (empirical beam), else the factor 2 of the map's own beam (PBBMAJ). map / this = the beam of the diffuse emission."""
+    if ph.get('PBSMEAR', True) is False:
+        return np.ones(shape, np.float32)
+    return chromatic_gain(ph, shape, float(cfg.SUBBAND_FREQ_HZ[band]['center']), float(ph['PBBMAJ']))[0]
 
 
 # THE PB-MAP HEADER (Gregg 2026-11-16 'go/approved', R-GREGG-20261116-PB-MAPS-SH-CARDS-REMOVE-BUNIT-BLANK-GO): a primary-beam
@@ -238,6 +347,17 @@ _FULL_REPROJ_CACHE = {}   # subband -> deep_pb reprojected onto the Full grid
 
 def _deep_path(subband, pb_dir):
     return os.path.join(pb_dir, f"PB_{subband}_deep.fits")
+
+
+def subband_deep_v_pb(subband, pb_dir=PB_DIR):
+    """Deep Stokes V beam (V -> V element of the Mueller matrix, zenith = 1) of a subband: (data, header). No fallback."""
+    p = os.path.join(pb_dir, f"PB_{subband}_deep_V.fits")
+    if not os.path.exists(p):
+        raise RuntimeError(f'no Stokes V beam map {p}; REFUSING (the Stokes I map is not a substitute)')
+    with fits.open(p) as h:
+        if str(h[0].header.get('PBSTOKES', '')) != 'V':
+            raise RuntimeError(f'{p}: PBSTOKES is not V; REFUSING')
+        return h[0].data.astype(np.float32), h[0].header.copy()
 
 
 def subband_deep_pb(subband, pb_dir=PB_DIR):
@@ -440,12 +560,17 @@ def _canonical_full_wcs(pb_dir=PB_DIR):
     return WCS(hdr), hdr
 
 
-def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=None):
+def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=None, stokes='I'):
     """Effective PB for scope in {'Red','Green','Blue','Full', or a subband label}.
 
     binidx=None -> deep (mean of bins); binidx=k -> that 10-min sub-LST bin.
+    stokes='V' (empirical beam, deep only) -> the Stokes V beam.
     Returns (pb_map, meta) where meta records weights/dates used.
     """
+    if stokes not in ('I', 'V'):
+        raise ValueError(f'unknown Stokes parameter {stokes!r}')
+    if stokes == 'V' and (not EMPIRICAL_TABLE or binidx is not None):
+        raise RuntimeError('a Stokes V beam exists for the hour only and with the empirical beam only; REFUSING')
     dates = constituent_dates(master_path)
     weights, used, missing = subband_weights(lst, dates, category=category)
 
@@ -457,8 +582,19 @@ def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=
         members = list(cfg.SUBBAND_BANDS[scope])
 
     def _pb_of(sb):
+        if stokes == 'V':
+            return subband_deep_v_pb(sb, pb_dir)
         return (subband_deep_pb(sb, pb_dir) if binidx is None
                 else subband_bin_pb(sb, binidx, pb_dir))
+
+    _emp_ver = set()
+
+    def _emp(grid, ghdr, sb):              # the measured beam error of the member itself, before the members are averaged
+        if not EMPIRICAL_TABLE:
+            return grid
+        g, v = empirical_gain(ghdr, grid.shape, sb)
+        _emp_ver.add(v)
+        return grid * g
 
     if scope == 'Full':
         # combine on the Full (=Blue) grid; reproject Red/Green up.
@@ -470,7 +606,7 @@ def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=
             w = weights.get(sb, 0.0)
             if w <= 0:
                 continue
-            if binidx is None and sb in _FULL_REPROJ_CACHE:
+            if binidx is None and stokes == 'I' and sb in _FULL_REPROJ_CACHE:
                 if not os.path.exists(_deep_path(sb, pb_dir)):
                     from exopipe.phase3.core import fallback      # WAVE2 B-30
                     fallback.site('fallbacks.PB_DEEP_MAP_FALLBACK', f'{_deep_path(sb, pb_dir)} absent - the cached Full-grid '
@@ -483,9 +619,9 @@ def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=
                 else:
                     grid, _ = reproject_interp((data, WCS(hdr)), tgt_wcs,
                                                shape_out=shape, order='bilinear')
-                if binidx is None:
+                if binidx is None and stokes == 'I':
                     _FULL_REPROJ_CACHE[sb] = grid
-            acc += w * np.nan_to_num(grid, nan=0.0)
+            acc += w * np.nan_to_num(_emp(grid, tgt_hdr, sb), nan=0.0)
             wsum += w
         if not wsum > 0:
             from exopipe.phase3.core import fallback      # WAVE2 B-30
@@ -503,7 +639,7 @@ def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=
             if acc is None:
                 acc = np.zeros_like(data, np.float64)
                 ref = hdr
-            acc += w * np.nan_to_num(data, nan=0.0)
+            acc += w * np.nan_to_num(_emp(data, hdr, sb), nan=0.0)
             wsum += w
         pb = (acc / wsum).astype(np.float32) if (acc is not None and wsum > 0) else None
 
@@ -511,7 +647,12 @@ def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=
                 n_dates=len(used), n_missing=len(missing), members=members,
                 weights={k: weights[k] for k in members},
                 used_dates=used, missing_dates=missing, residual_pb='', chromatic='', pb_model='v1-2026-07-04')
-    if pb is not None and THREE_FACTOR:
+    if pb is not None and EMPIRICAL_TABLE:
+        if len(_emp_ver) > 1:
+            raise RuntimeError(f'empirical beam: members of {scope} carry different versions {sorted(_emp_ver)}; REFUSING')
+        meta['residual_pb'] = next(iter(_emp_ver), '')
+        meta['stokes'] = stokes
+    elif pb is not None and THREE_FACTOR:
         # factors (2) and (3), weighted over the member subbands exactly as the model PB is
         _ghdr = tgt_hdr if scope == 'Full' else ref
         try:
@@ -545,6 +686,31 @@ def wideband_pb(scope, lst, master_path, pb_dir=PB_DIR, category='deep', binidx=
             pb = (pb * np.where(np.isfinite(g), g, 1.0)).astype(np.float32)
             meta['residual_pb'] = ver
     return pb, meta
+
+
+def peak_gain_map(scope, lst, master_path, hdr, shape, category='deep'):
+    """Loss of a PEAK by bandwidth smearing on the grid of hdr (empirical beam only): the members' smearing_gain averaged with
+    the weights of wideband_pb; the beam of the master scales as 1/frequency over a band's members, and the real size of a
+    source in the co-add (source_blur_deg) is added to it: a broader source loses less. Peak flux = pixel /
+    beam map / this map; integrated fluxes and surface brightness do not use it. It does not depend on the time, only on the
+    beam of the image: for a 10-minute image give that image (or its master) as master_path."""
+    mh = fits.getheader(master_path)
+    bmaj, nu0 = float(mh['BMAJ']), float(mh.get('RESTFRQ') or 0.0)
+    if not nu0 > 0:
+        raise RuntimeError(f'{master_path}: no RESTFRQ, the beams of the members are unknown; REFUSING')
+    members = ([scope] if scope in cfg.ALL_SUBBANDS else list(cfg.ALL_SUBBANDS) if scope == 'Full'
+               else list(cfg.SUBBAND_BANDS[scope]))
+    weights, _u, _m = subband_weights(lst, constituent_dates(master_path), category=category)
+    acc, ws = np.zeros(shape, np.float64), 0.0
+    for sb in members:
+        w = weights.get(sb, 0.0)
+        if w > 0:
+            nu = float(cfg.SUBBAND_FREQ_HZ[sb]['center'])
+            acc += w * smearing_gain(hdr, shape, nu, float(np.hypot(bmaj * nu0 / nu, source_blur_deg(sb))))
+            ws += w
+    if not ws > 0:
+        raise RuntimeError(f'{lst} {scope}: no member subband with a positive weight; REFUSING')
+    return (acc / ws).astype(np.float32)
 
 
 # ----------------------------------------------------------------------
@@ -595,7 +761,10 @@ def apply_pbcorr(master_path, pb_map, out_path, floor=PB_FLOOR, meta=None):
     if meta and meta.get('chromatic'):
         hdr['PBCHROM'] = (meta['chromatic'], f'factor 2: bandwidth smearing, {CHAN_AVG_HZ:.0f} Hz channels')
     if meta and meta.get('residual_pb'):
-        hdr['PBRESID'] = (meta['residual_pb'], 'factor 3: measured residual gain (x model x chromatic)')
+        hdr['PBRESID'] = (meta['residual_pb'], 'factor 3: measured residual gain (x model x chromatic)' if meta.get('chromatic')
+                          else 'beam error (x model), smearing NOT in')
+    if meta and meta.get('stokes'):
+        hdr['PBSTOKES'] = (meta['stokes'], 'Stokes parameter of the beam model')
     if meta:
         hdr['PBNDATE'] = (meta.get('n_dates', -1), 'Constituent nights with QA weights')
         if meta.get('n_missing'):
