@@ -498,7 +498,7 @@ def stage_snapshot_cutouts(run, args):
     if run.dry_run and items:          # the flux-scale gate's verdicts, headers only (no engine runs in a dry run)
         from exopipe.phase3.core import exclusions
         try:
-            dry_ex = exclusions.for_tier('snapshot', fresh=True)
+            dry_ex = exclusions.admission('snapshot', fresh=True)
         except Exception as e:                                 # noqa: BLE001 - reported per unit as the run would refuse
             dry_ex = '%s: %s' % (type(e).__name__, str(e)[:200])
     for cell, band in items:
@@ -653,9 +653,9 @@ def cutout_admitted(cell, band, ex=None):
     read): '<cell>:<band>' unless the regeneration refuses the (cell, band) - a subband by its own row
     (phase3_snapshot_search.main :1824-1827), a wideband by the deep rule (regen_group_cutouts :467-470) - plus, for a
     wideband, '<cell>:<member>' of every member subband it keeps (it drops the excluded ones, :472-473). A new exclusion
-    changes the set, so --resume re-runs the unit."""
+    changes the set, so --resume re-runs the unit; so does a refusal by Phase 2 (core.exclusions.admission)."""
     from exopipe.phase3.core import exclusions
-    ex = ex or exclusions.for_tier('snapshot')
+    ex = ex or exclusions.admission('snapshot')
     lst, date = cell.split('_', 1)
     if ex.is_excluded(lst, band, date):
         return []
@@ -777,10 +777,10 @@ def exclusion_verdict(u, reads, ex, cell, band):
     own row. Every engine reader the unit's engine uses (EngineReads) must read the same file, the same bytes, and agree: the
     subband engine's excluded_subbands on the rows of the band and its member subbands, and for a wideband the group
     search's deep-rule reader on the band's verdict and its members' rows, and the group search's member list
-    (regen_group_cutouts: GROUPS[band] without excluded_subbands) = core/exclusions' (instrument.SUBBAND_BANDS[band] not
-    excluded) - the flux-scale gate checks the cubes of exactly that list (u.meta['exclusions']['engine_members']). A reader
-    that fails or reads another file refuses (PHOT-EXCL-FILE), a disagreement refuses (PHOT-EXCL-READERS). True when the
-    (cell, band) is excluded."""
+    (regen_group_cutouts: GROUPS[band] without excluded_subbands and phase2_refused) = core/exclusions'
+    (instrument.SUBBAND_BANDS[band] not excluded, not refused by Phase 2) - the flux-scale gate checks the cubes of exactly
+    that list (u.meta['exclusions']['engine_members']). A reader that fails or reads another file refuses (PHOT-EXCL-FILE), a
+    disagreement refuses (PHOT-EXCL-READERS). True when the (cell, band) is excluded."""
     from exopipe.phase3.core import exclusions
     c = K.cfg()
     lst, date = cell.split('_', 1)
@@ -809,7 +809,7 @@ def exclusion_verdict(u, reads, ex, cell, band):
     ss_rows = {norm(s) for s in got['excluded']}
     differ = ['%s (core %s, excluded_subbands %s)' % (s, row[s], norm(s) in ss_rows) for s in [band] + members
               if row[s] != (norm(s) in ss_rows)]
-    verdict = ex.is_excluded(lst, band, date)
+    verdict = own.is_excluded(lst, band, date)
     if is_wideband(band):
         gv = got['group_reader']['verdicts']
         want = dict({s: row[s] for s in members}, **{band: verdict})      # the band by the rule, a member by its row
@@ -1074,7 +1074,7 @@ def snapshot_unit(run, args, cell, band, root, targets, planets, samples, cubes,
               + [r for r in [stamp_record(cell, band)] if stamp and os.path.isfile(r)])
     rescale, rescale_text = rescale_identity(allcubes)   # each cube's resolved rescale record (not the record files): a
     lsha = listing_sha1(inputs, rescale_text)            # change to one re-gates the unit on --resume; the inputs name it
-    ex = exclusions.for_tier('snapshot', fresh=True)     # the unit's one read: its resume identity and its verdict
+    ex = exclusions.admission('snapshot', fresh=True)    # the unit's one read: its resume identity and its verdict
     admitted = cutout_admitted(cell, band, ex)
     camp = getattr(args, 'photometry_campaign', None)
     if camp is not None and run.resume and camp.stale(run, name):   # another run's record, or another engine version: cut again
@@ -1101,6 +1101,9 @@ def snapshot_unit(run, args, cell, band, root, targets, planets, samples, cubes,
         mrels = unit_manifest_rels('10s', '%s_%s' % (cell, band), sfx)
         if not is_wideband(band):          # the unit's placed flux-scale record: superseded too when the unit writes nothing
             mrels.append(os.path.relpath(FS.sidecar_path(root, cell, band), root))
+        p2 = ex.refusal(lst, band, date)       # Gregg 2026-12-27: no photometry of it; cutouts made earlier stay
+        if p2:
+            raise NoInput('C-EXCLUDED: %s %s: %s - no engine started' % (cell, band, p2))
         if reads is None:
             reads = EngineReads(run, [cell], targets, planets, [band] if is_wideband(band) else [])
         if exclusion_verdict(u, reads, ex, cell, band):     # before any engine starts; the engines' exit 3 (below) is the

@@ -671,6 +671,65 @@ def test_place():
           and json.load(open(dry['plan']))['keep_adopted'] is True, dry)
 
 
+def test_place_retires():
+    """Each placement retires the versions of its run that retention no longer keeps; a failure there leaves the placement."""
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.pages import tier_sublst
+    d, lst, keep = f'{TMP}/place_retires', '11h', CFG.serve.RUN_VERSIONS_KEEP
+    c = types.SimpleNamespace(out=f'{d}/pages_out', place_target=f'{d}/transients', sets=[], night_dir=None,
+                              frozen=None, catalog_dir=None, root=f'{d}/sublst')
+    P = tier_sublst.P_of(c, lst)
+    U = f'{d}/transients/{os.path.basename(P)}'
+    write(f'{U}/old.txt', 'the legacy placement')
+    write(f'{P}/loo/master.fits', 'M' * 5000)
+    write(f'{P}/judgements/judgements.jsonl', '{"j": 1}\n')
+    placed = []
+    for i in range(60):
+        write(f'{d}/old/{i % 3}/{i}.txt', 'x')
+    t0 = time.monotonic()
+    with patch((CFG.serve, 'RETIRE_FILES_PER_S', 50)):
+        versions._rmtree_racing(f'{d}/old')
+    check('a retired version is deleted no faster than RETIRE_FILES_PER_S', time.monotonic() - t0 > 0.9
+          and not os.path.exists(f'{d}/old'), time.monotonic() - t0)
+
+    def place(*extra):
+        time.sleep(1.1)                                # a version is named by its second
+        write(f'{P}/candidates/V/x.txt', f'hour {len(placed)}')
+        run = Run('pages', ['test'], f'{d}/records', CFG, config_sections=None)
+        with patch((tier_sublst, 'page_run_check', lambda r, cat_dir: (True, 'stand-in')),
+                   (validate, 'run', lambda *a, **k: []), *extra):
+            tier_sublst.stage_place(c, run, {}, lst)
+        placed.append(versions.served(U).vid)
+        return run.units[-1]
+
+    def there():
+        return {v.vid for v in versions.all_versions(U)}
+    place()
+    adopted = next(v for v in there() if v.endswith('-adopted'))
+    us = [place() for _ in range(keep + 1)]
+    check(f'placements: the newest {keep} versions and the adopted legacy run stay, the older ones are deleted and recorded',
+          there() == {adopted, *placed[-keep:]} and [v for u in us for v in u.meta.get('retired', {}).get('versions', [])] == placed[:-keep]
+          and all(u.status == 'done' for u in us) and read(f'{U}/candidates/V/x.txt') == f'hour {keep + 1}'
+          and versions.verify(versions.served(U))[0]
+          and not [x for x in os.listdir(versions.root_of(U)) if x.startswith('.retiring_')],
+          (there(), placed, [u.meta.get('retired') for u in us]))
+
+    def broken(*a, **k):
+        raise OSError('forced: the disk refuses')
+    before = there()
+    u = place((versions, 'retire', broken))
+    check('the older versions cannot be retired: the placement stands, the reason is noted, nothing is deleted',
+          u.status == 'done' and there() == before | {placed[-1]} and 'forced' in u.meta['retired']['error']
+          and any('NOT retired' in n for n in u.notes), (u.status, u.meta.get('retired')))
+    with versions.hold(U, note='a reader'):
+        held = placed[-1]
+        for _ in range(keep + 1):
+            place()
+        check('a version a reader holds stays', there() == {adopted, held, *placed[-keep:]}, (there(), held, placed))
+    place()
+    check('it goes at the next placement after the reader ended', there() == {adopted, *placed[-keep:]}, (there(), held))
+
+
 # ---- 7. G31: the LST runs read by the cumulative build are pinned -----------------------------------------------------------
 def test_g30():
     from exopipe.phase3.lib.catalog import deep_omission, grouping_stage
@@ -2199,6 +2258,7 @@ def main():
         test_convert()
         test_pins()
         test_place()
+        test_place_retires()
         test_g30()
         test_g6c()
         test_deep()

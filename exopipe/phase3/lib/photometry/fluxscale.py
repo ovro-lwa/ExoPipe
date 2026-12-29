@@ -311,10 +311,11 @@ def check(cell, sb, cube_root=None, stokes=None):
 
 def members_read(cell, group, cube_root=None, ex=None):
     """The member subbands of wideband ``group`` the group search reads for ``cell``: the group's members
-    (instrument.SUBBAND_BANDS) not excluded in the snapshot tiers (core.exclusions) with at least one Stokes cube."""
+    (instrument.SUBBAND_BANDS) not excluded in the snapshot tiers and not refused by Phase 2 (core.exclusions.admission) with
+    at least one Stokes cube."""
     from exopipe.phase3.core import exclusions
     c = _cfg()
-    ex = ex or exclusions.for_tier('snapshot')
+    ex = ex or exclusions.admission('snapshot')
     lst, date = cell.split('_', 1)
     return [sb for sb in c.instrument.SUBBAND_BANDS.get(group, ())
             if not ex.is_excluded(lst, sb, date)
@@ -464,10 +465,10 @@ def _manifest_complete(cell, cube_root=None):
 
 def generation_job(cell, sb, rec=None, ex=None, cube_root=None):
     """A (cell, subband) a cutout generation cuts (gen6_build_jobs_DRAFT.py): both Stokes cubes, the cell's cube MANIFEST
-    COMPLETE, a rescale record for both cubes, not excluded in the snapshot tiers."""
+    COMPLETE, a rescale record for both cubes, not excluded in the snapshot tiers and not refused by Phase 2."""
     from exopipe.phase3.core import exclusions
     rec = records() if rec is None else rec
-    ex = ex or exclusions.for_tier('snapshot')
+    ex = ex or exclusions.admission('snapshot')
     lst, date = cell.split('_', 1)
     paths = [cube_path(cell, sb, S, cube_root) for S in _fx().STOKES]
     return (all(os.path.exists(p) for p in paths) and not ex.is_excluded(lst, sb, date)

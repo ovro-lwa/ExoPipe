@@ -264,7 +264,7 @@ def _gates(cell, gen, kind, rebuild_root=None):
     from astropy.io import fits as _fh
     from exopipe.phase3.lib.masters import pb_apply as _PBA
     _pbh = [f'{r}: ' + '; '.join(_PBA.pb_map_header_problems(_fh.getheader(f'{gen}/{r}'))) for r in _fits_under(gen)
-            if os.path.basename(r).startswith('PB_deep') and _PBA.pb_map_header_problems(_fh.getheader(f'{gen}/{r}'))]
+            if os.path.basename(r).startswith(('PB_deep', 'PB_peak')) and _PBA.pb_map_header_problems(_fh.getheader(f'{gen}/{r}'))]
     if _pbh:
         raise RuntimeError(f'{cell}: the master does not carry what the rulings require ({len(_pbh)}): PB map header ' +
                            ' | '.join(_pbh[:5]) + ' - REFUSING')
@@ -631,7 +631,8 @@ def _archive_audit(cell, fd, sd, mdir, arch, run, lst, scope, n):
             nm = None
         if nm:
             by_name[nm if nm.endswith('.fits') else nm + '.fits'] = p
-    for f in ('PB_deep_%s.fits' % scope, 'PB_deep_R075_%s.fits' % scope) + C.ARCHIVED_CELL_FILES:   # the publish's own list
+    from exopipe.phase3.lib.masters import pb_apply as _PBA
+    for f in tuple(_PBA.cell_pb_names(fd, scope)) + C.ARCHIVED_CELL_FILES:   # the publish's own list
         by_name[f] = f'{fd}/{f}'
     bad = [p for p in now if os.path.basename(p) not in by_name or md5(p) != md5(by_name[os.path.basename(p)])]
     if bad:

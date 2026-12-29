@@ -94,6 +94,7 @@ REFUSAL_KINDS = {'nightimage': (4, 'both'), 'epochgate': (4, 'both'), 'sanity': 
                  'wbmember': (7, 'row'),    # R-GREGG-20261023-WIDEBAND-MEMBER-SEARCH-ADMISSION: a wideband epoch whose member
                                             # subband fails the admission in that Stokes (lst, scope, date, Stokes, member, reason, attempt;
                                             # one row per failing member)
+                 'phase2': (5, 'both'),     # Phase 2 refused the subband or a member of the band (lst, scope, date, reason, attempt)
                  'datadecisions': (4, 'both')}   # B-02 step 3c: the nights data_decisions excluded (lst, scope, date, attempt)
 # kinds whose rows written before a format change have another column count (valid still: the attempt tag stays the last
 # column): searchtier rows before 2026-10-30 have no rule column (7). A file may hold both forms - a later search appends to

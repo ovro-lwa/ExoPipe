@@ -162,7 +162,7 @@ def t4(gen_dir):
     for p in sibs:
         b = os.path.basename(p)
         plain = p.replace('_pbcorr_', '_', 1)
-        mp = f'{G}/coadd_final/PB_deep_R075_{sc}.fits' if '_R075_' in b else f'{G}/coadd_final/PB_deep_{sc}.fits'
+        mp = PB.cell_pb(f'{G}/coadd_final', sc, 'R075' if '_R075_' in b else 'R0', b[0])
         if mp not in maps:
             maps[mp] = _rd(mp)
         okk, why = PB.sibling_check(p, plain, maps[mp])

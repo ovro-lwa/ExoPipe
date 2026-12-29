@@ -56,12 +56,12 @@ def check(name, ok, detail=''):
 
 
 def night(root, lst, date, files, sci='Science_20260101'):
-    """A Phase 2 night <root>/<lst>/<date>/<sci>/<scope>/<S>/deep/<file> with empty files; returns the Science dir."""
+    """A Phase 2 night <root>/<lst>/<date>/<sci>/<scope>/<S>/deep/<file>, each a FITS header only; returns the Science dir."""
     sd = os.path.join(root, lst, date, sci)
     for rel in files:
         p = os.path.join(sd, rel)
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        open(p, 'w').close()
+        fits.PrimaryHDU().writeto(p, overwrite=True)
     return sd
 
 
@@ -189,7 +189,7 @@ def test_same_state():
         try:
             res = validate.run('input_refusals', IR.refusals_path(cell))
             check('input_refusals content test: every row holds on the Phase 2 tree', all(t['passed'] for t in res), res)
-            open(os.path.join(sd['2025-01-01'], V_DEW), 'w').close()       # the night's V dewarped later
+            fits.PrimaryHDU().writeto(os.path.join(sd['2025-01-01'], V_DEW))       # the night's V dewarped later
             res2 = validate.run('input_refusals', IR.refusals_path(cell))
             os.remove(os.path.join(sd['2025-01-01'], V_DEW))
             check('input_refusals content test fails when the finder now chooses another image',

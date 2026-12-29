@@ -51,11 +51,19 @@ carries 'aoflagger_flags' = its strategy, strategy_sha256, aoflagger_version and
 {'refused': why} for a broken record; a run with neither (every Phase 1 run before 2026-11-30) carries no 'aoflagger_flags',
 so its unit records are unchanged.
 
+PHASE 2'S REFUSALS (R-GREGG-20261227-SUBBAND-FAILING-FLUX-SCALE-TEST-IN-PHASE-2-LEAVES-THE-SEARCHES-TOO, approved by Gregg:
+no dewarping, wideband images, photometry or search for that subband). Phase 2 refuses subbands of an hour (Phase 1's
+refusals, the dirty-image test, the flux-scale test) and records them in its run's excluded_subbands.csv.
+``phase2_refused(lst, date)`` is Phase 3's read of it (exopipe/common/phase2_refusals.py says what a missing file means);
+every step that admits a subband of an hour asks through core/exclusions.admission, which holds the refusal beside
+data_decisions.csv.
+
 Frame file names (Phase 1): old era '<sb>-Pilot-Snapshot-<ts>-<I|V>-image.fits[.fs|.fz]' in snapshots/; new era
 '<sb>-Pilot-Snapshot-<ts>-image.fits' = Stokes V in snapshots/, '<sb>-Clean-Snapshot-<ts>-image.fits' = Stokes I in
 snapshots_clean/. CLEAN files named by interval index (t0000...) come from CLEAN runs that stopped partway and are not
 frames (refactor finding D12): they are counted and reported, never used.
 """
+import contextlib
 import csv
 import datetime
 import glob
@@ -66,6 +74,8 @@ import math
 import os
 import re
 
+from exopipe.common.image_names import taper_kind
+from exopipe.common import xy_curve
 from exopipe.phase3.core.record import Refusal
 
 _PAT_OLD = re.compile(r'^(?P<sb>\d+MHz)-Pilot-Snapshot-(?P<ts>\d{8}_\d{6})-(?P<st>[IV])-image\.fits(?P<fz>\.f[sz])?$')
@@ -588,14 +598,15 @@ def phase1_frames(lst, date, subband, phase1_root=None, report=None, run_pins=No
 # file the fallback (the co-add's "failsafe"). FINDER_PINS are the sha1 of each finder's source text (from its 'def' to the
 # next top-level statement) this copy was made from; lib/masters/input_resolver refuses to stand in for a finder whose text
 # changed (a fold-in of a production edit needs a re-port here first).
-FINDER_PINS = {'find_subband_alignment_image': '538ca2958ddf70966cac8253dea9f34572577d6e',
-               'find_wideband_alignment_image': '2f1081e46c0010d2de1d08cc895b2093b1a2ada3',
-               'find_subband_variant_image': 'fd19d7ffbe0a6556ac77908cc7004fa8392478f8',
-               'find_wideband_deep_images': '2b6f4f885cfcfd1ea2a89ce89c6121f29ab10136',
-               'find_stokes_v_deep_image': '2ea538378dddfc8ce4bfb2e0e314925c1a21d31f',
+FINDER_PINS = {'find_subband_alignment_image': 'd2478acc9c05361e87b048a9b11d38c41dca9ea4',
+               'find_wideband_alignment_image': 'e04cb565f5d11c62f8b7798243e7a81a60472e6f',
+               'find_subband_variant_image': 'a7d9be9b16c37934e8656b8178e8f49e14ea09ba',
+               'find_wideband_deep_images': '9568829f2cc9eb0c4d275f030553a7559030ee50',
+               'find_stokes_v_deep_image': '1c04f8896ac6dd283db66f8d65d3287d02739fc3',
                'is_subband': 'd55ee27938d347484d6c7508dad692d619b86b8e',
                'find_latest_science_dir': 'b5cea611a115359a2a15c1fcc83e78d155c5f0c8'}
 VARIANTS = ('Taper_R0', 'Taper_R075', 'NoTaper_R0', 'NoTaper_R075')
+_V_CURVE = None          # v_nights_of
 
 
 def source_block(text, name):
@@ -642,6 +653,19 @@ def latest_science_dir(lst, date, phase2_root=None):
     return dirs[-1] if dirs else None
 
 
+def phase2_refused(lst, date, phase2_root=None, listed=False):
+    """{subband: reason} of the subbands Phase 2 refused for the night's hour (module docstring, PHASE 2'S REFUSALS): its newest
+    archived run decides. ``listed``: also those it left out because data_decisions.csv excluded them then. A record that is not
+    as Phase 2 writes it refuses."""
+    from exopipe.common import phase2_refusals
+    read = phase2_refusals.of_hour if listed else phase2_refusals.refused
+    try:
+        return read(phase2_root or _cfg().paths.PHASE2_ROOT, lst, date)
+    except (phase2_refusals.Unreadable, OSError, KeyError) as e:
+        raise Refusal(f'REFUSING: what Phase 2 refused of {lst} {date} cannot be read ({e}) - no subband of the hour is '
+                      f'admitted without it')
+
+
 def _listing(d):
     return sorted(os.listdir(d)) if os.path.isdir(d) else None
 
@@ -655,7 +679,7 @@ def survey_subband(sci_dir, freq_mhz):
         return None, False
 
     def base(f):
-        return 'Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f and 'pbcorr' not in f and f.endswith('.fits')
+        return taper_kind(f) == 'Taper' and 'Robust-0.75' in f and 'pbcorr' not in f and f.endswith('.fits')
     for f in files:
         if base(f) and f.endswith('_dewarped.fits'):
             return os.path.join(d, f), False
@@ -673,7 +697,7 @@ def survey_wideband(sci_dir, band):
         return None, False
 
     def base(f):
-        return 'Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f and 'pbcorr' not in f and f.endswith('.fits')
+        return taper_kind(f) == 'Taper' and 'Robust-0.75' in f and 'pbcorr' not in f and f.endswith('.fits')
     for f in files:
         if base(f) and 'dewarped' in f:
             return os.path.join(d, f), False
@@ -696,9 +720,7 @@ def variant_subband(sci_dir, freq_mhz, variant):
     def base(f):
         if 'pbcorr' in f or not f.endswith('.fits'):
             return False
-        if taper == 'Taper' and 'NoTaper' in f:
-            return False
-        if taper == 'NoTaper' and 'NoTaper' not in f:
+        if taper_kind(f) != taper:
             return False
         if rtok == 'Robust-0':
             return 'Robust-0-' in f
@@ -725,15 +747,13 @@ def variant_wideband(sci_dir, band, stokes, variant):
     def matches(f):
         if not f.endswith('.fits') or 'pbcorr' in f:
             return False
-        if taper_key == 'NoTaper' and 'NoTaper' not in f:
-            return False
-        if taper_key == 'Taper' and 'NoTaper' in f:
+        if taper_kind(f) != taper_key:
             return False
         if robust_key == 'Robust-0.75' and 'Robust-0.75' not in f:
             return False
         if robust_key == 'Robust-0' and 'Robust-0.75' in f:
             return False
-        return robust_key in f and taper_key in f
+        return robust_key in f
     for f in files:
         if matches(f) and 'dewarped' in f:
             return os.path.join(d, f)
@@ -751,7 +771,7 @@ def stokes_v_image(sci_dir, freq_str):
         return None
 
     def base(f):
-        return ('Taper' in f and 'NoTaper' not in f and 'Robust-0' in f and 'Robust-0.75' not in f and 'pbcorr' not in f
+        return (taper_kind(f) == 'Taper' and 'Robust-0' in f and 'Robust-0.75' not in f and 'pbcorr' not in f
                 and f.endswith('.fits'))
     for f in files:
         if base(f) and 'dewarped' in f:
@@ -785,19 +805,54 @@ def dewarped(path):
     return path is not None and 'dewarped' in os.path.basename(path)
 
 
+def v_master_curve(cell_dir, scope):
+    """The X-Y curve of the nights in a cell's Stokes V co-add (its card; common.xy_curve), or None when the cell has no such co-add.
+    scope: '23MHz' or a band name."""
+    p = os.path.join(cell_dir, 'coadd_final', f'V_deep_Taper_R0_{scope}.fits')
+    return xy_curve.of_file(p) if os.path.exists(p) else None
+
+
+@contextlib.contextmanager
+def v_nights_of(curve):
+    """A block in which Stokes V images count as fit for a co-add when they are of this X-Y curve: the curve of the co-add that a night
+    is compared with. None: that of masters_build.V_XY_CURVE, which a build takes."""
+    global _V_CURVE
+    old, _V_CURVE = _V_CURVE, curve
+    try:
+        yield
+    finally:
+        _V_CURVE = old
+
+
+def curve_mismatch(path, product):
+    """None when ``path`` is no Stokes V image or was made with the X-Y calibration that the Stokes V co-add takes; else why it is
+    refused (common.xy_curve). A header that cannot be read is a refusal."""
+    if product.split('_')[0] != 'V':
+        return None
+    want = _V_CURVE or _cfg().masters_build.V_XY_CURVE
+    try:
+        has = xy_curve.of_file(path)
+    except OSError as e:
+        return f'{product}: its header cannot be read: {e}'
+    if has == want:
+        return None
+    return f'{product} made with X-Y calibration {has!r}, the Stokes V co-add takes nights of {want!r} (their leakage of Stokes I differs)'
+
+
 def state_mismatch(sci_dir, scope, path, product):
     """B-03 same-state (Gregg 2026-10-14): None when ``path`` - the night's V or I-variant image - is in the same dewarp state
     as the night's survey image, whose flow aligns every product of the night; else why it is refused. A raw product on a
     dewarped survey image keeps its ionospheric warp (the survey's flow no longer carries it); a dewarped product on a raw
     survey image gets the raw flow's warp correction a second time. Both raw is kept: the flow was measured on that night's
-    raw survey image, which carries the same warp."""
+    raw survey image, which carries the same warp. A V image is refused, too, when it was made with another X-Y calibration than
+    the nights of the co-add (curve_mismatch)."""
     if path is None:
         return None
     surv, _raw = survey_image(sci_dir, scope)
     if surv is None:
         return f'{product}: no survey image of the night to take the flow from'
     if dewarped(path) == dewarped(surv):
-        return None
+        return curve_mismatch(path, product)
     if dewarped(surv):
         return f'raw {product} on a dewarped survey image (its warp would stay: the flow is measured on the dewarped image)'
     return f'dewarped {product} on a raw survey image (the raw image\'s flow would apply its warp correction again)'

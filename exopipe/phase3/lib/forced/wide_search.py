@@ -35,7 +35,8 @@ import numpy as np
 
 NPZ_KEYS = ('cell', 'tier', 'ts', 'x', 'y', 'ra', 'dec', 'snr', 'value', 'rms', 'f_cell', 'f_tier', 'f_planes', 'f_zone',
             'f_status', 'n_files')
-STATUSES = ('ok', 'no gated plane', 'excluded band', 'deep-search refused')     # + 'ERROR <type>: <text>' (FILE_ERRORS drop)
+STATUSES = ('ok', 'no gated plane', 'excluded band', 'Phase 2 refused',
+            'deep-search refused')                               # + 'ERROR <type>: <text>' (FILE_ERRORS drop)
 TIERS = ('10s', '1min')
 
 _E = {}
@@ -401,6 +402,7 @@ def search_band(task):
         except OSError:
             out['listing'].append((os.path.basename(f), None, None))
     rows, ftab = [], []
+    p2 = X.Admission()
     t0 = time.time()
     nights = set()
     for f in files:
@@ -415,6 +417,9 @@ def search_band(task):
             tra, tde = float(H.get('TARGRA', job['T'][0])), float(H.get('TARGDEC', job['T'][1]))   # stage 2's gate position
             if X.load(scope='snapshot').is_excluded(lst, band, date):    # the evaluation's read: flat 'snapshot'
                 ftab.append((cell, '-', 0, -1, 'excluded band'))
+                continue
+            if p2.refusal(lst, band, date):
+                ftab.append((cell, '-', 0, -1, 'Phase 2 refused'))
                 continue
             if deep_search_refused(lst, date, band, st):
                 ftab.append((cell, '-', 0, -1, 'deep-search refused'))

@@ -49,8 +49,8 @@ same LST, window, band and Stokes:
                    row"; a frame that cannot be read REFUSES);
   'deep_omission'  a row of the version's deep_omission_dropped.csv (the cumulative merge's drop; its position from the LST
                    run's master_catalog.csv);
-  'table', 'daytime', 'jupiter-track'  a row of the LST run's rejected.csv (the conformance's vetoes), by the veto it names
-                   (served_removals.KINDS);
+  'table', 'daytime', 'sun limits', 'jupiter-track'  a row of the LST run's rejected.csv (the conformance's vetoes), by the veto it
+                   names (served_removals.KINDS);
   then the LST, band and Stokes's search job (catalog_sublst.SEARCH_DIR/<LST>_<band>_<S>/transients/Run_<label>):
   'search_tier'    its window refused by the search-tier gate (refusals/*_searchtier_excluded.csv, that Stokes);
   'envelope'       the gate-ledger row (v_deep_ledger.csv; of the vetoed rows within the radius, the closest S/N) vetoed by the
@@ -94,6 +94,7 @@ import math
 import os
 import re
 
+from exopipe.common import sun_limits
 from exopipe.phase3.core import astrometry as AST
 from exopipe.phase3.core.record import Refusal
 from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
@@ -135,7 +136,8 @@ RULES = {'exclusion': 'serve.EXCLUSION_GATE_TIERS', 'elevation': 'catalog_sublst
          'deep_omission': 'catalog_omission.PROPAGATE', 'deep_search': 'catalog_omission.PROPAGATE',
          'flux_scale': 'catalog_sublst.TIER_RULE4_RANGE', 'ghost_track': 'serve.SUBLST_GHOST_NIGHTS',
          'table': 'catalog_sublst.TABLES_REQUIRED_METRIC',
-         'daytime': 'catalog_conform.DAYTIME_SAMPLES', 'jupiter-track': 'catalog_conform.JUPITER_TRACK_RADIUS_DEG',
+         'daytime': 'catalog_conform.DAYTIME_SAMPLES', sun_limits.RULE: 'catalog_conform.TWILIGHT_RISING_DEG',
+         'jupiter-track': 'catalog_conform.JUPITER_TRACK_RADIUS_DEG',
          'search_tier': 'search_sublst.SEARCH_TIER_RATIO',
          'envelope': {'I': 'search_sublst.SIZE_RULE_BY_LST', 'V': 'search_sublst.SIZE_ENVELOPE_V'}, 'row_line': 'search_sublst.SANITY_I_X',
          'measurement/reject_local_snr': 'search_detect.DETECTION_FLOOR_SIGMA', 'measurement/mstruct': 'search_detect.MSTRUCT_K',

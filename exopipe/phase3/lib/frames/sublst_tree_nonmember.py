@@ -53,7 +53,8 @@ Outputs: the band's tree as above [tenmin_tree]: the night's links, frames.csv (
 night's windows (replaced atomically when a card changes).
 
 Failure modes (exit 2 = refused; every gate is checked before anything is written):
-  T-1  the (LST hour, band, night) is excluded in data_decisions.csv, by the 10-minute tier's read of the night (the
+  T-1  Phase 2 refused the subband (a group: a member other than 18 MHz; core.exclusions.admission), or the
+       (LST hour, band, night) is excluded in data_decisions.csv, by the 10-minute tier's read of the night (the
        frames tier's reader, core.exclusions.for_tier('sublst'): the builder's own per-night read, tree:98-108).
   T-2  the night has a co-add weight above 0 in the band (a member changes the PB_bin pixels: the batch stage `tree`),
        or no weight at all (not in the frozen deep weights and not on the non-member nights list), or the band has no
@@ -203,7 +204,7 @@ def assess_night(lst, band, night, x2, root, ex):
     wts, wp = weights(lst, band)
     n['inputs'] += [p for p in (wp, TS.nonmember_file(), TS.cfg().paths.DATA_DECISIONS) if os.path.exists(p)]
     if ex.is_excluded(lst, band, night):
-        n['refuse'] = f'T-1: {what}: excluded in data_decisions.csv - never presented to the search'
+        n['refuse'] = f'T-1: {what}: {ex.why(lst, band, night)} - never presented to the search'
         return n
     if wts is None:
         n['refuse'] = (f'T-2: {what}: no frozen deep weights file of the band ({wp}) - the night\'s co-add weight is not '
@@ -270,7 +271,7 @@ def assess(lst, band, night, x2, root, tree, cols, ex):
     new = night_rows(cols, sdir, band, night, found, ks, n['hdr'])
     mine = [x for x in have if x[2]['date'] == night]
     others = [x for x in have if x[2]['date'] != night]
-    gone = sorted(d for d in {x[2]['date'] for x in others} if ex.is_excluded(lst, band, d))
+    gone = sorted(d for d in {x[2]['date'] for x in others} if ex.listed.is_excluded(lst, band, d))
     if gone:
         a['refuse'] = (f'T-9: {what}: {len(gone)} other night(s) in {fcsv} are excluded in data_decisions.csv now '
                        f'({", ".join(gone[:6])}{", ..." if len(gone) > 6 else ""}) - the tree is older than the exclusion: '
@@ -394,7 +395,7 @@ def unit_inputs(ctx, a, lst, band, ex, with_gate=True):
     refused on the night's own inputs): no gate, no refine log."""
     from exopipe.phase3.lib.frames import tier_sublst as F
     gate = F.tree_refine_gate(ctx, lst, band) if with_gate else []
-    more = {g[3] for g in gate} | {getattr(ex, 'gpu_path', None)}
+    more = {g[3] for g in gate} | {getattr(ex.listed, 'gpu_path', None)}
     return gate, sorted(set(a['inputs']) | {p for p in more if p and os.path.exists(p)})
 
 

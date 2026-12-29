@@ -3,7 +3,8 @@
 ``plan_cell`` decides, per subband, whether its (subband, Stokes) pairs are PLANNED:
 - not searched: no ``admission_<sb>.csv`` under paths.SNAPSHOT_FLEET_OUT/<cell>/ (PLANNED_SUBBANDS = 'admission'; BF:29-30, :47) -
   outside the search universe, never planned (G15 when no subband of the cell has one);
-- excluded: ``core.exclusions.is_excluded(lst, sb, date)`` (G2; CLAUDE.md 2) - recorded, never extracted or published;
+- excluded: in data_decisions.csv (``ex``; G2; CLAUDE.md 2) or refused by Phase 2 (core.exclusions.Admission) - recorded, never
+  extracted or published;
 - flow-unregistered: ``runinfo_<sb>_I_median.json`` says ``flow_registered`` False (G3; ledger 1421, open) - recorded;
 - planned otherwise (a night-refused subband keeps its admission table and is extracted as today, ledger 2302 / B-70: a
   table of all its frames, none admitted - with curves.SEARCH_FRAMES too: ``pair_plan``).
@@ -58,7 +59,9 @@ def _flow_counts(C, cell):
 
 def plan_cell(cell, sbs, stokes, ex, C, all_subbands):
     """The plan of one cell: dict with lst, date, cell, stokes, subbands {sb: info}, planned [sb], search_dir."""
+    from exopipe.phase3.core.exclusions import Admission
     lst, date = cell.split('_', 1)
+    ex = Admission(ex)
     sdir = os.path.join(_paths().SNAPSHOT_FLEET_OUT, cell)
     flows = _flow_counts(C, cell)
     scope = list(all_subbands) if sbs is None else list(sbs)
@@ -76,7 +79,7 @@ def plan_cell(cell, sbs, stokes, ex, C, all_subbands):
         if not os.path.exists(adm):
             i['status'], i['reason'] = 'not-searched', f'no admission table {adm}'
         elif ex.is_excluded(lst, sb, date):
-            i['status'], i['reason'] = 'excluded', f'data_decisions.csv excludes ({lst}, {sb}, {date})'
+            i['status'], i['reason'] = 'excluded', f'({lst}, {sb}, {date}): {ex.why(lst, sb, date)}'
         else:
             ri = _read_json(runinfo['I']) if 'I' in i['runinfo'] else None
             if C.SKIP_FLOW_UNREGISTERED and ri is not None and ri.get('flow_registered') is False:

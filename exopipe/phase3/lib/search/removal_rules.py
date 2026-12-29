@@ -25,6 +25,7 @@ import re
 
 import numpy as np
 
+from exopipe.common import sun_limits
 from exopipe.phase3.config import CFG
 
 ELEV_EPOCHS = ('mid-hour', 'frame-mid')
@@ -488,7 +489,9 @@ def quarantined(quar, lst, band, date):
 def daytime_verdicts(frame_times, quar):
     """{frame key (stokes, lst, band, date): '' admitted, else the refusal} for every key of `frame_times`
     ({key: (DATE-OBS, DATE-END)}). The Sun's elevation at the frame's start, 1/4, mid, 3/4 and end: above the horizon at
-    any sample refuses in every band; twilight (to -12 deg rising, -18 deg setting) refuses in a quarantined band/night."""
+    any sample refuses in every band; twilight (to -12 deg rising, -18 deg setting) refuses in a quarantined band/night, in
+    production's words, and since 2026-12-27 in every other band too (Gregg; sun_limits.refusals). A one-hour frame of which
+    only a part lies in twilight: catalog_conform.SUN_HOUR_PARTLY_OUTSIDE."""
     from astropy.coordinates import get_sun, AltAz
     from astropy.time import Time
     c = _cc()
@@ -501,14 +504,15 @@ def daytime_verdicts(frame_times, quar):
     fr = np.array(c.DAYTIME_SAMPLES)
     ts = t0[:, None] + (t1 - t0)[:, None] * fr[None, :]
     el = get_sun(ts).transform_to(AltAz(obstime=ts, location=ovro)).alt.deg
-    for k, e in zip(fk, el):
+    limits = sun_limits.refusals([frame_times[k][0] for k in fk], [frame_times[k][1] for k in fk], c.SUN_HOUR_PARTLY_OUTSIDE)
+    for k, e, twilight in zip(fk, el, limits):
         thr = c.TWILIGHT_RISING_DEG if e[-1] > e[0] else c.TWILIGHT_SETTING_DEG
         if e.max() > 0:
             out[k] = f'daytime: Sun {e.min():.1f} to {e.max():.1f} deg over the frame (solar gate 2026-09-26/27)'
         elif e.max() > thr and quarantined(quar, k[1], k[2], k[3]):
             out[k] = f'twilight in a solar-audit QUARANTINE band: Sun to {e.max():.1f} deg (solar gate 2026-09-26/27)'
         else:
-            out[k] = ''
+            out[k] = twilight
     return out
 
 
@@ -543,7 +547,7 @@ def product_times(path):
 
 def daytime_frames(frames, quar=None):
     """{(Stokes, date): the refusal} of the frames ({(Stokes, lst, band, date): Stage-1 product path}) the daytime gate refuses:
-    the Sun up at any of the frame's five samples, twilight in a quarantined band, or times that cannot be read - the
+    the Sun up at any of the frame's five samples, twilight (in any band), or times that cannot be read - the
     conformance's rule (daytime_verdicts), applied by the search to each frame before it is searched (B-02 step 3a). The
     quarantine bands from the solar audit the search step names (EXOPIPE3_SOLAR_AUDIT = search_tables.SOLAR_AUDIT, pinned by
     md5 at the step's gate G2), else - a process no step started - the config's."""
@@ -1523,7 +1527,8 @@ def conform(U, catalog_dir=None, size_step=None, out=print):
             if fk not in day:
                 why, kind = DAYTIME_UNREADABLE, 'dayx'
             elif day[fk]:
-                why, kind = day[fk], ('day' if day[fk].startswith('daytime') else 'dayq')
+                why = day[fk]
+                kind = 'day' if why.startswith('daytime') else 'sunl' if sun_limits.rule(why) else 'dayq'
         extra = {}
         if not why:
             pts = track(r['lst'], r['band'])
@@ -1590,7 +1595,8 @@ def conform(U, catalog_dir=None, size_step=None, out=print):
             f'{n["akept"]} rows above {c.AXIS_REMOVE} x beam above {c.SIZE_SNR} sigma kept and flagged', flush=True)
     out(f'conform: {len(raw)} raw -> {len(kept)} conformant | removed: {n["excl"]} on excluded epochs, {n["elf"]} below the deep '
         f'elevation floor {c.DEEP_ELEV_FLOOR_DEG:g} deg, {n["day"]} daytime (Sun above the horizon in the frame), {n["dayq"]} '
-        f'twilight in a solar-audit quarantine band, {n["dayx"]} frame times unreadable, {n["jup"]} jupiter-track (Gregg '
+        f'twilight in a solar-audit quarantine band, ' + (f'{n["sunl"]} twilight in another band, ' if n['sunl'] else '')
+        + f'{n["dayx"]} frame times unreadable, {n["jup"]} jupiter-track (Gregg '
         f'2026-09-18), {n["par"]} per-band table (both Stokes), {n["dup"]} duplicates, {n["noled"]} without ledger verdict, '
         f'{n["size"]} gaussfit size >{c.SIZE_REMOVE_BEAMS} beams above {c.SIZE_SNR} sigma | flagged {n["flag"]} at '
         f'{c.SIZE_FLAG_BEAMS}-{c.SIZE_REMOVE_BEAMS} beams | {n["axis"]} axis ratio >{c.AXIS_REMOVE} x beam above {c.SIZE_SNR} '

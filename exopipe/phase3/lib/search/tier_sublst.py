@@ -114,7 +114,7 @@ ENGINE_SOURCES = ('lib/search/deep_search.py', 'lib/search/identification.py', '
                   'lib/search/search_v.py', 'lib/search/veto.py', 'lib/search/candidates.py',
                   'lib/search/parent_curve_table.py', 'lib/search/c50.py', 'tenmin_frames.py', 'phase3_tenmin.py',
                   'core/fitting.py', 'core/residuals.py', 'lib/search/size_rule.py')
-REFUSAL_COLUMNS = {'nightimage': 4, 'epochgate': 4, 'sanity': 6, 'sanity_I': 6, 'sanity_V': 6, 'searchtier': 8,
+REFUSAL_COLUMNS = {'phase2': 5, 'nightimage': 4, 'epochgate': 4, 'sanity': 6, 'sanity_I': 6, 'sanity_V': 6, 'searchtier': 8,
                    'stale_input': 5, 'beam': 6, 'extraction_I': 7, 'extraction_V': 7}     # deep_search.py:1109-1585
 # (searchtier: the rule column before the attempt tag since 2026-10-30, production exopipe 702dd68 - 7 before; the content test
 # lib/search/tests.refusal_record accepts both forms)
@@ -903,11 +903,14 @@ def grouped_night_refusal(lst, night, arm, ledger, job):
 
 
 def _coadd_inputs(coadd, band):
-    """The co-add files a search of the cell reads: the I R0 / R075 and V R0 Masters, the primary beam, the weights and the
-    search-tier table (residuals_provisional.csv)."""
+    """The co-add files a search of the cell reads: the I R0 / R075 and V R0 Masters, the primary beam (a cell with the empirical
+    beam: all its maps), the weights and the search-tier table (residuals_provisional.csv)."""
+    from exopipe.phase3.lib.masters import pb_apply as PB
     cf = os.path.join(coadd, 'coadd_final')
+    new = [PB.deep_pb_name(band, 'R0', 'V')] + [PB.peak_pb_name(band, r) for r in ('R0', 'R075')]
+    pbs = [PB.deep_pb_name(band, 'R0')] + [n for n in new if os.path.exists(os.path.join(cf, n))]
     return [os.path.join(cf, f'I_deep_Taper_R0_{band}.fits'), os.path.join(cf, f'I_deep_Taper_R075_{band}.fits'),
-            os.path.join(cf, f'V_deep_Taper_R0_{band}.fits'), os.path.join(cf, f'PB_deep_{band}.fits'),
+            os.path.join(cf, f'V_deep_Taper_R0_{band}.fits')] + [os.path.join(cf, n) for n in pbs] + [
             os.path.join(cf, 'weights.csv'), os.path.join(coadd, 'residuals_provisional.csv')]
 
 
@@ -926,7 +929,7 @@ def perhour_stand_refusal(run, rec, plan):
     from exopipe.phase3.core import record as R
     date, stokes, band = plan['date'], plan['stokes'], plan['band']
     if date not in (plan['admitted'] or []):
-        return f'{date} is excluded now (not in the admitted nights of {plan["lst"]} {band})'
+        return (f'{date} is excluded now, or refused by Phase 2 (not in the admitted nights of {plan["lst"]} {band})')
     try:
         full = R.load_record(run.out_root, run.step, _unit_name(plan['arm'], plan['cell'], stokes))
     except (OSError, ValueError) as e:
@@ -988,7 +991,7 @@ def preflight(args, run, cell, lst, band, stokes, date):
     plan = dict(cell=cell, lst=lst, band=band, stokes=stokes, arm=arm, label=label, tree=tree, coadd=coadd, publish=pub,
                 date=date, inputs=[], gates=[], refuse=None, noinput=None, stand=None, included_dates=None, nonmember_nights=None,
                 windows=[],
-                admitted=[], excluded_nights=[])
+                admitted=[], excluded_nights=[], phase2_refused={})
 
     def gate(name, ok, detail):
         plan['gates'].append((name, bool(ok), detail))
@@ -1011,9 +1014,10 @@ def preflight(args, run, cell, lst, band, stokes, date):
         plan['noinput'] = f'P3-POLICY-SKIP: only {len(keys)} windows (minimum {s.MIN_EPOCHS}, cadence 10min)'
         return plan
     nights = sorted({k[:10] for k in keys})
-    ex = exclusions.for_tier('sublst')
+    ex = exclusions.admission('sublst')
     plan['admitted'] = ex.admitted(lst, band, nights)
-    plan['excluded_nights'] = ex.excluded_constituents(lst, band, nights)
+    plan['excluded_nights'] = ex.listed.excluded_constituents(lst, band, nights)
+    plan['phase2_refused'] = {n: why for n in nights for why in [ex.refusal(lst, band, n)] if why}
     mI = os.path.join(coadd, 'coadd_final', f'I_deep_Taper_R0_{band}.fits')
     if not gate('E1.master_I', os.path.exists(mI), mI):
         plan['refuse'] = f'E1: no I master at {mI} - inputs missing or unshipped (the engine refuses the silent no-op)'
@@ -2790,7 +2794,8 @@ def _print_plan(plan, stages, attempt):
           + (f" per-hour night {plan['date']}" if plan['date'] else ' (every night)'))
     print(f"  stages: {', '.join(stages)}")
     print(f"  tree {plan['tree']}  ({len(plan['windows'])} windows; nights {len({k[:10] for k in plan['windows']})}, "
-          f"admitted {len(plan['admitted'])}, excluded now {plan['excluded_nights'] or 'none'})")
+          f"admitted {len(plan['admitted'])}, excluded now {plan['excluded_nights'] or 'none'}, refused by Phase 2 "
+          f"{plan['phase2_refused'] or 'none'})")
     if plan['included_dates']:
         print(f"  included windows: {', '.join(plan['included_dates'])}")
     if plan.get('nonmember_nights'):
@@ -2910,7 +2915,7 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
         if clease is not None:
             u.meta['cell_lease'] = dict(dir=clease.dir, waited_s=round(clease.waited_s, 1), planned_under_lease=True)
         u.meta.update(stages=stages, tree=plan['tree'], coadd=plan['coadd'], windows=len(plan['windows']),
-                      excluded_nights=plan['excluded_nights'], gates=plan['gates'],
+                      excluded_nights=plan['excluded_nights'], phase2_refused=plan['phase2_refused'], gates=plan['gates'],
                       included_dates=plan['included_dates'])
         if plan.get('late_for_grouping'):     # GROUPED_GATE: what the audit pass lists (a late search of a grouped night)
             u.meta['late_for_grouping'] = plan['late_for_grouping']
@@ -2929,6 +2934,8 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
         if plan['excluded_nights']:
             u.note(f"data_decisions-excluded nights {plan['excluded_nights']}: their windows are dropped inside the engine "
                    f"(E9; printed, written to no refusal file - recorded here, UNACCOUNTED_EPOCHS='record')")
+        if plan['phase2_refused']:
+            u.note(f"nights Phase 2 refused, dropped inside the engine: {plan['phase2_refused']}")
         # ---- where the stages read from ---------------------------------------------------------------------------
         root = None
         if replay:

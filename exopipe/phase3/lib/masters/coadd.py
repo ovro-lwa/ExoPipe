@@ -56,6 +56,7 @@ from scipy.ndimage import maximum_filter as maxfilt
 from scipy.ndimage import map_coordinates
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
+from exopipe.common import xy_curve
 from exopipe.common.image_names import of_kind, taper_kind
 
 # ═══════════════════════════════════════════════════════════════════
@@ -87,8 +88,11 @@ EXCLUDED_LSTS = set()           # 11h/12h no longer hard-excluded (Gregg 2026-06
 MIN_DATES_FOR_COADD = 3
 # VARIANT co-adds (I Taper R0, NoTaper R0 / R0.75) build from 2 nights (Gregg 2026-10-11, '(a)' on 23h Green: the variant gate refused
 # 2025-08-09's Taper R0 input, leaving 2 of its 3 nights, so no Taper R0 master, no Robust-0 PB map, no cleaned V). The survey master
-# and the Stokes V master keep MIN_DATES_FOR_COADD.
+# keeps MIN_DATES_FOR_COADD, the Stokes V master MIN_DATES_FOR_V.
 MIN_DATES_FOR_VARIANT = 2
+# The Stokes V co-add: the X-Y calibration of its nights and how many it needs (set by input_resolver.install from masters_build).
+V_XY_CURVE = xy_curve.FIXED
+MIN_DATES_FOR_V = MIN_DATES_FOR_COADD
 # MASTER TIME SPAN SOURCE (WAVE2 B-30 skeptic, 2026-10-14): 'phase2-glob' (production) re-finds each night's time block with two
 # file-name globs (_phase2_time_source), which miss raw-failsafe constituents and integrations not starting with '3' (688
 # night-cells in 221 of 456 installed cells; 19h 41MHz: DATE-OBS 2025-04-21 for a first night 2025-04-10, INTTIME 38870 s for
@@ -1058,7 +1062,7 @@ def find_subband_alignment_image(sci_dir, freq_mhz):
     if not os.path.isdir(d):
         return None
     files = sorted(os.listdir(d))
-    base = lambda f: ('Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f
+    base = lambda f: (taper_kind(f) == 'Taper' and 'Robust-0.75' in f
                       and 'pbcorr' not in f and f.endswith('.fits'))
     for f in files:                                  # preferred: dewarped
         if base(f) and f.endswith('_dewarped.fits'):
@@ -1087,9 +1091,7 @@ def find_subband_variant_image(sci_dir, freq_mhz, variant):
     def base(f):
         if 'pbcorr' in f or not f.endswith('.fits'):
             return False
-        if taper == 'Taper' and 'NoTaper' in f:
-            return False
-        if taper == 'NoTaper' and 'NoTaper' not in f:
+        if taper_kind(f) != taper:
             return False
         if rtok == 'Robust-0':
             return 'Robust-0-' in f
@@ -1111,7 +1113,7 @@ def find_wideband_alignment_image(sci_dir, band, lst, date):
     if not os.path.isdir(d):
         return None
     files = sorted(os.listdir(d))
-    base = lambda f: ('Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f
+    base = lambda f: (taper_kind(f) == 'Taper' and 'Robust-0.75' in f
                       and 'pbcorr' not in f and f.endswith('.fits'))
     for f in files:                                  # preferred: dewarped
         if base(f) and 'dewarped' in f:
@@ -1134,7 +1136,7 @@ def find_stokes_v_deep_image(sci_dir, freq_str):
         d = f'{sci_dir}/{freq_str}/V/deep'
     if not os.path.isdir(d):
         return None
-    base = lambda f: ('Taper' in f and 'NoTaper' not in f and
+    base = lambda f: (taper_kind(f) == 'Taper' and
                       'Robust-0' in f and 'Robust-0.75' not in f and
                       'pbcorr' not in f and f.endswith('.fits'))
     files = sorted(os.listdir(d))
@@ -1235,7 +1237,10 @@ def classify_variant(filename, stokes, depth, is_sub):
 
 
 def discover_dates(lst, freq_str):
-    """Find all processed dates for this (lst, freq)."""
+    """Find all processed dates for this (lst, freq). A night of which Phase 2 refused the subband (a band: a member other than
+    18 MHz) is not one of them, whatever images are there (core.exclusions.Admission; Gregg 2026-12-27)."""
+    from exopipe.phase3.core.exclusions import Admission
+    refused = Admission(phase2_root=PHASE2_ROOT)
     dates = []
     lst_dir = f'{PHASE2_ROOT}/{lst}'
     if not os.path.isdir(lst_dir):
@@ -1253,7 +1258,10 @@ def discover_dates(lst, freq_str):
         else:
             img = find_wideband_alignment_image(sci_dir, freq_str, lst, date)
 
-        if img:
+        why = refused.refusal(lst, freq_str, date) if img else ''
+        if why:
+            print(f'  {lst} {freq_str} {date}: not taken - {why}')
+        elif img:
             dates.append((date, sci_dir, img))
 
     return dates
@@ -1708,12 +1716,13 @@ def write_loo_masters(aligned, master_path, out_dir, tag):
 
 
 def coadd_inverse_variance(image_paths, weights, output_path, ref_header,
-                           dates=None, sigclip=True, nsig=4.0):
+                           dates=None, sigclip=True, nsig=4.0, curve=None):
     """Per-pixel SIGMA-CLIPPED inverse-variance co-add (Gregg 2026-06-21).
     Clipping rejects moving/variable per-pixel outliers (Jupiter streak, Crab
     variability, transients) that a plain mean smears in, while keeping full
     thermal depth on clean pixels. Falls back to plain mean for <4 images.
-    `dates` (optional, parallel to image_paths) is stamped as HISTORY provenance."""
+    `dates` (optional, parallel to image_paths) is stamped as HISTORY provenance.
+    `curve` (Stokes V): the X-Y calibration of the nights (common.xy_curve), stamped unless it is the one of before."""
     if not image_paths:
         return None
 
@@ -1751,6 +1760,10 @@ def coadd_inverse_variance(image_paths, weights, output_path, ref_header,
     result[np.sum(valid_mask, axis=0) == 0] = 0.0
 
     out_hdr = ref_header.copy()
+    for card in xy_curve.NIGHT_CARDS:            # the template's own night
+        out_hdr.remove(card, ignore_missing=True)
+    if curve not in (None, xy_curve.FIXED):
+        out_hdr[xy_curve.CARD] = (curve, 'X-Y calibration of all nights')
     # BEAM FIX (2026-07-11): the template header carries ONE epoch's fitted
     # beam (post_dates[0], Taper_R075) — wrong epoch for bad-night templates
     # and wrong variant for R0/V stacks. Stamp the stack-weighted mean of the
@@ -2855,12 +2868,12 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
         prov_i_path, tmpl_hdr)
 
     prov_v_path = None
-    if len(v_aligned) >= MIN_DATES_FOR_COADD:
+    if len(v_aligned) >= MIN_DATES_FOR_V:
         prov_v_path = f'{prov_dir}/V_deep_Taper_R0_{fl}.fits'
         coadd_inverse_variance(
             [p for _, p, _ in v_aligned],
             [w for _, _, w in v_aligned],
-            prov_v_path, tmpl_hdr)
+            prov_v_path, tmpl_hdr, curve=V_XY_CURVE)
 
     # ── Residual analysis ──
     # STAGE 2 = the NON-MATCHED residual rms of the night against the provisional master (Gregg 2026-09-01, "non-matched throughout is
@@ -3176,12 +3189,12 @@ def run_provisional_10min_lst_freq(lst, freq_str, exclusions):
             prov_i_path, tmpl_hdr)
 
         prov_v_path = None
-        if len(v_aligned) >= MIN_DATES_FOR_COADD:
+        if len(v_aligned) >= MIN_DATES_FOR_V:
             prov_v_path = f'{prov_dir}/V_10min_{int_label}_{fl}.fits'
             coadd_inverse_variance(
                 [p for _, p, _ in v_aligned],
                 [w for _, _, w in v_aligned],
-                prov_v_path, tmpl_hdr)
+                prov_v_path, tmpl_hdr, curve=V_XY_CURVE)
 
         prov_i_data, _ = load_image(prov_i_path)
         prov_v_data = None
@@ -3367,15 +3380,13 @@ def find_wideband_deep_images(sci_dir, band, stokes, variant):
     def matches(f):
         if not f.endswith('.fits') or 'pbcorr' in f:
             return False
-        if taper_key == 'NoTaper' and 'NoTaper' not in f:
-            return False
-        if taper_key == 'Taper' and 'NoTaper' in f:
+        if taper_kind(f) != taper_key:
             return False
         if robust_key == 'Robust-0.75' and 'Robust-0.75' not in f:
             return False
         if robust_key == 'Robust-0' and 'Robust-0.75' in f:
             return False
-        return robust_key in f and taper_key in f
+        return robust_key in f
 
     files = sorted(os.listdir(d))
     for f in files:                                  # preferred: dewarped
@@ -3816,7 +3827,8 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
     # PB-MAP HEADER (R-GREGG-20261116-PB-MAPS-SH-CARDS-REMOVE-BUNIT-BLANK-GO): no SH* card, BUNIT blank - refused before
     # anything is copied, so a refusal leaves the archive cell as it was
     from exopipe.phase3.lib.masters import pb_apply as _PBA
-    for f in (f'PB_deep_{fl}.fits', f'PB_deep_R075_{fl}.fits'):
+    pb_names = tuple(_PBA.cell_pb_names(final_dir, fl))
+    for f in pb_names:
         if os.path.exists(f'{final_dir}/{f}'):
             _PBA.refuse_pb_map_header(f'{final_dir}/{f}')
     # aligned epoch images: the '_epoch_' product of subtracted/ = the flux-corrected, master-aligned epoch (CORRECTED
@@ -3883,7 +3895,7 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
             if not name:
                 raise RuntimeError(f"{lst} {fl}: {f} has no PRODNAME - not stamped; REFUSING to archive")
             _atomic_copy(src, f'{cdir}/{name if name.endswith(".fits") else name + ".fits"}'); n += 1
-        elif f in (f'PB_deep_{fl}.fits', f'PB_deep_R075_{fl}.fits') + ARCHIVED_CELL_FILES:   # one PB map per robust (2026-10-01)
+        elif f in pb_names + ARCHIVED_CELL_FILES:   # one PB map per robust (2026-10-01)
             _atomic_copy(src, f'{cdir}/{f}'); n += 1
     loo = f'{final_dir}/loo'
     if os.path.isdir(loo):
@@ -4429,6 +4441,13 @@ def run_final_lst_freq(lst, freq_str, exclusions):
     if _sol:
         print(f"  {lst} {fl}: SUNLIT-NIGHT GATE - night(s) {sorted(_sol)} quarantined by the solar audit leave co-add membership", flush=True)
         good_dates_deep = good_dates_deep - _sol
+    # THE SUN LIMITS (Gregg 2026-12-27): a night whose image lies outside -12 deg rising / -18 deg setting leaves co-add membership in
+    # every band, audited or not (its products are still built; the search refuses the frame - the daytime gate)
+    from exopipe.phase3.lib.masters import admit as _ADM
+    for _d, _w in sorted((d, _ADM.sun_refusal(img)) for d, _, img in dates if d in good_dates_deep):
+        if _w:
+            print(f"  {lst} {fl}: SUN LIMITS - night {_d} leaves co-add membership: {_w}", flush=True)
+            good_dates_deep = good_dates_deep - {_d}
     # NAMED OUT-OF-MASTER NIGHTS (Gregg 2026-10-11 '(b)'): a band-night ruled out of the master by name (membership.named_out_of_master)
     # leaves co-add membership; it is still searched under its own gates (not a data_decisions exclusion)
     _nom = {d for d, _, _ in dates if _MBs.named_out_of_master(lst, fl, d)} & good_dates_deep
@@ -4571,13 +4590,13 @@ def run_final_lst_freq(lst, freq_str, exclusions):
             v_aligned.append((date, v_out, params['weight']))
 
     final_v_path = None
-    if len(v_aligned) >= MIN_DATES_FOR_COADD:
+    if len(v_aligned) >= MIN_DATES_FOR_V:
         final_v_path = f'{final_dir}/V_deep_Taper_R0_{fl}.fits'
         coadd_inverse_variance(
             [p for _, p, _ in v_aligned],
             [w for _, _, w in v_aligned],
             final_v_path, tmpl_hdr, dates=[d for d, _, _ in v_aligned],
-            sigclip=False)
+            sigclip=False, curve=V_XY_CURVE)
         stamp_master_span(final_v_path, lst, fl, [d for d, _, _ in v_aligned], sources=_span_sources)
         print(f"  Final V co-add: {len(v_aligned)} dates → {final_v_path}")
 
@@ -4611,7 +4630,8 @@ def run_final_lst_freq(lst, freq_str, exclusions):
                            f'comes only from master nights (Gregg 2026-10-11); REFUSING the build')
     from exopipe.phase3.lib.masters import membership as _MB3
     shutil.copy2(f'{workdir}/{_MB3.VERDICT_FILE}', f'{final_dir}/{_MB3.VERDICT_FILE}')
-    _mv = _MB3.verify(workdir, exclusions)
+    # a night left out above for the Sun is rightly out, one that Phase 2 refused rightly absent
+    _mv = _ADM.refused_by_phase2(_ADM.left_out_for_sun(workdir, _MB3.verify(workdir, exclusions))[0])[0]
     if _mv:
         raise RuntimeError(f'{lst} {fl}: MEMBERSHIP CONTENT TEST FAILED ({len(_mv)}): ' + ' | '.join(_mv[:5]) + ' - REFUSING the build')
     print(f"  {lst} {fl}: membership content test PASS (stage 2 {_MB3.STAGE2_METRIC}; stage-3 window; night / epoch checks; exclusions)")

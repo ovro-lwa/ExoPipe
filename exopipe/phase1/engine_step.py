@@ -21,9 +21,9 @@ The engine makes no choice of its own: its configuration is its own template wit
 - Copies and moves by the engine's worker are v2's safe ones (engine_sitecustomize).
 - GPU: one of this node's, by PCI bus number from the site file (GPU_PCI_BUS), under the lock that the other GPU programs take
   (GPU_LOCKS); a node that shows fewer GPUs than the site file names is an error, and a GPU in use without its lock is not taken.
-- Loading: one v2 job of a node loads raw data at a time, and only with memory free in every bank (engine_settings.LOADING_*), for
-  the sake of the node's recorders, and not after they lost packets (front.recorder_busy, asked again when the turn has come). The
-  turn comes before the GPU and ends when the engine's log says that all sets are read.
+- Loading: one v2 job of a node loads raw data at a time (engine_settings.LOADING_*). On a node with recorders it starts only with
+  memory free in every bank, and not after they lost packets (front.recorder_busy, asked again when the turn has come). The turn
+  comes before the GPU and ends when the engine's log says that all sets are read.
 - Afterwards nothing of the engine is left on the node: no process, no folder, none of its files in /dev/shm.
 
 Exit status: 0 = the engine ended without an error (engine_run.json in the attempt's folder, for the gate); 3
@@ -114,6 +114,13 @@ def check_settings(plan):
         raise SubbandRefusal(f'the pinned engine does not apply the plan\'s flags before the peel: {", ".join(ignored)}', step=STEP)
     if plan['stokes_v_without']['correlator_numbers'] and not engine_settings.V_EXCLUDE_APPLIED and plan['engine']['name'] != 'standin':
         raise SubbandRefusal('the pinned engine cannot leave the plan\'s turned antennas out of Stokes V', step=STEP)
+    curve, tables = plan['xy_calibration']['curve'], plan['tables']
+    if ('leakage' in tables) != (curve != engine_settings.FIXED_XY) or 'leakage' in tables and not night_plan.is_pair(
+            tables['xy']['path'], tables['leakage']['path']):
+        raise SubbandRefusal(f"the plan's X-Y tables {sorted(t['path'] for k, t in tables.items() if k != 'bandpass')} are not those of "
+                             f'the curve that it names, {curve}', step=STEP)
+    if 'leakage' in plan['tables'] and not engine_settings.XY_CURVE_TABLES:
+        raise SubbandRefusal('the plan has a leakage table, which is not switched on: the engine would ignore it', step=STEP)
     if not plan['antennas']['bad_correlator_numbers']:
         raise SubbandRefusal('the plan lists no bad antenna: the engine would look them up itself', step=STEP)
 
@@ -224,6 +231,7 @@ def stage_sets(plan, work):
 
 # ---- the engine's configuration ------------------------------------------------------------------------------------------
 IMAGER_SRC = os.path.join('python', 'ttcalx_imager', 'src')      # in a checkout of TTCalX
+SAFE_COPIES = os.path.join(HERE, 'engine_sitecustomize')
 
 
 def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None):
@@ -239,15 +247,17 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
              chanbin=sets['chanbin'], data_root=os.path.dirname(sets['files'][0]), output_root=out,
              description='ExoPipe v2 engine step; plan.json beside this configuration')
     p['cal'].update(bp=plan['tables']['bandpass']['path'], xy=plan['tables']['xy']['path'],
+                    leakage=(plan['tables'].get('leakage') or {}).get('path'),
                     aoflagger_strategy=eng['aoflagger_strategy']['path'],
                     badants=','.join(map(str, plan['antennas']['bad_correlator_numbers'])))
     p['env']['ttcalx'] = ttcalx
     p['imaging'].pop('v_exclude_antennas', None)                 # an engine without this setting would refuse its name
     if plan['stokes_v_without']['correlator_numbers']:
         p['imaging']['v_exclude_antennas'] = plan['stokes_v_without']['correlator_numbers']
-    # The imager from the pinned checkout: without this path the engine takes the one installed in its Python environment.
+    # The imager from the pinned checkout: without this path the engine takes the one installed in its Python environment. The worker
+    # replaces its own PYTHONPATH with this one, so that the safe copies (engine_env) are named here again.
     p['hour_imaging'].setdefault('env', {}).update(CUPY_CACHE_DIR=os.path.join(os.path.dirname(work), 'cupy_cache'),        # stays
-                                                   PYTHONPATH=os.path.join(ttcalx, IMAGER_SRC))
+                                                   PYTHONPATH=os.pathsep.join([SAFE_COPIES, os.path.join(ttcalx, IMAGER_SRC)]))
     p['hour_imaging']['extra_args'] = ['--recipe-prior', prior] if prior else []       # without it the imager makes no recipe
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
     for peel in [p['peel']] + list((p.get('peel_overrides') or {}).values()):
@@ -257,11 +267,13 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
     c['control'] = {'state_dir': os.path.join(out, '_state')}
     c['defaults']['work_root'] = work
     c['nodes'] = [{'alias': socket.gethostname().split('.')[0], 'gpus': [gpu]}]
+    # One grid for the images of the sets and of the hour: v2's. The hour imager has the same table in itself (bands.py).
+    conf['subbands'] = {'tiers': {sb: {'pixels': n, 'scale': scale} for sb, (n, scale) in GRID.items()},
+                        'bands': {int(sb.replace('MHz', '')): sb for sb in GRID}}
     os.makedirs(folder)
     for name, d in conf.items():
         with open(os.path.join(folder, f'{name}.yaml'), 'w') as f:
             yaml.safe_dump(d, f)
-    shutil.copyfile(os.path.join(template, 'subbands.yaml'), os.path.join(folder, 'subbands.yaml'))
     with open(os.path.join(folder, 'plan.json'), 'w') as f:
         json.dump(plan, f, indent=1)
 
@@ -269,7 +281,7 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
 def engine_env(out):
     """The engine's environment: safe copies, this process's own cores, and Lustre writes in the attempt's folder only."""
     env = {k: v for k, v in os.environ.items() if k != 'PYTHONHOME'}
-    env.update(PYTHONPATH=os.path.join(HERE, 'engine_sitecustomize'), NUMPY_MADVISE_HUGEPAGE='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
+    env.update(PYTHONPATH=SAFE_COPIES, NUMPY_MADVISE_HUGEPAGE='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
                CASARCFILES=engine_settings.CASARCFILES, GSI_ALLOWED_LUSTRE_WRITE_ROOT=out, GSI_NICE='10',
                GSI_TASKSET_CPUS=','.join(map(str, sorted(os.sched_getaffinity(0)))))
     return env
@@ -400,16 +412,21 @@ def wait_until(ready, wait_s, why, pause_s=5.0):
 
 def wait_for_memory():
     """Returns when every memory bank of the node has engine_settings.LOADING_FREE_GIB free."""
+    free = []
+
     def enough():
-        free = []
-        for path in glob.glob(MEMORY_BANKS):
+        free.clear()
+        for path in sorted(glob.glob(MEMORY_BANKS)):
             with open(path) as f:
-                free += [int(line.split()[-2]) / 1024 ** 2 for line in f if ' MemFree:' in line]
+                free.extend(int(line.split()[-2]) / 1024 ** 2 for line in f if ' MemFree:' in line)
         if not free:
             raise AttemptFailed(f'{MEMORY_BANKS} names no memory bank')
         return min(free) >= engine_settings.LOADING_FREE_GIB
-    wait_until(enough, engine_settings.MEMORY_WAIT_S,
-               f'a memory bank of this node had less than {engine_settings.LOADING_FREE_GIB} GiB free')
+    try:
+        wait_until(enough, engine_settings.MEMORY_WAIT_S,
+                   f'a memory bank of this node had less than {engine_settings.LOADING_FREE_GIB} GiB free')
+    except NodeBusy as e:
+        raise NodeBusy(f"{e}; free at the end, GiB per bank: {', '.join(f'{x:.2f}' for x in free)}") from None
 
 
 @contextlib.contextmanager
@@ -568,15 +585,18 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
             wait, said = front.recorder_busy()                                   # again: the wait for the turn may have been long
             if wait:
                 raise NodeBusy(f'heavy work must wait on this recording node: {said}')
+            recorders = said is not None                 # elsewhere the kernel makes room when the engine needs it: no wait for memory
             place_tables(plan, work)
             prior = make_sky_prior(plan, work)
             manifest, config = os.path.join(out, 'manifest.txt'), os.path.join(out, 'config')
-            wait_for_memory()
+            if recorders:
+                wait_for_memory()
             sets = stage_sets(plan, work)
             with open(manifest, 'w') as f:
                 f.write('\n'.join(sets) + '\n')
             with gpu as index:
-                wait_for_memory()                                                # again: the wait for the GPU may have been long
+                if recorders:
+                    wait_for_memory()                                            # again: the wait for the GPU may have been long
                 write_config(plan, template, config, out, work, shm, index, ttcalx or '', prior)
                 cmd = command + [str(index), config, subband.replace('MHz', ''), '0', manifest]
                 record.update(gpu=index, command=cmd, started_utc=_now())

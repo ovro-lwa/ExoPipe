@@ -8,8 +8,8 @@
 Until 2026-12-27 the image finders of the three phases took every name without "NoTaper" for the tapered image, and their
 shell patterns (*Taper*) match all of NoTaper and Taper2 too, so a new kind of image in the same folder could be taken for the
 search image (Gregg 2026-12-27: "that's a bug"). A filter asks for the kind it wants with ``of_kind``; ``refuse_other_kinds``
-stops a phase at a folder that holds another kind, for the finders that still have the old rule (phase2/cascade_dewarp.py,
-phase3/core/inputs.py)."""
+stops a phase at a folder that holds another kind, for the finders that still have the old rule (phase2/cascade_dewarp.py)
+and because no product is defined yet that takes the other kinds from these folders."""
 import os
 import re
 

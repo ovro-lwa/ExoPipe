@@ -21,7 +21,8 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
 - Peeling solutions: one file for each pass that the plan saves, undamaged, and of the imaged sets, no more and no fewer.
 - Not tested yet: the kept hour, which the engine does not write yet.
 
-Passed: every image gets the header cards of the strategy and of the engine's versions, the paths of products in provenance.json
+Passed: every image gets the header cards of the strategy, of the engine's versions and of the X-Y calibration (XYCURVE: the curve
+behind the X-Y phase table or 'fixed'; LEAKCOR: whether the leakage was corrected), the paths of products in provenance.json
 become those in the archive (hour.cmd stays the command that ran), the second tapered pass, the diffuse images and the compact model
 go from I/deep into I/diffuse, and the attempt's folder takes the place of the archive's in one
 rename, with ATTEMPT.json, COMPLETED.json and the attempt's configuration and log (engine/). An archive folder that held products
@@ -329,6 +330,7 @@ def check_records(plan, prov, folder, run_record, imaged, problems):
     for key, want in (('subband', sb), ('obs_date', plan['date']), ('lst_label', plan['lst']), ('run_label', plan['run_label']),
                       ('pipeline_version', eng['gsi_commit']), ('ttcalx_version', eng['ttcalx_commit']),
                       ('bp_table', plan['tables']['bandpass']['path']), ('xy_table', plan['tables']['xy']['path']),
+                      ('leakage_table', (plan['tables'].get('leakage') or {}).get('path')),
                       ('chanbin', plan['sets']['chanbin'])):
         same(key, prov.get(key), want)
     imager = ((prov.get('software') or {}).get('imager') or {}).get('source_git') or {}      # ttcalx_version is the peel's checkout
@@ -387,12 +389,14 @@ def check_solutions(plan, prov, folder, imaged, problems):
 
 
 # ---- a passed attempt ----------------------------------------------------------------------------------------------------
-def write_cards(paths, flagger, engine):
-    """The cards of AOFlagger's strategy and of the engine's two versions, on every image; read again afterwards."""
+def write_cards(paths, flagger, engine, xy):
+    """The cards of AOFlagger's strategy, of the engine's two versions and of the X-Y calibration, on every image; read again afterwards."""
     from astropy.io import fits
     cards = aoflagger_step.header_cards('; '.join(f'{k}={v}' for k, v in flagger.items())) + [
         ('GSIVER', engine['gsi_commit'] or engine['name'], 'commit of the engine'),
-        ('TTCXVER', engine['ttcalx_commit'] or engine['name'], 'commit of TTCalX')]
+        ('TTCXVER', engine['ttcalx_commit'] or engine['name'], 'commit of TTCalX'),
+        ('XYCURVE', xy['curve'], 'curve behind the X-Y phase table'),
+        ('LEAKCOR', xy['leakage_corrected'], 'leakage into XY and YX corrected')]
     aoflagger_step.stamp(paths, cards, workers=THREADS)
 
     def wrong(path):
@@ -503,13 +507,14 @@ def judge(plan, out_root, archive, record, dry_run=False):
         if not dry_run:
             moved = file_diffuse(made)
             every, hour = [moved.get(p, p) for p in every], {k: moved.get(p, p) for k, p in hour.items()}
-            write_cards(every, flagger, plan['engine'])
+            write_cards(every, flagger, plan['engine'], plan['xy_calibration'])
             atomic_write_json(os.path.join(made, 'provenance.json'), in_archive(prov, made, archive, moved))
 
             def checksums(paths):
                 return {os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': jupiter_flag_qa.sha256(p)} for p in paths}
             passed = dict(record, stage='engine gate', host=socket.gethostname(), slurm_job_id=os.environ.get('SLURM_JOB_ID'),
-                          time_utc=engine_step._now(), engine=plan['engine'], sets=counts, aoflagger_flags=flagger, peeled_sources=peeled,
+                          time_utc=engine_step._now(), engine=plan['engine'], xy_calibration=plan['xy_calibration'], sets=counts,
+                          aoflagger_flags=flagger, peeled_sources=peeled,
                           images={'files': len(every), 'bytes': sum(map(os.path.getsize, every))}, cleans=cleans,
                           recipe_refused=refused,
                           hour_images=checksums(p for k, p in hour.items() if k.endswith(('-dirty', '-psf'))),

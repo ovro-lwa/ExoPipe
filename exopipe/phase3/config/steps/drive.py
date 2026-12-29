@@ -114,8 +114,8 @@ class driver(_Section):
     # while a page built on them is served or saved (lib/serve/two_port.py take_holds; versions.py HOLDS), so a daily retire
     # never deletes a version a built page, a page being swapped in or a saved page state still reads. The hub must run that
     # code before the first scheduled retire (a front restart on a new tree also holds for the backends it adopts,
-    # Backends._holds_round). The per-LST runs Run_SLST<hh>B are versioned too and have no entry (the serve step documents
-    # retire for the cumulative sub-LST run and the deep run only).
+    # Backends._holds_round). The per-LST runs Run_SLST<hh>B are versioned too and have no entry: the pages step retires their
+    # older versions when it places a new one (lib/pages/tier_sublst.retire_older).
     PERIODIC = {'tess-orbits': {'argv': ('-m', 'exopipe.phase3.lib.pages.tess_orbits'), 'every_h': 24, 'tier': 'backlog',
                                 'cpus': 1, 'mem': '2G', 'time': '00:15:00'},
                 'serve-retire-sublst': {'argv': ('-m', 'exopipe.phase3', 'serve', '--tier', 'sublst', '--stages', 'retire',

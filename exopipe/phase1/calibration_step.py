@@ -43,8 +43,9 @@ from exopipe.phase1 import antenna_check, engine_step                           
 from exopipe.phase1.engine_step import AttemptFailed, NodeBusy                                     # noqa: E402
 
 # The calibration that Gregg signed off on 2026-12-29 on condition that the trial passes in the nights of 12-29 and 12-30.
-# PROVISIONAL until it has: then the calibration chat names the commit.
-FASTCAL_COMMIT = 'c73e95d53386c32aa14aceabf8632aa36cba427d'
+# PROVISIONAL until it has: then the calibration chat names the commit. This one also has the flux densities of Cas A as measured with
+# the array (Gregg 2026-12-29), which the trial does not; it reads a store of earlier runs of format 5 only (CAL_ROOT).
+FASTCAL_COMMIT = 'c7eaeeebb95acef4044fac99d2901a4655059bc4'
 SOURCE = os.path.join('fast-calibration', 'src')         # the program's package within its repository
 GPU_PYTHON = '/opt/devel/pipeline/gsi-v5/venv/bin/python'
 AOFLAG_GPU = '/opt/devel/pipeline/fastcal-v1.1/ttcalx/python/ttcalx_imager/src'       # AOFlagger on the GPU, as the daily calibration's;

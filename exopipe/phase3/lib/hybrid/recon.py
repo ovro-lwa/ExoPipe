@@ -55,6 +55,8 @@ def bind():
              CG_TOL=float(R.CG_TOL), CG_MAX=int(R.CG_MAX), LFSS_DIR=R.LFSS_DIR,
              CATALOGS=MF.parent_union(R.CATALOGS, CFG), CATALOG_PINS=MF.union_pins(CFG),
              PRIOR_SCALE_RANGE=tuple(R.PRIOR_SCALE_RANGE), PRIOR_RMS_FRAC=float(R.PRIOR_RMS_FRAC),
+             PRIOR_SCALE_REL=tuple(R.PRIOR_SCALE_REL), PRIOR_SCALE_MEDIAN=dict(R.PRIOR_SCALE_MEDIAN),
+             PRIOR_SCALE_MASTERS=tuple(R.PRIOR_SCALE_MASTERS),
              COMPACT_TOL=float(R.COMPACT_TOL), COMPACT_TOL_LOW=float(R.COMPACT_TOL_LOW), COMPACT_LOW_SCOPES=tuple(R.COMPACT_LOW_SCOPES),
              COMPACT_N_SOURCES=int(R.COMPACT_N_SOURCES), COMPACT_N_MIN=int(R.COMPACT_N_MIN),
              LEVEL_LIMITS=tuple(R.LEVEL_LIMITS), DEC_BANDS=tuple(tuple(b) for b in R.DEC_BANDS),
@@ -218,7 +220,7 @@ def diffuse_prior(band, ind, freq_mhz=None, sky_map=SKY_MAP):
     T, rec = SKY_MAPS[sky_map](f_hz / 1e6); rec['sky_map'] = sky_map
     Tg, _ = reproject_from_healpix((T, 'icrs'), w, shape_out=(N, N), nested=False)
     ph = fits.getheader(f'{ind}/PB_deep_R075_{band}.fits'); pb = rd(f'{ind}/PB_deep_R075_{band}.fits')
-    ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[band]['center']), float(ph['PBBMAJ']))
+    ch = PBA.smearing_in_map(ph, pb.shape, band)
     pbd = pb / ch                                   # model PB x residual term (Gregg 2026-10-26: keep it); no bandwidth smearing
     yy, xx = np.indices((N, N)); l_ = np.radians((xx + 1 - mh['CRPIX1']) * mh['CDELT1']); m_ = np.radians((yy + 1 - mh['CRPIX2']) * mh['CDELT2'])
     n = np.sqrt(np.clip(1 - l_ ** 2 - m_ ** 2, 0, 1)); k2j = 2 * K_B * np.radians(cd) ** 2 / (C_LIGHT / f_hz) ** 2 / 1e-26
@@ -270,7 +272,8 @@ def splice_psf(psf_stack, psf2x):
 
 
 def prior_scale(prior, dirty, psf, sky, hdr):
-    """Scale of the prior to the image's own flux scale: dirty = a (prior (x) PSF) + c at 4 deg, 10-deg discs around the peeled sources out."""
+    """Scale of the prior to the image's own flux scale: dirty = a (prior (x) PSF) + c at 4 deg, 10-deg discs around the peeled sources out.
+    Only measures (the medians of new Masters are measured with it); recon_variant tests the result (test_prior_fit)."""
     N = dirty.shape[0]; cd = abs(float(hdr['CDELT1'])); yy, xx = np.indices((N, N)); ra, dec = WCS(hdr).celestial.all_pix2world(xx, yy, 0)
     far = np.ones((N, N), bool)
     for sra, sdec in ((299.8682, 40.7339), (350.8500, 58.8150), (187.7059, 12.3911)):
@@ -285,9 +288,7 @@ def prior_scale(prior, dirty, psf, sky, hdr):
         if b.sum() > 200:
             Ab = np.vstack([Ps[b], np.ones(b.sum())]).T; (ab, _), *_ = np.linalg.lstsq(Ab, Ds[b], rcond=None)
             bands[f'{lo:+d}..{hi:+d}'] = [round(float(ab), 4), round(float(np.corrcoef(Ps[b], Ds[b])[0, 1]), 4)]
-    rec = dict(scale=float(a), offset=float(c), rms=rms, data_rms=float(np.std(Ds[ok])), by_dec_band_scale_corr=bands)
-    rec['test_prior_fit'] = test_prior_fit(rec)
-    return rec
+    return dict(scale=float(a), offset=float(c), rms=rms, data_rms=float(np.std(Ds[ok])), by_dec_band_scale_corr=bands)
 
 
 def test_field_center(lst, headers, srec, tol_deg=0.1):
@@ -310,19 +311,38 @@ def test_field_center(lst, headers, srec, tol_deg=0.1):
     return dict(ra_deg=want, offsets_deg=off, verdict='pass')
 
 
-def test_prior_fit(rec):
-    """The survey prior must describe the dirty stack at 4 deg: scale 0.5-2.0 (a unit, frequency or beam error moves it by ~2x or more;
-    production 18-36 MHz runs 0.63-1.69 with LST, 27 MHz 09h/10h at 1.63-1.69 continuing 06h-08h's 1.46-1.59; Gregg 2026-10-27 'go with
-    your recommendation') and
-    residual rms at most PRIOR_RMS_FRAC = 0.7 of the data rms (fit correlation >= 0.71; a wrong grid or orientation gives ~0). The
+def masters_of(hdr):
+    """What names the flux scale of a Master: its generation and the first word of its flux correction (cards MSTRGEN, FLUXVER)."""
+    return [str(hdr.get('MSTRGEN')), (str(hdr.get('FLUXVER')).split() or [''])[0]]
+
+
+def prior_scale_limits(band, masters, sky_map=SKY_MAP):
+    """(lowest, highest) scale of the prior for a band: PRIOR_SCALE_REL times the band's median over the LST hours. The medians were
+    measured on Masters of one flux scale (PRIOR_SCALE_MASTERS); others refuse. A unit, frequency or beam error moves the scale by a
+    factor of 2 or more; of 1,440 such errors (both directions, 720 fits) these limits miss 214, the fixed 0.5-2.0 missed 720. The
+    reconstructions made with the survey keep 0.5-2.0 (Gregg 2026-10-27)."""
+    if sky_map == 'survey':
+        return PRIOR_SCALE_RANGE
+    if tuple(masters or ()) != PRIOR_SCALE_MASTERS:
+        raise ReconRefusal(f'the band medians of the prior\'s scale were measured on Masters {PRIOR_SCALE_MASTERS}, this Master is of {masters}: '
+                           f'measure them again (hybrid_recon.PRIOR_SCALE_MEDIAN) - REFUSING')
+    if band not in PRIOR_SCALE_MEDIAN:
+        raise ReconRefusal(f'no median of the prior\'s scale for {band} (hybrid_recon.PRIOR_SCALE_MEDIAN) - REFUSING')
+    return tuple(r * PRIOR_SCALE_MEDIAN[band] for r in PRIOR_SCALE_REL)
+
+
+def test_prior_fit(rec, limits):
+    """The prior must describe the dirty stack at 4 deg: scale strictly inside the limits (prior_scale_limits) and residual rms
+    at most PRIOR_RMS_FRAC = 0.7 of the data rms (fit correlation >= 0.71; a wrong grid or orientation gives ~0). The
     fraction rises with Galactic latitude, where 4-deg structure is weak: 18 / 23 MHz 0.14-0.25 near the plane, 0.32-0.43 / 0.39-0.52 at
     LST 09h-12h (the pilot's 0.5 refused 10h and 11h 23 MHz at 0.52, on that trend), and with frequency: with the m-mode maps, all
     24 hours, 0.08-0.35 at 18-55 MHz, 0.21-0.57 at 59-73 MHz, 0.38-0.63 at 78 and 82 MHz (largest at 02h-06h). The limit was 0.6,
     calibrated at 18-59 MHz with the survey, until 2026-12-27. The fit is no test of the hour: a map one hour off (64-82 MHz, nine hours)
     leaves 0.77 and more at 02h-06h, but 0.71 at 14h and 0.48-0.64 at 10h, and at 18 and 46 MHz down to 0.39. test_field_center
     checks the hour."""
-    if not (PRIOR_SCALE_RANGE[0] < rec['scale'] < PRIOR_SCALE_RANGE[1] and rec['rms'] <= PRIOR_RMS_FRAC * rec['data_rms']):
-        raise ReconRefusal(f'test_prior_fit FAILED: scale {rec["scale"]:.3f}, rms {rec["rms"]:.3f} vs data {rec["data_rms"]:.3f} - REFUSING')
+    if not (limits[0] < rec['scale'] < limits[1] and rec['rms'] <= PRIOR_RMS_FRAC * rec['data_rms']):
+        raise ReconRefusal(f'test_prior_fit FAILED: scale {rec["scale"]:.3f} (limits {limits[0]:.3f}-{limits[1]:.3f}), rms {rec["rms"]:.3f} vs '
+                           f'data {rec["data_rms"]:.3f} - REFUSING')
     return 'pass'
 
 
@@ -566,7 +586,8 @@ def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, 
     Ps, Q = rd(f'{workdir}/{v}_psf_stack.fits'), rd(psf2x_path); tpsf = test_psf2x(fits.getheader(psf2x_path), Q, Ps, mh, v)
     P = splice_psf(Ps, Q); del Q
     prior, sky, horizon, prec = diffuse_prior(band, ind, freq_mhz, sky_map); sky &= np.isfinite(D); horizon &= np.isfinite(D)
-    fit = prior_scale(prior, D, P, sky, mh); prior = prior * fit['scale']; s0 = half_stack_noise(hA, hB, sky, mh); log(lst, band, v, 'prior scale', round(fit['scale'], 4))
+    fit = prior_scale(prior, D, P, sky, mh); lim = prior_scale_limits(band, masters_of(mh), sky_map)
+    fit.update(masters=masters_of(mh), scale_limits=list(lim), test_prior_fit=test_prior_fit(fit, lim)); prior = prior * fit['scale']; s0 = half_stack_noise(hA, hB, sky, mh); log(lst, band, v, 'prior scale', round(fit['scale'], 4))
     adm = srec['test_stack_rebuild'].get('hybrid_scale_admission')
     if adm:                                       # Gregg 2026-10-31 "Admit them as hybrids": its mismatch through G below the half-stack noise
         adm = dict(adm, half_stack_noise_1deg=s0, verdict='pass' if adm['lowpassed_rms'] < s0 else 'refused')
@@ -611,13 +632,13 @@ def write_pbcorr_split(prod, C, band, v, ind, workdir, span):
     new = rd(prod['path']); h = fits.getheader(prod['path']).copy()
     pbf = f'{ind}/{PBA.deep_pb_name(band, v)}'
     ph = fits.getheader(pbf); pb = rd(pbf)
-    ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[band]['center']), float(ph['PBBMAJ']))
+    ch = PBA.smearing_in_map(ph, pb.shape, band)
     valid = np.isfinite(pb) & (pb > PBA.PB_FLOOR) & np.isfinite(new) & np.isfinite(ch) & (ch > 0)
     out = np.full(new.shape, np.nan); out[valid] = C[valid] / pb[valid] + (new[valid] - C[valid]) * ch[valid] / pb[valid]
     pn = parse_name(prod['prodname']); pn['proc'] = list(pn['proc']) + ['pbcorr']; name = build_name(**pn)
     path = f'{workdir}/I_deep_NoTaper_{v}_lsrecon_pbcorr_{band}.fits'
     h['PBFLOOR'] = (PBA.PB_FLOOR, 'PB floor below which pixels set NaN')
-    for k in ('PBLIBV', 'PBMODEL', 'PBCHROM', 'PBRESID', 'PBROBUST', 'PBBMAJ'):
+    for k in ('PBLIBV', 'PBMODEL', 'PBCHROM', 'PBRESID', 'PBROBUST', 'PBBMAJ', 'PBSMEAR', 'PBSTOKES'):
         if k in ph:
             h[k] = (ph[k], ph.comments[k])
     h['PBMETHOD'] = ('lsrecon-split', 'compact / full PB; extended + step + residual / diffuse PB')

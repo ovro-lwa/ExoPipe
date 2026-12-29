@@ -567,8 +567,8 @@ def rebase_nights_refusal(item, dates_i, ex, base):
         return None
     src = getattr(ex, 'path', None) or 'data_decisions.csv'
     return (f'{item.cell} {item.stokes}: --rebase-adopted step {item.step + 1}: '
-            + '; '.join(([f'night(s) {gone} of the chain excluded by {src} for {item.lst} {item.scope} now, after their '
-                          f'original append'] if gone else [])
+            + '; '.join(([f'night(s) {gone} of the chain excluded by {src} for {item.lst} {item.scope} '
+                          f'now, or refused by Phase 2, after their original append'] if gone else [])
                         + ([f'night(s) {nop} of the chain without an epoch product in {base}/subtracted'] if nop else []))
             + ' - REFUSING (a rebase re-appends every night of the chain or publishes nothing)')
 
@@ -1461,11 +1461,14 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
     dates_v = subtracted_dates(base, item.scope, 'V')
     if not dates_i:
         raise Refusal(f'{item.cell}: ZERO epochs (subtracted/*_I_sub_{item.scope}.fits) - gate E5')
-    ex = exclusions.load()
+    ex = exclusions.admission()
     admitted = ex.admitted(item.lst, item.scope, dates_i)
     f.update(m_i=m_i, m_v=m_v if os.path.exists(m_v) else None, coaddop=op_i, dates_i=dates_i, dates_v=dates_v,
-             admitted=admitted, excluded_now=ex.excluded_constituents(item.lst, item.scope, dates_i),
+             admitted=admitted, excluded_now=ex.listed.excluded_constituents(item.lst, item.scope, dates_i),
              exclusions=ex.fingerprint())
+    p2 = {d: why for d in dates_i for why in [ex.refusal(item.lst, item.scope, d)] if why}
+    if p2:
+        f['notes'].append(f'nights Phase 2 refused, not searched: {p2}')
     if item.mode == 'incremental':
         present = [d for d in item.dates if d in dates_i]
         live = [d for d in present if d in admitted]
@@ -1476,7 +1479,10 @@ def preflight(item, ctx, u=None, fix=False, resume_probe=False):
         if not present:
             raise NoInput(f'{item.cell}: no epoch product for {", ".join(item.dates)} in {base}/subtracted (frames makes it)')
         if not live:
-            raise NoInput(f'{item.cell}: {", ".join(present)} excluded by data_decisions.csv for {item.scope}')
+            gone = [d for d in present if d not in p2]
+            raise NoInput(f'{item.cell}: ' + '; '.join(
+                ([f'{", ".join(gone)} excluded by data_decisions.csv for {item.scope}'] if gone else [])
+                + [f'{d} {p2[d]}' for d in present if d in p2]))
         if len(present) < len(item.dates):
             f['notes'].append(f'listed nights without an epoch product: {sorted(set(item.dates) - set(present))}')
         b = item.base if item.base != 'published' else resolve_published(item.cell, item.stokes, ctx['out'])
@@ -1639,7 +1645,7 @@ def input_paths(item, f):
     if c.search_detect.SIZE_RULE == 'envelope':                                   # the size / axis rule's calibration product
         from exopipe.phase3.lib.search import size_rule as SZ
         small.append(SZ.resolve(SZ.append_product('deep', item.stokes, f.get('base_run'))[0]))
-    small += sorted(glob.glob(os.path.join(cf, f'PB_deep*_{item.scope}.fits')))
+    small += sorted(p for k in ('deep', 'peak') for p in glob.glob(os.path.join(cf, f'PB_{k}*_{item.scope}.fits')))
     small = [p for p in small if p and os.path.exists(p)]
     if f.get('base_attempt'):
         small += sorted(glob.glob(os.path.join(f['base_attempt'], 'transients', 'Run_*', '*.csv')))

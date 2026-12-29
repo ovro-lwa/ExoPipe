@@ -673,7 +673,7 @@ def provisional_identity_holds(path, **ctx):
 def refusals_hold(path, **ctx):
     """<cell>/refusals_input.csv: the header, no (night, product) twice, and every row still holds on the Phase 2 tree - the
     named image is the one the finder chooses for the night and product, and its dewarp state differs from the night's
-    survey image (core.inputs.state_mismatch)."""
+    survey image, or its X-Y calibration from that of the cell's Stokes V co-add (core.inputs.state_mismatch)."""
     from exopipe.phase3.core import inputs as I
     from exopipe.phase3.lib.masters import input_resolver
     with open(path, newline='') as f:
@@ -682,6 +682,7 @@ def refusals_hold(path, **ctx):
     if cols != input_resolver.REFUSALS_HEADER:
         return False, None, f'columns {cols} != {input_resolver.REFUSALS_HEADER}'
     probs, seen = [], set()
+    curve = I.v_master_curve(os.path.dirname(os.path.abspath(path)), rows[0]['scope']) if rows else None   # of this build's V
     for r in rows:
         key = (r['date'], r['product'])
         if key in seen:
@@ -694,8 +695,11 @@ def refusals_hold(path, **ctx):
         if p is None or os.path.basename(p) != r['image']:
             probs.append(f"{r['date']} {r['product']}: the finder now chooses {os.path.basename(p) if p else None}, "
                          f"not {r['image']}")
-        elif not I.state_mismatch(sci, fq, p, r['product']):
-            probs.append(f"{r['date']} {r['product']}: {r['image']} is now in its survey image's state")
+        else:
+            with I.v_nights_of(curve):
+                if not I.state_mismatch(sci, fq, p, r['product']):
+                    probs.append(f"{r['date']} {r['product']}: {r['image']} is now in its survey image's state"
+                                 + (" and of the co-add's X-Y calibration" if r['product'] == 'V' else ''))
     return not probs, len(rows), f'{len(rows)} refusals' + (f'; {probs[:4]}' if probs else ' hold on the Phase 2 tree')
 
 
@@ -811,22 +815,37 @@ def stage2_metric(path, **ctx):
 
 @content_test('pb_map')
 def both_maps(path, **ctx):
-    """Both PB maps of the cell exist: PB_deep_<scope> (Robust 0) and PB_deep_R075_<scope> (R-FLUX-SCALE-REMEASURE-...-PB-STEP2)."""
-    loc = locate(path, **ctx)
+    """Both PB maps of the cell exist: PB_deep_<scope> (Robust 0) and PB_deep_R075_<scope> (R-FLUX-SCALE-REMEASURE-...-PB-STEP2);
+    in a cell with the empirical beam also its Stokes V map and the two of a peak's smearing loss (pb_apply.cell_pb_names)."""
+    from exopipe.phase3.lib.masters import pb_apply as PB
+    loc, fd = locate(path, **ctx), os.path.dirname(os.path.abspath(path))
     names = [n.format(scope=loc['scope']) for n in _cfg().masters_pbmaps.PB_MAP_NAMES.values()]
-    miss = [n for n in names if not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(path)), n))]
-    return not miss, 2 - len(miss), f'missing {miss}' if miss else 'both PB maps present'
+    new = PB.empirical_cell(fd, loc['scope'])
+    if new:
+        names = PB.cell_pb_names(fd, loc['scope'])
+    miss = [n for n in names if not os.path.exists(os.path.join(fd, n))]
+    return not miss, len(names) - len(miss), f'missing {miss}' if miss else f'all {len(names)} PB maps present' if new else 'both PB maps present'
 
 
 @content_test('pb_map')
 def three_factor_cards(path, **ctx):
     """PBLIBV, PBMODEL, PBCHROM (bs-sqbp-v1), PBRESID, PBROBUST and PBBMAJ = the beam source's BMAJ (the I Taper master of
-    the map's robust weighting) (phase3_pbcorr_masters.py:76-99; LANDED-THREE-FACTOR-PB-MODEL-CHROMATIC-RESIDUAL)."""
+    the map's robust weighting) (phase3_pbcorr_masters.py:76-99; LANDED-THREE-FACTOR-PB-MODEL-CHROMATIC-RESIDUAL). With the
+    empirical beam (card PBSMEAR) the smearing is in PB_peak_* only (PBCHROM pbcorr_masters.PEAK_CHROM_VERSION), a beam map has no
+    PBCHROM, and PBSTOKES names the Stokes parameter of the map."""
+    from exopipe.phase3.lib.masters.pbcorr_masters import PEAK_CHROM_VERSION
     s = _cfg().masters_pbmaps
-    h = _hdr(path)
-    probs = [k for k in ('PBLIBV', 'PBMODEL', 'PBCHROM', 'PBRESID', 'PBROBUST', 'PBBMAJ') if k not in h]
-    if h.get('PBCHROM') not in (None, s.PB_CHROM_VERSION):
+    h, base = _hdr(path), os.path.basename(path)
+    new, peak = 'PBSMEAR' in h, base.startswith('PB_peak_')
+    chrom = (PEAK_CHROM_VERSION if peak else None) if new else s.PB_CHROM_VERSION
+    probs = [k for k in ('PBLIBV', 'PBMODEL', 'PBCHROM', 'PBRESID', 'PBROBUST', 'PBBMAJ') if k not in h and (k != 'PBCHROM' or chrom)]
+    if h.get('PBCHROM') not in (None, chrom):
         probs.append(f"PBCHROM {h.get('PBCHROM')!r}")
+    if new and h['PBSMEAR'] is not peak:
+        probs.append(f"PBSMEAR {h['PBSMEAR']!r} in {base}")
+    st = 'V' if base.startswith('PB_deep_V_') else 'I'
+    if (peak or st == 'V') and not new or new and h.get('PBSTOKES') != st:
+        probs.append(f"PBSMEAR {h.get('PBSMEAR')!r}, PBSTOKES {h.get('PBSTOKES')!r} in {base}")
     if h.get('PBLIBV') not in (None, s.PBLIBV):
         probs.append(f"PBLIBV {h.get('PBLIBV')!r}")
     loc = locate(path, **ctx)
@@ -855,6 +874,10 @@ def values(path, **ctx):
     s = _cfg().masters_pbmaps
     d = _data(path).astype(np.float64)
     fin = np.isfinite(d)
+    if os.path.basename(path).startswith('PB_peak_'):        # the smearing loss of a peak: no value below the horizon, where no beam is
+        beam = _data(os.path.join(os.path.dirname(os.path.abspath(path)), os.path.basename(path).replace('PB_peak_', 'PB_deep_', 1)))
+        fin = fin | ~(beam > s.PB_FLOOR)
+        d = np.where(np.isfinite(d), d, 0.0)
     lo, hi = s.PB_VALUE_RANGE
     mn = float(np.nanmin(d)) if fin.any() else float('nan')
     mx = float(np.nanmax(d)) if fin.any() else float('nan')
@@ -871,8 +894,10 @@ def _sibling(path, **ctx):
     plain = os.path.join(os.path.dirname(os.path.abspath(path)), b.replace('_pbcorr', '', 1))
     loc = locate(path, **ctx)
     rob = 'R075' if '_R075' in b else 'R0'
-    mp = os.path.join(os.path.dirname(os.path.abspath(path)),
-                      _cfg().masters_pbmaps.PB_MAP_NAMES[rob].format(scope=loc['scope']))
+    fd = os.path.dirname(os.path.abspath(path))
+    mp = os.path.join(fd, _cfg().masters_pbmaps.PB_MAP_NAMES[rob].format(scope=loc['scope']))
+    if b.startswith('V_') and PB.empirical_cell(fd, loc['scope']):
+        mp = os.path.join(fd, PB.deep_pb_name(loc['scope'], rob, 'V'))      # the empirical beam has a map of its own for Stokes V
     if not (os.path.exists(plain) and os.path.exists(mp)):
         return False, None, f'plain {os.path.basename(plain)} or PB map {os.path.basename(mp)} missing', 0
     ok, why = PB.sibling_check(path, plain, _data(mp))
@@ -925,7 +950,8 @@ def sane(path, **ctx):
 
 @content_test('vclean_master')
 def sibling(path, **ctx):
-    """Its pbcorr sibling passes sibling_check against PB_deep_<scope> (vclean_masters.write_vclean_sibling)."""
+    """Its pbcorr sibling passes sibling_check against PB_deep_<scope>, or PB_deep_V_<scope> in a cell with the empirical beam
+    (vclean_masters.write_vclean_sibling)."""
     b = os.path.basename(path)
     sib = os.path.join(os.path.dirname(os.path.abspath(path)), b.replace('_clean', '_clean_pbcorr', 1))
     if not os.path.exists(sib):

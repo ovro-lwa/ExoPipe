@@ -57,8 +57,8 @@ def test_an_hour_from_its_plan_to_its_chain():
         night = os.path.join(front.hour_dir(E), 'plan', '1', '07h', DATE, spec['run_label'], 'night_plan.json')
         assert plan['status'] == 'done' and plan['night'] == night and plan['planned'] == list(SBS[1:]), plan
         assert plan['reason'] == '18MHz refused: the table has no solutions (fake)', plan
-        assert [_arg(call, a) for a in ('--lst', '--date', '--run_label', '--cal_record', '--xy_table', '--work_root')] == [
-            '07h', DATE, spec['run_label'], S.record(), S.xy, '/fast/engine'] and call['argv'][-3:] == list(SBS) and call['roots']['raw'] == S.raw, call
+        assert [_arg(call, a) for a in ('--lst', '--date', '--run_label', '--cal_record', '--xy_table', '--xy_from', '--work_root')] == [
+            '07h', DATE, spec['run_label'], S.record(), S.xy, 'fixed', '/fast/engine'] and call['argv'][-3:] == list(SBS) and call['roots']['raw'] == S.raw, call
         S.tick()                                                                 # then one job per subband, each on a named node
         assert S.where() == {_pre('p1.18MHz'): 'gpuA', _pre('p1.23MHz'): 'gpuB', _pre('p1.27MHz'): 'gpuA'}, S.where()
         o = S.job_of('p1.18MHz')['opts']
@@ -75,6 +75,18 @@ def test_an_hour_from_its_plan_to_its_chain():
         assert S.calls('wb')[0]['argv'][:3] == ['wideband', '--run_dir', os.path.join(S.p1, '07h', DATE, spec['run_label'])]
         r = _cli('drive', 'status', '--all', '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
         assert 'front done: plan done; Phase 1 2/3 done, 1 refused; wideband done' in r.stdout, r.stdout + r.stderr
+
+
+def test_a_missing_pair_of_x_y_tables_is_shown_with_the_plan():
+    said = 'fixed X-Y table, no leakage correction: no curve for this night'
+    fixed = {'curve': 'fixed', 'reason': 'no curve for this night', 'switched_on': True}
+    for n, (xy, plan, reason) in enumerate(((fixed, 'done', said), (dict(fixed, switched_on=False), 'done', None),
+                                            (dict(fixed, curve='array-frame-2', reason=None), 'done', None),
+                                            (fixed, 'partial', '18MHz refused: the table has no solutions (fake); ' + said))):
+        with Gpu(f'gpu_xy{n}', plan={'plan': [plan], 'xy': xy}) as S:
+            S.tick([E])
+            S.run_ready()
+            assert (S.stage('plan')['status'], S.stage('plan').get('reason')) == ('done', reason), S.stage('plan')
 
 
 def test_no_node_gets_more_jobs_than_its_number():
@@ -366,7 +378,7 @@ def test_an_hour_waits_for_the_calibration_record_of_its_night():
 
 @pytest.mark.parametrize('change,words', [
     (dict(table=None, reason='no run passed'), 'names no table: no run passed'), (dict(valid_to='2026-01-03T05:00:00Z'), 'no record that holds for 60% of'),
-    (dict(turned_antennas=None), 'no calibration run measured them'), (dict(format=2), 'cannot be used')])
+    (dict(turned_antennas=None), 'no calibration run measured them'), (dict(format=3), 'cannot be used')])
 def test_a_record_that_gives_the_hour_no_table_refuses_it_until_a_later_one_does(change, words):
     with Gpu('gpu_bad_record') as S:
         first = S.record(**change)

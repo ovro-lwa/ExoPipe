@@ -309,8 +309,8 @@ def test_sublst_unit_keeps_its_done_record():
 
     def plan(pub, date, **kw):
         return dict(dict(cell=CELL, stokes='I', arm='B', publish=pub, label='SLST10B', date=date, refuse='', noinput='',
-                         stand='', gates=[], tree='t', coadd='c', windows=[], excluded_nights=[], included_dates=[date],
-                         admitted=[date], inputs=[]), **kw)
+                         stand='', gates=[], tree='t', coadd='c', windows=[], excluded_nights=[], phase2_refused={},
+                         included_dates=[date], admitted=[date], inputs=[]), **kw)
     for resume in (True, False):
         for untouched in (True, False, None):                       # one night's append, refused by preflight
             with scratch() as d:

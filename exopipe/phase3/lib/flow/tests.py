@@ -25,6 +25,7 @@ import math
 import os
 import re
 
+from exopipe.common import xy_curve
 from exopipe.phase3.core.validate import content_test
 from exopipe.phase3.lib.flow import steps_common as C
 
@@ -746,6 +747,19 @@ def approved_rows(lst, sb):
     return out
 
 
+def other_curve(stacks, wts, expected):
+    """The (S, k, night) of ``expected`` that owe no residual: Stokes V of a night that is not in the window Master, made with another
+    X-Y calibration than the Master's nights (common/xy_curve.py; sublst_nonmember, N-14)."""
+    out = set()
+    for (S, k), nd in stacks.items():
+        others = sorted(n for n in nd if (S, k, n) in expected and not wts[n] > 0)
+        if S != 'V' or not others:
+            continue
+        of_master = xy_curve.of_file(nd[min(n for n in nd if wts.get(n, 0) > 0)])
+        out |= {(S, k, n) for n in others if xy_curve.of_file(nd[n]) != of_master}
+    return out
+
+
 def sublst_model(lst, sb, stack_root=None, refresh=False):
     """Independent model of what the refine owes for (LST, subband), from the frozen weights, the vetoes and the stack
     listing (sublst_reserve_test_residuals.py R1/R2 logic, x2 arm): stacks {(S, k): {night: path}}, nloo {(S,k,night)},
@@ -776,6 +790,7 @@ def sublst_model(lst, sb, stack_root=None, refresh=False):
                 allowed.add((S, k, n))
     expected = {(S, k, n) for (S, k, n) in allowed
                 if n in stacks.get(('I', k), {}) and wok.get(('I', k), False)}
+    expected -= other_curve(stacks, wts, expected)
     out = dict(stacks=stacks, nloo=nloo, allowed=allowed, wok=wok, expected=expected, weights=wts, weights_path=wp,
                no_weight=no_weight, stack_root=stack_root)
     _MODEL_CACHE[key] = out

@@ -114,7 +114,18 @@ with open(f'{U}/used.csv', 'w') as _o:
 # the pulsar step, its lines as production has them where the patches touch (the loop over the pulsars the table notes name,
 # the rows near a pulsar, the group of 2+ with each row's position error, the verdicts applied after the loop)
 _TABLE_CUT = {_i: (_r.get('cut') == '1', _r.get('note') or '') for _i, _r in enumerate(raw) if _r.get('note')}
-_DAY = {(_r['stokes'], _r['lst'], _r['band'], _r['date']): (_r.get('day') or '') for _r in raw}
+# the daytime gate, its last branch as production has it; the stand-in's times: columns t0 / t1, a dark window without them
+_FT = {(_r['stokes'], _r['lst'], _r['band'], _r['date']): (_r.get('t0') or '2025-01-10T08:00:00', _r.get('t1') or '2025-01-10T08:10:00') for _r in raw}
+_WHY = {(_r['stokes'], _r['lst'], _r['band'], _r['date']): (_r.get('day') or '') for _r in raw}
+_DAY = {}
+if _FT:
+    for _k in sorted(_FT):
+        if _WHY[_k].startswith('daytime'):
+            _DAY[_k] = _WHY[_k]
+        elif _WHY[_k]:
+            _DAY[_k] = _WHY[_k]
+        else:
+            _DAY[_k] = ''
 _EXCL = set(filter(None, os.environ.get('STANDIN_EXCLUDED', '').split(';')))   # 'LST,band,YYYY-MM-DD', by night as the real list
 def snapshot_exclusion_test(): return lambda lst, band, date: f'{lst},{band},{date}' in _EXCL
 if os.environ.get('P3_CADENCE', 'deep') == '10min':
@@ -827,6 +838,25 @@ def test_evidence():
     rc, out = child(m, dd, 'passthrough', extra=exc)
     check('exclusion by night: a row whose date is neither a night nor a window refuses, naming it', rc == 2
           and "the date '2025-01-02T7'" in out and 'REFUSING' in out, out[-300:])
+    # P8: the Sun limits in every band (Gregg 2026-12-27), at the 10-minute cadence. Sunrise side of 2025-01-10 at the site: the
+    # Sun passes -12 deg between 14:00 and 14:10 UTC
+    late = {'2025-01-01T00': ('2025-01-10T14:15:00', '2025-01-10T14:25:00'), '2025-01-02T00': ('2025-01-10T14:00:00', '2025-01-10T14:10:00'),
+            '2025-01-03T01': ('2025-01-10T13:45:00', '2025-01-10T13:55:00')}                                     # by window: a1, a2 (and far), a3
+    lrows = [dict(r, t0=late.get(r['date'], ('', ''))[0], t1=late.get(r['date'], ('', ''))[1]) for r in EROWS]
+    ds, _ = rundir('ev_sun', lrows, cols=ECOLS + ['t0', 't1'])
+    erec = os.path.join(ds, CN.EVIDENCE_FILE)
+    for mode, r_ in ((None, None), ('passthrough', None), ('record', os.path.join(ds, CN.FILE))):
+        rc, out = child(m, ds, mode, r_)
+        v = psr(ds)[0] if rc == 0 else {}
+        n = '5' if mode is None else '3'
+        check(f'sun limits: {mode or "unpatched"} - ' + ('the module admits twilight (the defect)' if mode is None else
+              'the windows entirely and partly outside leave the groups, the one inside stays, the daytime one keeps its words'),
+              rc == 0 and [x.split(',')[1] for x in v.get('n1', '').split(';')] == [n] * 2
+              and (mode is None or 'CONFORM-SUN-LIMITS: 2 of 6 window image(s)' in out), f'{rc} {v.get("n1")} {out[-300:]}')
+    ev = {r['cand_id']: r['day'] for r in CN.read_evidence(erec)[0]} if os.path.isfile(erec) else {}
+    check('sun limits: the record holds the words, for the per-hour pass', ev.get('d1') == 'daytime: stand-in' and ev.get('a3') == ''
+          and ev.get('a1', '').startswith('twilight: Sun ') and ', the whole image above the limits' in ev['a1']
+          and ', a part of the window above the limits' in ev.get('a2', ''), ev)
     # refusals
     two = night + [erow('n2', NIGHT + 'T01', 50.0, -5.01, 9, 'PSR J0003+03', '1')]
     d3, _ = rundir('ev_night_untied', two)
@@ -887,14 +917,16 @@ def test_patch():
         return False
     line = CN.PATCHES[0][1]
     names = ['P1-table-noise', 'P2-pulsar-loop', 'P3-pulsar-near', 'P4-pulsar-error', 'P5-pulsar-release',
-             'P6-table-elev-key', 'P7-exclusion-by-night']
-    check('patch: applies to the stand-in (seven patches, the hook\'s calls in place of the lines)',
+             'P6-table-elev-key', 'P7-exclusion-by-night', 'P8-sun-limits']
+    check('patch: applies to the stand-in (eight patches, the hook\'s calls in place of the lines)',
           CN.patch(STANDIN)[1] == names and '__CONFORM_NOISE__.medians(_RMS, np)' in CN.patch(STANDIN)[0]
           and line not in CN.patch(STANDIN)[0] and all(CN.patch(STANDIN)[0].count(f'__CONFORM_NOISE__.{h}(') == 1
-                                                         for h in ('evidence', 'pulsars', 'near', 'sig', 'release', 'removals', 'by_night')))
+                                                         for h in ('evidence', 'pulsars', 'near', 'sig', 'release', 'removals', 'by_night', 'sun_limits')))
     for nm, old, _new in CN.PATCHES[1:]:
         check(f'patch: a module without the {nm} text refuses', refuses(STANDIN.replace(old, old.replace(old.strip()[:6], old.strip()[:6].upper(), 1)),
                                                                       f'{nm}: its text occurs 0 times'))
+    check('patch: a fourth branch of the daytime gate refuses (census)',
+          refuses(STANDIN + "_DAY[_k] = ''\n", "census '_DAY[_k] = '"))
     check('patch: a second call of the position-error function refuses (census)',
           refuses(STANDIN + '_sig_row(raw[0])\n', "census '_sig_row('"))
     check('patch: a second reader of the pulsars the notes name refuses (census)',

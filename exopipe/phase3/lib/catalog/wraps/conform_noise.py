@@ -100,6 +100,12 @@ matched no 10-minute row. In every mode the test is asked for the window's night
 a night excluded after its search is removed as 'excluded epoch ...', in the module's own row loop; the other nights' rows
 stay (config catalog_sublst.NIGHT_EXCLUDED_AFTER_SEARCH). The table's noise (P1) is taken before that loop, over every row
 read, so such a night stays in the statistic (R-GREGG-20261214-FROZEN-STATISTICS-KEEP-NIGHTS-EXCLUDED-SINCE-AS-BUILT).
+
+THE SUN LIMITS (P8; R-GREGG-20261227-PHASE-3-SUN-LIMITS-BACK-TO-MINUS-12-MINUS-18): the module refuses a window in daytime, and
+one in twilight only in a band the solar audit marks QUARANTINE. In every mode, at the 10-minute cadence, a window it admits is
+refused also when any of its 10-second images lies outside the limits of exopipe/common/sun_limits.py, whatever the band; the
+module's own row loop removes its rows with those words, and the pulsar step leaves them out of every group. A pulsar-evidence
+record written before 2026-12-27 holds the verdicts of its own run until an LST-wide run writes it again.
 Machine lines (stdout): 'CONFORM-NOISE start ...', 'CONFORM-NOISE done ...', 'CONFORM-NOISE REFUSING: ...' (exit 2).
 """
 import csv
@@ -164,6 +170,11 @@ PATCHES = [
     ('P7-exclusion-by-night',
      "    _is_excl = snapshot_exclusion_test()\n",
      "    _is_excl = __CONFORM_NOISE__.by_night(snapshot_exclusion_test())   # EXOPIPE3 CONFORM-NOISE P7: a window's night\n"),
+    # P8: after the module's own daytime gate, the last branch of its loop over the windows
+    ('P8-sun-limits',
+     "        else:\n            _DAY[_k] = ''\n",
+     "        else:\n            _DAY[_k] = ''\n"
+     "    __CONFORM_NOISE__.sun_limits(_DAY, _FT)   # EXOPIPE3 CONFORM-NOISE P8: twilight in every band\n"),
 ]
 # how often the name occurs in the module the patch was written for (exopipe_ops p3s2_conform.py, sha1 48f69a39...,
 # 2026-11-13): its initialization, the per-row append, the median (twice on that line), three look-ups by the table step;
@@ -175,8 +186,10 @@ PATCHES = [
 # would bypass P6); `.removals` - those three only
 # the exclusion test: `_is_excl = ` - the 10-minute cadence's (P7) and the deep one's; `_is_excl(` - the pulsar step's neighbor
 # test and the row removal; `snapshot_exclusion_test` - its import and that one call
+# the daytime gate: `_DAY[_k] = ` - its three branches (P8 judges what the last one admits)
 CENSUS = {'_RMS': {7}, '_RMS = ': {2}, '_RMS.get(': {3}, '_psr_rows': {5}, '_PSR_VERDICTS': {3}, '_sig_row(': {2},
-          '_PCT.removals(': {3}, '.removals': {3}, '_is_excl = ': {2}, '_is_excl(': {2}, 'snapshot_exclusion_test': {2}}
+          '_PCT.removals(': {3}, '.removals': {3}, '_is_excl = ': {2}, '_is_excl(': {2}, 'snapshot_exclusion_test': {2},
+          '_DAY[_k] = ': {3}}
 
 NIGHT_RE = re.compile('([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T[0-9]{2})?')   # P7: a night, or a 10-minute window of it
 LIVE_ROOT = '/lustre/gh/main'               # the live code root a frozen tree's rewrites point away from
@@ -184,6 +197,16 @@ LIVE_ROOT = '/lustre/gh/main'               # the live code root a frozen tree's
 
 class Refused(RuntimeError):
     pass
+
+
+def _sun_limits():
+    """exopipe/common/sun_limits.py of this tree, from its file: the child's `exopipe` can be production's."""
+    import importlib.util
+    p = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), *['..'] * 4, 'common', 'sun_limits.py'))
+    spec = importlib.util.spec_from_file_location('exopipe3_sun_limits', p)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def night_of(date):
@@ -491,6 +514,18 @@ class Hook:
         """P7: the module's exclusion test f(lst, band, date), asked for the NIGHT of the date (module docstring, THE
         EXCLUSION TEST)."""
         return lambda lst, band, date: fn(lst, band, night_of(date))
+
+    def sun_limits(self, day, times):
+        """P8: ``day`` {frame key: refusal words, or '' when admitted} with the words of the windows outside the Sun limits set;
+        ``times`` {frame key: (DATE-OBS, DATE-END)}. A window partly outside is refused like one entirely outside: it was stacked
+        from images that are outside."""
+        if os.environ.get('P3_CADENCE', 'deep') != CADENCE:
+            return
+        keys = [k for k, v in day.items() if not v]
+        words = _sun_limits().refusals([times[k][0] for k in keys], [times[k][1] for k in keys], 'refuse') if keys else []
+        day.update({k: w for k, w in zip(keys, words) if w})
+        print(f'CONFORM-SUN-LIMITS: {sum(map(bool, words))} of {len(keys)} window image(s) the daytime gate admits lie outside the '
+              f'Sun limits - refused', flush=True)
 
     def removals(self, pct, stokes, band, parents, rms, beam, ra, dec, elev=None, **kw):
         """P6: production's pct.removals for one (LST, band, Stokes, window) group of the 10-minute table step, with the

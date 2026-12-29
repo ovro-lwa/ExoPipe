@@ -109,7 +109,7 @@ class Cell:
         return os.path.join(self.final, name)
 
     def pb_maps(self):
-        return sorted(glob.glob(os.path.join(self.final, f'PB_deep*_{self.scope}.fits')))
+        return sorted(p for k in ('deep', 'peak') for p in glob.glob(os.path.join(self.final, f'PB_{k}*_{self.scope}.fits')))
 
     # ---- contents -----------------------------------------------------------------------------------------------
     def exists(self):
@@ -233,7 +233,8 @@ def pregates(c, stokes, tier='deep', date=None, work_cell=None, x2_mode='compute
                          'noinput'))
         if excl is not None:
             x = excl.is_excluded(c.lst, c.scope, date)
-            out.append(_gate('D-G8', not x, f'night {date} ' + ('admitted' if not x else 'EXCLUDED by data_decisions'),
+            out.append(_gate('D-G8', not x, f'night {date} ' + ('admitted' if not x else
+                                                                'EXCLUDED by data_decisions or refused by Phase 2'),
                              'noinput'))
     if tier == 'deep':
         from exopipe.phase3.lib.masters import night_image_gate as ng, epoch_gate as eg
@@ -284,9 +285,10 @@ def pregates(c, stokes, tier='deep', date=None, work_cell=None, x2_mode='compute
 
 def preview(c, stokes, excl, included=None, tier='deep'):
     """Record-based prediction of the engine's whole-epoch removals, in the engine's order (phase3_deep.py:1088-1180):
-    data_decisions exclusions, night-image FAIL, epoch-gate FAIL (deep), the 10x sanity discard. The input-provenance
-    and beam gates (:1257-1365) need every stage-1 header and are left to the engine. Returns a dict with the removals,
-    the owed epochs (remaining, intersected with ``included``) and, per owed epoch, the master it subtracts."""
+    data_decisions exclusions and Phase 2's refusals (``excl``: core.exclusions.admission), night-image FAIL, epoch-gate FAIL
+    (deep), the 10x sanity discard. The input-provenance and beam gates (:1257-1365) need every stage-1 header and are left to
+    the engine. Returns a dict with the removals, the owed epochs (remaining, intersected with ``included``) and, per owed
+    epoch, the master it subtracts."""
     import math
     from exopipe.phase3.lib.frames.deep_engine import engine_values
     v = engine_values(tier)

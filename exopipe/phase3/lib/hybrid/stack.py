@@ -148,9 +148,10 @@ def outputs_of(v):
 
 def input_copies(coadd_sb, lst, band, v):
     """The installed files a NoTaper stack copies into <workdir>/inputs/ for the reconstruction: its master, the Robust -0.75
-    master, and the cell's two PB maps."""
+    master, and the cell's PB maps."""
+    from exopipe.phase3.lib.masters.pb_apply import cell_pb_names
     wd, cf, mfile = cell_paths(coadd_sb, lst, band, v)
-    return sorted({mfile, cell_paths(coadd_sb, lst, band, 'R075')[2], f'{cf}/PB_deep_R075_{band}.fits', f'{cf}/PB_deep_{band}.fits'})
+    return sorted({mfile, cell_paths(coadd_sb, lst, band, 'R075')[2], *(f'{cf}/{n}' for n in cell_pb_names(cf, band))})
 
 
 def stack_variant(lst, band, v, workdir, prep, screen_cache, read=None):
@@ -387,7 +388,7 @@ def archived_input(src, lst, band, archive_masters=None):
     from exopipe.phase3.core.products import parse_name
     a = os.path.join(archive_masters or CFG.hybrid.ARCHIVE_MASTERS, lst, band)
     name = os.path.basename(src)
-    if name.startswith('PB_deep_'):
+    if name.startswith(('PB_deep_', 'PB_peak_')):
         return os.path.join(a, name)
     hit = [vv for vv in VARIANT if name == f'I_deep_{VARIANT[vv][0]}_{band}.fits']
     if len(hit) != 1:

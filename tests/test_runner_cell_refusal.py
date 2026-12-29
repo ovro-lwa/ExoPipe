@@ -269,6 +269,16 @@ def test_unit_framework_refuses_upstream_cells():
                                {'cell': 'a', 'subband': None, 'name': 't', 'code': None},
                                {'cell': 'a', 'subband': '41MHz', 'name': 't', 'code': None}]) == [
         {'cell': 'a', 'subband': None, 'step': 's', 'code': 'E3'}, {'cell': 'a', 'subband': '41MHz', 'step': 't', 'code': None}]
+    # what the admission of the night's one-hour images refuses stays out of the deep tier's steps and of those without a tier; the
+    # shorter tiers process it. Any other refusal reaches every step.
+    refused = [{'cell': '02h_82MHz', 'subband': None, 'name': f'masters --tier deep --stages {st}', 'code': 'G-M05'} for st in ('admit-prep', 'admit')]
+    refused += [{'cell': '02h_36MHz', 'subband': None, 'name': 'flow --tier deep --stages admit', 'code': None},
+                {'cell': '02h_41MHz', 'subband': None, 'name': 'frames --tier snapshot --stages cube', 'code': 'E3'}]
+    for argv, cells in ((['search', '--tier', 'deep', '--epochs', 'x'], ['02h_82MHz', '02h_36MHz', '02h_41MHz']),
+                        (['pages', '--epochs', 'x'], ['02h_82MHz', '02h_36MHz', '02h_41MHz']), ([], ['02h_82MHz', '02h_36MHz', '02h_41MHz']),
+                        (['frames', '--tier', 'sublst', '--stages', 'stack', '--epochs', 'x'], ['02h_41MHz']),
+                        (['search', '--tier', 'snapshot', '--epochs', 'x'], ['02h_41MHz'])):
+        assert [e['cell'] for e in runner.upstream_of(refused, argv)] == cells, argv
 
 
 # modules of the per-hour chain's steps (CELL_REFUSAL_CHAINS 'epoch'): every per-cell unit they open sits behind the guard
@@ -411,6 +421,8 @@ def test_chain_goes_on_past_cell_refusals():
             'tc': [f'search {red} 2 --tier deep --epochs {{item}}', f'photometry {upred} 2 --tier deep --epochs {{item}}',
                    f'masters {two} 2 --tier deep --stages admit-prep --epochs {{item}}', 'catalog - 3 --epochs {item}',
                    'pages - 0 --epochs {item}'],
+            'ta': [f'masters {two} 2 --tier deep --stages admit-prep --epochs {{item}}', 'search - 0 --tier sublst --epochs {item}',
+                   'pages - 0 --epochs {item}'],
             'te': [f'search {red} 2 --epochs {{item}}', 'photometry - 1 --epochs {item}', 'pages - 0 --epochs {item}'],
             'tw': [f'search {runlevel} 2 --epochs {{item}}', 'pages - 0 --epochs {item}'],
             'tn': [f'catalog {nocell} 2 --epochs {{item}}', 'pages - 0 --epochs {item}'],
@@ -420,7 +432,7 @@ def test_chain_goes_on_past_cell_refusals():
         }
         fin = {'tc': ['notify - 0 --chain-record {record}'], 'te': ['notify - 0 --chain-record {record}']}
         with runner_cfg(JOBS_ROOT=jobs, CODE_REPO=repo, CODE_WORKTREES_ROOT=os.path.join(d, '_code'), POLL_S=1,
-                        CHAINS=chains, CHAIN_FINALLY=fin, CELL_REFUSAL_CHAINS=('tc', 'te', 'tw', 'tn', 'tx', 'tu')):
+                        CHAINS=chains, CHAIN_FINALLY=fin, CELL_REFUSAL_CHAINS=('tc', 'ta', 'te', 'tw', 'tn', 'tx', 'tu')):
             host = socket.gethostname()
 
             def run(chain):
@@ -456,6 +468,9 @@ def test_chain_goes_on_past_cell_refusals():
             assert [e['cell'] for e in json.loads(ups['photometry'])] == ['04h_Red'], ups
             assert [(e['cell'], e['step'], e['code']) for e in json.loads(ups['pages'])] == [
                 ('04h_Red', 'search --tier deep', 'E3'), ('04h_Blue', 'masters --tier deep --stages admit-prep', None)], ups
+            _, sa = run('ta')
+            ta = {ln.split()[1]: ln.split(' ', 2)[2] for ln in open(sa['log']).read().splitlines() if ln.startswith('FAKE-UPSTREAM')}
+            assert ta['search'] == '-' and [e['cell'] for e in json.loads(ta['pages'])] == ['04h_Red', '04h_Blue'], ta
             assert 'refused cell 04h_Red (unit 04h_Red_I, code E3)' in log and 'the chain goes on for the other cells' in log
             assert runner.job_state(job) == ('finished', {'cells-refused': 1})
             # the hour's email lists every refused cell with its step and code

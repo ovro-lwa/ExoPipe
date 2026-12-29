@@ -173,6 +173,9 @@ class Facts(object):
         from exopipe.phase3.core import exclusions
         if exclusions.load().is_excluded(lst, band, date):
             return NIGHT_REFUSED, 'data_decisions', 'excluded epoch (core.exclusions)', K.cfg().paths.DATA_DECISIONS
+        why = exclusions.Admission().refusal(lst, band, date)
+        if why:
+            return NIGHT_REFUSED, 'phase2', why, os.path.join(K.cfg().paths.PHASE2_ROOT, lst, date)
         own = self._own_refusal(cell, S, meta, fsrc)
         d = self.dirs.get((cell, S))
         if d and self.D.night_frames(d, cell, S, {lst: {date}}):

@@ -48,7 +48,7 @@ OVRO_LAT_DEG = 37.2398
 DEFAULT_ROOT = '/data07/gh/phase3/coadd_sb'
 SCALED_DIRS = ('coadd_final', 'subtracted')      # product trees that carry Jy/beam pixels
 NO_RESIDUALS = False                              # --no-residuals: masters + LOO + pbcorr only (Gregg 2026-09-06: residuals baked at push time)
-UNSCALED_PREFIX = ('PB_deep',)                    # beam maps: copied, never scaled
+UNSCALED_PREFIX = ('PB_deep', 'PB_peak')         # beam maps: copied, never scaled
 
 
 def elevation_deg(lst, ra_deg, dec_deg):
