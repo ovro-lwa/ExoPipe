@@ -294,6 +294,9 @@ class paths(_Section):
         # 41 s, 1,070 of 1,073 tables and journals identical, the other three only longer; killed before and after the pointer
         # moved, the next call finished it and every label was served once.
         'serve:deep:switch-to': DEEP_WAY_BACK_ROOTS['serve:deep:switch-to'],
+        # then the former registry entries of the pages that publish retired. Its check: rehearsed on the same copy after each
+        # switch back: exit 0 in 2 min 24 s to 3 min 10 s, the same rows on the four pages as before the publish.
+        'serve:deep:restore-pages': DEEP_WAY_BACK_ROOTS['serve:deep:restore-pages'],
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -375,7 +378,7 @@ class paths(_Section):
     #                           /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)                     enters after its check
     #   'serve:deep:switch-to'  /data07/gh/phase3/transients (--out, the pointer), V                      ENTERED 2026-12-29
     #   'serve:deep:restore-pages'  /data07/gh/phase3/transients (--out), /lustre/gh/main/phase3/serve (serve.TWO_PORT_DIR)
-    #                                                                                                 enters after its check
+    #                                                                                                     ENTERED 2026-12-29
     #                           These two are the way back of a deep publish (DEEP_WAY_BACK_ROOTS): they enter no later than
     #                           the first of 'serve:deep:switch', 'serve:deep:epoch' and 'pages:deep:epoch'
     #                           (check_way_back: the configuration does not load otherwise)
