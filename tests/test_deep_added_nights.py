@@ -14,6 +14,7 @@ Scratch: a fresh directory under $EXOPIPE3_TEST_SCRATCH, else the system temp di
 Run: python tests/test_deep_added_nights.py [test names]   (exit 0 = all passed, 1 = a failure)
 """
 import argparse
+import collections
 import contextlib
 import csv
 import glob
@@ -887,6 +888,13 @@ def test_the_order_of_two_nights_does_not_matter():
 def test_an_excluded_added_night_leaves_the_served_tables():
     w = world('XY')
     out = excluded_now((H, '46MHz', X))
+
+    def standing(run):
+        """The rows of every other cell-night: the member tables, and each detection's identity in the grouping."""
+        rows = {(os.path.relpath(p, run), r['cand_id']) for p in glob.glob(f'{run}/source_catalogs_*/*_source_members.csv') for r in rows_of(p)}
+        ident = {r['cand_id']: r['identity_id'] for S in 'IV' for r in rows_of(f'{run}/grouping_{S}/detections.csv')}
+        return {x for x in rows if not (X in x[1] and '46MHz' in x[1])}, {c: i for c, i in ident.items() if not (X in c and '46MHz' in c)}
+    stood = standing(w.U)
     a = survivors(w.U)
     code, text, _u = w.serve('newest', patches=[out])                       # the pages still hold it: refused
     assert code == 2 and 'excluded now' in text, text[-1200:]
@@ -902,6 +910,14 @@ def test_an_excluded_added_night_leaves_the_served_tables():
     assert set(a) - set(b) == {('V', '46MHz', 'J1001+4000'), ('V', '46MHz', 'J1020+3000'), ('I', '46MHz', 'J1320+4000')}, (
         set(a) - set(b))
     assert set(b) - set(a) == {('V', '46MHz', 'J1000+4000')}, set(b) - set(a)
+    stand = standing(w.U)                                                   # a detection no build served keeps its row, too
+    assert not stood[0] - stand[0], sorted(stood[0] - stand[0])
+    assert all(D1 in c for _t, c in stand[0] - stood[0]), sorted(stand[0] - stood[0])      # the all-nights rows X had touched
+    was_of, now_of = (collections.defaultdict(set) for _ in range(2))
+    for of, ident in ((was_of, stood[1]), (now_of, stand[1])):
+        for c, i in ident.items():
+            of[i].add(c)
+    assert set(stood[1]) == set(stand[1]) and not [i for i in was_of if i in now_of and not was_of[i] & now_of[i]], (was_of, now_of)
     n = b[('V', '46MHz', 'J1200+5500')]                                      # seen in Y too
     assert (n['n_det'], n['best_date']) == ('1', Y), n
     for t in ('master_catalog.csv', 'selected_all.csv', 'frame_times.csv', 'grouping_V/detections.csv', 'source_catalogs_V_sb/46MHz_source_members.csv'):

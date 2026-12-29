@@ -543,6 +543,22 @@ def run_incremental(tier, S, det, z, meta):
     st2 = G.GroupingState.load(d, tier, S)
     check(f'{tag}: state save/load round trip (one file, fingerprints kept)', st2.ids == json.loads(json.dumps(st.ids))
           and st2.assign == st.assign and st2.next_seq == st.next_seq and os.listdir(d) == [os.path.basename(pth)])
+    # the late nights grouped once more without the first late window (GroupingState.again: a replay without an excluded cell-night)
+    st3 = G.GroupingState.load(os.path.dirname(r1.state.save(os.path.join(T, f'again_{tier}_{S}'))), tier, S)
+    st3.again, st3.next_seq = {c: list(x[:2]) for c, x in st.assign.items()}, dict(st.next_seq)
+    st3 = G.GroupingState.load(os.path.dirname(st3.save(os.path.join(T, f'again_{tier}_{S}'))), tier, S)
+    less = np.nonzero(det['key'] != det['key'][~em][0])[0]; gone = set(range(len(det['key']))) - set(less.tolist())
+    r4 = G.group_catalog(sub(det, less), tier, S, state=st3, run_label='again', mode='incremental')
+    for k, lv in enumerate(LV):
+        of = [{}, {}]
+        for g, r in zip(of, (r2, r4)):
+            for c, x in zip(r.cand_id.tolist(), (r.identity_id, r.multiples_id)[k].tolist()):
+                g.setdefault(x, set()).add(c)
+        id_of = {frozenset(m): i for i, m in of[0].items()}
+        kept = [(i, id_of[frozenset(m)]) for i, m in of[1].items() if frozenset(m) in id_of]
+        check(f'{tag}: grouped again without {len(gone)} detection(s) - every {lv} group that is what it was keeps its ID ({len(kept)} groups), '
+              f'no ID names other detections', all(i == j for i, j in kept) and not [i for i, m in of[1].items() if i in of[0] and not m & of[0][i]],
+              [x for x in kept if x[0] != x[1]][:3])
     # refusals: a window with both kinds; a batch over a state
     keys = det['key']; w = keys[~em][0]
     half = np.nonzero(keys == w)[0]

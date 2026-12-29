@@ -448,6 +448,20 @@ def without_excluded(x, dst, label):
     return cat, dropped
 
 
+def _same_numbers(start, newest):
+    """The state file ``start`` of a replay told the IDs of the newest night's grouping (grouping.GroupingState.again): an
+    identity that is what it was keeps its ID, so that it is also judged as it was (builder_grouping held()), and no ID of the
+    served tables comes to name another source."""
+    if not os.path.isfile(newest):
+        return
+    with open(newest) as f:
+        n = json.load(f)
+    with open(start) as f:
+        s = json.load(f)
+    s.update(again={c: v[:2] for c, v in n['assign'].items()}, next_seq=n['next_seq'])
+    _dump(start, s)
+
+
 def replay(run_, st, F, R, c):
     """The added nights grouped and built again without their excluded rows. The grouping starts from the state before the
     first night that loses rows (that night's predecessor's own copy of the state, else the state the all-nights pass saved
@@ -482,6 +496,7 @@ def replay(run_, st, F, R, c):
                 elif fn is GS.state_path:
                     u.refuse(f'the grouping state before {nights[first]["lst"]}_{nights[first]["night"]} is gone ({p}): the nights '
                              f'cannot be grouped again without the excluded rows - a new all-nights pass is owed')
+            _same_numbers(GS.state_path(state_, 'deep', S), GS.state_path(os.path.join(nights[-1]['dir'], ID.STATE_COPY), 'deep', S))
         u.meta.update(excluded=[k for x in nights for k in x['excluded']], detections_left_out=len(dropped), from_night=first)
         u.note(f'{len(dropped)} detection(s) of {sum(len(x["excluded"]) for x in nights)} excluded cell-night(s) left out; the '
                f'nights from {nights[first]["lst"]}_{nights[first]["night"]} on grouped again')
