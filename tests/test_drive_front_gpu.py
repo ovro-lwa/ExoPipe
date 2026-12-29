@@ -215,7 +215,6 @@ def turned(monkeypatch, tmp_path, **change):
     path = tmp_path / 'turned.json'
     path.write_text(json.dumps({'antennas': [row]}))
     monkeypatch.setattr(es, 'TURNED_ANTENNAS', str(path))
-    monkeypatch.setattr(es, 'V_WITHOUT_TURNED_FROM', DATE)
     return path
 
 
@@ -271,9 +270,8 @@ def test_refused_at_the_start(change, words):
         assert S.names() == []
 
 
-def test_the_cpu_route_makes_no_hour_of_new_data_while_antennas_are_turned(monkeypatch, tmp_path):
-    """It cannot leave them out of Stokes V: refused from the ruling's date on, before it, and once all are repaired, not"""
-    from exopipe.phase1 import engine_settings as es
+def test_the_cpu_route_makes_no_hour_in_which_antennas_were_turned(monkeypatch, tmp_path):
+    """It cannot leave them out of Stokes V: refused in the window of the turn, before it and after the repair not"""
     from exopipe.phase3.core import front
     path = turned(monkeypatch, tmp_path)
     with Gpu('gpu_cpu_turned', front={'PHASE1_ROUTE': 'cpu'}) as S:
@@ -288,14 +286,13 @@ def test_the_cpu_route_makes_no_hour_of_new_data_while_antennas_are_turned(monke
     assert front.cpu_refusal(lst, DATE) is None
     path.write_text('')
     assert 'cannot be used' in front.cpu_refusal(lst, DATE)
-    monkeypatch.setattr(es, 'V_WITHOUT_TURNED_FROM', '2026-12-29')
-    assert front.cpu_refusal(lst, DATE) is None
+    turned(monkeypatch, tmp_path, last_normal=DATE, first_turned='2026-02-01')
     with Gpu('gpu_cpu_before', plan={f'p1.{sb}': ['refuse', 'done'] for sb in SBS}, front={'PHASE1_ROUTE': 'cpu'}) as S:
         S.tick([E])
         S.run_ready()
         S.tick()
         assert S.hour(E)['outcome'] == 'refused'
-        turned(monkeypatch, tmp_path)                                            # known since the hour's first start
+        turned(monkeypatch, tmp_path)                                            # found since the hour's first start
         r = _cli('drive', 'retry', '--epochs', E, '--cores', 'none', '--config', S.cfg)
         assert r.returncode == 0, r.stdout + r.stderr
         out, before = S.tick(), len(S.calls('p1.18MHz'))

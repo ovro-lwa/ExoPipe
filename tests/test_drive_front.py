@@ -57,6 +57,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, 'tests'))
 from test_drive import CHAIN3, PY, Scenario, _cli  # noqa: E402
+from exopipe.phase1.engine_settings import TURNED_ANTENNAS  # noqa: E402  (the calibration's own list)
 
 FAKE_PHASE = os.path.join(REPO, 'tests', 'front_fake_phase.py')
 E = '07h_2026-01-03'
@@ -76,7 +77,14 @@ class Front(Scenario):
 
     def __enter__(self):
         super().__enter__()
+        from exopipe.phase1 import engine_settings as es
         from exopipe.phase3.config import CFG
+        self.turned_antennas = es.TURNED_ANTENNAS
+        if es.TURNED_ANTENNAS == TURNED_ANTENNAS:                                # the test names no list of its own: none is turned
+            es.TURNED_ANTENNAS = os.path.join(self.d, 'turned_antennas.json')
+            with open(es.TURNED_ANTENNAS, 'w') as f:
+                json.dump({'antennas': [{'index': 349, 'last_normal': '2024-02-13', 'first_turned': '2024-04-19',
+                                         'repaired': '2024-05-01T00:00:00Z'}]}, f)
         self.p1 = os.path.join(self.d, 'test_p1')
         self.p2 = os.path.join(self.d, 'test_p2')
         self.p2w = os.path.join(self.d, 'test_p2work')
@@ -103,6 +111,11 @@ class Front(Scenario):
         self.set_plan(self.plan)
         os.environ['FRONT_FAKE_PLAN'] = self.plan_path
         return self
+
+    def __exit__(self, *exc):
+        from exopipe.phase1 import engine_settings as es
+        es.TURNED_ANTENNAS = self.turned_antennas
+        super().__exit__(*exc)
 
     def tick(self, epochs=(), tier='backlog', dry=False):
         """A pass; the hours epochs are first requested as `drive add --bp-table` does."""

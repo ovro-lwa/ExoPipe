@@ -78,6 +78,7 @@ class Site:
                                                               'windows': self.windows['bp' if p == self.tables['bp'] else 'xy']})
         monkeypatch.setattr(NP, 'set_channels', lambda p: self.channels[p.split('/')[-4]])
         monkeypatch.setattr(PU, 'lookup_bad_antennas', self.lookup)
+        turned_list(monkeypatch, tmp_path, [dict(TURNED[0], **_days('2024-02-13', '2024-04-19'), repaired='2024-05-01T00:00:00Z')])
 
     def lookup(self, mjd, name, logger):
         self.mjd = mjd
@@ -133,11 +134,10 @@ def _days(last_normal, first_turned):
     return {'last_normal': last_normal, 'first_turned': first_turned}
 
 
-def turned_list(monkeypatch, tmp_path, rows, since=DATE):
+def turned_list(monkeypatch, tmp_path, rows):
     path = tmp_path / 'turned.json'
     path.write_text(rows if isinstance(rows, str) else json.dumps({'antennas': rows}))
     monkeypatch.setattr(ES, 'TURNED_ANTENNAS', str(path))
-    monkeypatch.setattr(ES, 'V_WITHOUT_TURNED_FROM', since)
     return str(path)
 
 
@@ -185,11 +185,15 @@ def test_a_list_of_turned_antennas_that_cannot_be_used_refuses_the_hour(site, mo
     assert all(r['status'] == 'refused' and 'list of turned antennas' in r['reason'] for r in site.plan().values())
 
 
-def test_hours_before_the_ruling_keep_every_antenna_in_stokes_v(site, monkeypatch, tmp_path):
-    turned_list(monkeypatch, tmp_path, 'not read', since='2026-10-29')
-    site.sets('41MHz', 358)
-    site.plan(('41MHz',))
-    assert NP.load_plan(site.night(), '41MHz')['stokes_v_without'] == {'correlator_numbers': [], 'reason': 'the hour is before 2026-10-29'}
+@pytest.mark.parametrize('date,numbers', [('2024-12-29', []), ('2025-06-01', [52]), ('2025-07-02', []), ('2026-02-13', []), ('2026-05-01', [349]),
+                                          ('2026-12-29', [52, 349])])
+def test_archived_nights_follow_the_windows_of_the_list(monkeypatch, tmp_path, date, numbers):
+    """Gregg 2026-12-29: antennas are omitted 'from the windows affected', whether the night is new or archived"""
+    again = dict(TURNED[0], index=52)
+    turned_list(monkeypatch, tmp_path, [TURNED[0], dict(again, **_days('2025-05-01', '2025-05-20'), repaired='2025-07-01T18:00:00Z'),
+                                        dict(again, **_days('2026-11-01', '2026-11-14'))])
+    start = datetime.datetime.strptime(date, '%Y-%m-%d') + MINUTES(300)
+    assert NP.turned_antennas(start, start + MINUTES(60))['correlator_numbers'] == numbers
 
 
 LATER_LISTS = {'another antenna': ([dict(TURNED[0], index=52)] + TURNED, r'\[22, 52, 349\] stay out .* planned \[22, 349\]'),

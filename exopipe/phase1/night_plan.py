@@ -18,8 +18,8 @@ tables with checksums, the flags before the peel, the peel settings, the switche
 - Channels: read from the first, middle and last set; 192 (raw) or 48 (archived, averaged by 4), anything else refused.
 - Antennas: one lookup per hour, at its middle; refused when it fails or its record is more than 30 h away.
 - Stokes V: the antennas turned about the vertical that stay out of it (engine_settings.TURNED_ANTENNAS), copied into the plan:
-  each one that was turned, or may have been, at any time in the hour. A list that cannot be read, is empty or contradicts
-  itself refuses the hour.
+  each one that was turned, or may have been, at any time in the hour, on new and archived nights alike. A list that cannot
+  be read, is empty or contradicts itself refuses the hour.
 - Tables: --cal_record names the calibration's own record of the night (one JSON file beside its table): the table, its sha256,
   the time it holds for, and the status of every subband. The hour must lie wholly inside that time: a table is never extended,
   since an F-engine restart or a settings load ends it. A record is never overwritten; a later one of the night has a number
@@ -354,8 +354,6 @@ def turned_antennas(start, end):
 
     def when(text, form='%Y-%m-%d'):
         return datetime.datetime.strptime(text, form)
-    if start < when(es.V_WITHOUT_TURNED_FROM):
-        return {'correlator_numbers': [], 'reason': f'the hour is before {es.V_WITHOUT_TURNED_FROM}'}
     try:
         with open(es.TURNED_ANTENNAS) as f:
             rows = json.load(f)['antennas']

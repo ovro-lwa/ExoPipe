@@ -24,7 +24,7 @@ THE GATES AT THE FIRST START (the hour is refused; nothing is submitted): a root
 instrument.ALL_SUBBANDS (GPU route: nor 13 MHz, exopipe/common/imaged_subbands.py); front.SUBBANDS without one of
 instrument.ALL_SUBBANDS for a cell not listed in front.ALLOW_INCOMPLETE_CELLS_FILE (a listed cell's Phase 2 runs with
 --allow_incomplete, as production's batch); no bandpass table named for the hour (`drive add --bp-table PATH`), or one that does not exist; front.XY_TABLE absent; front.PHASE1_SETTINGS naming a setting Phase 1 does not
-take; on the CPU route, an hour of new data with turned antennas (cpu_refusal). The bandpass table is ExoPipe V1's rule (pipeline_controller.pre_flight_audit: --bp_table and --xy_table are required
+take; on the CPU route, an hour in which antennas were turned (cpu_refusal). The bandpass table is ExoPipe V1's rule (pipeline_controller.pre_flight_audit: --bp_table and --xy_table are required
 and must exist): the operator names it; no default table, no waiting for one, no check of its quality. With --phase1-root (no
 Phase 1 runs, so no bandpass table): no Phase 1 run <root>/<LST>/<date>/Run_* (the latest is used). An hour that goes on after
 `drive retry` is checked again for its roots and, while a subband stage has not ended, for its bandpass table and (CPU route)
@@ -358,8 +358,8 @@ def gpu_refusal():
 
 
 def cpu_refusal(lst, date):
-    """Why Phase 1 on CPUs cannot make the hour, or None: its images of Stokes I and V hold the same antennas, and the turned ones
-    stay out of the Stokes V of new data (Gregg 2026-12-29; engine_settings.V_WITHOUT_TURNED_FROM)."""
+    """Why Phase 1 on CPUs cannot make the hour, or None: its images of Stokes I and V hold the same antennas, and those that
+    were turned in the hour stay out of its Stokes V (Gregg 2026-12-29; engine_settings.TURNED_ANTENNAS)."""
     import datetime
     from exopipe.common import exclusions as ex
     from exopipe.phase1 import night_plan

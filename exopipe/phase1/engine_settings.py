@@ -28,10 +28,9 @@ SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': F
 # commits. The step refuses to start the engine for a plan with a flag that it would ignore.
 FLAGS_APPLIED = {'line_channels': False, 'known_bad_baselines': False, 'realtime_flags': False}
 
-# Antennas turned about the vertical (wind) stay out of Stokes V until their rotation is repaired; Stokes I keeps them (Gregg
-# 2026-12-29, for new data: hours before V_WITHOUT_TURNED_FROM keep them in both). The calibration chat keeps the list.
+# Antennas turned about the vertical (wind) stay out of Stokes V in the windows in which they were turned, on new and archived
+# nights alike; Stokes I keeps them (Gregg 2026-12-29). The calibration chat keeps the list, one row per antenna and window.
 TURNED_ANTENNAS = '/lustre/gh/calibration/pipeline/clv1/study/deploy/turned_antennas.json'
-V_WITHOUT_TURNED_FROM = '2026-12-29'
 # Whether the pinned engine can leave antennas out of Stokes V (its setting imaging.v_exclude_antennas, card VANTOUT on every
 # Stokes V image). Set together with the commits; until then the step refuses to start the engine for a plan that names some.
 V_EXCLUDE_APPLIED = False
