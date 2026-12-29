@@ -221,6 +221,8 @@ def _allow_key(name, args):
 # The key opens nothing by itself: each one enters paths.PRODUCTION_WRITES_ALLOWED (and, for an exact file under
 # paths.OPS_ROOT, paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) in its own pull request, citing its passed check.
 PERHOUR_CHAIN = 'epoch'
+# the same steps of the same hour, run later for its Stokes V (runner.CHAINS 'epoch-v'): its lines give the same keys
+PERHOUR_CHAINS = (PERHOUR_CHAIN, 'epoch-v')
 PERHOUR_TIERS = ('deep', 'sublst')
 # The closing steps of the chain (runner.CHAIN_FINALLY) that write under a production root: the same rule, compared with the
 # chain's closing lines, and the key '<step>:epoch', for they have no tier. The email has none (its --out is its own).
@@ -383,7 +385,7 @@ BACKFILL_KEY_FREE_ARGS = {'catalog:sublst:allnights': ('sublst_noise_from',),
 
 
 def _perhour_key(name, sp, args):
-    """'<step>:<tier>:epoch' when this command is a step of the per-hour chain for its --epochs item (see PERHOUR_CHAIN),
+    """'<step>:<tier>:epoch' when this command is a step of a per-hour chain for its --epochs item (see PERHOUR_CHAINS),
     '<step>:epoch' when it is a closing step of it (PERHOUR_CLOSING), else None. ``sp``: the step's parser, as main built it;
     ``args``: what it parsed."""
     if name in PERHOUR_NO_KEY or not getattr(args, 'epochs', None) or getattr(args, 'parity', False) \
@@ -396,7 +398,7 @@ def _perhour_key(name, sp, args):
     from exopipe.phase3.core import runner
     free = PERHOUR_FREE_ARGS + PERHOUR_NARROWING_ARGS.get(f'{name}:{tier}', ())
     want = {k: v for k, v in vars(args).items() if k not in free}
-    for argv in (runner.chain_finally if closing else runner.chain_steps)(PERHOUR_CHAIN):
+    for argv in [a for c in PERHOUR_CHAINS for a in (runner.chain_finally if closing else runner.chain_steps)(c)]:
         if not argv or argv[0] != name:
             continue
         a = [x.replace('{item}', args.epochs) for x in runner._subst_vars(list(argv))]

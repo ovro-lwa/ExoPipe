@@ -769,7 +769,7 @@ def step_argvs(j, item):
 # a chain step's outcome (EXOPIPE3_STEP_OUTCOME_FD) and cell refusals
 # ---------------------------------------------------------------------------------------------------------------------
 
-UNIT_STATUSES = ('done', 'skipped-valid', 'no-input', 'planned', 'refused')   # a cell refusal needs every unit in one of these
+UNIT_STATUSES = ('done', 'skipped-valid', 'no-input', 'planned', 'waiting', 'refused')   # a cell refusal needs every unit in one of these
 _CODE_TOKEN = r'[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]+){1,2}'                         # G-M05, CP-GEN, C-NOCUBE, FE-10MIN-APPEND
 _CODE_LEAD = re.compile(r'^\s*(' + _CODE_TOKEN + r')(?=[\s:(]|$)')
 _CODE_GATE = re.compile(r'\bgates? ([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)')     # 'gate E3', 'gate G-A12'
@@ -885,6 +885,19 @@ def not_allowed_steps(steps):
     """'<step label> [<key>]' of every step of a chain item that was not allowed to write production, in step order."""
     return [f"{step_label(s.get('argv'))} [{(s.get('not_allowed') or {}).get('key') or 'no key'}]"
             for s in steps or [] if s.get('status') == NOT_ALLOWED]
+
+
+def waiting_of(outcome):
+    """[{'cell', 'subband', 'unit', 'reason'}] of the step's units that wait (record.Waiting, core/v_state.py): a later run
+    does them; the step and the item go on and end as they would without them."""
+    return [{'cell': u.get('cell'), 'subband': u.get('subband'), 'unit': u.get('unit'),
+             'reason': str(u.get('reason') or '')[:REASON_CHARS]}
+            for u in (outcome or {}).get('units') or [] if u.get('status') == 'waiting']
+
+
+def waiting_steps(steps):
+    """['<step label> (<number> units)'] of the steps of a chain item with waiting units, in step order."""
+    return [f"{step_label(s.get('argv'))} ({len(s['waiting'])})" for s in steps or [] if s.get('waiting')]
 
 
 def upstream_of(refused, argv=()):
@@ -1010,7 +1023,12 @@ def chain_outcome(status, steps, n_steps, carried=()):
     """A chain item's one-line outcome (record 'summary', `run status`, the hour's email). 'COMPLETE (N steps)'; 'COMPLETE with
     N refused cells (<cell>: <step> [<refusal code>], ...; ...)' - N counts distinct cells (refused_by_cell), each listed
     once with every step and code that refused it; or the status and the step that stopped the item, with the cells
-    refused before it."""
+    refused before it. Steps with waiting units (waiting_of) are named after it, whatever the status."""
+    out, wait = _chain_outcome(status, steps, n_steps, carried), waiting_steps(steps)
+    return out + (f'; Stokes V waits for a new co-add (V-WAIT): {", ".join(wait)}' if wait else '')
+
+
+def _chain_outcome(status, steps, n_steps, carried):
     by = refused_by_cell(list(carried) + refused_cells_of(steps))
     listing = '; '.join(f"{e['cell']}: {', '.join(e['refusals'])}" for e in by)
     na = not_allowed_steps(steps)
@@ -1214,6 +1232,8 @@ def _run_item(j, job, it, st, host, lane):
                              finished=_now())
                 if outcome is not None:
                     entry['units'] = unit_counts(outcome)
+                    if waiting_of(outcome):
+                        entry['waiting'] = waiting_of(outcome)
                 if cells is not None:
                     entry['refused_cells'] = cells
                     entry['upstream_refused_units'] = n_up

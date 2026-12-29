@@ -120,8 +120,13 @@ def chain_summary(record_path):
         f'<li>{esc(c.get("cell"))}: refused by '
         + ', '.join(f'<code>{esc(r)}</code>' for r in c.get('refusals') or [])
         + f': {esc(str(c.get("reason") or "")[:300])}</li>' for c in cells) + '</ul>' if cells else '')
+    # Stokes V searches that wait for a co-add of the night's own calibration (core/v_state.py): no failure, no detection count
+    from exopipe.phase3.core.runner import waiting_steps
+    w = [x for s in steps for x in s.get('waiting') or []]
+    waits = (f' <strong>Stokes V waits</strong> for a new co-add and was not searched in the one-hour and 10-minute images: '
+             f'{esc(", ".join(waiting_steps(steps)))}. First: {esc(w[0].get("reason"))}.') if w else ''
     if status == 'done':
-        return f'Phase 3 chain: done ({len(steps)} steps: {esc(counts)}).', True
+        return f'Phase 3 chain: done ({len(steps)} steps: {esc(counts)}).{waits}', True
     if status == 'no-input':
         return f'Phase 3 chain: every step had nothing to do for this hour ({len(steps)} steps).', False
     # steps not yet allowed to write production while the chain went on (core/runner.py, runner.NOT_ALLOWED_CHAINS)
@@ -138,18 +143,18 @@ def chain_summary(record_path):
         return (f'<strong>Phase 3 chain: PARTIAL, {len(na)} of {len(steps)} steps not yet allowed to write '
                 f'production</strong> ({esc(counts)}); every other step ran. The products of these steps do not include '
                 f'this hour yet. Log: <code>{esc(rec.get("log"))}</code>. Not allowed yet:{na_list}'
-                + (f' Cells refused:{refused}' if cells else '')), False
+                + (f' Cells refused:{refused}' if cells else '') + waits), False
     if status == 'cells-refused':
         n = len(cells)
         return (f'<strong>Phase 3 chain: COMPLETE with {n} refused cell{"" if n == 1 else "s"}</strong> ({len(steps)} '
                 f'steps: {esc(counts)}); the hour\'s other cells went on through every step. Log: '
-                f'<code>{esc(rec.get("log"))}</code>. Refused:{refused}'), False
+                f'<code>{esc(rec.get("log"))}</code>. Refused:{refused}{waits}'), False
     where = (f' at step {stop + 1} (<code>{esc(names[stop])}</code>, exit code {esc(steps[stop].get("rc"))})'
              if stop is not None else '')
     return (f'<strong>Phase 3 chain: {esc(str(status).upper())}{where}</strong>; steps before it: {esc(counts)}. '
             f'Log: <code>{esc(rec.get("log"))}</code>. The tables below hold what the finished steps wrote.'
             + (f' Cells refused before it:{refused}' if cells else '')
-            + (f' Steps not yet allowed to write production before it:{na_list}' if na else '')), False
+            + (f' Steps not yet allowed to write production before it:{na_list}' if na else '') + waits), False
 
 
 def gal_lat(r, bold_below):
