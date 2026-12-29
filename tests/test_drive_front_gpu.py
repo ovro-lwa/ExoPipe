@@ -284,6 +284,8 @@ def test_the_cpu_route_makes_no_hour_in_which_antennas_were_turned(monkeypatch, 
         assert bool(front.cpu_refusal(lst, DATE)) is refused
     turned(monkeypatch, tmp_path, last_normal=DATE, first_turned='2026-02-01')   # it turned after the hour
     assert front.cpu_refusal(lst, DATE) is None
+    turned(monkeypatch, tmp_path, last_normal='2026-01-04', first_turned='2026-02-01')       # turned from the 5th, 00:00 UTC, on
+    assert front.cpu_refusal('22h', '2026-01-04') is None and front.cpu_refusal('23h', '2026-01-04')         # it begins at 23:54:43
     path.write_text('')
     assert 'cannot be used' in front.cpu_refusal(lst, DATE)
     turned(monkeypatch, tmp_path, last_normal=DATE, first_turned='2026-02-01')
@@ -299,6 +301,14 @@ def test_the_cpu_route_makes_no_hour_in_which_antennas_were_turned(monkeypatch, 
         assert any('front end not resumed' in l and 'cannot leave the turned antennas 349' in l for l in out), out
         S.run_ready()
         assert len(S.calls('p1.18MHz')) == before == 1
+    with Gpu('gpu_cpu_external', front={'PHASE1_ROUTE': 'cpu'}) as S:            # its Phase 1 exists: not refused in the window
+        from test_drive_front import _external_run
+        ext = os.path.join(S.d, 'orca_p1')
+        _external_run(ext, 'Run_20260104_000000')
+        r = _cli('drive', 'add', '--epochs', E, '--phase1-root', ext, '--cores', 'none', '--config', S.cfg)
+        assert r.returncode == 0, r.stdout + r.stderr
+        S.tick()
+        assert S.hour(E)['state'] == 'front' and S.names() == [_pre('wb')], (S.hour(E), S.names())
 
 
 def test_an_hour_waits_for_room_on_the_phase1_disk():

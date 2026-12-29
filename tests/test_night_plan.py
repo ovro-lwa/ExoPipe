@@ -12,8 +12,8 @@ absent, and one test runs the real readers on small real tables where it is pres
 6. A changed table, list or plan is found before the engine starts; an existing plan is never rewritten.
 7. The calibration record: names the table, its time and every subband's status; whatever does not agree refuses the hour, an
    'unusable' subband is a gap, and the plan says how much of a subband came from the template.
-8. The turned antennas that stay out of Stokes V: from the day after the last normal one until the repair, by whole hours; a list
-   that cannot be read refuses the hour; none before the day from which Gregg's ruling holds.
+8. The turned antennas that stay out of Stokes V: from the day after the last normal one until the repair, by whole hours, on
+   new and archived nights alike; a list that cannot be read refuses the hour.
 """
 import datetime
 import json
