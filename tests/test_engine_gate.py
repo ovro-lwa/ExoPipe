@@ -316,6 +316,20 @@ def test_the_excess_of_a_clean(tmp_path, monkeypatch, factor, at, fine, want):
     assert abs(EG.clean_excess(*excess_images(str(tmp_path), factor, at, **fine)) - want) < 0.05
 
 
+@pytest.mark.parametrize('structure, want', [(0.0, 60.0), (10.0, 60.0 / 14.8)])
+def test_a_source_that_large_scale_emission_cancels_is_no_diverged_clean(tmp_path, monkeypatch, structure, want):
+    """The dirty image has almost nothing where the residual has 60: compared with the emission (blocks of +-10, noise about 14.8) it is not much"""
+    monkeypatch.setattr(jupiter_flag_qa, 'load_image', lambda p: (fits.getdata(p, memmap=False), fits.getheader(p)))
+    paths = excess_images(str(tmp_path), 0.6)
+    y, x = np.mgrid[:512, :512] // 32
+    dirty = structure * np.where((y + x) % 2, 1.0, -1.0) + np.random.default_rng(4).normal(size=(512, 512)) * 0.01
+    dirty[230:290, 180:245] = 1.0
+    fits.writeto(paths[0], dirty.astype('f4'), fits.getheader(paths[0]), overwrite=True)
+    assert abs(EG.clean_excess(*paths) / want - 1) < 0.15
+    fits.writeto(paths[0], np.zeros((512, 512), 'f4'), fits.getheader(paths[0]), overwrite=True)
+    assert EG.clean_excess(*paths) > 1e6                         # an empty dirty image excuses nothing
+
+
 def test_a_residual_above_the_dirty_image_refuses(bench, monkeypatch):
     """Whatever the imager says of it; but not in a diffuse image"""
     asked = []

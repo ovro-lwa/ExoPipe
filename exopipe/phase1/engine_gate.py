@@ -218,19 +218,26 @@ def imager_record(folder, plan, problems):
 def clean_excess(dirty, residual):
     """The largest |residual| relative to the largest |dirty| within 1.5 beams, over the pixels within 80 deg of the field center whose
     residual is above 20 times its noise; 0 without such a pixel. A CLEAN leaves less than there was, except where it diverges. The
-    imager's own measure (ttcalx_imager/clean.py local_excess), made here from the files."""
+    imager's own measure (ttcalx_imager/clean.py local_excess), made here from the files, but |dirty| counts as no less than the dirty
+    image's own noise: at 13 to 23 MHz that is large-scale emission, more than 10 times the residual's, and a source on a negative
+    part of it is almost canceled there (sound images reached 3.1 times without this, 1.8 with it; no diverged CLEAN of 785 measured
+    images changed)."""
     from scipy.ndimage import maximum_filter
     (was, header), (left, _) = (jupiter_flag_qa.load_image(p) for p in (dirty, residual))
     scale, n = abs(header['CDELT2']), len(was)
     y, x = (a - n // 2 for a in np.ogrid[:n, :n])
     near = np.radians(scale) * np.hypot(y, x) <= np.cos(np.radians(10.0))
-    v = left[near & np.isfinite(left) & (left != 0)]
+
+    def noise(a):
+        v = a[near & np.isfinite(a) & (a != 0)]
+        return 1.4826 * np.median(np.abs(v - np.median(v))) if v.size else 0.0
+    least = max(noise(was), 1e-30)
+    high = near & (np.abs(np.nan_to_num(left)) > 20 * noise(left))
     left = np.abs(np.nan_to_num(left))
-    high = near & (left > 20 * 1.4826 * np.median(np.abs(v - np.median(v)))) if v.size else np.zeros_like(near)
     if not high.any():
         return 0.0
     top = maximum_filter(np.abs(np.nan_to_num(was)), size=2 * int(round(1.5 * header['BMAJ'] / scale)) + 1)
-    return float((left[high] / np.maximum(top[high], 1e-30)).max())
+    return float((left[high] / np.maximum(top[high], least)).max())
 
 
 def check_cleans(plan, summary, hour, ten, problems):
