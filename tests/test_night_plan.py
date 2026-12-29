@@ -6,7 +6,7 @@ absent, and one test runs the real readers on small real tables where it is pres
 1. One plan per band-hour with everything the engine needs, one night_plan.json naming every subband's status and reason.
 2. Sets: by their start, each in exactly one hour; the Sun limits; an archived set without its real-time flags left out by name;
    a new hour with 214 of 358 sets refused, with 215 planned, sets cut by the Sun not counted; an archived one with 100 planned; 96 channels refused.
-3. Antennas: a failed lookup, or a record more than 30 h away, refuses every subband.
+3. Antennas: the health record's and our own check's; a failed lookup, or no record of the 14 days before, refuses every subband.
 4. Tables: the other time convention refuses the hour; a subband all flagged, absent, not finite or named by --unusable is a gap.
 5. The engine: refused while its versions are not pinned, and always without the peel's guards and its flag on exact zeros.
 6. A changed table, list or plan is found before the engine starts; an existing plan is never rewritten.
@@ -42,7 +42,7 @@ for name, attrs in (('casacore', ()), ('casacore.tables', ('table',)), ('casatas
 HAVE_CASACORE = getattr(sys.modules['casacore.tables'], 'table', None) is not None
 
 from exopipe.common.exclusions import SubbandRefusal                             # noqa: E402
-from exopipe.phase1 import engine_settings as ES, line_channel_flag as LCF, night_plan as NP, sky_prior as SP   # noqa: E402
+from exopipe.phase1 import antenna_check as AC, engine_settings as ES, line_channel_flag as LCF, night_plan as NP, sky_prior as SP   # noqa: E402
 from exopipe.phase2 import pipeline_utils as PU                                  # noqa: E402
 
 DATE, LST, RUN = '2026-10-28', '01h', 'Run_T'
@@ -79,6 +79,7 @@ class Site:
                                                               'windows': self.windows['bp' if p == self.tables['bp'] else 'xy']})
         monkeypatch.setattr(NP, 'set_channels', lambda p: self.channels[p.split('/')[-4]])
         monkeypatch.setattr(PU, 'lookup_bad_antennas', self.lookup)
+        monkeypatch.setattr(AC, 'read_levels', self.levels)
         self.maps = {}                                                           # the sky map's files, by name, and the lists beside them
         for what, names in (('SKY_MAPS', [SP.MAP_NAME.format(band=b) for b in SP.MAP_BANDS]), ('SKY_MODEL', SP.MODEL_FILES)):
             folder = tmp_path / what.lower()
@@ -88,6 +89,12 @@ class Site:
                 (folder / n).write_text(n)
                 self.maps[n] = str(folder / n)
             (folder / 'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(n.encode()).hexdigest()}  {n}\n' for n in names))
+
+    def levels(self, path, scratch=None):
+        """a set in which antennas 33 and 40 have no power"""
+        power = np.ones((60, 2))
+        power[[33, 40]] = 0
+        return {'power': power, 'cross': np.ones((60, 2)), 'lost': np.zeros((60, 2)), 'pair': 3.0}
 
     def lookup(self, mjd, name, logger):
         self.mjd = mjd
@@ -215,7 +222,7 @@ def test_a_plan_holds_everything_the_engine_needs(site):
     assert (p['sets']['channels'], p['sets']['chanbin'], p['sets']['archived']) == (192, 4, False)
     assert (q['sets']['channels'], q['sets']['chanbin'], q['sets']['archived']) == (48, 1, True)
     assert not p['flags_before_peel']['realtime_flags'] and q['flags_before_peel']['realtime_flags']
-    assert p['antennas']['bad_correlator_numbers'] == [10, 33]
+    assert p['antennas']['bad_correlator_numbers'] == [10, 33, 40] and p['antennas']['in_record'] == [10, 33]
     middle = datetime.datetime(1858, 11, 17) + datetime.timedelta(days=site.mjd)
     assert abs((middle - (START + (END - START) / 2)).total_seconds()) < 0.01
     # the listed line channels of 50 MHz: raw 77, 78, 82, 91, 117, 161, held by the coarse channels 19, 20, 22, 29, 40
@@ -237,6 +244,7 @@ def test_a_set_belongs_to_the_hour_it_starts_in(site):
     finder, which takes the middle of the set, would give the second to this hour and the fourth to the next"""
     t = [START + datetime.timedelta(seconds=s) for s in (-8.9, -3.9, 0.1)] + [END + datetime.timedelta(seconds=s) for s in (-4, 1)]
     want = [site.sets('41MHz', 1, channels=48, first=x)[0] for x in t]
+    site.sets('55MHz', 6)                                  # for the check of the antennas, which needs more sets than these
     site.plan(['41MHz'])
     assert NP.load_plan(site.night(), '41MHz')['sets']['files'] == want[2:4]
 
@@ -297,7 +305,7 @@ def test_other_channel_counts_are_refused(site):
     assert r['status'] == 'refused' and '96 channels, not 192 or 48' in r['reason'], r
 
 
-@pytest.mark.parametrize('case', ['lookup fails', 'record 31 h away', 'other time convention', 'engine not pinned', 'guard off',
+@pytest.mark.parametrize('case', ['lookup fails', 'record 15 days old', 'other time convention', 'engine not pinned', 'guard off',
                                   'zeros not flagged', 'no XY table'])
 def test_what_every_subband_shares_refuses_the_hour(site, monkeypatch, case):
     site.sets('41MHz', 358)
@@ -307,8 +315,8 @@ def test_what_every_subband_shares_refuses_the_hour(site, monkeypatch, case):
         def fail(*a):
             raise PU.MncLookupFailed('the store did not answer')
         monkeypatch.setattr(PU, 'lookup_bad_antennas', fail)
-    elif case == 'record 31 h away':
-        site.gap_days = 31 / 24
+    elif case == 'record 15 days old':
+        site.gap_days = -15
     elif case == 'other time convention':
         site.model_time = 'middle'
     elif case == 'engine not pinned':
@@ -320,7 +328,7 @@ def test_what_every_subband_shares_refuses_the_hour(site, monkeypatch, case):
     else:
         shutil.rmtree(site.tables['xy'])
     got = site.plan(**kw)
-    want = {'lookup fails': 'did not answer', 'record 31 h away': '31.0 h from the hour', 'other time convention': 'made with the middle',
+    want = {'lookup fails': 'did not answer', 'record 15 days old': 'no usable antenna-health record in the 14 days before', 'other time convention': 'made with the middle',
             'engine not pinned': 'not pinned', 'guard off': 'guard_uvmask is not on',
             'zeros not flagged': 'flag_zero is not on', 'no XY table': 'is not a directory'}[case]
     assert [r['status'] for r in got.values()] == ['refused'] * 2 and all(want in r['reason'] for r in got.values()), got

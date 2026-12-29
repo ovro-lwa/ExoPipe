@@ -179,7 +179,7 @@ def test_every_gate_raises_a_typed_refusal(monkeypatch):
 
 
 # 3. the setup stage --------------------------------------------------------------------------------------------------------
-def _setup_env(monkeypatch, tmp_path, found=2, copy_error=None, lookup_error=None, calibrated=True):
+def _setup_env(monkeypatch, tmp_path, found=2, copy_error=None, lookup_error=None, flag_error=None, calibrated=True):
     """process_subband.run_stage_setup with the archive, staging, lookup, calibration and Slurm stubbed; returns
     (process_subband, args, work directory, archive directory, sbatch commands)."""
     from exopipe.phase1 import process_subband as PS
@@ -203,11 +203,17 @@ def _setup_env(monkeypatch, tmp_path, found=2, copy_error=None, lookup_error=Non
     monkeypatch.setattr(PS.line_channel_flag, 'flag_line_channels', lambda table, ms, raw: {'flagged_channels': []})
     monkeypatch.setattr(PS.known_bad_flag, 'flag_known_bad', lambda table, ms, kb: {'rows_flagged': 0})
 
-    def lookup(ms, *a):
+    def flag(ms, *a):
+        if flag_error:
+            raise U.MncLookupFailed(flag_error)
+
+    def hour(start, end, name, logger, input_dir=None, scratch=None):
+        assert (start, end, name) == (START, END, '05h 2025-11-01') and scratch.endswith('46MHz')
         if lookup_error:
             raise U.MncLookupFailed(lookup_error)
-        return {'ms': os.path.basename(ms), 'bad_correlator_numbers': []}
-    monkeypatch.setattr(PS.utils, 'run_antenna_flagging', lookup)
+        return {'bad_correlator_numbers': [3]}
+    monkeypatch.setattr(PS.utils, 'run_antenna_flagging', flag)
+    monkeypatch.setattr(PS.antenna_check, 'hour_antennas', hour)
     monkeypatch.setattr(PS.utils, 'apply_calibration', lambda *a: calibrated)
     sbatch = []
 
@@ -236,6 +242,7 @@ def _records(work, archive):
 @pytest.mark.parametrize('case,step,want', [
     ('no input', 'input data', 'no archived data sets found for 46MHz between 2025-11-01:10:09:18 and 2025-11-01:11:09:08'),
     ('lookup', 'bad-antenna lookup', 'the MNC helper exited with status 1'),
+    ('flags', 'bad-antenna lookup', 'flagging the bad antennas 3 failed'),
     ('copy', 'staging', 'OSError: no complete copy in 3 attempts'),
     ('calibration', 'calibration', 'none of the 2 archived sets found survived'),
 ])
@@ -243,7 +250,8 @@ def test_setup_refusals_are_recorded_in_both_directories(tmp_path, monkeypatch, 
     PS, args, work, archive, sbatch = _setup_env(
         monkeypatch, tmp_path, found=0 if case == 'no input' else 2,
         copy_error=OSError('no complete copy in 3 attempts') if case == 'copy' else None,
-        lookup_error='20251101_101000_46MHz.ms: the MNC helper exited with status 1 (etcd)' if case == 'lookup' else None,
+        lookup_error='05h 2025-11-01: the MNC helper exited with status 1 (etcd)' if case == 'lookup' else None,
+        flag_error='20251101_101000_46MHz.ms: flagging the bad antennas 3 failed: table is locked' if case == 'flags' else None,
         calibrated=case != 'calibration')
     monkeypatch.setenv('SLURM_JOB_ID', '4242')
     assert _exit(lambda: PS.run_stage_setup(args)) == EX.REFUSED_EXIT_CODE == 3
@@ -255,7 +263,9 @@ def test_setup_refusals_are_recorded_in_both_directories(tmp_path, monkeypatch, 
     assert w['subband'] == '46MHz' and w['work_dir'] == work and w['archive_dir'] == archive and w['exit_code'] == 3
     assert w['slurm_job_id'] == '4242' and w['time_utc'].endswith('Z') and w['time_utc'][:4] >= '2026', w
     if case == 'lookup':
-        assert 'exited with status 1' in w['staging_record']['antenna_lookup_refused'], w
+        assert w.get('staging_record') is None and not [n for n in os.listdir(work) if '.ms' in n], w      # nothing was staged
+    if case == 'flags':
+        assert 'table is locked' in w['staging_record']['antenna_flag_refused'], w
     if case == 'copy':
         assert 'no complete copy' in w['staging_record']['staging_refused'], w
     if case == 'calibration':

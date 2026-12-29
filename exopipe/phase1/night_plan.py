@@ -53,7 +53,7 @@ if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal     # noqa: E402
-from exopipe.phase1 import aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf, sky_prior   # noqa: E402
+from exopipe.phase1 import antenna_check, aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf, sky_prior   # noqa: E402
 
 PLAN_VERSION = 1
 NIGHT_FILE = 'night_plan.json'
@@ -365,18 +365,6 @@ def engine_record(engine):
             'aoflagger_strategy': {'path': aoflagger_step.STRATEGY_FILE, 'sha256': digest}}
 
 
-def antenna_record(start, end, lst, date):
-    """The bad antennas of the hour, looked up once at its middle."""
-    from exopipe.phase2.pipeline_utils import lookup_bad_antennas
-    middle = start + (end - start) / 2
-    mjd = (middle - datetime.datetime(1858, 11, 17)).total_seconds() / 86400.0
-    rec = lookup_bad_antennas(mjd, f'{lst} {date}', logger)
-    if abs(rec['gap_days']) * 24 > engine_settings.MAX_ANTENNA_RECORD_GAP_H:
-        raise SubbandRefusal(f"the nearest antenna-health record is {abs(rec['gap_days']) * 24:.1f} h from the hour (limit "
-                             f'{engine_settings.MAX_ANTENNA_RECORD_GAP_H:.0f} h)', step=STEP)
-    return rec
-
-
 def turned_antennas(cal):
     """The plan's note of the antennas that stay out of the hour's Stokes V images: those that the night's own calibration found turned
     about the vertical (Gregg 2026-12-29). The engine cannot make Stokes I alone, so a night in which no run measured them is refused."""
@@ -425,7 +413,7 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
     try:                                                         # what every subband shares: a refusal here refuses all
         start, end = hour_range(lst, date)
         cal = calibration_record(cal_record, start, end, newest=False)
-        shared = {'engine': engine_record(engine), 'antennas': antenna_record(start, end, lst, date),
+        shared = {'engine': engine_record(engine), 'antennas': antenna_check.hour_antennas(start, end, f'{lst} {date}', logger),
                   'stokes_v_without': turned_antennas(cal)}
         bp = open_recorded_table(cal, engine)
         xy = open_table(xy_table, 'XY-phase')

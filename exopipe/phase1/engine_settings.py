@@ -48,7 +48,6 @@ SUN_MAX_ALT_SETTING_DEG = -18.0
 
 SETS_PER_HOUR = 358              # 10 s sets in one LST hour (3590.2 s)
 MAX_MISSING_FRACTION = 0.40      # more missing sets than this refuse a new hour (rule of 2026-12-26; not for archived sets)
-MAX_ANTENNA_RECORD_GAP_H = 30.0  # an antenna-health record further than this from the hour refuses it
 
 # The engine averages raw sets (192 channels) by 4 after the calibration, archived sets (48) not at all: chanbin per count.
 CHANBIN = {192: 4, 48: 1}
