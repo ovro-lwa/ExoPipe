@@ -29,7 +29,7 @@ from astropy.io.fits.hdu import compressed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_engine_step import REFUSED, SB, Bench, tree                             # noqa: E402
-from test_night_plan import DATE, LST, RUN                                       # noqa: E402
+from test_night_plan import DATE, LST, RUN, TURNED, turned_list                                       # noqa: E402
 from exopipe.common import exclusions                                            # noqa: E402
 from exopipe.phase1 import aoflagger_step, engine_gate as EG, engine_settings as ES, engine_step as EN, jupiter_flag_qa   # noqa: E402
 from exopipe.phase3.config import CFG                                            # noqa: E402
@@ -186,6 +186,38 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
     assert prov['hour']['cmd'][-1].startswith(os.path.join(bench.images, EN.ATTEMPTS_DIR)) and prov['bp_table'].endswith('bp.tab')
     assert exclusions.phase1_incomplete_attempt(archive) is None and exclusions.phase1_refusal(archive) is None
     assert not os.path.exists(os.path.join(bench.images, EN.ATTEMPTS_DIR, LST, DATE, RUN, SB))
+
+
+def test_images_without_the_turned_antennas(bench, monkeypatch, tmp_path):
+    """The stand-in engine puts the card on its Stokes V images; one image that says otherwise refuses the hour"""
+    bench.change_plan(lambda p: p['stokes_v_without'].update(correlator_numbers=[22, 349]))
+    turned_list(monkeypatch, tmp_path, TURNED)
+    assert bench.run() == 0
+    for where, value, words in (('snapshots/*', '', ': none'), ('V/deep/*', '22', ': 22'), ('V/10min/*', '22,349,351', ': 22,349,351'),
+                                ('I/deep/*NoTaper*image*', '22,349', ': 22,349'), ('snapshots_clean/*', '22,349', ': 22,349')):
+        path = bench.there(where)
+        shutil.copyfile(path, f'{bench.tmp}/kept')
+        aoflagger_step.stamp([path], [('VANTOUT', value, '')])
+        assert bench.gate() == REFUSED
+        r = bench.archive('REFUSED.json')
+        assert r['kind'] == 'gate' and r['reason'].startswith("1 problems: 1 images do not leave out the plan's antennas (22,349;"), r['reason']
+        assert r['reason'].endswith(words), r['reason']
+        shutil.copyfile(f'{bench.tmp}/kept', path)
+    bench.provenance(lambda p: p['imaging'].update(v_exclude_antennas=[22]))
+    assert bench.gate() == REFUSED and 'antennas left out of Stokes V: [22], planned [22, 349]' in bench.archive('REFUSED.json')['reason']
+    bench.provenance(lambda p: p['imaging'].update(v_exclude_antennas=[22, 349]))
+    assert bench.gate() == 0
+    archive = os.path.join(bench.images, LST, DATE, RUN, SB)
+    cards = {k: fits.getheader(os.path.join(archive, k), 1 if k.endswith('.fz') else 0).get('VANTOUT') for k in tree(archive) if '.fits' in k}
+    assert {k.split('/')[0] for k, v in cards.items() if v == '22,349'} == {'V', 'snapshots'} and set(cards.values()) == {None, '22,349'}
+    assert all(v for k, v in cards.items() if k.split('/')[0] in ('V', 'snapshots'))
+
+
+def test_a_stokes_v_image_without_antennas_the_plan_keeps_is_refused(bench):
+    aoflagger_step.stamp([bench.there('V/deep/*')], [('VANTOUT', '22', '')])
+    assert bench.gate() == REFUSED
+    r = bench.archive('REFUSED.json')
+    assert r['kind'] == 'gate' and r['reason'].startswith("1 problems: 1 images do not leave out the plan's antennas"), r['reason']
 
 
 def cut(path):

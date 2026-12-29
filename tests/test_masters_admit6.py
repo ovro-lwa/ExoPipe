@@ -425,7 +425,8 @@ def _run_admit(wt, out):
 LOOP_CALLS = {'coadd': ('prep_night', '_epoch_content_arrays', '_flow_freshness', '_product_mapping', 'beam_area',
                         'beam_gate_image', 'compute_residual_rms', 'epoch_standard_header', 'final_night', 'load_image',
                         'measure_scale2', 'process_variant_image', 'subtract_night'),
-              'admit_stages': ('off_grid', 'move_aside', 'move_aside_files', 'note_thermnoi', 'stage2_verdict', 'v_status', 'write_admissions',
+              'admit_stages': ('alignment_refusal', 'off_grid', 'move_aside', 'move_aside_files', 'note_thermnoi', 'stage2_verdict', 'v_status',
+                               'write_admissions',
                                '_sha1'),
               'shflux': ('bake',),
               'record': ('utcnow', 'UnitRecord.refuse_item', 'UnitRecord.plan', 'UnitRecord.add_output', 'UnitRecord.note')}

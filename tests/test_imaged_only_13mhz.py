@@ -171,6 +171,30 @@ def test_the_controller_dewarps_13mhz_after_the_cascade(monkeypatch, tmp_path):
     assert got == ['cascade', ([SB], {'73MHz': True}), 'cascade'], got
 
 
+@pytest.mark.parametrize('refused', [SB, '73MHz'])
+def test_a_13mhz_that_is_not_resampled_stops_nothing(monkeypatch, tmp_path, refused):
+    """The spline step refuses a subband: 13 MHz leaves an error line and the hour goes on; any other subband stops the hour."""
+    from exopipe.phase2 import cascade_dewarp as CD, hourly_resample as HR, phase2_controller as PC
+    calls = []
+
+    def resample(wd, sbs, lg, max_workers=8):
+        calls.append(list(sbs))
+        if refused in sbs:
+            raise HR.ResampleRefused('fake refusal')
+    monkeypatch.setattr(HR, 'resample_hour', resample)
+    monkeypatch.setattr(CD, 'run_cascade_dewarping', lambda wd, lg, **k: {'73MHz': True})
+    monkeypatch.setattr(PC, 'dewarp_imaged_only', lambda *a: None)
+    _with_13(tmp_path)
+    run = lambda: RR._run_phase2(monkeypatch, tmp_path, _good, formation='cascade', argv=['--imaged_only', SB])
+    if refused != SB:
+        with pytest.raises(HR.ResampleRefused):
+            run()
+        return
+    status, log, _ = run()
+    assert '13MHz: hour images not all resampled with the spline: fake refusal' in log, log[-800:]
+    assert status == set() and calls[-1] == [SB] and SB not in calls[0] and len(calls[0]) == 15, (status, calls)      # up to the wideband formation
+
+
 # 4. phase2_controller.main --------------------------------------------------------------------------------------------------
 def _good(sb, sb_dir):
     RR._sb_dir(sb, sb_dir, 1000)

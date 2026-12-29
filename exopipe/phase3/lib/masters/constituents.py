@@ -43,6 +43,8 @@ import csv
 import os
 import re
 
+from exopipe.common.image_names import taper_kind
+
 # master stem -> the Phase 2 product it is built from (None: the survey master, built from the members' survey images)
 PRODUCT_OF = {'I_deep_Taper_R075': None, 'V_deep_Taper_R0': 'V', 'I_deep_Taper_R0': 'Taper_R0',
               'I_deep_NoTaper_R0': 'NoTaper_R0', 'I_deep_NoTaper_R075': 'NoTaper_R075'}
@@ -163,7 +165,7 @@ def pbcorr_only(sci_dir, scope, product):
         return []
     out = []
     for f in files:
-        if 'pbcorr' not in f or not f.endswith('.fits') or ('NoTaper' in f) != (taper == 'NoTaper') or 'Taper' not in f:
+        if 'pbcorr' not in f or not f.endswith('.fits') or taper_kind(f) != taper:
             continue
         if (rob == 'R075') != ('Robust-0.75' in f) or 'Robust-0' not in f:
             continue

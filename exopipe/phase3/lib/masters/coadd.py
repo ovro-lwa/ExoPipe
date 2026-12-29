@@ -56,6 +56,7 @@ from scipy.ndimage import maximum_filter as maxfilt
 from scipy.ndimage import map_coordinates
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
+from exopipe.common.image_names import of_kind, taper_kind
 
 # ═══════════════════════════════════════════════════════════════════
 # Configuration
@@ -634,7 +635,7 @@ def _phase2_time_source(lst, date, scope):
             f'{base}/**/*-I-Taper-3*s-Robust-0.75-*-image_dewarped.fits']
     best, bestdur = None, -1.0
     for p in pats:
-        for h in glob.glob(p, recursive=True):
+        for h in of_kind(glob.glob(p, recursive=True)):
             if 'pbcorr' in h:
                 continue
             try:
@@ -1161,7 +1162,7 @@ def find_10min_images(sci_dir, freq_str, stokes):
     for f in sorted(os.listdir(d)):
         if not f.endswith('.fits') or 'dewarped' not in f or 'pbcorr' in f:
             continue
-        if 'Taper' not in f or 'NoTaper' in f:
+        if taper_kind(f) != 'Taper':
             continue
         if 'Robust-0' not in f or 'Robust-0.75' in f:
             continue
@@ -1209,10 +1210,8 @@ def classify_variant(filename, stokes, depth, is_sub):
     """Create a variant key for grouping: e.g. 'I_deep_Taper_R075' or 'V_10min_Taper_R0_pbcorr_t0003'."""
     parts = [stokes, depth]
 
-    if 'NoTaper' in filename:
-        parts.append('NoTaper')
-    elif 'Taper' in filename:
-        parts.append('Taper')
+    if taper_kind(filename):
+        parts.append(taper_kind(filename))
 
     if 'Robust-0.75' in filename:
         parts.append('R075')

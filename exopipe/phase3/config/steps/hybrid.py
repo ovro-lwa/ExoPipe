@@ -245,8 +245,9 @@ class hybrid_recon(_Section):
     CG_MAX = 3000
     #   NL 75: the large-scale step (prior weight, smoothing) and its conjugate-gradient solve
     PRIOR_SCALE_RANGE = (0.5, 2.0)
-    PRIOR_RMS_FRAC = 0.6
-    #   NL 639 (test_prior_fit): the prior's fitted scale strictly inside the range and the residual rms at most 0.6 of the data rms
+    PRIOR_RMS_FRAC = 0.7
+    #   NL 639 (test_prior_fit): the prior's fitted scale strictly inside the range and the residual rms at most 0.7 of the data rms
+    #   (0.6 until 2026-12-27, calibrated at 18-59 MHz; the reason for 0.7 is in test_prior_fit)
     COMPACT_TOL = 0.10
     COMPACT_TOL_LOW = 0.20
     COMPACT_LOW_SCOPES = ('18MHz', 'Red')

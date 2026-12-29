@@ -50,6 +50,8 @@ import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
 
+from exopipe.common.image_names import of_kind
+
 warnings.filterwarnings('ignore', category=FutureWarning)
 
 
@@ -99,9 +101,8 @@ def find_deep_image(work_dir, subband):
     Returns path or None.
     """
     pat = os.path.join(work_dir, subband, "I", "deep", "*Taper*image*.fits")
-    candidates = [f for f in glob.glob(pat)
-                  if "NoTaper" not in os.path.basename(f)
-                  and "pbcorr" not in os.path.basename(f)
+    candidates = [f for f in of_kind(glob.glob(pat))
+                  if "pbcorr" not in os.path.basename(f)
                   and "_dewarped" not in os.path.basename(f)
                   and ".pybdsf" not in os.path.basename(f)]
     if not candidates:
@@ -122,9 +123,8 @@ def find_dewarped_deep_image(work_dir, subband):
     """
     pat = os.path.join(work_dir, subband, "I", "deep",
                        "*Taper*_dewarped.fits")
-    candidates = [f for f in glob.glob(pat)
-                  if "NoTaper" not in os.path.basename(f)
-                  and "pbcorr" not in os.path.basename(f)
+    candidates = [f for f in of_kind(glob.glob(pat))
+                  if "pbcorr" not in os.path.basename(f)
                   and ".pybdsf" not in os.path.basename(f)
                   and "_dewarped_dewarped" not in os.path.basename(f)]
     if not candidates:
@@ -177,11 +177,9 @@ def find_10min_images(work_dir, subband):
         return []
 
     images = []
-    for f in sorted(glob.glob(os.path.join(d, "*Taper*image*.fits"))):
+    for f in of_kind(sorted(glob.glob(os.path.join(d, "*Taper*image*.fits")))):
         bn = os.path.basename(f)
         if "_dewarped" in bn or ".pybdsf" in bn or "pbcorr" in bn:
-            continue
-        if "NoTaper" in bn:
             continue
         m = re.search(r'(\d{8}_\d{6})', bn)
         ts = m.group(1) if m else bn
