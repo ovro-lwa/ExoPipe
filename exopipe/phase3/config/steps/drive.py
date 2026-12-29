@@ -26,13 +26,13 @@ class driver(_Section):
     # steps/notify.py). Mirror of exopipe/phase2/phase2_science_agg.py DEFERRED_EMAIL_FILE under the run's QA/.
     PHASE2_READY_FILE = 'QA/email_deferred.json'
     # Slurm partition per tier (design 5.2): 'night' = the real-time tier (hours found by discovery), 'backlog' = tier 0 (hours
-    # added by list, and the periodic jobs). The names of the prepared Slurm configuration (plan step 1, cutover row 36:
-    # plan/slurm_conf_20261124/slurm.conf.proposed - exopipe_night PriorityTier 2 PreemptMode off AllowGroups pipeline;
-    # exopipe_backlog PriorityTier 0 PreemptMode requeue AllowGroups pipeline,gh), not yet applied on 2026-12-08. A partition
+    # added by list, and the periodic jobs): those of the Slurm configuration of 2026-12-29, where a job of 'general' (PriorityTier 1)
+    # preempts one of 'lowprio' (0; it is requeued). The prepared configuration (plan/slurm_conf_20261124/slurm.conf.proposed; an
+    # administrator applies it) has partitions of ExoPipe's own: {'night': 'exopipe_night', 'backlog': 'exopipe_backlog'}. A partition
     # sinfo does not list for the driver's user (not applied, or a group it may not use) is refused: `drive loop` / `drive
     # tick` exit 2 naming it, and an hour of that tier waits with the reason (core/driver.partition_refusal). None = not
     # configured: the driver submits nothing of that tier.
-    PARTITIONS = {'night': 'exopipe_night', 'backlog': 'exopipe_backlog'}
+    PARTITIONS = {'night': 'general', 'backlog': 'lowprio'}
     # Nodes an hour's chain may run on: a site NODE_POOLS name or host[,host] (runner.parse_nodes). One node per hour, chosen
     # at submission as the node with the most booked-for room on its scratch disk; every stage of the hour runs there (the
     # runner's chain rule: one node runs every step of an item, which share node-local scratch). None = give --nodes.
@@ -48,10 +48,12 @@ class driver(_Section):
     # Space booking (design 5.3, requirement 9): before an hour's chain is submitted, SCRATCH_BOOK_BYTES are booked on the
     # chosen node's scratch disk (site SCRATCH_ROOT[host]), and refused unless the disk's real free space minus every other
     # booking minus SCRATCH_FLOOR_BYTES holds them. The bookings are the hours' records (released when an hour finishes).
-    # SCRATCH_BOOK_BYTES is a provisional default: plan step 2 (one hour of Phase 2-3 run as Slurm jobs) measures the per-hour
-    # scratch peak and sets it. An hour that has submitted jobs keeps its node on every later booking (its scratch is there).
-    SCRATCH_BOOK_BYTES = 520e9   # B per hour: /fast peak of the 10-s/1-min search per hour of data (design section 2 table)
-    SCRATCH_FLOOR_BYTES = 400e9  # B kept free on that disk (the 400 GB /fast floor of the speed-up runs, plan/STAGE_MAP_20261111.md)
+    # An hour that has submitted jobs keeps its node on every later booking (its scratch is there).
+    # SCRATCH_BOOK_BYTES: on lwacalim07 on 2026-12-29 the folders of the hours that ran through the chain (one at a time) held up to
+    # 11 GB, and the free space of the disk, which others use too, varied by 46 GB (every 2 min).
+    # The 10-second and 1-minute searches, which the chain does not run now, need 520e9 (design section 2, table).
+    SCRATCH_BOOK_BYTES = 50e9    # B per hour
+    SCRATCH_FLOOR_BYTES = 200e9  # B kept free on that disk: below it the 10-minute search refuses to start (search_sublst.FAST_MIN_FREE_GB)
     # Destination bookings on shared storage: {path: (B per hour, B floor)}, checked with statvfs on the driver's host.
     # Empty until the per-hour product volume is measured (design plan step 2: one hour of Phase 2-3 as Slurm jobs).
     SHARED_BOOK = {}
@@ -70,9 +72,12 @@ class driver(_Section):
     # measurements is not repeated for ever, and one stopped at this time limit is not repeated: the next closing job sends the
     # email, which says so (driver.run_finally).
     FINALLY_RESOURCES = {'cpus': 2, 'mem': '8G', 'time': '01:00:00'}
-    # sbatch --licenses of every stage job: 'lustre_heavy:1' once slurm.conf declares Licenses=lustre_heavy:6 (design 5.1,
-    # plan step 1). '' = none (no license is configured today; a request for an unknown license is refused by sbatch).
-    LICENSES = ''
+    # The licenses that every stage job of a Phase 3 chain requests, as sbatch --licenses; '' = none. front.LICENSES: those of the front
+    # end's jobs. At most 6 jobs that read or write Lustre heavily may run at once (design 5.1).
+    LICENSES = 'lustre_heavy:1'
+    # Slurm knows no licenses today and refuses a job that requests one. Therefore the driver counts those named here itself
+    # (core/driver.license_wait) and does not pass them to sbatch. 0 once slurm.conf has Licenses=lustre_heavy:6 (the prepared one).
+    LICENSE_LIMITS = {'lustre_heavy': 6}
     # Slurm job names: <prefix><epoch>.s<k> (stage k, 0-based), <prefix><epoch>.fin (closing job), <prefix>periodic.<name>.
     # The driver finds an hour's live jobs by these names (squeue), and links a stage to its parent with afterok plus
     # singleton (two jobs of one stage never run at once).
@@ -297,6 +302,19 @@ class front(_Section):
     GPU_PAUSE_S = 900
     RECORDER_IDLE_CMD = 'bash /lustre/gh/main/exopipe_ops/recorder_idle.sh'
     RECORDER_ASK_S = 60
+    # The nodes of the stages without a GPU (plan, wideband, Phase 2, Phase 1 on CPUs): this pool of the site file; Slurm chooses among
+    # them. '' = every node of the partition, also those lent to others.
+    CPU_POOL = ''
+    # The files that a stage writes on its node's own disk while it runs (B). It starts only when the disk holds them above
+    # WORK_FLOOR_BYTES, else it ends as 'waiting' and the node is left alone as above. The floor also covers the second GPU job of a
+    # node, if both start at once. engine: the engine's spill file, 38 GB, with a fifth to spare, and a copy of the raw sets, 37 GB
+    # with a tenth to spare (archived sets only). phase2: finished runs hold 27, 29 and 36 GB before the copy-out (three runs of
+    # December 2026), and the working files of a run beside them.
+    WORK_BYTES = {'engine': 90e9, 'phase2': 60e9}
+    WORK_FLOOR_BYTES = 100e9
+    # The fewest recorder-free cores with which a stage starts; with fewer it ends as 'waiting'. Slurm does not know the cores of the
+    # recorders yet: a job may be given some of them, and its programs are kept off those (driver.stage_cores).
+    MIN_CORES = {'engine': 8, 'phase2': 16}
     # Slurm resources per stage kind. Not measured. phase1: the Pipe_ and Image jobs of an exclusive node
     # (pipeline_config.get_image_resources: 32 CPUs, 128 GB); with --peel_sky or --peel_rfi the Peel array ran 4 sets at once
     # at 8 CPUs and 90 GB each, so 360G then. wideband: the Science_Agg job (16 CPUs, 64 GB). phase2: production's batch
@@ -312,10 +330,9 @@ class front(_Section):
                  'wideband': {'cpus': 16, 'mem': '64G', 'time': '04:00:00'},
                  'phase2': {'cpus': 32, 'mem': '200G', 'time': '08:00:00'},
                  'copyout': {'cpus': 4, 'mem': '16G', 'time': '04:00:00'}}
-    # sbatch --licenses per stage kind (Lustre load: design 5.1, at most 6 Lustre-heavy workers). Slurm declares no license
-    # today ("No licenses configured in Slurm"), and sbatch refuses a request for an unknown one: these stages are not
-    # submitted (the hour records sbatch's refusal and waits) until slurm.conf declares Licenses=lustre_heavy:<n> (plan step
-    # 1), or the kind's entry is removed. A kind not listed requests driver.LICENSES.
+    # Licenses per stage kind (driver.LICENSES, driver.LICENSE_LIMITS); a kind not listed requests driver.LICENSES.
     # 'engine' requests none: it reads about 120 GB (358 sets) over its whole run, and holding a license that long would keep
     # Phase 2 and the copy-out waiting. The places of GPU_POOL are the limit: they are all the engine jobs there can be at once.
-    LICENSES = {'phase1': 'lustre_heavy:1', 'engine': '', 'phase2': 'lustre_heavy:1', 'copyout': 'lustre_heavy:1'}
+    # 'plan' reads headers, 'wideband' a few GB of images.
+    LICENSES = {'phase1': 'lustre_heavy:1', 'plan': '', 'engine': '', 'wideband': '', 'phase2': 'lustre_heavy:1',
+                'copyout': 'lustre_heavy:1'}

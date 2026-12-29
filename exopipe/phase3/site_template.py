@@ -7,6 +7,7 @@ they live in exopipe/phase3/config/. The site file's sha1 is written into every 
 NODE_POOLS = {}            # pool name -> [host, ...] or [(host, lanes), ...] ('exopipe3 run submit --nodes <pool>');
                            # 'phase1_gpu': the nodes and jobs at a time of the GPU Phase 1 (front.GPU_POOL)
                            # 'calibration': those of the calibration runs, nodes without a data recorder only (front.CAL_POOL)
+                           # a pool that front.CPU_POOL names: those of the plan, the wideband step and Phase 2
 GPU_HOSTS = []             # hosts whose GPU runs the flow batch ('run submit --gpu' refuses any other host)
 PYTHON = {}                # keys: 'default' (most steps), 'flow' (JAX flows), 'py36' (legacy scripts on Python 3.6), 'casa', 'tess',
                            # 'mnc' (Phase 1's bad-antenna lookup, tools/get_bad_antennas_mnc.py)

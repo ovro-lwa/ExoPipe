@@ -107,6 +107,7 @@ import signal
 import subprocess
 import sys
 import time
+import types
 
 KINDS = ('plan', 'phase1', 'wideband', 'phase2', 'copyout')
 NO_RECORD = 'no calibration record of its night that counts for it'
@@ -633,6 +634,29 @@ def _ts(text):
     return _drv()._ts(text)
 
 
+def left_alone(ps):
+    """The nodes that sent a job away as busy within the last front.GPU_PAUSE_S"""
+    from exopipe.phase3.core import calibrations
+    sent = [(h.get('front') or {}).get('waited', {}) for h in ps.hours.values()] + [calibrations.waited()]
+    return {host for x in sent for host, t in x.items() if time.time() - _ts(t) < _cfg().front.GPU_PAUSE_S}
+
+
+def cpu_exclude(ps):
+    """(nodes, None): where a stage without a GPU must not run (sbatch --exclude): every node of Slurm outside front.CPU_POOL ('' = none)
+    and those left alone (left_alone); or (None, why it must wait)."""
+    pool, alone = _cfg().front.CPU_POOL, left_alone(ps)
+    if not pool and not alone:
+        return [], None
+    every = ps.all_nodes()
+    if every is None:
+        return None, 'sinfo failed'
+    use = every & {host for host, _ in gpu_pool(pool)} if pool else every
+    if not use - alone:
+        return None, (f'{", ".join(sorted(use))} had no room within the last {_cfg().front.GPU_PAUSE_S:.0f} s' if use else
+                      f'the site file names no node (NODE_POOLS[{pool!r}])')
+    return sorted(every - (use - alone)), None
+
+
 def gpu_node(ps, pool=None):
     """(host, None): where the next GPU job goes, the node of the pool (front.GPU_POOL unless told otherwise) with the fewest live
     GPU jobs of all hours and calibrations (the first of equals); or (None, why it must wait)."""
@@ -643,14 +667,13 @@ def gpu_node(ps, pool=None):
         for x in calibrations.jobs() + [x for h in fronts for x in h.get('submissions') or [] if x.get('gpu')]:
             if x['jobid'] in ps.live:
                 ps.gpu_jobs[x['node']] = ps.gpu_jobs.get(x['node'], 0) + 1
-    left_alone = {host for sent in [h['front'].get('waited', {}) for h in fronts] + [calibrations.waited()] for host, t in sent.items()
-                  if time.time() - _ts(t) < fr.GPU_PAUSE_S}
+    alone = left_alone(ps)
     why, free = [], []
     for i, (host, most) in enumerate(gpu_pool(pool)):
         n = ps.gpu_jobs.get(host, 0)
         if n >= most:
             why.append(f'{host} has {n} of {most} jobs')
-        elif host in left_alone:
+        elif host in alone:
             why.append(f'{host} was busy within the last {fr.GPU_PAUSE_S:.0f} s')
         elif not _drv()._usable(ps, host):
             why.append(f'{host} is {ps.node_state(host)}')
@@ -672,7 +695,14 @@ def submit_stage(ps, h, spec, key, why):
     part = ps.partition_of(h['tier'])
     kind = resource_kind(spec, key)
     res = dict(cfg.front.RESOURCES[kind])
-    node = None
+    node, exclude = None, None
+    lic = (cfg.front.LICENSES or {}).get(kind, cfg.driver.LICENSES) or None
+    wait = drv.license_wait(ps, lic)
+    if not wait and kind not in ('engine', 'copyout'):
+        exclude, wait = cpu_exclude(ps)
+    if wait:
+        ps.out(f'  {epoch} front stage {key}: waits: {wait}')
+        return False
     if kind == 'engine':
         node, busy = gpu_node(ps)
         if not node:
@@ -686,9 +716,9 @@ def submit_stage(ps, h, spec, key, why):
     argv = [sys.executable, '-m', 'exopipe.phase3', 'drive', 'front-stage', epoch, key, '--cores', 'none',
             '--set', f'runner.JOBS_ROOT={r.jobs_root()}'] + list(ps.forward)
     cmd = drv.shell_command(spec['pkg_root'], spec.get('site_file'), argv, cpus=res['cpus'])
-    lic = (cfg.front.LICENSES or {}).get(kind, cfg.driver.LICENSES) or None
     kw = dict(name=job_name(epoch, key), partition=part, time_limit=res['time'], mem=res['mem'], cpus=res['cpus'],
-              output=log_path(epoch, key), chdir=spec['pkg_root'], nodelist=node, dependency='singleton', licenses=lic)
+              output=log_path(epoch, key), chdir=spec['pkg_root'], nodelist=node, exclude=exclude, dependency='singleton',
+              licenses=drv.slurm_licenses(lic))
     ps.act(f'SUBMIT {epoch} front stage {key} ({kind}; partition {part}' + (f'; node {node}' if node else '')
            + (f'; licenses {lic}' if lic else '') + f'): {why}')
     if ps.dry:
@@ -704,7 +734,8 @@ def submit_stage(ps, h, spec, key, why):
         ps.out(f'  sbatch of {epoch} front stage {key} refused: {e}')
         return False
     h['submissions'].append({'kind': 'front', 'step': key, 'jobid': jid, 'submitted': _now(), 'why': why,
-                             'partition': part, 'node': node, 'acct': None})
+                             'partition': part, 'node': node, 'licenses': lic, 'acct': None})
+    ps.submitted.add(jid)
     if kind == 'engine':
         h['submissions'][-1]['gpu'] = True
         ps.gpu_jobs[node] = ps.gpu_jobs.get(node, 0) + 1
@@ -733,11 +764,11 @@ def advance(ps, h, spec=None):
     live = live_jobs(ps, epoch, spec)
     if not ps.dry:
         f['stages'] = {k: recs[k].get('status') for k in keys if recs[k]}
-        for x in h['submissions']:                  # the nodes that sent a job away as busy, and when (gpu_node)
-            rec = recs.get(x.get('step')) if x.get('gpu') else None
-            if rec and rec.get('status') == 'waiting' and str(rec.get('slurm_job')) == str(x['jobid']):
-                waited = f.setdefault('waited', {})
-                waited[x['node']] = max(waited.get(x['node'], ''), rec['finished'])
+        for x in h['submissions']:                  # the nodes that sent a job away as busy, and when (left_alone)
+            rec = recs.get(x.get('step')) or {}
+            if rec.get('status') == 'waiting' and str(rec.get('slurm_job')) == str(x['jobid']):
+                waited, node = f.setdefault('waited', {}), x['node'] or rec['host']
+                waited[node] = max(waited.get(node, ''), rec['finished'])
                 ps.changed.add(epoch)
     if 'plan' in keys and not _one(ps, h, spec, recs, live, 'plan'):
         return
@@ -1239,6 +1270,18 @@ def recorder_busy():
     return r.returncode == 1, said
 
 
+def no_work_room(spec, kind):
+    """Why the node's own disk has no room for the files that a stage writes while it runs (front.WORK_BYTES), or None"""
+    from exopipe.phase3.core import space
+    fr = _cfg().front
+    need = (fr.WORK_BYTES or {}).get(kind)
+    if not need:
+        return None
+    ok, text, _, codes = space.local(fr.ENGINE_WORK_ROOT if kind == 'engine' else spec['roots']['phase2_work'],
+                                     types.SimpleNamespace(LOCAL_MIN_FREE_BYTES=fr.WORK_FLOOR_BYTES), need_bytes=need)
+    return None if ok else space.refusal_text(text, codes)
+
+
 def _term_class():
     """driver._Term, passing SIGTERM to the program's whole process group (its own session): Phase 1 runs its peel and image
     processes as children in that group (process_subband --mode hour), and they stop with it."""
@@ -1293,7 +1336,11 @@ def run_stage(epoch, key):
     why = _prerequisite(spec, key)
     if why:
         return close('error', None, f'not run: {why}')
-    if resource_kind(spec, key) == 'engine':        # before the cores: a node that does not answer is a wait, not a failure
+    kind = resource_kind(spec, key)
+    why = no_work_room(spec, kind)
+    if why:
+        return close('waiting', None, f'no room for its files on this node: {why}')
+    if kind == 'engine':                            # before the cores: a node that does not answer is a wait, not a failure
         try:
             wait, said = recorder_busy()
         except Exception as e:                      # noqa: BLE001 - recorded, not lost
@@ -1304,6 +1351,10 @@ def run_stage(epoch, key):
     if cores is None:
         return close('error', None, f'placement: {why}')
     from exopipe.phase3.core.env import parse_cores
+    least = (_cfg().front.MIN_CORES or {}).get(kind, 1)
+    if len(parse_cores(cores)) < least:
+        return close('waiting', None, f'the job may use the cores {cores} (the others are the data recorder\'s) and needs {least} '
+                                      '(front.MIN_CORES)')
     try:
         argv, env, check = _command(spec, key, t0)
     except Exception as e:                          # noqa: BLE001 - a stage that cannot be built is recorded, not lost

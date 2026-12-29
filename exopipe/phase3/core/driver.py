@@ -672,12 +672,14 @@ class Pass:
         self.user = getpass.getuser()
         self.live = {}
         self.hours = {}             # the hours in flight and waiting, as this pass has them (tick)
+        self.submitted = set()      # the front end's jobs of this pass (squeue was read before them)
         self.gpu_jobs = None        # {host: live GPU jobs of the front ends}, counted at first need (front.gpu_node)
         self.actions = []
         self.out = out or (lambda s: print(s, flush=True))
         self.changed = set()
         self._free = {}             # (host, path) -> free bytes, read once per pass (free_bytes runs ssh for another host)
         self._states = {}           # node -> sinfo state, read once per pass (None: sinfo failed)
+        self._all = False           # every node sinfo lists, read once per pass (None: sinfo failed)
         self._parts = False         # partitions sinfo lists for this user, read once per pass (None: sinfo failed)
         self.rt_runs, self.rt_spent = 0, 0.0   # `retention record` runs and their seconds in this pass (record_retention)
 
@@ -694,6 +696,11 @@ class Pass:
             for n in ask:
                 self._states[n] = (got or {}).get(n, '')
         return self._states[host]
+
+    def all_nodes(self):
+        if self._all is False:
+            self._all = slurm.nodes()
+        return self._all
 
     def act(self, text):
         self.actions.append(text)
@@ -747,6 +754,31 @@ def partitions_refusal(ps):
     return _no_partition(missing, ps._parts, ps.user) if missing else None
 
 
+def licenses(text):
+    """{name: number} of a license request ('lustre_heavy:1', as sbatch --licenses)"""
+    pairs = [x.strip().partition(':') for x in (text or '').split(',') if x.strip()]
+    return {name: int(n or 1) for name, _, n in pairs}
+
+
+def slurm_licenses(text):
+    """The part of a license request that Slurm keeps: without the names that the driver counts itself (driver.LICENSE_LIMITS)"""
+    return ','.join(f'{k}:{n}' for k, n in licenses(text).items() if not (_cfg().driver.LICENSE_LIMITS or {}).get(k)) or None
+
+
+def license_wait(ps, text):
+    """Why a job that requests these licenses must wait, or None. Of the names in driver.LICENSE_LIMITS each live job of a front end
+    holds what it requested, pending or running, and each hour in its Phase 3 chain one stage's request (driver.LICENSES)."""
+    limits = _cfg().driver.LICENSE_LIMITS or {}
+    for name, n in licenses(text).items():
+        if limits.get(name):
+            held = sum(licenses(x.get('licenses')).get(name, 0) for h in ps.hours.values() for x in h.get('submissions') or []
+                       if x['jobid'] in ps.live or x['jobid'] in ps.submitted)
+            held += sum(licenses(_cfg().driver.LICENSES).get(name, 0) for h in ps.hours.values() if h['state'] == 'active')
+            if held + n > limits[name]:
+                return f'{held} of {limits[name]} {name} licenses are held (driver.LICENSE_LIMITS)'
+    return None
+
+
 def _stage_argv(job, epoch, k, forward, jobs_root):
     return ['drive', 'stage', job, epoch, str(k), '--cores', 'none', '--set', f'runner.JOBS_ROOT={jobs_root}'] + list(forward)
 
@@ -777,7 +809,7 @@ def submit_chain(ps, h, j, k0, why):
                             cpus=res['cpus'])
         kw = dict(name=stage_name(epoch, k), partition=part, time_limit=res['time'], mem=res['mem'], cpus=res['cpus'],
                   output=log, chdir=j['pkg_root'], nodelist=h['node'], dependency=dep,
-                  licenses=cfg.driver.LICENSES or None)
+                  licenses=slurm_licenses(cfg.driver.LICENSES))
         if ps.dry:
             ps.out('    ' + ' '.join(map(shlex.quote, slurm.sbatch_argv(cmd, **kw))))
             prev = f'<job of stage {k + 1}>'
@@ -1419,6 +1451,9 @@ def start_hour(ps, hours, h):
         h['waiting_reason'] = why
         return False
     node, booking, why = book(ps, hours, h)
+    wait = node and license_wait(ps, cfg.driver.LICENSES)
+    if wait:
+        node, why = None, f'its Phase 3 chain waits: {wait}'
     if node is None:
         if h.get('waiting_reason') != why:
             ps.out(f'{h["epoch"]} waits: {why}')
@@ -1465,6 +1500,7 @@ def submit_waiting(ps, hours):
         inflight = sum(1 for h in hours.values() if h['tier'] == tier and h['state'] in IN_FLIGHT)
         waiting = sorted((h for h in hours.values() if h['tier'] == tier and h['state'] == 'waiting'), key=_order_key,
                          reverse=True)
+        behind = {}                                # an hour that waits holds the later ones back, front ends and chains separately
         for i, h in enumerate(waiting):
             if inflight >= cap:
                 why = f'window: {inflight} of {cap} {tier} hours in flight'
@@ -1473,17 +1509,17 @@ def submit_waiting(ps, hours):
                         w['waiting_reason'] = why
                         ps.changed.add(w['epoch'])
                 break
-            if start_hour(ps, hours, h):
+            part = 'front' if front.wanted(h) else 'chain'
+            if part in behind:
+                if h.get('waiting_reason') != behind[part]:
+                    h['waiting_reason'] = behind[part]
+                    ps.changed.add(h['epoch'])
+            elif start_hour(ps, hours, h):
                 inflight += 1
             elif pinned_node(h) or (h.get('waiting_reason') or '').startswith((front.NO_RECORD, front.OFF)):
                 continue                           # it waits for its own node, its night's calibration or the front end; not so the hours after it
             else:
-                for w in waiting[i + 1:]:
-                    why = f'behind {h["epoch"]} ({h["waiting_reason"]})'
-                    if w.get('waiting_reason') != why:
-                        w['waiting_reason'] = why
-                        ps.changed.add(w['epoch'])
-                break
+                behind[part] = f'behind {h["epoch"]} ({h["waiting_reason"]})'
 
 
 # ---------------------------------------------------------------------------------------------------------------------
