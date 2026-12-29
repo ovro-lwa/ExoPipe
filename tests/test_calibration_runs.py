@@ -732,7 +732,7 @@ def test_a_copy_that_fails_leaves_nothing_in_the_results(step, monkeypatch):
     assert os.listdir(os.path.join(step.root, 'results', '2026-01-03', '00h', 'successful')) == []
 
 
-@pytest.mark.parametrize('cause', ['recorder', 'gpu', 'code', 'new file'])
+@pytest.mark.parametrize('cause', ['recorder', 'gpu', 'raw data', 'code', 'new file'])
 def test_a_busy_gpu_is_waited_for_and_a_recording_node_or_changed_code_refused(step, monkeypatch, cause):
     if cause == 'recorder':
         monkeypatch.setattr('exopipe.phase3.core.front.has_recorder', lambda: True)
@@ -740,6 +740,10 @@ def test_a_busy_gpu_is_waited_for_and_a_recording_node_or_changed_code_refused(s
         def busy(wait_s):
             raise EN.NodeBusy('no free GPU')
         monkeypatch.setattr(EN, 'one_gpu', busy)
+    elif cause == 'raw data':
+        def unread(*a):
+            raise STEP.exclusions.RawUnreadable('the raw data cannot be read: broken')
+        monkeypatch.setattr(STEP.antenna_check, 'bad_antennas', unread)
     elif cause == 'new file':                                                                         # the program would call its code changed
         open(os.path.join(step.code, STEP.SOURCE, 'notes.txt'), 'w').close()
     else:
@@ -747,6 +751,7 @@ def test_a_busy_gpu_is_waited_for_and_a_recording_node_or_changed_code_refused(s
             f.write('# changed\n')
     rc, rec = step.calibrate()
     want = {'recorder': (1, 'failed', 'a data recorder runs on this node'), 'gpu': (os.EX_TEMPFAIL, 'waiting', 'no free GPU'),
+            'raw data': (os.EX_TEMPFAIL, 'waiting', 'the raw data cannot be read'),
             'code': (1, 'failed', 'with changed files')}.get(cause, (1, 'failed', 'with changed files'))
     assert (rc, rec['status']) == want[:2] and want[2] in rec['reason'] and not os.path.exists(step.rec.replace('.json', '.log')), rec
 

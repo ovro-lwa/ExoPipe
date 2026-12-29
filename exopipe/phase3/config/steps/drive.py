@@ -196,8 +196,9 @@ class front(_Section):
     RAW_DARK_SHARE = 0.6
     RAW_GRACE_S = 1800           # s after an hour's end: from then on it is taken without the sets that have not arrived
     # Mean run time of one GPU job, for the question whether an hour can still be read before its raw data are deleted: 31 GPU-minutes
-    # per subband and hour (STEP5B_GPU_PHASE1_DESIGN_20261130.md, run times: LST 07h 2026-12-09 at 50 MHz; the hardest one took 48).
-    ENGINE_JOB_S = 1900
+    # per subband and hour (STEP5B_GPU_PHASE1_DESIGN_20261130.md, run times: LST 07h 2026-12-09 at 50 MHz; the hardest one took 48);
+    # on 2026-12-29 two jobs side by side took 2,183 s at 82 MHz, 2,170 s at 78 MHz and about 1,870 s at 55 MHz each.
+    ENGINE_JOB_S = 2100
     # Phase 1 subbands of an hour; None = instrument.ALL_SUBBANDS (the 15 of 18-82 MHz), and on the GPU route 13 MHz too (images
     # and photometry only: exopipe/common/imaged_subbands.py; an hour without it is complete). A subset of the 15
     # is refused at the hour's start unless the cell is listed in ALLOW_INCOMPLETE_CELLS_FILE (then Phase 2 runs with
@@ -332,11 +333,11 @@ class front(_Section):
     # capped a run at 5 h (run_phase2_batch_rbf.sh JOB_TIMEOUT 18000 s); 8 h kept here, and a resubmission after a Slurm
     # TIMEOUT says so in the hour's record and the driver's log. copyout: the Phase 2 run's copy to Lustre, its check, and
     # the removal of the /fast copy (on Phase 2's node). plan and engine (the GPU route's subband job): the engine is stopped after
-    # engine_settings.TIMEOUT_S (3 h); two of its jobs fit on a node with two GPUs, 26 recorder-free cores and 400 GB for one user.
+    # engine_settings.TIMEOUT_S (1.8 h), before it up to 1.3 h of waits; two of its jobs fit on a node with two GPUs, 26 recorder-free cores and 400 GB for one user.
     # calibration: one run, stopped after calibration_step.TIMEOUT_S (1 h); before it a wait for the turn to load raw data.
     RESOURCES = {'phase1': {'cpus': 32, 'mem': '128G', 'time': '08:00:00'},
                  'plan': {'cpus': 4, 'mem': '16G', 'time': '01:00:00'},
-                 'engine': {'cpus': 12, 'mem': '100G', 'time': '05:00:00'},
+                 'engine': {'cpus': 12, 'mem': '100G', 'time': '04:00:00'},
                  'calibration': {'cpus': 12, 'mem': '100G', 'time': '03:00:00'},
                  'wideband': {'cpus': 16, 'mem': '64G', 'time': '04:00:00'},
                  'phase2': {'cpus': 32, 'mem': '200G', 'time': '08:00:00'},

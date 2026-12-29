@@ -28,7 +28,7 @@ p1.<subband>, wb, p2; the last outcome repeats; absent: 'done'). Outcomes:
   wait      engine: exit 75, nothing written (no GPU was free)
   hang      engine: runs until it is stopped
 A plan's outcomes: done, partial (18MHz left out), refuse (every subband refused, exit 3), fewer (one subband not named), hollow,
-fail, lie (exit 0 with every subband refused). An engine's: those of phase1; a subband that the plan leaves out refuses.
+fail, lie (exit 0 with every subband refused), unread (exit 75, the reason in waiting.json). An engine's: those of phase1; a subband that the plan leaves out refuses.
 Each call appends one JSON line to calls.jsonl beside the plan: the stage, the attempt, the outcome, argv and the roots.
 """
 import argparse
@@ -81,6 +81,9 @@ def main():
     if kind == 'plan':
         if outcome in ('fail', 'hollow'):
             return 1 if outcome == 'fail' else 0
+        if outcome == 'unread':
+            _wjson(os.path.join(args.out, args.lst, args.date, args.run_label, 'waiting.json'), {'reason': 'the raw data cannot be read (fake)'})
+            return os.EX_TEMPFAIL
         out = {'partial': args.subbands[:1], 'refuse': args.subbands, 'lie': args.subbands}.get(outcome, [])
         rows = {sb: {'status': 'refused', 'reason': 'the table has no solutions (fake)'} if sb in out else {'status': 'planned'}
                 for sb in args.subbands[outcome == 'fewer':]}

@@ -72,7 +72,8 @@ RUN = {'hours': 'all', 'layout': 'lst', 'sun_cut': True, 'keep_ms_root': None, '
 RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node': False,
           'checkpoint': 'local'}     # the engine needs a record file beside the hour in memory: it lies in the attempt's work folder
 SWITCHED_OFF = {'peel': {'ground_term_store': ''}, 'v3': {'hour_v_own_mean': False}}     # the engine's names of SWITCHES
-TIMEOUT_S = 10800                # the engine is stopped after this long (gsi's own limit for a band-hour)
+TIMEOUT_S = 6600                 # the engine is stopped after this long: three times a subband's 1,870-2,180 s (2026-12-29, two jobs
+                                 # side by side), because the imager may repeat a diverged CLEAN
 # Loading raw data costs a node's recorders far more packets than the GPU work does. Slow visibilities lost on a node: 0.001 % without
 # GPU jobs; with both GPUs busy 0.026 % with no job loading, 0.146 % with one, 0.310 % with two (production's run of 2026-12-27). So
 # one v2 job of a node loads at a time, and on a node with recorders it starts only with this much memory free in every bank

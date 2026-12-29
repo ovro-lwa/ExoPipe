@@ -79,8 +79,8 @@ its own refusal there. Each of these jobs goes to one node (--nodelist) of the s
 with the fewest live GPU jobs of all hours, never more than the pool's number (gpu_node); when all are full the stage waits for
 the next pass. One that is pending on a node that Slurm reports down or drained is cancelled and submitted again, uncounted, to
 another. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
-read), or no free GPU or no turn to load raw data (exit 75), ends 'waiting', is submitted again uncounted, and its node is left
-alone for front.GPU_PAUSE_S. After every front.WAITS_ALARM waits of one stage in a row the driver writes an ALARM with the reason.
+read), or no free GPU, no turn to load raw data or raw data that the file system does not give (exit 75; the plan also: the last), ends
+'waiting', is submitted again uncounted, and its node is left alone for front.GPU_PAUSE_S. After every front.WAITS_ALARM waits of one stage in a row the driver writes an ALARM with the reason.
 Refused at the first start besides the gates above: no pool, a pool's node without its GPUs in the site file (GPU_PCI_BUS), no
 engine named (front.ENGINE_FLAGS). `drive retry` with a subband not done plans the hour again.
 
@@ -1181,6 +1181,9 @@ def _command(spec, key, t0):
                  '--subbands'] + list(spec['subbands']) + list(spec['plan']['flags'])
 
         def check(rc):
+            if rc == os.EX_TEMPFAIL:
+                said = (_rjson(os.path.join(os.path.dirname(night), 'waiting.json'), {}) or {}).get('reason')
+                return 'waiting', said or f'exit {rc}: the raw data cannot be read', {}
             if rc not in (0, ex.REFUSED_EXIT_CODE):
                 return 'error', f'exit {rc}', {}
             rec = _rjson(night, {}) or {}

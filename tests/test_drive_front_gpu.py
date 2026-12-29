@@ -290,6 +290,25 @@ def test_waiting_is_not_failing(cause):
         assert (rec['status'], rec['attempt'], rec['previous_status']) == ('done', 1, 'waiting'), rec
 
 
+def test_a_plan_that_cannot_read_the_raw_data_waits():
+    """More waits than driver.RETRY allows failures, an ALARM after the third, then the plan is made in the same folder and the hour goes on"""
+    with Gpu('gpu_unread', {'plan': ['unread'] * 4 + ['done']}, front={'SUBBANDS': SBS[:1]}) as S:
+        said = S.tick([E])
+        for _ in range(4):
+            S.run_ready()
+            rec = S.stage('plan')
+            assert (rec['status'], rec['attempt'], rec['reason']) == ('waiting', 0, 'the raw data cannot be read (fake)'), rec
+            said += S.tick()
+        assert [l for l in said if l.startswith('ALARM')] == [l for l in said if 'plan was sent away 3 times in a row' in l] != [], said
+        assert S.hour(E)['front']['failures'] == {} and not S.calls('p1.18MHz')
+        S.run_ready()
+        rec = S.stage('plan')
+        assert (rec['status'], rec['attempt'], rec['planned']) == ('done', 1, ['18MHz']) and f'{os.sep}plan{os.sep}1{os.sep}' in rec['night'], rec
+        S.tick()
+        S.run_ready()
+        assert S.stage('p1.18MHz')['status'] == 'done'
+
+
 def test_a_busy_node_is_left_alone_for_a_while():
     from exopipe.phase3.config import CFG
     with Gpu('gpu_pause', {'p1.18MHz': ['wait', 'done']}, pool=(('gpuA', 1), ('gpuB', 1)),
