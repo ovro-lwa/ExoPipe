@@ -6,13 +6,14 @@ which loads of the array's settings need a new run, `table_choice` which bandpas
 
 - A night N lasts from 20:00 UTC of the day before to 20:00 UTC, as in the calibration records. The driver follows tonight and every
   earlier night since the first one that it has followed, until it is closed.
-- Runs of N: those of the schedule within N, and one more after every load by hand (as after an F-engine restart).
+- Runs of N: those of the schedule within N, and up to two more after every load by hand (as after an F-engine restart): one as soon as
+  it can tell whether anything moved, so that a table from before the load may stay (Gregg 2026-12-29), and one fit for a new table.
 - Bad antennas: each run takes those of the antenna-health record of N and of its own check (phase1/antenna_check.py). The runs wait
   for the record, asked for every ASK_S, until 16:00 UTC; then they take the last one before it, up to 14 days old (Gregg 2026-12-29).
 - One Slurm job per run (exopipe/phase1/calibration_step.py), one at a time. A run that failed is made once more.
 - When the runs by night have ended (all runs, if these do not give every part of the night its table), table_choice writes the
   records of N into front.CAL_RECORDS, one for each part (a load of other settings ends a part); until then the hours of N wait. It is
-  asked again after every load, and after the run that follows a load by hand; the hours that end after such a load wait for that run.
+  asked again after every load, and after the runs that follow a load by hand; the hours that end after such a load wait for them.
 - An hour whose record names no table, or no measurement of turned antennas, waits while the runs up to LATE_S after the end of N can
   still help (the calibration uses a run by day up to 18 h from the middle of the night), and the choice is made again after each.
   Without such an hour it is not: the hours of a part of the night share one table.
@@ -42,7 +43,7 @@ WANTED = set()                   # nights in which an hour of this pass found no
 logger = logging.getLogger('calibrations')
 
 # Run with the calibration's own code: the runs that its schedule names for a night's two dates; the loads by hand of the night, each
-# with the run due after it (None: the next load by hand comes first); and how many loads of any kind the night has had
+# with the runs due after it and before the next one; and how many loads of any kind the night has had
 ASK = """
 import json, os, sys
 from datetime import datetime, timedelta
@@ -55,8 +56,7 @@ loads = [(datetime.utcfromtimestamp(x.time), settings.by_hand(x)) for x in setti
 loads = [(t, hand) for t, hand in loads if timedelta(0) <= t - night + timedelta(hours=4) < timedelta(days=1)]
 hand, after = [t for t, x in loads if x], {}
 for t, end in zip(hand, hand[1:] + [datetime.max]):
-    s = schedule.first_after(t)
-    after[iso(t)] = iso(s.time) if s and s.time < end else None
+    after[iso(t)] = sorted({iso(s.time) for s in (schedule.check_after(t), schedule.first_after(t)) if s and s.time < end})
 print(json.dumps({'runs': runs, 'by_hand': after, 'loads': len(loads), 'log': settings.LOG, 'size': size}))
 """
 
@@ -177,13 +177,13 @@ def plan(ps, st, now):
                 st['runs'].setdefault(t0, _new(kind))
         for load, after in got['by_hand'].items():
             if load not in e['by_hand']:
-                ps.act(f'CALIBRATION {night}: settings loaded by hand at {load}; run after it: '
-                       f'{after or "none, the next load comes first"}')
-            if after:
-                st['runs'].setdefault(after, _new('after a load'))
+                ps.act(f'CALIBRATION {night}: settings loaded by hand at {load}; runs after it: '
+                       f'{", ".join(after) or "none, the next load comes first"}')
+            for t0 in after:
+                st['runs'].setdefault(t0, _new('after a load'))
         e.update(asked=got['size'], loads=got['loads'], by_hand=got['by_hand'])
         st['log'] = got['log']
-        due = {after for x in st['nights'].values() for after in x['by_hand'].values()}
+        due = {t0 for x in st['nights'].values() for after in x['by_hand'].values() for t0 in after}
         for t0 in [t for t, r in st['runs'].items() if r['kind'] == 'after a load' and r['status'] == 'planned' and t not in due]:
             del st['runs'][t0]                      # another load came before it
     each_night(ps, nights, one)
@@ -226,12 +226,12 @@ def choose(ps, st, now):
     the night the table of a run by night, no run by day can change it. Else after all runs of the schedule."""
     def one(night):
         e, (start, end) = st['nights'][night], bounds(night)
-        after = set(e['by_hand'].values())
+        after = {t for due in e['by_hand'].values() for t in due}
         runs = {t for t in st['runs'] if start <= _ts(t) < end + LATE_S or t in after}
         ended = {t for t in runs if st['runs'][t]['status'] in ENDED}
         own = {t for t in runs if _ts(t) < end and st['runs'][t]['kind'] != 'after a load'}
         dark = {t for t in own if st['runs'][t]['kind'] == 'night'}
-        settled = sorted(load for load, run in e['by_hand'].items() if run is None or run in ended)
+        settled = sorted(load for load, due in e['by_hand'].items() if ended.issuperset(due))
         due = (e['chosen'] is None or [settled, e['loads']] != [e['settled'], e['chosen_loads']]
                or e['wanted'] and ended - set(e['chosen']))
         if due and (own if e['day_too'] else dark or own) <= ended:

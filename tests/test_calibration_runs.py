@@ -30,6 +30,8 @@ SOURCE = {
             at = lambda h, m: Slot(time=datetime.strptime(date, '%Y-%m-%d') + timedelta(hours=h, minutes=m))
             late = os.path.exists(os.path.join(os.environ['FAKE_CAL'], 'february'))
             return {'night': [at(2, 15), at(2, 35)], 'day': [at(19, 45) if late else at(22, 30)]}
+        def check_after(t):
+            return Slot(time=t + timedelta(minutes=10))
         def first_after(t):
             return Slot(time=t + timedelta(minutes=40))
         """,
@@ -350,7 +352,7 @@ def test_a_submitted_job_is_remembered_even_if_the_driver_dies_in_that_pass(cal,
         assert S.where() == {JOB: 'gpuA'} and S.runs()[RUNS[0]] == 'submitted', S.runs()
 
 
-def test_a_load_by_hand_gets_its_own_run_and_the_hours_after_it_wait_for_that(cal):
+def test_a_load_by_hand_gets_its_own_runs_and_the_hours_after_it_wait_for_them(cal):
     from exopipe.phase3.core import calibrations as C
     with cal('cal_load') as S:
         S.load('2026-01-03T00:41:00Z', 'pipeline')
@@ -361,12 +363,15 @@ def test_a_load_by_hand_gets_its_own_run_and_the_hours_after_it_wait_for_that(ca
         assert len(S.lines('choices')) == 2 and list(S.runs()) == RUNS
         S.load('2026-01-03T08:20:00Z')
         out = S.tick()
-        assert any('settings loaded by hand at 2026-01-03T08:20:00Z; run after it: 2026-01-03T09:00:00Z' in l for l in out), out
+        assert any('by hand at 2026-01-03T08:20:00Z; runs after it: 2026-01-03T08:30:00Z, 2026-01-03T09:00:00Z' in l for l in out), out
         assert len(S.lines('choices')) == 3                                                           # for the hours before the load
-        assert S.where()[JOB] == 'gpuA' and S.runs()['2026-01-03T09:00:00Z'] == 'submitted', S.where()
+        assert S.where()[JOB] == 'gpuA' and S.runs()['2026-01-03T08:30:00Z'] == 'submitted', S.where()
         assert C.waits('2026-01-03', C._ts('2026-01-03T09:03:00Z')) and not C.waits('2026-01-03', C._ts('2026-01-03T08:03:00Z'))
         S.at('2026-01-03T09:20:00Z')
-        S.tick()
+        S.run_ready()
+        S.tick()                                                                                      # the check has ended: not enough
+        assert S.runs()['2026-01-03T08:30:00Z'] == 'done' and S.runs()['2026-01-03T09:00:00Z'] == 'submitted', S.runs()
+        assert len(S.lines('choices')) == 3 and C.waits('2026-01-03', C._ts('2026-01-03T09:03:00Z'))
         S.run_ready()
         S.tick()
         assert S.runs()['2026-01-03T09:00:00Z'] == 'done' and len(S.lines('choices')) == 4
@@ -374,16 +379,19 @@ def test_a_load_by_hand_gets_its_own_run_and_the_hours_after_it_wait_for_that(ca
 
 
 def test_two_loads_by_hand(cal):
-    """The run after the first one is made when it comes before the second; a planned one that does not is dropped"""
+    """A run after the first load is made when it comes before the second one; a planned one that does not is dropped"""
     with cal('cal_loads') as S:
         S.load('2026-01-03T03:00:00Z')
         S.tick()
-        assert '2026-01-03T03:40:00Z' in S.runs()
+        assert {'2026-01-03T03:10:00Z', '2026-01-03T03:40:00Z'} < set(S.runs())
+        S.load('2026-01-03T03:05:00Z')
         S.load('2026-01-03T03:20:00Z')
         S.load('2026-01-03T05:00:00Z')
         out = S.tick()
-        assert list(S.runs()) == RUNS + ['2026-01-03T04:00:00Z', '2026-01-03T05:40:00Z'], S.runs()
-        assert S.cals.state()['nights']['2026-01-03']['by_hand']['2026-01-03T03:00:00Z'] is None, out
+        after = [f'2026-01-03T{t}:00Z' for t in ('03:15', '03:30', '04:00', '05:10', '05:40')]
+        assert list(S.runs()) == RUNS + after, S.runs()
+        by_hand = S.cals.state()['nights']['2026-01-03']['by_hand']
+        assert [len(by_hand[f'2026-01-03T{t}:00Z']) for t in ('03:00', '03:05', '03:20', '05:00')] == [0, 1, 2, 2], out
 
 
 @pytest.mark.parametrize('lacks', [dict(table=None, reason='no run passed'), dict(turned_antennas=None)])
