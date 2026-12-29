@@ -224,7 +224,9 @@ class photometry(_Section):
     #      decision c) and the writer's target list; after a unit's engine, the writer's view of target names shared by entries
     # measure_deep_elevation: ENGINE['measure_deep'] in place with photometry_measure.MIN_ELEVATION_DEG at the exact elevation
     ENGINE_V2 = {'cutouts_stamp': 'lib/photometry/stamp_engine.py', 'cutouts_probe': 'lib/photometry/cutouts_probe.py',
-                 'measure_deep_elevation': 'lib/photometry/wraps/deep_phot_elevation.py'}
+                 'measure_deep_elevation': 'lib/photometry/wraps/deep_phot_elevation.py',
+                 # ENGINE['cutouts_tier'] in place on the work directory of a versioned deep run (steps_cutouts.tier_call)
+                 'cutouts_tier_run': 'lib/photometry/wraps/tier_cutouts_run.py'}
     ENGINE_PYTHON = {'deep': 'default', 'snapshot': 'py36'}
     # the interpreter of each cutout engine (core/legacy.run), where it is not its tier's: the 10-s regeneration ran under the
     # development env (snapshot_cutout_regen_20261025.sh:12 PY, snapshot_cutout_regen_wb_20261025.sh:13 PY); the generation-5 tier
@@ -232,7 +234,7 @@ class photometry(_Section):
     # (DATE-CRE aside), the development env does not (its astropy puts the planets' TARGRA 1e-12 deg elsewhere). The ephemeris and
     # WCS arithmetic are part of the bytes, so the parity of these stages depends on this key
     ENGINE_PYTHON_BY_KEY = {'cutouts_subband': 'py36', 'cutouts_wideband': 'py36', 'cutouts_tier': 'default',
-                            'cutmeasure_tier': 'default',
+                            'cutouts_tier_run': 'default', 'cutmeasure_tier': 'default',
                             'cutouts_stamp': 'py36',   # the subband engine's interpreter: the stamp calls its write_cutouts
                             'cutouts_probe': 'py36'}   # the engines' interpreter: it imports their reader and writer
     # process environment added to core/legacy.run's (which already clears inherited P3_* and sets runner.ENV_DEFAULTS, i.e.
@@ -518,8 +520,9 @@ class photometry_cutouts(_Section):
     TIER_HEADER_CARDS = ('OBJECT', 'SAMPLE', 'LST', 'BAND', 'STOKES', 'TARGRA', 'TARGDEC', 'CUTDEG', 'TIER', 'NPLANES', 'MODEL')
     TIER_DEEP_RUN = '/fast/gh/main/phase3/Run_P3S5'             # MIRROR :46 DEEP: the tool's literal, the deep run's
                                                                 # real directory (paths.TRANSIENTS_ROOT/Run_P3S5 links
-                                                                # here until serve --stages convert moves it; then
-                                                                # C-MOVED refuses, lib/photometry/steps_cutouts.py)
+                                                                # here until serve --stages convert moves it; then the
+                                                                # tool is given the run's work directory:
+                                                                # lib/photometry/steps_cutouts.tier_deep_run)
     TIER_TENMIN_ROOT = '/lustre/gh/main/phase3/sublst/tenmin_root_x2'   # MIRROR :47 TROOT (<cell>/frames.csv sub_path)
     TIER_TENMIN_SEARCH = '/lustre/gh/main/phase3/sublst/search_B'      # MIRROR :48 SB (searched windows: v_deep_images.csv)
     # ---- regeneration of the 10-s cutouts (snapshot_cutout_regen_20261025.sh :29-32, _wb_20261025.sh :28-41): the engines'

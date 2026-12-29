@@ -616,6 +616,31 @@ def test_preflight_fails_on_an_empty_parent_copy():
         and os.path.basename(snap) in r['reason'], (r['status'], r.get('reason', '')[:600])
 
 
+
+def test_preflight_takes_a_catalogue_whose_first_gaussian_is_beyond_the_horizon():
+    """48 of the 456 parent catalogues of 2026-11-10 (e.g. 00h 82 MHz: 5 such rows first, 179 of 8,415 in all) begin with a
+    Gaussian in the corner of the image, which has no RA / Dec (nan). Production's reader leaves those rows out
+    (ops/gate_inputs._read_gaul); the preflight refused the whole pass on them (rehearsal of 2026-12-29). A catalogue without
+    any row of a finite RA / Dec / peak still refuses."""
+    make_world()
+    cat = sorted(glob.glob(f'{T}/cands/master_R075_*.gaul.csv'))[0]
+    lines = open(cat).read().splitlines(True)
+    i = next(k for k, ln in enumerate(lines) if ln.strip() and not ln.startswith('#'))
+    q = lines[i].split(',')
+    for k in (4, 5, 6, 7):
+        q[k] = ' nan'
+    beyond = ','.join(q)
+    with open(cat, 'w') as f:
+        f.writelines(lines[:i] + [beyond, beyond] + lines[i:])
+    cli('--stages', 'preflight', expect=0)
+    with open(cat, 'w') as f:                                # truncated after them: no row left that a reader can use
+        f.writelines(lines[:i] + [beyond, beyond, '   2,   12,    2'])
+    rc, err = cli('--stages', 'preflight', '--fresh', expect=2)
+    r = rec(f'{LABEL}.preflight')
+    assert r['status'] == 'refused' and f'{os.path.basename(cat)}: no row of finite RA / Dec / peak' in r['reason'], \
+        (r['status'], r.get('reason', '')[:600])
+
+
 def test_chain_to_fork_then_union_to_list():
     make_world()
     rc, err = cli(expect=0)                                  # preflight..fork
@@ -628,6 +653,10 @@ def test_chain_to_fork_then_union_to_list():
         bad = [t for t in r['tests'] if not t['passed']]
         assert not bad, (unit, bad[:3])
         assert all(c.get('rc') == 0 for c in r['meta'].get('commands', [])), unit
+    # at most 6 processes read Lustre at once, in the merge's copies and in the fits (production's defaults: 16)
+    mg, ft = (rec(f'{LABEL}.{x}')['meta']['commands'] for x in ('merge', 'fitpos'))
+    assert mg[0]['script'].endswith('p3s3_merge.py') and mg[0]['env']['P3S3_MERGE_COPY_WORKERS'] == '6', mg[0]
+    assert ft[0]['args'][-2:] == ['--nproc', '6'], ft[0]['args']
     # the merge gate ran for real: duplicate + no-ledger rows refused, the rest accepted
     ref = rows(f'{U}/master_catalog_refused.csv')
     reasons = sorted(r['refusal_reason'] for r in ref)
@@ -1929,6 +1958,7 @@ def test_compileall():
 
 ORDER = ['test_help_and_dry_run', 'test_b30_code_identity_gate_refuses_a_stub_root_without_commit',
          'test_preflight_refuses_missing_parent', 'test_preflight_fails_on_an_empty_parent_copy',
+         'test_preflight_takes_a_catalogue_whose_first_gaussian_is_beyond_the_horizon',
          'test_chain_to_fork_then_union_to_list',
          'test_stale_directory_refused_d9', 'test_changed_input_makes_records_stale', 'test_overrides_of_bound_keys_refused',
          'test_harvest_refuses_unharvested_outside_production', 'test_harvest_and_merge_take_the_shared_resolvers_attempt',
