@@ -49,7 +49,7 @@ def test_bind_equals_production():
     g = M.bind()
     want = dict(HYB_U_IN=30.0, HYB_U_OUT=60.0, OWN_BEAM_MAX=1e-4, IDENTITY=1e-5, LARGE_REL=1e-3, STRIATION_IDENTITY=1e-6,
                 STRIATION_SELECTION='/lustre/pipeline/exopipe/phase3/mosaic/Run_FEATHER3_20241218-20251029/tables/selection_20261022.csv',
-                STRIATION_RESTORED='/lustre/gh/main/phase3/lsrecon/striation_restored_20261022',
+                STRIATION_RESTORED='/lustre/gh/main/phase3/lsrecon/striation_hour_numbers_20261229',
                 STRIATION_SCOPES=('59MHz', '64MHz', '69MHz', '73MHz', '78MHz', '82MHz', 'Blue'),
                 COADD_SB='/data07/gh/phase3/coadd_sb', HYB_SMALL_LIMIT=5e-3, RECON_GEN='lsrecon-v3-horizon-grad',
                 PBDIFFUSE_WEIGHTING='R0')

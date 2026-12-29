@@ -42,14 +42,16 @@ class hybrid(_Section):
     STRIATION_SELECTION_MD5 = 'be3db1a94ccd0686ead4939b181043f8'
     #   md5 of STRIATION_SELECTION as archived, read 2026-11-18 (file mtime 2026-11-13 16:39 UTC, 10,828 bytes); PR-4 checks it
     #   against the selection the archived hybrids were built from
-    STRIATION_RESTORED = '/lustre/gh/main/phase3/lsrecon/striation_restored_20261022'
-    #   NL 1110: the striation-restored masters (with MANIFEST.csv), read by the hybrid stage
+    STRIATION_RESTORED = '/lustre/gh/main/phase3/lsrecon/striation_hour_numbers_20261229'
+    #   NL 1110: the striation-restored masters, read by the hybrid stage: for the co-adds of ARCHIVE_MASTERS (lib/hybrid/rescale.py
+    #   striation: the models of striation_restored_20261022 x the co-add's number, with its new dewarp, taken out of the new co-add)
     WIDEBAND_MEMBERS = {'Red': ('18MHz', '23MHz', '27MHz', '32MHz', '36MHz'),
                         'Green': ('41MHz', '46MHz', '50MHz', '55MHz', '59MHz'),
                         'Blue': ('64MHz', '69MHz', '73MHz', '78MHz', '82MHz')}
     #   NL 944-947: the members of each wideband; Full = all 15 subbands (made by the full stage, never by the wideband stage)
-    ARCHIVE_MASTERS = '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000'
-    #   NL 949: the installed Taper masters every unit is built on (read only)
+    ARCHIVE_MASTERS = '/lustre/gh/main/phase3/coadd_hour_numbers_v1-20261229/by_name'
+    #   NL 949: the Taper masters every unit is built on (read only): the co-adds corrected in 2026-12 (lib/masters/coadd_numbers.py), in the
+    #   archive's layout and names (rescale.py names). Production's value: /lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000
     ARCHIVE_HYBRID = '/lustre/pipeline/exopipe/phase3/Coadd/Run_NOTAPER_HYBRID_20261028'
     #   NL 1514: the archived hybrid masters, CLEAN residuals, reconstructions and PB maps (written only by `archive push`)
     WORK_ROOT = '/lustre/gh/main/phase3/lsrecon'

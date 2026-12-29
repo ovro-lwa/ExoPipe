@@ -41,7 +41,7 @@ def test_bind_equals_production():
                 LFSS_DIR='/lustre/gh/main/catalogs/lwa1_lfss', CATALOGS='/lustre/gh/main/phase3/deep_parent_catalogs_union_20261118T0130',
                 LEVEL_LIMITS=(0.5, 1.6), DEC_BANDS=((40, 90), (10, 40), (-10, 10), (-20, -10), (-30, -20)), HYB_SMALL_LIMIT=5e-3,
                 CAVEAT_SCOPES=('64MHz', '69MHz', '73MHz', '78MHz', '82MHz', 'Blue', 'Full'), RECON_GEN='lsrecon-v3-horizon-grad',
-                ARCHIVE_MASTERS='/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000', PRIOR_SCALE_RANGE=(0.5, 2.0),
+                ARCHIVE_MASTERS='/lustre/gh/main/phase3/coadd_hour_numbers_v1-20261229/by_name', PRIOR_SCALE_RANGE=(0.5, 2.0),
                 PRIOR_SCALE_REL=(0.6, 1.7), PRIOR_SCALE_MASTERS=('ivw-mean-v3', 'fluxcorr-v3-20261229'),
                 PRIOR_RMS_FRAC=0.7, COMPACT_TOL=0.10, COMPACT_TOL_LOW=0.20, COMPACT_N_MIN=50, COMPACT_N_SOURCES=200)
     # PRIOR_RMS_FRAC: production has 0.6 (recalibrated 2026-12-27 for the m-mode map at 78 and 82 MHz, recon.test_prior_fit)
