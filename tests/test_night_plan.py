@@ -57,8 +57,8 @@ def axis(subband, channels):
     return (first + (n - 1) / 2) * LCF.RAW_CHANNEL_HZ, np.full(channels, n * LCF.RAW_CHANNEL_HZ)
 
 
-def window(subband, flagged=0.1, finite=True):
-    return {'freq': axis(subband, 48)[0], 'flagged': flagged, 'finite': finite, 'dead': [3]}
+def window(subband, flagged=0.1, finite=True, **kw):
+    return dict({'freq': axis(subband, 48)[0], 'flagged': flagged, 'finite': finite, 'dead': [3], 'lost': False, 'alike': True, 'largest': 0.0}, **kw)
 
 
 class Site:
@@ -73,10 +73,12 @@ class Site:
             for f in ('table.dat', 'table.lock', 'SPECTRAL_WINDOW/table.f0'):
                 with open(os.path.join(self.tables[what], f), 'w') as h:
                     h.write(what + f)
-        self.windows = {'bp': [window('41MHz'), window('50MHz')], 'xy': [window('41MHz', 0.0), window('50MHz', 0.0)]}
+        self.windows = {'bp': [window('41MHz'), window('50MHz')], 'xy': [window('41MHz', 0.0), window('50MHz', 0.0)],
+                        'leakage': [window('41MHz', 0.0, largest=0.05), window('50MHz', 0.0)]}
         self.model_time, self.channels, self.gap_days = 'start', {}, -0.4
         monkeypatch.setattr(NP, 'read_solutions', lambda p: {'model_time': self.model_time if p == self.tables['bp'] else 'start',
-                                                              'windows': self.windows['bp' if p == self.tables['bp'] else 'xy']})
+                                                              'sky_model': {'ModelPolarization': 'beam'} if p == self.tables['bp'] else {},
+                                                              'windows': self.windows['bp' if p == self.tables['bp'] else 'leakage' if p.endswith('.Df') else 'xy']})
         monkeypatch.setattr(NP, 'set_channels', lambda p: self.channels[p.split('/')[-4]])
         monkeypatch.setattr(PU, 'lookup_bad_antennas', self.lookup)
         monkeypatch.setattr(AC, 'read_levels', self.levels)
@@ -359,6 +361,7 @@ def test_the_calibration_record_names_the_table(site):
     plan = NP.load_plan(site.night(), '50MHz')
     bp = plan['tables']['bandpass']
     assert (bp['path'], bp['sha256']) == (site.tables['bp'], NP.table_sha256(site.tables['bp']))
+    assert bp['sky_model'] == {'ModelPolarization': 'beam'}
     assert bp['calibration'] == {'record': path, 'record_sha256': NP._file_sha256(path), 'holds_from': '2026-10-28T00:41:16Z',
                                  'holds_to': '2026-10-28T20:00:00Z', 'kind': 'night', 'run': 'calibration_2026-10-28_21h.B', 'commit': '6314d46', 'status': 'partly_filled', 'filled_fraction': 0.0161, 'reason': 'best run'}
     assert 'calibration' not in plan['tables']['xy']
@@ -379,7 +382,7 @@ RECORD_REFUSED = {
     'no time': (_set(valid_from=None), 'cannot be used: TypeError'),
     'other table': (_set(sha256='a' * 64), 'is not the recorded one: sha256'),
     'other time': (_set(model_time='middle'), 'is not the recorded one: model_time'),
-    'other format': (_set(format=2), 'format 2, not 1'),
+    'unknown format': (_set(format=3), 'format 3, not one of (1, 2)'),
     'no commit': (lambda r: r.pop('commit'), "KeyError: 'commit'"),
     'no status': (lambda r: r['subbands'][0].update(status=''), "nothing given for ['status']"),
     'time not a time': (_set(valid_to='tomorrow'), 'cannot be used: ValueError')}
@@ -408,6 +411,154 @@ def test_the_sets_outside_the_table_s_time_are_left_out(site, channels):
     got = site.plan(subbands=['41MHz'], cal_record=rec, run='Run_fewer')['41MHz']
     assert got['status'] == ('planned' if channels == 48 else 'refused'), got
     assert channels == 48 or 'more than 40% of the sets are missing' in got['reason'] and 'outside the time of the bandpass table' in got['reason']
+
+
+def with_pair(site, curve='array-frame-2', name='pair', leak='', **kw):
+    """A change that makes a record one of format 2 with an X-Y phase and a leakage table, which it writes; the curve is a usable one"""
+    site.mp.setattr(NP.engine_settings, 'XY_CURVES', {'array-frame-2': ('d' * 64, 'c' * 64)})
+    new = {'format': 2, 'xy_curve': curve, 'xy_curve_sha256': 'c' * 64, 'leakage_not_corrected': ['50MHz'], 'xy_reason': ''}
+    for k, end in (('xy', 'Xf'), ('leakage', 'Df')):
+        path = os.path.join(os.path.dirname(site.tables['bp']), f'bp.tab.{name}{leak}.{end}')
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, 'table.dat'), 'w') as f:
+            f.write(name + end + (leak if k == 'leakage' else ''))
+        new.update({f'{k}_table': path, f'{k}_sha256': NP.table_sha256(path)})
+    return _set(**dict(new, **kw))
+
+
+NO_PAIR = dict({k: None for k in NP.XY_KEYS}, format=2, leakage_not_corrected=[], xy_reason='no curve for this night')
+
+
+def test_the_record_s_x_y_and_leakage_tables_replace_the_fixed_one(site):
+    site.mp.setattr(NP.engine_settings, 'XY_CURVE_TABLES', True)
+    for sb in ('41MHz', '50MHz'):
+        site.sets(sb, 358)
+    change = with_pair(site)
+    got = site.plan(cal_record=site.record(change))
+    assert [r['status'] for r in got.values()] == ['planned'] * 2, got
+    for sb, corrected in (('41MHz', True), ('50MHz', False)):
+        plan = NP.load_plan(site.night(), sb)
+        folder = os.path.dirname(site.tables['bp'])
+        assert {k: t['path'] for k, t in plan['tables'].items()} == {'bandpass': site.tables['bp'], 'xy': folder + '/bp.tab.pair.Xf', 'leakage': folder + '/bp.tab.pair.Df'}
+        assert json.load(open(site.night()))['xy_calibration'] == {'curve': 'array-frame-2', 'reason': None, 'switched_on': True}
+        assert plan['xy_calibration'] == {'curve': 'array-frame-2', 'curve_sha256': 'c' * 64, 'reason': None, 'leakage_corrected': corrected}
+        NP.check_inputs(plan)
+    with open(folder + '/bp.tab.pair.Df/table.dat', 'a') as f:
+        f.write('x')
+    with pytest.raises(SubbandRefusal, match='pair.Df changed after the plan'):
+        NP.check_inputs(plan)
+
+
+@pytest.mark.parametrize('on, pair, reason', [(False, True, 'not switched on'), (True, False, 'no curve for this night'),
+                                              (False, False, 'no curve for this night'), (True, None, 'the record names none')])
+def test_the_fixed_x_y_table_is_named_as_such(site, on, pair, reason):
+    site.mp.setattr(NP.engine_settings, 'XY_CURVE_TABLES', on)
+    site.sets('41MHz', 358)
+    change = with_pair(site) if pair is True else _set(**NO_PAIR) if pair is False else (lambda r: None)
+    got = site.plan(subbands=['41MHz'], cal_record=site.record(change))
+    assert got['41MHz']['status'] == 'planned', got
+    plan = NP.load_plan(site.night(), '41MHz')
+    assert set(plan['tables']) == {'bandpass', 'xy'} and plan['tables']['xy']['path'] == site.tables['xy']
+    assert plan['xy_calibration'] == {'curve': 'fixed', 'curve_sha256': None, 'reason': reason, 'leakage_corrected': False}
+    assert json.load(open(site.night()))['xy_calibration'] == {'curve': 'fixed', 'reason': reason, 'switched_on': on}
+    NP.check_inputs(plan)
+
+
+PAIR_REFUSED = {
+    'one table without the other': (dict(leakage_table=None), "nothing given for ['leakage_table']"),
+    'no name of the curve': (dict(xy_curve=''), "nothing given for ['xy_curve']"),
+    'a curve that is not to be used': (dict(xy_curve='array-frame-1'), 'curve array-frame-1 with sha256 ccc'),
+    'the fixed table by name': (dict(xy_curve='fixed'), 'curve fixed with sha256 ccc'),
+    'another curve of the same name': (dict(xy_curve_sha256='e' * 64), 'curve array-frame-2 with sha256 eee'),
+    'no list of the subbands not corrected': (dict(leakage_not_corrected=None), 'leakage_not_corrected is None'),
+    'leakage table of another pair': (dict(leakage_table='/x/other.Df'), 'is not the leakage table of'),
+    'made for another bandpass table': (dict(xy_table='/x/other.B.1.Xf', leakage_table='/x/other.B.1.Df'), 'was not made for the bandpass table'),
+    'a subband the record does not have': (dict(leakage_not_corrected=['13']), "leakage_not_corrected is ['13'], not a list of subbands of the record"),
+    'other X-Y table': (dict(xy_sha256='a' * 64), 'xy table'),
+    'other leakage table': (dict(leakage_sha256='a' * 64), 'leakage table')}
+
+
+@pytest.mark.parametrize('case', sorted(PAIR_REFUSED))
+def test_a_pair_that_does_not_fit_refuses_the_hour(site, case):
+    site.mp.setattr(NP.engine_settings, 'XY_CURVE_TABLES', True)
+    change, said = PAIR_REFUSED[case]
+    site.sets('41MHz', 358)
+    got = site.plan(subbands=['41MHz'], cal_record=site.record(with_pair(site, **change)))
+    assert got['41MHz']['status'] == 'refused' and said in got['41MHz']['reason'], got
+
+
+BAD_WINDOW = {                                                   # of the pair's X-Y phase and of its leakage table at 41 MHz
+    'flagged': (dict(flagged=1.0), 'is flagged'), 'not a number': (dict(finite=False), 'is not a number'),
+    'absent': (None, 'has 0 spectral windows'), 'an antenna lost': (dict(lost=True), 'an antenna has no solution in one polarization'),
+    'too short': (dict(freq=axis('41MHz', 48)[0][:40]), 'does not reach over the whole subband')}
+
+
+@pytest.mark.parametrize('table, case', [(t, c) for t in ('xy', 'leakage') for c in sorted(BAD_WINDOW)] + [('leakage', 'antennas differ')])
+def test_a_subband_whose_pair_is_unusable_is_refused_not_given_the_fixed_table(site, table, case):
+    site.mp.setattr(NP.engine_settings, 'XY_CURVE_TABLES', True)
+    for sb in ('41MHz', '50MHz'):
+        site.sets(sb, 358)
+    change, said = BAD_WINDOW.get(case) or (dict(alike=False), 'the antennas differ')
+    site.windows[table] = ([] if change is None else [dict(window('41MHz', 0.0), **change)]) + [window('50MHz', 0.0)]
+    got = site.plan(cal_record=site.record(with_pair(site)))
+    assert (got['41MHz']['status'], got['50MHz']['status']) == ('refused', 'planned') and said in got['41MHz']['reason'], got
+    assert ('bp.tab.pair.Xf' if table == 'xy' else 'bp.tab.pair.Df') in got['41MHz']['reason'], got
+
+
+@pytest.mark.parametrize('on', [True, False])
+def test_a_record_of_format_2_without_the_pair_s_names_is_no_record_without_a_pair(site, on):
+    site.mp.setattr(NP.engine_settings, 'XY_CURVE_TABLES', on)
+    site.sets('41MHz', 358)
+    got = site.plan(subbands=['41MHz'], cal_record=site.record(_set(format=2)))['41MHz']
+    assert (got['status'], 'the record has no' in got.get('reason', '')) == (('refused', True) if on else ('planned', False)), got
+
+
+def test_a_leakage_that_the_record_calls_not_corrected_is_zero(site):
+    site.mp.setattr(NP.engine_settings, 'XY_CURVE_TABLES', True)
+    site.sets('50MHz', 358)
+    site.windows['leakage'][1]['largest'] = 1e-3
+    got = site.plan(subbands=['50MHz'], cal_record=site.record(with_pair(site)))
+    assert got['50MHz']['status'] == 'refused' and 'is not zero, though the calibration record' in got['50MHz']['reason'], got
+
+
+@pytest.mark.parametrize('started_with, now', [(False, True), (True, False)])
+def test_an_hour_keeps_the_choice_it_started_with(site, started_with, now):
+    """The front end hands it over (--xy_from), whatever the switch says when an hour is planned again"""
+    site.mp.setattr(NP.engine_settings, 'XY_CURVE_TABLES', now)
+    site.sets('41MHz', 358)
+    site.plan(subbands=['41MHz'], cal_record=site.record(with_pair(site)), use_pair=started_with)
+    assert NP.load_plan(site.night(), '41MHz')['xy_calibration']['curve'] == ('array-frame-2' if started_with else 'fixed')
+
+
+def test_a_later_record_with_half_a_pair_does_not_stop_a_started_hour(site):
+    site.sets('41MHz', 358)
+    site.plan(subbands=['41MHz'], cal_record=site.record(with_pair(site)))
+    site.record(with_pair(site, leakage_table=None), '_2')
+    NP.check_inputs(NP.load_plan(site.night(), '41MHz'))
+
+
+def test_a_plan_of_another_version_is_refused(site):
+    site.sets('41MHz', 358)
+    site.mp.setattr(NP, 'PLAN_VERSION', 1)
+    site.plan(subbands=['41MHz'])
+    site.mp.undo()
+    with pytest.raises(SubbandRefusal, match='is a plan of version 1, this code reads version 2'):
+        NP.load_plan(site.night(), '41MHz')
+
+
+@pytest.mark.parametrize('later', ['another pair', 'no pair'])
+def test_a_later_record_with_other_x_y_tables_changes_nothing_for_the_hour(site, later):
+    """As with another bandpass table: the subbands of an hour keep the tables of the record that it started with"""
+    site.mp.setattr(NP.engine_settings, 'XY_CURVE_TABLES', True)
+    for sb in ('41MHz', '50MHz'):
+        site.sets(sb, 358)
+    first = site.record(with_pair(site))
+    site.plan(subbands=['41MHz'], cal_record=first)
+    site.record(with_pair(site, name='other') if later == 'another pair' else _set(**NO_PAIR), '_2')
+    NP.check_inputs(NP.load_plan(site.night(), '41MHz'))
+    site.plan(subbands=['50MHz'], cal_record=first, run='Run_late')
+    plan = NP.load_plan(site.night('Run_late'), '50MHz')
+    assert plan['xy_calibration']['curve'] == 'array-frame-2' and plan['tables']['xy']['path'].endswith('bp.tab.pair.Xf'), plan['tables']
 
 
 @pytest.mark.parametrize('change, status, said', [
@@ -571,12 +722,25 @@ def test_the_real_readers(tmp_path):
                 t.putcell(c, r, v)
     spw(cal + '/SPECTRAL_WINDOW', [f41, f50])
     rec = NP.read_solutions(cal)
-    assert rec['model_time'] == 'start' and [(round(w['flagged'], 3), w['finite'], w['dead']) for w in rec['windows']] == [
+    assert rec['model_time'] == 'start' and rec['sky_model'] == {} and [(round(w['flagged'], 3), w['finite'], w['dead']) for w in rec['windows']] == [
         (0.333, True, [1]), (0.0, False, [])]
+    assert [(w['lost'], w['alike'], w['largest']) for w in rec['windows'][:1]] == [(True, False, 1.0)]
+    with table(cal, ack=False, readonly=False) as t:                     # one polarization flagged; then all antennas alike
+        fl, g = np.zeros((48, 2), bool), np.full((48, 2), 0.5j)
+        fl[:, 1], g[:, 1] = True, 9.0
+        for r in range(3):
+            t.putcell('FLAG', r, fl)
+            t.putcell('CPARAM', r, g)
+    w = NP.read_solutions(cal)['windows'][0]
+    assert (w['dead'], w['lost'], w['alike'], w['largest']) == ([], True, True, 0.5)
     assert np.array_equal(rec['windows'][1]['freq'], f50)
     before = NP.table_sha256(cal)
     with table(cal, ack=False, readonly=False) as t:
         t.putkeyword('ModelTime', 'middle')
+        t.putkeyword('ModelPolarization', 'beam')
+        t.putkeyword('ModelQ', np.zeros(3))
+        t.putkeyword('ModelShape', 'resolved')
+    assert NP.read_solutions(cal)['sky_model'] == {'ModelPolarization': 'beam', 'ModelShape': 'resolved'}
     assert NP.read_solutions(cal)['model_time'] == 'middle' and NP.table_sha256(cal) != before
     ms = str(tmp_path / '20261028_062640_41MHz.ms')
     with table(ms, maketabdesc([makescacoldesc('TIME', 0.0)]), nrow=1, ack=False):

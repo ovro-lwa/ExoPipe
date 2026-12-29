@@ -42,6 +42,17 @@ V_EXCLUDE_APPLIED = False
 SKY_MAPS = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'
 SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
 
+# The X-Y phase and leakage tables that a calibration record of format 2 names (one pair per bandpass table, from a measured
+# curve). True only when the pinned engine applies cal.leakage and Gregg has signed off the calibration; until then every plan
+# takes the fixed X-Y table, whatever the record names. Every image says which it was (header card XYCURVE): Stokes V images of
+# different curves do not belong in one co-add, nor a night of one on a co-add of another.
+XY_CURVE_TABLES = False
+XY_CURVES = {'array-frame-2': (  # usable curves: name, sha256 of its files. The calibration uses each file for its own nights only
+    '9f1d1aa75aea1369cfeffe2893b56cb960df0bbb1887bc3d3350ea818944017a',          # from 2026-11-28 on
+    '76fc775f910431575743d96deacd1595420c5664ce790bd35c1e676873db8c00')}         # 2023-11-21 to 2026-11-18
+XY_CURVE_FILE = None             # the file, for the program that makes the pairs; needed when the switch is on
+FIXED_XY = 'fixed'               # XYCURVE of images made with the fixed X-Y table; an image without the card counts as this, too
+
 # The Sun limits of a set's start (production's Phase 1: ORCA orca/utils/sun_cut.py) are in exopipe/common/sun_limits.py, for
 # Phase 3 too.
 

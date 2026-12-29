@@ -221,6 +221,14 @@ def records(night):
     return [p['record'] for p in night_plan.night_parts(first)]
 
 
+def xy_curve():
+    """The option of table_choice with which its records name X-Y phase and leakage tables, too; [] while they are not used."""
+    from exopipe.phase1 import engine_settings as es
+    if es.XY_CURVE_TABLES and not es.XY_CURVE_FILE:
+        raise ValueError('engine_settings.XY_CURVE_TABLES is on without an XY_CURVE_FILE')
+    return ['--xy-curve', es.XY_CURVE_FILE] if es.XY_CURVE_TABLES else []
+
+
 def choose(ps, st, now):
     """The choice of the nights' tables, where it is due: after the runs by night, which come first in it; if that gives every part of
     the night the table of a run by night, no run by day can change it. Else after all runs of the schedule."""
@@ -240,7 +248,7 @@ def choose(ps, st, now):
                 return
             os.makedirs(_front().CAL_RECORDS, exist_ok=True)
             said = program('-m', 'ovro_fastcal.table_choice', night, '--results', os.path.join(_front().CAL_ROOT, 'results'),
-                           '--write', _front().CAL_RECORDS)
+                           '--write', _front().CAL_RECORDS, *xy_curve())
             for line in said.splitlines():
                 ps.out('  ' + line)
             if not own <= ended and any(r['kind'] != 'night' for r in records(night)):

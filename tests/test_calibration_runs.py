@@ -755,3 +755,16 @@ def test_the_driver_starts_this_step():
     from exopipe.phase3.config import CFG
     assert CFG.front.CAL_PROGRAM == ('exopipe/phase1/calibration_step.py',) and os.path.exists(os.path.join(REPO, CFG.front.CAL_PROGRAM[0]))
     assert (CFG.front.CAL_ROOT, CFG.front.CAL_CODE, CFG.front.CAL_BEAMFORMER) == ('', '', '')         # switched off
+
+
+def test_the_records_name_the_pair_of_the_curve_when_it_is_used(monkeypatch):
+    from exopipe.phase1 import engine_settings as ES
+    from exopipe.phase3.core import calibrations
+    assert calibrations.xy_curve() == [] and not ES.XY_CURVE_TABLES
+    monkeypatch.setattr(ES, 'XY_CURVE_FILE', '/c/curve.npz')
+    assert calibrations.xy_curve() == []
+    monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
+    assert calibrations.xy_curve() == ['--xy-curve', '/c/curve.npz']
+    monkeypatch.setattr(ES, 'XY_CURVE_FILE', None)
+    with pytest.raises(ValueError, match='without an XY_CURVE_FILE'):
+        calibrations.xy_curve()
