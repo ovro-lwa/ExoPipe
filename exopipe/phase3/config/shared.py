@@ -320,6 +320,9 @@ class paths(_Section):
         'catalog:deep:rejudge': (DEEP_WORK, DEEP_WRITER_LOCK),
         # its forced photometry, the same two. Its check: the trial of 2026-12-29 on LST 10h: exit 0 in 79 s
         'forced:deep:rejudge': (DEEP_WORK, DEEP_WRITER_LOCK),
+        # the catalog stages that read the forced fluxes, the same two. Its check: the trial of 2026-12-29 on LST 10h: exit 0
+        # in 39 s
+        'catalog:deep:union': (DEEP_WORK, DEEP_WRITER_LOCK),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
@@ -393,7 +396,7 @@ class paths(_Section):
     #                           name), /fast/gh/main/phase3/Run_P3S5 (moved into W), V, its writer lock
     #                           /fast/gh/main/phase3/.Run_P3S5.versions.writer.lock                      ENTERED 2026-12-29
     #   'catalog:deep:rejudge', 'forced:deep:rejudge', 'catalog:deep:union'
-    #                           W (--out) + its writer lock                                          enter after their check
+    #                           W (--out) + its writer lock                                               ENTERED 2026-12-29
     #   'pages:deep:rebuild'    /data07/gh/phase3/transients (--out: _records/pages, the lease) + W + its writer lock
     #                                                                                                 enters after its check
     #   'serve:deep:switch'     /data07/gh/phase3/transients (--out: _records/serve, the pointer; review_hub), V (W, the
