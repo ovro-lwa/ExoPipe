@@ -335,7 +335,9 @@ PERHOUR_BACKFILLS = {'masters:deep:build-stats': ('masters', ('--tier', 'deep', 
 # counts of what the build removes go to Gregg between its two commands, so `serve --tier sublst`, which builds and
 # switches in one go, is no form of the key.
 BACKFILL_MORE_FORMS = {'serve:sublst:replace': (('--tier', 'sublst', '--stages',
-                                                 'carry,swap,page-index,start,hub,verify,retire'),)}
+                                                 'carry,swap,page-index,start,hub,verify,retire'),
+                                                # after a refusal of views or test: on the finished build (sublst_build.require_build)
+                                                ('--tier', 'sublst', '--stages', 'views,test'))}
 BACKFILL_FREE_ARGS = PERHOUR_FREE_ARGS + ('cells', 'lsts', 'scopes', 'exclude_cells', 'stokes')
 # Unit-selection arguments that stay part of a backfill's form (never free for that key). A sub-LST page run placed
 # under production replaces the served run of every set whole, so `--stokes I` (the I sets only) would serve an hour

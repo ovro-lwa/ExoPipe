@@ -92,6 +92,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from exopipe.phase3.core import placement
@@ -1827,6 +1828,20 @@ def coalesced(args, run, plan, stages, body):
     return None
 
 
+def require_build(run, plan):
+    """`--stages views,test` on the build of an earlier invocation, after a refusal of one of the two (a new build draws
+    thousands of figures again: 1.7 h on 2026-12-29). G28: the build's record is done and every input it names is
+    unchanged; and the build directory is the one that record made: floor.json, written at the end of a build, is of that
+    run (a later build that was killed leaves none, or a later one, and no record). Refuses otherwise."""
+    from exopipe.phase3.lib.catalog import floor_record
+    rec = flow.require_done(run, f'sublst_{plan.run_name}_build', 'the sub-LST build')
+    p = os.path.join(build_dir(plan), floor_record.FLOOR_JSON)
+    t = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(os.path.getmtime(p))) if os.path.exists(p) else None
+    if t is None or not rec['started'] <= t <= rec['finished']:
+        raise Refusal(f'G28 inputs current: {p} is {"absent" if t is None else "of " + t}, and the recorded build ran from '
+                      f'{rec["started"]} to {rec["finished"]}: the build directory is not the one it made - run the build again')
+
+
 def build_and_serve(args, run, plan, stages):
     S = _CFG().serve
     state = flow.new_state()
@@ -1844,6 +1859,8 @@ def build_and_serve(args, run, plan, stages):
         if 'build' in stages:
             if flow.halts(build_stage(run, plan), 'build', need_done=True):
                 return
+        elif 'views' in stages:
+            require_build(run, plan)
         if 'views' in stages:
             if flow.halts(views_stage(run, plan, state), 'views', need_done=True):
                 return

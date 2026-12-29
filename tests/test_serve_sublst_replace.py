@@ -112,6 +112,7 @@ def refusal(fn, *a, **kw):
 
 BUILD, SWITCH = (['serve', '--tier', 'sublst', '--stages', s] for s in (
     'build,views,test', 'carry,swap,page-index,start,hub,verify,retire'))
+VIEWS = ['serve', '--tier', 'sublst', '--stages', 'views,test']          # after a refusal of one of them, on the finished build
 BACK = ['serve', '--tier', 'sublst', '--switch-to', '20261223T000000Z-adopted']
 BACK_KEY = 'serve:sublst:switch-to'
 
@@ -124,7 +125,7 @@ def test_the_key_is_the_two_commands_and_the_way_back_its_own():
     cmds = [x.split()[1:] for x in step.splitlines() if x.startswith('    X3 serve ')]
     assert cmds == [BUILD, SWITCH + ['--dry-run'], SWITCH], cmds
     plain = ['serve', '--tier', 'sublst']
-    for base, key in ((BUILD, KEY), (SWITCH, KEY), (BACK, BACK_KEY)):
+    for base, key in ((BUILD, KEY), (VIEWS, KEY), (SWITCH, KEY), (BACK, BACK_KEY)):
         for extra in ([], ['--dry-run'], ['--cores', 'none']):
             assert keys_of(base + extra) == (key, None), (base, extra)
         for extra in (['--lsts', '10h'], ['--stokes', 'I'], ['--from', 'views'], ['--until', 'start'], ['--no-hub'],
@@ -134,6 +135,7 @@ def test_the_key_is_the_two_commands_and_the_way_back_its_own():
                       ['--set', 'runner.POLL_S=5'], ['--ruling-for', 'search_sublst.SIZE_RULE=x']):
             assert keys_of(base + extra)[0] is None, (base, extra)
     for argv in (plain, plain + ['--dry-run'], plain + ['--stages', 'build'], plain + ['--stages', 'carry,swap,start'],
+                 plain + ['--stages', 'views'], plain + ['--stages', 'test'], plain + ['--stages', 'build,views'],
                  plain + ['--stages', 'build,views,test,carry,swap,page-index,start,hub,verify'],
                  SWITCH + ['--switch-to', '20261223T000000Z']):
         assert keys_of(argv)[0] is None, argv
@@ -157,6 +159,56 @@ def test_the_key_is_the_two_commands_and_the_way_back_its_own():
 
 
 # ---- the roots -------------------------------------------------------------------------------------------------------
+
+def test_views_alone_stand_on_the_finished_build():
+    """`--stages views,test` (2026-12-29): the build's record is done, its inputs are as it read them, and the build directory is
+    the one it made; any other state refuses before the views stage. The whole command never asks."""
+    from exopipe.phase3.core.record import Run
+    with tempfile.TemporaryDirectory() as d:
+        plan = prod_plan(root=d, lsts=['10h'])
+        B, inp = SB.build_dir(plan), os.path.join(d, 'master_catalog.csv')
+        fj, name = os.path.join(B, '_records', 'floor.json'), f'sublst_{plan.run_name}_build'
+        run = Run('serve', ['test'], d, CFG, config_sections=None)
+
+        def build(refuse=False):
+            """What build_stage leaves: the directory, floor.json as its last file, the record."""
+            open(inp, 'w').write('cand_id\n')
+            shutil.rmtree(B, ignore_errors=True)
+            with run.unit(name, stage='build', tier='sublst') as u:
+                u.add_input(inp)
+                os.makedirs(os.path.dirname(fj))
+                open(fj, 'w').write('{}')
+                u.add_output(fj, 'any', test=False)
+                if refuse:
+                    u.refuse('G9 localization figures: 1 failed')
+
+        look = lambda: refusal(SB.require_build, run, plan)                                                      # noqa: E731
+        assert 'needs the record ' + name in look()
+        build()
+        assert look() is None, look()
+        open(inp, 'a').write('one row more\n')
+        assert f'{inp} changed since' in look()
+        build()
+        os.remove(fj)                                       # a later build was killed: B begun anew, the record still the old one
+        assert 'is absent' in look() and 'not the one it made' in look()
+        build()
+        t = os.path.getmtime(fj)
+        for dt in (3600, -3600):                            # killed after floor.json, before its record; an earlier directory
+            os.utime(fj, (t + dt, t + dt))
+            assert 'not the one it made' in look(), dt
+        build(refuse=True)
+        assert 'has status refused' in look()
+
+        def stop(what):
+            def f(*a, **k):
+                raise Refusal(what)
+            return f
+        with patched((SB, 'build_lock', lambda p: contextlib.nullcontext()), (SB, 'recover_placed', lambda p: None),
+                     (SB, 'catchup_stage', lambda r, p: None), (SB, 'require_build', stop('asked')), (SB.flow, 'halts', lambda *a, **k: False),
+                     (SB, 'build_stage', stop('built')), (SB, 'views_stage', stop('views'))):
+            for stages, why in ((['views', 'test'], 'asked'), (['build', 'views', 'test'], 'built')):
+                assert refusal(SB.build_and_serve, None, run, plan, stages) == why, stages
+
 
 def mapped(R):
     """The committed production paths the key names, moved under a temporary production root R: the transients root,

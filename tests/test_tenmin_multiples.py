@@ -18,6 +18,7 @@ the time axis - adjacent LST blocks or different nights and everything in betwee
 Run: python3 tests/test_tenmin_multiples.py [test names], or pytest. Standard library; scratch under tempfile.gettempdir()."""
 import contextlib
 import csv
+import glob
 import os
 import shutil
 import sys
@@ -307,7 +308,10 @@ def views_of(B, parity):
 def test_the_views_stage():
     with tree() as B:
         SB.recount(B, Unit())
+        queue = lambda: [open(p).read() for p in sorted(glob.glob(f'{B}/judgements/queue_p3s3_*.txt'))]             # noqa: E731
         assert views_of(B, False)[0] == ['JA', 'JC']
+        once = queue()
+        assert views_of(B, False)[0] == ['JA', 'JC'] and queue() == once and len(once) > 2, 'the stage again (--stages views,test)'
     with tree() as B:
         assert views_of(B, True)[0] == ['JD'], 'a parity build: production\'s sections'
 
