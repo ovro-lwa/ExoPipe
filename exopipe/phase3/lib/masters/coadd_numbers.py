@@ -180,14 +180,21 @@ def _bright_ratio(new, old, h):
     return b[k] / a[k]
 
 
+def _dewarp_cards(h):
+    """The cards that identify the master dewarp in an image: reference, anchors, scatter, date (MDWSTAT only says it was tried)."""
+    return {k: h[k] for k in h if k.startswith('MDW') and k != 'MDWSTAT'}
+
+
 def new_subband(src, dst, lst, band, numbers, version, leakage, leak_version, stokes='IV'):
     """The plain images of one subband cell; returns the files written."""
     cell, images = f'{lst}_{band}', {}
     n, e = numbers[(lst, band)]
     if stokes == 'V':
         have, _e, h = _number_of(dst, cell, band, version)
-        if abs(have / n - 1) > 1e-5 or bool(h.get('MDWARP')) != bool(fits.getheader(f'{src}/{cell}/{DONE}/{V_PARENT}_{band}.fits').get('MDWARP')):
-            raise RuntimeError(f'{cell}: its Stokes I images have another number ({have}) or a dewarp of their own; REFUSING')
+        if abs(have / n - 1) > 1e-5:
+            raise RuntimeError(f'{cell}: its Stokes I images have another number ({have}); REFUSING')
+        if _dewarp_cards(h) != _dewarp_cards(fits.getheader(f'{src}/{cell}/{DONE}/{V_PARENT}_{band}.fits')):
+            raise RuntimeError(f'{cell}: its Stokes I images have a dewarp of their own, not that of the installed ones; REFUSING')
     for v in IMAGES[stokes]:
         hdr, old = _read(f'{src}/{cell}/{DONE}/{v}_{band}.fits')
         d = old

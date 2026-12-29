@@ -115,7 +115,7 @@ def main():
     grid = {'Red': (201, 0.55), 'Green': (241, 0.46), 'Blue': (301, 0.37)}
     for band, (n, cd) in grid.items():
         for s in cfg.SUBBAND_BANDS[band]:
-            cell(s, n, cd, 1.0)
+            cell(s, n, cd, 1.0, {'MDWARP': True, 'MDWNANC': 700, 'MDWDATE': '2026-10-04T00:00:00Z'} if s == '36MHz' else None)
         cell(band, n, cd, 0.97, {'MDWARP': True, 'MDWNANC': 800} if band == 'Red' else None)
     cell('Full', *grid['Blue'], 1.0)
 
@@ -218,7 +218,18 @@ def main():
     fits.setval(f32, 'MDWARP', value=True)
     check('T8 V of a cell dewarped since', refuses(lambda: make(two, '32MHz', more=('--stokes', 'V')), 'dewarp'))
     shutil.copyfile(f'{TMP}/keep', f32)
-    make(two, *cells, more=('--stokes', 'V'))
+    f36 = where(f'{C.V_PARENT}_36MHz.fits', two, C.I_ONLY)
+    shutil.copyfile(f36, f'{TMP}/keep')
+    fits.setval(f36, 'MDWDATE', value='2026-12-29T00:00:00Z')
+    check('T8 V of a cell whose dewarp was replaced', refuses(lambda: make(two, '36MHz', more=('--stokes', 'V')), 'dewarp of their own'))
+    shutil.copyfile(f'{TMP}/keep', f36)
+    make(two, *cells[:-1], more=('--stokes', 'V'))
+    fred = where(f'{C.V_PARENT}_Red.fits', two, C.I_ONLY)
+    shutil.copyfile(fred, f'{TMP}/keep')
+    fits.setval(fred, 'MDWARP', value=True)
+    check('T8 V of a wideband dewarped since', refuses(lambda: make(two, 'Red', more=('--stokes', 'V')), 'dewarp of their own'))
+    shutil.copyfile(f'{TMP}/keep', fred)
+    make(two, 'Red', more=('--stokes', 'V'))
     check('T8 V added: I files untouched, V = that of the full run', all(m == md5(where(n, two, C.DONE)) for n, m in sums.items())
           and all(sorted(os.listdir(f'{two}/{LST}_{s}')) == [C.DONE] and np.array_equal(pix(two, s, C.V_IMAGE)[1], pix(dst, s, C.V_IMAGE)[1], equal_nan=True)
                   and all(pix(two, s, C.V_IMAGE)[0][k] == pix(dst, s, C.V_IMAGE)[0][k] for k in (C.CARD, C.CARD_ERR, C.CARD_VER, 'THERMNOI', 'IMGRMS', 'FLUXVER')) for s in cells))
