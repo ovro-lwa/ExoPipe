@@ -20,6 +20,8 @@ import os
 import sys
 import tempfile
 import textwrap
+import time
+import types
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -140,6 +142,8 @@ def test_function():
     w = words(EDGE)
     check("an hour partly outside: 'refuse' refuses it under the rule's own name, 'admit' admits it", ', a part of the hour above' in w
           and SL.rule(w) == SL.RULE_HOUR != SL.RULE and words(EDGE, 'admit') == '', w)
+    w = words(('02:25:00', '03:24:20'))
+    check('... also when only its first three minutes are outside, in the evening', ', a part of the hour above' in w and SL.rule(w) == SL.RULE_HOUR, w)
     w = words(('14:00:00', '14:10:00'))
     check('a 10-minute window partly outside: refused under both answers (it is stacked again without those images)',
           ', a part of the window above' in w and words(('14:00:00', '14:10:00'), 'admit') == w and SL.rule(w) == SL.RULE, w)
@@ -202,6 +206,16 @@ def test_masters(tmp):
     with open(bad, 'w') as f:
         f.write('x')
     check('Masters: an image without readable times is never admitted', 'the Sun limits cannot be applied, REFUSING' in raises(RuntimeError, AD.sun_refusal, bad))
+    # a night to add to an installed cell; every other rule of admission passes here
+    from exopipe.phase3.lib.masters import deep_stages
+    days = dict(dark='2025-02-01', edge='2025-02-02', late='2025-02-03')
+    with setting(AD, build_record=lambda c: None, build_time=lambda c: ('w', 0.0), seen_nights=lambda c: {}, admitted_nights=lambda c: set(),
+                 science_dirs_before=lambda *a, **k: []), setting(deep_stages, _freq=lambda s: s), \
+            setting(coadd, wideband_admission_findings=lambda *a: []), setting(CFG.paths, PHASE2_ROOT=tmp):
+        take, why = AD.nights_to_admit('14h', '55MHz', '/x', [(d, f'/x/{d}', im[k]) for k, d in days.items()],
+                                       types.SimpleNamespace(is_excluded=lambda *a: False), coadd)
+    check('a night added to an installed cell: the one within the limits, the others with their words', [t[0] for t in take] == [days['dark']]
+          and why == {days['edge']: words(EDGE), days['late']: words(LATE)}, (take, why))
     # the co-add's final stage: its block, run from its source with the night's names
     with open(coadd.__file__) as f:
         src = f.read()
@@ -260,6 +274,18 @@ def test_stacks():
           and 'night_verdict' in why and why.startswith('14h_2025-01-10 55MHz: '), why)
     none = want & (np.arange(len(want)) % 2 == 0)
     check('... what the stacker\'s rule refuses stays refused', (TS.dark_frames(mids, none, 'x') == none).all())
+    # the plan of the stacks counts through it: its lines, run from their source on the images' times
+    with open(TS.__file__) as f:
+        src = f.read()
+    a = src.index('        dark = np.array([night_verdict(')
+    block = textwrap.dedent(src[a:src.index('\n\n', a)]).replace('return ', 'n = ')
+    ns = dict(vars(TS), np=np, _time=time, tk=list(mids), ts=list(mids), lst='14h', night=DAY, sb='55MHz', c='14h_2025-01-10', blank=want & False,
+              beam_bad=want & False, night_verdict=lambda *a: '')
+    why = raises(Refusal, exec, block, ns)
+    check('... the plan of the stacks asks it', 'night_verdict' in why and why.startswith('14h_2025-01-10 55MHz: '), why)
+    late = {time.strftime('%Y%m%d_%H%M%S', time.gmtime(int(m))) for m in mids[~want][1:]}         # (one image: Phase 1's own margin)
+    exec(block, dict(ns, night_verdict=lambda t, *a: 'late' if t in late else ''), out := {})
+    check('... and counts the images within the limits', out.get('n') == (int(want.sum()), len(want)), out)
 
 
 def snapshot_search(path, audit, name):
