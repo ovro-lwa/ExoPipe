@@ -8,6 +8,8 @@ T2 with a new dewarp the stacks are resampled with the field that the new Master
 T3 refused, and nothing left under the cell's name: another number, a Master without the number's card, another field, other nights in the
    residual stack, a failed rebuild test, a cell that is there already.
 T4 a residual stack that the kept run refused: its recorded refusal is written for master.stack_refused; without a recorded reason refused.
+T6 the read-back test of the split beam correction (tests.pbcorr_split) divides by the smearing only where the beam map holds it: a corrected image
+   made with a map of either kind passes, and fails when it was made for the other kind.
 T5 names: every image under its product name; an image without one is refused.
 """
 import json
@@ -157,6 +159,37 @@ def test_names():
     assert sorted(os.listdir(f'{out}/n/08h/{BAND}')) == sorted(['master_R075.fits', 'master_R0.fits', 'taper_R075.fits', 'taper_R0.fits', f'PB_deep_{BAND}.fits', f'PB_deep_R075_{BAND}.fits'])
     fits.writeto(f'{dst}/{CELL}/coadd_stokes_i/x.fits', image(3))
     assert refused(dst, f'{out}/n2', 'no product name', R.names)
+
+
+def test_split_correction_follows_the_map():
+    from exopipe.phase3.lib.hybrid.tests import pbcorr_split
+    d, n = tempfile.mkdtemp(prefix='rescale_'), 96
+    f, y, x = float(R.PBA.cfg.SUBBAND_FREQ_HZ[BAND]['center']), *np.mgrid[:n, :n]
+    h = fits.Header()
+    for k, v in dict(CTYPE1='RA---SIN', CTYPE2='DEC--SIN', CRVAL1=100.0, CRVAL2=37.2, CRPIX1=48.5, CRPIX2=48.5, CDELT1=-1.0, CDELT2=1.0, PBBMAJ=0.25).items():
+        h[k] = v
+    beam = np.exp(-((x - 47.5) ** 2 + (y - 47.5) ** 2) / 2 / 25 ** 2).astype(np.float32)
+    A, C = np.random.default_rng(1).normal(0, 1, (2, n, n)).astype(np.float32)
+    C = np.abs(C) * 20
+    fits.writeto(f'{d}/A.fits', A)
+    fits.writeto(f'{d}/C.fits', C)
+    ph = h.copy()
+    ph['PRODNAME'] = '46MHz_I_deep_NoTaper_Robust-0.75_shflux_pbcorr_dewarped_aligned_coadd_lsrecon_LST08h_20241218-20250111_N019.fits'
+    ph['PBMETHOD'], ph['PBFLOOR'] = 'lsrecon-split', R.PBA.PB_FLOOR
+    smear = R.PBA.chromatic_gain(h, (n, n), f, 0.25)[0].astype(np.float64)
+    for kind in ('with', 'without'):
+        m = h.copy()
+        if kind == 'without':
+            m['PBSMEAR'] = False
+        fits.writeto(f'{d}/PB_{kind}.fits', beam, m)
+        ch = smear if kind == 'with' else 1.0
+        with np.errstate(invalid='ignore', divide='ignore'):
+            P = np.where((beam > R.PBA.PB_FLOOR) & np.isfinite(ch), (A + C * (1 / ch - 1)) * ch / beam, np.nan)
+        fits.writeto(f'{d}/P_{kind}.fits', P.astype(np.float32), ph)
+    for made in ('with', 'without'):
+        for kind in ('with', 'without'):
+            ok, _err, why = pbcorr_split(f'{d}/P_{made}.fits', apparent=f'{d}/A.fits', compact=f'{d}/C.fits', pbs=[(f'{d}/PB_{kind}.fits', BAND, 1.0)])
+            assert ok == (made == kind), (made, kind, why)
 
 
 if __name__ == '__main__':
