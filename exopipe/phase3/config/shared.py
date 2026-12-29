@@ -170,6 +170,14 @@ class paths(_Section):
         # The same roots as the rebuild.
         'catalog:sublst:tablefilter': ('/fast/gh/main/phase3/sublst_catalogs',
                                        '/fast/gh/main/phase3/sublst_heavy.lock'),
+        # the 10-minute switch's placing of the finished staged all-nights build of one re-searched LST in production's place, by
+        # copy (cli.PERHOUR_BACKFILLS 'catalog:sublst:place'; lib/catalog/place_staged; docs/specs/tenmin_switch.md step 5): the
+        # catalog root alone (catalog_<SFX>, collect_<SFX>, state_<SFX>, each only from absent, and the journal _placing/<SFX>, its
+        # --out). The heavy-stage lock beside the root is opened, never created, so no root names it. Its check: the nine
+        # staged builds placed by this command at 1f3b6091 on 2026-12-29, scratch shown at production's paths, every production
+        # root read-only and the key opened with this one root: CHECK PENDING (log /fast/gh/claude_tmp/tenmin_switch_20261229/
+        # count_1f3b6091/logs/chain.log, 'PLACED: nine', and place_<LST>.log beside it)
+        'catalog:sublst:place': ('/fast/gh/main/phase3/sublst_catalogs',),                  # catalog_sublst.CAT_ROOT
         # the sub-LST pages' one-time re-place of the 24 page runs from the frozen catalogs (2026-12-17;
         # cli.PERHOUR_BACKFILLS 'pages:sublst:replace'). Exactly what the run writes: --out
         # (pages.PRODUCTION_OUT['sublst']: the page runs, the night's staging, the lease, the run records), each
@@ -408,7 +416,7 @@ class paths(_Section):
     #                           PERHOUR_BACKFILLS; lib/catalog/place_staged): /fast/gh/main/phase3/sublst_catalogs
     #                           (catalog_/collect_/state_<SFX>, each only from absent, and --out _placing/<SFX>, the journal
     #                           and the copy until it is renamed). The heavy-stage lock is opened, never created
-    #                                                                       enters after its check (a sandbox run, the spec)
+    #                                                                                                 ENTERED 2026-12-29
     #   'catalog:sublst:omit-splice'  the switch's re-rate of the re-searched LSTs, every other row carried (cli.
     #                           PERHOUR_BACKFILLS; lib/catalog/deep_omission.splice_tenmin): /data07/gh/phase3/transients/
     #                           deep_omission_sublst_B_switch (--out, deep_omission.default_out; its cache/ and rerated/

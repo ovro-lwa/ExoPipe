@@ -939,7 +939,8 @@ def test_the_tenmin_place_key():
     """cli.PERHOUR_BACKFILLS: `catalog --tier sublst --stages place` over any --lsts, with --place-staged and --place-control
     free, has the key 'catalog:sublst:place' (the 10-minute switch puts a staged build in production's place, runbook step
     5); a cell or scope selection, another stage with it, a night pass, --epochs, --parity, an injection or another tier does
-    not. Not entered. Under its root it opens the catalog root and nothing else, and its journal is under that root."""
+    not. Entered on 2026-12-29 with exactly that root and no OPS file: it opens the catalog root and nothing else, and its
+    journal is under that root."""
     from exopipe.phase3.lib.catalog import place_staged as P
     k = P.ALLOW_KEY
     assert k == 'catalog:sublst:place' and CLI.BACKFILL_KEY_FREE_ARGS[k] == ('place_staged', 'place_control')
@@ -953,10 +954,10 @@ def test_the_tenmin_place_key():
               base + ['--parity', '--out', '/x/y'], base + ['--injected', '--out', '/x/y'],
               ['catalog', '--tier', 'deep', '--stages', 'place']):
         assert backfill_key_of(a) != k, a
-    assert k not in WANT_KEYS and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED \
-        and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
     root = CFG.catalog_sublst.CAT_ROOT
-    with allowance(roots={k: (root,)}, key=k):
+    assert k not in WANT_KEYS and CFG.paths.PRODUCTION_WRITES_ALLOWED[k] == (root,) \
+        and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
+    with allowance(key=k, committed=True):
         assert CFG.run_writes_allowed(P.layout('13h')['J']) and CFG.run_writes_allowed(os.path.join(root, 'state_B', 'x'))
         for p in (CFG.paths.SUBLST_ROOT, os.path.join(CFG.paths.TRANSIENTS_ROOT, 'Run_SLST13B'), ALLNIGHTS_ROOTS[1],
                   P.layout('13h')['old'], os.path.join(CFG.paths.OPS_ROOT, 'x')):
