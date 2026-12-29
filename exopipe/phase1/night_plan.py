@@ -70,6 +70,10 @@ class NoSolutions(SubbandRefusal):
     step = 'bandpass table'
 
 
+class NoTableYet(SubbandRefusal):
+    """No run of the night has given the calibration what the hour needs; a later one still may."""
+
+
 # ---- checksums and files -------------------------------------------------------------------------------------------------
 def _file_sha256(path):
     h = hashlib.sha256()
@@ -302,7 +306,7 @@ def calibration_record(path, start, end, newest=True):
         raise SubbandRefusal(f"the calibration has no record that holds for {least:.0%} of {start:{UTC}} to {end:{UTC}}: {path} holds from "
                              f"{cal['from']:{UTC}} to {cal['to']:{UTC}}", step=STEP)
     if not cal['record']['table']:
-        raise SubbandRefusal(f"calibration record {path} names no table: {cal['record'].get('reason')}", step=STEP)
+        raise NoTableYet(f"calibration record {path} names no table: {cal['record'].get('reason')}", step=STEP)
     return dict(cal, sha256=_file_sha256(path))
 
 
@@ -371,7 +375,7 @@ def turned_antennas(cal):
     rec = cal['record']
     rows = rec.get('turned_antennas')
     if rows is None:
-        raise SubbandRefusal(f"calibration record {cal['path']} does not say which antennas are turned: no calibration run measured them", step=STEP)
+        raise NoTableYet(f"calibration record {cal['path']} does not say which antennas are turned: no calibration run measured them", step=STEP)
     try:
         numbers = sorted(r['index'] for r in rows)
         wrong = [n for n in numbers if type(n) is not int or not 0 <= n < 352]

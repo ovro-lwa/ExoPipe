@@ -108,7 +108,7 @@ import sys
 import time
 
 KINDS = ('plan', 'phase1', 'wideband', 'phase2', 'copyout')
-NO_RECORD = 'no calibration record of its night'
+NO_RECORD = 'no calibration record of its night that counts for it'
 ROUTES = ('cpu', 'gpu')
 ENDED = ('done', 'refused')
 SPEC = 'spec.json'
@@ -376,22 +376,25 @@ def gpu_refusal():
 
 def calibration(lst, date):
     """(the calibration record that counts for the hour, night_plan.calibration_record; its turned antennas; why there is none that can
-    be used). (None, None, None): the calibration has written no record of the hour's night yet."""
+    be used). (None, None, None): the calibration has written no record of the hour's night yet, or not its last (calibrations.py)."""
     import datetime
     from exopipe.common import exclusions as ex
     from exopipe.phase1 import night_plan
+    from exopipe.phase3.core import calibrations
     folder = _cfg().front.CAL_RECORDS
     if not folder:
         return None, None, 'front.CAL_RECORDS names no folder: the calibration record of the hour\'s night cannot be read'
-    start = datetime.datetime.utcfromtimestamp(ex.lst_hour_starts(lst, date)[0])
+    begin = ex.lst_hour_starts(lst, date)[0]
+    start, night = datetime.datetime.utcfromtimestamp(begin), calibrations.night_of(begin)
     first = night_plan.record_of_night(folder, start)
-    if not os.path.exists(night_plan.night_records(first)[0]):
+    if calibrations.waits(night, begin + ex.SIDEREAL_HOUR_UTC_S) or not os.path.exists(night_plan.night_records(first)[0]):
         return None, None, None
     try:
         cal = night_plan.calibration_record(first, start, start + datetime.timedelta(seconds=ex.SIDEREAL_HOUR_UTC_S))
         return cal, night_plan.turned_antennas(cal)['correlator_numbers'], None
     except ex.SubbandRefusal as e:
-        return None, None, str(e)
+        wait = isinstance(e, night_plan.NoTableYet) and calibrations.more_to_come(night)
+        return None, None, None if wait else str(e)
 
 
 def cpu_refusal(lst, date):
@@ -621,13 +624,15 @@ def _ts(text):
 
 
 def gpu_node(ps):
-    """(host, None): where the next GPU job goes, the node of the pool with the fewest live GPU jobs of all hours (the first of
-    equals); or (None, why it must wait)."""
+    """(host, None): where the next GPU job goes, the node of the pool with the fewest live GPU jobs of all hours and calibrations
+    (the first of equals); or (None, why it must wait)."""
+    from exopipe.phase3.core import calibrations
     fr, fronts = _cfg().front, [h for h in ps.hours.values() if h.get('front')]
     if ps.gpu_jobs is None:
         ps.gpu_jobs = {}
-        for x in (x for h in fronts for x in h.get('submissions') or [] if x.get('gpu') and x['jobid'] in ps.live):
-            ps.gpu_jobs[x['node']] = ps.gpu_jobs.get(x['node'], 0) + 1
+        for x in calibrations.jobs() + [x for h in fronts for x in h.get('submissions') or [] if x.get('gpu')]:
+            if x['jobid'] in ps.live:
+                ps.gpu_jobs[x['node']] = ps.gpu_jobs.get(x['node'], 0) + 1
     left_alone = {host for h in fronts for host, t in h['front'].get('waited', {}).items()
                   if time.time() - _ts(t) < fr.GPU_PAUSE_S}
     why, free = [], []

@@ -217,7 +217,7 @@ def test_an_hour_waits_for_the_calibration_record_of_its_night():
         assert front.calibration('07h', DATE) == (None, None, None)
         S.record(night='2026-01-04')                                             # another night's
         out = S.tick([E])
-        why = f'no calibration record of its night in {S.cal}'
+        why = f'no calibration record of its night that counts for it in {S.cal}'
         assert any(l.startswith(f'{E} waits: {why}') for l in out) and S.names() == [] and S.hour(E)['waiting_reason'] == why, out
         assert not any(' waits: ' in l for l in S.tick())                        # said once
         S.record(table=S.xy)

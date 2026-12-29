@@ -188,6 +188,14 @@ class front(_Section):
     # hour of a night whose record names such antennas, or without a record, is refused. '' until the calibration of v2 runs: every
     # hour is refused.
     CAL_RECORDS = ''
+    # The calibrations made by the driver itself (core/calibrations.py: when, which nights, and when the records count); off while
+    # either key is ''. CAL_CODE: a checkout of the calibration's repository at the commit that phase1/calibration_step.py pins.
+    # CAL_ROOT: a folder with the program's store of earlier runs (template_store), its file xy_antenna_pattern.npz, and results.
+    # CAL_BEAMFORMER: the folder from which the beamformer takes its tables, '' = v2 publishes none. Set it only when the daily
+    # calibration, which publishes them today, has been stopped (the cutover, Gregg's).
+    CAL_CODE = ''
+    CAL_ROOT = ''
+    CAL_BEAMFORMER = ''
     # The bandpass table of the CPU route has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as
     # ExoPipe V1's pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start
     # (core/front.py; `drive add` itself refuses a table that does not exist).
@@ -248,6 +256,7 @@ class front(_Section):
     # The programs: a path under the package root, then fixed arguments (the data-free tests point them at a fake)
     PHASE1_PROGRAM = ('exopipe/phase1/process_subband.py', '--mode', 'hour')
     PLAN_PROGRAM = ('exopipe/phase1/night_plan.py',)
+    CAL_PROGRAM = ('exopipe/phase1/calibration_step.py',)
     ENGINE_PROGRAM = ('exopipe/phase1/engine_step.py', '--gate')
     WIDEBAND_PROGRAM = ('exopipe/phase1/post_process_science.py',)
     PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
@@ -279,9 +288,11 @@ class front(_Section):
     # TIMEOUT says so in the hour's record and the driver's log. copyout: the Phase 2 run's copy to Lustre, its check, and
     # the removal of the /fast copy (on Phase 2's node). plan and engine (the GPU route's subband job): the engine is stopped after
     # engine_settings.TIMEOUT_S (3 h); two of its jobs fit on a node with two GPUs, 26 recorder-free cores and 400 GB for one user.
+    # calibration: one run, stopped after calibration_step.TIMEOUT_S (1 h); before it a wait for the turn to load raw data.
     RESOURCES = {'phase1': {'cpus': 32, 'mem': '128G', 'time': '08:00:00'},
                  'plan': {'cpus': 4, 'mem': '16G', 'time': '01:00:00'},
                  'engine': {'cpus': 12, 'mem': '100G', 'time': '05:00:00'},
+                 'calibration': {'cpus': 12, 'mem': '100G', 'time': '03:00:00'},
                  'wideband': {'cpus': 16, 'mem': '64G', 'time': '04:00:00'},
                  'phase2': {'cpus': 32, 'mem': '200G', 'time': '08:00:00'},
                  'copyout': {'cpus': 4, 'mem': '16G', 'time': '04:00:00'}}
