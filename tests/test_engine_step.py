@@ -28,7 +28,7 @@ import pytest
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_night_plan import DATE, LST, RUN, Site                                  # noqa: E402  (its small raw tree and plans)
+from test_night_plan import DATE, LST, RUN, TURNED, Site, turned_list                                  # noqa: E402  (its small raw tree and plans)
 from exopipe.common import exclusions                                             # noqa: E402
 from exopipe.phase1 import engine_settings as ES, engine_step as EN               # noqa: E402
 from exopipe.phase3.config import CFG                                             # noqa: E402
@@ -185,6 +185,17 @@ def test_the_configuration_is_the_plan_s(bench):
     assert p['peel_overrides'][18]['flag_zero'] is True
     assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
     assert json.load(open(f'{folder}/plan.json')) == plan
+
+
+def test_the_turned_antennas_reach_the_configuration(bench):
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    template = os.path.join(EN.HERE, 'engine_standin')
+    for numbers in ([], [22, 349]):
+        bench.change_plan(lambda p: p['stokes_v_without'].update(correlator_numbers=numbers))
+        folder = os.path.join(bench.tmp, f'conf{len(numbers)}')
+        EN.write_config(EN.night_plan.load_plan(bench.night(), SB), template, folder, '/o', '/w/a', '/s/a', 1, '/ttcalx')
+        assert yaml.safe_load(open(f'{folder}/pipeline.yaml'))['imaging'] == ({'v_exclude_antennas': numbers} if numbers else {})
 
 
 @pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut'])
@@ -549,7 +560,7 @@ def test_a_job_waits_for_its_turn_and_then_for_memory(bench, staged):
     assert len(came) == 2 and staged[0] > came[1]
 
 
-def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch):
+def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch, tmp_path):
     def git(folder, *args):
         return subprocess.run(['git', '-C', folder, '-c', 'user.name=t', '-c', 'user.email=t'] + list(args), check=True,
                               stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
@@ -576,6 +587,10 @@ def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch):
         assert bench.run(*both, source=False) == REFUSED                         # it would ignore a flag without a word
         assert bench.archive('REFUSED.json')['reason'].endswith(f': {ignored}')
     monkeypatch.setattr(ES, 'FLAGS_APPLIED', {'line_channels': True, 'known_bad_baselines': True, 'realtime_flags': False})
+    bench.change_plan(lambda p: p['stokes_v_without'].update(correlator_numbers=[22]))
+    turned_list(monkeypatch, tmp_path, TURNED[1:])
+    assert bench.run(*both, source=False) == REFUSED and 'out of Stokes V' in bench.archive('REFUSED.json')['reason']
+    monkeypatch.setattr(ES, 'V_EXCLUDE_APPLIED', True)
     assert bench.run(source=False) == 1 and bench.run(*both) == 1                # no checkouts; the stand-in for a real plan
     assert bench.run(*both, source=False) == 0
     out, rec = bench.attempt()

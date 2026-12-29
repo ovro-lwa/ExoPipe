@@ -1,5 +1,6 @@
 """The GPU route of the driver's front end (exopipe/phase3/core/front.py, front.PHASE1_ROUTE 'gpu'), with the fake Slurm and the
 fake programs of tests/test_drive_front.py: no GPU, no data. Every Slurm job runs the real `exopipe3 drive front-stage`."""
+import datetime
 import json
 import os
 import sys
@@ -9,6 +10,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_drive import _cli                                                                        # noqa: E402
 from test_drive_front import DATE, E, FAKE_PHASE, KINDS, SBS, Front, _arg, _pre                      # noqa: E402
+from exopipe.common.exclusions import lst_hour_starts                                                # noqa: E402
 
 E2 = '08h_2026-01-03'
 ONE = {'cpus': 2, 'mem': '1G', 'time': '00:05:00'}
@@ -206,7 +208,19 @@ def test_no_subband_runs_before_its_plan():
         assert S.calls() == []
 
 
-def test_nothing_planned_ends_the_hour_and_a_retry_plans_again():
+def turned(monkeypatch, tmp_path, **change):
+    """One antenna turned about the vertical, in force for the tests' date"""
+    from exopipe.phase1 import engine_settings as es
+    row = dict({'index': 349, 'last_normal': '2025-11-15', 'first_turned': '2025-12-01', 'repaired': None}, **change)
+    path = tmp_path / 'turned.json'
+    path.write_text(json.dumps({'antennas': [row]}))
+    monkeypatch.setattr(es, 'TURNED_ANTENNAS', str(path))
+    monkeypatch.setattr(es, 'V_WITHOUT_TURNED_FROM', DATE)
+    return path
+
+
+def test_nothing_planned_ends_the_hour_and_a_retry_plans_again(monkeypatch, tmp_path):
+    turned(monkeypatch, tmp_path)                                                # the GPU route leaves it out of Stokes V
     with Gpu('gpu_refused', {'plan': ['refuse', 'done']}) as S:
         S.tick([E])
         S.run_ready()
@@ -255,6 +269,39 @@ def test_refused_at_the_start(change, words):
         out = S.tick([E])
         assert any(l.startswith(f'FRONT END {E}: refused: front end not started') and words in l for l in out), out
         assert S.names() == []
+
+
+def test_the_cpu_route_makes_no_hour_of_new_data_while_antennas_are_turned(monkeypatch, tmp_path):
+    """It cannot leave them out of Stokes V: refused from the ruling's date on, before it, and once all are repaired, not"""
+    from exopipe.phase1 import engine_settings as es
+    from exopipe.phase3.core import front
+    path = turned(monkeypatch, tmp_path)
+    with Gpu('gpu_cpu_turned', front={'PHASE1_ROUTE': 'cpu'}) as S:
+        out = S.tick([E])
+        assert any(l.startswith(f'FRONT END {E}: refused') and 'cannot leave the turned antennas 349' in l for l in out), out
+        assert S.names() == []
+    lst, start = E.split('_')[0], datetime.datetime.utcfromtimestamp(lst_hour_starts(E.split('_')[0], DATE)[0])
+    for minutes, refused in ((-1, False), (1, True)):                            # repaired just before the hour, and in it
+        turned(monkeypatch, tmp_path, repaired=f'{start + datetime.timedelta(minutes=minutes):%Y-%m-%dT%H:%M:%SZ}')
+        assert bool(front.cpu_refusal(lst, DATE)) is refused
+    turned(monkeypatch, tmp_path, last_normal=DATE, first_turned='2026-02-01')   # it turned after the hour
+    assert front.cpu_refusal(lst, DATE) is None
+    path.write_text('')
+    assert 'cannot be used' in front.cpu_refusal(lst, DATE)
+    monkeypatch.setattr(es, 'V_WITHOUT_TURNED_FROM', '2026-12-29')
+    assert front.cpu_refusal(lst, DATE) is None
+    with Gpu('gpu_cpu_before', plan={f'p1.{sb}': ['refuse', 'done'] for sb in SBS}, front={'PHASE1_ROUTE': 'cpu'}) as S:
+        S.tick([E])
+        S.run_ready()
+        S.tick()
+        assert S.hour(E)['outcome'] == 'refused'
+        turned(monkeypatch, tmp_path)                                            # known since the hour's first start
+        r = _cli('drive', 'retry', '--epochs', E, '--cores', 'none', '--config', S.cfg)
+        assert r.returncode == 0, r.stdout + r.stderr
+        out, before = S.tick(), len(S.calls('p1.18MHz'))
+        assert any('front end not resumed' in l and 'cannot leave the turned antennas 349' in l for l in out), out
+        S.run_ready()
+        assert len(S.calls('p1.18MHz')) == before == 1
 
 
 def test_an_hour_waits_for_room_on_the_phase1_disk():

@@ -11,7 +11,8 @@ The engine makes no choice of its own: its configuration is its own template wit
   <Phase 1 root>/_engine_attempts/<LST>/<date>/<run label>/<subband>/<attempt id>, and holds a lock on it while it runs. So images
   of an earlier attempt are never taken for this one's and nothing unfinished stands in the archive. The engine gate
   (engine_gate.py) judges that folder, moves the products into the archive, and writes COMPLETED.json; this step never does.
-- Inputs: every table and list must have the plan's checksum, before the engine starts and after it ended; the engine's two
+- Inputs: every table and flag list must have the plan's checksum, and the list of turned antennas must still give the plan's
+  antennas, before the engine starts and after it ended; the engine's two
   checkouts must be clean and at the plan's commits. Tables go into a new work folder by checked copy, under the name by which
   the engine looks for them, so it copies nothing and never meets an earlier attempt's copy. Sets stored as plain folders are
   staged on the node's disk by checked copy; tar files the engine checks itself. A cut flagmeta.bin refuses the band-hour.
@@ -107,6 +108,8 @@ def check_settings(plan):
     ignored = sorted(k for k, v in plan['flags_before_peel'].items() if v and not engine_settings.FLAGS_APPLIED.get(k))
     if ignored and plan['engine']['name'] != 'standin':
         raise SubbandRefusal(f'the pinned engine does not apply the plan\'s flags before the peel: {", ".join(ignored)}', step=STEP)
+    if plan['stokes_v_without']['correlator_numbers'] and not engine_settings.V_EXCLUDE_APPLIED and plan['engine']['name'] != 'standin':
+        raise SubbandRefusal('the pinned engine cannot leave the plan\'s turned antennas out of Stokes V', step=STEP)
     if not plan['antennas']['bad_correlator_numbers']:
         raise SubbandRefusal('the plan lists no bad antenna: the engine would look them up itself', step=STEP)
 
@@ -194,6 +197,9 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx):
                     aoflagger_strategy=eng['aoflagger_strategy']['path'],
                     badants=','.join(map(str, plan['antennas']['bad_correlator_numbers'])))
     p['env']['ttcalx'] = ttcalx
+    p['imaging'].pop('v_exclude_antennas', None)                 # an engine without this setting would refuse its name
+    if plan['stokes_v_without']['correlator_numbers']:
+        p['imaging']['v_exclude_antennas'] = plan['stokes_v_without']['correlator_numbers']
     p['hour_imaging'].setdefault('env', {})['CUPY_CACHE_DIR'] = os.path.join(os.path.dirname(work), 'cupy_cache')   # stays
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
     for peel in [p['peel']] + list((p.get('peel_overrides') or {}).values()):
