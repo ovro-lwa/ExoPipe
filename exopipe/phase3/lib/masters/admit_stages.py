@@ -953,7 +953,8 @@ def admit_stage(cell, args, run, out, ran_now):
 
 def admit_gates(cell, cd, prep, frec, ents, fail, write):
     """The admit stage's gates before any night, in its order - one definition for the stage and its dry-run plan (seventh
-    review: the plan lacked three of them): admit-prep's inputs unchanged since it ran; a master-dewarped cell's screen
+    review: the plan lacked three of them): the installed masters of the flux-scale version the bake writes on a night (none:
+    'installed'; loo_link.scale_mix); admit-prep's inputs unchanged since it ran; a master-dewarped cell's screen
     (item 7: admit.mdwarp_screen; every Stokes master of the measurement, provisional masters un-warped on the screen's grid);
     the reference copies (write=True: written, or refused when an existing one differs; write=False: an existing copy compared,
     nothing written); the admit flows made against this reference (its MASTER:<COADDOP>:<CONSTDIG> signature - the installed
@@ -964,6 +965,11 @@ def admit_gates(cell, cd, prep, frec, ents, fail, write):
     from exopipe.phase3.lib.flow import steps_deep as FSD
     from exopipe.phase3.lib.masters import admit as A, deep_stages as DS
     lst, sc = cell.split('_', 1)
+    from exopipe.phase3.lib.masters import loo_link
+    for e in ents:                                             # shflux.bake writes no flux-scale version on a night: {}
+        mix = loo_link.scale_mix(e['path'], None, [(f'an admitted {e["var"][0]} night of {cell} as shflux.bake writes it', {})])
+        if mix:
+            fail('admit.flux_version', mix)
     changed = prep_changed(prep)
     if changed:
         fail('admit.prep_inputs', f'admit-prep\'s inputs changed since it ran ({", ".join(os.path.basename(p) for p in changed[:4])}'

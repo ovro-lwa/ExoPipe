@@ -138,6 +138,11 @@ def _edits():
         ('population-search-tier',
          "        if _tgp:\n            _append_locked(f'{run_root}/{_GP.FILE}', _GP.COLS, _tgp)\n",
          "        if not frames_only and _tgp:\n            _append_locked(f'{run_root}/{_GP.FILE}', _GP.COLS, _tgp)\n"),
+        # a frames-only append's attempt holds the published attempt's gate populations and no noise map (lib/frames/deep_step); it
+        # reads no flux median (the V sanity gate is skipped), so medians without a map are no reason to refuse it
+        ('scale-of-medians',
+         "    if _smaps and _LK.scale_version(hdr0) and not any(",
+         "    if not frames_only and _smaps and _LK.scale_version(hdr0) and not any("),
         ('helper', "\n\ndef run_deep_cell(", _HELPER.rstrip('\n') + "\n\n\ndef run_deep_cell("),
     ]
 

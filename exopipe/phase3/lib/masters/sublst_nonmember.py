@@ -537,6 +537,7 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
     'items': [{'S', 'k', 'stack', 'master', 'weights', 'resid', 'n_weighted', 'refuse', 'gate'}] one per window stack of the
     night (refuse/gate set for an item refusal, N-7), 'inputs': [path], 'notes': [str]}. ``ex``: the core Exclusions."""
     from astropy.io import fits
+    from exopipe.phase3.lib.masters import loo_link
     night = cell.split('_', 1)[1]
     out = {'refuse': None, 'items': [], 'inputs': [], 'notes': []}
     problems, windows, inputs, notes = stack_state(run, root, lst, cell, sb, stokes, how)
@@ -601,6 +602,10 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                 fs, fm = flux_scale(sh), flux_scale(mh)
             except RuntimeError as e:                         # FLUXBAKE without FLUXCORR (flux_correction.pixel_factor)
                 bad_scale.append(f'w{k} Stokes {S}: {e}')
+                continue
+            mix = loo_link.scale_mix(mp, mh, [(w, sh)])       # the same number may belong to two versions
+            if mix:
+                bad_scale.append(f'w{k} Stokes {S}: {mix}')
                 continue
             if fs != fm:
                 bad_scale.append(f'w{k} Stokes {S}: stack (baked, pixel factor) {fs} != Master {fm}')

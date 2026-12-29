@@ -336,7 +336,10 @@ def install(cell, gen, kind, rebuild_root=None, root=ROOT, omit_vclean=False):
     wrows = {r['date']: r for r in csv.DictReader(open(f'{wfin}/weights.csv'))}
     from exopipe.phase3.lib.masters import night_image_gate as NG, epoch_gate as EG
     gfail = NG.failed_dates(wfin)
-    erows = EG.evaluate_cell(f'{stg}/coadd_final', f'{stg}/subtracted', scope)
+    try:
+        erows = EG.evaluate_cell(f'{stg}/coadd_final', f'{stg}/subtracted', scope)
+    except Exception:                                  # two flux scales in one generation (loo_link.refuse_mix): cell untouched
+        shutil.rmtree(stg); raise
     efail = {d for d, r in erows.items() if r['verdict'] == 'FAIL'}
     inm = sorted(d for d in efail if wrows.get(d, {}).get('in_master') == '1' and d not in gfail)
     if inm:

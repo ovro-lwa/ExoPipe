@@ -106,6 +106,14 @@ def read(run_dir, lst, scope, gate):
                 basis=r['basis'], attempt=r['attempt'], path=p)
 
 
+def flux_medians(run_dir, lst, scope):
+    """['<file>: <gate>'] of the attempt's recorded medians that are a flux: every gate's here but the beam's (an area), and the V
+    sanity gate's in frame_noise.csv."""
+    from exopipe.phase3.lib.search import removal_rules as RR
+    return ([f'{FILE}: {g}' for g in GATES if g != 'beam' and (read(run_dir, lst, scope, g) or {}).get('median') is not None]
+            + ([f'{RR.FRAME_NOISE}: v_sanity'] if RR.base_vsanmed(run_dir) is not None else []))
+
+
 def whole_cell_remedy(lst, scope):
     """What a 10-minute append without a recorded population is told to do: the record is written by a whole-cell search, or
     reconstructed for an attempt published before it by the backfill (backfill_tenmin_attempt)."""
