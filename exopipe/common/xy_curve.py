@@ -12,7 +12,8 @@ from astropy.io import fits
 
 CARD = 'XYCURVE'
 FIXED = 'fixed'
-NIGHT_CARDS = (CARD, 'LEAKCOR', 'VANTOUT')       # cards of one night's calibration: a co-add does not take them from its template
+BAND_CARDS = ('FREQLO', 'FREQHI', 'FREQEFF', 'NCHANUSE')     # the frequencies that one image has data at (Phase 1's gate writes them)
+NIGHT_CARDS = (CARD, 'LEAKCOR', 'VANTOUT') + BAND_CARDS       # cards of one night's images: a co-add does not take them from its template
 
 
 def of(header):

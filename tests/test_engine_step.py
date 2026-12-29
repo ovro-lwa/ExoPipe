@@ -71,7 +71,7 @@ class Bench(Site):
         self.priors = []                                                         # what the starting map was asked for
         monkeypatch.setattr(EN.sky_prior, 'build', self.build_prior)
         self.source = os.path.join(self.tmp, 'archived', LST, DATE, 'Run_S', SB)
-        for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/c.fits', 'QA/q.json'):
+        for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/20261028_062634_41MHz-Clean-Snapshot-image.fits', 'QA/q.json'):
             os.makedirs(os.path.dirname(os.path.join(self.source, name)), exist_ok=True)
             with open(os.path.join(self.source, name), 'w') as f:
                 f.write(name * 100)
@@ -162,7 +162,8 @@ def test_an_attempt_end_to_end(bench):
     assert rec['tables_after'] == {f'{s}.tab': EN.night_plan.table_sha256(bench.tables[s]) for s in ('bp', 'xy')}
     made = tree(os.path.join(out, LST, DATE, RUN, SB))
     prov = json.loads(made.pop('provenance.json'))
-    assert set(json.loads(made.pop(f'QA/{SB}-summary.json'))) == {'products', 'recipe'}        # the imager's record, the stand-in's own
+    assert len(made.pop('QA/.v3_channels.jsonl').splitlines()) == 1                             # the stand-in's counts of its one set
+    assert set(json.loads(made.pop(f'QA/{SB}-summary.json'))) == {'products', 'recipe', 'qa', 'rejected'}        # the imager's record, the stand-in's own
     assert made == {k: v for k, v in tree(bench.source).items() if 'pbcorr' not in k}
     assert prov['peel']['residual_guard'] is True and prov['peel']['guard_uvmask'] is True and prov['bad_antennas'] == '10,33,40'
     assert open(os.path.join(out, 'manifest.txt')).read().split() == files
