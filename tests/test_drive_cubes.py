@@ -185,6 +185,7 @@ def test_a_list_that_cannot_be_written():
             older(S, A, 71.9)
             assert any(l.startswith(f'ALARM {A}: no 10-second cubes') and 'not written' in l for l in S.tick())
             assert stages(S, A) == ['s0'] and not S.hour(A)['cubes']['asked'], S.hour(A)
+            assert str(S.hour(A)).count('could not be asked for') == 1, S.hour(A)          # noted once, not every pass
         S.tick()
         assert asked(S) == '05h 2026-01-01\n' and S.hour(A)['cubes']['asked'], S.hour(A)
         older(S, A, 0.2)
