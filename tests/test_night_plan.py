@@ -415,7 +415,7 @@ def test_the_sets_outside_the_table_s_time_are_left_out(site, channels):
 
 def with_pair(site, curve='array-frame-2', name='pair', leak='', **kw):
     """A change that makes a record one of format 2 with an X-Y phase and a leakage table, which it writes; the curve is a usable one"""
-    site.mp.setattr(NP.engine_settings, 'XY_CURVES', {'array-frame-2': 'c' * 64})
+    site.mp.setattr(NP.engine_settings, 'XY_CURVES', {'array-frame-2': ('d' * 64, 'c' * 64)})
     new = {'format': 2, 'xy_curve': curve, 'xy_curve_sha256': 'c' * 64, 'leakage_not_corrected': ['50MHz'], 'xy_reason': ''}
     for k, end in (('xy', 'Xf'), ('leakage', 'Df')):
         path = os.path.join(os.path.dirname(site.tables['bp']), f'bp.tab.{name}{leak}.{end}')
@@ -469,7 +469,7 @@ PAIR_REFUSED = {
     'no name of the curve': (dict(xy_curve=''), "nothing given for ['xy_curve']"),
     'a curve that is not to be used': (dict(xy_curve='array-frame-1'), 'curve array-frame-1 with sha256 ccc'),
     'the fixed table by name': (dict(xy_curve='fixed'), 'curve fixed with sha256 ccc'),
-    'another curve of the same name': (dict(xy_curve_sha256='d' * 64), 'curve array-frame-2 with sha256 ddd'),
+    'another curve of the same name': (dict(xy_curve_sha256='e' * 64), 'curve array-frame-2 with sha256 eee'),
     'no list of the subbands not corrected': (dict(leakage_not_corrected=None), 'leakage_not_corrected is None'),
     'leakage table of another pair': (dict(leakage_table='/x/other.Df'), 'is not the leakage table of'),
     'made for another bandpass table': (dict(xy_table='/x/other.B.1.Xf', leakage_table='/x/other.B.1.Df'), 'was not made for the bandpass table'),

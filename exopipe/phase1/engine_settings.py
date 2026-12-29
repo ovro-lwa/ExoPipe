@@ -47,7 +47,9 @@ SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
 # takes the fixed X-Y table, whatever the record names. Every image says which it was (header card XYCURVE): Stokes V images of
 # different curves do not belong in one co-add, nor a night of one on a co-add of another.
 XY_CURVE_TABLES = False
-XY_CURVES = {'array-frame-2': '9f1d1aa75aea1369cfeffe2893b56cb960df0bbb1887bc3d3350ea818944017a'}  # usable curves: name, sha256 of its file
+XY_CURVES = {'array-frame-2': (  # usable curves: name, sha256 of its files. The calibration uses each file for its own nights only
+    '9f1d1aa75aea1369cfeffe2893b56cb960df0bbb1887bc3d3350ea818944017a',          # from 2026-11-28 on
+    '76fc775f910431575743d96deacd1595420c5664ce790bd35c1e676873db8c00')}         # 2023-11-21 to 2026-11-18
 XY_CURVE_FILE = None             # the file, for the program that makes the pairs; needed when the switch is on
 FIXED_XY = 'fixed'               # XYCURVE of images made with the fixed X-Y table; an image without the card counts as this, too
 

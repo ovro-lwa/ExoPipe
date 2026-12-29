@@ -351,7 +351,7 @@ def xy_choice(cal, use_pair):
         refuse(f'{leakage} is not the leakage table of {xy} (<name>.Df, <name>.Xf)')
     if not os.path.basename(xy).startswith(os.path.basename(rec['table'].rstrip('/')) + '.'):
         refuse(f"{xy} was not made for the bandpass table {rec['table']} (<its name>.<...>.Xf)")
-    if engine_settings.XY_CURVES.get(rec['xy_curve']) != rec['xy_curve_sha256']:
+    if rec['xy_curve_sha256'] not in engine_settings.XY_CURVES.get(rec['xy_curve'], ()):
         refuse(f"curve {rec['xy_curve']} with sha256 {rec['xy_curve_sha256']} is not one of {engine_settings.XY_CURVES}")
     if not isinstance(uncorrected, list) or set(uncorrected) - {s['subband'] for s in rec['subbands']}:
         refuse(f'leakage_not_corrected is {uncorrected}, not a list of subbands of the record')
