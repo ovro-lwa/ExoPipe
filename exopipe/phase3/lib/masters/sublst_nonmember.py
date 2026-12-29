@@ -88,12 +88,14 @@ import glob
 import os
 import re
 
+from exopipe.common import xy_curve
 from exopipe.phase3.core import record
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.masters import tier_sublst as TS
 
 STAGE = 'nonmember'
 PRODUCT_CLASS = 'sublst_nonmember_residual'
+OTHER_CURVE = 'N-14 other X-Y calibration'       # gate of a Stokes V window that is not subtracted (common/xy_curve.py)
 BATCH_STAGE = 'masters --tier sublst --stages loo'      # writes the window Masters and the member (leave-one-out) residuals
 STACK_STAGE = 'frames --tier sublst --stages stack'     # writes a night's window stacks (admit + stack)
 STACK_EVIDENCE = ('record', 'log')
@@ -471,6 +473,14 @@ def flux_scale(header):
 # assessment of one unit (read only: the plan of a dry run and the gates of a real run)
 # =====================================================================================================================
 
+def phase2_curve(lst, sb, night):
+    """The X-Y calibration named by the night's one-hour Stokes V image of Phase 2; None without such an image."""
+    from exopipe.phase3.core import inputs as I
+    sci = I.latest_science_dir(lst, night)
+    p = I.stokes_v_image(sci, sb[:-3]) if sci else None
+    return xy_curve.of_file(p) if p else None
+
+
 def assess(run, root, lst, cell, sb, stokes, how, ex):
     """Everything one unit needs to know before it writes, without writing: {'refuse': the unit's refusal or None,
     'items': [{'S', 'k', 'stack', 'master', 'weights', 'resid', 'n_weighted', 'refuse', 'gate'}] one per window stack of the
@@ -486,7 +496,8 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                          + f' - run `{STACK_STAGE} --epochs {cell}` first (with --fresh --supersede TAG over earlier '
                            f'products); no residual is written from a partial stack')
         return out
-    member, bad_master, bad_scale, bad_time = [], [], [], []
+    member, bad_master, bad_scale, bad_time, bad_curve = [], [], [], [], []
+    p2 = phase2_curve(lst, sb, night) if 'V' in windows else None
     for S in sorted(windows):
         mdir = os.path.join(root, f'{lst}_masters', sb, S)
         if not glob.glob(os.path.join(mdir, f'sublst_master_{lst}_{sb}_{S}_w[0-9].fits')):
@@ -524,6 +535,17 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
             if bad:
                 bad_master.append(f'{os.path.basename(mp)}: ' + '; '.join(bad))
                 continue
+            if S == 'V':
+                own, of_master = xy_curve.of(sh), xy_curve.of(mh)
+                if p2 not in (None, own):
+                    bad_curve.append(f'{os.path.basename(w)} {own!r}, the one-hour image {p2!r}')
+                    continue
+                if own != of_master:
+                    item['gate'] = OTHER_CURVE
+                    item['refuse'] = (f'N-14: w{k} Stokes V was made with X-Y calibration {own!r}, the installed window Master with '
+                                      f'{of_master!r} (their leakage of Stokes I differs): no residual until the window has a Master '
+                                      f'of {own!r}')
+                    continue
             try:
                 fs, fm = flux_scale(sh), flux_scale(mh)
             except RuntimeError as e:                         # FLUXBAKE without FLUXCORR (flux_correction.pixel_factor)
@@ -555,6 +577,9 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                          f'stack\'s pixels do not carry the flux correction: '
                          + '; '.join(bad_scale[:4]) + ' (one flux scale per window, Gregg 2026-10-07; production refuses the '
                                                       'window, clv15/phase3_sublst_loo.py:123-125)')
+    elif bad_curve:
+        out['refuse'] = (f'N-14: {cell} {sb}: Stokes V stack(s) that do not name the X-Y calibration of the night\'s images: '
+                         + '; '.join(bad_curve[:4]))
     elif bad_time:
         out['refuse'] = '; '.join(bad_time[:4])
     return out

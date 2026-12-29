@@ -673,7 +673,7 @@ def provisional_identity_holds(path, **ctx):
 def refusals_hold(path, **ctx):
     """<cell>/refusals_input.csv: the header, no (night, product) twice, and every row still holds on the Phase 2 tree - the
     named image is the one the finder chooses for the night and product, and its dewarp state differs from the night's
-    survey image (core.inputs.state_mismatch)."""
+    survey image, or its X-Y calibration from that of the cell's Stokes V co-add (core.inputs.state_mismatch)."""
     from exopipe.phase3.core import inputs as I
     from exopipe.phase3.lib.masters import input_resolver
     with open(path, newline='') as f:
@@ -682,6 +682,7 @@ def refusals_hold(path, **ctx):
     if cols != input_resolver.REFUSALS_HEADER:
         return False, None, f'columns {cols} != {input_resolver.REFUSALS_HEADER}'
     probs, seen = [], set()
+    curve = I.v_master_curve(os.path.dirname(os.path.abspath(path)), rows[0]['scope']) if rows else None   # of this build's V
     for r in rows:
         key = (r['date'], r['product'])
         if key in seen:
@@ -694,8 +695,11 @@ def refusals_hold(path, **ctx):
         if p is None or os.path.basename(p) != r['image']:
             probs.append(f"{r['date']} {r['product']}: the finder now chooses {os.path.basename(p) if p else None}, "
                          f"not {r['image']}")
-        elif not I.state_mismatch(sci, fq, p, r['product']):
-            probs.append(f"{r['date']} {r['product']}: {r['image']} is now in its survey image's state")
+        else:
+            with I.v_nights_of(curve):
+                if not I.state_mismatch(sci, fq, p, r['product']):
+                    probs.append(f"{r['date']} {r['product']}: {r['image']} is now in its survey image's state"
+                                 + (" and of the co-add's X-Y calibration" if r['product'] == 'V' else ''))
     return not probs, len(rows), f'{len(rows)} refusals' + (f'; {probs[:4]}' if probs else ' hold on the Phase 2 tree')
 
 
