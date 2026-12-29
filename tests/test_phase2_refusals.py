@@ -269,14 +269,14 @@ def test_masters(root):
     old = {k: sys.modules.get(k) for k in clv15}
     sys.modules.update({k: types.SimpleNamespace(**v) for k, v in clv15.items()})
     try:
-        with setting(env, legacy=lambda: None), setting(TS, cube_root=lambda: root, deepflow_root=lambda: root, frozen_weights=lambda *a: weights,
+        with setting(env, legacy=lambda: None), setting(coadd, load_exclusions=lambda **k: {(LST, '55', DAY)}), setting(TS, cube_root=lambda: root, deepflow_root=lambda: root, frozen_weights=lambda *a: weights,
                                                         nonmember_nights=lambda lst: {}):
-            jobs, deep, drop = TS.admit_plan(LST, [CELL, f'{LST}_{OTHER}'], ['82MHz', '78MHz'])
+            jobs, deep, drop = TS.admit_plan(LST, [CELL, f'{LST}_{OTHER}'], ['82MHz', '78MHz', '55MHz'])
     finally:
         for k, m in old.items():
             sys.modules.pop(k) if m is None else sys.modules.update({k: m})
-    check('... nor planned, and the plan says why', {j.rsplit(' ', 1)[0] for j in jobs + deep} == {f'{CELL} 78MHz', f'{LST}_{OTHER} 82MHz', f'{LST}_{OTHER} 78MHz'}
-          and len(drop) == 1 and drop[0].startswith(f'{CELL} 82MHz ') and FLUX in drop[0], (jobs, deep, drop))
+    check('... nor planned, and the plan says why', {j.rsplit(' ', 1)[0] for j in jobs + deep} == {f'{CELL} 78MHz', f'{LST}_{OTHER} 82MHz', f'{LST}_{OTHER} 78MHz',
+          f'{LST}_{OTHER} 55MHz'} and drop == [f'{CELL} 82MHz (Phase 2 refused 82MHz ({FLUX}))', f'{CELL} 55MHz (data_decisions)'], (jobs, deep, drop))
     with setting(TS, exclusion_readers_agree=lambda *a: (EX.for_tier('sublst'), None)):
         got = {(sb, d): NM._exclusion_gate(LST, sb, d)[1] for sb in ('82MHz', '78MHz') for d in (DAY, OTHER)}
     check('... and gets no residual as a night outside the Masters', [k for k, v in got.items() if v] == [('82MHz', DAY)], got)
@@ -342,7 +342,7 @@ def test_searches(root):
     check('... and a group search in place that does not know them is told from one that does', (old, new) == (False, True))
 
     def ask(reads, **p):
-        ns = dict(vars(SN), stages=['widebands'], cell=CELL, plan=dict(plan, refuse='', **p), group_search_reads_refusals=lambda: reads)
+        ns = dict(vars(SN), stages=['widebands'], cell=CELL, plan=dict(plan, refuse='', **p), group_search_reads_refusals=lambda: reads, engine_dir=lambda: 'the engine')
         block(SN.__file__, "if 'widebands' in stages and plan['phase2_groups']", '    if run.dry_run:', ns)
         return ns['plan']['refuse']
     check('... the first is not run on an hour with a band to leave out, and is on any other', FLUX in ask(False) and 'Blue' in ask(False)
