@@ -1278,16 +1278,16 @@ def tier_universe(tier):
     cc = _cc()
     if tier == 'deep':
         return sorted({os.path.basename(d) for s in ('iresid', 'vresid')
-                       for d in glob.glob(os.path.join(cc.TIER_DEEP_RUN, s, '*'))})
+                       for d in glob.glob(os.path.join(tier_deep_run(), s, '*'))})
     return sorted(os.path.basename(os.path.dirname(f)) for f in glob.glob(os.path.join(cc.TIER_TENMIN_ROOT, '*', 'frames.csv')))
 
 
 def tier_input_roots(tier):
-    """The input roots the tier tool reads by literal path (photometry_tier_cutouts_20261025.py :46-48): the deep run
-    (TIER_DEEP_RUN, node-local to the deep host) or the 10-minute window root and its search (TIER_TENMIN_ROOT,
+    """The input roots of the tier tool (photometry_tier_cutouts_20261025.py :46-48, literal paths): the deep run
+    (tier_deep_run, node-local to the deep host) or the 10-minute window root and its search (TIER_TENMIN_ROOT,
     TIER_TENMIN_SEARCH)."""
     cc = _cc()
-    return [cc.TIER_DEEP_RUN] if tier == 'deep' else [cc.TIER_TENMIN_ROOT, cc.TIER_TENMIN_SEARCH]
+    return [tier_deep_run()] if tier == 'deep' else [cc.TIER_TENMIN_ROOT, cc.TIER_TENMIN_SEARCH]
 
 
 def tier_inputs_unreadable(tier):
@@ -1295,57 +1295,75 @@ def tier_inputs_unreadable(tier):
     return [r for r in tier_input_roots(tier) if not (os.path.isdir(r) and os.access(r, os.R_OK | os.X_OK))]
 
 
-def tier_deep_moved():
-    """C-MOVED: (pointer, directory its writer steps read) when the deep run the tier tool reads by literal path
-    (TIER_DEEP_RUN) is not the directory the deep run's other readers read: its pointer paths.TRANSIENTS_ROOT/<name>
-    resolves (versions.reads, as steps_deep.src_run) elsewhere - after serve --tier deep --stages convert moved the real
-    directory into its work directory, the literal names a directory that is gone or was made again. None when they
-    agree, or when this host has no such pointer."""
+def deep_pointer():
+    """The deep run's entry of the served-run root: paths.TRANSIENTS_ROOT/<name of TIER_DEEP_RUN>."""
+    return os.path.join(K.cfg().paths.TRANSIENTS_ROOT, os.path.basename(os.path.normpath(_cc().TIER_DEEP_RUN)))
+
+
+def tier_deep_run():
+    """The directory the deep tier cutouts read: the tool's literal (TIER_DEEP_RUN) until the deep run is a versioned run, then
+    the run's work directory (versions.reads of its pointer, as steps_deep.src_run), where serve --tier deep --stages convert
+    moved the literal's directory; the tool is given it (tier_call)."""
     from exopipe.phase3.lib.serve import versions
-    d = _cc().TIER_DEEP_RUN
-    U = os.path.join(K.cfg().paths.TRANSIENTS_ROOT, os.path.basename(os.path.normpath(d)))
+    U = deep_pointer()
+    return versions.reads(U) if versions.is_pointer(U) else _cc().TIER_DEEP_RUN
+
+
+def tier_deep_moved(deep):
+    """C-MOVED: (pointer, directory the deep run's other readers read) when that is not ``deep``, the directory this stage
+    reads: the run was converted since the stage began, or its entry links to another directory than the tool's literal
+    and is no versioned run. None when they agree, or when this host has no such entry."""
+    from exopipe.phase3.lib.serve import versions
+    U = deep_pointer()
     if not os.path.lexists(U):
         return None
     r = versions.reads(U)
-    return None if os.path.realpath(r) == os.path.realpath(d) else (U, r)
+    return None if os.path.realpath(r) == os.path.realpath(deep) else (U, r)
 
 
-def moved_words(moved, when=''):
+def moved_words(deep, moved, when=''):
     """The C-MOVED refusal of a tier_deep_moved() result; ``when`` names the moment a unit saw it."""
-    return ('C-MOVED: the deep tier cutouts read %s by literal path (photometry_tier_cutouts_20261025.py:46 DEEP, '
-            'mirrored by photometry_cutouts.TIER_DEEP_RUN), but the deep run %s is read from %s (a versioned run: '
-            'serve --tier deep --stages convert moved it)%s - the tool must name that directory first (an exopipe_ops '
-            'change)'
-            % (_cc().TIER_DEEP_RUN, moved[0], moved[1], when))
+    return ('C-MOVED: the deep tier cutouts read %s, but the deep run %s is read from %s%s - start the stage again '
+            '(serve --tier deep --stages convert moves the run once; photometry_tier_cutouts_20261025.py:46 DEEP names its '
+            'directory before that)' % (deep, moved[0], moved[1], when))
+
+
+def tier_call(argv, deep=None):
+    """(engine key, its arguments) of the tier tool: in place with its own literal paths, or, when ``deep`` (the directory the
+    deep tier reads) is not its literal, through wraps/tier_cutouts_run.py, which gives it that directory."""
+    if deep is None or os.path.normpath(deep) == os.path.normpath(_cc().TIER_DEEP_RUN):
+        return 'cutouts_tier', list(argv)
+    return 'cutouts_tier_run', [K.engine('cutouts_tier'), deep] + list(argv)
 
 
 def gate_tier_host(tier):
     """C-HOST (review F5): an input root of the tier tool that this host cannot read refuses the tier cutouts (exit 2) - the
     tool would cut no plane and the unit would end 'no input' (exit 3), which a chain records as nothing to do. The deep run
-    is on /fast of the deep host only. C-MOVED first (tier_deep_moved): the deep run was converted, and the tool
-    still names its old real directory (the converted run's literal directory is gone: C-HOST would name the wrong
-    cause). The stage holds no writer lock of the deep run, so each deep unit checks C-MOVED again (tier_unit)."""
-    moved = tier_deep_moved() if tier == 'deep' else None
+    is on /fast of the deep host only. C-MOVED first (tier_deep_moved): the run's entry links elsewhere (C-HOST would name the
+    wrong cause). Returns the deep run's directory (None for the 10-minute tier): the stage holds no writer lock of the
+    run, so each deep unit checks C-MOVED again against it (tier_unit)."""
+    deep = tier_deep_run() if tier == 'deep' else None
+    moved = tier_deep_moved(deep) if deep else None
     if moved:
-        raise Refusal(moved_words(moved))
+        raise Refusal(moved_words(deep, moved))
     bad = tier_inputs_unreadable(tier)
     if bad:
         raise Refusal('C-HOST: the %s tier cutouts read %s by literal path (photometry_cutouts.TIER_DEEP_RUN / '
                       'TIER_TENMIN_ROOT / TIER_TENMIN_SEARCH), not a readable directory on %s - run them on the host that '
                       'holds it' % (tier, ', '.join(bad), K.hostname()))
+    return deep
 
 
 def gate_tier_run(args):
-    """C-RUN: the tier tool reads the deep run it names by literal path (photometry_cutouts.TIER_DEEP_RUN); a --src-run /
-    --run naming another run refuses (the tool cannot be pointed there in the window)."""
+    """C-RUN: the tier cutouts read one deep run, the one the tool names (tier_deep_run); a --src-run / --run naming
+    another run refuses."""
     from exopipe.phase3.lib.photometry import steps_deep as KD
-    from exopipe.phase3.lib.serve import versions
     if not (getattr(args, 'src_run', None) or getattr(args, 'run_label', None)):
         return
     s = KD.src_run(args)                 # a versioned deep run: its work directory (versions.reads), on both sides
-    if os.path.realpath(s) != os.path.realpath(versions.reads(_cc().TIER_DEEP_RUN)):
-        raise Refusal('C-RUN: --src-run / --run %s is not the deep run the tier tool reads (%s; '
-                      'photometry_tier_cutouts_20261025.py:46 DEEP)' % (s, _cc().TIER_DEEP_RUN))
+    if os.path.realpath(s) != os.path.realpath(tier_deep_run()):
+        raise Refusal('C-RUN: --src-run / --run %s is not the deep run the tier cutouts read (%s; '
+                      'photometry_tier_cutouts_20261025.py:46 DEEP)' % (s, tier_deep_run()))
 
 
 def tier_items(args, tier):
@@ -1403,8 +1421,8 @@ def tier_inputs(tier, cell):
     out = []
     if tier == 'deep':
         for S, sub in (('I', 'iresid'), ('V', 'vresid')):
-            out += glob.glob(os.path.join(cc.TIER_DEEP_RUN, sub, cell, '*_%s_redo_resid_%s.fits' % (S, band)))
-        out += glob.glob(os.path.join(cc.TIER_DEEP_RUN, 'refusals', '%s_*_excluded.csv' % lst))
+            out += glob.glob(os.path.join(tier_deep_run(), sub, cell, '*_%s_redo_resid_%s.fits' % (S, band)))
+        out += glob.glob(os.path.join(tier_deep_run(), 'refusals', '%s_*_excluded.csv' % lst))
     else:
         fr = os.path.join(cc.TIER_TENMIN_ROOT, cell, 'frames.csv')
         if os.path.exists(fr):
@@ -1429,7 +1447,7 @@ def stage_tier_cutouts(run, args):
         root = K.cutout_root(args)       # C-TIER-ROOT / CP-GEN refuse here: a dry run plans them (exit 2)
         samples = run_samples(targets, planets, tier)
         gate_tier_run(args)
-        gate_tier_host(tier)
+        deep = gate_tier_host(tier)
         cells = tier_items(args, tier)
         gate_write_roots(run, args, 'cutouts', [root], targets, {'cutout root': root})
     except Refusal as e:
@@ -1448,11 +1466,11 @@ def stage_tier_cutouts(run, args):
             continue
         units += run_unit(run, 'cutouts.%s.%s%s' % (token, cell, tag_suffix(targets)),
                           dict(tier=tier, stage='cutouts', cell=cell, cutout_root=root),
-                          tier_unit, run, args, tier, cell, root, targets, planets, samples)
+                          tier_unit, run, args, tier, cell, root, targets, planets, samples, deep)
     return units
 
 
-def tier_unit(run, args, tier, cell, root, targets, planets, samples):
+def tier_unit(run, args, tier, cell, root, targets, planets, samples, deep=None):
     from exopipe.phase3.lib.photometry import tests_cutouts as TC
     token = _cc().TIER_TOKEN[tier]
     lst, band = cell.split('_', 1)
@@ -1463,10 +1481,10 @@ def tier_unit(run, args, tier, cell, root, targets, planets, samples):
     # C-MOVED per deep unit, before the tool and after it (the stage's gate_tier_host ran once and the stage holds no
     # writer lock of the deep run): a convert during the stage would make every later unit read a directory that is
     # gone - C-NOCUT, exit 3 (nothing to do), and under --fresh nothing_written would quarantine the served cutouts
-    moved = tier_deep_moved() if tier == 'deep' else None
+    moved = tier_deep_moved(deep) if deep else None
     if moved:
         with run.unit(name, **umeta) as u:
-            u.refuse(moved_words(moved, ', before the tier tool ran for %s (after the stage\'s gate)' % cell))
+            u.refuse(moved_words(deep, moved, ', before the tier tool ran for %s (after the stage\'s gate)' % cell))
         return run.units[-1:]
     inputs = tier_inputs(tier, cell) + ([p for _, p in targets] or list(K.sample_paths(tier, cut=True).values()))
     if K.run_resume_ok(run, name, ['%s:%s' % (token, cell)], {'inputs_listing_sha1': listing_sha1(inputs), 'cutout_root': root}):
@@ -1480,11 +1498,12 @@ def tier_unit(run, args, tier, cell, root, targets, planets, samples):
         stage = staging_dir(root, run, '%s_%s%s' % (token, cell, sfx))
         u.meta['staging'] = stage
         argv = ['--root', stage, '--tier', token, '--cells', cell, '--workers', '1']
-        res, text = K.call(u, 'cutouts_tier', argv, tier, 'cutouts_tier', run, 'cutouts_%s_%s.log' % (token, cell),
+        key, argv = tier_call(argv, deep)
+        res, text = K.call(u, key, argv, tier, 'cutouts_tier', run, 'cutouts_%s_%s.log' % (token, cell),
                            env_extra=K.adhoc_env(targets, planets), threads=args.threads)
-        moved = tier_deep_moved() if tier == 'deep' else None
+        moved = tier_deep_moved(deep) if deep else None
         if moved:                    # converted while the tool read it: nothing placed, nothing quarantined
-            u.refuse(moved_words(moved, ', after the tier tool ran for %s (staging kept: %s)' % (cell, stage)))
+            u.refuse(moved_words(deep, moved, ', after the tier tool ran for %s (staging kept: %s)' % (cell, stage)))
         lines = [ln for ln in text.splitlines() if ln.startswith('%s %s ' % (token, cell))]
         if res.refused:              # the tool's own refusal (REFUSING: injected run / the old root): this unit, not the run
             u.refuse('C-ENGINE: %s (staging kept: %s)' % (res.reason, stage))
