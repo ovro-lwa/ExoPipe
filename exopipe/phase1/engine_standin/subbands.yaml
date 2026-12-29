@@ -1,0 +1,3 @@
+# Not read by the stand-in; the engine's own file holds the image size of each subband.
+tiers: {}
+bands: {}

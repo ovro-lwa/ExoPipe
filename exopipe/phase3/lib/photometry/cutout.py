@@ -45,6 +45,14 @@ def _cached_fits_open(path):
                                   hdul[0].header.copy())
     return _fits_cache[path]
 
+def _hour_for_difference(hour_path, tenmin_header):
+    """(data, header) of the hour image to subtract from a 10-minute image, resampled in the same way as it; cached."""
+    from exopipe.phase2.hourly_resample import CARD, hour_image_for_difference
+    key = (hour_path, tenmin_header.get(CARD))
+    if key not in _fits_cache:
+        _fits_cache[key] = hour_image_for_difference(hour_path, *_cached_fits_open(hour_path), tenmin_header)
+    return _fits_cache[key]
+
 def clear_fits_cache():
     """Free all cached FITS data. Call after finishing a batch."""
     _fits_cache.clear()
@@ -575,7 +583,7 @@ def find_image_pairs(run_dir, fallback_dir=None):
 def process_target(run_dir, target_name, coord, sample_name, base_out_dir, detections_dir,
                    fallback_dir=None, detection_stokes='IV', confusing_sources=None,
                    deep_i_path=None, deep_v_path=None, freq_mhz=None, freq_label=None,
-                   snapshots_10min_explicit=None, deep_i_sub_ref=None):
+                   snapshots_10min_explicit=None, deep_i_sub_ref=None, diff_pbcorr=False):
     """
     Extract cutouts for a target from deep and 10min images.
     
@@ -602,6 +610,8 @@ def process_target(run_dir, target_name, coord, sample_name, base_out_dir, detec
                     tuples for 10min snapshots when using explicit paths (wideband).
         deep_i_sub_ref: Optional explicit path to Robust-0 non-PBcorr deep I
                     for subtraction reference (wideband). If None, found by find_all_images.
+        diff_pbcorr: True: the 10min Stokes I difference is made of beam-corrected images
+                    (deep_i_sub_ref is then one too); False: of uncorrected ones.
     """
     if deep_i_path and deep_v_path:
         img_info = {
@@ -920,15 +930,13 @@ def process_target(run_dir, target_name, coord, sample_name, base_out_dir, detec
         if img_info.get('deep_i_sub_ref') is None:
             print(f"  [Cutout WARN] No Robust-0 non-PBcorr deep I for subtraction "
                   f" falling back to {os.path.basename(img_info['deep_i'])}")
-        deep_i_data, deep_i_header = _cached_fits_open(sub_ref_path)
-        deep_i_wcs = WCS(deep_i_header).celestial
 
         for i_snap_path, v_snap_path, int_tag in img_info['snapshots_10min']:
             try:
                 # Try non-PBcorr dewarped version of the 10min I image
                 # by swapping .pbcorr_dewarped.fits -> _dewarped.fits
                 i_sub_path = i_snap_path
-                if ".pbcorr_dewarped.fits" in i_snap_path:
+                if ".pbcorr_dewarped.fits" in i_snap_path and not diff_pbcorr:
                     candidate = i_snap_path.replace(".pbcorr_dewarped.fits",
                                                      "_dewarped.fits")
                     if os.path.exists(candidate):
@@ -944,6 +952,7 @@ def process_target(run_dir, target_name, coord, sample_name, base_out_dir, detec
                     snap_i_data = _hdul[0].data.squeeze().copy()
                     snap_i_header = _hdul[0].header.copy()
                 snap_i_wcs = WCS(snap_i_header).celestial
+                deep_i_data, _ = _hour_for_difference(sub_ref_path, snap_i_header)
 
                 # Compute difference: 10min - deep
                 # Both should have same shape and WCS (same subband)

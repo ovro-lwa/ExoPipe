@@ -1,5 +1,5 @@
 """Stage `recon` of the hybrid route (spec plan/specs/hybrid.md 2.3): the NoTaper dirty stack re-deconvolved in the image domain
-(multiscale CLEAN to the true horizon) plus a large-scale Tikhonov step toward the LWA1 survey prior; the split beam correction;
+(multiscale CLEAN to the true horizon) plus a large-scale Tikhonov step toward a sky map (the prior); the split beam correction;
 the content tests that refuse. A close port of production exopipe/phase3/notaper_largescale.py (NL) at exopipe main 4c7098c:
 FFT helpers NL 90-122, prior 498-648, idclean 650-724, ls_step 727-778, test_compact_sources / compact_ratio 780-825, the level
 test and caveat cards 834-868, recon_variant 870-915, write_pbcorr_split 917-941, installed_master 1089-1107, test_pbcorr_split
@@ -12,7 +12,9 @@ differences are listed here:
   - the unit record is written through a temporary name and placed (core/placement: the replaced record's group, mode and
     ACL, or the directory's rule for a new one; production: json.dump in place);
   - md5, rd, diag_header, inputs_dir, log come from lib/hybrid/common and lib/install/steps_common; CFP / PBA are the v2 copies
-    lib/masters/coadd and lib/masters/pb_apply; build_name / parse_name / write_standard_header are core/products.
+    lib/masters/coadd and lib/masters/pb_apply; build_name / parse_name / write_standard_header are core/products;
+  - the prior is OVRO-LWA's filled m-mode map (mmode_temperature; approved by Gregg 2026-12-27) instead of the LWA1 survey.
+    sky_map='survey' (sky_temperature) is production's, for reproducing the products archived before: those are bit-identical.
 """
 import glob
 import json
@@ -53,6 +55,8 @@ def bind():
              CG_TOL=float(R.CG_TOL), CG_MAX=int(R.CG_MAX), LFSS_DIR=R.LFSS_DIR,
              CATALOGS=MF.parent_union(R.CATALOGS, CFG), CATALOG_PINS=MF.union_pins(CFG),
              PRIOR_SCALE_RANGE=tuple(R.PRIOR_SCALE_RANGE), PRIOR_RMS_FRAC=float(R.PRIOR_RMS_FRAC),
+             PRIOR_SCALE_REL=tuple(R.PRIOR_SCALE_REL), PRIOR_SCALE_MEDIAN=dict(R.PRIOR_SCALE_MEDIAN),
+             PRIOR_SCALE_MASTERS=tuple(R.PRIOR_SCALE_MASTERS),
              COMPACT_TOL=float(R.COMPACT_TOL), COMPACT_TOL_LOW=float(R.COMPACT_TOL_LOW), COMPACT_LOW_SCOPES=tuple(R.COMPACT_LOW_SCOPES),
              COMPACT_N_SOURCES=int(R.COMPACT_N_SOURCES), COMPACT_N_MIN=int(R.COMPACT_N_MIN),
              LEVEL_LIMITS=tuple(R.LEVEL_LIMITS), DEC_BANDS=tuple(tuple(b) for b in R.DEC_BANDS),
@@ -162,17 +166,61 @@ def sky_temperature(f_mhz):
     return T, rec
 
 
-def diffuse_prior(band, ind, freq_mhz=None):
+PEELED_ARCHIVE = ('Cyg A', 'Cas A', 'Vir A')      # peeled from the nights of the archived stacks, as in sky_temperature
+
+
+def mmode_temperature(f_mhz, peeled=PEELED_ARCHIVE):
+    """Sky temperature [K] at f_mhz, equatorial HEALPix 2048, from the filled m-mode map nearest in frequency, scaled per pixel by the
+    Low Frequency Sky Model (phase1/sky_prior, as the hourly images' starting map); returns (T, record). peeled: the sources peeled
+    from the nights of the stack; only these are taken out of the map. Files that differ from the checksum lists beside them refuse."""
+    import healpy as hp
+    from exopipe.phase1 import sky_prior as SP
+    try:
+        mb = SP.map_for_frequency(f_mhz * 1e6); name = SP.MAP_NAME.format(band=mb); f0 = SP.map_mean_hz(mb)
+        read = dict(inputs=[], sha256=SP.read_sums([os.path.join(d, 'SHA256SUMS') for d in (SP.MAP_DIR, SP.MODEL_DIR)]))
+        T, _hdr = SP.read_healpix(os.path.join(SP.MAP_DIR, name), **read); factor = SP.frequency_factor(f_mhz * 1e6, f0, SP.MODEL_DIR, **read)
+        T, out = SP.without_peeled_sources(np.where(T > -1e20, T, np.nan), peeled)
+    except (SP.Refused, OSError) as e:
+        raise ReconRefusal(f'the m-mode map at {f_mhz} MHz: {e} - REFUSING') from e
+    READS.update(i['path'] for i in read['inputs'])
+    T *= hp.get_interp_val(factor, *hp.pix2ang(hp.npix2nside(T.size), np.arange(T.size)))
+    return T, dict(sky_T=f'{name} x LFSM {f_mhz:.2f}/{f0 / 1e6:.2f} MHz', map_freq_mhz=f0 / 1e6, inputs=read['inputs'], peeled=out)
+
+
+SKY_MAPS = dict(mmode=mmode_temperature, survey=sky_temperature)
+SKY_MAP = 'mmode'                                 # the map of every new reconstruction; one made with another map is not a finished unit
+                                                  # (content test recon_sky_map, lib/hybrid/tests_sky_map.py) and enters no new product
+
+
+def sky_map_of(prior):
+    """The sky map a reconstruction's record names (its 'prior'); a record without a name is from before 2026-12-27: the survey."""
+    return (prior or {}).get('sky_map', 'survey')
+
+
+def set_sky_map(h, what, priors):
+    """Card LSSKYMAP in the header h of a product made from the reconstructions with these priors ({band: the record's 'prior'}), and the
+    map's name. Reconstructions with different maps in one product refuse. Products of the survey get no card (their headers stay as
+    archived)."""
+    maps = {b: sky_map_of(p) for b, p in priors.items()}
+    if len(set(maps.values())) != 1:
+        raise ReconRefusal(f'{what}: reconstructions with different sky maps as the prior {maps} - REFUSING')
+    name = next(iter(maps.values()))
+    if name != 'survey':
+        h['LSSKYMAP'] = (name, 'sky map of the large-scale prior: OVRO-LWA m-mode')
+    return name
+
+
+def diffuse_prior(band, ind, freq_mhz=None, sky_map=SKY_MAP):
     """Prior model image [Jy per pixel, apparent] on the cell's master grid (the Robust -0.75 master and PB map copied into the
     inputs directory ind), defined to the true horizon; returns (prior, sky = diffuse PB >= 0.1 (the prior fit and the level test),
     horizon = every pixel with l^2 + m^2 < 1 (CLEAN and the step), record)."""
     from reproject import reproject_from_healpix
     mfile = f'{ind}/I_deep_NoTaper_R075_{band}.fits'; mh = fits.getheader(mfile)
     f_hz = float(freq_mhz) * 1e6 if freq_mhz else float(mh['CRVAL3']); N = int(mh['NAXIS1']); cd = abs(float(mh['CDELT1'])); w = WCS(mh).celestial
-    T, rec = sky_temperature(f_hz / 1e6)
+    T, rec = SKY_MAPS[sky_map](f_hz / 1e6); rec['sky_map'] = sky_map
     Tg, _ = reproject_from_healpix((T, 'icrs'), w, shape_out=(N, N), nested=False)
     ph = fits.getheader(f'{ind}/PB_deep_R075_{band}.fits'); pb = rd(f'{ind}/PB_deep_R075_{band}.fits')
-    ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[band]['center']), float(ph['PBBMAJ']))
+    ch = PBA.smearing_in_map(ph, pb.shape, band)
     pbd = pb / ch                                   # model PB x residual term (Gregg 2026-10-26: keep it); no bandwidth smearing
     yy, xx = np.indices((N, N)); l_ = np.radians((xx + 1 - mh['CRPIX1']) * mh['CDELT1']); m_ = np.radians((yy + 1 - mh['CRPIX2']) * mh['CDELT2'])
     n = np.sqrt(np.clip(1 - l_ ** 2 - m_ ** 2, 0, 1)); k2j = 2 * K_B * np.radians(cd) ** 2 / (C_LIGHT / f_hz) ** 2 / 1e-26
@@ -224,7 +272,8 @@ def splice_psf(psf_stack, psf2x):
 
 
 def prior_scale(prior, dirty, psf, sky, hdr):
-    """Scale of the prior to the image's own flux scale: dirty = a (prior (x) PSF) + c at 4 deg, 10-deg discs around the peeled sources out."""
+    """Scale of the prior to the image's own flux scale: dirty = a (prior (x) PSF) + c at 4 deg, 10-deg discs around the peeled sources out.
+    Only measures (the medians of new Masters are measured with it); recon_variant tests the result (test_prior_fit)."""
     N = dirty.shape[0]; cd = abs(float(hdr['CDELT1'])); yy, xx = np.indices((N, N)); ra, dec = WCS(hdr).celestial.all_pix2world(xx, yy, 0)
     far = np.ones((N, N), bool)
     for sra, sdec in ((299.8682, 40.7339), (350.8500, 58.8150), (187.7059, 12.3911)):
@@ -239,20 +288,61 @@ def prior_scale(prior, dirty, psf, sky, hdr):
         if b.sum() > 200:
             Ab = np.vstack([Ps[b], np.ones(b.sum())]).T; (ab, _), *_ = np.linalg.lstsq(Ab, Ds[b], rcond=None)
             bands[f'{lo:+d}..{hi:+d}'] = [round(float(ab), 4), round(float(np.corrcoef(Ps[b], Ds[b])[0, 1]), 4)]
-    rec = dict(scale=float(a), offset=float(c), rms=rms, data_rms=float(np.std(Ds[ok])), by_dec_band_scale_corr=bands)
-    rec['test_prior_fit'] = test_prior_fit(rec)
-    return rec
+    return dict(scale=float(a), offset=float(c), rms=rms, data_rms=float(np.std(Ds[ok])), by_dec_band_scale_corr=bands)
 
 
-def test_prior_fit(rec):
-    """The survey prior must describe the dirty stack at 4 deg: scale 0.5-2.0 (a unit, frequency or beam error moves it by ~2x or more;
-    production 18-36 MHz runs 0.63-1.69 with LST, 27 MHz 09h/10h at 1.63-1.69 continuing 06h-08h's 1.46-1.59; Gregg 2026-10-27 'go with
-    your recommendation') and
-    residual rms at most 0.6 of the data rms (fit correlation >= 0.8; a wrong grid or orientation gives ~0). The fraction rises with
-    Galactic latitude, where 4-deg structure is weak: 18 / 23 MHz 0.14-0.25 near the plane, 0.32-0.43 / 0.39-0.52 at LST 09h-12h (the
-    pilot's 0.5 refused 10h and 11h 23 MHz at 0.52, on that trend)."""
-    if not (PRIOR_SCALE_RANGE[0] < rec['scale'] < PRIOR_SCALE_RANGE[1] and rec['rms'] <= PRIOR_RMS_FRAC * rec['data_rms']):
-        raise ReconRefusal(f'test_prior_fit FAILED: scale {rec["scale"]:.3f}, rms {rec["rms"]:.3f} vs data {rec["data_rms"]:.3f} - REFUSING')
+def test_field_center(lst, headers, srec, tol_deg=0.1):
+    """The unit's hour, checked directly: the field center of every image the prior is fitted with (headers: {name: header}) is the middle of the LST
+    hour in the unit's name, RA = 15 (h + 0.5) deg, and the stack record srec is of that hour. The center puts the prior on the image, and the prior
+    fit does not always find a map of the wrong hour (test_prior_fit). The stacks take the Master's header (stack.diag_header): that they hold the
+    Master's nights is test_stack_rebuild's. Every Master copy, dirty stack and PSF stack kept on 2026-12-27 (3 x 720) is within 0.0001 deg."""
+    want = 15.0 * (int(lst[:2]) + 0.5); bad = {}; off = {}
+    for name, h in headers.items():
+        try:
+            off[name] = (float(h['CRVAL1']) - want + 180.0) % 360.0 - 180.0
+        except (KeyError, TypeError, ValueError) as e:
+            bad[name] = f'no field center ({type(e).__name__})'; continue
+        if not abs(off[name]) <= tol_deg:
+            bad[name] = f'{off[name]:+.4f} deg from RA {want:.2f} deg'
+    if srec.get('lst') != lst:
+        bad['stack record'] = f'is of {srec.get("lst")}'
+    if bad:
+        raise ReconRefusal(f'test_field_center FAILED for LST {lst}: {bad} - REFUSING')
+    return dict(ra_deg=want, offsets_deg=off, verdict='pass')
+
+
+def masters_of(hdr):
+    """What names the flux scale of a Master: its generation and the first word of its flux correction (cards MSTRGEN, FLUXVER)."""
+    return [str(hdr.get('MSTRGEN')), (str(hdr.get('FLUXVER')).split() or [''])[0]]
+
+
+def prior_scale_limits(band, masters, sky_map=SKY_MAP):
+    """(lowest, highest) scale of the prior for a band: PRIOR_SCALE_REL times the band's median over the LST hours. The medians were
+    measured on Masters of one flux scale (PRIOR_SCALE_MASTERS); others refuse. A unit, frequency or beam error moves the scale by a
+    factor of 2 or more; of 1,440 such errors (both directions, 720 fits) these limits miss 214, the fixed 0.5-2.0 missed 720. The
+    reconstructions made with the survey keep 0.5-2.0 (Gregg 2026-10-27)."""
+    if sky_map == 'survey':
+        return PRIOR_SCALE_RANGE
+    if tuple(masters or ()) != PRIOR_SCALE_MASTERS:
+        raise ReconRefusal(f'the band medians of the prior\'s scale were measured on Masters {PRIOR_SCALE_MASTERS}, this Master is of {masters}: '
+                           f'measure them again (hybrid_recon.PRIOR_SCALE_MEDIAN) - REFUSING')
+    if band not in PRIOR_SCALE_MEDIAN:
+        raise ReconRefusal(f'no median of the prior\'s scale for {band} (hybrid_recon.PRIOR_SCALE_MEDIAN) - REFUSING')
+    return tuple(r * PRIOR_SCALE_MEDIAN[band] for r in PRIOR_SCALE_REL)
+
+
+def test_prior_fit(rec, limits):
+    """The prior must describe the dirty stack at 4 deg: scale strictly inside the limits (prior_scale_limits) and residual rms
+    at most PRIOR_RMS_FRAC = 0.7 of the data rms (fit correlation >= 0.71; a wrong grid or orientation gives ~0). The
+    fraction rises with Galactic latitude, where 4-deg structure is weak: 18 / 23 MHz 0.14-0.25 near the plane, 0.32-0.43 / 0.39-0.52 at
+    LST 09h-12h (the pilot's 0.5 refused 10h and 11h 23 MHz at 0.52, on that trend), and with frequency: with the m-mode maps, all
+    24 hours, 0.08-0.35 at 18-55 MHz, 0.21-0.57 at 59-73 MHz, 0.38-0.63 at 78 and 82 MHz (largest at 02h-06h). The limit was 0.6,
+    calibrated at 18-59 MHz with the survey, until 2026-12-27. The fit is no test of the hour: a map one hour off (64-82 MHz, nine hours)
+    leaves 0.77 and more at 02h-06h, but 0.71 at 14h and 0.48-0.64 at 10h, and at 18 and 46 MHz down to 0.39. test_field_center
+    checks the hour."""
+    if not (limits[0] < rec['scale'] < limits[1] and rec['rms'] <= PRIOR_RMS_FRAC * rec['data_rms']):
+        raise ReconRefusal(f'test_prior_fit FAILED: scale {rec["scale"]:.3f} (limits {limits[0]:.3f}-{limits[1]:.3f}), rms {rec["rms"]:.3f} vs '
+                           f'data {rec["data_rms"]:.3f} - REFUSING')
     return 'pass'
 
 
@@ -480,7 +570,7 @@ def lscaveat_cards(level, small=None):
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ recon
-def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, maxcyc=None, clean_region='horizon', escalation=()):
+def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, maxcyc=None, clean_region='horizon', escalation=(), sky_map=SKY_MAP):
     """CLEAN + step + products for one cell and weighting, from the stack files and copied inputs in workdir. Where the installed files
     are visible (the node holding coadd_sb), they must still match the copies (a master rebuilt since the stack refuses)."""
     bind(); niter = NITER if niter is None else niter; maxcyc = MAXCYC if maxcyc is None else maxcyc      # v2: config constants
@@ -490,12 +580,14 @@ def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, 
     for b, it in srec['inputs'].items():
         if os.path.exists(it['installed']) and md5(it['installed']) != it['md5']:
             raise ReconRefusal(f'{it["installed"]} changed since the stack (md5) - restack - REFUSING')
-    mfile = f'{ind}/I_deep_NoTaper_{v}_{band}.fits'; mh = fits.getheader(mfile); master = rd(mfile)
+    mfile = f'{ind}/I_deep_NoTaper_{v}_{band}.fits'; mh = fits.getheader(mfile)
+    tfc = test_field_center(lst, dict(Master=mh, **{k: fits.getheader(f'{workdir}/{v}_{k}.fits') for k in ('dirty_stack', 'psf_stack')}), srec); master = rd(mfile)
     D = rd(f'{workdir}/{v}_dirty_stack.fits'); hA, hB = rd(f'{workdir}/{v}_dirty_halfA.fits'), rd(f'{workdir}/{v}_dirty_halfB.fits')
     Ps, Q = rd(f'{workdir}/{v}_psf_stack.fits'), rd(psf2x_path); tpsf = test_psf2x(fits.getheader(psf2x_path), Q, Ps, mh, v)
     P = splice_psf(Ps, Q); del Q
-    prior, sky, horizon, prec = diffuse_prior(band, ind, freq_mhz); sky &= np.isfinite(D); horizon &= np.isfinite(D)
-    fit = prior_scale(prior, D, P, sky, mh); prior = prior * fit['scale']; s0 = half_stack_noise(hA, hB, sky, mh); log(lst, band, v, 'prior scale', round(fit['scale'], 4))
+    prior, sky, horizon, prec = diffuse_prior(band, ind, freq_mhz, sky_map); sky &= np.isfinite(D); horizon &= np.isfinite(D)
+    fit = prior_scale(prior, D, P, sky, mh); lim = prior_scale_limits(band, masters_of(mh), sky_map)
+    fit.update(masters=masters_of(mh), scale_limits=list(lim), test_prior_fit=test_prior_fit(fit, lim)); prior = prior * fit['scale']; s0 = half_stack_noise(hA, hB, sky, mh); log(lst, band, v, 'prior scale', round(fit['scale'], 4))
     adm = srec['test_stack_rebuild'].get('hybrid_scale_admission')
     if adm:                                       # Gregg 2026-10-31 "Admit them as hybrids": its mismatch through G below the half-stack noise
         adm = dict(adm, half_stack_noise_1deg=s0, verdict='pass' if adm['lowpassed_rms'] < s0 else 'refused')
@@ -510,7 +602,8 @@ def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, 
         cmask = horizon & (r_ < np.cos(np.radians(10.0)))
     K, K0, R, I, crec = idclean(D, P, cmask, mh, niter=niter, test_mask=sky, maxcyc=maxcyc); crec['budget'] = dict(niter=niter, maxcyc=maxcyc); log(lst, band, v, 'CLEAN', crec['components'], 'components, residual', round(crec['residual_rms_in_mask'], 4))
     new, x, strec = ls_step(I, R, K, P, prior, horizon, mh, s0); log(lst, band, v, 'step', strec['cg_iterations'], 'iterations')
-    rec = dict(lst=lst, band=band, weighting=v, generation=RECON_GEN, psf2x=psf2x_path, psf2x_md5=md5(psf2x_path), test_psf2x=tpsf, prior=prec,
+    rec = dict(lst=lst, band=band, weighting=v, generation=RECON_GEN, psf2x=psf2x_path, psf2x_md5=md5(psf2x_path), test_psf2x=tpsf, test_field_center=tfc,
+               prior=prec,
                regions=dict(clean=('l^2 + m^2 < 1 (true horizon)' if clean_region == 'horizon' else 'elevation >= 10 deg (convergence fallback)'),
                             clean_region=clean_region, step_and_prior='l^2 + m^2 < 1 (true horizon)', prior_fit_noise_level_test='diffuse PB >= 0.1'),
                escalation=list(escalation), prior_fit=fit,
@@ -539,13 +632,13 @@ def write_pbcorr_split(prod, C, band, v, ind, workdir, span):
     new = rd(prod['path']); h = fits.getheader(prod['path']).copy()
     pbf = f'{ind}/{PBA.deep_pb_name(band, v)}'
     ph = fits.getheader(pbf); pb = rd(pbf)
-    ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[band]['center']), float(ph['PBBMAJ']))
+    ch = PBA.smearing_in_map(ph, pb.shape, band)
     valid = np.isfinite(pb) & (pb > PBA.PB_FLOOR) & np.isfinite(new) & np.isfinite(ch) & (ch > 0)
     out = np.full(new.shape, np.nan); out[valid] = C[valid] / pb[valid] + (new[valid] - C[valid]) * ch[valid] / pb[valid]
     pn = parse_name(prod['prodname']); pn['proc'] = list(pn['proc']) + ['pbcorr']; name = build_name(**pn)
     path = f'{workdir}/I_deep_NoTaper_{v}_lsrecon_pbcorr_{band}.fits'
     h['PBFLOOR'] = (PBA.PB_FLOOR, 'PB floor below which pixels set NaN')
-    for k in ('PBLIBV', 'PBMODEL', 'PBCHROM', 'PBRESID', 'PBROBUST', 'PBBMAJ'):
+    for k in ('PBLIBV', 'PBMODEL', 'PBCHROM', 'PBRESID', 'PBROBUST', 'PBBMAJ', 'PBSMEAR', 'PBSTOKES'):
         if k in ph:
             h[k] = (ph[k], ph.comments[k])
     h['PBMETHOD'] = ('lsrecon-split', 'compact / full PB; extended + step + residual / diffuse PB')
@@ -613,14 +706,15 @@ def write_master(new, mh, lst, band, v, workdir, rec, span, dropped=()):
     h['LSSCALES'] = (','.join(str(s) for s in SCALES), 'image-domain CLEAN scales (px)')
     h['LSNCOMP'] = (int(rec['clean']['components']), 'image-domain CLEAN components')
     h['LSSIGMA'] = (round(rec['half_stack_noise_1deg'], 5), 'Jy/beam, step data noise (half-stack, 1 deg)')
-    h['LSRGEN'] = (RECON_GEN, 'CLEAN, step, prior to horizon; survey gradients')
+    survey = set_sky_map(h, f'{lst} {band} {v}', {band: rec['prior']}) == 'survey'
+    h['LSRGEN'] = (RECON_GEN, f'CLEAN, step, prior to horizon; {"survey" if survey else "map"} gradients')
     h['LSCLNRGN'] = (rec['regions']['clean_region'], 'CLEAN region: horizon, or elev10 (fallback)')
     if band in CAVEAT_SCOPES:                     # the recorded caveats (Gregg 2026-10-31)
         for k, val, com in lscaveat_cards(rec['test_large_scale_level']):
             h[k] = (val, com)
     if rec.get('stack_admission'):
         h['LSSTKADM'] = (band, 'stack admitted at hybrid scales (Gregg 10-31)')
-    h['HISTORY'] = f"lsrecon {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}: dirty stack re-deconvolved in the image domain + large-scale step toward the LWA1 survey prior"
+    h['HISTORY'] = f"lsrecon {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}: dirty stack re-deconvolved in the image domain + large-scale step toward the {'LWA1 survey' if survey else 'm-mode map'} prior"
     h['HISTORY'] = (f"lsrecon time block = constituent span {span['start']} - {span['end']}, {span['inttime_s']:.1f} s (installed master: "
                     f"{mh.get('DATE-OBS')} - {mh.get('DATE-END')}, {mh.get('INTTIME')} s)")
     data = new.astype(np.float32)

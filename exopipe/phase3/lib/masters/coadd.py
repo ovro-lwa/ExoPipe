@@ -56,6 +56,7 @@ from scipy.ndimage import maximum_filter as maxfilt
 from scipy.ndimage import map_coordinates
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
+from exopipe.common.image_names import of_kind, taper_kind
 
 # ═══════════════════════════════════════════════════════════════════
 # Configuration
@@ -634,7 +635,7 @@ def _phase2_time_source(lst, date, scope):
             f'{base}/**/*-I-Taper-3*s-Robust-0.75-*-image_dewarped.fits']
     best, bestdur = None, -1.0
     for p in pats:
-        for h in glob.glob(p, recursive=True):
+        for h in of_kind(glob.glob(p, recursive=True)):
             if 'pbcorr' in h:
                 continue
             try:
@@ -1057,7 +1058,7 @@ def find_subband_alignment_image(sci_dir, freq_mhz):
     if not os.path.isdir(d):
         return None
     files = sorted(os.listdir(d))
-    base = lambda f: ('Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f
+    base = lambda f: (taper_kind(f) == 'Taper' and 'Robust-0.75' in f
                       and 'pbcorr' not in f and f.endswith('.fits'))
     for f in files:                                  # preferred: dewarped
         if base(f) and f.endswith('_dewarped.fits'):
@@ -1086,9 +1087,7 @@ def find_subband_variant_image(sci_dir, freq_mhz, variant):
     def base(f):
         if 'pbcorr' in f or not f.endswith('.fits'):
             return False
-        if taper == 'Taper' and 'NoTaper' in f:
-            return False
-        if taper == 'NoTaper' and 'NoTaper' not in f:
+        if taper_kind(f) != taper:
             return False
         if rtok == 'Robust-0':
             return 'Robust-0-' in f
@@ -1110,7 +1109,7 @@ def find_wideband_alignment_image(sci_dir, band, lst, date):
     if not os.path.isdir(d):
         return None
     files = sorted(os.listdir(d))
-    base = lambda f: ('Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f
+    base = lambda f: (taper_kind(f) == 'Taper' and 'Robust-0.75' in f
                       and 'pbcorr' not in f and f.endswith('.fits'))
     for f in files:                                  # preferred: dewarped
         if base(f) and 'dewarped' in f:
@@ -1133,7 +1132,7 @@ def find_stokes_v_deep_image(sci_dir, freq_str):
         d = f'{sci_dir}/{freq_str}/V/deep'
     if not os.path.isdir(d):
         return None
-    base = lambda f: ('Taper' in f and 'NoTaper' not in f and
+    base = lambda f: (taper_kind(f) == 'Taper' and
                       'Robust-0' in f and 'Robust-0.75' not in f and
                       'pbcorr' not in f and f.endswith('.fits'))
     files = sorted(os.listdir(d))
@@ -1161,7 +1160,7 @@ def find_10min_images(sci_dir, freq_str, stokes):
     for f in sorted(os.listdir(d)):
         if not f.endswith('.fits') or 'dewarped' not in f or 'pbcorr' in f:
             continue
-        if 'Taper' not in f or 'NoTaper' in f:
+        if taper_kind(f) != 'Taper':
             continue
         if 'Robust-0' not in f or 'Robust-0.75' in f:
             continue
@@ -1209,10 +1208,8 @@ def classify_variant(filename, stokes, depth, is_sub):
     """Create a variant key for grouping: e.g. 'I_deep_Taper_R075' or 'V_10min_Taper_R0_pbcorr_t0003'."""
     parts = [stokes, depth]
 
-    if 'NoTaper' in filename:
-        parts.append('NoTaper')
-    elif 'Taper' in filename:
-        parts.append('Taper')
+    if taper_kind(filename):
+        parts.append(taper_kind(filename))
 
     if 'Robust-0.75' in filename:
         parts.append('R075')
@@ -3368,15 +3365,13 @@ def find_wideband_deep_images(sci_dir, band, stokes, variant):
     def matches(f):
         if not f.endswith('.fits') or 'pbcorr' in f:
             return False
-        if taper_key == 'NoTaper' and 'NoTaper' not in f:
-            return False
-        if taper_key == 'Taper' and 'NoTaper' in f:
+        if taper_kind(f) != taper_key:
             return False
         if robust_key == 'Robust-0.75' and 'Robust-0.75' not in f:
             return False
         if robust_key == 'Robust-0' and 'Robust-0.75' in f:
             return False
-        return robust_key in f and taper_key in f
+        return robust_key in f
 
     files = sorted(os.listdir(d))
     for f in files:                                  # preferred: dewarped
@@ -3817,7 +3812,8 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
     # PB-MAP HEADER (R-GREGG-20261116-PB-MAPS-SH-CARDS-REMOVE-BUNIT-BLANK-GO): no SH* card, BUNIT blank - refused before
     # anything is copied, so a refusal leaves the archive cell as it was
     from exopipe.phase3.lib.masters import pb_apply as _PBA
-    for f in (f'PB_deep_{fl}.fits', f'PB_deep_R075_{fl}.fits'):
+    pb_names = tuple(_PBA.cell_pb_names(final_dir, fl))
+    for f in pb_names:
         if os.path.exists(f'{final_dir}/{f}'):
             _PBA.refuse_pb_map_header(f'{final_dir}/{f}')
     # aligned epoch images: the '_epoch_' product of subtracted/ = the flux-corrected, master-aligned epoch (CORRECTED
@@ -3884,7 +3880,7 @@ def _archive_publish_cell(final_dir, sub_dir, lst, fl):
             if not name:
                 raise RuntimeError(f"{lst} {fl}: {f} has no PRODNAME - not stamped; REFUSING to archive")
             _atomic_copy(src, f'{cdir}/{name if name.endswith(".fits") else name + ".fits"}'); n += 1
-        elif f in (f'PB_deep_{fl}.fits', f'PB_deep_R075_{fl}.fits') + ARCHIVED_CELL_FILES:   # one PB map per robust (2026-10-01)
+        elif f in pb_names + ARCHIVED_CELL_FILES:   # one PB map per robust (2026-10-01)
             _atomic_copy(src, f'{cdir}/{f}'); n += 1
     loo = f'{final_dir}/loo'
     if os.path.isdir(loo):

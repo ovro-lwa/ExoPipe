@@ -1421,10 +1421,10 @@ def _write_pbcorr_sibling(frame_path, data, hdr, base, scope, cell_tag, d, pbp=N
     Conformant from birth: the frame's header + PBCORR=True + its own PRODNAME.
     Missing PB map = REFUSAL (a ruled product cannot be silently absent)."""
     # deep: the map of the frame's robust weighting (PB step 2, 2026-10-01: I Robust -0.75 -> PB_deep_R075, V Robust 0 ->
-    # PB_deep); 10 minutes: the frame's bin PB map (contract step 61/66)
+    # PB_deep, or PB_deep_V where the cell has the empirical beam); 10 minutes: the frame's bin PB map (contract step 61/66)
     if pbp is None:
-        from exopipe.phase3.lib.masters.pb_apply import deep_pb_name as _dpn
-        pbp = f'{base}/coadd_final/{_dpn(scope, robust)}'
+        from exopipe.phase3.lib.masters.pb_apply import cell_pb as _cpb
+        pbp = _cpb(f'{base}/coadd_final', scope, robust, str(hdr['STOKES']).strip())      # no default: a V image must not get the I map
     if pbp not in _PB_CACHE:
         if not os.path.exists(pbp):
             from exopipe.phase3.core import fallback      # WAVE2 B-30
@@ -2413,7 +2413,6 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                                + ': an append with the gate off would mix the rules in one attempt; REFUSING')
     if os.environ.get('P3_BEAM_GATE_OFF') != '1':
         _p2 = '/lustre/pipeline/exopipe/phase2'
-        _irob_f = 'Robust-0.75'
         _areas = {}
         for d in dates:
             # 2026-09-04 23:10 UT: the Stage-1 subtracted product carries the
@@ -2431,16 +2430,11 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
             # old dewarped-only glob silently found NO header for those epochs
             # and the gate never keyed on them. Match the survey variant with
             # or without the token, prefer the dewarped file when both exist.
-            _g = sorted([x for x in
-                         glob.glob(f'{_p2}/{lst}/{_kd(d)}/*/{scope}/I/deep/'
-                                   f'*_I_deep_Taper_{_irob_f}*.fits')
-                         + glob.glob(f'{_p2}/{lst}/{_kd(d)}/*/{scope}/I/deep/'
-                                     f'*Taper-*-{_irob_f}-*.fits')
-                         if 'pbcorr' not in os.path.basename(x)],
-                        key=lambda x: (0 if 'dewarped' in os.path.basename(x) else 1, x))
+            # The tapered image only: until 2026-12-27 '*Taper-*' took the subbands' NoTaper image, which sorts first.
+            _g = _WBA.survey_image(_p2, lst, _kd(d), scope)
             if _g:
                 try:
-                    _h = fits.getheader(_g[0])
+                    _h = fits.getheader(_g)
                     _areas[d] = float(_h['BMAJ']) * float(_h['BMIN'])
                 except Exception:
                     pass

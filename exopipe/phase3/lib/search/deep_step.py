@@ -848,6 +848,15 @@ def comparison_deviations():
     return [(k, c.get(k)) for k, prod in _COMPARISON if _norm(c.get(k)) != _norm(prod)]
 
 
+def flow_gpu_env(cfg=None):
+    """{'CUDA_VISIBLE_DEVICES': <the first GPU of this host in the site file's GPU_IDS>}: the one card of the engine child's x2 flow
+    batch (align_images.py). JAX opens a context on every card it sees and computes on the first: without a name a batch on card 0
+    held 160 MiB of card 1 for as long as it ran, a card that another job may have (lwacalim07, 2026-12-26). {} on a host for which
+    the site names no GPU (the batch is refused there before the engine starts), and for a caller that names the card itself."""
+    ids = (getattr((cfg or _cfg()).site, 'GPU_IDS', None) or {}).get(_host())
+    return {'CUDA_VISIBLE_DEVICES': str(ids[0])} if ids and not os.environ.get('CUDA_VISIBLE_DEVICES') else {}
+
+
 def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir, pred_roots=None, archive_record=None,
                archive_write=None, stokes='IV', base_run=None):
     """The engine child's environment (spec 7.3), built from config. core.legacy.run clears every inherited P3_* first; COMPARISON
@@ -879,6 +888,7 @@ def engine_env(cell_root_parent, attempt, flow_root, label, archive_root, tmpdir
            'DEEP_XLA_MEMFRAC': repr(float(sd.FLOW_XLA_MEM_FRACTION)), 'P3_FLOW_PYTHON': legacy.interpreter(sd.FLOW_PYTHON),
            'P3_FLOW_LOCK': sd.FLOW_LOCK, 'TMPDIR': tmpdir, 'PYTHONUNBUFFERED': '1',
            'PYTHONPATH': _PKG_ROOT + (os.pathsep + os.environ['PYTHONPATH'] if os.environ.get('PYTHONPATH') else '')}
+    env.update(flow_gpu_env(c))                                                    # one card for the x2 flow batch
     env['EXOPIPE3_EPHEMERIS_TIME'] = ephemeris_time(sd.EPHEMERIS_TIME, 'search_detect.EPHEMERIS_TIME')   # WAVE2 B-30
     from exopipe.phase3.lib.masters import admit as _AD
     from exopipe.phase3.lib.search import admitted as _ADS
@@ -1629,7 +1639,7 @@ def input_paths(item, f):
     if c.search_detect.SIZE_RULE == 'envelope':                                   # the size / axis rule's calibration product
         from exopipe.phase3.lib.search import size_rule as SZ
         small.append(SZ.resolve(SZ.append_product('deep', item.stokes, f.get('base_run'))[0]))
-    small += sorted(glob.glob(os.path.join(cf, f'PB_deep*_{item.scope}.fits')))
+    small += sorted(p for k in ('deep', 'peak') for p in glob.glob(os.path.join(cf, f'PB_{k}*_{item.scope}.fits')))
     small = [p for p in small if p and os.path.exists(p)]
     if f.get('base_attempt'):
         small += sorted(glob.glob(os.path.join(f['base_attempt'], 'transients', 'Run_*', '*.csv')))
@@ -1898,7 +1908,7 @@ def stage_detect(u, item, ctx, f):
     with open(spec_path, 'w') as fh:
         json.dump(spec, fh, indent=1)
     t_detect = time.time()
-    u.meta.update(attempt_staged=attempt, engine_env={k: v for k, v in env.items() if k.startswith(('P3_', 'DEEP_'))})
+    u.meta.update(attempt_staged=attempt, engine_env={k: v for k, v in env.items() if k.startswith(('P3_', 'DEEP_', 'CUDA_'))})
     from exopipe.phase3.lib.search import removal_rules as _RR                    # B-02: the rules this attempt ran (step 3a),
     try:                                                                           # option B: an append onto an adopted base keeps
         carried = _RR.attempt_rules(attempt) if item.mode == 'incremental' else None   # the BASE's record ('adopted': carried

@@ -323,6 +323,8 @@ def child_env(spec, cfg=None):
     if not flow_py:
         raise Refusal(f"no interpreter {v['flow_python']!r} in the site file PYTHON (the x2 flow batch, P3_FLOW_PYTHON)")
     s['P3_FLOW_PYTHON'] = flow_py
+    from exopipe.phase3.lib.search.deep_step import flow_gpu_env
+    s.update(flow_gpu_env(cfg))                   # one card for the x2 flow batch, as the search step
     parts = [p for p in (os.environ.get('PYTHONPATH') or '').split(os.pathsep) if p]
     root = worktree_root()
     s['PYTHONPATH'] = os.pathsep.join([root] + [p for p in parts if p != root])

@@ -62,7 +62,7 @@ FAKE_PHASE = os.path.join(REPO, 'tests', 'front_fake_phase.py')
 E = '07h_2026-01-03'
 DATE = '2026-01-03'
 SBS = ('18MHz', '23MHz', '27MHz')
-KINDS = ('phase1', 'wideband', 'phase2', 'copyout')
+KINDS = ('plan', 'phase1', 'engine', 'wideband', 'phase2', 'copyout')        # front.RESOURCES
 
 
 class Front(Scenario):
@@ -87,7 +87,10 @@ class Front(Scenario):
         self.allow_file = os.path.join(self.d, 'allow_incomplete_cells.txt')
         with open(self.allow_file, 'w') as f:
             f.write('06h 2026-01-03\n' + ('07h 2026-01-03\n' if self.allow else ''))
-        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy,
+        self.cal = os.path.join(self.d, 'cal')
+        os.makedirs(self.cal)
+        self.record()
+        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy, CAL_RECORDS=self.cal,
                   ALLOW_INCOMPLETE_CELLS_FILE=self.allow_file, PHASE2_WORK_TEST_ROOT=self.p2w,
                   PHASE1_PROGRAM=(FAKE_PHASE, 'phase1'), WIDEBAND_PROGRAM=(FAKE_PHASE, 'wideband'),
                   PHASE2_PROGRAM=(FAKE_PHASE, 'phase2'), PHASE1_FLAGS=('--hot_baselines',),
@@ -103,6 +106,16 @@ class Front(Scenario):
         self.set_plan(self.plan)
         os.environ['FRONT_FAKE_PLAN'] = self.plan_path
         return self
+
+    def record(self, number='', night=DATE, **change):
+        """The calibration's record of a night, which names self.bp for all of it and no turned antenna; returns its path"""
+        rec = {'format': 1, 'night': night, 'table': self.bp, 'sha256': 'a' * 64, 'kind': 'night', 'commit': '4d37d8e', 'model_time': 'start',
+               'valid_from': '2026-01-01T00:00:00Z', 'valid_to': '2026-01-06T00:00:00Z', 'reason': '', 'subbands': [],
+               'turned_antennas': [], 'turned_from': ['r']}
+        path = os.path.join(self.cal, f'calibration_table_{night}{number}.json')
+        with open(path, 'w') as f:
+            json.dump(dict(rec, **change), f)
+        return path
 
     def tick(self, epochs=(), tier='backlog', dry=False):
         """A pass; the hours epochs are first requested as `drive add --bp-table` does."""
@@ -169,7 +182,9 @@ def _sha1(path):
 def test_hour_end_to_end_partial_refusal():
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import driver, front, runner
-    with Front('front_e2e', plan={'p1.23MHz': ['refuse']}, WINDOW_HOURS={'night': 2, 'backlog': 2}) as S:
+    from unittest import mock
+    with mock.patch.dict(os.environ, OMP_NUM_THREADS='7', CUDA_VISIBLE_DEVICES='1'), \
+            Front('front_e2e', plan={'p1.23MHz': ['refuse']}, WINDOW_HOURS={'night': 2, 'backlog': 2}) as S:
         out = S.tick([E])
         h = driver.load_hours()[E]
         assert h['state'] == 'front' and h['job'] is None and h['front']['subbands'] == list(SBS), h
@@ -217,7 +232,7 @@ def test_hour_end_to_end_partial_refusal():
         wb = S.stage('wb')
         run = os.path.join(S.p1, '07h', DATE, sp['run_label'])
         assert wb['status'] == 'done' and wb['bands_not_formed'] == ['Full', 'Red'], wb
-        assert S.calls('wb')[0]['argv'] == ['wideband', '--run_dir', run, '--defer_email']
+        assert S.calls('wb')[0]['argv'] == ['wideband', '--run_dir', run, '--defer_email', '--skip_science']
         assert os.path.isfile(os.path.join(run, 'QA', 'wideband_email_deferred.json'))
         # Phase 2 --defer_email on its /fast work root, reading Phase 1 where Phase 1 wrote it
         S.tick()
@@ -229,6 +244,8 @@ def test_hour_end_to_end_partial_refusal():
         c2 = S.calls('p2')[0]
         assert '--defer_email' in c2['argv'] and c2['argv'][c2['argv'].index('--phase1_wait_max') + 1] == '0', c2
         assert '--allow_incomplete' in c2['rest'] and c2['roots'] == S.roots(), c2
+        assert c2['env'] == dict(CFG.front.PHASE2_ENV) and c2['env']['OMP_NUM_THREADS'] == '2', c2      # production's limits,
+        assert c18['env']['OMP_NUM_THREADS'] == '7' and c18['env']['CUDA_VISIBLE_DEVICES'] == '1', c18  # for Phase 2 alone
         assert json.load(open(os.path.join(p2['run_dir'], 'QA', 'email_deferred.json')))['phase1_runs'] == [run]
         src = {os.path.relpath(os.path.join(d, f), p2['run_dir']): _sha1(os.path.join(d, f))
                for d, _, fs in os.walk(p2['run_dir']) for f in fs if not os.path.islink(os.path.join(d, f))}
@@ -520,6 +537,19 @@ def _external_run(root, label, refused=(), missing=()):
     return run
 
 
+def test_every_program_knows_the_flags_the_front_end_gives_it():
+    """an unknown flag ends the program at once (argparse, exit 2): every subband of every hour would fail"""
+    import re
+    from exopipe.phase3.config.steps.drive import front
+    for program, flags in ((front.PHASE1_PROGRAM, front.PHASE1_FLAGS), (front.WIDEBAND_PROGRAM, front.WIDEBAND_FLAGS),
+                           (front.PHASE2_PROGRAM, front.PHASE2_FLAGS)):
+        with open(os.path.join(REPO, program[0]), encoding='utf-8') as f:
+            known = set(re.findall(r'''add_argument\(\s*["'](--[\w-]+)["']''', f.read()))
+        given = {a for a in (*program[1:], *flags) if a.startswith('--')}
+        assert given <= known, (program[0], given - known)
+    assert '--skip_science' in front.PHASE1_FLAGS and '--skip_science' in front.WIDEBAND_FLAGS
+
+
 def test_external_phase1_root_enters_at_the_wideband_step():
     from exopipe.phase3.core import driver, front
     with Front('front_ext', front={'ENABLED': False}, allow=False) as S:
@@ -538,7 +568,7 @@ def test_external_phase1_root_enters_at_the_wideband_step():
         assert front.stage_keys(sp) == ['wb', 'p2', 'p2out'] and 'bp_table' not in driver.load_hours()[E]   # none needed
         assert S.names() == [_pre('wb')], S.names()
         out = S.through(3)
-        assert S.calls('wb')[0]['argv'] == ['wideband', '--run_dir', run, '--defer_email'], S.calls('wb')
+        assert S.calls('wb')[0]['argv'] == ['wideband', '--run_dir', run, '--defer_email', '--skip_science'], S.calls('wb')
         assert S.stage('wb')['bands_not_formed'] == ['Full', 'Red'], S.stage('wb')
         assert any(l.startswith(f'FRONT DONE {E}') and 'entered at the wideband step' in l for l in out), out
         h = driver.load_hours()[E]

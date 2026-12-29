@@ -40,7 +40,7 @@ PINNED = {
     # the diffractive-scale design's values (plan/designs/DIFFRACTIVE_SCALE_STEP_DESIGN_20261208.md, approved 2026-12-08)
     "diffractive_scale.K_RAD_HZ_PER_TECU": 8.448e9,
     "diffractive_scale.REFERENCE_FREQ_HZ": 60.0e6,
-    "diffractive_scale.COMPARISON_FREQ_HZ": 150.0e6,
+    "diffractive_scale.QUOTED_FREQS_HZ": (23.0e6, 46.0e6, 73.0e6),
     "diffractive_scale.FIXED_BETA": 1.89,
     "diffractive_scale.LAYER_HEIGHT_M": 300.0e3,
     "diffractive_scale.MIN_SOLVED_FRACTION": 0.9,
@@ -56,7 +56,7 @@ PINNED = {
     "diffractive_scale.JACKKNIFE_WIDENING_D1KM": 1.16,
     "diffractive_scale.JACKKNIFE_WIDENING_BETA": 1.11,
     "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_60MHZ": 1.13,
-    "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_150MHZ": 1.13,
+    "diffractive_scale.JACKKNIFE_WIDENING_RDIFF_QUOTED": (1.13, 1.13, 1.13),
     "diffractive_scale.WINDOW_HOURS": 6,
     # Gregg's approval of 2026-12-22 (plan/designs/PEEL_QA_IN_V2_DESIGN_20261217.md 3.1, 3.3, 3.4): the headline fit's lowest
     # frequency; the low-band excess ratio's baseline and subbands
@@ -64,12 +64,16 @@ PINNED = {
     "diffractive_scale.LOW_BAND_EXCESS_AT_M": 100.0,
     "diffractive_scale.LOW_BAND_EXCESS_LOW": ("18MHz", "23MHz", "27MHz", "32MHz"),
     "diffractive_scale.LOW_BAND_EXCESS_REFERENCE": ("36MHz", "41MHz", "46MHz", "50MHz"),
+    # Gregg 2026-12-25, "yes" to: a measured value for an hour "with one or two bad subbands, or without the outer antennas"
+    "diffractive_scale.MAX_BAD_SUBBANDS": 2,
 }
 # 'module.NAME' -> (its value, the result file of the calibration that set it): values whose origin is a calibration and not a
 # ruling (the module's CALIBRATED map).  The fewest subbands of a censored hour's refit: the approved design asks for a minimum
-# set on synthetic screens and does not name the number.
+# set on synthetic screens and does not name the number.  The fewest good subbands of an hour with bad ones: Gregg's "yes" of
+# 2026-12-25 names no number, it is justified from the archive.
 PINNED_CALIBRATED = {
-    "diffractive_scale.CENSORED_MIN_SUBBANDS": (7, "tests/fixtures/diffractive_scale_censored_calibration.json"),
+    "diffractive_scale.REFIT_MIN_SUBBANDS": (7, "tests/fixtures/diffractive_scale_censored_calibration.json"),
+    "diffractive_scale.REFIT_MIN_SUBBANDS_NO_OUTER": (5, "tests/fixtures/diffractive_scale_good_subbands.json"),
 }
 # The known-bad list, list_version 2 (Gregg 2026-12-16, R-GREGG-20261216-PEEL-FLAG-TIER1-AC-HOT-BASELINES-AND-ADJACENT-ARX-
 # LINES-KNOWN-BAD-LIST-V2: "Flag the tier 1 hot baselines and the adjacent ARX lines. It's good practice."; flagged early,

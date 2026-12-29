@@ -19,6 +19,7 @@ import os
 
 from astropy.io import fits
 
+from exopipe.common.image_names import of_kind
 from . import config as C
 
 
@@ -116,7 +117,7 @@ def phase2_image(lst, date, scope, stokes, cadence, prefer_pbcorr=False):
         pats += [f'{scope}*Taper*Robust-0*dewarped*.fits',
                  f'{scope}*Taper*Robust*0*dewarped*.fits']
         for pat in pats:
-            hits = [h for h in sorted(glob.glob(os.path.join(d, pat)))
+            hits = [h for h in of_kind(sorted(glob.glob(os.path.join(d, pat))))
                     if 'pbcorr' in h or not prefer_pbcorr]
             if hits:
                 return hits[0]
@@ -145,9 +146,8 @@ def phase2_subband_image(lst, date, scope, stokes, cadence, iv=None):
             # V = Taper Robust-0 (R-VARIANT-DOC; Gregg 2026-09-02) — select
             # that explicitly and fall back only if it is genuinely absent.
             _want = ('Robust-0.75' if stokes == 'I' else 'Robust-0')
-            _survey = [h for h in imgs
-                       if 'NoTaper' not in os.path.basename(h)
-                       and _variant_token(h) == _want]
+            _survey = [h for h in of_kind(imgs)
+                       if _variant_token(h) == _want]
             if _survey:
                 imgs = _survey
             if not imgs:
@@ -221,7 +221,7 @@ def phase2_10min_images(lst, date, scope, stokes):
         out = []
         for d in sci:
             for pat in (f'{scope}*Taper*Robust-0*dewarped*.fits', f'{scope}*Taper*Robust*0*dewarped*.fits'):
-                hits = [h for h in sorted(glob.glob(os.path.join(d, pat))) if 'pbcorr' not in os.path.basename(h)]
+                hits = [h for h in of_kind(sorted(glob.glob(os.path.join(d, pat)))) if 'pbcorr' not in os.path.basename(h)]
                 if hits:
                     out += [(h, fits.getheader(h, memmap=False)) for h in hits]
                     break

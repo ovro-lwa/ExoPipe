@@ -34,8 +34,10 @@ import os
 # It changes no result.
 os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
 import sys
+import tempfile
 import subprocess
 import glob
+import re
 import shutil
 import logging
 import time
@@ -44,6 +46,8 @@ from datetime import datetime
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 from exopipe.common import phase2_config as cfg
+from exopipe.common.image_names import of_kind, refuse_other_kinds_in
+from exopipe.common.imaged_subbands import IMAGED_ONLY
 
 # --- Logging ---------------------------------------------------------
 logging.basicConfig(
@@ -80,19 +84,33 @@ def _glob_prefer_dewarped(pattern, exclude_pbcorr=True):
 # STEP 1: DISCOVERY
 # =====================================================================
 
-def subband_exclusions(lst, date, subband_map):
+def subband_exclusions(lst, date, subband_map, untested=None, flux_rows=None):
     """{subband: reason} for the subbands of {subband: Phase 1 directory} excluded from this night's Phase 2: data_decisions
     (exclusions.excluded_subbands_for_night), Phase 1's refusal (exclusions.phase1_refused_subbands: its REFUSED.json newer
-    than all of its images) or the dirty-rms gate (exclusions.dirty_gated_subbands). main applies it at the first discovery
+    than all of its images), the dirty-rms gate (exclusions.dirty_gated_subbands; a subband of v2's own Phase 1 whose
+    dirty image is missing or blank too, exclusions.dirty_untested_refused) or the flux-scale test against the deep Master
+    (flux_window.refused_subbands, on the subbands none of the others excludes). untested (a dict, when given) receives
+    {subband: why} for the subbands used without the dirty-rms gate, flux_rows (a dict, when given) {subband: row} of the
+    flux-scale test. main applies it at the first discovery
     and again, to every subband not already excluded, on the discovery after the wait: exclusion is absolute, and no path
     re-admits an excluded subband (review round 1 of PR #208)."""
-    from exopipe.common.exclusions import excluded_subbands_for_night, dirty_gated_subbands, phase1_refused_subbands
+    from exopipe.common.exclusions import (excluded_subbands_for_night, dirty_gated_subbands, dirty_untested_refused,
+                                           phase1_refused_subbands)
     refused = phase1_refused_subbands(subband_map)
     out = {sb: 'data_decisions exclude' for sb in excluded_subbands_for_night(lst, date, list(subband_map))}
     for sb in sorted(refused):
         out.setdefault(sb, refused[sb])
-    for sb, (rms, b) in dirty_gated_subbands(lst, {sb: d for sb, d in subband_map.items() if sb not in refused}).items():
+    not_tested = {}
+    for sb, (rms, b) in dirty_gated_subbands(lst, {sb: d for sb, d in subband_map.items() if sb not in refused},
+                                             untested=not_tested).items():
         out.setdefault(sb, f'dirty-rms gate: {rms:.0f} mJy > 5 x baseline {b:.0f} mJy')
+    for sb, why in sorted(not_tested.items()):
+        if dirty_untested_refused(subband_map[sb], why):
+            out.setdefault(sb, f'dirty-rms gate: {why}')
+        elif sb not in out and untested is not None:
+            untested[sb] = why
+    from exopipe.phase2 import flux_window
+    out.update(flux_window.refused_subbands(lst, {sb: d for sb, d in subband_map.items() if sb not in out}, flux_rows))
     return out
 
 
@@ -110,13 +128,14 @@ def hold_incomplete_attempts(subband_map, quiet=False):
     return held
 
 
-def discover_subbands(lst_label, date_str, quiet=False):
+def discover_subbands(lst_label, date_str, quiet=False, imaged_only=()):
     """Scan Celery output for available subbands.
 
     Handles multi-run case: if a subband appears in multiple Run_
     directories, takes the latest by timestamp in the run label.
     quiet=True suppresses the per-subband logging (used when polling
     repeatedly while waiting for Phase 1 to finish).
+    imaged_only: the subbands of imaged_subbands.IMAGED_ONLY (13 MHz) to take as well.
 
     Returns dict: {subband: full_path_to_subband_dir}
     """
@@ -142,7 +161,8 @@ def discover_subbands(lst_label, date_str, quiet=False):
         run_label = os.path.basename(run_dir)
         for sb_dir in glob.glob(os.path.join(run_dir, "*MHz")):
             sb = os.path.basename(sb_dir)
-            if sb in cfg.SKIP_SUBBANDS:
+            # the wideband step's band folders (18_41MHz) are no subbands
+            if (sb in cfg.SKIP_SUBBANDS and sb not in imaged_only) or '_' in sb:
                 continue
             if sb in subband_map and not quiet:
                 logger.info(f"  {sb}: found in {run_label} "
@@ -273,6 +293,11 @@ def copy_to_nvme(subband_map, work_dir):
 
     Copies only the *image* FITS files of each subband, not Phase 1's beam-corrected copies (STEP 2c makes them).
     Skips wsclean auxiliary products (dirty, model, psf, residual, mask).
+
+    The hour's diffuse images (compact sources subtracted from the visibilities) are in a folder of their own, <subband>/I/diffuse,
+    since two image finders (cascade_dewarp.py, Phase 3's core/inputs.py) still take every name in I/deep without "NoTaper" for a
+    tapered image; an image of another kind in deep or 10min stops the run (image_names.refuse_other_kinds_in). Only an hour
+    imaged with the recipe has the folder. The images go through Phase 2 as the NoTaper ones (Gregg 2026-12-03).
     """
     logger.info(f"\nCopying to NVMe: {work_dir}")
 
@@ -306,7 +331,7 @@ def copy_to_nvme(subband_map, work_dir):
             src_pol = os.path.join(src_dir, pol)
             if not os.path.isdir(src_pol):
                 continue
-            for cat in ['deep', '10min']:
+            for cat in ['deep', 'diffuse', '10min']:
                 src_cat = os.path.join(src_pol, cat)
                 if not os.path.isdir(src_cat):
                     continue
@@ -320,6 +345,8 @@ def copy_to_nvme(subband_map, work_dir):
                         continue
                     if "pbcorr" in bn:
                         continue    # Phase 1's beam is that of the start of the image; STEP 2c makes this run's own
+                    if cat == 'diffuse' and '-I-Deep-Diffuse-' not in bn:
+                        continue    # Phase 1 keeps other images there (the second tapered CLEAN): nothing here reads them
                     pairs.append((f, os.path.join(dest_cat, bn)))
         n_copied = _copy_files(pairs)
 
@@ -515,7 +542,8 @@ def _photometry_worker(task):
                         deep_v_path=task['explicit_v'],
                         freq_label=band_label,
                         snapshots_10min_explicit=task.get('snapshots_10min'),
-                        deep_i_sub_ref=task.get('deep_i_sub_ref')
+                        deep_i_sub_ref=task.get('deep_i_sub_ref'),
+                        diff_pbcorr=task.get('diff_pbcorr', False)
                     )
                 else:
                     summary = cutout.process_target(
@@ -534,6 +562,124 @@ def _photometry_worker(task):
 
     cutout.clear_fits_cache()
     return band_label, results
+
+
+def dewarp_imaged_only(work_dir, subbands, results, args, logger):
+    """Dewarp the subbands of imaged_subbands.IMAGED_ONLY (13 MHz) as the cascade's next step down: on the lowest subband it
+    dewarped, hour images and then 10-minute images, by the cascade's own functions. A step of its own after the cascade, since
+    cascade_dewarp.py stays production's text (dewarp gate G-D0b). Adds {subband: ok} to results; an error leaves the subband
+    undewarped, and no other subband depends on it."""
+    from exopipe.phase2 import cascade_dewarp as cd
+    below = [sb for sb in cfg.ALL_SUBBANDS if results.get(sb)]
+    try:
+        if not below or args.cascade_method == 'flow':
+            raise RuntimeError('no other subband was dewarped' if not below else 'not made for the optical-flow method')
+        how = dict(method=args.cascade_method, rbf_kernel=args.rbf_kernel, rbf_smoothing=args.rbf_smoothing,
+                   rbf_epsilon=args.rbf_epsilon, snr_weighting=args.rbf_snr_weighting)
+        diag = os.path.join(work_dir, 'Dewarp_Diagnostics')
+        image = cd.find_deep_pb_image_dewarped(work_dir, below[0], logger)
+        catalog = cd._recall_catalog(image)                    # kept by the cascade
+        if catalog is None:
+            catalog = cd.extract_sources(image, logger)
+        cd._run_cascade_arm(work_dir, subbands, catalog, below[0], diag, results, logger, warp_categories=['deep', 'diffuse'], **how)
+        done = [sb for sb in subbands if results.get(sb)]
+        if done:
+            cd.dewarp_10min_intervals(work_dir, done, diag, logger, **how)
+    except Exception as e:
+        logger.error(f"  {', '.join(subbands)} not dewarped: {type(e).__name__}: {e}", exc_info=True)
+
+
+def _solar_system_targets(work_dir, subband_list, logger):
+    """The solar system bodies above MIN_ELEVATION at the middle of the first readable deep I image, as targets; None: no time."""
+    from exopipe.phase3.lib.photometry.solar_system_cutout import (
+        SOLAR_SYSTEM_BODIES, get_body_position, get_obs_midpoint,
+        MIN_ELEVATION
+    )
+    from astropy.io import fits as _ss_fits
+
+    # Get observation time from first available deep image
+    obs_time = None
+    for sb in subband_list:
+        deep_dir = os.path.join(work_dir, sb, "I", "deep")
+        if not os.path.isdir(deep_dir):
+            continue
+        for f in sorted(glob.glob(os.path.join(deep_dir, "*.fits"))):
+            try:
+                with _ss_fits.open(f) as hdul:
+                    obs_time = get_obs_midpoint(hdul[0].header, fits_path=f)
+                break
+            except Exception:
+                continue
+        if obs_time:
+            break
+
+    if obs_time is None:
+        logger.warning("  Cannot determine observation time for solar system")
+        return None
+    from exopipe.common.pipeline_config import OVRO_LOC as _ss_loc
+    ss_targets = []
+    for body_name in SOLAR_SYSTEM_BODIES:
+        coord, el, dist_au = get_body_position(body_name, obs_time, _ss_loc)
+        if coord is None or el < MIN_ELEVATION:
+            logger.info(f"  {body_name.capitalize()}: below horizon or failed")
+            continue
+        display_name = body_name.capitalize()
+        ss_targets.append((display_name, coord, 'IV', []))
+        logger.info(f"  {display_name}: el={el:.1f}°")
+    return ss_targets
+
+
+def _dewarped_images(work_dir, sb, logger):
+    """The dewarped, beam-corrected, tapered images of a subband, by their standard names, as entries of a task of
+    _photometry_worker: the hour's in Stokes I (Robust -0.75 to measure, Robust 0 to subtract) and V, and the 10-minute pairs.
+    process_target finds a subband's images itself only by the names of before the file name standard."""
+    def found(stokes, kind, robust):
+        return sorted(glob.glob(os.path.join(work_dir, sb, stokes, kind,
+                                             f'{sb}-{stokes}-Taper-*-Robust-{robust}-*-image.pbcorr_dewarped.fits')))
+    out = {}
+    for key, stokes, robust in (('explicit_i', 'I', '0.75'), ('explicit_v', 'V', '0'), ('deep_i_sub_ref', 'I', '0')):
+        hits = found(stokes, 'deep', robust)
+        if len(hits) != 1:
+            raise RuntimeError(f'{sb} was not dewarped: {len(hits)} beam-corrected hour images in Stokes {stokes}, '
+                               f'Robust {robust}, not one')
+        out[key] = hits[0]
+    i, v = ({re.search(r'(\d{8}_\d{6})-image', os.path.basename(f)).group(1): f for f in found(s, '10min', '0')} for s in 'IV')
+    if set(i) != set(v) or not i:
+        logger.warning(f"  {sb}: {len(i)} dewarped 10-minute images in Stokes I, {len(v)} in V; those with both are measured")
+    return dict(out, snapshots_10min=[(i[t], v[t], t) for t in sorted(set(i) & set(v))], diff_pbcorr=True)
+
+
+def measure_imaged_only(work_dir, subbands, args, logger):
+    """The photometry of subbands that have no Master (imaged_subbands.IMAGED_ONLY), which Phase 3 therefore cannot measure:
+    the targets of args.targets and the solar system bodies, by the measurement of run_all_photometry (the hour image; the
+    10-minute images, in Stokes I minus the hour image; all of them beam-corrected). One table per subband,
+    <work_dir>/<subband>/photometry_<subband>.csv, one row per target and image. The cutouts and plots (about 2,600 small files)
+    go to a temporary folder and are not kept. A target goes by its place in the lists, since 10pc.csv has one name for
+    several stars; the table has its position."""
+    import pandas as pd
+    from exopipe.phase3.lib.photometry import cutout
+    logger.info(f"\nPHOTOMETRY of {', '.join(subbands)}, which Phase 3 does not measure (no Master)")
+    samples = [(os.path.splitext(os.path.basename(f))[0], cutout.load_targets(f)) for f in args.targets or []]
+    for f, (_, targets) in zip(args.targets or [], samples):
+        if not targets:
+            raise RuntimeError(f'no target could be read from {f}')
+    for sb in subbands:
+        images = _dewarped_images(work_dir, sb, logger)
+        bodies = _solar_system_targets(work_dir, [sb], logger) or []
+        jobs = [(name, t) for name, targets in samples + [('SolarSystem', bodies)] for t in targets]
+        n = max(1, min(args.workers, 8, len(jobs)))
+        with tempfile.TemporaryDirectory(prefix='photometry_', dir=work_dir) as tmp, ProcessPoolExecutor(max_workers=n) as pool:
+            tasks = [{**images, 'band_label': sb, 'run_dir': work_dir,
+                      'targets_by_sample': [(str(j), [jobs[j][1]]) for j in range(k, len(jobs), n)],
+                      'samples_dir': os.path.join(tmp, 'samples'), 'detections_dir': os.path.join(tmp, 'detections')} for k in range(n)]
+            found = [(int(j), row) for _, part in pool.map(_photometry_worker, tasks) for j, _, row in part]
+        if not found:
+            raise RuntimeError(f'{sb}: none of {len(jobs)} targets was measured')
+        found.sort(key=lambda f: (f[0], f[1]['Category'] != 'deep', str(f[1]['Interval'])))
+        rows = [dict(Sample=jobs[j][0], RA_deg=jobs[j][1][1].ra.deg, Dec_deg=jobs[j][1][1].dec.deg, **row) for j, row in found]
+        path = os.path.join(work_dir, sb, f'photometry_{sb}.csv')
+        pd.DataFrame(rows).to_csv(path, index=False)
+        logger.info(f"  {sb}: {len(rows)} measurements of {len({j for j, _ in found})} targets in {path}")
 
 
 def run_all_photometry(work_dir, subband_list, args, logger):
@@ -649,6 +795,15 @@ def run_all_photometry(work_dir, subband_list, args, logger):
                     wb_10min_pairs.append(
                         (if_path, v_by_tag[m.group(1)], m.group(1)))
 
+        if wb_10min_pairs and i_pbcorr:         # the photometry subtracts the hour image from them
+            from astropy.io import fits as _wb_fits
+            from exopipe.phase2.hourly_resample import difference_refusal
+            _hour = sub_ref or i_pbcorr
+            _why = difference_refusal(_hour, _wb_fits.getheader(_hour), _wb_fits.getheader(wb_10min_pairs[0][0]))
+            if _why:
+                logger.error(f"  Wideband {band}: the {len(wb_10min_pairs)} pairs of 10-minute images are not measured: {_why}")
+                wb_10min_pairs = []
+
         if i_pbcorr and v_pbcorr:
             wb_bands.append((band, i_pbcorr, v_pbcorr, wb_10min_pairs, sub_ref))
             parts = ["deep"]
@@ -747,42 +902,8 @@ def run_all_photometry(work_dir, subband_list, args, logger):
     if cutout and subband_list:
         logger.info("\n--- Solar System Photometry ---")
         try:
-            from exopipe.phase3.lib.photometry.solar_system_cutout import (
-                SOLAR_SYSTEM_BODIES, get_body_position, get_obs_midpoint,
-                MIN_ELEVATION
-            )
-            from astropy.io import fits as _ss_fits
-
-            # Get observation time from first available deep image
-            obs_time = None
-            for sb in subband_list:
-                deep_dir = os.path.join(work_dir, sb, "I", "deep")
-                if not os.path.isdir(deep_dir):
-                    continue
-                for f in sorted(glob.glob(os.path.join(deep_dir, "*.fits"))):
-                    try:
-                        with _ss_fits.open(f) as hdul:
-                            obs_time = get_obs_midpoint(hdul[0].header, fits_path=f)
-                        break
-                    except Exception:
-                        continue
-                if obs_time:
-                    break
-
-            if obs_time is None:
-                logger.warning("  Cannot determine observation time for solar system")
-            else:
-                from exopipe.common.pipeline_config import OVRO_LOC as _ss_loc
-                ss_targets = []
-                for body_name in SOLAR_SYSTEM_BODIES:
-                    coord, el, dist_au = get_body_position(body_name, obs_time, _ss_loc)
-                    if coord is None or el < MIN_ELEVATION:
-                        logger.info(f"  {body_name.capitalize()}: below horizon or failed")
-                        continue
-                    display_name = body_name.capitalize()
-                    ss_targets.append((display_name, coord, 'IV', []))
-                    logger.info(f"  {display_name}: el={el:.1f}°")
-
+            ss_targets = _solar_system_targets(work_dir, subband_list, logger)
+            if ss_targets is not None:
                 if ss_targets:
                     ss_sample = [("SolarSystem", ss_targets)]
 
@@ -1356,8 +1477,7 @@ def _find_matching_i(v_image_path, i_dir, band_label, category):
     if m:
         ts = m.group(1)
         candidates = glob.glob(os.path.join(i_dir, f"*{ts}*Taper*-image*.fits"))
-        candidates = [f for f in candidates
-                      if 'pbcorr' not in f and 'NoTaper' not in f]
+        candidates = [f for f in of_kind(candidates) if 'pbcorr' not in f]
         # Prefer dewarped
         dewarped = [f for f in candidates if '_dewarped' in f]
         if dewarped:
@@ -1375,18 +1495,17 @@ def _find_transient_images(base_dir, pol, category, suffix_filter=None):
     """
     # Prefer dewarped image products
     pat = os.path.join(base_dir, pol, category, "*Taper*-image*_dewarped.fits")
-    imgs = [f for f in glob.glob(pat)
+    imgs = [f for f in of_kind(glob.glob(pat))
             if "pbcorr" not in f and "_dewarped_dewarped" not in f]
     if not imgs:
         # Fallback: raw image products
         pat = os.path.join(base_dir, pol, category, "*Taper*-image*.fits")
-        imgs = [f for f in glob.glob(pat)
+        imgs = [f for f in of_kind(glob.glob(pat))
                 if "pbcorr" not in f and "dewarped" not in f]
 
     if suffix_filter:
         filtered = [f for f in imgs
-                    if suffix_filter in os.path.basename(f)
-                    and "NoTaper" not in os.path.basename(f)]
+                    if suffix_filter in os.path.basename(f)]
         if filtered:
             imgs = filtered
 
@@ -1427,6 +1546,9 @@ def main():
                         help="Proceed even if some expected subbands are missing "
                              "from Phase 1 (skips the wait; default: wait then "
                              "abort). The 73 MHz anchor is always required.")
+    parser.add_argument("--imaged_only", nargs="+", default=[], choices=IMAGED_ONLY,
+                        help="Subbands to dewarp and measure as well when Phase 1 made them (--skip_photometry leaves out the "
+                             "others only): in no wideband product and in no search, and never waited for (imaged_subbands.py)")
     parser.add_argument("--phase1_wait_max", type=int, default=7200,
                         help="Max seconds to WAIT for Phase 1 to finish imaging "
                              "all expected subbands before giving up (default "
@@ -1544,12 +1666,14 @@ def main():
     logger.info(f"Log: {log_file}")
 
     # -- STEP 1: Discovery --
-    subband_map = discover_subbands(args.lst, args.date)
+    subband_map = discover_subbands(args.lst, args.date, imaged_only=args.imaged_only)
     # -- STEP 1a: EXCLUSIONS (Gregg 2026-09-05: 'the policy is to not form a wideband
     # product with an excluded subband. Maintain that policy.'). Subbands excluded in
     # data_decisions for this night, or whose Stokes I Taper Robust-0.75 DIRTY image is
     # corrupt (central rms > 5x the healthy baseline; R-REEXCLUDE-81-DIRTY-CORRUPT-
-    # APPROVED), are removed from the subband set BEFORE dewarp and stacking: they are
+    # APPROVED), or whose flux scale against the deep Master is outside Phase 3's ratified
+    # window (exopipe/phase2/flux_window.py; Gregg 2026-12-27),
+    # are removed from the subband set BEFORE dewarp and stacking: they are
     # never a cascade member or reference, and every wideband band containing one is
     # NOT formed (Full is not formed when any band is not formed). Recorded in
     # {work_dir}/excluded_subbands.csv. Phase-1-incomplete gaps keep the wait/refuse
@@ -1569,7 +1693,27 @@ def main():
     # again on the discovery after the wait (subband_exclusions): no path re-admits an excluded subband.
     from exopipe.common.exclusions import wideband_bands_not_formed
     _held = hold_incomplete_attempts(subband_map)
-    _excluded = subband_exclusions(args.lst, args.date, subband_map)
+    _untested, _flux_rows = {}, {}
+    _excluded = subband_exclusions(args.lst, args.date, subband_map, _untested, _flux_rows)
+
+    def _record_untested():
+        """The subbands used without the dirty-rms test, each logged, and {work_dir}/dirty_test_not_made.csv written; the
+        flux-scale test of every subband in {work_dir}/flux_scale_test.csv, those used without it logged."""
+        from exopipe.phase2 import flux_window
+        if _flux_rows:
+            os.makedirs(work_dir, exist_ok=True)
+            flux_window.write_rows(os.path.join(work_dir, 'flux_scale_test.csv'), _flux_rows)
+        for sb in sorted((sb for sb in _flux_rows if sb not in _excluded and _flux_rows[sb][1] != 'inside'),
+                         key=lambda x: int(x.replace('MHz', ''))):
+            logger.warning(f"Subband {sb} used WITHOUT the flux-scale test: {_flux_rows[sb][1]}")
+        if not _untested:
+            return
+        for sb in sorted(_untested, key=lambda x: int(x.replace('MHz', ''))):
+            logger.warning(f"Subband {sb} used WITHOUT the dirty-rms test: {_untested[sb]}")
+        os.makedirs(work_dir, exist_ok=True)
+        with open(os.path.join(work_dir, 'dirty_test_not_made.csv'), 'w') as _fh:
+            _fh.write('subband,reason\n')
+            _fh.writelines(f'{sb},{_untested[sb]}\n' for sb in sorted(_untested))
 
     def _apply_exclusions():
         """_excluded applied: removed from subband_map, every band with an excluded member
@@ -1612,7 +1756,7 @@ def main():
                         f"min for Phase 1 (poll {args.phase1_poll}s)...")
             while missing and (time.time() - t0) < args.phase1_wait_max:
                 time.sleep(args.phase1_poll)
-                subband_map = discover_subbands(args.lst, args.date, quiet=True)
+                subband_map = discover_subbands(args.lst, args.date, quiet=True, imaged_only=args.imaged_only)
                 _held = hold_incomplete_attempts(subband_map, quiet=True)
                 missing = [sb for sb in expected if sb not in subband_map]
                 logger.info(f"  ...Phase-1 check: {len(subband_map)}/{len(expected)} "
@@ -1622,10 +1766,12 @@ def main():
                 logger.info(f"Phase 1 complete after "
                             f"{(time.time()-t0)/60:.0f} min wait; proceeding.")
             # discovery again: the excluded subbands are back in subband_map, and every exclusion
-            # (data_decisions, Phase 1's refusal, the dirty-rms gate) is applied again to each
+            # (data_decisions, Phase 1's refusal, the dirty-rms gate, the flux-scale test) is applied again to each
             # subband not already excluded, a subband that appeared during the wait included
+            _untested.clear()                                   # judged again, every subband not excluded
             for sb, why in sorted(subband_exclusions(
-                    args.lst, args.date, {sb: d for sb, d in subband_map.items() if sb not in _excluded}).items()):
+                    args.lst, args.date, {sb: d for sb, d in subband_map.items() if sb not in _excluded}, _untested,
+                    _flux_rows).items()):
                 logger.warning(f"Subband {sb} excluded at the discovery after the wait: {why}")
                 _excluded[sb] = why
             for sb, why in sorted(_held.items()):
@@ -1662,6 +1808,12 @@ def main():
             args._skip_wideband_incomplete = _skip
             logger.warning(f"Wideband bands to SKIP (incomplete): "
                            f"{sorted(_skip)}; complete bands still form.")
+
+    _record_untested()
+    for sb in args.imaged_only:
+        if sb not in subband_map:
+            logger.warning(f"{sb} is not in this run ({_excluded.get(sb) or _held.get(sb) or 'not present'}); the other "
+                           f"subbands go on without it")
 
     # If anchor-only, restrict to the (first available) fallback anchor subband
     if args.dewarp_anchor_only:
@@ -1716,6 +1868,7 @@ def main():
         key=lambda x: int(x.replace('MHz', ''))
     )
     logger.info(f"\nSubbands on NVMe: {subband_list}")
+    refuse_other_kinds_in(work_dir, subband_list)      # before any step looks for an image by name
 
     # -- STEP 3: Cascade Dewarping --
     # -- STEP 2b: Header Validation and Correction --
@@ -1737,7 +1890,9 @@ def main():
         logger.info("\nSkipping dewarping")
     else:
         pb_correct.correct_hour_at_middle(work_dir, subband_list, logger, max_workers=min(args.workers, 8))
+        from exopipe.phase2 import hourly_resample
         from exopipe.phase2.cascade_dewarp import run_cascade_dewarping
+        hourly_resample.remove_resampled(work_dir, subband_list, logger)
         dewarp_results = run_cascade_dewarping(
             work_dir, logger,
             anchor_method=args.anchor_method,
@@ -1747,7 +1902,19 @@ def main():
             rbf_epsilon=args.rbf_epsilon,
             snr_weighting=args.rbf_snr_weighting,
             anchor_only=args.dewarp_anchor_only,
+            warp_categories=['deep', 'diffuse'],
         )
+        _also = [sb for sb in args.imaged_only if sb in subband_list]
+        if _also:
+            dewarp_imaged_only(work_dir, _also, dewarp_results, args, logger)
+        # the hour images again with a cubic spline, from the shift fields the cascade saved (Gregg 2026-12-27); last, since
+        # 13 MHz is dewarped on the cascade's own hour image
+        n = min(args.workers, 8)
+        hourly_resample.resample_hour(work_dir, [sb for sb in subband_list if sb not in _also], logger, max_workers=n)
+        try:
+            hourly_resample.resample_hour(work_dir, _also, logger, max_workers=n)
+        except hourly_resample.ResampleRefused as e:           # stops nothing, like the rest of 13 MHz
+            logger.error(f"  {', '.join(_also)}: hour images not all resampled with the spline: {e}")
 
     # --dewarp_anchor_only implies skip everything after dewarping
     if args.dewarp_anchor_only:
@@ -1777,6 +1944,12 @@ def main():
     # -- STEP 6: Photometry (source-grouped) --
     if args.skip_photometry:
         logger.info("\nSkipping photometry")
+        _unmeasured = [sb for sb in args.imaged_only if sb in subband_list]
+        if _unmeasured:
+            try:
+                measure_imaged_only(work_dir, _unmeasured, args, logger)
+            except Exception as e:          # the hour's other subbands do not depend on it; the front end reports the missing table
+                logger.error(f"  The photometry of {', '.join(_unmeasured)} failed: {type(e).__name__}: {e}", exc_info=True)
     else:
         run_all_photometry(work_dir, subband_list, args, logger)
 
@@ -1784,7 +1957,8 @@ def main():
     if args.skip_transients:
         logger.info("\nSkipping transient search")
     else:
-        run_all_transient_searches(work_dir, subband_list, args.catalog, logger,
+        run_all_transient_searches(work_dir, [sb for sb in subband_list if sb not in args.imaged_only],
+                                   args.catalog, logger,
                                    max_workers=args.workers)
 
     # -- STEP 8: Gather Detections + Email --

@@ -1,0 +1,80 @@
+"""What v2 asks of the GPU engine of Phase 1 (gsi's band-hour worker with TTCalX), in one place: read by night_plan.py, which
+writes it into every plan file, and by the engine step. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md R3, approved by Gregg
+2026-12-27. The commits stay None until Gregg signs the peel and the imaging off; no plan for the real engine is written before.
+"""
+# The engine's pinned versions: full git commits of the gsi and TTCalX repositories.
+# TTCalX: the imager is the one that Gregg signed off on 2026-12-29 (aeca537, with his option that leaves antennas out of Stokes V).
+# The commit also carries peel code that he has not signed off: the final one is a merge with the signed-off peel and calibration.
+GSI_COMMIT = None
+TTCALX_COMMIT = '0f569efca738335b6ef8c0686b352f5a44e88544'
+
+# The instant a measurement set's visibilities are taken to belong to, 'start' or 'middle' of each integration: one switch for
+# all programs, made at the signed-off versions (Gregg 2026-12-26). A calibration table made with the other one is refused.
+TIME_CONVENTION = 'start'
+
+# The peel settings v2 insists on, by the engine's own names (pipeline.yaml, section peel); the others are those of the
+# engine's template at the pinned commit. The engine never starts without both guards (Gregg 2026-12-22). peel_fast is the
+# template's faster rearrangement of the peel; it has no uv-mask guard, and the engine refuses the two together. The peeling
+# solutions are kept for every hour: the diffractive scale is measured from them, and the engine's count of peeled sources, which
+# the engine gate requires, comes with them.
+# flag_zero: lost packets arrive as exact zeros without a flag; the engine flags them before the peel (its own default is off).
+PEEL = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
+        'save_solutions': 'sky,rfi'}
+MUST_BE_ON = ('residual_guard', 'guard_uvmask', 'flag_zero')      # no plan is made, and no engine started, without them
+
+# Parts of the engine that stay off until Gregg turns them on.
+SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': False}
+
+# Which of the plan's flags before the peel the pinned engine applies, and records in its provenance.json as flags_before_peel:
+# {name: {'list_sha256': the plan's, 'sets': number of sets flagged}}, which engine_gate.py requires. Set together with the
+# commits. The step refuses to start the engine for a plan with a flag that it would ignore.
+FLAGS_APPLIED = {'line_channels': False, 'known_bad_baselines': False, 'realtime_flags': False}
+
+# Antennas turned about the vertical (wind) stay out of Stokes V, on new and archived nights alike; Stokes I keeps them. Which ones,
+# each night's own calibration says; no list is kept (Gregg 2026-12-29). Whether the pinned engine can leave antennas out of
+# Stokes V (its setting imaging.v_exclude_antennas, card VANTOUT on every Stokes V image). Set together with the commits; until
+# then the step refuses to start the engine for a plan that names some.
+V_EXCLUDE_APPLIED = False
+
+# The hourly recipe of the imager (second tapered pass, untapered images with a large-scale step, diffuse images; signed off by Gregg
+# 2026-12-29) starts from a sky map of the subband, which sky_prior.py makes for the hour from the files in these two folders. The
+# plan holds the checksums that the folders' lists (SHA256SUMS) give. 13 MHz has no map and is imaged without the recipe.
+SKY_MAPS = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'
+SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
+
+# Production's Phase 1 Sun limits (ORCA orca/utils/sun_cut.py): highest altitude of the Sun at a set's start, in degrees.
+SUN_MAX_ALT_RISING_DEG = -12.0
+SUN_MAX_ALT_SETTING_DEG = -18.0
+
+SETS_PER_HOUR = 358              # 10 s sets in one LST hour (3590.2 s)
+MAX_MISSING_FRACTION = 0.40      # more missing sets than this refuse a new hour (rule of 2026-12-26; not for archived sets)
+MAX_ANTENNA_RECORD_GAP_H = 30.0  # an antenna-health record further than this from the hour refuses it
+
+# The engine averages raw sets (192 channels) by 4 after the calibration, archived sets (48) not at all: chanbin per count.
+CHANBIN = {192: 4, 48: 1}
+
+# ---- how v2 runs the engine: one job per band-hour in folders of its own, nothing kept from one job to the next -------------
+# The engine's configuration comes from this folder of its repository at the pinned commit; the step (engine_step.py) writes the
+# plan's values and these over it, by the engine's own names (pipeline.yaml).
+TEMPLATE = 'gpu-subband-imaging/deploy/config-lst-v5.1-template'
+WORKER = 'gpu-subband-imaging/workers/run_worker.sh'
+RUN = {'hours': 'all', 'layout': 'lst', 'sun_cut': True, 'keep_ms_root': None, 'max_retries': 0, 'stream_hour_images': True,
+       'wideband_per_hour': False, 'calcache_cleanup': 'none', 'dispatch_band_order': None}
+RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node': False,
+          'checkpoint': 'local'}     # the engine needs a record file beside the hour in memory: it lies in the attempt's work folder
+SWITCHED_OFF = {'peel': {'ground_term_store': ''}, 'v3': {'hour_v_own_mean': False}}     # the engine's names of SWITCHES
+TIMEOUT_S = 10800                # the engine is stopped after this long (gsi's own limit for a band-hour)
+# Loading raw data costs a node's recorders far more packets than the GPU work does. Slow visibilities lost on a node: 0.001 % without
+# GPU jobs; with both GPUs busy 0.026 % with no job loading, 0.146 % with one, 0.310 % with two (production's run of 2026-12-27). So
+# one v2 job of a node loads at a time, and it starts only with this much memory free in every bank (approved by Gregg 2026-12-27).
+LOADING_FREE_GIB = 4
+LOADING_WAIT_S = 3600            # a job that has had no turn to load after this long ends as a wait
+MEMORY_WAIT_S = 600              # and one without the memory; on 2026-12-27 it was short for 328 s at most beside production's jobs,
+#                                  for 11 minutes three times on other nodes: such a job comes back later
+# The engine's log line when every set has been read, calibrated AND PEELED: the turn includes the peel. As long as that is less than
+# half of the job (approved sky peel: about 6 to 8 of 23 minutes) two jobs of a node do not hinder each other. A longer one costs
+# rate: look at this again before the peel gets longer, first of all with the horizon sources (ground_term).
+LOADED = 'phase=aoflag_pass1 '
+GPU_IDLE_MIB = 1000              # a GPU with more memory in use than this is taken, whoever holds its lock
+FLAGMETA_BYTES = 62128 * 96      # one flagmeta.bin: 62128 baselines x 192 channels x 4 correlations, one bit each
+CASARCFILES = '/opt/devel/pipeline/gsi-v2/casarc'      # casacore's measures for the engine

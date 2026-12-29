@@ -32,6 +32,7 @@ from astropy.stats import mad_std
 import bdsf
 import traceback
 from exopipe._safe_copy import checked_copy, checked_untar
+from exopipe.common.image_names import of_kind
 from exopipe.common.exclusions import SubbandRefusal     # a Phase 1 gate's refusal (the refusal record, PR #157's rule)
 
 
@@ -301,25 +302,10 @@ def mnc_python():
     return python
 
 
-def run_antenna_flagging(ms_path, context, script_dir, logger):
-    """Flag the antennas that the MNC antenna-health record nearest the set's start time marks bad.
-
-    Returns the lookup record: the set, the requested MJD (the set's start, OBSERVATION TIME_RANGE converted from MJD
-    seconds), the matched health-record MJD, their gap in days (matched minus requested), and the bad correlator
-    numbers. Raises MncLookupFailed, naming the cause, when the set's start time cannot be read, when the helper or its
-    interpreter (mnc_python) is missing, when the helper cannot be run, runs past MNC_HELPER_TIMEOUT_S, exits with an error
-    (it does when an antenna name cannot be mapped to a correlator) or prints no valid JSON record (a matched MJD that is not a
-    finite number, a correlator that is not an integer), or when the flag write fails. An empty bad-antenna list is a success
-    only when it comes from a valid record."""
-    name = os.path.basename(os.path.normpath(ms_path))
-    try:
-        with pt.table(os.path.join(ms_path, 'OBSERVATION'), ack=False) as t:
-            time_range = t.getcol('TIME_RANGE')[0]
-        obs_mjd = mjd_from_ms_time(time_range[0])
-    except Exception as e:
-        raise MncLookupFailed(f"{name}: the set's start time (OBSERVATION TIME_RANGE) could not be read: "
-                              f"{type(e).__name__}: {e}") from e
-
+def lookup_bad_antennas(obs_mjd, name, logger):
+    """The antennas that the MNC antenna-health record nearest obs_mjd (MJD, days) marks bad: the record that
+    run_antenna_flagging returns, without touching a set. name (a set or an LST hour) goes into the record and the messages.
+    Raises MncLookupFailed as described there. Used by run_antenna_flagging (per set) and phase1/night_plan.py (per hour)."""
     # Repo tools/ location (R-GC9, Gregg 2026-08-13): missing callee = hard
     # refusal, never a silent skip.
     _repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -367,6 +353,30 @@ def run_antenna_flagging(ms_path, context, script_dir, logger):
                bad_correlator_numbers=bad)
     logger.info(f"MNC antenna health for {name}: requested MJD {obs_mjd:.6f}, matched record MJD {matched_mjd:.6f} "
                 f"(gap {rec['gap_days']:+.4f} d), bad correlators: {bad}")
+    return rec
+
+
+def run_antenna_flagging(ms_path, context, script_dir, logger):
+    """Flag the antennas that the MNC antenna-health record nearest the set's start time marks bad.
+
+    Returns the lookup record: the set, the requested MJD (the set's start, OBSERVATION TIME_RANGE converted from MJD
+    seconds), the matched health-record MJD, their gap in days (matched minus requested), and the bad correlator
+    numbers. Raises MncLookupFailed, naming the cause, when the set's start time cannot be read, when the helper or its
+    interpreter (mnc_python) is missing, when the helper cannot be run, runs past MNC_HELPER_TIMEOUT_S, exits with an error
+    (it does when an antenna name cannot be mapped to a correlator) or prints no valid JSON record (a matched MJD that is not a
+    finite number, a correlator that is not an integer), or when the flag write fails. An empty bad-antenna list is a success
+    only when it comes from a valid record."""
+    name = os.path.basename(os.path.normpath(ms_path))
+    try:
+        with pt.table(os.path.join(ms_path, 'OBSERVATION'), ack=False) as t:
+            time_range = t.getcol('TIME_RANGE')[0]
+        obs_mjd = mjd_from_ms_time(time_range[0])
+    except Exception as e:
+        raise MncLookupFailed(f"{name}: the set's start time (OBSERVATION TIME_RANGE) could not be read: "
+                              f"{type(e).__name__}: {e}") from e
+
+    rec = lookup_bad_antennas(obs_mjd, name, logger)
+    bad = rec['bad_correlator_numbers']
     if bad:
         bad_ant_str = ",".join(map(str, bad))
         logger.warning(f"!!! FLAGGING BAD ANTENNAS: {bad_ant_str} !!!")
@@ -465,12 +475,12 @@ def flag_bad_integrations(ms_path, bad_indices, n_total, logger):
 def find_deep_image(run_dir, freq_mhz, pol='I'):
     pat_root = os.path.join(run_dir, f"{int(freq_mhz)}MHz", pol, "deep", "*Taper*pbcorr.fits")
     pat_local = os.path.join(run_dir, pol, "deep", "*Taper*pbcorr.fits")
-    candidates = glob.glob(pat_root) + glob.glob(pat_local)
+    candidates = of_kind(glob.glob(pat_root) + glob.glob(pat_local))
     if not candidates:
         pat_root_raw = os.path.join(run_dir, f"{int(freq_mhz)}MHz", pol, "deep", "*Taper*image.fits")
         pat_local_raw = os.path.join(run_dir, pol, "deep", "*Taper*image.fits")
         candidates = glob.glob(pat_root_raw) + glob.glob(pat_local_raw)
-    candidates = [c for c in candidates if "NoTaper" not in c]
+    candidates = of_kind(candidates)
     if candidates:
         return sorted(candidates)[0]
     return None

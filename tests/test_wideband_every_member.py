@@ -228,9 +228,59 @@ def test_the_aggregation_records_missing_members_before_stacking():
     main = [n for n in ast.parse(src).body if isinstance(n, ast.If) and 'name' in ast.dump(n.test)][-1]
     calls = [ast.dump(s.value) for s in main.body if isinstance(s, (ast.Expr, ast.Assign)) and isinstance(s.value, ast.Call)]
     want = ['record_missing_subbands(args.run_dir, refused)',
-            'run_wideband_stacking(args.run_dir, args.catalog, refused, missing)']
+            'run_wideband_stacking(args.run_dir, None if args.skip_science else args.catalog, refused, missing)']
     pos = [calls.index(ast.dump(ast.parse(w, mode='eval').body)) for w in want]
     assert pos == sorted(pos), want
+
+
+STACKS = ['supersede', 'refused', 'stop', 'missing', 'stacking', 'archive', 'not_formed', 'gather', 'email']
+
+
+@pytest.mark.parametrize('flags, steps, catalog', [
+    ((), STACKS[:4] + ['flux', 'stacking', 'solar', 'targets'] + STACKS[5:], 'c.csv'),
+    (('--skip_science',), STACKS, None)])
+def test_skip_science_leaves_only_the_stacks_the_archive_and_the_report(tmp_path, monkeypatch, flags, steps, catalog):
+    """post_process_science's __main__ block itself, each step it calls recorded instead of run"""
+    import ast
+    from exopipe.phase1 import post_process_science as PPS
+    path = os.path.join(REPO, 'exopipe', 'phase1', 'post_process_science.py')
+    body = ast.parse(open(path, encoding='utf-8').read()).body
+    main = [n for n in body if isinstance(n, ast.If) and 'name' in ast.dump(n.test)][-1]
+    ran, got = [], {}
+
+    def step(name, result=None):
+        return lambda *a, **k: ran.append(name) or got.update({name: a}) or result
+    ns = dict(vars(PPS), __name__='__main__', OUTPUT_CAT_DIR=str(tmp_path / 'catalogs'),
+              supersede_earlier_aggregation=step('supersede'), record_refused_subbands=step('refused', {'18MHz': 'r'}),
+              stop_if_every_subband_refused=step('stop'), record_missing_subbands=step('missing', {'23MHz': 'm'}),
+              run_flux_check=step('flux'), run_wideband_stacking=step('stacking'),
+              solar_system_cutout=types.SimpleNamespace(process_wideband_solar_system=step('solar')),
+              run_wideband_target_photometry=step('targets'), archive_wideband_products=step('archive'),
+              record_superseded_not_formed=step('not_formed'), gather_detections=step('gather'), send_email_report=step('email'))
+    monkeypatch.setattr(sys, 'argv', ['post_process_science', '--run_dir', str(tmp_path), '--catalog', 'c.csv', *flags])
+    before = list(PPS.logger.handlers)
+    try:
+        exec(compile(ast.Module(body=[main], type_ignores=[]), path, 'exec'), ns)
+    finally:
+        for h in [h for h in PPS.logger.handlers if h not in before]:
+            PPS.logger.removeHandler(h)
+            h.close()
+    assert ran == steps, ran
+    assert got['stacking'] == (str(tmp_path), catalog, {'18MHz': 'r'}, {'23MHz': 'm'}), got['stacking']
+    assert got['gather'] == (str(tmp_path), {'18MHz': 'r', '23MHz': 'm'}), got['gather']
+    assert ns['SEARCHED'] is ('--skip_science' not in flags)
+
+
+@pytest.mark.parametrize('searched', [True, False])
+def test_the_report_says_nothing_was_found_only_after_a_search(tmp_path, monkeypatch, searched):
+    from exopipe.phase1 import post_process_science as PPS
+    for k, v in {'DEFER_EMAIL': True, 'SEARCHED': searched, 'EMAIL_REPORT_LINES': [], 'ATTACHMENT_FILES': [], 'SECRETS_FILE': 'none',
+                 'REFUSED_SUBBANDS': {}, 'MISSING_SUBBANDS': {}, 'WIDEBAND_NOT_FORMED': [], 'WIDEBAND_CARVEOUT': []}.items():
+        monkeypatch.setattr(PPS, k, v)
+    (tmp_path / 'QA').mkdir()
+    PPS.send_email_report(str(tmp_path))
+    html = json.load(open(tmp_path / 'QA' / PPS.DEFERRED_EMAIL_FILE))['html']
+    assert ('No significant detections found' in html) is searched and ('are not searched' in html) is not searched, html
 
 
 # 2. Phase 2's wideband formation (phase2_science_agg) ----------------------------------------------------------------------
@@ -536,6 +586,7 @@ def test_the_product_header_says_18mhz_is_absent(tmp_path):
     assert h['NSTACK'] == 14 and EX.CARVEOUT_HISTORY in [str(x) for x in h['HISTORY']], repr(h)
 
 
+UNTAPERED = ['I-Deep-NoTaper-Robust-0', 'I-Deep-NoTaper-Robust-0.75']
 T0 = time.time()          # the start of the wideband step of _front_wideband_check
 GRID_SHRINK = 20          # the images of _p1_grid_run are this much smaller than the archived ones (1508, 2358, 3122 pixels)
 
@@ -599,6 +650,27 @@ def test_the_front_end_accepts_the_real_steps_records(tmp_path, monkeypatch, ref
     assert sorted((b, p) for b, p, _ in rows) == [(b, 'every product') for b in not_formed], rows
     status, why, out = _front_wideband_check(run_dir)
     assert (status, why, out['bands_not_formed']) == ('done', None, not_formed), (status, why, out)
+
+
+@pytest.mark.parametrize('sb,products,named', [('82MHz', UNTAPERED, ['Blue']), ('82MHz', UNTAPERED[:1], ['Blue']), ('18MHz', UNTAPERED, []), ('82MHz', None, ['Blue'])])
+def test_an_untapered_image_that_the_recipe_refused_leaves_only_its_product_out(tmp_path, monkeypatch, sb, products, named):
+    """The subband is done with its tapered images (engine_gate); the wideband step names the product, and the front end accepts exactly
+    that. None: the same images are gone without a word in COMPLETED.json"""
+    from exopipe.phase1 import engine_gate
+    assert set(UNTAPERED) == set(engine_gate.UNTAPERED)
+    run_dir = _p1_grid_run(tmp_path)
+    for name in products or UNTAPERED:
+        os.remove(os.path.join(run_dir, sb, f'I/deep/{sb}-I-NoTaper-Deep-{name.split("NoTaper-")[1]}-image_dewarped.fits'))
+    record = {'recipe_refused': {p: 'CLEAN diverged' for p in products} if products else {}}
+    _touch(os.path.join(run_dir, sb, EX.COMPLETED_RECORD), 2000, json.dumps(record))
+    made, rows = _p1_real_step(monkeypatch, run_dir)
+    lost = [f'Blue I deep NoTaper {n.split("NoTaper-")[1]}' for n in products or UNTAPERED] if named else []
+    assert sorted(f'{b} {p}' for b, p, _ in rows) == sorted(lost) and made == _formed(BANDS) - {x.replace(' ', '_') for x in lost}, rows
+    status, why, out = _front_wideband_check(run_dir)
+    if products is None:
+        assert status == 'error' and "names ['Blue'] not formed" in why, why
+    else:
+        assert (status, why, out['bands_not_formed'], sorted(out['products_not_formed'])) == ('done', None, [], sorted(lost)), (status, why, out)
 
 
 def test_images_on_different_grids_are_never_stacked(tmp_path, monkeypatch):

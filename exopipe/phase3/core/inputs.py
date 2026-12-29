@@ -66,6 +66,7 @@ import math
 import os
 import re
 
+from exopipe.common.image_names import taper_kind
 from exopipe.phase3.core.record import Refusal
 
 _PAT_OLD = re.compile(r'^(?P<sb>\d+MHz)-Pilot-Snapshot-(?P<ts>\d{8}_\d{6})-(?P<st>[IV])-image\.fits(?P<fz>\.f[sz])?$')
@@ -588,11 +589,11 @@ def phase1_frames(lst, date, subband, phase1_root=None, report=None, run_pins=No
 # file the fallback (the co-add's "failsafe"). FINDER_PINS are the sha1 of each finder's source text (from its 'def' to the
 # next top-level statement) this copy was made from; lib/masters/input_resolver refuses to stand in for a finder whose text
 # changed (a fold-in of a production edit needs a re-port here first).
-FINDER_PINS = {'find_subband_alignment_image': '538ca2958ddf70966cac8253dea9f34572577d6e',
-               'find_wideband_alignment_image': '2f1081e46c0010d2de1d08cc895b2093b1a2ada3',
-               'find_subband_variant_image': 'fd19d7ffbe0a6556ac77908cc7004fa8392478f8',
-               'find_wideband_deep_images': '2b6f4f885cfcfd1ea2a89ce89c6121f29ab10136',
-               'find_stokes_v_deep_image': '2ea538378dddfc8ce4bfb2e0e314925c1a21d31f',
+FINDER_PINS = {'find_subband_alignment_image': 'd2478acc9c05361e87b048a9b11d38c41dca9ea4',
+               'find_wideband_alignment_image': 'e04cb565f5d11c62f8b7798243e7a81a60472e6f',
+               'find_subband_variant_image': 'a7d9be9b16c37934e8656b8178e8f49e14ea09ba',
+               'find_wideband_deep_images': '9568829f2cc9eb0c4d275f030553a7559030ee50',
+               'find_stokes_v_deep_image': '1c04f8896ac6dd283db66f8d65d3287d02739fc3',
                'is_subband': 'd55ee27938d347484d6c7508dad692d619b86b8e',
                'find_latest_science_dir': 'b5cea611a115359a2a15c1fcc83e78d155c5f0c8'}
 VARIANTS = ('Taper_R0', 'Taper_R075', 'NoTaper_R0', 'NoTaper_R075')
@@ -655,7 +656,7 @@ def survey_subband(sci_dir, freq_mhz):
         return None, False
 
     def base(f):
-        return 'Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f and 'pbcorr' not in f and f.endswith('.fits')
+        return taper_kind(f) == 'Taper' and 'Robust-0.75' in f and 'pbcorr' not in f and f.endswith('.fits')
     for f in files:
         if base(f) and f.endswith('_dewarped.fits'):
             return os.path.join(d, f), False
@@ -673,7 +674,7 @@ def survey_wideband(sci_dir, band):
         return None, False
 
     def base(f):
-        return 'Taper' in f and 'NoTaper' not in f and 'Robust-0.75' in f and 'pbcorr' not in f and f.endswith('.fits')
+        return taper_kind(f) == 'Taper' and 'Robust-0.75' in f and 'pbcorr' not in f and f.endswith('.fits')
     for f in files:
         if base(f) and 'dewarped' in f:
             return os.path.join(d, f), False
@@ -696,9 +697,7 @@ def variant_subband(sci_dir, freq_mhz, variant):
     def base(f):
         if 'pbcorr' in f or not f.endswith('.fits'):
             return False
-        if taper == 'Taper' and 'NoTaper' in f:
-            return False
-        if taper == 'NoTaper' and 'NoTaper' not in f:
+        if taper_kind(f) != taper:
             return False
         if rtok == 'Robust-0':
             return 'Robust-0-' in f
@@ -725,15 +724,13 @@ def variant_wideband(sci_dir, band, stokes, variant):
     def matches(f):
         if not f.endswith('.fits') or 'pbcorr' in f:
             return False
-        if taper_key == 'NoTaper' and 'NoTaper' not in f:
-            return False
-        if taper_key == 'Taper' and 'NoTaper' in f:
+        if taper_kind(f) != taper_key:
             return False
         if robust_key == 'Robust-0.75' and 'Robust-0.75' not in f:
             return False
         if robust_key == 'Robust-0' and 'Robust-0.75' in f:
             return False
-        return robust_key in f and taper_key in f
+        return robust_key in f
     for f in files:
         if matches(f) and 'dewarped' in f:
             return os.path.join(d, f)
@@ -751,7 +748,7 @@ def stokes_v_image(sci_dir, freq_str):
         return None
 
     def base(f):
-        return ('Taper' in f and 'NoTaper' not in f and 'Robust-0' in f and 'Robust-0.75' not in f and 'pbcorr' not in f
+        return (taper_kind(f) == 'Taper' and 'Robust-0' in f and 'Robust-0.75' not in f and 'pbcorr' not in f
                 and f.endswith('.fits'))
     for f in files:
         if base(f) and 'dewarped' in f:

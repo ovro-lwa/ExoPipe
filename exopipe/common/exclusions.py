@@ -33,7 +33,7 @@ def dirty_central_rms_mjy(fits_path):
     """Central-quarter, 3-sigma-clipped rms of an image in mJy (the audit's statistic)."""
     import numpy as np
     from astropy.io import fits
-    d = np.squeeze(fits.getdata(fits_path)).astype(float)
+    d = np.squeeze(fits.getdata(fits_path, memmap=False)).astype(float)
     n = d.shape[0]
     c = d[n // 4:3 * n // 4, n // 4:3 * n // 4]
     c = c[np.isfinite(c)]
@@ -45,26 +45,47 @@ def dirty_central_rms_mjy(fits_path):
     return float(np.std(c)) * 1e3
 
 
-def dirty_gated_subbands(lst, subband_dirs, factor=DIRTY_RMS_GATE_FACTOR):
+# Why a subband cannot be tested (no commas: these reach CSV records)
+DIRTY_NO_IMAGE = 'no archived dirty image'
+DIRTY_NO_RMS = 'the rms of its dirty image is not a number'
+DIRTY_NO_BASELINE = 'no healthy value for this LST and subband'
+
+
+def dirty_gated_subbands(lst, subband_dirs, factor=DIRTY_RMS_GATE_FACTOR, untested=None):
     """{subband: (rms_mjy, baseline_mjy)} for subbands whose Taper Robust-0.75 Stokes I
     DIRTY image has central rms > factor x the (lst, subband) healthy baseline.
-    subband_dirs = {subband: phase1_subband_dir}. Subbands without a baseline entry or
-    without an archived dirty image are NOT gated (logged by the caller)."""
+    subband_dirs = {subband: phase1_subband_dir}. A subband that cannot be tested is not in
+    the result; untested (a dict, when given) receives {subband: why}, one of DIRTY_NO_IMAGE,
+    DIRTY_NO_RMS (a blank or constant image) and DIRTY_NO_BASELINE; the caller records it."""
     import glob
+    untested = {} if untested is None else untested
     base = dirty_rms_baseline()
     out = {}
     for sb, d in subband_dirs.items():
-        b = base.get((lst, sb))
-        if not b:
-            continue
         g = [p for p in glob.glob(f'{d}/I/deep/{sb}-I-Deep-Taper-Robust-0.75-dirty-*.fits')
              if 'pbcorr' not in p]
         if not g:
+            untested[sb] = DIRTY_NO_IMAGE
             continue
         rms = dirty_central_rms_mjy(g[0])
-        if rms == rms and rms > factor * b:
+        if rms != rms:
+            untested[sb] = DIRTY_NO_RMS
+            continue
+        b = base.get((lst, sb))
+        if not b or b != b:
+            untested[sb] = DIRTY_NO_BASELINE
+        elif rms > factor * b:
             out[sb] = (rms, b)
     return out
+
+
+def dirty_untested_refused(sb_dir, why):
+    """Is a subband that dirty_gated_subbands could not test (why) refused? Yes for a missing or blank dirty image in a
+    directory v2's own Phase 1 made (it holds ATTEMPT_RECORD): every v2 run writes that image, so its absence is a defect
+    of the run. No for a directory from before attempt tracking (the archive: used as before, recorded), and no when only
+    the healthy value is missing (that would drop the subband on every night)."""
+    import os
+    return why != DIRTY_NO_BASELINE and os.path.exists(os.path.join(sb_dir, ATTEMPT_RECORD))
 
 
 # ---- 2026-11-30: a subband (band-hour) that Phase 1 refused is never used beside its refusal: the refusal-record rule of
@@ -75,7 +96,7 @@ def dirty_gated_subbands(lst, subband_dirs, factor=DIRTY_RMS_GATE_FACTOR):
 # subband out, with its reason (phase1_refusal).
 REFUSAL_RECORD = 'REFUSED.json'
 REFUSED_EXIT_CODE = 3
-SUBBAND_IMAGE_DIRS = ('I/deep', 'V/deep', 'I/10min', 'V/10min')
+SUBBAND_IMAGE_DIRS = ('I/deep', 'V/deep', 'I/10min', 'V/10min', 'I/diffuse')
 
 
 class SubbandRefusal(RuntimeError):

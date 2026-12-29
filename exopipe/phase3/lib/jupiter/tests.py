@@ -765,9 +765,9 @@ def flagged_verify_tree(path, nproc=1, **ctx):
     F = _C().jupiter_flag
     import exopipe.phase1.jupiter_flag_backfill as jfb
     import exopipe.phase1.jupiter_flag_qa as jfq
-    for mod, want in ((jfb, F.TOOL_SHA256), (jfq, F.QA_SHA256)):
-        if K.sha256(mod.__file__) != want:
-            return False, None, f'{mod.__file__} is not the tested version (sha256 != the pinned value; gate J30)'
+    for mod, pins in ((jfb, (F.TOOL_SHA256,)), (jfq, (F.QA_SHA256, F.QA_SHA256_V2))):
+        if K.sha256(mod.__file__) not in pins:
+            return False, None, f'{mod.__file__} is not a tested version (sha256 not pinned; gate J30)'
     d = os.path.abspath(path.rstrip('/'))
     if not glob.glob(os.path.join(d, jfq.RECORD_NAME.format(subband='*'))):
         return False, None, f'{d} holds no {jfq.RECORD_NAME}'

@@ -18,17 +18,21 @@ tests/test_hot_baseline_flags.py (its refusal, Phase 2 and stacker tests).
    the archive's only at its archive step (after every gate), and never archives a refusal record as a loose file; a
    science-only rerun of a refused hour is refused.
 5. Phase 2's collector (phase2_controller.main): a refused subband is excluded with its reason (excluded_subbands.csv; never
-   copied; its band and Full not formed); one refused while Phase 2 waits for Phase 1 is excluded the same way.
+   copied; its band and Full not formed); one refused while Phase 2 waits for Phase 1 is excluded the same way. The
+   dirty-rms test never passes a subband silently: one it cannot judge is excluded (a missing or blank dirty image of v2's
+   own Phase 1) or used and named in dirty_test_not_made.csv.
 6. Phase 1's science aggregation (post_process_science): the night record QA/refused_subbands.csv names every refused
    subband (the header always); the flux check, the wideband stack (its band and Full not formed), the dewarp summary and the
    detections never read a refused subband; when every subband was refused it exits 3 after the record and the email. (A
    band formed only from every member, and the record of missing members: tests/test_wideband_every_member.py.)
 Data-free: casacore, casatasks and bdsf stubbed where absent; everything under pytest's tmp_path.
 """
+import glob
 import io
 import json
 import logging
 import os
+import pickle
 import subprocess
 import sys
 import types
@@ -65,6 +69,7 @@ def _stub_missing():
 
 _stub_missing()
 from exopipe.common import exclusions as EX                          # noqa: E402
+from exopipe.common.phase2_config import ALL_SUBBANDS                # noqa: E402
 from exopipe.phase1 import aoflagger_step as AOF                     # noqa: E402
 from exopipe.phase1 import hot_baseline_step as HBS                  # noqa: E402
 from exopipe.phase1 import hour_v_step as HV                         # noqa: E402
@@ -530,9 +535,10 @@ def test_image_stage_hour_v_frame_refuses(tmp_path, monkeypatch):
     assert cmds == [], 'chgcentre ran on a refused hour'
 
 
-def test_image_stage_primary_beam_frequency_refusal_refuses(tmp_path, monkeypatch):
-    """pb_correct.FrequencyRefused (an image whose header names no usable frequency, 2026-12-10) refuses the subband
-    through refuse_subband (both records, exit 3); any other PB failure is still printed and the stage goes on."""
+@pytest.mark.parametrize('refusal', ['FrequencyRefused', 'BeamCorrectionRefused'])
+def test_image_stage_primary_beam_refusal_refuses(tmp_path, monkeypatch, refusal):
+    """pb_correct.FrequencyRefused (an image whose header names no usable frequency, 2026-12-10) and BeamCorrectionRefused (an
+    image whose name holds no middle time, 2026-12-27) refuse the subband through refuse_subband (both records, exit 3); any other PB failure is still printed and the stage goes on."""
     PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path, run_to_end=True)
     import numpy as np
     from astropy.io import fits
@@ -543,14 +549,15 @@ def test_image_stage_primary_beam_frequency_refusal_refuses(tmp_path, monkeypatc
             fits.writeto(cmd[cmd.index('-name') + 1] + '-image.fits', np.zeros((2, 2), dtype=np.float32), overwrite=True)
     monkeypatch.setattr(PS, 'run_subprocess', run_subprocess)
 
-    class FrequencyRefused(ValueError):
+    class Refused(ValueError):
         pass
+    monkeypatch.setattr(PS, 'FrequencyRefused', type('FrequencyRefused', (Refused,), {}))
+    monkeypatch.setattr(PS, 'BeamCorrectionRefused', type('BeamCorrectionRefused', (Refused,), {}))
     calls = []
 
     def apply_pb_correction(img):
         calls.append(img)
-        raise FrequencyRefused(f'[PB-Correct] {img}: no frequency in the header: refused')
-    monkeypatch.setattr(PS, 'FrequencyRefused', FrequencyRefused)
+        raise getattr(PS, refusal)(f'[PB-Correct] {img}: no frequency in the header: refused')
     monkeypatch.setattr(PS, 'apply_pb_correction', apply_pb_correction)
     assert _exit(lambda: PS.run_stage_image(args)) == 3
     assert len(calls) == 1 and sum(c.startswith('Imaging') for c in cmds) == 1, (calls, cmds)
@@ -587,6 +594,60 @@ def test_an_attempt_that_passes_every_gate_replaces_the_archive_record(tmp_path,
     assert os.path.isdir(os.path.join(archive, 'QA')) and EX.phase1_refusal(archive) is None
 
 
+@pytest.mark.parametrize('skip', [False, True])
+def test_skip_science_ends_phase_1_after_imaging_the_movies_and_the_archive(tmp_path, monkeypatch, skip):
+    """--skip_science: no beam-corrected copy, dewarping, cutout, solar-system photometry or transient search; the images, the
+    movies and the archive as without it. The flag of the setup stage (its saved arguments) holds for the image stage."""
+    import numpy as np
+    from astropy.io import fits
+    PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path, run_to_end=True)
+    with open(os.path.join(work, 'pipeline_args.pkl'), 'rb') as fh:
+        org = pickle.load(fh)
+    targets = tmp_path / 'targets.csv'
+    targets.write_text('name,ra,dec\n')
+    org.targets, org.catalog, org.skip_science = [str(targets)], 'c.csv', skip
+    PS.save_state(work, org)
+
+    def run_subprocess(cmd, description):                           # imaging writes one image per call, as wsclean
+        cmds.append(description)
+        if description.startswith('Imaging'):
+            fits.writeto(cmd[cmd.index('-name') + 1] + '-image.fits', np.zeros((2, 2), dtype=np.float32), overwrite=True)
+    monkeypatch.setattr(PS, 'run_subprocess', run_subprocess)
+    science, movies = set(), []
+
+    class Module:
+        def __init__(self, name):
+            self.name = name
+
+        def __getattr__(self, attr):
+            science.add(self.name)
+            raise RuntimeError(f'{self.name}.{attr}: a stand-in')
+
+    def ran(name):
+        return lambda *a, **k: science.add(name)
+    monkeypatch.setattr(PS, 'apply_pb_correction', ran('beam'))
+    monkeypatch.setattr(PS, 'load_ref_catalog', ran('dewarp'))
+    monkeypatch.setattr(PS, 'generate_warp_screens', ran('dewarp'))
+    for k in ('cutout', 'solar_system_cutout', 'trans_tools'):
+        monkeypatch.setattr(PS, k, Module(k))
+    monkeypatch.setattr(PS.utils, 'find_deep_image', lambda *a, **k: ran('transient images')())
+    monkeypatch.setattr(PS, 'generate_local_movies', lambda *a, **k: movies.append(a))
+    PS.run_stage_image(args)
+    want = set() if skip else {'beam', 'dewarp', 'cutout', 'solar_system_cutout', 'trans_tools', 'transient images'}
+    assert science == want, science
+    assert len(movies) == 1 and any(c.startswith('Imaging') for c in cmds), (movies, cmds)
+    images = glob.glob(os.path.join(archive, '*', '*', '*-image*.fits'))
+    assert images and EX.phase1_refusal(archive) is None and EX.phase1_incomplete_attempt(archive) is None, images
+
+
+def test_skip_science_with_a_science_only_rerun_is_an_error(tmp_path, monkeypatch, caplog):
+    PS, args, work, archive, cmds = _image_env(monkeypatch, tmp_path, run_to_end=True)
+    _image(work, '46MHz', 2000)
+    args.resume_science, args.resume_ms, args.skip_science = True, None, True
+    assert _exit(lambda: PS.run_stage_image(args)) == 1
+    assert 'give one' in caplog.text and not cmds, (caplog.text, cmds)
+
+
 def test_a_refusal_record_is_never_archived_as_a_loose_file(tmp_path, monkeypatch):
     """a science-only rerun of a work directory re-imaged after an earlier refusal: the old record stays in the work
     directory (older than its images); the archive step must not copy it (a fresh time would refuse the new images)"""
@@ -621,10 +682,11 @@ def test_a_science_only_rerun_of_a_refused_hour_is_refused(tmp_path, monkeypatch
 
 
 # 5. Phase 2's collector ----------------------------------------------------------------------------------------------------
-def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=(), formation=False):
+def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=(), formation=False, flux=None):
     """phase2_controller.main on a synthetic Phase 1 tree up to its copy step (stopped there). make(sb, sb_dir) builds each
     subband directory; late = (subband, builder) builds one only after Phase 2 starts waiting; dd: the subbands
-    data_decisions excludes; dirty: {subband: (rms, baseline)} the dirty-rms gate refuses; argv: more arguments. Returns
+    data_decisions excludes; dirty: {subband: (rms, baseline)} the dirty-rms gate refuses; flux: stands in for the flux-scale
+    test (flux_window.refused_subbands; none: it refuses nothing); argv: more arguments. Returns
     (exit status, or the subband map handed to the copy; log text; Phase 2 work directory). formation: the copy goes on and
     main runs (header correction and dewarping skipped) to its wideband formation, stopped there: the status is then the
     set of bands it was told to skip; with --skip_wideband in argv it runs to the photometry (step 6), stopped there: the
@@ -678,7 +740,11 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
     monkeypatch.setattr(pb_correct, 'correct_hour_at_middle', beam_step)
     monkeypatch.setattr(PC, 'discover_subbands', discover)
     monkeypatch.setattr(EX, 'excluded_subbands_for_night', lambda lst, date, sbs: {sb for sb in sbs if sb in dd})
-    monkeypatch.setattr(EX, 'dirty_gated_subbands', lambda lst, dirs: {sb: v for sb, v in (dirty or {}).items() if sb in dirs})
+    if dirty != 'real':
+        monkeypatch.setattr(EX, 'dirty_gated_subbands',
+                            lambda lst, dirs, untested=None: {sb: v for sb, v in (dirty or {}).items() if sb in dirs})
+    from exopipe.phase2 import flux_window
+    monkeypatch.setattr(flux_window, 'refused_subbands', flux or (lambda lst, dirs, rows=None: {}))
     monkeypatch.setattr(sys, 'argv', ['phase2_controller', '--lst', '05h', '--date', '2025-11-01', '--run_label',
                                       'Science_test', '--phase1_wait_max', '5' if late else '0', '--phase1_poll', '0']
                         + (['--skip_header_correction'] if formation else []) + (['--skip_dewarp'] if formation is True else []) + list(argv))
@@ -728,6 +794,36 @@ def test_phase2_excludes_a_refused_subband(tmp_path, monkeypatch):
     assert "Wideband bands NOT FORMED (excluded constituent): ['Full', 'Green']" in log, log
 
 
+def test_phase2_takes_no_band_folder_of_the_wideband_step_for_a_subband(tmp_path, monkeypatch):
+    """the wideband step puts 18_41MHz, 41_64MHz, 64_85MHz and 18_85MHz beside the subbands; int('18_41') is a number"""
+    def make(sb, p):
+        _sb_dir(sb, p, image_t=1000)
+        for band in ('18_41MHz', '41_64MHz', '64_85MHz', '18_85MHz'):
+            os.makedirs(os.path.join(os.path.dirname(p), band), exist_ok=True)
+    got, _, _ = _run_phase2(monkeypatch, tmp_path, make)
+    from exopipe.phase2 import phase2_controller as PC
+    assert sorted(got) == sorted(sb for sb in PC.cfg.ALL_SUBBANDS if sb not in PC.cfg.SKIP_SUBBANDS), got
+
+
+# The entries of two real runs, listed 2026-12-27: the archived /lustre/pipeline/exopipe/phase1/07h/2024-12-28/
+# Run_20260322_061536 (none of the 1,101 archived runs has band folders: production's wideband step makes none), and the run
+# that v2's own wideband step left for LST 07h 2026-12-26 in the whole-hour check of the front end
+RUN_SUBBANDS = ('18MHz 23MHz 27MHz 32MHz 36MHz 41MHz 46MHz 50MHz 55MHz 59MHz 64MHz 69MHz 73MHz 78MHz 82MHz').split()
+RUN_ENTRIES = {'archived': RUN_SUBBANDS + ['Wideband'],
+               'v2': RUN_SUBBANDS + ['18_41MHz', '18_85MHz', '41_64MHz', '64_85MHz', 'QA', 'Wideband', 'detections', 'samples']}
+
+
+@pytest.mark.parametrize('which', sorted(RUN_ENTRIES))
+def test_phase2_finds_every_subband_of_a_real_run(tmp_path, monkeypatch, which):
+    from exopipe.phase2 import phase2_controller as PC
+    run = tmp_path / '07h' / '2024-12-28' / 'Run_20260322_061536'
+    for name in RUN_ENTRIES[which]:
+        (run / name).mkdir(parents=True)
+    monkeypatch.setattr(PC.cfg, 'CELERY_IMAGE_ROOT', str(tmp_path))
+    found = PC.discover_subbands('07h', '2024-12-28')
+    assert found == {sb: str(run / sb) for sb in RUN_SUBBANDS}, found
+
+
 def test_phase2_uses_a_subband_re_imaged_after_its_refusal(tmp_path, monkeypatch):
     status, log, work = _run_phase2(monkeypatch, tmp_path,
                                     lambda sb, p: _sb_dir(sb, p, 2000, 1000 if sb == '46MHz' else None))
@@ -761,6 +857,52 @@ def test_phase2_excludes_a_subband_that_appears_during_the_wait(tmp_path, monkey
     assert f'Subband 50MHz excluded at the discovery after the wait: {want}' in log, log
     assert "Wideband bands NOT FORMED (excluded constituent): ['Full', 'Green']" in log, log
     assert 'Incomplete subband set' not in log, log
+
+
+def _dirty_image(sb, sb_dir, rms_mjy):
+    """A 40 x 40 pixel dirty image of the given rms (None: blank) under Phase 1's name"""
+    import numpy as np
+    from astropy.io import fits
+    data = np.full((40, 40), np.nan) if rms_mjy is None else np.random.RandomState(1).normal(0, rms_mjy / 1e3, (40, 40))
+    fits.writeto(os.path.join(sb_dir, 'I', 'deep', f'{sb}-I-Deep-Taper-Robust-0.75-dirty-20251101_103913.fits'), data)
+
+
+def test_phase2_never_passes_over_the_dirty_test_silently(tmp_path, monkeypatch):
+    """The dirty-rms test on real files at 05h. Subbands of v2's own Phase 1 (an attempt record): 41 MHz without a dirty
+    image and 46 MHz with a blank one are excluded, 50 MHz healthy is used, 55 MHz corrupt is excluded, 59 MHz without a
+    healthy value in the table, and 78 MHz with a nan there, are used and recorded. From before attempt tracking (the archive), 64 MHz without a dirty image
+    and 69 MHz with a blank one are used as before, and recorded; the others are healthy. 73 MHz, excluded by
+    data_decisions, is not in the record although it has no dirty image."""
+    base = EX.dirty_rms_baseline()
+    del base[('05h', '59MHz')]
+    base[('05h', '78MHz')] = float('nan')
+    monkeypatch.setattr(EX, 'dirty_rms_baseline', lambda: base)
+
+    def make(sb, p):
+        _sb_dir(sb, p, 1000)
+        if sb in ('41MHz', '46MHz', '50MHz', '55MHz', '59MHz'):
+            _attempt(p, 'A', completed='A')
+        if sb not in ('41MHz', '64MHz', '73MHz'):
+            _dirty_image(sb, p, {'46MHz': None, '69MHz': None, '59MHz': 100.0}.get(
+                sb, base[('05h', '55MHz')] * (20 if sb == '55MHz' else 0.1)))
+    status, log, work = _run_phase2(monkeypatch, tmp_path, make, dd=('73MHz',), dirty='real')
+    out = {r['subband']: r['reason'] for r in _csv(os.path.join(work, 'excluded_subbands.csv'))}
+    assert sorted(out) == ['41MHz', '46MHz', '55MHz', '73MHz'], (out, log)
+    assert out['41MHz'] == 'dirty-rms gate: no archived dirty image' and out['73MHz'] == 'data_decisions exclude', out
+    assert out['46MHz'] == 'dirty-rms gate: the rms of its dirty image is not a number', out
+    assert out['55MHz'].startswith('dirty-rms gate: ') and ' x baseline ' in out['55MHz'], out
+    assert isinstance(status, dict) and set(status) == {sb for sb in ALL_SUBBANDS if sb not in out}, (status, log)
+    assert [(r['subband'], r['reason']) for r in _csv(os.path.join(work, 'dirty_test_not_made.csv'))] == [
+        ('59MHz', 'no healthy value for this LST and subband'), ('64MHz', 'no archived dirty image'),
+        ('69MHz', 'the rms of its dirty image is not a number'),
+        ('78MHz', 'no healthy value for this LST and subband')], log
+    assert log.count('used WITHOUT the dirty-rms test') == 4, log
+
+
+def test_every_processed_subband_has_a_healthy_dirty_value():
+    """until 2026-12-27 seven of the 360 values were nan: no rms is above 5 x nan, so nothing was ever refused there"""
+    base = EX.dirty_rms_baseline()
+    assert [(h, sb) for h in range(24) for sb in ALL_SUBBANDS if not base.get((f'{h:02d}h', sb), 0) > 0] == []
 
 
 @pytest.mark.parametrize('how,skipped', [('18MHz excluded', set()), ('18MHz refused', set()),
@@ -1203,10 +1345,13 @@ def test_the_aggregation_records_refusals_before_any_step():
     import ast
     src = open(os.path.join(REPO, 'exopipe', 'phase1', 'post_process_science.py'), encoding='utf-8').read()
     main = [n for n in ast.parse(src).body if isinstance(n, ast.If) and 'name' in ast.dump(n.test)][-1]
-    calls = [ast.dump(s.value) for s in main.body if isinstance(s, (ast.Expr, ast.Assign)) and isinstance(s.value, ast.Call)]
+    no_skip = ast.dump(ast.parse('not args.skip_science', mode='eval').body)         # the steps --skip_science leaves out
+    steps = [t for s in main.body for t in (s.body if isinstance(s, ast.If) and ast.dump(s.test) == no_skip else [s])]
+    calls = [ast.dump(s.value) for s in steps if isinstance(s, (ast.Expr, ast.Assign)) and isinstance(s.value, ast.Call)]
     want = ['supersede_earlier_aggregation(args.run_dir)', 'record_refused_subbands(args.run_dir)',
             'stop_if_every_subband_refused(args.run_dir, refused)', 'record_missing_subbands(args.run_dir, refused)',
-            'run_flux_check(args.run_dir, not_used)', 'run_wideband_stacking(args.run_dir, args.catalog, refused, missing)',
+            'run_flux_check(args.run_dir, not_used)',
+            'run_wideband_stacking(args.run_dir, None if args.skip_science else args.catalog, refused, missing)',
             'archive_wideband_products(args.run_dir)', 'record_superseded_not_formed(args.run_dir)',
             'gather_detections(args.run_dir, not_used)']
     pos = [calls.index(ast.dump(ast.parse(w, mode='eval').body)) for w in want]

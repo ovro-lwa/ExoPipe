@@ -213,7 +213,8 @@ class jupiter_flag(_Section):
     TOOL = '/lustre/gh/main/exopipe/exopipe/phase1/jupiter_flag_backfill.py'   # launcher :26
     QA_MODULE = '/lustre/gh/main/exopipe/exopipe/phase1/jupiter_flag_qa.py'    # launcher :27
     TOOL_SHA256 = '93bec3aa259d0d9035f9ecdf58ec852ef725c80343d89b76fac5aef2d9f71294'   # tested version; launcher :28 (equal on disk 2026-10-13); gate J30
-    QA_SHA256 = '5d5df3cd87682fcef8c4ae96f3615017f9bfaec01417b63247413e495d4300ae'     # launcher :29; gate J30
+    QA_SHA256 = '5d5df3cd87682fcef8c4ae96f3615017f9bfaec01417b63247413e495d4300ae'     # production's file; launcher :29; gate J30
+    QA_SHA256_V2 = '0a57731768d5f6b096ebbc2f586f93562a6247c8388a1628f7baef5d5955010a'  # this package's own file: production's, with the output root read when called (#214)
     STATE_DIR = '/lustre/gh/main/exopipe_ops/jupiter_flag_backfill_state'      # window.csv, shard_<node>.csv, run_<node>.log, summary_<node>.csv, VERIFY_<stamp>.txt, APPROVED; launcher :33 (JFQ_STATE)
     STATE_SUBDIR = 'jupiter_flag_backfill_state'                 # the state directory under a non-production --out (parity)
     APPROVAL_FILE = 'APPROVED'                                   # APPROVED-PREAMBLES-1-4-20261007 (1993); launcher :69; B-52 default keeps the file gate (J31)
@@ -233,7 +234,7 @@ class jupiter_flag(_Section):
     DETECT_SNR = 10.0                                            # |peak V| / sigma_V; (1996); MIRROR jupiter_flag_qa.py:54
     HALF_INT_S = 5.0                                             # s, midpoint = DATE-OBS + 5 s; MIRROR jupiter_flag_qa.py:55
     COPY_REASONS = ('jupiter',)                                  # (1996); OPEN-Q12-BRIGHTEST-BURSTS-NOT-ATTRIBUTED (1999) option (a) = today; MIRROR jupiter_flag_qa.py:57
-    PROTECTED_KEYS = ('TOOL', 'QA_MODULE', 'TOOL_SHA256', 'QA_SHA256', 'STATE_DIR', 'APPROVAL_FILE')
+    PROTECTED_KEYS = ('TOOL', 'QA_MODULE', 'TOOL_SHA256', 'QA_SHA256', 'QA_SHA256_V2', 'STATE_DIR', 'APPROVAL_FILE')
     RULED = {'LIMIT_GB_TOTAL': 'APPROVED-PREAMBLES-1-4-20261007', 'MAX_HOURS': 'APPROVED-PREAMBLES-1-4-20261007',
              'SEARCH_BEAMS': 'IMPLEMENTED-RULING-Q12-PHASE1-JUPITER-FLAG-CHECK', 'MASK_BEAMS': 'IMPLEMENTED-RULING-Q12-PHASE1-JUPITER-FLAG-CHECK',
              'DETECT_SNR': 'IMPLEMENTED-RULING-Q12-PHASE1-JUPITER-FLAG-CHECK', 'COPY_REASONS': 'IMPLEMENTED-RULING-Q12-PHASE1-JUPITER-FLAG-CHECK'}

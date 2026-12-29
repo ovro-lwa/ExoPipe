@@ -20,6 +20,7 @@ import contextlib
 import csv
 import os
 
+from exopipe.common.image_names import OtherImageKind, refuse_other_kinds
 from exopipe.phase3.core import inputs as I
 from exopipe.phase3.core.record import Refusal
 
@@ -119,9 +120,21 @@ def _admit(sci_dir, freq, product, path):
     return None
 
 
+def _only_survey_kinds(sci_dir, freq, stokes='I'):
+    """Refuse a night's folder that holds an image which is neither Taper nor NoTaper: the finders below (core.inputs' and the
+    co-add's own, both pinned) take every name with "Taper" and without "NoTaper" for the tapered image."""
+    d = os.path.join(sci_dir, _scope_label(freq), stokes, 'deep')
+    if os.path.isdir(d):
+        try:
+            refuse_other_kinds(d)
+        except OtherImageKind as e:
+            raise Refusal(str(e)) from e
+
+
 # ---- the wrappers: the co-add finders' signatures, core.inputs' choice ------------------------------------------------
 
 def find_subband_alignment_image(sci_dir, freq_mhz):
+    _only_survey_kinds(sci_dir, freq_mhz)
     p, raw = I.survey_subband(sci_dir, freq_mhz)
     if p and raw:
         print(f"    [failsafe] no dewarped {freq_mhz}MHz deep in {os.path.basename(sci_dir)}; "
@@ -130,6 +143,7 @@ def find_subband_alignment_image(sci_dir, freq_mhz):
 
 
 def find_wideband_alignment_image(sci_dir, band, lst, date):
+    _only_survey_kinds(sci_dir, band)
     p, raw = I.survey_wideband(sci_dir, band)
     if p and raw:
         print(f"    [failsafe] no dewarped {band} wideband in {os.path.basename(sci_dir)}; "
@@ -138,14 +152,17 @@ def find_wideband_alignment_image(sci_dir, band, lst, date):
 
 
 def find_subband_variant_image(sci_dir, freq_mhz, variant):
+    _only_survey_kinds(sci_dir, freq_mhz)
     return _admit(sci_dir, freq_mhz, f'I_{variant}', I.variant_subband(sci_dir, freq_mhz, variant))
 
 
 def find_wideband_deep_images(sci_dir, band, stokes, variant):
+    _only_survey_kinds(sci_dir, band, stokes)
     return _admit(sci_dir, band, f'{stokes}_{variant}', I.variant_wideband(sci_dir, band, stokes, variant))
 
 
 def find_stokes_v_deep_image(sci_dir, freq_str):
+    _only_survey_kinds(sci_dir, freq_str, 'V')
     return _admit(sci_dir, freq_str, 'V', I.stokes_v_image(sci_dir, freq_str))
 
 

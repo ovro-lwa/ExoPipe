@@ -1,5 +1,5 @@
 """Calibration of the widening factors of the hourly jackknife errors (exopipe/phase1/diffractive_scale.py,
-JACKKNIFE_WIDENING_D1KM, _BETA, _RDIFF_60MHZ, _RDIFF_150MHZ; Gregg 2026-12-08, ledger
+JACKKNIFE_WIDENING_D1KM, _BETA, _RDIFF_60MHZ, _RDIFF_QUOTED; Gregg 2026-12-08, ledger
 R-GREGG-20261208-DIFFRACTIVE-DEFAULTS-NU3-OFF-HOURLY-TERMS-WIDENED-JK-6H: "Widened jackknife" - the 10-minute-block
 jackknife times a FIXED factor calibrated on synthetic screens, with the calibration shown and the formal error beside it).
 
@@ -8,8 +8,9 @@ not: the slow part of a screen (scales larger than the distance it drifts in 10 
 neighboring blocks, and six blocks give the error estimate itself only five degrees of freedom.  The raw jackknife
 therefore covers the true value less often than 68% (0.50-0.67 in the review ensemble of 2026-12-08).
 
-WHAT IS CALIBRATED.  Four quantities of one hour, each with its own factor (QUANTITIES): D(1 km, 60 MHz), the fitted slope
-beta, and r_diff at 60 and at 150 MHz.  For each synthetic hour and quantity, z = (estimate - true) / sigma_jackknife,
+WHAT IS CALIBRATED.  Quantities of one hour, each with its own factor (QUANTITIES): D(1 km, 60 MHz), the fitted slope
+beta, and r_diff at 60 MHz and at the quoted frequencies, 23, 46 and 73 MHz (ds.SCALES; Gregg 2026-12-27: in the array's band, no
+longer at 150 MHz).  For each synthetic hour and quantity, z = (estimate - true) / sigma_jackknife,
 taken in the logarithm for D and r_diff (as the step takes their jackknife), with
   estimate          the step's value of the hour: ds._joint_values on the TEC series, exactly the step's binning,
                     interpolation, fit and 10-minute-block jackknife;
@@ -95,10 +96,9 @@ from exopipe.phase1 import diffractive_scale as ds           # noqa: E402
 
 CALIBRATION_ID = ds.JACKKNIFE_CALIBRATION['id']
 # the quantities with a factor (the keys of ds.JACKKNIFE_WIDENING) and their normalized error in _z
-QUANTITIES = {'D1km_60MHz': 'zD', 'beta': 'z_beta', 'r_diff_60MHz': 'z_r', 'r_diff_150MHz': 'z_r150'}
+QUANTITIES = {'D1km_60MHz': 'zD', 'beta': 'z_beta', **{q: f'z_{q}' for q in ds.SCALES}}
 # the fitted quantities against the NOISE-FREE fit (the normalized error and the error itself in _z): see the docstring
-NOISE_FREE = {'beta': ('z_beta_free', 'd_beta_free'), 'r_diff_60MHz': ('z_r_free', 'ln_r_free'),
-              'r_diff_150MHz': ('z_r150_free', 'ln_r150_free')}
+NOISE_FREE = {'beta': ('z_beta_free', 'd_beta_free'), **{q: (f'z_{q}_free', f'ln_{q}_free') for q in ds.SCALES}}
 NOISE_FREE_WHAT = ('the same hours against the fit of the expected curve WITHOUT the noise floor (what a noise-free '
                    'measurement of the screen would give over the fitted separations): error_median is estimate - that '
                    'value (in ln for r_diff); the coverage is of the raw and of the widened jackknife error against it')
@@ -145,6 +145,11 @@ def layout():
     return _LAYOUT
 
 
+def _scales(fit):
+    """r_diff (m) of a fit at every frequency of ds.SCALES; None without a fit."""
+    return {q: ds.rdiff_at(fit, f)[0] if fit.get('ok') else None for q, f in ds.SCALES.items()}
+
+
 def tec_level(modes, solved, floor_fraction, rng):
     """One hour at the level of the TEC series.  modes: the screen (T.screen_modes); solved (T,) bool; floor_fraction: the
     white-noise floor N as a fraction of the expected D(1 km) (signal plus floor), or None for no noise.  Returns the
@@ -171,18 +176,15 @@ def tec_level(modes, solved, floor_fraction, rng):
     # a source at the zenith: the slant factor is exactly 1 for the hour and for every delete-one sample
     jv = ds._joint_values(xx, vT, use, r, block, 1.0, 'calibration hour',
                           ds._delete_block(xx, vT, r, block, np.full(len(t), 90.0), solved))
-    out = {'D_true': ds.interp_at(bins_true)[0], 'beta_true': fit_true.get('beta'), 'r_true': fit_true.get('r_diff_m'),
-           'r150_true': ds.rdiff_at(fit_true, ds.COMPARISON_FREQ_HZ)[0] if fit_true.get('ok') else None,
+    out = {'D_true': ds.interp_at(bins_true)[0], 'beta_true': fit_true.get('beta'), 'r_true': _scales(fit_true),
            # the same fit of the expected curve WITHOUT the floor: what a noise-free measurement of the screen would give
-           'beta_free': fit_free.get('beta'), 'r_free': fit_free.get('r_diff_m'),
-           'r150_free': ds.rdiff_at(fit_free, ds.COMPARISON_FREQ_HZ)[0] if fit_free.get('ok') else None,
+           'beta_free': fit_free.get('beta'), 'r_free': _scales(fit_free),
            'fitted': 'fit' in jv, 'gate': list(jv.get('reasons', []))}
     if 'fit' in jv:                                # the slant factor is 1 here: vertical and slant are the same values
         out.update(D=jv['D1km_60MHz_slant_rad2'], D_jk=jv['D1km_60MHz_slant_err_jackknife_rad2'],
                    D_formal=jv['D1km_60MHz_slant_err_formal_rad2'], beta=jv['beta'], beta_jk=jv['beta_err_jackknife'],
-                   beta_formal=jv['beta_err_formal'], r=jv['r_diff_60MHz_slant_m'],
-                   r_jk=jv['r_diff_60MHz_vertical_err_jackknife_m'], r150=jv['r_diff_150MHz_slant_m'],
-                   r150_jk=jv['r_diff_150MHz_vertical_err_jackknife_m'], floor_fraction=jv['noise_floor_fraction_of_D1km'])
+                   beta_formal=jv['beta_err_formal'], r={q: jv[f'{q}_slant_m'] for q in ds.SCALES},
+                   r_jk={q: jv[f'{q}_vertical_err_jackknife_m'] for q in ds.SCALES}, floor_fraction=jv['noise_floor_fraction_of_D1km'])
     return out
 
 
@@ -190,21 +192,19 @@ def _z(o):
     """The normalized errors of one hour (None when the hour has no measurement)."""
     if not o.get('fitted') or o['gate']:
         return None
-    return {'zD': math.log(o['D'] / o['D_true']) / (o['D_jk'] / o['D']),
+    out = {'zD': math.log(o['D'] / o['D_true']) / (o['D_jk'] / o['D']),
             'zD_formal': math.log(o['D'] / o['D_true']) / (o['D_formal'] / o['D']),
             'z_beta': (o['beta'] - o['beta_true']) / o['beta_jk'],
-            'z_r': math.log(o['r'] / o['r_true']) / (o['r_jk'] / o['r']),
-            'z_r150': math.log(o['r150'] / o['r150_true']) / (o['r150_jk'] / o['r150']),
             # the errors themselves (the whole-step check's bias and scatter)
             'lnD': math.log(o['D'] / o['D_true']), 'rel_jk': o['D_jk'] / o['D'], 'floor_fraction': o['floor_fraction'],
-            'd_beta': o['beta'] - o['beta_true'], 'beta_jk': o['beta_jk'], 'ln_r': math.log(o['r'] / o['r_true']),
-            'rel_r_jk': o['r_jk'] / o['r'], 'ln_r150': math.log(o['r150'] / o['r150_true']), 'rel_r150_jk': o['r150_jk'] / o['r150'],
+            'd_beta': o['beta'] - o['beta_true'], 'beta_jk': o['beta_jk'],
             # against the noise-free fit (NOISE_FREE)
             'd_beta_free': o['beta'] - o['beta_free'], 'z_beta_free': (o['beta'] - o['beta_free']) / o['beta_jk'],
-            'ln_r_free': math.log(o['r'] / o['r_free']), 'z_r_free': math.log(o['r'] / o['r_free']) / (o['r_jk'] / o['r']),
-            'ln_r150_free': math.log(o['r150'] / o['r150_free']),
-            'z_r150_free': math.log(o['r150'] / o['r150_free']) / (o['r150_jk'] / o['r150']),
             'beta_true_minus_free': o['beta_true'] - o['beta_free']}
+    for q, r in o['r'].items():                                          # r_diff at each frequency: the same, in ln
+        rel, ln, free = o['r_jk'][q] / r, math.log(r / o['r_true'][q]), math.log(r / o['r_free'][q])
+        out.update({f'z_{q}': ln / rel, f'ln_{q}': ln, f'rel_{q}_jk': rel, f'ln_{q}_free': free, f'z_{q}_free': free / rel})
+    return out
 
 
 def _one(args):
@@ -246,15 +246,13 @@ def _one_full(args):
     def slant(q):
         return ds._ln_jackknife([x[q] * x['slant_factor_sq_mean'] ** (-1.0 / x['beta']) for x in one])
     rel_D = s['D1km_60MHz_slant_err_jackknife_rad2'] / s['D1km_60MHz_slant_rad2']
-    rel_r, rel_r150 = slant('r_diff_60MHz_vertical_m'), slant('r_diff_150MHz_vertical_m')
+    rel_r = {q: slant(f'{q}_vertical_m') for q in ds.SCALES}
     out['vertical_over_slant'] = {
         'D1km_60MHz': s['D1km_60MHz_vertical_err_jackknife_rad2'] / s['D1km_60MHz_vertical_rad2'] / rel_D,
-        'r_diff_60MHz': s['r_diff_60MHz_vertical_err_jackknife_m'] / s['r_diff_60MHz_vertical_m'] / rel_r,
-        'r_diff_150MHz': s['r_diff_150MHz_vertical_err_jackknife_m'] / s['r_diff_150MHz_vertical_m'] / rel_r150}
+        **{q: s[f'{q}_vertical_err_jackknife_m'] / s[f'{q}_vertical_m'] / rel_r[q] for q in ds.SCALES}}
     full = dict(o, D=s['D1km_60MHz_slant_rad2'], D_jk=s['D1km_60MHz_slant_rad2'] * rel_D,
                 D_formal=s['D1km_60MHz_slant_err_formal_rad2'], beta=s['beta'], beta_jk=s['beta_err_jackknife'],
-                r=s['r_diff_60MHz_slant_m'], r_jk=s['r_diff_60MHz_slant_m'] * rel_r,
-                r150=s['r_diff_150MHz_slant_m'], r150_jk=s['r_diff_150MHz_slant_m'] * rel_r150,
+                r={q: s[f'{q}_slant_m'] for q in ds.SCALES}, r_jk={q: s[f'{q}_slant_m'] * rel_r[q] for q in ds.SCALES},
                 floor_fraction=s['noise_floor_fraction_of_D1km'], fitted=True, gate=[])
     out.update(z_full=_z(full), z_tec=_z(o), D_ratio=full['D'] / o['D'] if o.get('fitted') else None,
                jk_ratio=(full['D_jk'] / full['D']) / (o['D_jk'] / o['D']) if o.get('fitted') else None,
@@ -333,8 +331,7 @@ def _quantity(rows, by, name, n):
 
 
 # the whole-step check's error and raw jackknife of each quantity in _z's output (ln for D and r_diff)
-_ERRORS = {'D1km_60MHz': ('lnD', 'rel_jk'), 'beta': ('d_beta', 'beta_jk'), 'r_diff_60MHz': ('ln_r', 'rel_r_jk'),
-           'r_diff_150MHz': ('ln_r150', 'rel_r150_jk')}
+_ERRORS = {'D1km_60MHz': ('lnD', 'rel_jk'), 'beta': ('d_beta', 'beta_jk'), **{q: (f'ln_{q}', f'rel_{q}_jk') for q in ds.SCALES}}
 
 
 def _whole_step(full, factors):
@@ -358,7 +355,7 @@ def _whole_step(full, factors):
             # the step's vertical jackknife (delete-one slant factors) over its slant jackknife: median and 16-84%
             e['vertical_over_slant_jackknife'] = {
                 q: [float(np.percentile([x['vertical_over_slant'][q] for x in ok], p)) for p in (50, 16, 84)]
-                for q in ('D1km_60MHz', 'r_diff_60MHz', 'r_diff_150MHz')}
+                for q in ('D1km_60MHz', *ds.SCALES)}
             q = {}
             for name, key in QUANTITIES.items():
                 ek, jk = _ERRORS[name]
@@ -412,7 +409,7 @@ def calibrate(n, workers, out_path, raw_path=None, n_full=0):
         'calibration': CALIBRATION_ID, 'created_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'script': 'tests/calibrate_diffractive_scale_jackknife.py', 'code_commit': _git_head(),
         'step_version': ds.STEP_VERSION,
-        'quantities_calibrated': 'of one hour: D(1 km, 60 MHz), the fitted slope beta, r_diff at 60 MHz and at 150 MHz; raw '
+        'quantities_calibrated': 'of one hour: D(1 km, 60 MHz), the fitted slope beta, r_diff at 60, 23, 46 and 73 MHz; raw '
         "error: the delete-one jackknife over the hour's six 10-minute blocks (in ln for D and r_diff)",
         'definition': 'factor = the 68.27th percentile of |estimate - true| / sigma_jackknife over the synthetic hours (in '
         'ln for D and r_diff); true D = the expectation of the hour-mean-subtracted structure function of the screen (over '

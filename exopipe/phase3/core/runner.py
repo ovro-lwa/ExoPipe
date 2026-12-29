@@ -53,7 +53,8 @@ exit its units give (Run.exit_code) is that 2, no refusal was made before or out
 name their cell (``cell_refusals``). In a chain of CELL_REFUSAL_CHAINS the step is then recorded 'cells-refused' with one
 entry per refused unit (cell, subband when the unit names one, unit, refusal code, reason) and the chain goes on: the
 hour's other cells continue through the later steps. Every later step gets the item's refused (cell, subband) pairs in
-``record.UPSTREAM_ENV``. Each per-cell unit loop calls the guard ``run.upstream_refused(name, **meta)`` before it opens
+``record.UPSTREAM_ENV`` (a refusal by the admission steps reaches no 10-second, 1-minute or 10-minute step: ``upstream_of``).
+Each per-cell unit loop calls the guard ``run.upstream_refused(name, **meta)`` before it opens
 a unit: a unit of a refused cell (of that subband, or of the whole cell) is recorded refused, code UPSTREAM-REFUSED
 naming the step that refused it, and never opened; a refused cell's unit opened without the guard refuses the whole
 step (core/record.py). Units of many cells (a shard, a run-wide stage) are not covered. Any other exit 2 (a refusal before or outside the units, a refused unit without a
@@ -886,10 +887,17 @@ def not_allowed_steps(steps):
             for s in steps or [] if s.get('status') == NOT_ALLOWED]
 
 
-def upstream_of(refused):
-    """The list the runner hands a later step (record.UPSTREAM_ENV): one entry per refused (cell, subband)."""
+def upstream_of(refused, argv=()):
+    """The list the runner hands a later step of command ``argv`` (record.UPSTREAM_ENV): one entry per refused (cell, subband).
+    The admission of a night judges its one-hour images against the Master, so a cell it refuses stays out of the steps of the
+    deep tier and of those without a tier. The 10-second, 1-minute and 10-minute steps process it: their own tests judge the
+    night (R-GREGG-20261024-DEEP-OMISSION-DESIGN-APPROVED-AND-10MIN-HOLD-RELEASED), on a first run as on a retry."""
+    label = step_label(argv)
+    short = '--tier snapshot' in label or '--tier sublst' in label
     out, seen = [], set()
     for c in refused or ():
+        if short and '--stages admit' in (c.get('name') or ''):
+            continue
         key = (c['cell'], c.get('subband'))
         if key not in seen:
             seen.add(key)
@@ -1171,7 +1179,7 @@ def _run_item(j, job, it, st, host, lane):
             if cellwise or carried:
                 # every cell this item refused so far (and the --after job's): the unit framework refuses them in this
                 # step before any work (record.UPSTREAM_ENV, code UPSTREAM-REFUSED)
-                upstream = upstream_of(carried + (refused_cells_of(steps[:k]) if cellwise else []))
+                upstream = upstream_of(carried + (refused_cells_of(steps[:k]) if cellwise else []), full)
                 if upstream:
                     env[UPSTREAM_ENV] = json.dumps(upstream, sort_keys=True)
             ofile = tempfile.TemporaryFile(prefix='exopipe3_step_outcome_') if chain else None   # the step's outcome

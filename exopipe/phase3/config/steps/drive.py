@@ -118,10 +118,11 @@ class driver(_Section):
     # UTC range of the LST hour Phase 1 processes for that date, core/sidereal.py; the subbands BY EVIDENCE: those whose
     # units ended done in every step of RETENTION_EVIDENCE_STEPS, minus refused cells - core/driver.retention_subbands, which
     # fails closed) and the hour moves to finished/ only after it is written or found not owed.
-    # OFF (False) until Gregg rules which stage's success releases an hour's raw data (Phase 1/2 or Phase 3) and whether
-    # 13 MHz is released; a later change sets the evidence and turns this on with his rule. The per-hour Phase 1/2 stages are the
-    # front end's (core/front.py: one record per Phase 1 subband under <driver root>/front/<epoch>/), outside the chain, so
-    # evidence from them needs that change too (RETENTION_EVIDENCE_STEPS names chain steps). Off, no hour gets a production
+    # OFF (False) until Gregg rules which stage's success releases an hour's raw data (Phase 1/2 or Phase 3); a later change sets
+    # the evidence and turns this on with his rule. 13 MHz, which no chain step works on, joins the hour's record on the front
+    # end's evidence (core/driver.imaged_only_done). The per-hour Phase 1/2 stages are the front end's (core/front.py: one record
+    # per Phase 1 subband under <driver root>/front/<epoch>/), outside the chain, so evidence from them for the others needs that
+    # change too (RETENTION_EVIDENCE_STEPS names chain steps). Off, no hour gets a production
     # record, so no raw data expire. (With the Phase 3 chain as shipped no hour would be recorded anyway: the SI-G9
     # association unit refuses every hour with a cell that names no subband.) The hour records 'off'.
     RETENTION_RECORD = False
@@ -154,7 +155,7 @@ class driver(_Section):
 
 class front(_Section):
     """The per-hour front end of `exopipe3 drive` (core/front.py): before an hour's Phase 3 chain, v2 Phase 1 for each subband
-    (the CPU path: exopipe/phase1/process_subband.py --mode hour, one Slurm job per subband, all at once), then the wideband
+    (one Slurm job per subband; PHASE1_ROUTE 'cpu': exopipe/phase1/process_subband.py --mode hour, all at once), then the wideband
     step (exopipe/phase1/post_process_science.py --defer_email), then Phase 2 with --defer_email on node-local /fast
     (exopipe/phase2/phase2_controller.py), then the copy-out of its run to the Phase 2 root on Lustre; each a stage with its
     record, resubmitted on failure (driver.RETRY), refusals recorded. Roots: core/front.roots (the one root rule:
@@ -169,7 +170,11 @@ class front(_Section):
     # explicit request per hour). Whether a first night may run CPU Phase 1 is Gregg's call
     # (plan/CUTOVER_REMAINING_REBASELINE_20261208.md Track 1 step 4).
     ENABLED = False
-    # Phase 1 subbands of an hour; None = instrument.ALL_SUBBANDS (the 15 of 18-82 MHz; 13 MHz is never processed). A subset
+    # Phase 1 of an hour, decided at its first start and kept in its record: 'cpu' (process_subband.py) or 'gpu' (the plan of the
+    # hour, then per subband the GPU engine and its gate). Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md, approved 2026-12-27.
+    PHASE1_ROUTE = 'cpu'
+    # Phase 1 subbands of an hour; None = instrument.ALL_SUBBANDS (the 15 of 18-82 MHz), and on the GPU route 13 MHz too (images
+    # and photometry only: exopipe/common/imaged_subbands.py; an hour without it is complete). A subset of the 15
     # is refused at the hour's start unless the cell is listed in ALLOW_INCOMPLETE_CELLS_FILE (then Phase 2 runs with
     # --allow_incomplete), as production's Phase 2 batch (exopipe_ops/run_phase2_batch_rbf.sh: a cell gets --allow_incomplete
     # only when listed in batch_progress_rbf/allow_incomplete_cells.txt, "<lst> <date>" per line; Gregg 2026-07-10).
@@ -178,17 +183,23 @@ class front(_Section):
     # Interpreter of Phase 1, the wideband step and Phase 2; None = the driver's own (sys.executable).
     # Phase 1 runs in pipeline_config.REQUIRED_CONDA_ENV (py38_orca_nkosogor), which has casacore.
     PYTHON = None
-    # The bandpass table has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as ExoPipe V1's
-    # pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start (core/front.py;
-    # `drive add` itself refuses a table that does not exist).
+    # The folder of the calibration's records, calibration_table_<night>.json, one per night, new or archived. GPU route: the record
+    # names the bandpass table (an hour waits until its night has one) and the antennas that stay out of Stokes V. CPU route: an
+    # hour of a night whose record names such antennas, or without a record, is refused. '' until the calibration of v2 runs: every
+    # hour is refused.
+    CAL_RECORDS = ''
+    # The bandpass table of the CPU route has no key here: the operator names it for the hour (`drive add --bp-table PATH`), as
+    # ExoPipe V1's pipeline_controller.py --bp_table; not named, or not existing, the hour is refused at its first start
+    # (core/front.py; `drive add` itself refuses a table that does not exist).
     # The XY-phase table of every night (process_subband --xy_table), as production's
     XY_TABLE = '/lustre/gh/polcal/xyphase_delay_pos_3.8643ns.Xf'
     # Phase 1 flags: the last production ORCA run's flags (/opt/devel/nkosogor/nkosogor/distributed-pipeline
     # deploy/logs/calim03.log: --peel_sky --peel_rfi --hot_baselines --clean_snapshots --skip_science --compress_snapshots
-    # --cleanup_nvme) that v2's process_subband accepts. v2 has no --clean_snapshots, --compress_snapshots or --skip_science
-    # (it runs its science steps in Phase 1) and cleans its /fast work directory by default (--skip-cleanup keeps it), so
-    # those four are not passed (an unknown flag would end every subband with exit 2).
-    PHASE1_FLAGS = ('--peel_sky', '--peel_rfi', '--hot_baselines')
+    # --cleanup_nvme) that v2's process_subband accepts. v2 has no --clean_snapshots or --compress_snapshots and cleans its
+    # /fast work directory by default (--skip-cleanup keeps it), so those three are not passed (an unknown flag would end every
+    # subband with exit 2). --skip_science: Phase 1 ends after imaging, its quality gates, the movies and the archive. The beam
+    # correction is Phase 2's (Gregg 2026-12-13), so v2's --skip_science also leaves out Phase 1's beam-corrected copies.
+    PHASE1_FLAGS = ('--peel_sky', '--peel_rfi', '--hot_baselines', '--skip_science')
     # Production's Phase 1 models and settings, as one value: ORCA's orca/resources/subband_config.py:87-150 (the deploy of
     # calim03.log; CALIB_DATA left out: SkyCoord objects, the same in v2's pipeline_config). Passed to every Phase 1 process
     # (phase_roots EXOPIPE_PHASE1_SETTINGS, set as pipeline_config.<name>; v2's pipeline_config itself stays production's
@@ -221,24 +232,56 @@ class front(_Section):
     # /lustre/gh/main/phase3/jupiter/phase1_flagged, a PRODUCTION_ROOTS path): in the window they go under the Phase 1 test
     # root, <PHASE1_TEST_ROOT>/<JUPITER_TEST_SUBDIR>; after the cutover to production's (the Jovian chain reads it there).
     JUPITER_TEST_SUBDIR = '_jupiter/phase1_flagged'
-    # The wideband step's flags besides --run_dir and --defer_email (always given): --targets <csv>..., --catalog <csv>
-    WIDEBAND_FLAGS = ()
+    # The wideband step's flags besides --run_dir and --defer_email (always given). --skip_science: the stacks and the report only
+    # (Phase 1's images are not beam-corrected: Phase 2 makes the flux check on corrected ones, Phase 3 photometry and searches)
+    WIDEBAND_FLAGS = ('--skip_science',)
     # Phase 2's flags besides --lst, --date, --run_label and --defer_email (always given; --allow_incomplete for a listed
     # cell): production's (run_phase2_batch_rbf.sh: --cascade_method rbf --skip_photometry --skip_transients). And
     # --phase1_wait_max 0: Phase 2 starts only after every subband stage ended done or refused, so its own wait for Phase 1
     # (7200 s by default) could only hold the job.
     PHASE2_FLAGS = ('--cascade_method', 'rbf', '--skip_photometry', '--skip_transients', '--phase1_wait_max', '0')
+    # Phase 2's environment, production's (run_phase2_batch_rbf.sh). Without the thread limit every process of the run starts one
+    # linear-algebra thread per core: on LST 03h 2026-12-26 one pass of the anchor fit then took 58-109 s instead of 1.2-1.8 s (two
+    # runs side by side on 48 cores of lwacalim09, 2026-12-27; the same anchors were rejected).
+    PHASE2_ENV = {'OMP_NUM_THREADS': '2', 'MKL_NUM_THREADS': '2', 'OPENBLAS_NUM_THREADS': '2', 'FULLBAND_WORKERS': '2',
+                  'CUDA_VISIBLE_DEVICES': ''}
     # The programs: a path under the package root, then fixed arguments (the data-free tests point them at a fake)
     PHASE1_PROGRAM = ('exopipe/phase1/process_subband.py', '--mode', 'hour')
+    PLAN_PROGRAM = ('exopipe/phase1/night_plan.py',)
+    ENGINE_PROGRAM = ('exopipe/phase1/engine_step.py', '--gate')
     WIDEBAND_PROGRAM = ('exopipe/phase1/post_process_science.py',)
     PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
+    # The GPU route. PLAN_FLAGS: night_plan.py's besides the hour's own. ENGINE_FLAGS:
+    # the engine's checkouts, ('--gsi', <path>, '--ttcalx', <path>), at the commits that engine_settings.py pins; empty until Gregg
+    # has signed off the versions, and the hour is refused until then. ENGINE_WORK_ROOT: on the node's own disk.
+    PLAN_FLAGS = ()
+    ENGINE_FLAGS = ()
+    ENGINE_WORK_ROOT = '/fast/gh/main/exopipe_engine'
+    # An hour starts on the GPU route only when the file system of the Phase 1 root has room for it above the floors of the section
+    # space (the run user's quota and the free space): this many bytes per subband, and as many for each subband of the other GPU
+    # hours that has not ended. Images: 2.4-4.7 GB per subband (LST 07h 2026-12-26, 10 subbands); peeling solutions: about 0.8 GB.
+    # The kept hour (about 37 GB per subband) is not written yet: raise this with it.
+    ENGINE_SUBBAND_BYTES = 8e9
+    # The nodes of the GPU jobs: this pool of the site file, NODE_POOLS[GPU_POOL] = [(host, jobs at a time), ...]. Slurm knows no
+    # GPUs yet, so the driver names the node, the one with the fewest GPU jobs. A job that finds no free GPU within GPU_WAIT_S (s),
+    # or no turn to load raw data within engine_settings.LOADING_WAIT_S, or a recording node on which heavy work must wait
+    # (RECORDER_IDLE_CMD: exit 1, or no answer within RECORDER_ASK_S, s), ends as 'waiting': not a failure, and the driver leaves
+    # that node alone for GPU_PAUSE_S (s). A node without a recorder is not asked (runner.FREE_CORES_CMD).
+    GPU_POOL = 'phase1_gpu'
+    GPU_WAIT_S = 600
+    GPU_PAUSE_S = 900
+    RECORDER_IDLE_CMD = 'bash /lustre/gh/main/exopipe_ops/recorder_idle.sh'
+    RECORDER_ASK_S = 60
     # Slurm resources per stage kind. Not measured. phase1: the Pipe_ and Image jobs of an exclusive node
     # (pipeline_config.get_image_resources: 32 CPUs, 128 GB); with --peel_sky or --peel_rfi the Peel array ran 4 sets at once
     # at 8 CPUs and 90 GB each, so 360G then. wideband: the Science_Agg job (16 CPUs, 64 GB). phase2: production's batch
     # capped a run at 5 h (run_phase2_batch_rbf.sh JOB_TIMEOUT 18000 s); 8 h kept here, and a resubmission after a Slurm
     # TIMEOUT says so in the hour's record and the driver's log. copyout: the Phase 2 run's copy to Lustre, its check, and
-    # the removal of the /fast copy (on Phase 2's node).
+    # the removal of the /fast copy (on Phase 2's node). plan and engine (the GPU route's subband job): the engine is stopped after
+    # engine_settings.TIMEOUT_S (3 h); two of its jobs fit on a node with two GPUs, 26 recorder-free cores and 400 GB for one user.
     RESOURCES = {'phase1': {'cpus': 32, 'mem': '128G', 'time': '08:00:00'},
+                 'plan': {'cpus': 4, 'mem': '16G', 'time': '01:00:00'},
+                 'engine': {'cpus': 12, 'mem': '100G', 'time': '05:00:00'},
                  'wideband': {'cpus': 16, 'mem': '64G', 'time': '04:00:00'},
                  'phase2': {'cpus': 32, 'mem': '200G', 'time': '08:00:00'},
                  'copyout': {'cpus': 4, 'mem': '16G', 'time': '04:00:00'}}
@@ -246,4 +289,6 @@ class front(_Section):
     # today ("No licenses configured in Slurm"), and sbatch refuses a request for an unknown one: these stages are not
     # submitted (the hour records sbatch's refusal and waits) until slurm.conf declares Licenses=lustre_heavy:<n> (plan step
     # 1), or the kind's entry is removed. A kind not listed requests driver.LICENSES.
-    LICENSES = {'phase1': 'lustre_heavy:1', 'phase2': 'lustre_heavy:1', 'copyout': 'lustre_heavy:1'}
+    # 'engine' requests none: it reads about 120 GB (358 sets) over its whole run, and holding a license that long would keep
+    # Phase 2 and the copy-out waiting. The places of GPU_POOL are the limit: they are all the engine jobs there can be at once.
+    LICENSES = {'phase1': 'lustre_heavy:1', 'engine': '', 'phase2': 'lustre_heavy:1', 'copyout': 'lustre_heavy:1'}

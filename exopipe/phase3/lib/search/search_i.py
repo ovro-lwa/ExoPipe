@@ -1147,6 +1147,12 @@ def run_search(tgt_path, ref_path, catalog_path=None, out_dir=None,
 
     tgt_data, tgt_hdr = load_image(tgt_path)
     ref_data, ref_hdr = load_image(ref_path)
+    from exopipe.phase2.hourly_resample import hour_image_for_difference
+    try:
+        ref_data, ref_hdr = hour_image_for_difference(ref_path, ref_data, ref_hdr, tgt_hdr)
+    except Exception:
+        sys.stdout = tee.stdout
+        raise
 
     if tgt_data.shape != ref_data.shape:
         print(f"  ERROR: shape mismatch {tgt_data.shape} vs {ref_data.shape}")

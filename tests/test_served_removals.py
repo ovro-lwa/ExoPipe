@@ -462,9 +462,16 @@ def test_real_labels():
               f'labeled real, {a} on page V stays with fewer detections: 2 detections, lost: 1 table',
               f'labeled real, {NAME["C"]} on page V stays with fewer detections: 2 detections, lost: 1 elevation']
           and g.record['real_with_fewer'] == {f'V {a}': '2 detections, lost: 1 table', f'V {NAME["C"]}': '2 detections, lost: 1 elevation'}, (why, g.lines))
+    check('... the one line of the seal counts them and names the note', ok.endswith('; no page row labeled real disappears without an approval, 2 '
+                                                                                   'stay with fewer detections (named in the note "served removals" of this unit)'), ok)
+    ok, why, g = run(W=few, judgements_V=line(b, 'real'))
+    check('... none: said', ok and ok.endswith('without an approval, none stays with fewer detections'), (ok, why))
     ok, why, g = run([(key, RULING)], W=few, judgements_V=line(a, 'real'))
     check('an entry for a label whose row stays: passed, named as unused', ok and why is None and g.record['unused_approvals'] == [key]
           and f'approval {key} ({RULING}) is unused: no label "real" of that name would lose its page row' in g.lines, (why, g.lines))
+    ok, why, g = run([(key, RULING)], W=few, judgements_V=line('J0009+0009', 'real', src_ra=at[0], src_dec=at[1]))
+    check('... under another name in the journal: the entry of the page row matches this label', ok and why is None
+          and g.record['unused_approvals'] == [key] and g.record['unmatched_approvals'] == [], (why, g.record))
     ok, why, _ = run(W=version(lose=[A1, A2], judged=[(A1, 'table')], **GONE), judgements_V=line(a, 'real'))
     check('a loss without a cause and a label: both said, each for whom it is', ok is None and '1 losses without an approved rule' in (why or '')
           and '1 page rows with the label "real"' in why and f'(2 detections, lost: 1 table, 1 {SR.UNEXPLAINED})' in why, why)
@@ -485,9 +492,34 @@ def test_entries():
               ok is None and f': {B1} (23MHz): duplicate' in (why or ''), (why, g.lines))
     ok, why, _ = gate(S, version(lose=[B1], judged=[], **GONE), [(LABEL, B1, RULING, SR.UNEXPLAINED)])
     check('an entry whose cause is "unexplained" passes nothing: a loss without a cause refuses', ok is None and f': {B1} (23MHz): ' in (why or ''), why)
-    ok, why, g = gate(S, version(**GONE), [(LABEL, B1, RULING), ('Q1', 'nothing', RULING)])
-    check('an entry of an earlier ruling that names something the version still shows, or nothing: read, no word of it', ok and why is None
-          and g.record['unused_approvals'] == [] and 'approval' not in '\n'.join(g.lines), (why, g.lines))
+    # those that approve nothing: each by name with the reason, history as a count
+    W, typo, off = version(lose=[B1, A1], judged=[(B1, 'duplicate'), (A1, 'table')], **GONE), B1.replace('_0', '_9'), f'judgements_V:{NAME["A"]}x'
+    parked, src_ = 'judgements_V:J0098+0098', f'V/23MHz:{NAME["B"]}'
+    e = [(LABEL, B1, RULING, 'duplicate'), (LABEL, A1, RULING, 'duplicate'), (LABEL, A2, RULING), (LABEL, OFF, RULING), (LABEL, typo, RULING, 'duplicate'),
+         (LABEL, off, RULING), (LABEL, parked, RULING), (LABEL, src_, RULING), ('Q1', 'nothing', RULING)]
+    with labeled(S, judgements_V=line(NAME['A'], 'real') + line('J0098+0098', 'real') + line('J0098+0098', '', act='retract')):
+        ok, why, g = gate(S, W, e)
+        past = gate(S, W, [e[0]] + [SR.Past(x) for x in e[1:]])
+    want = {A1: 'the cause found for this loss is table, the entry records duplicate', A2: 'the new version still shows it',
+            OFF: 'the new version still shows it', typo: SR.NOTHING, off: SR.NOTHING, src_: SR.NOTHING,
+            parked: 'no label "real" of that name would lose its page row'}
+    check('the entries that approve nothing: the switch passes, each named with the reason, another run\'s not', ok and why is None
+          and [x for x in g.lines if x.startswith('approval')] == [f'approval {k} ({RULING}) is unused: {want[k]}' for k in sorted(want)]
+          and g.record['unused_approvals'] == sorted(want) and 'history' not in '\n'.join(g.lines), (why, g.lines))
+    check('... those that match nothing served, neither a detection nor a label', g.record['unmatched_approvals'] == sorted([typo, off, src_]), g.record)
+    got = SR.judge(*(SR.read_state(x) for x in (S, W)), lambda *a: ('table', ''), SR.RULES, SR.approvals(e, LABEL), [])
+    check('... for these the dry form refuses, and names them', (lambda x: x[0].startswith(
+        f'served removals against {S}: the dry form REFUSES: 4 entries of {SR.APPROVALS} match nothing: ') and x[1:] == got.lines + ['more']
+        and all(k in x[0] for k in (typo, off, src_, f'judgements_V:J0098+0098')) and A1 not in x[0] and 'SERVED_REMOVALS_HISTORY' in x[0])(
+            SR.dry_form(got, ['more'], S)), SR.dry_form(got, ['more'], S)[0])
+    both = SR.dry_form(got._replace(faults=['a fault']), [], S)[0]
+    check('... beside what the switch refuses for', 'the switch REFUSES: 1 losses without' in both and '\nthe dry form REFUSES: 4 entries' in both, both)
+    check('the same entries as history: a count, no name; one of them still passes its loss', past[0] and past[1] is None
+          and [x for x in past[2].lines if 'approval' in x or 'history' in x] == ['7 entries of earlier rulings stand as history; 0 of them are used here']
+          and past[2].record['unused_approvals'] == past[2].record['unmatched_approvals'] == [], (past[1], past[2].lines))
+    ok, why, g = gate(S, W, [SR.Past(e[0])])
+    check('... and is counted', ok and why is None and losses(W)[B1]['rule'] == 'approved by name'
+          and '1 entries of earlier rulings stand as history; 1 of them are used here' in g.lines, (why, g.lines))
     for bad, words in (([('VD_1', RULING)], 'is not (run label'), ([(LABEL, 'VD_1', '')], 'is not (run label'), ([('', 'VD_1', RULING)], 'is not (run label'),
                        (['VD_1'], 'is not (run label'), ([(LABEL, 'VD_1', RULING, 'table', 'x')], 'is not (run label'),
                        ([('OTHER', 'VD_1', 'AWAITING-GREGG-ANSWER')], 'is not (run label'),
@@ -865,6 +897,12 @@ def test_dry_form():
         with setting('catalog_conform', APPROVED_SERVED_REMOVALS=(('P3SY', 'judgements_V:J1', RULING, 'table'),)):
             bad = dry()
         check('an entry of another form: refused', len(bad) == 1 and 'WOULD REFUSE THE SWITCH - catalog_conform' in bad[0], bad)
+        for hist, want in (((), False), (('R-X', RULING), True)):
+            with setting('catalog_conform', APPROVED_SERVED_REMOVALS=((LABEL, 'VD_9', RULING, 'table'),)), setting('serve', SERVED_REMOVALS_HISTORY=hist):
+                got = dry()
+            check('an entry that matches nothing: ' + ('as history no word' if want else 'the dry form refuses, named'), (
+                got[0] == passed[0] and not any('VD_9' in x for x in got)) if want else
+                  'the dry form REFUSES: 1 entries' in got[0] and 'match nothing: VD_9. ' in got[0] and 'the switch' not in got[0], got)
         for t in ('wb', 'sb'):
             write(f'{W}/judgements/queue_p3s3_V_{t}.txt', off)
         got = '\n'.join(dry())
@@ -1040,7 +1078,18 @@ def test_labels_on_deep_rows():
         {'V J1200+1000': {'real': ['judgements_V, stored as J0001+0001']}}, []), got)
 
 
-ENTRIES = dict(P3S5=3486, SLSTB=2409)     # the entries of earlier rulings, per run
+# the entries of the rulings before 2026-12-26, all of them history: how many per run, their ruling in the configuration itself, their files
+ENTRIES = dict(P3S5=3486, SLSTB=2409)
+SETTLED = ('R-GREGG-20261211-DEEP-PERHOUR-OPTION-B-APPROVED', *(f'approvals/{f}.csv' for f in (
+    'elevation_exact_20261219', 'deep_table_removals_20261222', 'deep_v_size_limits_20261225', 'deep_table_removals_20261225',
+    'deep_singles_accepted_20261225', 'tenmin_envelope_20261219', 'tenmin_search_tier_20261219', 'tenmin_row_line_20261219',
+    'tenmin_elevation_exact_20261219', 'tenmin_items_20261222', 'tenmin_v_size_limits_20261225', 'tenmin_answers_20261225')))
+
+
+def history_faults(past, names):
+    """What is wrong with the list ``past`` of the entries that are history: a name that is no entry of ``names`` (the pinned files and the
+    rulings of the entries that stand in the configuration), a settled one that it lacks. A new file is no fault."""
+    return [f'{x}: no entry' for x in past if x not in names] + [f'{x}: settled, not in the list' for x in SETTLED if x not in past]
 
 
 def test_config():
@@ -1060,10 +1109,28 @@ def test_config():
     check('the size limits: of each Stokes its own', SR.RULES['size'] == dict(I='search_detect.SIZE_RULE', V='search_detect.SIZE_ENVELOPE_V')
           and TR.RULES['envelope'] == dict(I='search_sublst.SIZE_RULE_BY_LST', V='search_sublst.SIZE_ENVELOPE_V'), (SR.RULES['size'], TR.RULES['envelope']))
     every = SR.entries()
-    n = {r: sum(SR.run_label(e[0]) == r for e in every) for r in ('P3S5', SR.TENMIN)}
-    check('the entries of earlier rulings: read, each file at its pin, each run\'s own', len(every) == sum(n.values()) and n == ENTRIES
-          and len(SR.approvals(every, 'Run_P3S5')) == n['P3S5'] and len(SR.approvals(every, SR.TENMIN)) == n[SR.TENMIN]
-          and not SR.approvals(every, 'P3S6'), (len(every), n))
+    past, pins = CFG.serve.SERVED_REMOVALS_HISTORY, (*c.APPROVED_SERVED_REMOVALS_FILES, *CFG.serve.SUBLST_REMOVALS_FILES)
+    names = {*(f for f, _sha in pins), *(e[2] for e in c.APPROVED_SERVED_REMOVALS)}
+    settled = [*(e for e in c.APPROVED_SERVED_REMOVALS if e[2] in SETTLED), *SR.file_entries([p for p in pins if p[0] in SETTLED])]
+    n = {r: sum(SR.run_label(e[0]) == r for e in settled) for r in ('P3S5', SR.TENMIN)}
+    check('the entries of earlier rulings: read, each file at its pin, each run\'s own', len(settled) == sum(n.values()) and n == ENTRIES
+          and len(SR.approvals(settled, 'Run_P3S5')) == n['P3S5'] and len(SR.approvals(settled, SR.TENMIN)) == n[SR.TENMIN]
+          and not SR.approvals(every, 'P3S6'), (len(settled), n))
+    check('... each name of the history is an entry, and those settled by 2026-12-26 are history', not history_faults(past, names)
+          and 'SERVED_REMOVALS_HISTORY' in CFG.serve.PROTECTED_KEYS, history_faults(past, names))
+    check('... the check sees a name that is no entry and a settled file that the list lacks, and takes a new file for no fault', (
+        history_faults((*past, 'approvals/none.csv'), names), history_faults([x for x in past if x != SETTLED[1]], names),
+        history_faults(past, {*names, 'approvals/new.csv'})) == (['approvals/none.csv: no entry'], [f'{SETTLED[1]}: settled, not in the list'], []))
+    count = lambda: [e for e in SR.entries() if not isinstance(e, SR.Past)]                                 # noqa: E731
+    current = count()
+    check('... every entry that the list does not name counts, and no other', current == [
+        *(e for e in c.APPROVED_SERVED_REMOVALS if e[2] not in past), *SR.file_entries([p for p in pins if p[0] not in past])]
+        and len(every) == len(c.APPROVED_SERVED_REMOVALS) + len(SR.file_entries(pins)), len(current))
+    some = (SETTLED[0], SETTLED[1], SETTLED[-1])                              # the inline entries' ruling, a file of each tier
+    with setting('serve', SERVED_REMOVALS_HISTORY=tuple(x for x in past if x not in some)):
+        new = [e for e in count() if e not in current]
+    check('... a ruling or a file that the list does not name has entries that count', len({e[2] in some for e in new}) == 2 and new == [
+        *(e for e in c.APPROVED_SERVED_REMOVALS if e[2] in some), *SR.file_entries([p for p in pins if p[0] in some])], len(new))
     check('... changed only by a commit; no name of an answer that is awaited, no other list of approvals', {
         'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES'} <= set(c.PROTECTED_KEYS) and 'SUBLST_REMOVALS_FILES' in CFG.serve.PROTECTED_KEYS
         and not [k for sec in (c, CFG.serve) for k in vars(sec) if 'REASON_CHECKED' in k or 'REMOVALS_RECORD' in k])

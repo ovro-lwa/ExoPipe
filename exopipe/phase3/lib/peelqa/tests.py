@@ -7,7 +7,8 @@
                                               source with a solved snapshot has phasors, and at least one source has some
   peelqa_antresp_reduced    reduced_values    the same: every source has values or a recorded reason, at least one has values
   peelqa_diffscale_record   record_values     its lst and date; one of the tool's statuses; a measured hour has positive
-                                              scales with r_diff(150 MHz) > r_diff(60 MHz) and errors, any other has none
+                                              scales, larger at each higher frequency (23, 46, 60, 73 MHz), and
+                                              errors, any other has none
   peelqa_antresp_combined   combined_values   made from the reductions named (sha256); its values are finite
   peelqa_table              table_rows        the provenance line, then the columns, then rows of that many cells
   peelqa_plot               plot_pixels       a PNG that decodes and is not one color
@@ -38,6 +39,29 @@ def checksum(path, **ctx):
 for _cls in ('peelqa_diffscale_reduced', 'peelqa_antresp_reduced', 'peelqa_diffscale_record', 'peelqa_antresp_combined',
              'peelqa_table', 'peelqa_plot'):
     content_test(_cls, 'checksum')(checksum)
+
+
+RISING = sorted(ds.SCALES, key=ds.SCALES.get)                       # r_diff_23MHz, r_diff_46MHz, r_diff_60MHz, r_diff_73MHz
+
+
+def _grows(values):
+    """Whether the diffractive scales, given from the lowest frequency to the highest, are each larger than the one before."""
+    return all(a < b for a, b in zip(values, values[1:]))
+
+
+def _limit_fault(x):
+    """What is wrong with a lower limit of the diffractive scale, '' = nothing.  It is empty at a frequency at which its own bound
+    on D(1 km) exceeds 1 rad^2 (ds._limit_scales), and at no other."""
+    d, lower = x.get('D1km_60MHz_vertical_upper_rad2'), [x.get(f'{q}_lower_m') for q in RISING]
+    if d is None or not np.isfinite(d) or d <= 0 or not x.get('source'):
+        return f'not a limit: {x}'
+    if d > ds.LIMIT_MAX_BOUND_RAD2 or not (x.get('minutes_used') or 0) >= ds.LIMIT_MIN_MINUTES:
+        return f'a limit outside the range it was tested in: {x}'
+    there = [v for v in lower if v is not None]
+    empty = [ds._limit_scales(d)[f'{q}_lower_m'] is None for q in RISING]
+    if [v is None for v in lower] != empty or not all(np.isfinite(v) and v > 0 for v in there) or not _grows(there):
+        return f'not a limit: {x}'
+    return ''
 
 
 def _other_cell(d, ctx):
@@ -88,32 +112,39 @@ def record_values(path, **ctx):
         return False, r.get('schema'), f'schema {r.get("schema")!r}, not {ds.RECORD_SCHEMA}'
     bad = [f'{k} {r.get(k)}, not {ctx[k]}' for k in ('lst', 'date') if k in ctx and r.get(k) != ctx[k]]
     h, st = r['headline'], r['status']
-    if st not in (ds.MEASURED, ds.MEASURED_CENSORED, ds.LOWER_LIMIT, ds.NO_MEASUREMENT, ds.NO_MEASUREMENT_DATA_PROBLEM):
+    if st not in ds.MEASURED_ALL + (ds.LOWER_LIMIT, ds.NO_MEASUREMENT, ds.NO_MEASUREMENT_DATA_PROBLEM):
         bad.append(f'status {st!r}')
-    keys = ('D1km_60MHz_vertical_rad2', 'r_diff_60MHz_m', 'r_diff_150MHz_m')
+    keys = ['D1km_60MHz_vertical_rad2'] + [f'{q}_m' for q in RISING]
     vals = [h.get(k) for k in keys]
-    errs = [h.get(k) for k in ('D1km_60MHz_vertical_err_widened_jackknife_rad2', 'r_diff_60MHz_err_widened_jackknife_m',
-                               'r_diff_150MHz_err_widened_jackknife_m')]
-    if st in (ds.MEASURED, ds.MEASURED_CENSORED):
+    errs = {k: h.get(k) for k in ['D1km_60MHz_vertical_err_widened_jackknife_rad2'] + [f'{q}_err_widened_jackknife_m' for q in RISING]}
+    if st in ds.MEASURED_ALL:
         if any(v is None or not np.isfinite(v) or v <= 0 for v in vals):
             bad.append(f'measured with {dict(zip(keys, vals))}')
-        elif vals[2] <= vals[1]:
-            bad.append(f'r_diff(150 MHz) {vals[2]:.0f} m is not larger than r_diff(60 MHz) {vals[1]:.0f} m')
-        if any(e is not None and not e >= 0 for e in errs):
+        elif not _grows(vals[1:]):
+            bad.append(f'the diffractive scale does not grow with frequency: {dict(zip(keys[1:], vals[1:]))}')
+        if any(e is not None and not e >= 0 for e in errs.values()):
             bad.append(f'negative error in {errs}')
         if not h.get('sources'):
             bad.append('measured from no source')
+        left = h.get('subbands_left_out') or {}
+        why = {n: (h.get('left_out_reasons') or {}).get(n, {}) for n, b in left.items() if b}
+        used = {n: len((h.get('subbands') or {}).get(n, [])) for n in why}
+        if bool(why) != (st in ds.REFITS) or any(used[n] < ds.refit_minimum(w) for n, w in why.items()):
+            bad.append(f'{st}: subbands used {h.get("subbands")}, left out {left}')
+        if any(set(left[n]) != set(w) for n, w in why.items()):
+            bad.append(f'subbands left out without a reason: {left}, {h.get("left_out_reasons")}')
+        if st == ds.MEASURED_GOOD and any(len(ds.bad_subbands(w)) > ds.MAX_BAD_SUBBANDS for w in why.values()):
+            bad.append(f'more than {ds.MAX_BAD_SUBBANDS} bad subbands left out: {why}')
     elif any(v is not None for v in vals):
         bad.append(f'{st}, with values {dict(zip(keys, vals))}')
-    x = h.get('lower_limit')
+    x, beside = h.get('lower_limit'), h.get('limit_beside_value')
     if (st == ds.LOWER_LIMIT) != bool(x):
         bad.append(f'{st}, with the limit {x}')
-    elif x:
-        d, r60, r150 = (x.get(k) for k in ('D1km_60MHz_vertical_upper_rad2', 'r_diff_60MHz_lower_m', 'r_diff_150MHz_lower_m'))
-        if any(v is None or not np.isfinite(v) or v <= 0 for v in (d, r60, r150)) or r150 <= r60 or not x.get('source'):
-            bad.append(f'not a limit: {x}')
-        elif d > ds.LIMIT_MAX_BOUND_RAD2 or not (x.get('minutes_used') or 0) >= ds.LIMIT_MIN_MINUTES:
-            bad.append(f'a limit outside the range it was tested in: {x}')
+    needs = st in ds.MEASURED_ALL and h.get('r_diff_60MHz_m') is not None and ds.needs_limit_beside(h)
+    if (beside and not needs) or (needs and not beside and not h.get('no_limit_reason')):
+        bad.append(f'{st}, r_diff(60 MHz) {h["r_diff_60MHz_m"]} with the error {errs["r_diff_60MHz_err_widened_jackknife_m"]}, and beside '
+                   f'it the limit {beside}')
+    bad += [why for why in (_limit_fault(y) for y in (x, beside) if y) if why]
     return not bad, st, '; '.join(bad) or f'{st}: {len(r["subbands"])} subbands'
 
 

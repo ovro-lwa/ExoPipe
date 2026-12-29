@@ -357,6 +357,7 @@ FORMULA_DEFS = {
                                                                                         'zenith angle (a test sample)'),
     ('exopipe/phase3/lib/snapshot_engine/phase3_snapshot_inject.py', 'make_manifest_snr'): ('inline', 'injections drawn '
                                                                                             'within a zenith angle'),
+    ('exopipe/phase1/sky_prior.py', 'pixel_sky'): ('other', 'the RA / Dec of an image pixel'),
     ('exopipe/phase3/core/astrometry.py', 'sep_arcmin'): ('other', 'an angular separation'),
     ('exopipe/phase3/lib/catalog/grouping.py', '_sep_arcsec'): ('other', 'an angular separation'),
     ('exopipe/phase3/lib/catalog/grouping.py', 'radec'): ('other', 'a tangent-plane offset to RA / Dec'),

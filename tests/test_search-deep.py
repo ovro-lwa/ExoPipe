@@ -195,6 +195,45 @@ def test_b02_rules_record():
           and "u.meta['frame_noise'] = _RR.frame_noise_summary(fn, item.stokes)" in sd and 'recorded no frame' in sd, outs3)
 
 
+def test_flow_gpu():
+    """The engine child's x2 flow batch sees ONE card: the first of the site file's GPU_IDS for this host (JAX opens a context on
+    every card it sees; lwacalim07, 2026-12-26). Read from the batch itself: the engine's own call with a stand-in for the flow
+    interpreter that writes the variable it was started with."""
+    from exopipe.phase3.core import env as E
+    from exopipe.phase3.lib.frames import deep_engine as DE
+    seen, stub = f'{TMP}/flow_gpu.txt', f'{TMP}/flow_python.sh'
+    with open(stub, 'w') as fh:
+        fh.write(f'#!/bin/bash\necho "${{CUDA_VISIBLE_DEVICES-unset}}" > {seen}\n')
+    os.chmod(stub, 0o755)
+    code = ('from exopipe.phase3.lib.search import deep_search as D\n'
+            f'D._batch_flows_unlocked({TMP!r}, "/x/master.fits", [("2025-05-10", "/x/ep_2025-05-10_up2.fits")])\n')
+    saved, inherited = getattr(CFG.site, 'GPU_IDS', None), os.environ.pop('CUDA_VISIBLE_DEVICES', None)
+
+    def batch():
+        e = DS.engine_env(f'{TMP}/c', TMP, TMP, 'P3S5', f'{TMP}/ar', TMP, stokes='I')
+        e.update(P3_FLOW_PYTHON=stub, P3_FLOW_LOCK=f'{TMP}/flow.lock')
+        p = subprocess.run([sys.executable, '-c', code], env={**os.environ, **e}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True)
+        return open(seen).read().strip() if p.returncode == 0 else p.stdout[-600:]
+    frames = lambda: DE.child_env(DE.UnitSpec(tier='deep', lst='12h', scope='Red', stokes='I', label='X', coadd_root=f'{TMP}/c',   # noqa: E731
+                                              attempt=TMP, work_root=TMP)).get('CUDA_VISIBLE_DEVICES')
+    try:
+        for ids, want in (([0, 1], '0'), ([1], '1'), (None, 'unset')):
+            CFG.site.GPU_IDS = {E.host(): ids} if ids else {'another': [0]}
+            got = batch()
+            check(f'x2 flow batch: site GPUs {ids} -> CUDA_VISIBLE_DEVICES {want}', got == want, got)
+            check(f'frames engine: the same card ({want})', (frames() or 'unset') == want, frames())
+        CFG.site.GPU_IDS = {E.host(): [0, 1]}
+        os.environ['CUDA_VISIBLE_DEVICES'] = '1'                 # a caller that names the card itself keeps it
+        got = batch()
+        check('x2 flow batch: the card the caller named stays', got == '1' and not DS.flow_gpu_env(), got)
+    finally:
+        CFG.site.GPU_IDS = saved
+        os.environ.pop('CUDA_VISIBLE_DEVICES', None)
+        if inherited is not None:
+            os.environ['CUDA_VISIBLE_DEVICES'] = inherited
+
+
 def test_env_and_items():
     env = DS.engine_env('/x/coadd', '/x/att', '/x/flow', 'P3S5', '/x/arch', '/x/tmp', stokes='I')
     check('engine env: elevation floor', env['P3_DEEP_MIN_ELEVATION'] == '25.0')
@@ -213,6 +252,7 @@ def test_env_and_items():
     check('engine env: the two speed settings from config (search_detect.SEARCH_THREADS, IDENT_PROCS)',
           speed == (str(CFG.search_detect.SEARCH_THREADS), str(CFG.search_detect.IDENT_PROCS)) and all(int(x) >= 1 for x in speed),
           speed)
+    test_flow_gpu()
     test_b02_rules_record()
     CFG.authorize(out=TMP)
     CFG.set('search_detect.BEAM_GATE_ON', 'false')

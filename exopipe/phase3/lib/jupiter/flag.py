@@ -36,9 +36,10 @@ def _C():
 
 
 def code_gate():
-    """J30: the tool and its QA module are the tested versions."""
+    """J30: the tool and its QA module are the tested versions (of the QA module two: production's and this package's own)."""
     F = _C().jupiter_flag
-    bad = [p for p, h in ((F.TOOL, F.TOOL_SHA256), (F.QA_MODULE, F.QA_SHA256)) if not os.path.exists(p) or K.sha256(p) != h]
+    bad = [p for p, pins in ((F.TOOL, (F.TOOL_SHA256,)), (F.QA_MODULE, (F.QA_SHA256, F.QA_SHA256_V2)))
+           if not os.path.exists(p) or K.sha256(p) not in pins]
     if bad:
         raise Refusal(f'J30 tested code only: {", ".join(bad)} is not the tested version (sha256 pin, '
                       f'APPROVED-PREAMBLES-1-4-20261007)')

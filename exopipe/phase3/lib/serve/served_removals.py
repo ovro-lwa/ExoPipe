@@ -19,8 +19,12 @@ probably real)".
   or, when no record gives its position, for every row of its Stokes. A row that stays but shows fewer detections passes and is
   named with the numbers. The labels lean-real and probably-real stop nothing; the rows that go with one are named in one line.
 - THE ENTRIES of earlier rulings (catalog_conform.APPROVED_SERVED_REMOVALS(_FILES), serve.SUBLST_REMOVALS_FILES) name rows and sources
-  that Gregg was shown one by one, before this rule. They stand as history. One still passes a detection for which the gate finds a
-  cause that is no rule of the configuration, when it records exactly that cause (never 'unexplained', the lack of one).
+  that Gregg was shown one by one, before this rule. They stand as history (serve.SERVED_REMOVALS_HISTORY). One still passes a
+  detection for which the gate finds a cause that is no rule of the configuration, when it records exactly that cause (never
+  'unexplained', the lack of one).
+- AN ENTRY THAT IS NOT NEEDED approves nothing, and no loss depends on it: the report names it and says why, history aside. One that
+  matches nothing served, neither a detection nor a label, is most likely mistyped: the dry form REFUSES until it is corrected or
+  marked as history. The switch goes on: an entry that has done its work matches nothing at the next one.
 
 What is served must be complete (served_state): only a run that does not exist at all (a first publish) passes unchecked.
 
@@ -33,6 +37,7 @@ page too: what they showed counts as shown by it. The seal also refuses a versio
 import collections
 import csv
 import functools
+import json
 import os
 
 from exopipe.phase3.core.record import Refusal
@@ -325,6 +330,10 @@ def run_label(label):
     return label[4:] if label.startswith('Run_') else label
 
 
+class Past(tuple):
+    """An entry of an earlier ruling, kept as history (serve.SERVED_REMOVALS_HISTORY)."""
+
+
 def is_entry(e):
     """True for (run label, key, ruling ID) or that with the entry's own cause: 3 or 4 non-empty strings, the ruling an ID of the
     ledger's rulings (RULING_ID)."""
@@ -333,10 +342,10 @@ def is_entry(e):
 
 
 def approvals(entries, label):
-    """{key: (ruling ID, the cause the entry records or '')} of the ``entries`` (entries()) of the run ``label``; another run's are
-    ignored. The key is a cand_id or a source key of the served version, or a label_key. Refusal, at every run's switch, for an entry
-    of another form, for a label_key with a cause (a label has none, and nothing would check it), and for a (run, key) that repeats:
-    one key, one approval."""
+    """{key: (ruling ID, the cause the entry records or '', whether it is history)} of the ``entries`` (entries()) of the run ``label``;
+    another run's are ignored. The key is a cand_id or a source key of the served version, or a label_key. Refusal, at every run's switch,
+    for an entry of another form, for a label_key with a cause (a label has none, and nothing would check it), and for a (run, key) that
+    repeats: one key, one approval."""
     if not run_label(label):
         raise Refusal(f'{APPROVALS}: no run label to select the approvals by')
     out, seen = {}, {}
@@ -350,7 +359,7 @@ def approvals(entries, label):
             raise Refusal(f'{APPROVALS}: {k[1]} of run {k[0]} is approved twice ({tuple(e)!r}; first {seen[k]!r})')
         seen[k] = tuple(e)
         if k[0] == run_label(label):
-            out[k[1]] = (e[2].strip(), (e[3:] or ('',))[0].strip())
+            out[k[1]] = (e[2].strip(), (e[3:] or ('',))[0].strip(), isinstance(e, Past))
     return out
 
 
@@ -388,11 +397,13 @@ def file_entries(files, base=None):
 
 def entries():
     """Every approval entry of the configuration: catalog_conform.APPROVED_SERVED_REMOVALS and the rows of its files and of serve.
-    SUBLST_REMOVALS_FILES (file_entries)."""
+    SUBLST_REMOVALS_FILES (file_entries); those of a file or a ruling that serve.SERVED_REMOVALS_HISTORY names as Past."""
     from exopipe.phase3.config import CFG
-    cc = CFG.catalog_conform
-    return tuple(cc.APPROVED_SERVED_REMOVALS) + tuple(file_entries(tuple(cc.APPROVED_SERVED_REMOVALS_FILES)
-                                                                   + tuple(CFG.serve.SUBLST_REMOVALS_FILES)))
+    cc, past = CFG.catalog_conform, CFG.serve.SERVED_REMOVALS_HISTORY
+    out = [Past(e) if is_entry(e) and e[2] in past else e for e in cc.APPROVED_SERVED_REMOVALS]
+    for f in (*cc.APPROVED_SERVED_REMOVALS_FILES, *CFG.serve.SUBLST_REMOVALS_FILES):
+        out += [Past(e) if f[0] in past else e for e in file_entries((f,))]
+    return tuple(out)
 
 
 def removal_reasons(run):
@@ -540,6 +551,7 @@ def judge(served, new, cause, rules, approved, labels, lay=None):
     lost = sorted(set(was.by) - set(now.by))
     rows = {c for f in lay.row_files for c in served['rows'][f] - new['rows'][f]} - {c for _page, _band, c in lost}
     losses, of_row, n = [], collections.defaultdict(collections.Counter), collections.defaultdict(lambda: collections.defaultdict(list))
+    used = set()
     by_rule = collections.defaultdict(set)
     for page, band, c in lost + [('', ''.join(c.split('_')[3:4]), c) for c in sorted(rows)]:
         S, at = stokes(page, c), sorted(was.by.get((page, band, c), ()))
@@ -547,6 +559,7 @@ def judge(served, new, cause, rules, approved, labels, lay=None):
         key, ids = ruled(rules, what, S)
         if not ids and approved.get(c, ('', ''))[1] == what != UNEXPLAINED:     # approved by name for this very cause, before the rule
             key, ids = 'approved by name', approved[c][:1]
+            used.add(c)
         losses.append(dict(zip(LIST_COLS, (page, band, c, ' '.join(at), ' '.join(
             'stays' if (page, row) in stays else 'disappears' for row in at), what, why, key, ' '.join(ids)))))
         n[page or f'catalog, Stokes {S}'][what].append((c, *at))
@@ -560,7 +573,7 @@ def judge(served, new, cause, rules, approved, labels, lay=None):
 
     def words(k):
         return (f'{len(was.rows[k])} detections, lost: ' + ', '.join(f'{v} {what}' for what, v in of_row[k].most_common()))
-    asks, used, fewer, soft = [], set(), {}, set()
+    asks, fewer, soft = [], {}, set()
     for x in labels:
         near = None if x.beside is None else {row for *_, row in x.beside}
         on = [k for k in was.rows if k[0][:1] == x.stokes and (k[1] == x.row if x.row else near is None or k[1] in near)]
@@ -591,14 +604,41 @@ def judge(served, new, cause, rules, approved, labels, lay=None):
         for what, (k, at) in x['causes'].items():
             lines.append(f'  {what}: {k} detections' + (f' of {at} page rows' if at else '') + f' ({"; ".join(sorted(by_rule[(page, what)]))})')
     lines += [f'labeled real, {row} on page {page} stays with fewer detections: {text}' for (page, row), text in sorted(fewer.items())]
-    lines += [f'labeled real, approved to leave: {k} ({approved[k][0]})' for k in sorted(used)]
+    real = sorted(filter(is_label_key, used))
+    lines += [f'labeled real, approved to leave: {k} ({approved[k][0]})' for k in real]
     lines += ['labeled lean-real or probably-real, the page row disappears: ' + ', '.join(
         f'{row} (page {page}, {v})' for page, row, v in sorted(soft))] if soft else []
-    unused = sorted(k for k in approved if is_label_key(k) and k not in used)
-    lines += [f'approval {k} ({approved[k][0]}) is unused: no label "real" of that name would lose its page row' for k in unused]
+    unused, causes = [k for k in sorted(approved) if k not in used and not approved[k][2]], {x['cand_id']: x['cause'] for x in losses}
+    unused = dict(zip(unused, _unused(unused, approved, served, {c for *_, c in was.by}, labels, causes))) if unused else {}
+    lines += [f'approval {k} ({approved[k][0]}) is unused: {why or NOTHING}' for k, why in unused.items()]
+    past = {k for k, x in approved.items() if x[2]}
+    lines += [f'{len(past)} entries of earlier rulings stand as history; {len(past & used)} of them are used here'] if past else []
     return Judged(losses, faults, asks, lines, dict(
-        pages=pages, real_with_fewer={f'{page} {row}': text for (page, row), text in sorted(fewer.items())}, real_approved=sorted(used),
-        lean_or_probably_real=[' '.join(x) for x in sorted(soft)], unused_approvals=unused))
+        pages=pages, real_with_fewer={f'{page} {row}': text for (page, row), text in sorted(fewer.items())}, real_approved=real,
+        lean_or_probably_real=[' '.join(x) for x in sorted(soft)], unused_approvals=list(unused),
+        unmatched_approvals=[k for k, why in unused.items() if not why]))
+
+
+NOTHING = 'nothing served has this name, neither a detection nor a label'
+
+
+def _unused(keys, approved, served, shown, labels, causes):
+    """[why it approves nothing in this comparison] of the entries ``keys`` of ``approved``; '' for one that matches nothing of the version
+    ``served`` (read_state): no detection of its pages (``shown``) or catalog, and no label of its journals, on a page row or not
+    (``labels``, else a line of the journal: one retracted since, or parked). A source key matches nothing: a source needs no entry.
+    ``causes``: {lost cand_id: cause}."""
+    from exopipe.phase3.lib.serve import journals
+    known, names = shown.union(*served['rows'].values()), {label_key(x.journal, x.row or x.name) for x in labels}
+
+    def why(key):
+        if is_label_key(key):
+            journal, sid = key.split(':', 1)
+            there = key in names or any(json.loads(x).get('source_id') == sid for x in sum(journals._files(served['run'], journal), []))
+            return 'no label "real" of that name would lose its page row' if there else ''
+        if key in causes:
+            return f'the cause found for this loss is {causes[key]}, the entry records {approved[key][1] or "none"}'
+        return 'the new version still shows it' if key in known else ''
+    return [why(k) for k in keys]
 
 
 def refusal(got):
@@ -622,15 +662,20 @@ def answer(got, run, served_run, more=()):
         w = csv.DictWriter(f, LIST_COLS)
         w.writeheader()
         w.writerows(got.losses)
+    n = len(got.record['real_with_fewer'])
     return True, (f'against {served_run}: {len(got.losses)} detections lost, each by an approved rule of the pipeline ({LIST_FILE}): '
                   + ('; '.join(f'{page}: {x["detections"]}, {x["rows_that_disappear"]} rows disappear' for page, x in
-                               got.record['pages'].items()) or 'none') + '; no page row labeled real disappears without an approval')
+                               got.record['pages'].items()) or 'none') + '; no page row labeled real disappears without an approval, '
+                  + (f'{n} stay with fewer detections (named in the note "served removals" of this unit)' if n else 'none stays with fewer detections'))
 
 
 def dry_form(got, more, served_run):
-    """[line] of what the switch would say of ``got`` (judge)."""
-    why = refusal(got)
-    return [f'served removals against {served_run}: the switch ' + (f'REFUSES: {why}' if why else 'passes this check'), *got.lines, *more]
+    """[line] of what the switch would say of ``got`` (judge). An entry that matches nothing refuses here alone."""
+    why, none = refusal(got), got.record['unmatched_approvals']
+    what = [f'the switch REFUSES: {why}'] if why else []
+    what += [f'the dry form REFUSES: {len(none)} entries of {APPROVALS} match nothing: {", ".join(none)}. Correct the name, or mark an entry '
+             'that has done its work as history (serve.SERVED_REMOVALS_HISTORY)'] if none else []
+    return [f'served removals against {served_run}: ' + ('\n'.join(what) or 'the switch passes this check'), *got.lines, *more]
 
 
 def deep_causes(served, new, run):

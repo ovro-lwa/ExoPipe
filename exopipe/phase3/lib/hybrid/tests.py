@@ -192,9 +192,12 @@ def recon_cards(path, scope=None, wideband=False, members=None, **ctx):
             bad.append(f'LSSCALES {h.get("LSSCALES")!r}')
         if h.get('LSCLNRGN') not in ('horizon', 'elev10'):
             bad.append(f'LSCLNRGN {h.get("LSCLNRGN")!r}')
-        lo, hi = g['PRIOR_SCALE_RANGE']
-        if not (isinstance(h.get('LSPSCALE'), float) and lo < h['LSPSCALE'] < hi):
-            bad.append(f'LSPSCALE {h.get("LSPSCALE")!r} outside ({lo}, {hi})')
+        try:
+            lo, hi = REC.prior_scale_limits(scope, REC.masters_of(h), h.get('LSSKYMAP', 'survey'))
+            if not (isinstance(h.get('LSPSCALE'), float) and lo < h['LSPSCALE'] < hi):
+                bad.append(f'LSPSCALE {h.get("LSPSCALE")!r} outside ({lo:.3f}, {hi:.3f})')
+        except REC.ReconRefusal as e:
+            bad.append(f'LSPSCALE: {e}')
     if scope in g['CAVEAT_SCOPES'] and 'LSCAVEAT' not in h:
         bad.append('no LSCAVEAT card in a caveat scope')
     return not bad, h.get('LSPSCALE', h.get('LSWBW')), '; '.join(bad) if bad else 'reconstruction cards of the rule'
@@ -319,8 +322,11 @@ def psf2x_core(path, band=None, weighting=None, **ctx):
 @content_test('hybrid_recon_record')
 def prior_fit(path, **ctx):
     REC, _g = _recon_rules()
-    f = _load(path).get('prior_fit') or {}
-    why = _refuses(REC.test_prior_fit, f) if {'scale', 'rms', 'data_rms'} <= set(f) else 'no prior_fit values'
+    rec = _load(path); f = rec.get('prior_fit') or {}
+
+    def test():
+        return REC.test_prior_fit(f, REC.prior_scale_limits(rec.get('band'), f.get('masters'), REC.sky_map_of(rec.get('prior'))))
+    why = _refuses(test) if {'scale', 'rms', 'data_rms'} <= set(f) else 'no prior_fit values'
     return why is None, f.get('scale'), why or f'scale {f["scale"]:.4f}, rms {f["rms"]:.4g} vs data {f["data_rms"]:.4g}'
 
 
