@@ -44,6 +44,7 @@ front.CAL_RECORDS = '<folder of the calibration records>'
 front.CAL_CODE = '<checkout of the calibration program>'
 front.CAL_ROOT = '<its folder>'
 front.RAW_FIRST_NIGHT = '<YYYY-MM-DD, UT>'
+driver.CUBES_LIST = '/lustre/gh/main/exopipe_ops/snapshot_batch/new_hours_v2.txt'
 ```
 
 `driver.PARTITIONS` names Slurm's partitions of today for the two tiers; without that line the driver submits nothing, the daily jobs
@@ -51,9 +52,13 @@ front.RAW_FIRST_NIGHT = '<YYYY-MM-DD, UT>'
 
 ## What an hour then does not get
 
-The 10-minute images need the hour's 10-second cubes, which the Snapshot fleet makes outside v2: until they exist, the 10-minute
-steps refuse the hour's cells (`drive retry` runs them later). The 10-second steps have no key. The email is held until every deep and
-10-minute step has its key.
+The 10-minute steps need the hour's 10-second cubes, which the Snapshot fleet makes outside v2, about 5.5 h after it has taken the hour. With
+`driver.CUBES_LIST` the driver asks the fleet for them once Phase 2 is done, runs the one-hour steps, and goes on with the 10-minute steps when
+the cubes are there (`exopipe/phase3/core/cubes.py`). An alarm comes after 24 h; after 72 h the steps refuse the hour, and `drive retry`
+runs them later. Without that line they refuse every new hour, and they refuse an hour of the trial, whose folders the fleet does not read.
+Subbands that `drive retry` adds to an hour after its cubes were made stay without 10-minute images: the fleet makes them once per hour.
+
+The 10-second steps have no key. The email is held until every deep and 10-minute step has its key.
 
 ## Raw data that are deleted before they are read
 

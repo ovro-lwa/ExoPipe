@@ -48,6 +48,8 @@ EACH PASS (tick, once a minute under `drive loop`):
      each once sinfo lists its tier's partition for this user (driver.PARTITIONS; else it waits, with the reason) and after
      its space booking: driver.SCRATCH_BOOK_BYTES on the chosen node's scratch disk (and driver.SHARED_BOOK),
      against the disk's real free space minus every other booking minus the floor; an hour that does not fit waits;
+     An hour whose 10-second cubes the Snapshot fleet still has to make (driver.CUBES_LIST set; core/cubes.py) is submitted up to its
+     10-minute steps, then waits for the cubes without a booking, a window place or a license, and goes on on its own node;
   6. periodic jobs (driver.PERIODIC: the daily TESS orbit table refresh and the served-version retention, `serve --stages
      retire --retire-apply`) are submitted when due.
 Each hour record is written as soon as a submission, cancellation or runner job is made, not only at the end of the pass.
@@ -97,6 +99,7 @@ CHAIN_END = ('done', 'no-input', 'refused', 'failed', CELLS_REFUSED, NOT_ALLOWED
 TIERS = ('night', 'backlog')
 IN_FLIGHT = ('active', 'closing', 'front')     # 'front': core/front.py, before the chain
 # hour states: waiting -> active -> closing (the closing job) -> accounting (every submission's sacct record) -> finished;
+# an hour without its 10-second cubes: active -> waiting -> active (core/cubes.py);
 # an hour that runs the front end first: waiting -> front -> waiting -> active ..., or front -> accounting (refused, failed)
 DEP_NEVER = 'DependencyNeverSatisfied'
 STALE_ACCT_S = 86400                       # s: a submission sacct still does not list after this is recorded 'unknown'
@@ -842,8 +845,9 @@ def _fin_argv(job, epoch, forward, jobs_root):
 
 def submit_chain(ps, h, j, k0, why):
     """Submit stages k0 .. end of the hour's chain, each after the one before (afterok) and never beside another job of the
-    same stage (singleton), on the hour's node. Records each submission in the hour; stops at a refused sbatch (the next
-    pass resubmits from the open step)."""
+    same stage (singleton), on the hour's node; while the hour's 10-second cubes are missing, only up to the 10-minute steps
+    (cubes.end_of). Records each submission in the hour; stops at a refused sbatch (the next pass resubmits from the open step)."""
+    from exopipe.phase3.core import cubes
     cfg = _cfg()
     r = _runner()
     epoch = h['epoch']
@@ -853,8 +857,13 @@ def submit_chain(ps, h, j, k0, why):
     log = os.path.join(jobs_root, job, 'logs', f'{r._safe(epoch)}.log')
     prev = None
     n = len(j['chain_steps'])
-    ps.act(f'SUBMIT {epoch} ({h["tier"]}, node {h["node"]}, partition {part}) stages {k0 + 1}..{n} of {n}: {why}')
-    for k in range(k0, n):
+    end, waits = cubes.end_of(h, j, k0)
+    if end == k0:
+        cubes.hold(ps, h, k0, waits)
+        return
+    ps.act(f'SUBMIT {epoch} ({h["tier"]}, node {h["node"]}, partition {part}) stages {k0 + 1}..{end} of {n}: {why}'
+           + (f'; stage {end + 1} later: {waits}' if waits else ''))
+    for k in range(k0, end):
         res = resources(j['chain_steps'][k][0])
         dep = ','.join(([f'afterok:{prev}'] if prev else []) + ['singleton'])
         cmd = shell_command(j['pkg_root'], j.get('site_file'),
@@ -1553,12 +1562,13 @@ def start_hour(ps, hours, h):
 
 def submit_waiting(ps, hours):
     """Catch-up windows: per tier (night first), the waiting hours in the order of _order_key up to driver.WINDOW_HOURS in flight."""
-    from exopipe.phase3.core import front, new_hours
+    from exopipe.phase3.core import cubes, front, new_hours
     cfg = _cfg()
     for tier in TIERS:
         cap = int((cfg.driver.WINDOW_HOURS or {}).get(tier, 0))
         inflight = sum(1 for h in hours.values() if h['tier'] == tier and h['state'] in IN_FLIGHT)
-        waiting = sorted((h for h in hours.values() if h['tier'] == tier and h['state'] == 'waiting'), key=_order_key)
+        waiting = sorted((h for h in hours.values() if h['tier'] == tier and h['state'] == 'waiting' and not cubes.still(ps, h)),
+                         key=_order_key)
         behind = {}                                # an hour that waits holds the later ones back, front ends and chains separately
         for i, h in enumerate(waiting):
             if inflight >= cap:
@@ -1879,7 +1889,7 @@ def periodic(ps):
 
 def tick(ps, explicit=(), explicit_tier='backlog'):
     """One pass (module docstring). Returns the pass (its actions)."""
-    from exopipe.phase3.core import calibrations, new_hours
+    from exopipe.phase3.core import calibrations, cubes, new_hours
     hours = load_hours()
     lost = unreadable(hours)
     for epoch in lost:
@@ -1903,6 +1913,7 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
     for h in sorted((h for h in hours.values() if h['state'] in IN_FLIGHT), key=_order_key):
         advance(ps, h)
     new_hours.watch(ps, hours)
+    cubes.ask(ps, hours)                           # after front.done of this pass, before a chain starts or goes on
     submit_waiting(ps, hours)
     periodic(ps)
     calibrations.remember(ps)
