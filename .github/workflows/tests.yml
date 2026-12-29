@@ -78,8 +78,10 @@ jobs:
         run: python tests/test_no_sendfile.py
       - name: checked copies in Phase 1 staging and archiving (retried, then refused; tar sets; the staging record; the concat auto-heal prunes only a corrupt input)
         run: python tests/test_checked_copy.py
-      - name: Phase 1 bad-antenna lookup (MJD in days; a failed lookup refuses the subband; each set's lookup in the staging record)
+      - name: Phase 1 bad-antenna lookup (MJD in days; a failed lookup refuses; the hour's list flagged in every set and in the staging record)
         run: python tests/test_mnc_antenna_lookup.py
+      - name: the hour's bad antennas (Gregg 2026-12-29) - the health record plus our own check of six sets; a record up to 14 days old; long lists confirmed; an array that sees nothing refuses
+        run: python tests/test_antenna_check.py
       - name: Phase 1 refusal record (every refusal writes REFUSED.json in the work and archive directories and exits 3; Phase 2 and the science aggregation never use a refused subband; the night record names each)
         run: python tests/test_subband_refusal_record.py
       - name: Phase 2 pb_correct evaluates the beam at the image's own frequency (the FREQ axis, else RESTFRQ) or refuses; no assumed 50 MHz

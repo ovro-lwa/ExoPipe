@@ -57,8 +57,8 @@ def test_an_hour_from_its_plan_to_its_chain():
         night = os.path.join(front.hour_dir(E), 'plan', '1', '07h', DATE, spec['run_label'], 'night_plan.json')
         assert plan['status'] == 'done' and plan['night'] == night and plan['planned'] == list(SBS[1:]), plan
         assert plan['reason'] == '18MHz refused: the table has no solutions (fake)', plan
-        assert [_arg(call, a) for a in ('--lst', '--date', '--run_label', '--cal_record', '--xy_table')] == [
-            '07h', DATE, spec['run_label'], S.record(), S.xy] and call['argv'][-3:] == list(SBS) and call['roots']['raw'] == S.raw, call
+        assert [_arg(call, a) for a in ('--lst', '--date', '--run_label', '--cal_record', '--xy_table', '--work_root')] == [
+            '07h', DATE, spec['run_label'], S.record(), S.xy, '/fast/engine'] and call['argv'][-3:] == list(SBS) and call['roots']['raw'] == S.raw, call
         S.tick()                                                                 # then one job per subband, each on a named node
         assert S.where() == {_pre('p1.18MHz'): 'gpuA', _pre('p1.23MHz'): 'gpuB', _pre('p1.27MHz'): 'gpuA'}, S.where()
         o = S.job_of('p1.18MHz')['opts']
