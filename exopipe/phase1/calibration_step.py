@@ -9,6 +9,7 @@ Started by the driver (exopipe/phase3/core/calibrations.py), which also has the 
   no measurement of the ionosphere (the hourly peeling solutions give it).
 - The program takes the raw files of its minute itself as they arrive, and adds the run to its store of earlier runs
   (<root>/template_store), from which it makes the templates that later runs are checked against and filled from.
+- Never on a node with a data recorder: on 2026-12-29 a run on such a node cost its fast recorders up to 1.7 GB within a minute.
 - One GPU under its lock, as for the engine (engine_step.one_gpu), and the node's one turn to load raw data for the whole run (it
   takes minutes). Its scratch, about 100 GB, lies on the node's own disk and is gone afterwards whatever happens.
 - The finished run is copied to <root>/results/<date>/<LST>h/<status>/<stamp>, where table_choice looks for it; it stands there whole
@@ -92,9 +93,8 @@ def calibrate(a):
     from exopipe.phase3.core import driver, front
     from exopipe.phase3.core.env import parse_cores
     engine_step.check_checkout(a.code, FASTCAL_COMMIT, 'the calibration')
-    wait, said = front.recorder_busy()
-    if wait:
-        raise NodeBusy(f'heavy work must wait on this recording node: {said}')
+    if front.has_recorder():
+        raise AttemptFailed('a data recorder runs on this node: no calibration run here')
     cores, why = driver.stage_cores()
     if cores is None:
         raise AttemptFailed(why)

@@ -259,9 +259,9 @@ def submit(ps, st, now):
         bad = antennas(ps, st, night_of(_ts(t0)), now)
         if bad is None:
             continue
-        node, busy = front.gpu_node(ps)
+        node, busy = front.gpu_node(ps, fr.CAL_POOL)
         if not node:
-            ps.out(f'calibration run {t0} waits for a GPU node: {busy}')
+            ps.out(f'{"" if front.gpu_pool(fr.CAL_POOL) else "ALARM "}calibration run {t0} waits for a GPU node: {busy}')
             return
         r_ = drv._runner()
         res, part = fr.RESOURCES['calibration'], ps.partition_of('night')

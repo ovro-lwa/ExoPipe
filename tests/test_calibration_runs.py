@@ -144,6 +144,12 @@ class Cal(Gpu):
         monkeypatch.setattr(calibrations, 'WANTED', set())
         self.at('2026-01-03T02:00:00Z')
 
+    def __enter__(self):
+        super().__enter__()
+        from exopipe.phase3.config import CFG
+        CFG.site.NODE_POOLS['calibration'] = [('gpuA', 1)]
+        return self
+
     def at(self, when):
         self.now = when
         t = self.cals._ts(when)
@@ -447,6 +453,20 @@ def test_a_calibration_takes_one_of_the_node_s_places(cal):
         assert S.where() == {JOB: 'gpuA'}, S.where()
 
 
+def test_a_calibration_goes_only_to_the_nodes_named_for_it(cal):
+    """Nodes without a data recorder: never to another node of the GPU jobs"""
+    from exopipe.phase3.config import CFG
+    with cal('cal_nodes', pool=(('gpuA', 2), ('gpuB', 2))) as S:
+        S.at('2026-01-03T05:00:00Z')
+        S.health = ('2026-01-03T02:30:00Z', [3])
+        CFG.site.NODE_POOLS.pop('calibration')
+        out = S.tick([E])
+        assert JOB not in S.where() and any(l.startswith('ALARM calibration run ') and "NODE_POOLS['calibration']" in l for l in out), out
+        CFG.site.NODE_POOLS['calibration'] = [('gpuB', 1)]
+        out = S.tick()
+        assert S.where()[JOB] == 'gpuB' and not any('ALARM' in l for l in out), (S.where(), out)
+
+
 def test_the_beamformer_gets_the_table_once_and_never_beside_another_publisher(cal):
     with cal('cal_beam', front={'CAL_BEAMFORMER': 'x'}) as S:
         from exopipe.phase3.config import CFG
@@ -475,6 +495,7 @@ class StepBench(Bench):
         monkeypatch.setattr(STEP, 'FASTCAL_COMMIT', checkout(self.code))
         monkeypatch.setattr(STEP.signal, 'signal', lambda *a: None)
         monkeypatch.setattr(EN, 'one_gpu', lambda wait_s: EN.contextlib.nullcontext(1))
+        monkeypatch.setattr('exopipe.phase3.core.front.has_recorder', lambda: False)
         monkeypatch.setenv('FAKE_CAL', self.tmp)
 
     def calibrate(self, bad='3,41'):
@@ -531,9 +552,9 @@ def test_a_copy_that_fails_leaves_nothing_in_the_results(step, monkeypatch):
 
 
 @pytest.mark.parametrize('cause', ['recorder', 'gpu', 'code'])
-def test_a_busy_node_is_waited_for_and_changed_code_refused(step, monkeypatch, cause):
+def test_a_busy_gpu_is_waited_for_and_a_recording_node_or_changed_code_refused(step, monkeypatch, cause):
     if cause == 'recorder':
-        monkeypatch.setattr('exopipe.phase3.core.front.recorder_busy', lambda: (True, 'packets lost'))
+        monkeypatch.setattr('exopipe.phase3.core.front.has_recorder', lambda: True)
     elif cause == 'gpu':
         def busy(wait_s):
             raise EN.NodeBusy('no free GPU')
@@ -542,7 +563,8 @@ def test_a_busy_node_is_waited_for_and_changed_code_refused(step, monkeypatch, c
         with open(os.path.join(step.code, STEP.SOURCE, 'ovro_fastcal', 'schedule.py'), 'a') as f:
             f.write('# changed\n')
     rc, rec = step.calibrate()
-    want = (1, 'failed', 'with changed files') if cause == 'code' else (os.EX_TEMPFAIL, 'waiting', {'recorder': 'packets lost', 'gpu': 'no free GPU'}[cause])
+    want = {'recorder': (1, 'failed', 'a data recorder runs on this node'), 'gpu': (os.EX_TEMPFAIL, 'waiting', 'no free GPU'),
+            'code': (1, 'failed', 'with changed files')}[cause]
     assert (rc, rec['status']) == want[:2] and want[2] in rec['reason'] and not os.path.exists(step.rec.replace('.json', '.log')), rec
 
 

@@ -257,6 +257,9 @@ class front(_Section):
     PHASE1_PROGRAM = ('exopipe/phase1/process_subband.py', '--mode', 'hour')
     PLAN_PROGRAM = ('exopipe/phase1/night_plan.py',)
     CAL_PROGRAM = ('exopipe/phase1/calibration_step.py',)
+    # The nodes of the calibration runs: this pool of the site file, as GPU_POOL below, but only nodes without a data recorder (the
+    # step refuses the others).
+    CAL_POOL = 'calibration'
     ENGINE_PROGRAM = ('exopipe/phase1/engine_step.py', '--gate')
     WIDEBAND_PROGRAM = ('exopipe/phase1/post_process_science.py',)
     PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
