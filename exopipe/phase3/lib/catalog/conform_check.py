@@ -345,14 +345,16 @@ def served_mismatch(report, served):
 def served_run(U, label, cfg=None):
     """(the served run directory, None) or (None, why) of the deep run a chain at ``U`` writes: the version the deep
     run's pointer paths.TRANSIENTS_ROOT/Run_<label> names (versions.served) when U is that pointer's work directory (the
-    pass writes the work directory, its served version stays sealed; the chain reads it under versions.hold); None
+    pass writes the work directory, its served version stays sealed; the chain reads it under versions.hold) or the
+    directory of a night appended to it (<work directory>/_nights/<LST>/<date>: `catalog --tier deep --incremental`); None
     otherwise - a run written in place (its served state is the run the pass rewrites) or any other directory (a
     scratch pass)."""
     from exopipe.phase3.lib.serve import versions as V
     cfg = cfg or CFG
     P = os.path.join(cfg.paths.TRANSIENTS_ROOT, f'Run_{label}')
     if V.is_pointer(P):
-        if os.path.realpath(V.work_path(P)) == os.path.realpath(U):
+        W, real = os.path.realpath(V.work_path(P)), os.path.realpath(U)
+        if real == W or os.path.dirname(os.path.dirname(real)) == os.path.join(W, '_nights'):
             return V.served(P).run, None
         return None, f'{U} is not the work directory {V.work_path(P)} of the served run {P}'
     if os.path.lexists(P) and os.path.realpath(P) == os.path.realpath(U):

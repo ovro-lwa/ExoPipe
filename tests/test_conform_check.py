@@ -2068,6 +2068,12 @@ def test_served_state():
           "another directory -> none, naming the work directory",
           got[0] == (V.served(ptr).run, None) and os.path.realpath(got[0][0]) == os.path.realpath(vrun)
           and all(g[0] is None and 'is not the work directory' in g[1] for g in got[1:]), got)
+    night = os.path.join(work, '_nights', '10h', '2030-12-12')
+    os.makedirs(night)
+    got = [CC.served_run(u, LABEL, cfg) for u in (night, os.path.dirname(night), os.path.join(vrun, '_nights', '10h', '2030-12-12'))]
+    check("served_run: the directory of a night appended to the work directory -> the served version's run; not another "
+          "directory there or a night under a version", got[0] == (V.served(ptr).run, None)
+          and all(g[0] is None and 'is not the work directory' in g[1] for g in got[1:]), got)
     legacy_dir = os.path.join(T, 'served', 'legacy_real', f'Run_{LABEL}')
     os.makedirs(legacy_dir)
     tr2 = os.path.join(T, 'served', 'transients2')
