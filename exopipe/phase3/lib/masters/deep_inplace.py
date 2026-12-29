@@ -88,7 +88,7 @@ WIRING = {
         'NAMED_OUT_OF_MASTER_SHA1': 'step', 'QA3_HI': 'attr:membership.QA3_HI', 'QA3_LO': 'attr:membership.QA3_LO',
         'QA3_LO_DEFAULT': 'attr:membership.QA3_LO_DEFAULT',
         'NIGHT_GATE': 'attr:night_image_gate.THRESHOLD,MAX_SHIFT_DEG,BLOWUP_JY,BLOCK,RADIUS',
-        'MIN_DATES_FOR_COADD': 'attr:coadd.MIN_DATES_FOR_COADD',
+        'MIN_DATES_FOR_COADD': 'attr:coadd.MIN_DATES_FOR_COADD', 'V_XY_CURVE': 'step', 'MIN_DATES_FOR_NEW_V': 'step',
         'MIN_DATES_FOR_VARIANT': 'attr:coadd.MIN_DATES_FOR_VARIANT', 'VARIANT_MAX_ABS_JY': 'mirror',
         'VARIANT_MIN_FINITE': 'mirror', 'VARIANT_REL_K': 'mirror', 'VARIANT_BAND_MEDIANS': 'mirror',
         'VARIANT_BAND_MEDIANS_SHA1': 'step', 'VARIANT_FLUXDC_LEGACY': 'mirror', 'VARIANTS_ONLY': 'arg',

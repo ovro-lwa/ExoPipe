@@ -26,6 +26,12 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   much of a subband came from the template goes into its plan. The plan takes the very record that --cal_record names, and all
   subbands of an hour keep its table: a newer record of the same part that names another one changes nothing for them. check_inputs
   refuses the plan when the part has ended before the plan's last set since, or its newest record has nothing for the subband.
+  A record of format 2 also names the X-Y phase and the leakage table that belong to its bandpass table, and the curve they were
+  made from. They are used only with --xy_from record (engine_settings.XY_CURVE_TABLES; the front end asks for what the hour started
+  with); else, and when the record names none, --xy_table is the X-Y table and there is no leakage table. A pair that is damaged, of
+  another curve than those of engine_settings.XY_CURVES, or that the engine would refuse, refuses the subband: it never falls back on
+  the fixed table for single subbands, whose Stokes V would not fit that of the others. The plan's xy_calibration says which, and why; night_plan.json has it for
+  the hour, and the front end shows a missing pair with the hour's plan, since that night's Stokes V fits no other night's.
   The table's own content is tested here: one spectral window for the subband, finite solutions, not everything flagged, and
   the time convention of its keyword ModelTime ('start' when absent) equal to the engine's.
 - Stokes V: the antennas that the record names as turned stay out of it (turned_antennas). A record of a night in which no run
@@ -56,10 +62,11 @@ from exopipe.common import sun_limits                                       # no
 from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal     # noqa: E402
 from exopipe.phase1 import antenna_check, aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf, sky_prior   # noqa: E402
 
-PLAN_VERSION = 1
+PLAN_VERSION = 2                 # 2: xy_calibration
 NIGHT_FILE = 'night_plan.json'
 STEP = 'night plan'
-CAL_RECORD_FORMAT = 1
+CAL_RECORD_FORMATS = (1, 2)                                       # 2: also names an X-Y phase and a leakage table, or neither
+XY_KEYS = ('xy_table', 'xy_sha256', 'leakage_table', 'leakage_sha256', 'xy_curve', 'xy_curve_sha256')
 UTC = '%Y-%m-%dT%H:%M:%SZ'
 CAL_USABLE = ('solved', 'partly_filled', 'template')             # a subband's status in the calibration record; else 'unusable'
 CAL_LOCK = 'table.lock'          # casacore rewrites it when a table is opened: not part of a table's checksum
@@ -69,6 +76,10 @@ logger = logging.getLogger('night_plan')
 class NoSolutions(SubbandRefusal):
     """The bandpass table holds nothing usable for the subband: a gap by name, not a refusal of the hour."""
     step = 'bandpass table'
+
+
+class NoTableYet(SubbandRefusal):
+    """No run of the night has given the calibration what the hour needs; a later one still may."""
 
 
 # ---- checksums and files -------------------------------------------------------------------------------------------------
@@ -200,21 +211,31 @@ def plan_sets(start, end, subband, held):
 
 
 # ---- the calibration tables ----------------------------------------------------------------------------------------------
+# The calibration's own words on the sky model of a bandpass table: separate X and Y beams ('beam'; absent before 2026-12-29: one
+# beam for both), calibrators as 'resolved' sources, the baselines used. They go into the plan: nights solved differently differ.
+SKY_MODEL_KEYWORDS = ('ModelPolarization', 'ModelShape', 'UVRange')
+
+
 def read_solutions(path):
-    """{'model_time', 'windows': [{'freq': Hz per channel, 'flagged': fraction, 'finite': bool, 'dead': antennas}]} of a CASA
-    calibration table, one entry per spectral window that has rows."""
+    """{'model_time', 'sky_model': its keywords for the model it was solved with, 'windows': [{'freq': Hz per channel, 'flagged': fraction, 'finite': bool, 'dead': antennas,
+    'lost': whether an antenna has no solution in one polarization or both, 'alike': whether all antennas have the same solutions and flags,
+    'largest': highest amplitude}]} of a CASA calibration table, one entry per spectral window that has rows."""
     from casacore.tables import table
     with table(path, ack=False) as t:
-        out = {'model_time': str(t.getkeywords().get('ModelTime', 'start')), 'windows': []}
+        keys = t.getkeywords()
+        out = {'model_time': str(keys.get('ModelTime', 'start')), 'sky_model': {k: str(keys[k]) for k in SKY_MODEL_KEYWORDS if k in keys},
+               'windows': []}
         spw, ant = np.asarray(t.getcol('SPECTRAL_WINDOW_ID')), np.asarray(t.getcol('ANTENNA1'))
         gain, flag = np.asarray(t.getcol('CPARAM')), np.asarray(t.getcol('FLAG'))
     with table(os.path.join(path, 'SPECTRAL_WINDOW'), ack=False) as s:
         freqs = {i: np.asarray(s.getcell('CHAN_FREQ', i), float).ravel() for i in sorted(set(spw.tolist()))}
     for i, f in freqs.items():
         sel = spw == i
-        fl = flag[sel]
+        fl = flag[sel]                                           # row (antenna), channel, polarization
+        used = np.where(fl, 0, gain[sel])
         out['windows'].append({'freq': f, 'flagged': float(fl.mean()), 'finite': bool(np.isfinite(gain[sel][~fl]).all()),
-                               'dead': sorted(int(a) for a in ant[sel][fl.reshape(len(fl), -1).all(1)])})
+                               'dead': sorted(int(a) for a in ant[sel][fl.reshape(len(fl), -1).all(1)]), 'lost': bool(fl.all(axis=1).any()),
+                               'alike': bool((fl == fl[:1]).all() and (used == used[:1]).all()), 'largest': float(np.abs(used).max())})
     return out
 
 
@@ -252,8 +273,8 @@ def _read_record(path):
     try:
         with open(path) as f:
             rec = json.load(f)
-        if rec['format'] != CAL_RECORD_FORMAT:
-            raise ValueError(f"format {rec['format']}, not {CAL_RECORD_FORMAT}")
+        if rec['format'] not in CAL_RECORD_FORMATS:
+            raise ValueError(f"format {rec['format']}, not one of {CAL_RECORD_FORMATS}")
         first, last = (datetime.datetime.strptime(rec[k], UTC) for k in ('valid_from', 'valid_to'))
         if rec['table']:
             absent = [k for k in ('sha256', 'model_time', 'kind', 'commit') if not rec[k]]
@@ -294,7 +315,7 @@ def calibration_record(path, start, end, newest=True):
         raise SubbandRefusal(f"the calibration has no record that holds for {least:.0%} of {start:{UTC}} to {end:{UTC}}: {path} holds from "
                              f"{cal['from']:{UTC}} to {cal['to']:{UTC}}", step=STEP)
     if not cal['record']['table']:
-        raise SubbandRefusal(f"calibration record {path} names no table: {cal['record'].get('reason')}", step=STEP)
+        raise NoTableYet(f"calibration record {path} names no table: {cal['record'].get('reason')}", step=STEP)
     return dict(cal, sha256=_file_sha256(path))
 
 
@@ -310,6 +331,71 @@ def open_recorded_table(cal, engine):
     return tab
 
 
+def xy_choice(cal, use_pair):
+    """The X-Y phase and leakage tables that a calibration record gives an hour, as {'curve', ...}: with use_pair the record's
+    pair when it names one, else the fixed table. Refuses half a pair, one of another bandpass table and one of another curve than
+    those of engine_settings.XY_CURVES."""
+    rec = cal['record']
+    named = [k for k in XY_KEYS if rec.get(k)]
+
+    def refuse(why):
+        raise SubbandRefusal(f"X-Y phase and leakage table of calibration record {cal['path']}: {why}", step=STEP)
+    if use_pair and rec['format'] == 2 and set(XY_KEYS) - set(rec):
+        refuse(f'the record has no {sorted(set(XY_KEYS) - set(rec))}')
+    if not (use_pair and named):
+        return {'curve': engine_settings.FIXED_XY, 'reason': 'not switched on' if named else rec.get('xy_reason') or 'the record names none'}
+    if len(named) != len(XY_KEYS):
+        refuse(f'they belong together; nothing given for {[k for k in XY_KEYS if k not in named]}')
+    xy, leakage, uncorrected = rec['xy_table'], rec['leakage_table'], rec.get('leakage_not_corrected')
+    if not is_pair(xy, leakage):
+        refuse(f'{leakage} is not the leakage table of {xy} (<name>.Df, <name>.Xf)')
+    if not os.path.basename(xy).startswith(os.path.basename(rec['table'].rstrip('/')) + '.'):
+        refuse(f"{xy} was not made for the bandpass table {rec['table']} (<its name>.<...>.Xf)")
+    if rec['xy_curve_sha256'] not in engine_settings.XY_CURVES.get(rec['xy_curve'], ()):
+        refuse(f"curve {rec['xy_curve']} with sha256 {rec['xy_curve_sha256']} is not one of {engine_settings.XY_CURVES}")
+    if not isinstance(uncorrected, list) or set(uncorrected) - {s['subband'] for s in rec['subbands']}:
+        refuse(f'leakage_not_corrected is {uncorrected}, not a list of subbands of the record')
+    return dict({k: rec[k] for k in XY_KEYS if k != 'xy_curve'}, curve=rec['xy_curve'], leakage_not_corrected=uncorrected)
+
+
+def is_pair(xy, leakage):
+    return xy.endswith('.Xf') and leakage == xy[:-3] + '.Df'
+
+
+def check_pair(xy, leakage, freq, corrected):
+    """Refuses a subband whose X-Y phase or leakage solutions the engine would refuse (its stages/fastcal.leakage), or whose leakage
+    is not zero though the record says that it is not corrected."""
+    for what, tab in (('XY-phase', xy), ('leakage', leakage)):
+        w = window_at(tab, what, freq)
+        step = np.abs(np.diff(w['freq'])).max() if len(w['freq']) > 1 else 0.0
+        fault = ('an antenna has no solution in one polarization' if w['lost'] else
+                 'it does not reach over the whole subband' if freq.min() < w['freq'].min() - step or freq.max() > w['freq'].max() + step else
+                 'the antennas differ' if what == 'leakage' and not w['alike'] else
+                 'it is not zero, though the calibration record says that the leakage is not corrected'
+                 if what == 'leakage' and not corrected and w['largest'] > 0 else None)
+        if fault:
+            raise SubbandRefusal(f"{what} table {tab['path']} at {freq.min() / 1e6:.1f}-{freq.max() / 1e6:.1f} MHz: {fault}", step=STEP)
+
+
+def open_xy_tables(choice, xy_table):
+    """{'xy': open_table, 'leakage': open_table}, or the fixed table alone; refuses other tables than the recorded ones."""
+    if choice['curve'] == engine_settings.FIXED_XY:
+        return {'xy': open_table(xy_table, 'XY-phase')}
+    out = {'xy': open_table(choice['xy_table'], 'XY-phase'), 'leakage': open_table(choice['leakage_table'], 'leakage')}
+    for k, tab in out.items():
+        want = choice[f'{k}_sha256']
+        if tab['sha256'] != want:
+            raise SubbandRefusal(f"{k} table {tab['path']} is not the recorded one: sha256 {tab['sha256']}, recorded {want}", step=STEP)
+    return out
+
+
+def xy_record(choice, subband):
+    """The plan's note of the curve behind a subband's X-Y phase, and whether its leakage is corrected."""
+    fixed = choice['curve'] == engine_settings.FIXED_XY
+    return {'curve': choice['curve'], 'curve_sha256': choice.get('xy_curve_sha256'), 'reason': choice.get('reason'),
+            'leakage_corrected': not fixed and subband not in choice['leakage_not_corrected']}
+
+
 def recorded_subband(cal, subband):
     """The plan's note of where a subband's solutions come from; NoSolutions when the record calls them unusable."""
     rec = cal['record']
@@ -323,8 +409,8 @@ def recorded_subband(cal, subband):
             'status': rows[0]['status'], 'filled_fraction': rows[0].get('filled'), 'reason': rows[0].get('reason') or rec.get('reason')}
 
 
-def table_for_subband(tab, what, freq):
-    """The plan's record of a table for a set's channels (Hz); NoSolutions / SubbandRefusal when it has nothing usable."""
+def window_at(tab, what, freq):
+    """The spectral window of a table for a set's channels (Hz); NoSolutions / SubbandRefusal when it has nothing usable."""
     lo, hi = freq.min(), freq.max()
     hits = [w for w in tab['windows'] if lo < 0.5 * (w['freq'].min() + w['freq'].max()) < hi]
     kind = NoSolutions if what == 'bandpass' else SubbandRefusal
@@ -335,7 +421,13 @@ def table_for_subband(tab, what, freq):
         raise kind(f'{what} table {tab["path"]}: every solution at {lo / 1e6:.1f}-{hi / 1e6:.1f} MHz is flagged')
     if not w['finite']:
         raise kind(f'{what} table {tab["path"]}: an unflagged solution at {lo / 1e6:.1f}-{hi / 1e6:.1f} MHz is not a number')
-    return {'path': tab['path'], 'sha256': tab['sha256'], 'model_time': tab['model_time'],
+    return w
+
+
+def table_for_subband(tab, what, freq):
+    """The plan's record of a table for a set's channels (Hz)."""
+    w = window_at(tab, what, freq)
+    return {'path': tab['path'], 'sha256': tab['sha256'], 'model_time': tab['model_time'], 'sky_model': tab['sky_model'],
             'flagged_fraction': round(w['flagged'], 4), 'antennas_without_solutions': len(w['dead'])}
 
 
@@ -363,7 +455,7 @@ def turned_antennas(cal):
     rec = cal['record']
     rows = rec.get('turned_antennas')
     if rows is None:
-        raise SubbandRefusal(f"calibration record {cal['path']} does not say which antennas are turned: no calibration run measured them", step=STEP)
+        raise NoTableYet(f"calibration record {cal['path']} does not say which antennas are turned: no calibration run measured them", step=STEP)
     try:
         numbers = sorted(r['index'] for r in rows)
         wrong = [n for n in numbers if type(n) is not int or not 0 <= n < 352]
@@ -390,9 +482,11 @@ def sky_prior_record(subband, freq):
     return {'files': files, 'freq_hz': sky_prior.image_frequency(freq[0], freq[-1])}
 
 
-def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine='gsi', work_root=None):
+def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine='gsi', work_root=None, use_pair=None):
     """Write the plans of one LST hour; returns night_plan.json's record. Refuses to touch a run that already has one. work_root: a
-    folder on the node's own disk, where the antenna check unpacks one set at a time (0.8 GB); None: the system's temporary folder."""
+    folder on the node's own disk, where the antenna check unpacks one set at a time (0.8 GB); None: the system's temporary folder.
+    use_pair: whether to take the record's X-Y phase and leakage tables (default: engine_settings.XY_CURVE_TABLES)."""
+    use_pair = engine_settings.XY_CURVE_TABLES if use_pair is None else use_pair
     where = os.path.join(out, lst, date, run_label)
     night = os.path.join(where, NIGHT_FILE)
     if os.path.exists(night):
@@ -410,8 +504,10 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
         cal = calibration_record(cal_record, start, end, newest=False)
         shared = {'engine': engine_record(engine), 'antennas': antenna_check.hour_antennas(start, end, f'{lst} {date}', logger, scratch=work_root),
                   'stokes_v_without': turned_antennas(cal)}
-        bp = open_recorded_table(cal, engine)
-        xy = open_table(xy_table, 'XY-phase')
+        bp, choice = open_recorded_table(cal, engine), xy_choice(cal, use_pair)
+        xy = open_xy_tables(choice, xy_table)
+        record['xy_calibration'] = {'curve': choice['curve'], 'reason': choice.get('reason'),
+                                    'switched_on': use_pair}
         raw_channels, list_path, list_sha = lcf.load_list()
         known_bad = known_bad_flag.list_record(known_bad_flag.load_list())
     except SubbandRefusal as e:
@@ -423,10 +519,14 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
             source = recorded_subband(cal, sb)
             sets, freq, width = plan_sets(start, end, sb, (cal['from'], cal['to']))
             mask, held = lcf.channel_mask(freq, width, raw_channels)
+            xy_note = xy_record(choice, sb)
+            if 'leakage' in xy:
+                check_pair(xy['xy'], xy['leakage'], freq, xy_note['leakage_corrected'])
             plan = dict(shared, plan_version=PLAN_VERSION, lst=lst, date=date, run_label=run_label, subband=sb,
                         utc_range=[start.isoformat(), end.isoformat()], sets=sets,
                         tables={'bandpass': dict(table_for_subband(bp, 'bandpass', freq), calibration=source),
-                                'xy': table_for_subband(xy, 'XY-phase', freq)},
+                                **{k: table_for_subband(t, 'XY-phase' if k == 'xy' else k, freq) for k, t in xy.items()}},
+                        xy_calibration=xy_note,
                         sky_prior=sky_prior_record(sb, freq),
                         flags_before_peel={
                             'line_channels': dict(lcf.list_record(list_path, list_sha), path=list_path,
@@ -452,12 +552,15 @@ def load_plan(night_file, subband):
     if _file_sha256(path) != row['sha256']:
         raise SubbandRefusal(f'{path} is not the plan that {os.path.basename(night_file)} names (sha256 differs)', step=STEP)
     with open(path) as f:
-        return json.load(f)
+        plan = json.load(f)
+    if plan['plan_version'] != PLAN_VERSION:
+        raise SubbandRefusal(f"{path} is a plan of version {plan['plan_version']}, this code reads version {PLAN_VERSION}", step=STEP)
+    return plan
 
 
 def check_inputs(plan):
     """Refuses unless the tables, the AOFlagger strategy, the flag lists and the sky maps still have the plan's checksums, and the newest
-    calibration record of the plan's part of the night still has a table for all of the plan's sets and the subband. Which table, and
+    calibration record of the plan's part of the night still has a table for all of the plan's sets and the subband. Which tables, and
     which turned antennas, is not compared: the subbands of an hour keep those of the record that the hour started with."""
     lists = (plan['engine']['aoflagger_strategy'], dict(plan['flags_before_peel']['line_channels']),
              plan['flags_before_peel']['known_bad_baselines'])
@@ -486,6 +589,8 @@ def main(argv=None):
     ap.add_argument('--run_label', required=True)
     ap.add_argument('--cal_record', required=True)
     ap.add_argument('--xy_table', required=True)
+    ap.add_argument('--xy_from', choices=('record', 'fixed'), default='record' if engine_settings.XY_CURVE_TABLES else 'fixed',
+                    help="the X-Y phase and leakage tables: the calibration record's, or --xy_table without a leakage table")
     ap.add_argument('--out', required=True)
     ap.add_argument('--subbands', nargs='+', default=list(IMAGED_SUBBANDS))
     ap.add_argument('--raw_root')
@@ -498,10 +603,14 @@ def main(argv=None):
     planned = 0
     for lst in a.lst:
         try:
-            rec = plan_hour(lst, a.date, a.run_label, a.subbands, a.cal_record, a.xy_table, a.out, a.engine, a.work_root)
+            rec = plan_hour(lst, a.date, a.run_label, a.subbands, a.cal_record, a.xy_table, a.out, a.engine, a.work_root,
+                            a.xy_from == 'record')
         except SubbandRefusal as e:
             logger.error(f'{lst} {a.date}: REFUSED: {e}')
             continue
+        xy = rec.get('xy_calibration') or {}
+        if xy.get('switched_on') and xy['curve'] == engine_settings.FIXED_XY:
+            logger.warning(f"{lst} {a.date}: fixed X-Y table, no leakage correction: {xy['reason']}")
         for sb, r in rec['subbands'].items():
             planned += r['status'] == 'planned'
             logger.info(f"{lst} {a.date} {sb}: {r['status']} " + (f"{r['sets']} sets" if r['status'] == 'planned' else f"({r['step']}): {r['reason']}"))

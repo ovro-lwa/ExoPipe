@@ -13,7 +13,8 @@ while paths.PRODUCTION_WRITES is False, so until cutover a stage runs on a copy 
 import os
 import sys
 
-from exopipe.phase3.core import placement
+from exopipe.common import xy_curve
+from exopipe.phase3.core import inputs as CI, placement
 from exopipe.phase3.core import v_state as VS
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.masters import provisional as PV
@@ -501,15 +502,17 @@ def prep_changed(prep):
 def v_status(co, sd, freq_str):
     """(V image to admit or None, what): the night's V image as the finder in force gives it; when it gives none although
     the night has one (core.inputs.stokes_v_image, the co-add's own choice), the same-state rule refused it - with its
-    reason (core.inputs.state_mismatch) - and that refusal is the admission's to record (sixth review)."""
-    from exopipe.phase3.core import inputs as CI
-    v = co.find_stokes_v_deep_image(sd, freq_str)
-    if v:
-        return v, 'admitted'
+    reason (core.inputs.state_mismatch) - and that refusal is the admission's to record (sixth review). Its X-Y
+    calibration is not judged here: a night of another than the cell's Stokes V co-add waits (v_wait)."""
     cand = CI.stokes_v_image(sd, freq_str)
-    if cand is None:
-        return None, 'no V image'
-    return None, f'refused (B-03 same-state): {CI.state_mismatch(sd, freq_str, cand, "V") or "the finder in force gives none"}'
+    with CI.v_nights_of(xy_curve.of_file(cand) if cand else None):
+        v = co.find_stokes_v_deep_image(sd, freq_str)
+        if v:
+            return v, 'admitted'
+        if cand is None:
+            return None, 'no V image'
+        why = CI.state_mismatch(sd, freq_str, cand, 'V') or 'the finder in force gives none'
+    return None, f'refused (B-03 same-state): {why}'
 
 
 def admit_inputs(cell, args, co, out, held=()):

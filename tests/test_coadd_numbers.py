@@ -25,7 +25,7 @@ from astropy.io import fits
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exopipe.common import phase2_config as cfg                                    # noqa: E402
-from exopipe.phase3.core.products import write_standard_header                     # noqa: E402
+from exopipe.phase3.core.products import build_name, write_standard_header         # noqa: E402
 from exopipe.phase3.lib.masters import coadd_numbers as C, flux_correction as FC   # noqa: E402
 from exopipe.phase3.lib.masters import membership, pb_apply as PB                  # noqa: E402
 
@@ -79,6 +79,16 @@ def cell(scope, n, cd, level, extra=None, root=SRC):
         write_standard_header(path, scope=scope, stokes=v[0], start='2024-12-18T11:02:50', end='2025-04-21T03:55:14', time_basis='coadd-span',
                               thermnoi=0.05, imgrms=0.05, extra={'FLUXVER': membership.REQUIRED_FLUXVER, 'SHSCALE': 0.99, 'FLUXCORR': 1.03,
                                                                  'FLUXBAKE': True, **(extra or {})})
+        _i, _deep, taper, rob = v.split('_')
+        proc = ['shflux'] + ['mdewarp'] * bool(extra and extra.get('MDWARP')) + ['dewarped', 'aligned', 'coadd']
+        fits.setval(path, 'PRODNAME', value=build_name(scope, v[0], 'deep', taper, {'R075': -0.75, 'R0': 0.0}[rob], proc, lst=LST,
+                                                       date_start='20241218', date_end='20250421', n_epochs=9))
+
+
+def named(path):
+    """the product name says 'mdewarp' exactly when the header says that the image had the master dewarp"""
+    h = fits.getheader(path)
+    return ('_mdewarp_' in h['PRODNAME']) == (h.get('MDWARP') is True) and h['PRODNAME'].endswith('aligned_coadd_LST09h_20241218-20250421_N009.fits')
 
 
 def hash_(scope):
@@ -165,6 +175,9 @@ def main():
         check(f'T3 {band} = weighted mean of its members; number measured', ok and abs(pix(dst, band, C.V_IMAGE)[0][C.CARD] / want - 1) < 0.005,
               f'{pix(dst, band, C.V_IMAGE)[0][C.CARD]} against {want:.4f}')
     check('T3 dewarp cards of its own gone', not [k for k in pix(dst, 'Red', 'I_deep_Taper_R0')[0] if k.startswith('MDW')])
+    check('T3 names: without its own dewarp, without the word; a subband dewarped before keeps it',
+          all(named(p) for b in ('Red', '36MHz', '23MHz') for v in C.IMAGES['IV'] for p in [next(q for q in (f'{dst}/{LST}_{b}/{d}/{v}_{b}.fits' for d in (C.DONE, C.I_ONLY)) if os.path.exists(q))])
+          and '_mdewarp_' in fits.getheader(f'{SRC}/{LST}_Red/{C.DONE}/I_deep_Taper_R0_Red.fits')['PRODNAME'])
     make(dst, 'Full')
     w = {b: sum(weights[s] for s in cfg.SUBBAND_BANDS[b]) for b in C.BANDS}
     want = sum(w[b] * np.sum([weights[s] * NUM[s] for s in cfg.SUBBAND_BANDS[b]]) / w[b] for b in C.BANDS) / sum(w.values())
@@ -293,6 +306,7 @@ def main():
               and abs(fits.getheader(p)[C.CARD] - NUM['23MHz']) < 1e-9 for v, p in now.items())
           and np.array_equal(fits.getdata(f'{three}/before_dewarp/{LST}_23MHz/{C.V_PARENT}_23MHz.fits'), I23[C.V_PARENT], equal_nan=True)
           and os.path.exists(CDW.field_path(three, f'{LST}_23MHz')))
+    check('T9 I images: the name says mdewarp', all(named(p) and '_shflux_mdewarp_dewarped_' in fits.getheader(p)['PRODNAME'] for p in now.values()))
     check('T9 not twice', refuses(lambda: dewarp('23MHz'), 'already got a dewarp'))
     check('T9 a cell the gates did not accept', refuses(lambda: dewarp('27MHz'), 'not accepted'))
     shutil.rmtree(f'{TMP}/work/{LST}_27MHz_dewarp')
@@ -336,7 +350,7 @@ def main():
     make(three, *cfg.SUBBAND_BANDS['Red'], 'Red', more=('--stokes', 'V'))
     h, v23 = pix(three, '23MHz', C.V_IMAGE)
     check('T9 V of a subband: the same field and cards', CDW.same(v23, CDW.warp(pix(dst, '23MHz', C.V_IMAGE)[1].astype(np.float32), as32(fields['23MHz'])))
-          and h['MDWARP'] is True and h['MDWDATE'] == fits.getheader(f'{three}/{LST}_23MHz/{C.DONE}/{C.V_PARENT}_23MHz.fits')['MDWDATE'])
+          and named(f'{three}/{LST}_23MHz/{C.DONE}/{C.V_IMAGE}_23MHz.fits') and '_mdewarp_' in h['PRODNAME'] and h['MDWARP'] is True and h['MDWDATE'] == fits.getheader(f'{three}/{LST}_23MHz/{C.DONE}/{C.V_PARENT}_23MHz.fits')['MDWDATE'])
     real, table0 = PB.wideband_pb, PB.EMPIRICAL_TABLE
     PB.wideband_pb, PB.EMPIRICAL_TABLE = (lambda *a, **k: (0.9 * beam if k['stokes'] == 'V' else beam, {'residual_pb': 't', 'stokes': k['stokes'], 'chromatic': None})), 'x'
     PM = __import__('exopipe.phase3.lib.masters.pbcorr_masters', fromlist=['x'])

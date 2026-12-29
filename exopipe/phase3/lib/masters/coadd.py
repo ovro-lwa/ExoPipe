@@ -56,6 +56,7 @@ from scipy.ndimage import maximum_filter as maxfilt
 from scipy.ndimage import map_coordinates
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
+from exopipe.common import xy_curve
 from exopipe.common.image_names import of_kind, taper_kind
 from exopipe.phase3.core import v_state as _VS
 
@@ -88,8 +89,11 @@ EXCLUDED_LSTS = set()           # 11h/12h no longer hard-excluded (Gregg 2026-06
 MIN_DATES_FOR_COADD = 3
 # VARIANT co-adds (I Taper R0, NoTaper R0 / R0.75) build from 2 nights (Gregg 2026-10-11, '(a)' on 23h Green: the variant gate refused
 # 2025-08-09's Taper R0 input, leaving 2 of its 3 nights, so no Taper R0 master, no Robust-0 PB map, no cleaned V). The survey master
-# and the Stokes V master keep MIN_DATES_FOR_COADD.
+# keeps MIN_DATES_FOR_COADD, the Stokes V master MIN_DATES_FOR_V.
 MIN_DATES_FOR_VARIANT = 2
+# The Stokes V co-add: the X-Y calibration of its nights and how many it needs (set by input_resolver.install from masters_build).
+V_XY_CURVE = xy_curve.FIXED
+MIN_DATES_FOR_V = MIN_DATES_FOR_COADD
 # MASTER TIME SPAN SOURCE (WAVE2 B-30 skeptic, 2026-10-14): 'phase2-glob' (production) re-finds each night's time block with two
 # file-name globs (_phase2_time_source), which miss raw-failsafe constituents and integrations not starting with '3' (688
 # night-cells in 221 of 456 installed cells; 19h 41MHz: DATE-OBS 2025-04-21 for a first night 2025-04-10, INTTIME 38870 s for
@@ -1713,12 +1717,13 @@ def write_loo_masters(aligned, master_path, out_dir, tag):
 
 
 def coadd_inverse_variance(image_paths, weights, output_path, ref_header,
-                           dates=None, sigclip=True, nsig=4.0):
+                           dates=None, sigclip=True, nsig=4.0, curve=None):
     """Per-pixel SIGMA-CLIPPED inverse-variance co-add (Gregg 2026-06-21).
     Clipping rejects moving/variable per-pixel outliers (Jupiter streak, Crab
     variability, transients) that a plain mean smears in, while keeping full
     thermal depth on clean pixels. Falls back to plain mean for <4 images.
-    `dates` (optional, parallel to image_paths) is stamped as HISTORY provenance."""
+    `dates` (optional, parallel to image_paths) is stamped as HISTORY provenance.
+    `curve` (Stokes V): the X-Y calibration of the nights (common.xy_curve), stamped unless it is the one of before."""
     if not image_paths:
         return None
 
@@ -1756,6 +1761,10 @@ def coadd_inverse_variance(image_paths, weights, output_path, ref_header,
     result[np.sum(valid_mask, axis=0) == 0] = 0.0
 
     out_hdr = ref_header.copy()
+    for card in xy_curve.NIGHT_CARDS:            # the template's own night
+        out_hdr.remove(card, ignore_missing=True)
+    if curve not in (None, xy_curve.FIXED):
+        out_hdr[xy_curve.CARD] = (curve, 'X-Y calibration of all nights')
     # BEAM FIX (2026-07-11): the template header carries ONE epoch's fitted
     # beam (post_dates[0], Taper_R075) — wrong epoch for bad-night templates
     # and wrong variant for R0/V stacks. Stamp the stack-weighted mean of the
@@ -2860,12 +2869,12 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
         prov_i_path, tmpl_hdr)
 
     prov_v_path = None
-    if len(v_aligned) >= MIN_DATES_FOR_COADD:
+    if len(v_aligned) >= MIN_DATES_FOR_V:
         prov_v_path = f'{prov_dir}/V_deep_Taper_R0_{fl}.fits'
         coadd_inverse_variance(
             [p for _, p, _ in v_aligned],
             [w for _, _, w in v_aligned],
-            prov_v_path, tmpl_hdr)
+            prov_v_path, tmpl_hdr, curve=V_XY_CURVE)
 
     # ── Residual analysis ──
     # STAGE 2 = the NON-MATCHED residual rms of the night against the provisional master (Gregg 2026-09-01, "non-matched throughout is
@@ -3181,12 +3190,12 @@ def run_provisional_10min_lst_freq(lst, freq_str, exclusions):
             prov_i_path, tmpl_hdr)
 
         prov_v_path = None
-        if len(v_aligned) >= MIN_DATES_FOR_COADD:
+        if len(v_aligned) >= MIN_DATES_FOR_V:
             prov_v_path = f'{prov_dir}/V_10min_{int_label}_{fl}.fits'
             coadd_inverse_variance(
                 [p for _, p, _ in v_aligned],
                 [w for _, _, w in v_aligned],
-                prov_v_path, tmpl_hdr)
+                prov_v_path, tmpl_hdr, curve=V_XY_CURVE)
 
         prov_i_data, _ = load_image(prov_i_path)
         prov_v_data = None
@@ -4584,14 +4593,14 @@ def run_final_lst_freq(lst, freq_str, exclusions):
             v_states[date] = _VS.of_file(v_img)
 
     final_v_path = None
-    if len(v_aligned) >= MIN_DATES_FOR_COADD:
+    if len(v_aligned) >= MIN_DATES_FOR_V:
         v_state = _VS.of_all(v_states, f'{lst} {fl}: the nights of the V co-add')
         final_v_path = f'{final_dir}/V_deep_Taper_R0_{fl}.fits'
         coadd_inverse_variance(
             [p for _, p, _ in v_aligned],
             [w for _, _, w in v_aligned],
             final_v_path, tmpl_hdr, dates=[d for d, _, _ in v_aligned],
-            sigclip=False)
+            sigclip=False, curve=V_XY_CURVE)
         stamp_master_span(final_v_path, lst, fl, [d for d, _, _ in v_aligned], sources=_span_sources)
         _VS.stamp(final_v_path, v_state)
         print(f"  Final V co-add: {len(v_aligned)} dates → {final_v_path}")

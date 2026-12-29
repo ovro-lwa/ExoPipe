@@ -78,6 +78,7 @@ import shutil
 import threading
 import time
 
+from exopipe.common import xy_curve
 from exopipe.phase3.core import placement, record
 from exopipe.phase3.core import v_state as VS
 from exopipe.phase3.core.nodemem import cgroup_available_gb, mem_available_gb   # noqa: F401  names of this module too:
@@ -1895,6 +1896,26 @@ def stack_gate(run, lst, sb, jobs):
     return bad, refused
 
 
+def v_masters_curve(lst, sb, stacks):
+    """(the X-Y calibration of the nights that go into the Stokes V window Masters, None), or (None, why there is no such Master): the
+    nights must be of one calibration, and at least masters_build.MIN_DATES_FOR_NEW_V of them when it is a new one."""
+    from exopipe.phase3.lib.flow.tests import _weights
+    weights, _ = _weights(lst, sb)
+    of = {}
+    for p in stacks:
+        night = p.split(os.sep)[-4].split('_', 1)[1]                       # <LST>_<night>/<subband>/V/<stack>
+        if (weights or {}).get(night, 0) > 0:
+            of.setdefault(xy_curve.of_file(p), set()).add(night)
+    if len(of) > 1:
+        return None, ('Stokes V nights of different X-Y calibrations (their leakage of Stokes I differs): '
+                      + '; '.join(f'{c!r} {sorted(n)}' for c, n in sorted(of.items())))
+    curve = next(iter(of), xy_curve.FIXED)
+    need = cfg().masters_build.MIN_DATES_FOR_NEW_V
+    if curve != xy_curve.FIXED and len(of[curve]) < need:
+        return None, f'{len(of[curve])} nights of X-Y calibration {curve!r}; Stokes V Masters of a new calibration need {need}'
+    return curve, None
+
+
 def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
     name = f'loo_{lst}_{sb}'
     sroot = os.path.join(root, lst)
@@ -1943,6 +1964,12 @@ def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
         engine_refused = []
         for S in stokes:
             log = os.path.join(sroot, 'logs', f'loo_{lst}_{sb}_{S}.log')
+            if S == 'V':
+                curve, why = v_masters_curve(lst, sb, [p for p in stacks if p.split(os.sep)[-2] == 'V'])
+                if why:
+                    u.refuse_item(os.path.join(mroot, sb, S), why, gate='loo.v_xy_curve')
+                    engine_refused.append(f'{S}: {why[:300]}')
+                    continue
             st, why, lines = run_engine(u, 'loo', 'loo', ['--root', sroot, '--master-root', mroot, '--lst', lst,
                                                           '--subband', sb, '--stokes', S],
                                         log, rf'^SUBLST-LOO {lst} {sb} {S} windows=', unbuffered=True)
@@ -1962,6 +1989,9 @@ def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
             resid = sorted(glob.glob(os.path.join(sroot, f'{lst}_*', sb, S, f'sublst_{lst}_*_{sb}_{S}_w[0-9]_resid_loo.fits')))
             u.check(f'loo.masters_written_{S}', len(masters) == nwin, value=len(masters), detail=why[:200])
             u.check(f'loo.residuals_written_{S}', len(resid) == nres, value=len(resid), detail=why[:200])
+            if S == 'V':                                # the engine must write the calibration's name
+                other = [os.path.basename(p) for p in masters + resid if xy_curve.of_file(p) != curve]
+                u.check('loo.v_xy_curve', not other, value=len(other), detail=f'{curve!r}; not so: {other[:3]}')
             for p in masters:
                 if S == 'V':
                     VS.stamp(p, v_state)

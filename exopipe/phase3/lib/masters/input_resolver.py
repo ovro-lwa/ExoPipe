@@ -12,6 +12,8 @@ masters_build.RAW_INPUT_FLOW_RULE
                       survey image - whose flow aligns every product of the night - is refused (core.inputs.state_mismatch):
                       the finder returns None, as for a night without that image, and the refusal is written once to
                       <cell workdir>/refusals_input.csv and printed. The survey image itself is never refused here.
+                      The same test refuses a V image of another X-Y calibration than masters_build.V_XY_CURVE
+                      (core.inputs.curve_mismatch), with the same consequences: no V product of the night, Stokes I kept.
                       A caller that is not a build of the cell (the admission stages, their plans and --resume checks)
                       runs inside read_only(): the refusal is printed, never recorded.
   'survey-image-flow' (production) every product takes the survey image's flow, whatever its state.
@@ -20,6 +22,7 @@ import contextlib
 import csv
 import os
 
+from exopipe.common import xy_curve
 from exopipe.common.image_names import OtherImageKind, refuse_other_kinds
 from exopipe.phase3.core import inputs as I
 from exopipe.phase3.core.record import Refusal
@@ -169,6 +172,11 @@ def find_stokes_v_deep_image(sci_dir, freq_str):
 _WRAPPERS = {n: globals()[n] for n in FINDERS}
 
 
+def v_minimum(b):
+    """How many nights a Stokes V co-add needs: more when they are of the new X-Y calibration (Gregg 2026-12-28)."""
+    return b.MIN_DATES_FOR_COADD if b.V_XY_CURVE == xy_curve.FIXED else b.MIN_DATES_FOR_NEW_V
+
+
 def install(co, resolver, rule):
     """Point the co-add module ``co``'s finders at core.inputs (resolver 'core.inputs') or back at its own ('coadd-finders'),
     and set the raw-input rule. Refuses an unknown value, the same-state rule without the resolver, and a finder whose
@@ -180,6 +188,11 @@ def install(co, resolver, rule):
     if rule == 'same-state' and resolver != 'core.inputs':
         raise Refusal("masters_build.RAW_INPUT_FLOW_RULE 'same-state' needs masters_build.INPUT_RESOLVER 'core.inputs' (the rule "
                       "is applied by the resolver)")
+    b = I._cfg().masters_build
+    if b.V_XY_CURVE != xy_curve.FIXED and rule != 'same-state':
+        raise Refusal(f"masters_build.V_XY_CURVE {b.V_XY_CURVE!r} needs masters_build.RAW_INPUT_FLOW_RULE 'same-state' (the nights of "
+                      f'another X-Y calibration are refused by that test)')
+    co.V_XY_CURVE, co.MIN_DATES_FOR_V = b.V_XY_CURVE, v_minimum(b)
     orig = co.__dict__.setdefault('_B03_FINDERS', {n: getattr(co, n) for n in FINDERS})   # the co-add's own, first seen
     _STATE['co'] = co
     if resolver == 'coadd-finders':
@@ -253,15 +266,15 @@ PRODUCT_MASTERS = {'V': 'V_deep_Taper_R0', 'I_Taper_R0': 'I_deep_Taper_R0', 'I_N
                    'I_NoTaper_R075': 'I_deep_NoTaper_R075'}
 
 
-def masters_below_minimum(cell_dir, scope, refused, min_coadd, min_variant):
+def masters_below_minimum(cell_dir, scope, refused, min_v, min_variant):
     """After the co-add: the products whose master was not built although the same-state rule refused some of their nights
-    (``refused``: product -> [night]) - the nights left fell below the minimum (V: MIN_DATES_FOR_COADD; an I variant:
+    (``refused``: product -> [night]) - the nights left fell below the minimum (V: MIN_DATES_FOR_V; an I variant:
     MIN_DATES_FOR_VARIANT). Returns one sentence per such product ([] when every refused product still has its master)."""
     out = []
     for prod, nights in sorted(refused.items()):
         stem = PRODUCT_MASTERS.get(prod)
         if stem and not os.path.exists(os.path.join(cell_dir, 'coadd_final', f'{stem}_{scope}.fits')):
-            need = min_coadd if prod == 'V' else min_variant
+            need = min_v if prod == 'V' else min_variant
             out.append(f'{stem}_{scope} not built: the {prod} image of {len(nights)} night(s) {sorted(nights)} was refused and '
                        f'fewer than {need} master nights are left')
     return out

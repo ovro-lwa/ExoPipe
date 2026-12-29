@@ -198,6 +198,11 @@ class masters_build(_Section):
     QA3_LO_DEFAULT = 0.7                      # membership.py:47 (32 and 36 MHz take 0.7: no separate ruling found, membership.py:21)
     NIGHT_GATE = dict(threshold=0.5, max_shift_deg=3.0, blowup_jy=1e6, block=4, radius=0.7)   # night_image_gate.py:24-28; R-NIGHT-IMAGE-GATE-BEFORE-BOTH-GATES
     MIN_DATES_FOR_COADD = 3                   # survey I and V masters (coadd_full_pipeline.py:84; no ruling found, ledger 2219)
+    V_XY_CURVE = 'fixed'                      # the X-Y calibration of the nights a Stokes V co-add takes (common/xy_curve.py): one only, their leakage of
+                                              # Stokes I differs. 'fixed' = the table every night had until the new calibration. The name of the new one is set here
+                                              # together with phase1/engine_settings.XY_CURVE_TABLES
+    MIN_DATES_FOR_NEW_V = 10                  # nights of a Stokes V co-add, or a 10-minute Stokes V Master, of another calibration than 'fixed' (Gregg: "10 is
+                                              # good. 20 even better.")
     MIN_DATES_FOR_VARIANT = 2                 # I Taper R0, NoTaper R0/R-0.75 (coadd_full_pipeline.py:88; R-GREGG-20261012-VARIANTS-FROM-2-NIGHTS-23HGREEN)
     VARIANT_MAX_ABS_JY = 1e5                  # Jy/beam, absolute divergence gate (coadd_full_pipeline.py:2902; R-NONSURVEY-VARIANT-RECOVERY-CAMPAIGN-GO)
     VARIANT_MIN_FINITE = 0.99                 # finite-pixel fraction (coadd_full_pipeline.py:2902)
@@ -257,6 +262,8 @@ class masters_build(_Section):
              'QA3_HI': 'R-QA3-BOUNDS-PROCESS-APPROVED', 'QA3_LO': 'R-QA3-BOUNDS-PROCESS-APPROVED',
              'NIGHT_GATE': 'R-NIGHT-IMAGE-GATE-BEFORE-BOTH-GATES',
              'MIN_DATES_FOR_VARIANT': 'R-GREGG-20261012-VARIANTS-FROM-2-NIGHTS-23HGREEN',
+             'V_XY_CURVE': 'R-GREGG-20261228-EXISTING-COADDS-ARE-NOT-REMADE-NEW-COADDS-FROM-NEW-DATA',
+             'MIN_DATES_FOR_NEW_V': 'R-GREGG-20261228-NEW-STOKES-V-COADDS-FROM-10-NIGHTS-20-BETTER',
              'VARIANT_MAX_ABS_JY': 'R-NONSURVEY-VARIANT-RECOVERY-CAMPAIGN-GO',
              'VARIANT_REL_K': 'R-VARIANT-GATE-3X-WITHIN-CELL',
              'COADDOP': 'LANDED-FLAT-DC-FLUX-SCALE-V3',
