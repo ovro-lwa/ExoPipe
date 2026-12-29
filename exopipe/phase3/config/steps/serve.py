@@ -115,6 +115,8 @@ class serve(_Section):
                                             # version the pointer or another link names, a held one, one being built and an
                                             # adopted one without its manifest; the others are retired only by `serve --stages
                                             # retire` (a dry run first, then --retire-plan)
+    RETIRE_FILES_PER_S = 80                 # files/s at which a retired version is deleted: the rule for large deletions on a node
+                                            # whose recorders are running
     LABEL_FILES = ('judgements.jsonl', 'merge_conflicts.jsonl')   # what a page server appends to in a labels directory: the
                                             # journal, and the conflicting verdicts of merged pages (label_identity
                                             # .MERGE_CONFLICTS); every switch carries the lines of both
