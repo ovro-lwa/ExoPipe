@@ -1062,8 +1062,8 @@ def test_the_tenmin_omit_splice_key():
     --omit-splice, with --omit-refusals, --cells, --stokes or --exclude-cells, another stage list, --epochs, --parity, an
     injection or the snapshot tier it has none, and --omit-lst-dir makes no other command keyed. Its production location is
     <TRANSIENTS_ROOT>/deep_omission_sublst_B_switch (the stage's default_out with --omit-splice; without it the pinned
-    tables' directory, unchanged). Not entered (it enters after its check); under its planned root it opens that directory
-    alone - never the pinned tables', the grouping's or a night's."""
+    tables' directory, unchanged). Entered on 2026-12-29 with that directory as its one root and no OPS file: it opens that
+    directory alone - never the pinned tables', the grouping's or a night's."""
     from exopipe.phase3.lib.catalog import deep_omission as DO
     from exopipe.phase3.steps import catalog as step
     k = DO.SPLICE_KEY
@@ -1086,14 +1086,14 @@ def test_the_tenmin_omit_splice_key():
               ['catalog', '--tier', 'sublst', '--stages', ALLNIGHTS_STAGES, '--omit-lst-dir', '13h=/x/c']):
         assert backfill_key_of(a) is None, a
     assert k not in WANT_KEYS and all(backfill_key_of(a) is None for a in chain_commands())
-    assert k not in CFG.paths.PRODUCTION_WRITES_ALLOWED and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
     sp = parser_of('catalog')
     U = os.path.join(CFG.paths.TRANSIENTS_ROOT, DO.SPLICE_DIR)
+    assert CFG.paths.PRODUCTION_WRITES_ALLOWED[k] == (U,) and k not in CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES
     assert step.default_out(sp.parse_args(base[1:] + ['--lsts', '13h'])) == U == \
         '/data07/gh/phase3/transients/deep_omission_sublst_B_switch'
     assert step.default_out(sp.parse_args(['--tier', 'sublst', '--stages', 'omit', '--lsts', '13h'])) == \
         os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission')
-    with allowance(roots={k: (U,)}, key=k):
+    with allowance(key=k, committed=True):
         assert CFG.run_writes_allowed(os.path.join(U, 'deep_omission.csv')) and \
             CFG.run_writes_allowed(os.path.join(U, DO.SPLICE_RERATED, 'deep_omission.csv')) and g_out(U) is None
         for p in (os.path.join(CFG.paths.TRANSIENTS_ROOT, 'deep_omission', 'x'), U + '_x',

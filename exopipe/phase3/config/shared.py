@@ -178,6 +178,12 @@ class paths(_Section):
         # root read-only and the key opened with this one root: CHECK PENDING (log /fast/gh/claude_tmp/tenmin_switch_20261229/
         # count_1f3b6091/logs/chain.log, 'PLACED: nine', and place_<LST>.log beside it)
         'catalog:sublst:place': ('/fast/gh/main/phase3/sublst_catalogs',),                  # catalog_sublst.CAT_ROOT
+        # the switch's re-rate: the deep omission decided again for the re-searched LSTs, every other row of the present table carried
+        # byte for byte (cli.PERHOUR_BACKFILLS 'catalog:sublst:omit-splice'; lib/catalog/deep_omission.splice_tenmin; the
+        # runbook's step 6): its own new directory alone (--out; cache/ and rerated/ inside), never over a finished splice. Its check:
+        # this command at 1f3b6091 on 2026-12-29 on the nine placed builds, in the same scratch view, the key opened with this one
+        # root: CHECK PENDING (the same chain.log, 're-rate done', and omit.log beside it)
+        'catalog:sublst:omit-splice': ('/data07/gh/phase3/transients/deep_omission_sublst_B_switch',),
         # the sub-LST pages' one-time re-place of the 24 page runs from the frozen catalogs (2026-12-17;
         # cli.PERHOUR_BACKFILLS 'pages:sublst:replace'). Exactly what the run writes: --out
         # (pages.PRODUCTION_OUT['sublst']: the page runs, the night's staging, the lease, the run records), each
@@ -420,7 +426,7 @@ class paths(_Section):
     #   'catalog:sublst:omit-splice'  the switch's re-rate of the re-searched LSTs, every other row carried (cli.
     #                           PERHOUR_BACKFILLS; lib/catalog/deep_omission.splice_tenmin): /data07/gh/phase3/transients/
     #                           deep_omission_sublst_B_switch (--out, deep_omission.default_out; its cache/ and rerated/
-    #                           inside). Never over a finished splice    enters after its check (a sandbox run, the spec)
+    #                           inside). Never over a finished splice                                ENTERED 2026-12-29
     #   'catalog:sublst:regroup'  the switch's regroup of the tier-wide grouping on the splice table (cli.PERHOUR_BACKFILLS;
     #                           lib/catalog/grouping_stage.regroup_key_refusal): /data07/gh/phase3/transients/grouping_sublst
     #                           (--out, grouping_stage.default_out: its tables, state, records and the items' lock). Every
