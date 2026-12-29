@@ -3783,7 +3783,7 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     Science dir, weights.csv sci_dir); ``_own`` = (RESTFRQ, axis Hz, source path) already read by epoch_publish_stamp.
     Returns the name.
     EpochHeaderRefusal (a RuntimeError), with the file unchanged, when the time block or the own-source RESTFRQ is missing."""
-    from exopipe.phase3.core.products import build_name, write_standard_header
+    from exopipe.phase3.core.products import OwnFrequencyRefused, build_name, own_band, write_standard_header
     h = fits.getheader(src)
     taper = 'Taper'; robust = -0.75 if st == 'I' else 0.0
     if not h.get('DATE-OBS'):
@@ -3797,6 +3797,10 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     # RuntimeError): the archive publish refuses the cell as before; D-ADMIT refuses the night by name.
     own_f, own_ax, own_path = (_own if _own is not None
                                else _own_source_freq(src, h, st, lst, fl, sci_dir=sci_dir, own_src=own_src))
+    try:                                            # where that image has data, when it says so
+        band = own_band(fits.getheader(own_path, memmap=False), os.path.basename(str(own_path)))
+    except OwnFrequencyRefused as e:
+        raise EpochHeaderRefusal(f"{lst} {fl}: epoch product {os.path.basename(src)}: {e}") from None
     _eproc = (['dewarped', 'aligned'] + (['shflux'] if (sh or h.get('SHSCALE') is not None) else [])
               + (['mdewarp'] if (md or h.get('MDWARP') is not None) else []))
     name = build_name(fl, st, 'deep', taper, robust, proc=_eproc, lst=lst,
@@ -3805,7 +3809,7 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     write_standard_header(src, scope=fl, stokes=st, start=h.get('DATE-OBS'), end=h.get('DATE-END'),
                           inttime_s=h.get('INTTIME'), time_basis='epoch', beam=beam,
                           dewarped=True, aligned=True, msub=False,
-                          freq={'RESTFRQ': own_f, 'CRVAL3': own_ax, 'FREQSRC': os.path.basename(str(own_path))},
+                          freq={'RESTFRQ': own_f, 'CRVAL3': own_ax, 'FREQSRC': os.path.basename(str(own_path)), **band},
                           extra={'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)')},
                           validate=True)
     return name

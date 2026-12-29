@@ -123,6 +123,42 @@ def test_carried_frequency():
         pp.carried_frequency(bad, 'x')
 
 
+BAND = {'FREQLO': 50.3e6, 'FREQHI': 54.9e6, 'FREQEFF': 52.5e6, 'NCHANUSE': 180}
+
+
+def _with_band(h, **cards):
+    for k, v in {**BAND, **cards}.items():
+        if v is not None:
+            h[k] = v
+    return h
+
+
+def test_the_nights_band_travels_with_its_frequency(tmp_path):
+    """FREQLO, FREQHI, FREQEFF, NCHANUSE of one night's image: on the intermediate, on the product; a co-add takes none."""
+    from exopipe.phase3.lib.masters import coadd as C
+    src = tmp_path / '50MHz-I-Taper-3571s-Robust-0.75-20241229_114918-image.fits'
+    h = _with_band(_img(SB50_OLD_REST, SB50_WSCLEAN))
+    h['BMAJ'], h['BMIN'], h['BPA'] = 0.5, 0.4, 10.0
+    fits.writeto(src, np.zeros((4, 4), np.float32), h)
+    own = pp.own_frequency(h, src)
+    assert {k: own[k] for k in BAND} == BAND and isinstance(own['NCHANUSE'], int)
+    inter = C.epoch_beam_header(_with_band(fits.Header(), FREQHI=52.0e6), str(src), 'I')        # over a template's
+    assert {k: inter[k] for k in BAND} == BAND and pp.carried_frequency(inter, 'x') == own
+    stamp = dict(scope='50MHz', stokes='I', start='2024-12-29T11:19:33', end='2024-12-29T12:19:14', inttime_s=3581.0, validate=False)
+    p = fits.Header()
+    pp.write_standard_header(p, freq=own, **stamp)
+    assert {k: p[k] for k in BAND} == BAND and pp.carried_frequency(p, 'x') == own
+    for freq in (None, {k: own[k] for k in ('RESTFRQ', 'CRVAL3', 'FREQSRC')}):  # a co-add; an image without the cards
+        p = _with_band(fits.Header())
+        pp.write_standard_header(p, freq=freq, **stamp)
+        assert not set(BAND) & set(p), freq
+    with pytest.raises(ValueError, match='or none'):
+        pp.write_standard_header(fits.Header(), freq={k: v for k, v in own.items() if k != 'FREQHI'}, **stamp)
+    for bad in ({'FREQHI': None}, {'FREQLO': 60.0e6}, {'FREQEFF': 50.0e6}, {'NCHANUSE': 0}, {'FREQHI': 54.9}, {'FREQLO': 'x'}):
+        with pytest.raises(pp.OwnFrequencyRefused, match='are not the band of an image'):
+            pp.own_frequency(_with_band(_img(SB50_OLD_REST, SB50_WSCLEAN), **bad), src)
+
+
 def test_band_edges_refused_before_writing(tmp_path):
     p = tmp_path / 'p.fits'
     fits.writeto(p, np.zeros((2, 2), np.float32))
@@ -168,7 +204,7 @@ def test_stale_work_frame_is_written_again(tmp_path):
     assert not DS._frame_current(str(p), other), 'a frame from another source must be rewritten'
 
 
-def _cell(tmp_path, freqsrc=False, weights_row=True, src=(SB50_OLD_REST, SB50_WSCLEAN), carried=None):
+def _cell(tmp_path, freqsrc=False, weights_row=True, src=(SB50_OLD_REST, SB50_WSCLEAN), carried=None, band=False):
     """A synthetic deep cell 10h_50MHz: one night's V residual (production-like: BEAMSRC epoch, HISTORY naming its own
     Phase-2 source, RESTFRQ, no FREQSRC), its own source under the night's Science dir, weights.csv, a master."""
     from astropy.wcs import WCS
@@ -178,7 +214,7 @@ def _cell(tmp_path, freqsrc=False, weights_row=True, src=(SB50_OLD_REST, SB50_WS
     sci = tmp_path / 'phase2' / '10h' / '2024-12-29' / 'Science_x'
     (sci / '50MHz' / 'V' / 'deep').mkdir(parents=True)
     name = '50MHz-V-Taper-3571s-Robust-0-20241229_114918-image.fits'
-    sh = _img(*src)
+    sh = _with_band(_img(*src)) if band else _img(*src)
     sh['BMAJ'], sh['BMIN'], sh['BPA'] = 0.5, 0.4, 10.0
     fits.writeto(sci / '50MHz' / 'V' / 'deep' / name, np.zeros((2, 2), np.float32), sh)
     with open(base / 'coadd_final' / 'weights.csv', 'w') as f:
@@ -221,6 +257,13 @@ def test_archive_frame_header_own_frequency(tmp_path, monkeypatch):
     base, hdr0, m, _ = _cell(tmp_path / 'b', freqsrc=True)            # v2's residual: its carried values
     h = _frame(DS, base, hdr0, m)
     assert (h['RESTFRQ'], h['CRVAL3'], h['FREQSRC']) == (52.4e6, 52.41e6, 'carried.fits')
+    assert not set(BAND) & set(h)
+    base, hdr0, m, _ = _cell(tmp_path / 'e', band=True)               # with the frequencies it has data at
+    h = _frame(DS, base, hdr0, m)
+    assert {k: h[k] for k in BAND} == BAND
+    base, hdr0, m, _ = _cell(tmp_path / 'f', freqsrc=True, carried={'RESTFRQ': 52.4e6, 'CRVAL3': 52.41e6, 'FREQSRC': 'c.fits', **BAND})
+    h = _frame(DS, base, hdr0, m)
+    assert {k: h[k] for k in BAND} == BAND
     base, hdr0, m, _ = _cell(tmp_path / 'c', weights_row=False)       # no weights.csv row for the night: refused
     with pytest.raises(pp.OwnFrequencyRefused, match='no Science dir'):
         _frame(DS, base, hdr0, m)

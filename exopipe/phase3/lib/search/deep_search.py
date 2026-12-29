@@ -1221,7 +1221,8 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
     except _CO.EpochHeaderRefusal as e:
         raise prod.OwnFrequencyRefused(str(e)) from None
     _RFREQ[(sp, cadence)] = prod.refuse_out_of_band(
-        {'RESTFRQ': float(f), 'CRVAL3': float(ax), 'FREQSRC': os.path.basename(src)}, scope)
+        {'RESTFRQ': float(f), 'CRVAL3': float(ax), 'FREQSRC': os.path.basename(src),
+         **prod.own_band(fits.getheader(src, memmap=False), what)}, scope)
     return _RFREQ[(sp, cadence)]
 
 

@@ -61,6 +61,7 @@ from astropy.io import fits
 from astropy.time import Time
 
 from exopipe.common import phase2_config as cfg
+from exopipe.common.xy_curve import BAND_CARDS
 
 # ---------------------------------------------------------------------
 # Vocabulary
@@ -528,8 +529,9 @@ def own_frequency(header, source):
     Returns the ``freq`` argument of write_standard_header: {'RESTFRQ': the image's RESTFRQ (RESTFREQ when it has no RESTFRQ;
     its frequency axis when it has neither card, as a WSClean image such as a Phase-1 snapshot frame), 'CRVAL3': its
     frequency axis (common.image_frequency.image_frequency_hz: the CRVAL of its FREQ axis, else its RESTFRQ), 'FREQSRC':
-    the image's file name}. Both values must lie in the correlator band. OwnFrequencyRefused otherwise (a card present
-    but not a frequency in the band included): no fallback to cfg's band center or to another file's value."""
+    the image's file name}, and the frequencies it has data at when it names them (own_band). Both values must lie in the
+    correlator band. OwnFrequencyRefused otherwise (a card present but not a frequency in the band included): no fallback to
+    cfg's band center or to another file's value."""
     from exopipe.common.image_frequency import FrequencyRefused, image_frequency_hz
     name = os.path.basename(str(source))
     try:
@@ -546,7 +548,33 @@ def own_frequency(header, source):
         raise OwnFrequencyRefused(
             f"{name}: {what} is not a frequency inside the correlator band; a product made from this night's image cannot "
             f"carry its own frequency - REFUSING (no cfg band center)")
-    return {'RESTFRQ': rest, 'CRVAL3': axis, 'FREQSRC': name}
+    return {'RESTFRQ': rest, 'CRVAL3': axis, 'FREQSRC': name, **own_band(header, name)}
+
+
+# The frequencies one night's image has data at (Phase 1's gate writes the four cards since 2026-12-29). They can differ from the
+# co-add's: 82 MHz has data at 82.34-86.84 MHz in new nights, at 82.34-84.92 MHz in the co-adds and in the nights before.
+_BAND_COMMENTS = dict(zip(BAND_CARDS, ("[Hz] the night's own image: lower edge of its data", "[Hz] the night's own image: upper edge of its data",
+                                       "[Hz] the night's own image: mean frequency of data", "the night's own image: channels with data")))
+
+
+def own_band(header, name):
+    """{card: value} of BAND_CARDS from the header of one night's image or of an intermediate made from it; {} when it has none
+    of them (an image older than the cards, a wideband). OwnFrequencyRefused when some are missing or they are no band."""
+    if not any(k in header for k in BAND_CARDS):
+        return {}
+    lo, hi, mean, n = (_hz(header, k) for k in BAND_CARDS)
+    if None in (lo, hi, mean, n) or not (cfg.FREQ_LO_HZ <= lo < mean < hi <= cfg.FREQ_HI_HZ and n >= 1):
+        raise OwnFrequencyRefused(f"{name}: {', '.join(f'{k} {header.get(k)!r}' for k in BAND_CARDS)} are not the band of an image - REFUSING")
+    return {'FREQLO': lo, 'FREQHI': hi, 'FREQEFF': mean, 'NCHANUSE': int(n)}
+
+
+def _write_band(hdr, freq):
+    """The band cards of ``freq`` onto ``hdr``; those that a template left there go."""
+    for k in BAND_CARDS:
+        if k in freq:
+            hdr[k] = (freq[k], _BAND_COMMENTS[k])
+        elif k in hdr:
+            del hdr[k]
 
 
 # The cards an intermediate product carries its night's own frequency in, for the product written from it later (the
@@ -555,10 +583,12 @@ CARRIED_FREQ_CARDS = ('RESTFRQ', 'FREQAXIS', 'FREQSRC')
 
 
 def carry_frequency(hdr, freq):
-    """Write own_frequency's ``freq`` onto an intermediate's header ``hdr`` (RESTFRQ, FREQAXIS, FREQSRC; no WCS card)."""
+    """Write own_frequency's ``freq`` onto an intermediate's header ``hdr`` (RESTFRQ, FREQAXIS, FREQSRC and the band cards it
+    has; no WCS card)."""
     hdr['RESTFRQ'] = (float(freq['RESTFRQ']), "[Hz] the night's own image RESTFRQ")
     hdr['FREQAXIS'] = (float(freq['CRVAL3']), "[Hz] the night's own image frequency axis")
     hdr['FREQSRC'] = (str(freq['FREQSRC']), 'image the frequency was read from')
+    _write_band(hdr, freq)
     return hdr
 
 
@@ -578,7 +608,7 @@ def carried_frequency(header, what):
             f"{what}: carries no own frequency (RESTFRQ {header.get('RESTFRQ')!r}, {axis_key} {header.get(axis_key)!r}, "
             f"FREQSRC {header.get('FREQSRC')!r}); written before single-night products carried their own frequency "
             f"(2026-12-11) - REFUSING; rebuild it")
-    return {'RESTFRQ': rest, 'CRVAL3': axis, 'FREQSRC': str(src)}
+    return {'RESTFRQ': rest, 'CRVAL3': axis, 'FREQSRC': str(src), **own_band(header, what)}
 
 
 def write_standard_header(target, *, scope, stokes,
@@ -637,7 +667,8 @@ def write_standard_header(target, *, scope, stokes,
         from ONE night's image: own_frequency(<that image's header>, <its
         path>) (or carried_frequency of an intermediate that carries it):
         RESTFRQ and CRVAL3 are that image's, FREQSRC names it (Gregg
-        2026-12-11). FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's
+        2026-12-11), and FREQLO, FREQHI, FREQEFF and NCHANUSE say where
+        it has data, if it carries them. FREQ_MIN, FREQ_MAX, CDELT3 and BANDWDTH stay cfg's
         exact band edges either way. Both values must lie between the
         scope's own edges (FREQ_MIN..FREQ_MAX): OwnFrequencyRefused, before
         anything is written, otherwise (a wrong subband's image).
@@ -654,9 +685,9 @@ def write_standard_header(target, *, scope, stokes,
         raise ValueError(f"write_standard_header: {clash} in extra - the frequency goes in freq= "
                          f"(own_frequency / carried_frequency), so it is recorded with its source")
     if freq is not None:
-        if set(freq) != {'RESTFRQ', 'CRVAL3', 'FREQSRC'}:
+        if set(freq) not in ({'RESTFRQ', 'CRVAL3', 'FREQSRC'}, {'RESTFRQ', 'CRVAL3', 'FREQSRC', *BAND_CARDS}):
             raise ValueError(f"write_standard_header: freq must be own_frequency()'s or carried_frequency()'s "
-                             f"(RESTFRQ, CRVAL3, FREQSRC), not {sorted(freq)}")
+                             f"(RESTFRQ, CRVAL3, FREQSRC, and all of {', '.join(BAND_CARDS)} or none), not {sorted(freq)}")
         refuse_out_of_band(freq, scope)
     path = None
     if isinstance(target, fits.Header):
@@ -706,6 +737,7 @@ def write_standard_header(target, *, scope, stokes,
             hdr['FREQSRC'] = (str(freq['FREQSRC']), 'image the frequency was read from')
         elif 'FREQSRC' in hdr:
             del hdr['FREQSRC']            # a template's: this product carries cfg's band center
+        _write_band(hdr, freq or {})      # and of its data, or nothing: a template's go
         if 'FREQAXIS' in hdr:
             del hdr['FREQAXIS']           # an intermediate's (carry_frequency): the product's axis is CRVAL3
 
