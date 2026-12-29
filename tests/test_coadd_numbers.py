@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Tests of the co-add version with one number per LST hour and band (R-GREGG-20261229-FLUX-SCALE-AND-PRIMARY-BEAM-REDESIGN-
+APPROVED): data-free, small images in a temporary directory, under a minute.
+
+    /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 tests/test_coadd_numbers.py
+
+T1 tables: a repeated hour and band, a value that is not usable, two versions, no version and a draft refuse.
+T2 subbands: Stokes I x number in every pixel; V - L x I in the listed subband only, the others x number; the cards.
+T3 a wideband is the weighted mean of its new members, also on two grids; its number is measured; its own dewarp cards go.
+T4 the content test refuses a changed pixel, a member that was not used, and a leakage map in the wrong subband.
+T5 the maker refuses an input with a number, an existing cell, a missing member, the installed root as output; a refused cell
+   never gets the name coadd_final.
+T6 a file of the new version is refused by code that asks for the installed FLUXVER; pixel_factor contains the number.
+"""
+import os
+import shutil
+import sys
+import tempfile
+
+import numpy as np
+from astropy.io import fits
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from exopipe.common import phase2_config as cfg                                    # noqa: E402
+from exopipe.phase3.core.products import write_standard_header                     # noqa: E402
+from exopipe.phase3.lib.masters import coadd_numbers as C, flux_correction as FC   # noqa: E402
+from exopipe.phase3.lib.masters import membership, pb_apply as PB                  # noqa: E402
+
+TMP = tempfile.mkdtemp(prefix='coadd_numbers_')
+SRC, LST = f'{TMP}/src', '09h'
+NUM = {b: 0.8 + 0.02 * k for k, b in enumerate(cfg.ALL_SUBBANDS)}
+LEAK = (2, 0.9, [0.02, 0.01, -0.03, 0.02, 0.0, -0.01])
+FAILED = []
+
+
+def check(name, ok, note=''):
+    print(('PASS ' if ok else 'FAIL ') + name + (f'  {note}' if note else ''))
+    if not ok:
+        FAILED.append(name)
+
+
+def refuses(fn, word=''):
+    try:
+        fn()
+    except RuntimeError as e:
+        return word in str(e)
+    return False
+
+
+def sky(n, cd, seed, bright):
+    """A SIN image of 70 Gaussians at fixed places in the sky; NaN outside it."""
+    y, x = np.mgrid[:n, :n]
+    l, m = (x - n // 2) * np.radians(cd), (y - n // 2) * np.radians(cd)
+    pos = np.random.RandomState(1).uniform(-0.6, 0.6, (70, 2))
+    d = np.random.RandomState(seed).normal(0, 0.05, (n, n))
+    for a, b in pos:
+        d += bright * np.exp(-((l - a) ** 2 + (m - b) ** 2) / 2 / 0.02 ** 2)
+    d[np.hypot(l, m) > 1] = np.nan
+    return d
+
+
+def cell(scope, n, cd, level, extra=None, root=SRC):
+    folder = f'{root}/{LST}_{scope}/{C.DONE}'
+    os.makedirs(folder)
+    for k, v in enumerate(C.I_IMAGES + (C.V_IMAGE,)):
+        d = sky(n, cd, hash_(scope) + k, level * (0.02 if v == C.V_IMAGE else 40.0))
+        h = fits.Header()
+        for i, (t, c0) in enumerate((('RA---SIN', 142.5), ('DEC--SIN', 37.2158)), 1):
+            h[f'CTYPE{i}'], h[f'CRVAL{i}'], h[f'CRPIX{i}'], h[f'CDELT{i}'], h[f'CUNIT{i}'] = t, c0, n // 2 + 1, (-cd, cd)[i - 1], 'deg'
+        h['BMAJ'], h['BMIN'], h['BPA'], h['BUNIT'] = 0.5, 0.4, 10.0, 'JY/BEAM'
+        path = f'{folder}/{v}_{scope}.fits'
+        fits.writeto(path, d.astype(np.float32), h)
+        write_standard_header(path, scope=scope, stokes=v[0], start='2024-12-18T11:02:50', end='2025-04-21T03:55:14', time_basis='coadd-span',
+                              thermnoi=0.05, imgrms=0.05, extra={'FLUXVER': membership.REQUIRED_FLUXVER, 'SHSCALE': 0.99, 'FLUXCORR': 1.03,
+                                                                 'FLUXBAKE': True, **(extra or {})})
+
+
+def hash_(scope):
+    return 10 * (list(cfg.ALL_SUBBANDS) + list(C.BANDS) + ['Full']).index(scope)
+
+
+def table(name, rows):
+    path = f'{TMP}/{name}'
+    with open(path, 'w') as f:
+        f.write('\n'.join(rows) + '\n')
+    return path
+
+
+def numbers_table(name='n.csv', version='v-test', drop=(), more=()):
+    return table(name, ['lst,band,number,number_err,version'] + [f'{LST},{b},{NUM[b]},0.01,{version}' for b in NUM if b not in drop] + list(more))
+
+
+def leak_table(name='l.csv', version='l-test', bands=('32MHz',), coef=LEAK[2]):
+    return table(name, ['band,degree,rmax,coefficients,version'] + [f"{b},2,0.9,{' '.join(map(str, coef))},{version}" for b in bands])
+
+
+def make(dst, *scopes, numbers=None, leakage=None, src=SRC, more=()):
+    return C.main([src, dst, LST, '--numbers', numbers or numbers_table(), '--leakage', leakage or leak_table(), '--work', f'{TMP}/work', *more,
+                   '--scopes', *scopes])
+
+
+def pix(root, scope, v):
+    p = f'{root}/{LST}_{scope}/{C.DONE}/{v}_{scope}.fits'
+    return fits.getheader(p), fits.getdata(p).astype(np.float64)
+
+
+def main():
+    weights = {b: 1.0 + 0.3 * k for k, b in enumerate(cfg.ALL_SUBBANDS)}
+    PB.subband_weights = lambda *a, **k: (dict(weights), [], [])
+    PB.constituent_dates = lambda path: ['2024-12-18']
+    grid = {'Red': (201, 0.55), 'Green': (241, 0.46), 'Blue': (301, 0.37)}
+    for band, (n, cd) in grid.items():
+        for s in cfg.SUBBAND_BANDS[band]:
+            cell(s, n, cd, 1.0)
+        cell(band, n, cd, 0.97, {'MDWARP': True, 'MDWNANC': 800} if band == 'Red' else None)
+    cell('Full', *grid['Blue'], 1.0)
+
+    ok = numbers_table()
+    check('T1 a table is read', C.read_numbers(ok)[0][(LST, '50MHz')] == (NUM['50MHz'], 0.01))
+    check('T1 repeated', refuses(lambda: C.read_numbers(numbers_table('a.csv', more=[f'{LST},50MHz,1,0.01,v-test'])), 'REFUSING'))
+    check('T1 not finite', refuses(lambda: C.read_numbers(numbers_table('b.csv', drop=['50MHz'], more=[f'{LST},50MHz,nan,0.01,v-test'])), 'REFUSING'))
+    check('T1 two versions', refuses(lambda: C.read_numbers(numbers_table('c.csv', drop=['50MHz'], more=[f'{LST},50MHz,1,0.01,v-2'])), '2 versions'))
+    check('T1 no version', refuses(lambda: C.read_numbers(numbers_table('d.csv', version='')), 'none named'))
+    draft = numbers_table('e.csv', version='v1-Draft')
+    check('T1 draft', refuses(lambda: C.read_numbers(draft), 'draft') and C.read_numbers(draft, True)[1] == 'v1-Draft')
+    check('T1 leakage: draft, wrong count, not finite',
+          refuses(lambda: C.read_leakage(leak_table('f.csv', version='draft-1')), 'draft') and refuses(lambda: C.read_leakage(leak_table('g.csv', coef=[1, 2])))
+          and refuses(lambda: C.read_leakage(leak_table('h.csv', coef=[np.nan] * 6))))
+
+    dst = f'{TMP}/dst'
+    make(dst, *cfg.ALL_SUBBANDS)
+    for v in C.I_IMAGES:
+        check(f'T2 {v} x number', all(np.allclose(pix(dst, s, v)[1], pix(SRC, s, v)[1] * NUM[s], rtol=2e-7, atol=0, equal_nan=True) for s in cfg.ALL_SUBBANDS))
+    (h, a), (_, i), (g, b) = pix(SRC, '32MHz', C.V_IMAGE), pix(SRC, '32MHz', C.V_PARENT), pix(dst, '32MHz', C.V_IMAGE)
+    n, cd = a.shape[0], abs(h['CDELT1'])
+    y, x = np.mgrid[:n, :n]
+    l, m = -(x - n // 2) * np.radians(cd), (y - n // 2) * np.radians(cd)
+    r = np.hypot(l, m)
+    c = LEAK[2]
+    L = C.leakage_map(h, a.shape, *LEAK)
+    check('T2 the leakage map is not zero and is its constant term at the center', abs(L[n // 2, n // 2] - c[0]) < 1e-12 and np.nanmax(np.abs(L[r < 0.9])) > 0.02)
+    check('T2 V at 32 MHz = (V - L x I) x number', np.allclose(b, (a - L * i) * NUM['32MHz'], atol=1e-6, equal_nan=True) and g['LEAKVER'] == 'l-test')
+    check('T2 V elsewhere x number', all(np.allclose(pix(dst, s, C.V_IMAGE)[1], pix(SRC, s, C.V_IMAGE)[1] * NUM[s], rtol=2e-7, atol=0, equal_nan=True)
+                                         and 'LEAKVER' not in pix(dst, s, C.V_IMAGE)[0] for s in cfg.ALL_SUBBANDS if s != '32MHz'))
+    h = pix(dst, '50MHz', 'I_deep_Taper_R075')[0]
+    check('T2 cards', h[C.CARD] == round(NUM['50MHz'], 6) and h[C.CARD_VER] == 'v-test' and abs(h['THERMNOI'] - 0.05 * NUM['50MHz']) < 1e-6
+          and abs(h['IMGRMS'] - 0.05 * NUM['50MHz']) < 1e-6 and h['SHSCALE'] == 0.99 and h['FLUXCORR'] == 1.03)
+
+    make(dst, *C.BANDS)
+    for band in C.BANDS:
+        w = np.array([weights[s] for s in cfg.SUBBAND_BANDS[band]])
+        ok = all(np.allclose(pix(dst, band, v)[1], sum(q * pix(dst, s, v)[1] for q, s in zip(w / w.sum(), cfg.SUBBAND_BANDS[band])), atol=2e-5, equal_nan=True)
+                 for v in C.I_IMAGES + (C.V_IMAGE,))
+        want = float(np.sum(w * [NUM[s] for s in cfg.SUBBAND_BANDS[band]]) / w.sum() / 0.97)
+        check(f'T3 {band} = weighted mean of its members; number measured', ok and abs(pix(dst, band, C.V_IMAGE)[0][C.CARD] / want - 1) < 0.005,
+              f'{pix(dst, band, C.V_IMAGE)[0][C.CARD]} against {want:.4f}')
+    check('T3 dewarp cards of its own gone', not [k for k in pix(dst, 'Red', 'I_deep_Taper_R0')[0] if k.startswith('MDW')])
+    make(dst, 'Full')
+    w = {b: sum(weights[s] for s in cfg.SUBBAND_BANDS[b]) for b in C.BANDS}
+    want = sum(w[b] * np.sum([weights[s] * NUM[s] for s in cfg.SUBBAND_BANDS[b]]) / w[b] for b in C.BANDS) / sum(w.values())
+    check('T3 Full on two other grids; level', abs(pix(dst, 'Full', 'I_deep_Taper_R0')[0][C.CARD] / want - 1) < 0.02)
+
+    num, leak = C.read_numbers(numbers_table())[0], C.read_leakage(leak_table())[0]
+
+    def changed(scope, fn, lk=leak, nm=num):
+        """The content test on a copy of a cell, under the unchecked name, after fn changed it."""
+        t = f'{TMP}/t'
+        shutil.rmtree(t, ignore_errors=True)
+        shutil.copytree(dst, t)
+        os.rename(f'{t}/{LST}_{scope}/{C.DONE}', f'{t}/{LST}_{scope}/{C.NEW}')
+        fn(t)
+        return lambda: C.content_test(SRC, t, LST, scope, nm, lk)
+
+    def poke(path, value):
+        def fn(t):
+            with fits.open(f'{t}/{path}', mode='update', memmap=False) as f:
+                f[0].data[120, 110] = value
+        return fn
+    clean = lambda t: None
+    check('T4 passes as written', all(changed(s, clean)() for s in ('50MHz', '32MHz', 'Red', 'Full')))
+    for s in ('50MHz', 'Green', 'Full'):
+        check(f'T4 one changed pixel, {s}', refuses(changed(s, poke(f'{LST}_{s}/{C.NEW}/I_deep_NoTaper_R0_{s}.fits', 9.0)), 'differ'))
+    check('T4 one pixel blank', refuses(changed('Green', poke(f'{LST}_Green/{C.NEW}/I_deep_NoTaper_R0_Green.fits', np.nan)), 'NaN'))
+    check('T4 a member that is not the one used', refuses(changed('Green', poke(f'{LST}_50MHz/{C.DONE}/I_deep_Taper_R0_50MHz.fits', 90.0)), 'differ'))
+    check('T4 leakage map of another subband', refuses(changed('36MHz', clean, {'36MHz': LEAK}), 'differ') and refuses(changed('32MHz', clean, {}), 'differ'))
+    check('T4 another number', refuses(changed('50MHz', clean, leak, {**num, (LST, '50MHz'): (1.0, 0.01)}), 'differ'))
+
+    check('T5 the cell exists', refuses(lambda: make(dst, '50MHz'), 'overwrite'))
+    check('T5 output = installed root', refuses(lambda: make(SRC, '50MHz'), 'root of its own') and refuses(lambda: make(f'{SRC}/new', '50MHz'), 'root of its own'))
+    check('T5 an input that has the number', refuses(lambda: make(f'{TMP}/twice', '50MHz', src=dst), 'REFUSING'))
+    check('T5 a missing member', refuses(lambda: make(f'{TMP}/lonely', 'Red'), 'members missing'))
+    check('T5 a missing number', refuses(lambda: make(f'{TMP}/x', '50MHz', numbers=numbers_table('m.csv', drop=['18MHz'])), 'no number'))
+    check('T5 a draft', refuses(lambda: make(f'{TMP}/x', '50MHz', numbers=draft), 'draft'))
+    real, C.content_test = C.content_test, lambda *a: (_ for _ in ()).throw(RuntimeError('refused here'))
+    check('T5 a refused cell has no coadd_final', refuses(lambda: make(f'{TMP}/bad', '50MHz'), 'refused here')
+          and os.listdir(f'{TMP}/bad/{LST}_50MHz') == [C.NEW])
+    C.content_test = real
+
+    h = pix(dst, '50MHz', C.V_PARENT)[0]
+    check('T6 FLUXVER is not the installed one', not str(h['FLUXVER']).startswith(membership.REQUIRED_FLUXVER) and str(h['FLUXVER']).startswith(C.FLUX_VERSION))
+    check('T6 pixel_factor', abs(FC.pixel_factor(h) / (0.99 * 1.03 * NUM['50MHz']) - 1) < 1e-5)
+    print(f'{len(FAILED)} failed' + (f': {FAILED}' if FAILED else ''))
+    shutil.rmtree(TMP)
+    return 1 if FAILED else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
