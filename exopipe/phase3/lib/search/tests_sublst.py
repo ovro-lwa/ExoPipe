@@ -16,7 +16,7 @@ Classes registered here:
                          every unit complete by its own ledgers, every census link with a fate, the before-manifests whole.
   switch_promotion       the switch's promotion.json: every unit promoted and quarantined, records copied unchanged, the
                          read-back clean, no old-generation link into a promoted cell.
-  switch_promotion_audit the switch's audit.json: the quarantine and the night copies read back equal.
+  switch_promotion_audit the switch's audit.json: the promoted cells, the quarantine and the night copies read back equal.
 """
 import csv
 import json
@@ -195,9 +195,11 @@ def switch_promoted(path, **ctx):
     search kept no detection (sublst_switch.catalog_state, against the quarantined cell); the promoted record in production
     is byte for byte the research record (sha256 and modification time as in the record manifest) and still names the
     research cell it published
-    (published.dir never respelled); the read-back of the promoted cells found no mismatch; the census after the moves
-    has no link from outside a promoted cell into it and none into the research root; every night directory set aside is
-    at its new place only. Value: the number of promoted units."""
+    (published.dir never respelled); the summary says that the read-back of the moved files is owed by promote-audit (this
+    test claims nothing about their contents); the census after the moves has no link from outside a promoted cell into it
+    and none into the research root; every night directory set aside is at its new place only. Value: the number of
+    promoted units."""
+    from exopipe.phase3.lib.search import sublst_switch
     with open(path) as f:
         summ = json.load(f)
     lay = summ['layout']
@@ -240,9 +242,8 @@ def switch_promoted(path, **ctx):
         cell = r['record'].split('_', 1)[1][:-len('.json')]
         if pub != os.path.join(lay['R'], cell):
             probs.append(f'{dst}: published.dir {pub!r}, not the research cell')
-    rr = _csv_rows(os.path.join(Q, 'reread.csv'))
-    if len(rr) != n or any(int(x['mismatches']) for x in rr):
-        probs.append(f'reread: {len(rr)} cells, {sum(int(x["mismatches"]) > 0 for x in rr)} with mismatches')
+    if summ.get('reread') != sublst_switch.REREAD_OWED:
+        probs.append(f'reread: {summ.get("reread")!r}, not {sublst_switch.REREAD_OWED!r}: the promotion reads no moved file again')
     for x in _csv_rows(os.path.join(Q, 'census_after.csv')):
         if x['into'].startswith('rcell:') or (x['into'].startswith('cell:') and x['own'] != x['into']):
             probs.append(f'census after: {x["link"]} -> {x["resolved"]}')
@@ -251,18 +252,25 @@ def switch_promoted(path, **ctx):
             probs.append(f'night set aside: {a["path_before"]} still there or {a["path_after"]} missing')
     if probs:
         return False, n, '; '.join(probs[:6]) + (f' (+{len(probs) - 6} more)' if len(probs) > 6 else '')
-    return True, n, (f'{n} units promoted; {sum(int(x["files"]) for x in rr)} files read back equal; '
-                     f'{len(_csv_rows(os.path.join(Q, "manifest_links.csv")))} links re-pointed')
+    return True, n, (f'{n} units promoted; {len(_csv_rows(os.path.join(Q, "manifest_links.csv")))} links re-pointed; the contents '
+                     f'of the moved files NOT read again: {sublst_switch.REREAD_OWED}')
 
 
 @content_test('switch_promotion_audit')
-def switch_quarantine_read_back(path, **ctx):
-    """audit.json of `--stages promote-audit`: every quarantined file, catalogue file and night copy read back equal to the
-    md5 recorded before it moved (rows > 0, no mismatch). Value: the number of mismatches."""
+def switch_read_back(path, **ctx):
+    """audit.json of `--stages promote-audit`: every file of the promoted cells, the quarantined cells and the catalogue
+    directories and every night copy read back equal to the md5 recorded before it moved, no entry without its manifest row
+    (rows > 0, no mismatch, every unit of the switch among the promoted cells), of the promotion.json that stands there now
+    (its sha256). Value: the number of mismatches."""
     with open(path) as f:
         a = json.load(f)
     if not a.get('finished') or not a.get('rows'):
         return False, None, 'no finished time or no rows read'
+    if not os.path.exists(a.get('promotion') or '') or _sha256(a['promotion']) != a.get('promotion_sha256'):
+        return False, None, f'{a.get("promotion")}: gone or not the promotion this audit read'
+    if not a.get('cells') or a.get('promoted_cells') != a['cells']:
+        return False, None, f'{a.get("promoted_cells")} promoted cells read, the promotion has {a.get("cells")}'
     if a.get('n_bad'):
         return False, a['n_bad'], f'{a["n_bad"]} mismatch(es), e.g. {a.get("bad", [])[:3]}'
-    return True, 0, f'{a["rows"]} quarantined entries ({a["files"]} files) and {a["night_copies"]} night copies read back equal'
+    return True, 0, (f'{a["rows"]} entries ({a["files"]} files, {a["promoted_files"]} of them in {a["promoted_cells"]} promoted '
+                     f'cells) and {a["night_copies"]} night copies read back equal')

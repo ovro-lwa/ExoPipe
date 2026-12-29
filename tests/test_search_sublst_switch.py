@@ -7,6 +7,10 @@ catalogue directories carry no LST suffix, and 23h, with the self-contained and 
                   catalogue directories' links and the night links re-pointed or replaced by verified copies (one copy,
                   hard links for the next nights), 12-09 set aside, the per-hour records moved and the research records
                   copied with their times, the census after the moves clean, every content test passed
+  the audit       a changed byte, an entry more or less, a re-pointed link of a promoted cell; an audit of another promotion.json
+  between         a change in a tree between the full check and its move: not moved
+  after the plan  a changed file of a production cell refuses before the first change; new times alone are read again
+  listings        one listing with the stat per tree and run, one fingerprint per input, the listing by name complete
   resume          a promotion stopped after the first cell's quarantine finishes on a second run, one manifest row per move
   every write     a promotion stopped before, in or after any one write of a manifest: the second run leaves every moved
                   entry, re-pointed link, copied night link and quarantined record with exactly one row, and the audit passes
@@ -369,13 +373,15 @@ def test_end_to_end():
             src, dst = os.path.join(lay['RREC'], f'sublst-B_{c}.json'), os.path.join(lay['PREC'], f'sublst-B_{c}.json')
             assert open(src).read() == open(dst).read() and os.stat(src).st_mtime_ns == os.stat(dst).st_mtime_ns
             assert json.load(open(dst))['meta']['published']['dir'] == os.path.join(lay['R'], c)
-        rr = list(csv.DictReader(open(os.path.join(Q, 'reread.csv'))))
-        assert len(rr) == 4 and all(r['mismatches'] == '0' for r in rr)
+        # the promotion says plainly that it read no moved file again
+        pj = os.path.join(Q, SW.SUMMARY)
+        summ = json.load(open(pj))
+        assert summ['reread'] == 'owed by promote-audit' and not os.path.exists(os.path.join(Q, 'reread.csv')), summ
         tests = [json.loads(x) for x in open(os.path.join(Q, SW.TESTS))]
         assert tests and all(t['passed'] for t in tests)
+        assert 'NOT read again: owed by promote-audit' in tests[-1]['detail'], tests[-1]
         # a promoted cell without its catalog passes the promotion's content test only as a zero result by its own ledgers
         from exopipe.phase3.lib.search import tests_sublst as TL
-        pj = os.path.join(Q, SW.SUMMARY)
         assert TL.switch_promoted(pj, cells=4)[0] is True and not os.path.exists(os.path.join(
             lay['P'], ZERO_CELL, 'transients', 'Run_SLST23B', 'master_catalog.csv'))
         mc = os.path.join(lay['P'], f'19h_{BAND}_V', 'transients', 'Run_SLST19B', 'master_catalog.csv')
@@ -384,9 +390,15 @@ def test_end_to_end():
         assert ok is False and f'19h_{BAND}_V: no master_catalog.csv, not a zero result' in why, why
         os.rename(mc + '.gone', mc)
         assert TL.switch_promoted(pj, cells=4)[0] is True
-        # the audit reads the quarantine back
+        # the audit reads the promoted cells and the quarantine back, and names the promotion it read
         run, ua = _run(SW.STAGE_AUDIT, os.path.join(W.d, 'scratch', 'audit'))
         assert ua.status == 'done' and all(t['passed'] for t in ua.tests), (ua.status, ua.reason, ua.tests)
+        aj = json.load(open(os.path.join(W.d, 'scratch', 'audit', SW.AUDIT)))
+        assert aj['promotion_sha256'] == SW.sha256_file(pj) and aj['promoted_cells'] == 4 and aj['n_bad'] == 0, aj
+        rr = SW.read_csv(os.path.join(W.d, 'scratch', 'audit', 'reread.csv'))
+        assert sorted(r['side'] for r in rr) == ['promoted'] * 4 + ['quarantined'] * 10 and all(r['mismatches'] == '0' for r in rr)
+        man = SW.read_csv(os.path.join(Q, 'manifest_cells.csv')) + SW.read_csv(os.path.join(Q, 'manifest_catalog.csv'))
+        assert aj['files'] == sum(r['how'] in ('read', 'carried') for r in man) == sum(int(r['files']) for r in rr) > 0, aj
         # a changed quarantined file fails the audit
         _w(os.path.join(lay['Q'], f'19h_{BAND}_I', 'v110_out', 'profile.csv'), 'changed')
         run, ub = _run(SW.STAGE_AUDIT, os.path.join(W.d, 'scratch', 'audit2'))
@@ -396,6 +408,200 @@ def test_end_to_end():
         assert u2.status == 'done', (u2.status, u2.reason)
         assert len(list(csv.DictReader(open(os.path.join(Q, 'manifest_cells.csv'))))) == len(
             [r for r in csv.DictReader(open(os.path.join(Q, 'manifest_cells.csv')))])
+
+
+def _audit(W, name):
+    run, u = _run(SW.STAGE_AUDIT, os.path.join(W.d, 'scratch', name))
+    return u, ' '.join(t['detail'] for t in u.tests if not t['passed'])
+
+
+def test_the_audit_catches_a_change_in_a_promoted_cell():
+    """A promoted file with one changed byte (same size, its times set back), a file or link more, a file less, a link
+    re-pointed: each fails the audit. An audit of another promotion.json fails its content test; a changed manifest refuses."""
+    with World('audit_promoted') as W:
+        lay = W.build()
+        run, u = _promote(W, _plan(W))
+        assert u.status == 'done', (u.status, u.reason)
+        c = os.path.join(lay['P'], f'23h_{BAND}_I')
+        f, ln = os.path.join(c, 'v110_out', 'profile.csv'), os.path.join(c, 'cur.png')
+        st, old = os.stat(f), open(f).read()
+        with open(f, 'r+') as h:
+            h.write('N')
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        assert os.stat(f).st_size == st.st_size and os.stat(f).st_mtime_ns == st.st_mtime_ns
+        u, why = _audit(W, 'a1')
+        assert f'{f}: md5' in why and u.tests, (u.status, why)
+        _w(f, old)
+        u, why = _audit(W, 'a2')
+        assert u.status == 'done' and not why, (u.status, why)
+        more = _w(os.path.join(c, 'more.csv'))
+        u, why = _audit(W, 'a3')
+        assert f'{more}: promoted without a manifest row' in why, why
+        os.unlink(more)
+        os.rename(f, f + '.gone')
+        u, why = _audit(W, 'a4')
+        assert f'{f}: missing' in why, why
+        os.rename(f + '.gone', f)
+        os.unlink(ln)
+        os.symlink('v110_out/profile.csv', ln)
+        u, why = _audit(W, 'a5')
+        assert f'{ln}: a link to v110_out/profile.csv, recorded v110_out/cut.png' in why, why
+        os.unlink(ln)
+        os.symlink('v110_out/cut.png', ln)
+        u, why = _audit(W, 'a6')
+        assert u.status == 'done' and not why, (u.status, why)
+        # the audit is of one promotion.json: when that changes, its content test fails
+        from exopipe.phase3.lib.search import tests_sublst as TL
+        aj, pj = os.path.join(W.d, 'scratch', 'a6', SW.AUDIT), os.path.join(lay['QRUN'], SW.SUMMARY)
+        assert TL.switch_read_back(aj)[0] is True
+        keep = open(pj).read()
+        _w(pj, keep + ' ')
+        ok, _n, why = TL.switch_read_back(aj)
+        assert ok is False and 'not the promotion this audit read' in why, why
+        _w(pj, keep)
+        with open(os.path.join(lay['QRUN'], 'manifest_cells.csv'), 'a') as h:
+            h.write('x\n')
+        run, u = _run(SW.STAGE_AUDIT, os.path.join(W.d, 'scratch', 'a7'))
+        assert u.status == 'refused' and 'manifest_cells.csv' in u.reason, (u.status, u.reason)
+
+
+def _changed_before_the_move(W, plan, what, change):
+    """A promotion in which ``change()`` runs right before the first _move_tree-to-be of ``what`` (after the full check, before the
+    names are listed again); returns its unit."""
+    real, hit = SW._rows_at_move, []
+
+    def f(root, *a, **k):
+        if root == what and not hit:
+            hit.append(root)
+            change()
+        return real(root, *a, **k)
+    SW._rows_at_move = f
+    try:
+        run, u = _promote(W, plan)
+    finally:
+        SW._rows_at_move = real
+    assert hit, what
+    return u
+
+
+def test_a_change_between_the_full_check_and_the_move():
+    """A file added, removed, a link re-pointed or a file turned into a link in a tree between the full check and its move: the
+    tree is not moved; with the change undone, the next run finishes."""
+    lay = None
+
+    def add(p):
+        return (lambda: _w(os.path.join(p, 'added.csv'))), (lambda: os.unlink(os.path.join(p, 'added.csv')))
+
+    def gone(p):
+        f = os.path.join(p, 'v110_out', 'profile.csv')
+        return (lambda: os.rename(f, os.path.join(W.d, 'kept'))), (lambda: os.rename(os.path.join(W.d, 'kept'), f))
+
+    def link(p, tgt):
+        def put(t):
+            os.unlink(os.path.join(p, 'cur.png'))
+            os.symlink(t, os.path.join(p, 'cur.png'))
+        return (lambda: put(tgt)), (lambda: put('v110_out/cut.png'))
+
+    def kind(p):
+        f = os.path.join(p, 'v110_out', 'profile.csv')
+
+        def turn():
+            os.rename(f, os.path.join(W.d, 'kept'))
+            os.symlink('cut.png', f)
+        return turn, (lambda: os.replace(os.path.join(W.d, 'kept'), f))
+    cases = [('R', f'19h_{BAND}_I', add, 'added.csv: new since the plan'),
+             ('P', f'23h_{BAND}_V', add, 'added.csv: new since the plan'),
+             ('R', f'23h_{BAND}_I', gone, 'profile.csv: gone since the plan'),
+             ('P', f'19h_{BAND}_V', lambda p: link(p, 'v110_out/profile.csv'), "cur.png: target 'v110_out/profile.csv'"),
+             ('R', f'19h_{BAND}_V', lambda p: link(p, '/elsewhere'), "cur.png: target '/elsewhere'"),
+             ('P', f'19h_{BAND}_I', kind, "profile.csv: kind 'link'")]
+    for k, (side, c, make, text) in enumerate(cases):
+        with World(f'between_{k}') as W:
+            lay = W.build()
+            root = os.path.join(lay[side], c)
+            do, undo = make(root)
+            plan = _plan(W)
+            u = _changed_before_the_move(W, plan, root, do)
+            assert u.status == 'refused' and 'changed between this run\'s full check and its move' in u.reason and text in u.reason, \
+                (k, u.status, u.reason)
+            assert os.path.isdir(root) and SW.cell_states(lay)[0][c] == {'P': 'initial', 'R': 'quarantined'}[side], (k, root)
+            assert not os.path.exists(os.path.join(lay['QRUN'], SW.SUMMARY))
+            undo()
+            _resumed(W, lay)
+            u, why = _audit(W, 'audit')
+            assert u.status == 'done' and not why, (k, why)
+
+
+def test_a_file_changed_after_the_plan():
+    """A file of a production cell with other bytes, the same size and a new time refuses before the first change; with the old
+    bytes and a new time it is read again and the promotion goes on, its row marked 'read'."""
+    with World('changed_after') as W:
+        lay = W.build()
+        plan = _plan(W)
+        f = os.path.join(lay['P'], f'23h_{BAND}_I', 'v110_out', 'profile.csv')
+        old = open(f).read()
+        _w(f, 'X' + old[1:])
+        run, u = _promote(W, plan)
+        assert u.status == 'refused' and 'profile.csv: md5' in u.reason, (u.status, u.reason)
+        assert sorted(SW.cell_states(lay)[0].values()) == ['initial'] * 4 and os.path.isdir(os.path.join(W.cat, 'catalog_B'))
+        assert os.path.islink(os.path.join(SW.night_dir('23h', '2026-12-08'), 'search.log'))
+        _w(f, old)
+        _resumed(W, lay)
+        how = {r['path_before']: r['how'] for r in SW.read_csv(os.path.join(lay['QRUN'], 'manifest_cells.csv'))}
+        assert how[f] == 'read' and sum(v == 'read' for v in how.values()) == 1, [k for k, v in how.items() if v == 'read']
+
+
+def test_listings():
+    """One full check with the stat per tree and run; the census and the check at the move ask for names only; each recorded input is
+    fingerprinted once per run; manifest_links.csv is read three times (twice at the start, once after the moves), not per tree."""
+    with World('listings') as W:
+        lay = W.build()
+        plan = _plan(W)
+        stat, reads, prints = [], [], []
+        walk, rd, fp = SW.walk, SW.read_csv, record.fingerprint
+
+        def w(root, stat_=True, **k):
+            st = k.get('stat', stat_)
+            if st:
+                stat.append(root)
+            return walk(root, stat=st)
+
+        def f(p, *a, **k):
+            prints.append(p)
+            return fp(p, *a, **k)
+        with _patch((SW, 'walk', w), (SW, 'read_csv', lambda p: reads.append(os.path.basename(p)) or rd(p)),
+                    (record, 'fingerprint', f)):
+            run, u = _promote(W, plan)
+        assert u.status == 'done', (u.status, u.reason)
+        want = [os.path.join(lay[k], c) for k in ('P', 'R') for c in SW.cells()] + [o for o, _n in SW.cat_dirs(lay)]
+        night = [o for o, _n in SW.aside_dirs(lay)]
+        assert sorted(stat) == sorted(want + night), (sorted(stat), want)
+        assert reads.count('manifest_links.csv') <= 3, reads
+        ins = [p for p in prints if '/tenmin_root_x2/' in p]
+        assert len(ins) == len(set(ins)) > 0, (len(ins), len(set(ins)))
+        # the listing by name finds what the full listing finds, with any number of threads
+        for n in (1, 6):
+            a = [(r, x[0], x[3]) for r in (W.fp, W.tr, lay['Q']) for x in walk(r) if x[1] == 'link']
+            assert SW.links_under([W.fp, W.tr, lay['Q']], n) == a and a, n
+        assert [x[:2] + x[3:] for x in walk(W.tr)] == [x[:2] + x[3:] for x in walk(W.tr, stat=False)]
+        assert all(x[2] is None for x in walk(W.tr, stat=False))
+    # the first failure of parallel work is raised and what has not started is not started
+    ran = []
+
+    def one(k):
+        ran.append(k)
+        if k == 0:
+            raise Refusal('the first')
+        time.sleep(0.02)
+    _refused(lambda: SW.in_parallel(one, range(200), 2), 'the first')
+    assert len(ran) < 50, len(ran)
+    assert SW.in_parallel(lambda k: k * k, range(50), 6) == [k * k for k in range(50)]
+    # a root reached through a link is no root inside another
+    with World('within') as W:
+        os.makedirs(os.path.join(W.d, 'a', 'x', 'y'))
+        os.symlink(os.path.join(W.d, 'a', 'x'), os.path.join(W.d, 'a', 'ln'))
+        a = os.path.join(W.d, 'a')
+        assert SW._within(os.path.join(a, 'x', 'y'), a) and not SW._within(os.path.join(a, 'ln', 'y'), a) and not SW._within(a, a)
 
 
 def _stopped(W, what, nth):
