@@ -12,6 +12,8 @@ absent, and one test runs the real readers on small real tables where it is pres
 6. A changed table, list or plan is found before the engine starts; an existing plan is never rewritten.
 7. The calibration record: names the table, its time and every subband's status; whatever does not agree refuses the hour, an
    'unusable' subband is a gap, and the plan says how much of a subband came from the template.
+8. The turned antennas that stay out of Stokes V: from the day after the last normal one until the repair, by whole hours; a list
+   that cannot be read refuses the hour; none before the day from which Gregg's ruling holds.
 """
 import datetime
 import json
@@ -121,6 +123,49 @@ class Site:
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     return Site(tmp_path, monkeypatch)
+
+
+TURNED = [{'index': 349, 'name': 'LWA264', 'turn_deg': 7.4, 'last_normal': '2026-02-13', 'first_turned': '2026-04-19', 'repaired': None},
+          {'index': 22, 'name': 'LWA330', 'turn_deg': 7.2, 'last_normal': None, 'first_turned': '2026-04-19', 'repaired': None}]
+
+
+def turned_list(monkeypatch, tmp_path, rows, since=DATE):
+    path = tmp_path / 'turned.json'
+    path.write_text(rows if isinstance(rows, str) else json.dumps({'antennas': rows}))
+    monkeypatch.setattr(ES, 'TURNED_ANTENNAS', str(path))
+    monkeypatch.setattr(ES, 'V_WITHOUT_TURNED_FROM', since)
+    return str(path)
+
+
+@pytest.mark.parametrize('change,out', [                                         # the hour: 2026-10-28 06:26:38.9 to 07:26:29.1 UTC
+    ({}, True), ({'last_normal': '2026-10-27'}, True), ({'last_normal': '2026-10-28'}, False), ({'last_normal': '2026-11-15'}, False),
+    ({'last_normal': None, 'first_turned': '2026-10-28'}, True), ({'last_normal': None, 'first_turned': '2026-10-29'}, False),
+    ({'repaired': '2026-10-28T06:26:38Z'}, False), ({'repaired': '2026-10-28T06:26:39Z'}, True), ({'repaired': '2026-10-28'}, False),
+    ({'repaired': '2026-10-28T07:30:00Z'}, True), ({'repaired': '2026-10-29'}, True)])
+def test_a_turned_antenna_stays_out_of_stokes_v_until_its_repair(site, monkeypatch, tmp_path, change, out):
+    path = turned_list(monkeypatch, tmp_path, [dict(TURNED[0], **change), TURNED[1]])
+    site.sets('41MHz', 358)
+    site.plan(('41MHz',))
+    got = NP.load_plan(site.night(), '41MHz')['stokes_v_without']
+    assert got['correlator_numbers'] == ([22, 349] if out else [22])
+    assert {r['name'] for r in got['antennas']} == ({'LWA264', 'LWA330'} if out else {'LWA330'})
+    assert (got['list_path'], got['list_sha256']) == (path, NP._file_sha256(path))
+
+
+@pytest.mark.parametrize('rows', ['', '{}', [dict(TURNED[0], index='349')], [dict(TURNED[0], index=352)], [dict(TURNED[0], index=True)],
+                                  [TURNED[0], TURNED[0]], [{k: v for k, v in TURNED[0].items() if k != 'repaired'}],
+                                  [dict(TURNED[0], last_normal='13 Feb 2026')], [dict(TURNED[0], last_normal=None, first_turned=None)]])
+def test_a_list_of_turned_antennas_that_cannot_be_used_refuses_the_hour(site, monkeypatch, tmp_path, rows):
+    turned_list(monkeypatch, tmp_path, rows)
+    site.sets('41MHz', 358)
+    assert all(r['status'] == 'refused' and 'list of turned antennas' in r['reason'] for r in site.plan().values())
+
+
+def test_hours_before_the_ruling_keep_every_antenna_in_stokes_v(site, monkeypatch, tmp_path):
+    turned_list(monkeypatch, tmp_path, 'not read', since='2026-10-29')
+    site.sets('41MHz', 358)
+    site.plan(('41MHz',))
+    assert NP.load_plan(site.night(), '41MHz')['stokes_v_without'] == {'correlator_numbers': [], 'reason': 'the hour is before 2026-10-29'}
 
 
 def test_a_plan_holds_everything_the_engine_needs(site):

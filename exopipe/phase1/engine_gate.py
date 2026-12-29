@@ -10,7 +10,8 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
 - Counts: the plan's sets = imaged + skipped + failed, each set in one of the three, and the engine's own counts agree. The rule
   for missing sets of the night plan is applied again, to the sets that were imaged.
 - Records: provenance.json is the plan's: versions, tables, antennas, peel settings, parts that are off, AOFlagger's strategy and
-  data column, the flags before the peel. The tables that the engine used had the plan's checksums. The count of peeled sources
+  data column, the flags before the peel, the turned antennas left out of Stokes V: these are also on every Stokes V image (card
+  VANTOUT), and on no Stokes I image. The tables that the engine used had the plan's checksums. The count of peeled sources
   must be there and goes into COMPLETED.json; no limit is set on it.
 - Peeling solutions: one file for each pass that the plan saves, undamaged, and of the imaged sets, no more and no fewer.
 - Not tested yet: the kept hour, which the engine does not write yet.
@@ -120,14 +121,14 @@ def find_images(folder, sb, problems):
 
 
 def check_image(path, sb):
-    """(what is wrong with the file or None, its DATE-OBS, the number of sets its header counts)"""
+    """(what is wrong with the file or None, its DATE-OBS, the number of sets its header counts, the antennas left out of it)"""
     why = fits_cut_short(path)
     if why:
-        return why, None, None
+        return why, None, None, None
     try:
         data, header = jupiter_flag_qa.load_image(path)
     except Exception as e:                               # whatever a broken file makes astropy or funpack raise
-        return f'does not open ({type(e).__name__}: {str(e)[:80]})', None, None
+        return f'does not open ({type(e).__name__}: {str(e)[:80]})', None, None, None
     npix, scale = GRID[sb]
     npix += npix % 2                                     # the imagers make an odd size even
     if data.shape != (npix, npix) or not np.isclose(header.get('CDELT2', 0), scale, rtol=1e-6, atol=0):
@@ -136,15 +137,22 @@ def check_image(path, sb):
         why = 'all blank'
     elif not np.nan_to_num(data).any() and '-model' not in os.path.basename(path):
         why = 'all zero'
-    return why, header.get('DATE-OBS'), header.get('NSNAP')
+    return why, header.get('DATE-OBS'), header.get('NSNAP'), header.get('VANTOUT', '')
 
 
-def check_images(folder, sb, problems):
+def check_images(folder, plan, problems):
     """All tests of the files; returns (every FITS file, the hour images, the sets' stamps, {hour image: sets its header counts})."""
+    sb = plan['subband']
     every, hour, sets = find_images(folder, sb, problems)
     with concurrent.futures.ThreadPoolExecutor(THREADS) as pool:
         got = dict(zip(every, pool.map(lambda p: check_image(p, sb), every)))
-    problems.files += [f'{os.path.relpath(p, folder)}: {why}' for p, (why, _, _) in got.items() if why]
+    problems.files += [f'{os.path.relpath(p, folder)}: {why}' for p, (why, *_) in got.items() if why]
+    without = ','.join(map(str, plan['stokes_v_without']['correlator_numbers']))
+    wrong = [p for p, (why, _, _, cards) in got.items()
+             if not why and cards != (without if os.path.relpath(p, folder).split(os.sep)[0] in ('V', 'snapshots') else '')]
+    if wrong:
+        problems.records.append(f"{len(wrong)} images do not leave out the plan's antennas ({without or 'none'}; Stokes V only), first "
+                                f'{os.path.relpath(wrong[0], folder)}: {got[wrong[0]][3] or "none"}')
     for stamp in sorted(set(sets['I']) & set(sets['V'])):
         times = [got[sets[s][stamp]][1] for s in 'IV' if not got[sets[s][stamp]][0]]
         try:
@@ -204,6 +212,7 @@ def check_records(plan, prov, folder, run_record, imaged, problems):
     antennas = set(map(int, re.findall(r'\d+', str(prov.get('bad_antennas'))))) ^ set(plan['antennas']['bad_correlator_numbers'])
     if antennas:
         problems.records.append(f"bad antennas in the engine's list or the plan's only: {some(antennas)}")
+    same('antennas left out of Stokes V', (prov.get('imaging') or {}).get('v_exclude_antennas') or [], plan['stokes_v_without']['correlator_numbers'])
     for key, want in dict(engine_settings.SWITCHED_OFF['peel'], **eng['peel']).items():
         same(f'peel.{key}', peel.get(key) or False, want or False)               # the engine leaves out what is off
     same('hour_v_own_mean', (prov.get('hour_v_own_mean') or {}).get('state'), 'off')
@@ -340,7 +349,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
                 raise AttemptFailed(f'{attempt} was made for another plan than the present one')
         with open(os.path.join(made, 'provenance.json')) as f:
             prov = json.load(f)
-        every, hour, imaged, in_header = check_images(made, plan['subband'], problems)
+        every, hour, imaged, in_header = check_images(made, plan, problems)
         counts = check_counts(plan, prov, made, imaged, in_header, problems)
         flagger, peeled = check_records(plan, prov, made, run_record, imaged, problems)
         solutions = check_solutions(plan, prov, made, imaged, problems)

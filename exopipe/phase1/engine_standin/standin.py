@@ -2,7 +2,8 @@
 """A stand-in for the GPU engine, for tests of the steps around it: no GPU, no calibration, no imaging. It is started as the
 engine is, reads the same configuration, finds its tables in the same place, and puts the images of an existing band-hour of the
 same LST hour, night and subband where the engine puts its own: written on the node's disk, then moved with shutil.move. Its
-provenance.json has the engine's fields: what was asked for from the configuration, the counts from the images; it flagged nothing.
+provenance.json has the engine's fields: what was asked for from the configuration, the counts from the images; it flagged nothing,
+and left no antenna out of Stokes V: the images only get the card that says so.
 
     standin.py <source: a subband folder of an archived run> <gpu> <config folder> <band> <batch> <manifest>"""
 import hashlib
@@ -12,6 +13,9 @@ import shutil
 import sys
 
 import yaml
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..')))
+from exopipe.phase1.aoflagger_step import stamp                                                    # noqa: E402
 
 PRODUCTS = ('I', 'V', 'snapshots', 'snapshots_clean', 'QA', 'Movies', 'peeling_solutions')
 
@@ -37,6 +41,7 @@ def main(source, gpu, config, band, batch, manifest):
             shutil.copytree(table, copy)
     out = os.path.join(p['output_root'], lst, p['date'], p['run_label'], subband)
     local, moved = os.path.join(work, f'b{band}_{batch}'), 0
+    without = ','.join(map(str, p['imaging'].get('v_exclude_antennas') or []))
     for kind in PRODUCTS:
         for folder, _, names in os.walk(os.path.join(source, kind)):
             rel = os.path.relpath(folder, source)
@@ -44,6 +49,8 @@ def main(source, gpu, config, band, batch, manifest):
                 os.makedirs(os.path.join(local, rel), exist_ok=True)
                 os.makedirs(os.path.join(out, rel), exist_ok=True)
                 shutil.copyfile(os.path.join(folder, name), os.path.join(local, rel, name))
+                if without and kind in ('V', 'snapshots'):
+                    stamp([os.path.join(local, rel, name)], [('VANTOUT', without, 'antennas left out of Stokes V')])
                 shutil.move(os.path.join(local, rel, name), os.path.join(out, rel, name))
                 moved += 1
     if not moved:
@@ -66,6 +73,7 @@ def main(source, gpu, config, band, batch, manifest):
                    'ttcalx_version': plan['engine']['ttcalx_commit'], 'subband': subband, 'obs_date': p['date'],
                    'lst_label': lst, 'run_label': p['run_label'], 'bp_table': p['cal']['bp'], 'xy_table': p['cal']['xy'],
                    'bad_antennas': p['cal']['badants'], 'chanbin': p['chanbin'], 'peel': p['peel'], 'gpu': int(gpu),
+                   'imaging': p['imaging'],
                    'n_snapshots_clean': n, 'flags_before_peel': flags, 'hour_v_own_mean': {'state': 'off'},
                    'hour': {'n_records': n, 'n_skipped_inputs': count[skips], 'qa': {'excluded_from_hour': count[rejected]},
                             'cmd': ['stand-in', os.path.join(out, 'I')], 'peel_solutions': solutions},
