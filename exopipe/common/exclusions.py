@@ -112,6 +112,17 @@ class SubbandRefusal(RuntimeError):
             self.step = step
 
 
+class RawUnreadable(Exception):
+    """The file system gives an error for the raw data. That says nothing about them: the step waits (exit status 75), nothing is
+    refused and nothing failed."""
+
+    @staticmethod
+    def means(e):
+        """Whether the error is of that kind. Not: a file that is not there, or that holds something else than a set."""
+        import errno
+        return isinstance(e, OSError) and e.errno not in (None, errno.ENOENT, errno.EINVAL)
+
+
 def write_refusal_record(dirs, record, name=None):
     """Write record (a dict) as REFUSAL_RECORD (or name: ATTEMPT_RECORD, COMPLETED_RECORD) in each directory of dirs, made
     when missing; each write is atomic (<path>.part, then os.replace), so a reader never sees half a record. Returns

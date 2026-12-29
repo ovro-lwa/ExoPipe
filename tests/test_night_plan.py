@@ -16,6 +16,7 @@ absent, and one test runs the real readers on small real tables where it is pres
    new and archived nights alike; a list that cannot be read refuses the hour.
 """
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -46,6 +47,7 @@ from exopipe.phase1 import antenna_check as AC, engine_settings as ES, line_chan
 from exopipe.phase2 import pipeline_utils as PU                                  # noqa: E402
 
 DATE, LST, RUN = '2026-10-28', '01h', 'Run_T'
+REAL_SET_CHANNELS = NP.set_channels
 START, END = NP.hour_range(LST, DATE)                  # 06:26:38.9 to 07:26:29.1 UTC, the Sun far down
 
 
@@ -65,6 +67,7 @@ class Site:
     """A raw tree, two tables and the replaced readers"""
     def __init__(self, tmp_path, monkeypatch):
         self.raw, self.out, self.mp = str(tmp_path / 'raw'), str(tmp_path / 'plans'), monkeypatch
+        os.makedirs(self.raw)                                                    # it is there also when an hour has no sets: else the plan waits
         monkeypatch.setenv('EXOPIPE_RAW_ROOT', self.raw)
         self.tables = {}
         for what in ('bp', 'xy'):
@@ -695,6 +698,51 @@ def test_program_exit_status(site):
     with pytest.raises(SystemExit):                                              # no table without a record
         NP.main(args[:k] + args[k + 2:] + ['--run_label', 'C', '--engine', 'standin'])
     assert NP.load_plan(site.night('A'), '41MHz')['tables']['bandpass']['calibration']['status'] == 'solved'
+
+
+@pytest.mark.parametrize('what', ['folder', 'root', 'listing', 'channels', 'antenna check', 'one set of the check', 'a broken set'])
+def test_raw_data_that_cannot_be_read_are_a_wait_not_a_refusal(site, monkeypatch, what):
+    """Lustre answers with an error, or is not mounted: no subband is refused, and the same run is planned once it answers. An error of
+    one set that the antenna check can do without delays nothing, and a set that is broken itself still refuses its subband."""
+    site.sets('41MHz', 358)
+    site.sets('50MHz', 358)
+    args = ['--date', DATE, '--lst', LST, '--cal_record', site.record(), '--xy_table', site.tables['xy'], '--out', site.out,
+            '--subbands', '41MHz', '50MHz', '--raw_root', site.raw, '--run_label', 'A', '--engine', 'standin']
+    folder = os.path.join(site.raw, '50MHz', DATE, '06')
+    assert os.path.isdir(folder)
+    stat, listdir, levels, channels, read = os.stat, os.listdir, AC.read_levels, NP.set_channels, []
+
+    def broken(real, name, when):
+        def f(path, *a, **k):
+            if when(path):
+                raise OSError(errno.ESHUTDOWN, 'broken', path)
+            return real(path, *a, **k)
+        m.setattr(*name, f)
+    with monkeypatch.context() as m:
+        if what == 'root':
+            os.rename(site.raw, site.raw + '_away')
+        elif what == 'folder':
+            broken(stat, (os, 'stat'), lambda p: p == folder)
+        elif what == 'listing':
+            broken(listdir, (os, 'listdir'), lambda p: p == folder)
+        elif what == 'channels':
+            broken(channels, (NP, 'set_channels'), lambda p: '50MHz' in p)
+        elif what == 'a broken set':
+            m.setattr(NP, 'set_channels', REAL_SET_CHANNELS)                     # an empty file is no tar
+        else:
+            broken(levels, (AC, 'read_levels'), lambda p: read.append(p) or what == 'antenna check' or len(read) == 1)
+        status = NP.main(args)
+    where = os.path.dirname(site.night('A'))
+    if what in ('one set of the check', 'a broken set'):
+        rec = json.load(open(site.night('A')))['subbands']
+        want = ('refused', 3) if what == 'a broken set' else ('planned', 0)
+        assert ({r['status'] for r in rec.values()}, status) == ({want[0]}, want[1]) and NP.WAIT_FILE not in os.listdir(where), rec
+        return
+    assert status == os.EX_TEMPFAIL and not os.path.exists(site.night('A')), status
+    assert 'cannot be read: ' in json.load(open(os.path.join(where, NP.WAIT_FILE)))['reason']
+    if what == 'root':
+        os.rename(site.raw + '_away', site.raw)
+    assert NP.main(args) == 0 and {r['status'] for r in json.load(open(site.night('A')))['subbands'].values()} == {'planned'}
 
 
 @pytest.mark.skipif(not HAVE_CASACORE, reason='casacore is not installed')

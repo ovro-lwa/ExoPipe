@@ -12,6 +12,7 @@ thing is broken at a time.
 7. Peeling solutions: missing, damaged, not named by the engine, of other sets than the images.
 8. A dry run changes nothing. A gate that is interrupted can be run again. The stand-in's images never enter the production archive.
 """
+import collections
 import csv
 import datetime
 import fcntl
@@ -19,6 +20,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -30,11 +32,12 @@ from astropy.io.fits.hdu import compressed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_engine_step import REFUSED, SB, Bench, tree                             # noqa: E402
 from test_night_plan import DATE, LST, RUN                                       # noqa: E402
-from exopipe.common import exclusions                                            # noqa: E402
+from exopipe.common import exclusions, xy_curve                                  # noqa: E402
 from exopipe.phase1 import aoflagger_step, engine_gate as EG, engine_settings as ES, engine_step as EN, jupiter_flag_qa   # noqa: E402
 from exopipe.phase3.config import CFG                                            # noqa: E402
 
 N, SIDE, SCALE = 12, 16, 0.049
+BAND = xy_curve.BAND_CARDS
 COMMITS = {'GSIVER': 'standin', 'TTCXVER': 'standin', 'XYCURVE': 'fixed', 'LEAKCOR': False}
 
 
@@ -162,7 +165,7 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
     assert images == sorted(moved) and len(images) == 2 * N + 9 * 5 + 1 + 6 * 5 + 1 + 6 and sum('/diffuse/' in k for k in images) == 5 * 5 + 1
     assert set(got) - set(images) == {'ATTEMPT.json', 'COMPLETED.json', 'engine/config/cluster.yaml', 'engine/config/pipeline.yaml',
                                               'engine/config/plan.json', 'engine/config/subbands.yaml', 'engine/engine.log',
-                                              'engine/engine_run.json', 'engine/manifest.txt', 'QA/snapshot_qa.csv', f'QA/{SB}-summary.json',
+                                              'engine/engine_run.json', 'engine/manifest.txt', 'QA/snapshot_qa.csv', f'QA/{SB}-summary.json', 'QA/.v3_channels.jsonl',
                                               'provenance.json'} | {f'peeling_solutions/{SB}_{DATE}_{LST}_{p}.npz' for p in ('sky', 'rfi')}
     want = dict(COMMITS, AOFSTRAT=os.path.basename(aoflagger_step.STRATEGY_FILE), AOFSHA=aoflagger_step.STRATEGY_SHA256,
                 AOFVER='none (stand-in)', AOFCOL='CORRECTED_DATA')
@@ -172,7 +175,7 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
             i = -1 if k.endswith('.fz') else 0
             assert {c: h[i].header[c] for c in want} == want and len(got[k]) - len(made[moved[k]]) in (0, 2880)      # a full header gets a block
             assert h[i].data.tobytes() == old[i].data.tobytes()
-            assert [str(c) for c in h[i].header.cards if c[0] not in want] == [str(c) for c in old[i].header.cards]
+            assert [str(c) for c in h[i].header.cards if c[0] not in want and c[0] not in BAND] == [str(c) for c in old[i].header.cards]
     done = bench.archive('COMPLETED.json')
     assert done['attempt_id'] == bench.archive('ATTEMPT.json')['attempt_id'] == name and done['stage'] == 'engine gate'
     assert done['sets'] == {'planned': N, 'expected': N, 'imaged': N, 'skipped': {}, 'failed': {}, 'left_out_of_hour_images': 0}
@@ -385,6 +388,67 @@ def test_a_stokes_v_image_without_antennas_the_plan_keeps_is_refused(bench):
     assert bench.gate() == REFUSED
     r = bench.archive('REFUSED.json')
     assert r['kind'] == 'gate' and r['reason'].startswith("1 problems: 1 images do not leave out the plan's antennas"), r['reason']
+
+
+def counts(bench, change):
+    """Changes the engine's counts per channel, {stamp: line of the file}, and puts the sums into the imager's record"""
+    path = bench.there('QA/.v3_channels.jsonl')
+    with open(path) as f:
+        lines = {r['stem'][:15]: r for r in map(json.loads, f)}
+    change(lines)
+    with open(path, 'w') as f:
+        f.writelines(json.dumps(r) + '\n' for r in lines.values())
+    return lines
+
+
+def test_every_image_says_which_frequencies_its_data_cover(bench):
+    """Set i has data in the channels i to 30, one visibility more in each following set; the fourth set is not in the images of the hour"""
+    def change(lines):
+        for i, s in enumerate(bench.stamps):
+            lines[s]['unflagged'] = [i + 1 if i <= c <= 30 else 0 for c in range(48)]
+    lines = counts(bench, change)
+    left = [s for s in bench.stamps if s != bench.stamps[3]]
+    n = {s: sum(r['unflagged']) if s in left else 0 for s, r in lines.items()}
+
+    def record(d):
+        d['rejected'] = [3]
+        d['products']['I-Deep-Taper-Robust-0'][0]['npts'] = sum(n.values())
+        for k, r in enumerate(d['products']['I-Taper-10min']):
+            r['npts'] = n[bench.stamps[2 * k]] + n[bench.stamps[2 * k + 1]]
+    summary(bench, record)
+    bench.provenance(lambda p: p['hour']['qa'].update(excluded_from_hour=1))
+    for path in glob.glob(os.path.join(bench.made(), '[IV]', 'deep', '*.fits')):
+        fits.setval(path, 'NSNAP', value=N - 1)
+    assert bench.gate() == 0, bench.archive('REFUSED.json')
+    archive, seen = os.path.join(bench.images, LST, DATE, RUN, SB), collections.Counter()
+    for path in glob.glob(f'{archive}/**/*.fits*', recursive=True):
+        kind, stamp = os.path.basename(os.path.dirname(path)), re.search(r'\d{8}_\d{6}', os.path.basename(path))[0]
+        i = bench.stamps.index(stamp)
+        sets = [stamp] if kind.startswith('snapshots') else [s for s in bench.stamps[i:i + 2] if s in left] if kind == '10min' else left
+        data = [(f, k) for s in sets for f, k in zip(lines[s]['freqs_hz'], lines[s]['unflagged']) if k]
+        used = {f for f, _ in data}
+        with fits.open(path, memmap=False, disable_image_compression=True) as h:
+            header = h[-1 if path.endswith('.fz') else 0].header
+            assert [header[k] for k in BAND[:2] + BAND[3:]] == [min(used) - 5e4, max(used) + 5e4, len(used)], path
+            assert abs(header['FREQEFF'] - sum(f * k for f, k in data) / sum(k for _, k in data)) < 0.1, path
+        seen[kind] += 1
+    assert seen == {'snapshots': N, 'snapshots_clean': N, '10min': 6 * 6, 'deep': 4 * 5 + 1, 'diffuse': 5 * 5 + 1}
+
+
+@pytest.mark.parametrize('case, why', [('no file', 'cannot be used: FileNotFoundError'), ('a set without its line', 'cannot be used: KeyError'),
+                                       ('other channels in one set', 'the sets have different channels'),
+                                       ('one visibility more', 'unflagged visibilities in the sets of the 10-minute image 2, the imager took'),
+                                       ('an hour of other sets', 'unflagged visibilities in the sets of the hour, the imager took')])
+def test_images_whose_frequencies_are_not_known_are_refused(bench, case, why):
+    if case == 'no file':
+        os.remove(bench.there('QA/.v3_channels.jsonl'))
+    elif case == 'an hour of other sets':
+        summary(bench, lambda d: d['products']['I-Deep-Taper-Robust-0'][0].update(npts=1))
+    else:
+        counts(bench, {'a set without its line': lambda lines: lines.pop(bench.stamps[2]),
+                       'other channels in one set': lambda lines: lines[bench.stamps[2]]['freqs_hz'].reverse(),
+                       'one visibility more': lambda lines: lines[bench.stamps[2]]['unflagged'].__setitem__(0, 1 + lines[bench.stamps[2]]['unflagged'][0])}[case])
+    assert bench.gate() == REFUSED and why in bench.archive('REFUSED.json')['reason']
 
 
 def add_pair(bench):

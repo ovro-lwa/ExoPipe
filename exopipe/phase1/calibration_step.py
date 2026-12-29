@@ -90,7 +90,10 @@ def find_antennas(a, scratch):
     files = {sb: sorted(p for p in glob.glob(os.path.join(RAW, sb, f'{t0:%Y-%m-%d}', f'{t0:%H}', f'{t0:%Y%m%d_%H%M}*_{sb}.ms*'))
                         if p.endswith(('.ms', '.ms.tar'))) for sb in antenna_check.SUBBANDS}
     mjd = (before - datetime.datetime(1858, 11, 17)).total_seconds() / 86400
-    return antenna_check.bad_antennas(mjd, f'the calibration run {a.t0}', files, logger, scratch)
+    try:
+        return antenna_check.bad_antennas(mjd, f'the calibration run {a.t0}', files, logger, scratch)
+    except exclusions.RawUnreadable as e:
+        raise NodeBusy(str(e)) from e
 
 
 def command(a, work, cores, gpu, bad):

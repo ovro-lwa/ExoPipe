@@ -18,11 +18,14 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
   data column, the flags before the peel, the turned antennas left out of Stokes V: these are also on every Stokes V image (card
   VANTOUT), and on no Stokes I image. The tables that the engine used had the plan's checksums. The count of peeled sources
   must be there and goes into COMPLETED.json; no limit is set on it.
+- Channels: the engine's counts of unflagged visibilities (QA/.v3_channels.jsonl), added up over the sets of the hour's and of each
+  10-minute image, are the imager's own number of samples.
 - Peeling solutions: one file for each pass that the plan saves, undamaged, and of the imaged sets, no more and no fewer.
 - Not tested yet: the kept hour, which the engine does not write yet.
 
 Passed: every image gets the header cards of the strategy, of the engine's versions and of the X-Y calibration (XYCURVE: the curve
-behind the X-Y phase table or 'fixed'; LEAKCOR: whether the leakage was corrected), the paths of products in provenance.json
+behind the X-Y phase table or 'fixed'; LEAKCOR: whether the leakage was corrected), and those of the frequencies that its data cover
+(FREQLO, FREQHI, FREQEFF, NCHANUSE; its frequency axis stays the subband's). The paths of products in provenance.json
 become those in the archive (hour.cmd stays the command that ran), the second tapered pass, the diffuse images and the compact model
 go from I/deep into I/diffuse, and the attempt's folder takes the place of the archive's in one
 rename, with ATTEMPT.json, COMPLETED.json and the attempt's configuration and log (engine/). An archive folder that held products
@@ -87,6 +90,7 @@ CLEAN_RECORD = ('diverged', 'stopped', 'niter_reached', 'max_major_reached', 'lo
 CLEAN_MORE = ('nit_undone', 'residual_over_start', 'failed_at', 'repeats')
 MOST_NAMED = 20                                         # problems written out in REFUSED.json
 RECORDS = (exclusions.ATTEMPT_RECORD, exclusions.COMPLETED_RECORD, exclusions.REFUSAL_RECORD)
+CHANNELS = '.v3_channels.jsonl'                         # in QA: of every set the unflagged cross-correlations per channel, as imaged
 KEPT_OF_ATTEMPT = ('config', 'engine.log', engine_step.RUN_RECORD, 'manifest.txt')      # go into <subband>/engine
 logger = logging.getLogger('engine_gate')
 
@@ -388,23 +392,63 @@ def check_solutions(plan, prov, folder, imaged, problems):
     return paths
 
 
+# ---- the frequencies of an image -------------------------------------------------------------------------------------------
+def channel_cards(freqs, width, count):
+    """The cards of the channels that an image has data in; count: its unflagged visibilities per channel"""
+    used = freqs[count > 0]
+    return [('FREQLO', round(used.min() - width / 2, 1), '[Hz] lower edge of the lowest channel with data'),
+            ('FREQHI', round(used.max() + width / 2, 1), '[Hz] upper edge of the highest channel with data'),
+            ('FREQEFF', round(float(np.average(freqs, weights=count)), 1), '[Hz] mean channel, weighted by unflagged data'),
+            ('NCHANUSE', len(used), 'number of channels with data')]
+
+
+def band_cards(folder, summary, every, problems):
+    """{image: its cards of the frequencies with data}, from the engine's counts of every set. The sets of a 10-minute image are the
+    imager's: a sixth of the hour's sets in the order of time, less those that it left out of the hour's images. The antennas that stay
+    out of Stokes V are counted in both Stokes."""
+    try:
+        with open(os.path.join(folder, 'QA', CHANNELS)) as f:
+            sets = {r['stem'][:15]: r for r in map(json.loads, filter(str.strip, f))}                     # the last line of a set holds
+        loaded, out = [r['stem'][:15] for r in summary['qa']], set(summary['rejected'])
+        freqs, width = sets[loaded[0]]['freqs_hz'], sets[loaded[0]]['width_hz']
+        if any((r['freqs_hz'], r['width_hz']) != (freqs, width) for r in sets.values()):
+            raise ValueError('the sets have different channels')
+        ends = [k * len(loaded) // TEN_MINUTE_IMAGES for k in range(TEN_MINUTE_IMAGES + 1)]
+        ten = [np.sum([sets[s]['unflagged'] for s in loaded[a:b] if loaded.index(s) not in out], axis=0) for a, b in zip(ends, ends[1:])]
+        for what, count, r in [(f'10-minute image {k + 1}', ten[k], r) for k, r in enumerate(summary['products']['I-Taper-10min'])] + \
+                              [('hour', sum(ten), r) for r in summary['products']['I-Deep-Taper-Robust-0']]:
+            if count.sum() != r['npts']:
+                problems.records.append(f"channels: {count.sum()} unflagged visibilities in the sets of the {what}, the imager took {r['npts']}")
+        stamps, cards = [re.search(STAMP, os.path.basename(p))['stamp'] for p in every], {}
+        where = [os.path.basename(os.path.dirname(p)) for p in every]
+        times = sorted({s for s, w in zip(stamps, where) if w == '10min'})
+        for path, stamp, w in zip(every, stamps, where):
+            count = np.array(sets[stamp]['unflagged']) if w.startswith('snapshots') else ten[times.index(stamp)] if w == '10min' else sum(ten)
+            cards[path] = channel_cards(np.array(freqs), width, count)
+        return cards
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+        problems.records.append(f"the engine's counts per channel cannot be used: {type(e).__name__}: {e}")
+
+
 # ---- a passed attempt ----------------------------------------------------------------------------------------------------
-def write_cards(paths, flagger, engine, xy):
-    """The cards of AOFlagger's strategy, of the engine's two versions and of the X-Y calibration, on every image; read again afterwards."""
+def write_cards(paths, flagger, engine, xy, bands):
+    """The cards of AOFlagger's strategy, of the engine's two versions, of the X-Y calibration and of the frequencies with data, on every
+    image; read again afterwards. bands: {image: its cards of the frequencies}"""
     from astropy.io import fits
     cards = aoflagger_step.header_cards('; '.join(f'{k}={v}' for k, v in flagger.items())) + [
         ('GSIVER', engine['gsi_commit'] or engine['name'], 'commit of the engine'),
         ('TTCXVER', engine['ttcalx_commit'] or engine['name'], 'commit of TTCalX'),
         ('XYCURVE', xy['curve'], 'curve behind the X-Y phase table'),
         ('LEAKCOR', xy['leakage_corrected'], 'leakage into XY and YX corrected')]
-    aoflagger_step.stamp(paths, cards, workers=THREADS)
 
-    def wrong(path):
+    def one(path):
+        """Writes the image's cards; returns what is wrong when they are read again"""
+        aoflagger_step.stamp([path], cards + bands[path], workers=1)
         with fits.open(path, memmap=False, disable_image_compression=True) as h:
             header = h[-1 if path.endswith(('.fz', '.fs')) else 0].header
-            return fits_cut_short(path) or [k for k, v, _ in cards if header.get(k) != v]
+            return fits_cut_short(path) or [k for k, v, _ in cards + bands[path] if header.get(k) != v]
     with aoflagger_step.compressed_as_tables(), concurrent.futures.ThreadPoolExecutor(THREADS) as pool:
-        bad = [f'{os.path.basename(p)}: {why}' for p, why in zip(paths, pool.map(wrong, paths)) if why]
+        bad = [f'{os.path.basename(p)}: {why}' for p, why in zip(paths, pool.map(one, paths)) if why]
     if bad:
         raise AttemptFailed(f'{len(bad)} images do not hold their header cards: {some(bad)}')
 
@@ -496,6 +540,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
         flagger, peeled = check_records(plan, prov, made, run_record, imaged, problems)
         solutions = check_solutions(plan, prov, made, imaged, problems)
         cleans = check_cleans(plan, summary, hour, ten, problems)
+        bands = band_cards(made, summary, every, problems)
         if problems.refuse():
             return problems.refuse()
         logger.info(f"{plan['subband']}: passed: {len(every)} images, {counts['imaged']} of {counts['planned']} planned sets imaged, "
@@ -507,7 +552,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
         if not dry_run:
             moved = file_diffuse(made)
             every, hour = [moved.get(p, p) for p in every], {k: moved.get(p, p) for k, p in hour.items()}
-            write_cards(every, flagger, plan['engine'], plan['xy_calibration'])
+            write_cards(every, flagger, plan['engine'], plan['xy_calibration'], {moved.get(p, p): c for p, c in bands.items()})
             atomic_write_json(os.path.join(made, 'provenance.json'), in_archive(prov, made, archive, moved))
 
             def checksums(paths):

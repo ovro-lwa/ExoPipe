@@ -10,6 +10,7 @@ driver against a fake Slurm (tests/fake_slurm.py). Every call is one subprocess;
                                                   slurmdbd does not know yet are absent)
     cancel(ids)                                -> scancel of exactly these job ids (the driver passes only ids it submitted)
     node_states(nodes)                         -> {node: sinfo state} (driver.SINFO); None when sinfo failed
+    nodes()                                    -> the names of all nodes sinfo lists; None when sinfo failed
     partitions()                               -> the partition names sinfo lists for this user; None when sinfo failed
     node_usable(state)                         -> whether a node in that state can start a job
 """
@@ -49,7 +50,7 @@ def _run(argv, timeout=TIMEOUT_S):
 
 
 def sbatch_argv(cmd, name, partition, time_limit, mem, cpus, output, chdir, nodelist=None, dependency=None,
-                licenses=None, requeue=True):
+                licenses=None, requeue=True, exclude=None):
     """The sbatch command line of one job (without running it): every job gives --time and --mem (design 5.2: DefaultTime
     is unset and DefMemPerNode is UNLIMITED on the cluster), runs ``cmd`` (a shell command line) via --wrap, appends its
     output to ``output`` and is requeued when preempted. A job with an afterok dependency gets --kill-on-invalid-dep=yes
@@ -65,6 +66,8 @@ def sbatch_argv(cmd, name, partition, time_limit, mem, cpus, output, chdir, node
     a.append('--requeue' if requeue else '--no-requeue')
     if nodelist:
         a.append(f'--nodelist={nodelist}')
+    if exclude:
+        a.append(f'--exclude={",".join(exclude)}')
     if dependency:
         a.append(f'--dependency={dependency}')
         if any(t.startswith('afterok:') for t in dependency.split(',')):
@@ -163,6 +166,15 @@ def node_states(nodes):
         if len(p) == 2 and p[0]:
             states[p[0]] = p[1]
     return states
+
+
+def nodes():
+    """The names of all nodes sinfo lists; None when sinfo failed."""
+    try:
+        return set(_run(_cmd('SINFO') + ['-h', '-N', '-o', '%N']).split())
+    except SlurmError as e:
+        print(f'sinfo failed: {e}', flush=True)
+        return None
 
 
 def node_usable(state):

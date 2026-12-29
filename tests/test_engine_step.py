@@ -13,6 +13,7 @@ No GPU and no real engine: the stand-in engine, or a few lines of Python in its 
 8. The GPU: free, locked, in use without its lock, missing. The real engine's command, environment and pinned checkouts.
 9. Loading: one job of a node at a time, the turn passed on when the engine has read its sets; memory free in every bank before.
 """
+import errno
 import fcntl
 import hashlib
 import json
@@ -71,7 +72,7 @@ class Bench(Site):
         self.priors = []                                                         # what the starting map was asked for
         monkeypatch.setattr(EN.sky_prior, 'build', self.build_prior)
         self.source = os.path.join(self.tmp, 'archived', LST, DATE, 'Run_S', SB)
-        for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/c.fits', 'QA/q.json'):
+        for name in (IMAGE, IMAGE.replace('image', 'image-pbcorr'), 'V/deep/v.fits', 'snapshots/s.fits', 'snapshots_clean/20261028_062634_41MHz-Clean-Snapshot-image.fits', 'QA/q.json'):
             os.makedirs(os.path.dirname(os.path.join(self.source, name)), exist_ok=True)
             with open(os.path.join(self.source, name), 'w') as f:
                 f.write(name * 100)
@@ -162,7 +163,8 @@ def test_an_attempt_end_to_end(bench):
     assert rec['tables_after'] == {f'{s}.tab': EN.night_plan.table_sha256(bench.tables[s]) for s in ('bp', 'xy')}
     made = tree(os.path.join(out, LST, DATE, RUN, SB))
     prov = json.loads(made.pop('provenance.json'))
-    assert set(json.loads(made.pop(f'QA/{SB}-summary.json'))) == {'products', 'recipe'}        # the imager's record, the stand-in's own
+    assert len(made.pop('QA/.v3_channels.jsonl').splitlines()) == 1                             # the stand-in's counts of its one set
+    assert set(json.loads(made.pop(f'QA/{SB}-summary.json'))) == {'products', 'recipe', 'qa', 'rejected'}        # the imager's record, the stand-in's own
     assert made == {k: v for k, v in tree(bench.source).items() if 'pbcorr' not in k}
     assert prov['peel']['residual_guard'] is True and prov['peel']['guard_uvmask'] is True and prov['bad_antennas'] == '10,33,40'
     assert open(os.path.join(out, 'manifest.txt')).read().split() == files
@@ -254,12 +256,12 @@ def test_the_turned_antennas_reach_the_configuration(bench):
         assert yaml.safe_load(open(f'{folder}/pipeline.yaml'))['imaging'] == ({'v_exclude_antennas': numbers} if numbers else {})
 
 
-@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut'])
+@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut', 'sets deleted'])
 def test_refused_before_the_engine_starts(bench, case):
     if case == 'flags cut':
         bench.plain_archived_sets(flag_bytes=95)
     else:
-        bench.sets(SB, 300)
+        files = bench.sets(SB, 300)
     if case == 'one name':
         other = os.path.join(bench.tmp, 'other', 'bp.tab')
         shutil.copytree(bench.tables['xy'], other)
@@ -274,14 +276,45 @@ def test_refused_before_the_engine_starts(bench, case):
         bench.change_plan(lambda p: p['engine']['peel'].pop('flag_zero'))
     elif case == 'no antennas':
         bench.change_plan(lambda p: p['antennas'].update(bad_correlator_numbers=[]))
+    elif case == 'sets deleted':                                                 # the recorders' folder keeps them for a day
+        for f in files[:2]:
+            os.remove(f)
     bench.fake('raise SystemExit("must not start")')
     assert bench.run() == REFUSED
     said = {'table changed': 'changed after the plan', 'one name': 'same name', 'switch on': 'ground_term is switched on',
             'zeros not flagged': 'flag_zero is not on in the plan',
-            'no antennas': 'no bad antenna', 'flags cut': 'do not have 96 bytes'}[case]
+            'no antennas': 'no bad antenna', 'flags cut': 'do not have 96 bytes',
+            'sets deleted': '2 of the 300 raw sets of the plan are not there any more, first '}[case]
     rec = bench.archive('REFUSED.json')
     assert said in rec['reason'] and rec['attempt_id'] == bench.archive('ATTEMPT.json')['attempt_id'] and rec['exit_code'] == REFUSED
     assert 'exit_status' not in (bench.attempt()[1] or {})
+
+
+@pytest.mark.parametrize('what', ['EIO', 'ESHUTDOWN', 'EACCES', 'ENOTCONN', 'flags', 'root'])
+def test_raw_data_that_cannot_be_read_are_a_wait_not_a_refusal(bench, monkeypatch, what):
+    """Lustre answers with an error, or is not mounted: the sets may be there. (Deleted ones: 'sets deleted' above)"""
+    if what == 'flags':
+        bench.plain_archived_sets()
+    files = bench.sets(SB, 300) if what != 'flags' else []
+    bench.plan((SB,))
+    sets = json.load(open(os.path.join(os.path.dirname(bench.night()), f'{SB}.json')))['sets']['files']
+    raw, stat = os.path.abspath(os.path.join(sets[0], *['..'] * 4)), os.stat
+    assert os.path.relpath(sets[0], raw).split(os.sep)[0] == SB
+    if what == 'root':
+        os.rename(raw, raw + '_away')
+    else:
+        bad = EN.night_plan.flagmeta_path(sets[1]) if what == 'flags' else sets[1]
+
+        def broken(path, *a, **k):
+            if path == bad:
+                raise OSError(getattr(errno, what if what != 'flags' else 'EIO'), 'broken', path)
+            return stat(path, *a, **k)
+        monkeypatch.setattr(os, 'stat', broken)
+    bench.fake('raise SystemExit("must not start")')
+    status = bench.run()
+    monkeypatch.undo() if what != 'root' else None
+    assert status == os.EX_TEMPFAIL and bench.archive('REFUSED.json') is None
+    assert 'cannot be read' in bench.attempt()[1]['error'] and bench.attempt()[1]['error'].startswith('NodeBusy: ')
 
 
 def test_the_engine_s_own_failure_is_no_success(bench):
@@ -438,6 +471,7 @@ def test_a_copied_plan_folder_starts_nothing(bench):
 
 
 def test_a_refusal_that_cannot_be_recorded_is_a_failure(bench, monkeypatch):
+    os.makedirs(bench.raw, exist_ok=True)
     bench.plan((SB,))                                                            # no sets: the subband is refused in the plan
     assert bench.run() == REFUSED
     write = exclusions.write_refusal_record

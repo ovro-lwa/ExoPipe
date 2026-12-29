@@ -194,12 +194,15 @@ def _under_path(path, root):
 
 def _allow_key(name, args):
     """The step's name in paths.PRODUCTION_WRITES_ALLOWED: 'mosaic:<generation>' for the mosaic step, 'archive:<class>' for
-    `archive push --class <class>` (its records beside the archive, as the push's own G2 key), 'archive:search_deep' for
+    `archive push --class <class>` (its records beside the archive, as the push's own G2 key; 'archive:epoch' also for `archive
+    push --epochs <hours>` without a class, the last step of the per-hour chain), 'archive:search_deep' for
     `archive quarantine --begin-launch` (the v2 deep search's launch file), else the step name."""
     if name == 'mosaic':
         return f'mosaic:{getattr(args, "generation", None)}'
     if name == 'archive' and getattr(args, 'action', None) == 'push' and getattr(args, 'push_class', None):
         return f'archive:{args.push_class}'
+    if name == 'archive' and getattr(args, 'action', None) == 'push' and getattr(args, 'epochs', None):
+        return 'archive:epoch'
     if name == 'archive' and getattr(args, 'action', None) == 'quarantine' and getattr(args, 'begin_launch', False):
         return 'archive:search_deep'        # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY)
     return name
@@ -225,7 +228,7 @@ PERHOUR_TIERS = ('deep', 'sublst')
 # chain's closing lines, and the key '<step>:epoch', for they have no tier. The email has none (its --out is its own).
 PERHOUR_CLOSING = ('peelqa',)
 # no key: the runner and the driver (they launch the steps; each step process computes its own), and the archive push (it
-# writes the archive under its push class's own key, archive:<class>, which the ruling does not name)
+# writes the archive under its push class's own key, 'archive:epoch' (_allow_key), which the ruling does not name)
 PERHOUR_NO_KEY = ('run', 'drive', 'archive')
 PERHOUR_FREE_ARGS = ('out', 'work', 'set', 'config', 'ruling_for', 'dry_run', 'resume', 'workers', 'cores', 'threads',
                      'gpus', 'step_argv')   # --gpus: which of the site's GPUs a flow step uses, not what or where it writes

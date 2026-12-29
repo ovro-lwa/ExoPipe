@@ -23,6 +23,9 @@ class instrument(_Section):
     del _p2
 
 
+# the roots the front end of the per-hour driver writes (the key 'front:epoch' below, not entered)
+_FRONT_ROOTS = ('/lustre/pipeline/exopipe/phase1', '/lustre/pipeline/exopipe/phase2', '/fast/gh/main/phase2',
+                '/lustre/gh/main/phase3/jupiter/phase1_flagged')
 # the roots the sub-LST pages write (paths.PRODUCTION_WRITES_ALLOWED 'pages:sublst:replace' and the per-hour key
 # 'pages:sublst:epoch': the same stages and place, so the same roots)
 _PAGES_SUBLST_ROOTS = (('/fast/gh/main/phase3/sublst_pages',)
@@ -107,11 +110,12 @@ class paths(_Section):
     # paths.PHASE1_ROOT / PHASE2_ROOT (core/front.chain_forward). front.ENABLED False: discovery reads PHASE2_ROOT, as before.
     PHASE1_TEST_ROOT = '/lustre/gh/main/exopipe_v2_test/phase1'
     PHASE2_TEST_ROOT = '/lustre/gh/main/exopipe_v2_test/phase2'
-    # Raw input of Phase 1 in the front end: <RAW_ROOT>/<subband>/<UT date>/<UT hour>/<set>.ms or .ms.tar, the 10-s sets
-    # averaged by the observatory (exopipe/phase2/pipeline_utils.find_archive_files_for_subband; passed as
-    # exopipe/common/phase_roots.py EXOPIPE_RAW_ROOT). The other raw route (a v2 reader of the tarred 10-s sets of
-    # /lustre/pipeline/slow) is not chosen and has no reader. retention.RAW_ROOT names the same tree for the retention step
-    # (its own key).
+    # Raw input of Phase 1 in the front end: <root>/<subband>/<UT date>/<UT hour>/<set>.ms or .ms.tar, one layout in both places and
+    # one finder (exopipe/phase2/pipeline_utils.find_archive_files_for_subband; passed as exopipe/common/phase_roots.py
+    # EXOPIPE_RAW_ROOT). RAW_BUFFER_ROOT: what the recorders write, every 10-s set with its 192 channels; the folder of a UTC hour is
+    # deleted 24 h 20 min after that hour began (seen on 2026-12-29). RAW_ROOT: the archive of night-time sets averaged to 48 channels. core/new_hours.raw_root says which of them an hour
+    # is read from. retention.RAW_ROOT names the archive for the retention step (its own key).
+    RAW_BUFFER_ROOT = '/lustre/pipeline/slow'
     RAW_ROOT = '/lustre/pipeline/night-time/averaged'
     PHASE3_ARCHIVE_ROOT = '/lustre/pipeline/exopipe/phase3'
     DATA_DECISIONS = '/lustre/gh/main/clv15/data_decisions.csv'    # Gregg's exclusions (read only; core/exclusions)
@@ -456,8 +460,16 @@ class paths(_Section):
     #   the closing step before the hour's email (runner.CHAIN_FINALLY; it has no tier)
     #   'peelqa:epoch'          /lustre/gh/main/phase3/peel_qa (paths.PEEL_QA_ROOT: --out; <LST>/<date>/ the reductions, the
     #                           hour's products and its record, _records/)                            ENTERED 2026-12-23
-    #   No key: the 10-second tier (not covered by the ruling), `archive push --epochs` (its push class's own key,
-    #   archive:<class>), every whole-cell, --parity or injected run.
+    #   the last step of the chain, not covered by the ruling of 2026-12-14
+    #   'archive:epoch'         `archive push --epochs` (cli._allow_key; the push's own gate G2 asks for the same key):
+    #                           /lustre/pipeline/exopipe/phase3, the archive, and the records /lustre/gh/main/phase3/archive_ops
+    #                                                                                                  needs Gregg's ruling
+    #   the front end of the driver, Phase 1 and 2 of an hour (core/front.py), before the chain; not covered by that ruling either
+    #   'front:epoch'           _FRONT_ROOTS: the Phase 1 and Phase 2 trees, Phase 2's working folder on each node, and the
+    #                           copies for the Jovian processing. Until it is entered every hour of the front end goes to the
+    #                           test roots, and the keyed steps of its Phase 3 chain refuse it: a run with a key takes no other
+    #                           Phase 1 or 2 root than the configured one                               needs Gregg's ruling
+    #   No key: the 10-second tier (not covered by the ruling), every whole-cell, --parity or injected run.
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a
     # frozen master tree, a tier-rule pin). They are protected like the keys in PROTECTED (DESIGN 11.4, 11.6).
     PINNED_INPUTS = ()

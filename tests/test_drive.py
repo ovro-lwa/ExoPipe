@@ -145,6 +145,7 @@ class Scenario:
         self._free = driver.free_bytes
         driver.free_bytes = lambda host, path: FREE.get(host)
         driver._NOT_READY.clear()
+        driver._ALARMED.clear()
         FREE.clear()
         FREE.update(nodeA=1000e9, nodeB=1000e9)
         self.printed = []
@@ -1070,9 +1071,6 @@ def test_partitions_refused():
         assert driver.partitions_refusal(driver.Pass(forward=['--config', S.cfg])) is None
         out = S.tick()
         assert any(l.startswith(f'START {E}') for l in out) and len(S.jobs()) == 3, out
-    # production config: the partitions of the prepared Slurm configuration (plan/slurm_conf_20261124, cutover row 36)
-    from exopipe.phase3.config.steps.drive import driver as D
-    assert D.PARTITIONS == {'night': 'exopipe_night', 'backlog': 'exopipe_backlog'}, D.PARTITIONS
     print('  20 partitions sinfo does not list: the hours wait, `drive tick` / `drive loop` refuse: ok')
 
 

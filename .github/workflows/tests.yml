@@ -267,6 +267,12 @@ jobs:
         run: python tests/test_drive_front.py
       - name: per-hour driver front end, GPU route (fake Slurm, fake plan, engine; the plan first, one node per job within the site's numbers, waiting is not failing, refusals, retry)
         run: python tests/test_drive_front_gpu.py
+      - name: per-hour driver, new hours (fake Slurm, a clock and a recorders' folder of its own; where raw data are read, the start of a complete dark hour, once, refusal of hours whose raw data will be gone, alarms)
+        run: python tests/test_drive_new_hours.py
+      - name: per-hour driver on the Slurm of today (fake Slurm; licenses counted by the driver, nodes of the stages without a GPU, room on the disk and cores before a stage starts)
+        run: python tests/test_drive_slurm.py
+      - name: per-hour driver, alarms and the crontab launcher (alarms.log, driver.ALARM_CMD; started once, again after a crash, not after a refusal; a driver that hangs)
+        run: python tests/test_drive_keep.py
       - name: Phase 1 one-job subband-hour mode (process_subband --mode hour; peel 4 at a time, image after, refusals, the hour from its LST label)
         run: python tests/test_phase1_hour_mode.py
       - name: starting map of the hourly image's large-scale step (Gregg 2026-12-27) - position and orientation against astropy, brightness units, the band rule (36 MHz map, scaled per pixel by the sky model, below 36 MHz), peeled sources, refusals, the file the imager reads
