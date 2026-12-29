@@ -418,6 +418,7 @@ def external_run(root, lst, date):
 
 
 def new_spec(h, rts, subbands, entry, run_label, bp_table, allow, cal_record=None):
+    from exopipe.phase1 import engine_settings
     cfg = _cfg()
     fr = cfg.front
     r = _drv()._runner()
@@ -434,7 +435,8 @@ def new_spec(h, rts, subbands, entry, run_label, bp_table, allow, cal_record=Non
             'site_file': os.environ.get('EXOPIPE3_SITE', ''),
             'plan': {'program': list(fr.PLAN_PROGRAM), 'flags': list(fr.PLAN_FLAGS)} if gpu else None,
             'phase1': ({'program': list(program), 'flags': list(flags), 'bp_table': bp_table, 'cal_record': cal_record,
-                        'xy_table': os.path.abspath(fr.XY_TABLE), 'settings': json.loads(json.dumps(fr.PHASE1_SETTINGS))}
+                        'xy_table': os.path.abspath(fr.XY_TABLE), 'xy_from': 'record' if engine_settings.XY_CURVE_TABLES else 'fixed',
+                        'settings': json.loads(json.dumps(fr.PHASE1_SETTINGS))}
                        if entry == 'phase1' else None),
             'wideband': {'program': list(fr.WIDEBAND_PROGRAM), 'flags': list(fr.WIDEBAND_FLAGS)},
             'phase2': {'program': list(fr.PHASE2_PROGRAM), 'flags': p2_flags}}
@@ -1029,7 +1031,8 @@ def _command(spec, key, t0):
         out = os.path.join(hour_dir(spec['epoch']), 'plan', str(attempt))
         night = os.path.join(out, lst, date, spec['run_label'], 'night_plan.json')
         argv += ['--date', date, '--lst', lst, '--run_label', spec['run_label'], '--cal_record', p1['cal_record'], '--xy_table',
-                 p1['xy_table'], '--out', out, '--work_root', _cfg().front.ENGINE_WORK_ROOT, '--subbands'] + list(spec['subbands']) + list(spec['plan']['flags'])
+                 p1['xy_table'], '--xy_from', p1.get('xy_from', 'fixed'), '--out', out, '--work_root', _cfg().front.ENGINE_WORK_ROOT,
+                 '--subbands'] + list(spec['subbands']) + list(spec['plan']['flags'])
 
         def check(rc):
             if rc not in (0, ex.REFUSED_EXIT_CODE):

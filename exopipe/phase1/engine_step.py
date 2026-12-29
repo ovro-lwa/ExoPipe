@@ -113,6 +113,11 @@ def check_settings(plan):
         raise SubbandRefusal(f'the pinned engine does not apply the plan\'s flags before the peel: {", ".join(ignored)}', step=STEP)
     if plan['stokes_v_without']['correlator_numbers'] and not engine_settings.V_EXCLUDE_APPLIED and plan['engine']['name'] != 'standin':
         raise SubbandRefusal('the pinned engine cannot leave the plan\'s turned antennas out of Stokes V', step=STEP)
+    curve, tables = plan['xy_calibration']['curve'], plan['tables']
+    if ('leakage' in tables) != (curve != engine_settings.FIXED_XY) or 'leakage' in tables and not night_plan.is_pair(
+            tables['xy']['path'], tables['leakage']['path']):
+        raise SubbandRefusal(f"the plan's X-Y tables {sorted(t['path'] for k, t in tables.items() if k != 'bandpass')} are not those of "
+                             f'the curve that it names, {curve}', step=STEP)
     if 'leakage' in plan['tables'] and not engine_settings.XY_CURVE_TABLES:
         raise SubbandRefusal('the plan has a leakage table, which is not switched on: the engine would ignore it', step=STEP)
     if not plan['antennas']['bad_correlator_numbers']:

@@ -425,6 +425,34 @@ def test_every_image_names_its_x_y_calibration(tmp_path, monkeypatch, pair):
             assert (header['XYCURVE'], header['LEAKCOR']) == want, path
 
 
+@pytest.mark.parametrize('case', ['a pair called fixed', 'the fixed table called a curve', 'an X-Y table without its leakage'])
+def test_a_plan_whose_tables_are_not_those_of_its_curve_stops_the_engine(tmp_path, monkeypatch, case):
+    """The images' cards are written from the plan's note"""
+    bench = GateBench(tmp_path, monkeypatch)
+    monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
+    if case != 'the fixed table called a curve':
+        add_pair(bench)
+
+    def change(plan):
+        if case == 'an X-Y table without its leakage':
+            del plan['tables']['leakage']
+        else:
+            plan['xy_calibration']['curve'] = 'fixed' if case == 'a pair called fixed' else 'array-frame-2'
+    bench.change_plan(change)
+    assert bench.run() == REFUSED
+    assert 'are not those of the curve that it names' in bench.archive('REFUSED.json')['reason']
+
+
+def test_a_leakage_not_corrected_is_said_on_the_images(tmp_path, monkeypatch):
+    bench = GateBench(tmp_path, monkeypatch)
+    monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
+    add_pair(bench)
+    bench.change_plan(lambda plan: plan['xy_calibration'].update(leakage_corrected=False))
+    assert bench.run() == 0 and bench.gate() == 0, bench.archive('REFUSED.json')
+    path = glob.glob(f'{bench.images}/{LST}/{DATE}/{RUN}/{SB}/**/*image*.fits', recursive=True)[0]
+    assert fits.getheader(path)['XYCURVE'] == 'array-frame-2' and fits.getheader(path)['LEAKCOR'] is False
+
+
 def test_a_leakage_table_that_is_not_switched_on_stops_the_engine(tmp_path, monkeypatch):
     bench = GateBench(tmp_path, monkeypatch)
     add_pair(bench)
