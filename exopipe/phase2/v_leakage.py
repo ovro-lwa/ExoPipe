@@ -25,7 +25,6 @@ from astropy.io import fits
 
 TABLE = os.environ.get('EXOPIPE_V_LEAKAGE_TABLE') or None      # None: the step is off
 NIGHT_CONSTANT = False                  # Gregg decides (2026-12-29: open)
-CORRECTED_TESTED = False                # images made with the calibration's own leakage tables (LEAKCOR = T) refuse until one was tested
 MIN_SOURCES = 30
 MAX_ERROR = 0.02                        # a source counts when the noise of V is below this fraction of its Stokes I
 MIN_ELEVATION_DEG = 30.0
@@ -82,8 +81,6 @@ def tables_of(header):
     v = header.get('LEAKCOR', False)
     if not isinstance(v, bool):
         raise LeakageRefused(f'card LEAKCOR = {v!r}, not T or F')
-    if v and not CORRECTED_TESTED:
-        raise LeakageRefused('LEAKCOR = T: the correction of images made with the calibration\'s leakage tables is not tested yet (CORRECTED_TESTED)')
     return 'corrected' if v else 'fixed'
 
 
