@@ -313,6 +313,11 @@ class paths(_Section):
         # copy with every table and 7 percent of the files: 30 min, 26,490 files compared by content, none different, the same
         # rows on the pages.
         'serve:deep:convert': ('/data07/gh/phase3/transients', '/fast/gh/main/phase3/Run_P3S5', DEEP_VERSIONS, DEEP_WRITER_LOCK),
+        # the pass over the whole run: the work directory and the writer lock, never a sealed version; before the conversion
+        # its --out is the run's plain directory, which this key does not open. Its check: the trial of 2026-12-29 on LST 10h
+        # (38 published attempts, 21,004 detections, its --out in scratch): every stage to the fork ended done or without
+        # input, exit 0
+        'catalog:deep:rejudge': (DEEP_WORK, DEEP_WRITER_LOCK),
     }
     # Exact FILES under paths.OPS_ROOT that a key of PRODUCTION_WRITES_ALLOWED may write (CFG.writes_allowed): the one opening
     # of paths.OPS_ROOT, matched by equality (a named directory, or a file below a named path, opens nothing; paths.CLV15_ROOT,
