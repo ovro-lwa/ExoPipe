@@ -35,7 +35,7 @@ from exopipe.phase1 import aoflagger_step, engine_gate as EG, engine_settings as
 from exopipe.phase3.config import CFG                                            # noqa: E402
 
 N, SIDE, SCALE = 12, 16, 0.049
-COMMITS = {'GSIVER': 'standin', 'TTCXVER': 'standin'}
+COMMITS = {'GSIVER': 'standin', 'TTCXVER': 'standin', 'XYCURVE': 'fixed', 'LEAKCOR': False}
 
 
 def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE):
@@ -387,6 +387,51 @@ def test_a_stokes_v_image_without_antennas_the_plan_keeps_is_refused(bench):
     assert r['kind'] == 'gate' and r['reason'].startswith("1 problems: 1 images do not leave out the plan's antennas"), r['reason']
 
 
+def add_pair(bench):
+    """Gives the plan an X-Y phase and a leakage table made from a curve"""
+    tables = {}
+    for k, end in (('xy', 'Xf'), ('leakage', 'Df')):
+        tables[k] = os.path.join(bench.tmp, f'pair.{end}')
+        shutil.copytree(bench.tables['xy'], tables[k])
+        with open(os.path.join(tables[k], 'table.dat'), 'a') as f:
+            f.write(end)
+
+    def change(plan):
+        plan['tables'].update({k: dict(plan['tables']['xy'], path=p, sha256=EN.night_plan.table_sha256(p)) for k, p in tables.items()})
+        plan['xy_calibration'] = {'curve': 'array-frame-2', 'curve_sha256': 'c' * 64, 'reason': None, 'leakage_corrected': True}
+    bench.change_plan(change)
+    return tables
+
+
+@pytest.mark.parametrize('pair', [True, False])
+def test_every_image_names_its_x_y_calibration(tmp_path, monkeypatch, pair):
+    bench = GateBench(tmp_path, monkeypatch)
+    tables = {'xy': bench.tables['xy'], 'leakage': None}
+    if pair:
+        monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
+        tables = add_pair(bench)
+    assert bench.run() == 0
+    assert set(bench.attempt()[1]['tables_after']) == ({'bp.tab', 'pair.Xf', 'pair.Df'} if pair else {'bp.tab', 'xy.tab'})
+    assert bench.gate() == 0, bench.archive('REFUSED.json')
+    prov, archive = bench.archive('provenance.json'), os.path.join(bench.images, LST, DATE, RUN, SB)
+    assert (prov['xy_table'], prov['leakage_table']) == (tables['xy'], tables['leakage'])
+    want = ('array-frame-2', True) if pair else ('fixed', False)
+    assert (lambda x: (x['curve'], x['leakage_corrected']))(bench.archive('COMPLETED.json')['xy_calibration']) == want
+    files = [p for end in ('fits', 'fits.fz') for p in glob.glob(f'{archive}/**/*.{end}', recursive=True)]
+    assert len(files) > 10
+    for path in files:
+        with fits.open(path, memmap=False, disable_image_compression=True) as h:
+            header = h[-1 if path.endswith('.fz') else 0].header
+            assert (header['XYCURVE'], header['LEAKCOR']) == want, path
+
+
+def test_a_leakage_table_that_is_not_switched_on_stops_the_engine(tmp_path, monkeypatch):
+    bench = GateBench(tmp_path, monkeypatch)
+    add_pair(bench)
+    assert bench.run() == REFUSED
+    assert 'has a leakage table, which is not switched on' in bench.archive('REFUSED.json')['reason']
+
+
 def cut(path):
     with open(path, 'r+b') as f:
         f.truncate(os.path.getsize(path) - 2880)
@@ -524,7 +569,7 @@ def at(*path, value):
 
 
 RECORDS = [(('subband',), '50MHz'), (('obs_date',), '2026-10-27'), (('lst_label',), '02h'), (('run_label',), 'Run_X'),
-           (('pipeline_version',), 'b9afbed5'), (('ttcalx_version',), 'ff11c3bc'), (('bp_table',), '/other/bp.tab'), (('xy_table',), None),
+           (('pipeline_version',), 'b9afbed5'), (('ttcalx_version',), 'ff11c3bc'), (('bp_table',), '/other/bp.tab'), (('xy_table',), None), (('leakage_table',), '/other/x.Df'),
            (('chanbin',), 1), (('bad_antennas',), '10'), (('bad_antennas',), None), (('peel', 'maxiter'), 3), (('peel', 'residual_guard'), False),
            (('peel', 'guard_uvmask'), None), (('peel', 'flag_zero'), False), (('peel', 'flag_zero'), None),
            (('peel', 'peel_fast'), True), (('peel', 'save_solutions'), 'sky'),

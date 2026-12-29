@@ -1034,7 +1034,8 @@ def _command(spec, key, t0):
         def check(rc):
             if rc not in (0, ex.REFUSED_EXIT_CODE):
                 return 'error', f'exit {rc}', {}
-            rows = (_rjson(night, {}) or {}).get('subbands') or {}
+            rec = _rjson(night, {}) or {}
+            rows, xy = rec.get('subbands') or {}, rec.get('xy_calibration') or {}
             planned = sorted(sb for sb, r in rows.items() if r.get('status') == 'planned')
             if set(rows) != set(spec['subbands']) or bool(planned) != (rc == 0):
                 return 'error', (f'exit {rc}, but {night} plans {planned or "nothing"} and names '
@@ -1044,6 +1045,8 @@ def _command(spec, key, t0):
                 if r.get('status') != 'planned':
                     left.setdefault(f'{r.get("status")}: {r.get("reason")}', []).append(sb)
             why = '; '.join(f'{", ".join(sbs)} {text}' for text, sbs in left.items())
+            if planned and xy.get('switched_on') and xy.get('curve') == 'fixed':
+                why += ('; ' if why else '') + f'fixed X-Y table, no leakage correction: {xy.get("reason")}'
             return ('done' if planned else 'refused'), why or None, {'night': night, 'planned': planned}
         return argv, env, check
     if kind == 'phase1':

@@ -77,6 +77,18 @@ def test_an_hour_from_its_plan_to_its_chain():
         assert 'front done: plan done; Phase 1 2/3 done, 1 refused; wideband done' in r.stdout, r.stdout + r.stderr
 
 
+def test_a_missing_pair_of_x_y_tables_is_shown_with_the_plan():
+    said = 'fixed X-Y table, no leakage correction: no curve for this night'
+    fixed = {'curve': 'fixed', 'reason': 'no curve for this night', 'switched_on': True}
+    for n, (xy, plan, reason) in enumerate(((fixed, 'done', said), (dict(fixed, switched_on=False), 'done', None),
+                                            (dict(fixed, curve='array-frame-2', reason=None), 'done', None),
+                                            (fixed, 'partial', '18MHz refused: the table has no solutions (fake); ' + said))):
+        with Gpu(f'gpu_xy{n}', plan={'plan': [plan], 'xy': xy}) as S:
+            S.tick([E])
+            S.run_ready()
+            assert (S.stage('plan')['status'], S.stage('plan').get('reason')) == ('done', reason), S.stage('plan')
+
+
 def test_no_node_gets_more_jobs_than_its_number():
     """Two hours of three subbands on 2 + 1 places: the others wait for a later pass, which is no failure"""
     with Gpu('gpu_full', WINDOW_HOURS={'night': 2, 'backlog': 2}) as S:

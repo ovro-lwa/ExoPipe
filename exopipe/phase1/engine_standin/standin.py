@@ -97,7 +97,7 @@ def main(source, gpu, config, band, batch, manifest):
     with open(os.path.join(out, 'provenance.json'), 'w') as f:
         json.dump({'pipeline': 'stand-in', 'standin_source': os.path.abspath(source), 'pipeline_version': plan['engine']['gsi_commit'],
                    'ttcalx_version': plan['engine']['ttcalx_commit'], 'subband': subband, 'obs_date': p['date'],
-                   'lst_label': lst, 'run_label': p['run_label'], 'bp_table': p['cal']['bp'], 'xy_table': p['cal']['xy'],
+                   'lst_label': lst, 'run_label': p['run_label'], 'bp_table': p['cal']['bp'], 'xy_table': p['cal']['xy'], 'leakage_table': p['cal'].get('leakage'),
                    'bad_antennas': p['cal']['badants'], 'chanbin': p['chanbin'], 'peel': p['peel'], 'gpu': int(gpu),
                    'imaging': p['imaging'], 'software': {'imager': {'source_git': {'commit': plan['engine']['ttcalx_commit']}}},
                    'n_snapshots_clean': n, 'flags_before_peel': flags, 'hour_v_own_mean': {'state': 'off'},
