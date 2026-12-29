@@ -13,6 +13,7 @@ No GPU and no real engine: the stand-in engine, or a few lines of Python in its 
 8. The GPU: free, locked, in use without its lock, missing. The real engine's command, environment and pinned checkouts.
 9. Loading: one job of a node at a time, the turn passed on when the engine has read its sets; memory free in every bank before.
 """
+import errno
 import fcntl
 import hashlib
 import json
@@ -283,6 +284,33 @@ def test_refused_before_the_engine_starts(bench, case):
     rec = bench.archive('REFUSED.json')
     assert said in rec['reason'] and rec['attempt_id'] == bench.archive('ATTEMPT.json')['attempt_id'] and rec['exit_code'] == REFUSED
     assert 'exit_status' not in (bench.attempt()[1] or {})
+
+
+@pytest.mark.parametrize('what', ['EIO', 'ESHUTDOWN', 'EACCES', 'ENOTCONN', 'flags', 'root'])
+def test_raw_data_that_cannot_be_read_are_a_wait_not_a_refusal(bench, monkeypatch, what):
+    """Lustre answers with an error, or is not mounted: the sets may be there. (Deleted ones: 'sets deleted' above)"""
+    if what == 'flags':
+        bench.plain_archived_sets()
+    files = bench.sets(SB, 300) if what != 'flags' else []
+    bench.plan((SB,))
+    sets = json.load(open(os.path.join(os.path.dirname(bench.night()), f'{SB}.json')))['sets']['files']
+    raw, stat = os.path.abspath(os.path.join(sets[0], *['..'] * 4)), os.stat
+    assert os.path.relpath(sets[0], raw).split(os.sep)[0] == SB
+    if what == 'root':
+        os.rename(raw, raw + '_away')
+    else:
+        bad = EN.night_plan.flagmeta_path(sets[1]) if what == 'flags' else sets[1]
+
+        def broken(path, *a, **k):
+            if path == bad:
+                raise OSError(getattr(errno, what if what != 'flags' else 'EIO'), 'broken', path)
+            return stat(path, *a, **k)
+        monkeypatch.setattr(os, 'stat', broken)
+    bench.fake('raise SystemExit("must not start")')
+    status = bench.run()
+    monkeypatch.undo() if what != 'root' else None
+    assert status == os.EX_TEMPFAIL and bench.archive('REFUSED.json') is None
+    assert 'cannot be read' in bench.attempt()[1]['error'] and bench.attempt()[1]['error'].startswith('NodeBusy: ')
 
 
 def test_the_engine_s_own_failure_is_no_success(bench):
