@@ -78,6 +78,7 @@ import shutil
 import threading
 import time
 
+from exopipe.common import xy_curve
 from exopipe.phase3.core import placement, record
 from exopipe.phase3.core.nodemem import cgroup_available_gb, mem_available_gb   # noqa: F401  names of this module too:
 #   the stack stage calls mem_available_gb through this module, where its tests replace it
@@ -443,8 +444,9 @@ def stack_gates_now(lst, sb, night, cubes, master, weights, inputs):
     miss = [p for p in cubes + [master, weights] if not os.path.exists(p)]
     if miss:
         return f'G-S04: missing input {miss[0]} ({len(miss)} missing)', []
-    if exclusions.for_tier('sublst').is_excluded(lst, sb, night):
-        return f'G-S04: {lst} {sb} {night} is excluded in data_decisions.csv (core.exclusions)', []
+    why = exclusions.admission('sublst').why(lst, sb, night)
+    if why:
+        return f'G-S04: {lst} {sb} {night}: {why} (core.exclusions)', []
     return None, [p for p in inputs if os.path.exists(p)]
 
 
@@ -1258,6 +1260,24 @@ def stage_prep(run, opts, sel, root):
 # stage: admit  (port of the job-list heredoc, sublst_run_lst_nocat.sh:82-186)
 # =====================================================================================================================
 
+def dark_frames(mids, admitted, what):
+    """Per 10-second image of ``what``, given the middles of the integrations (UNIX s), whether it may enter a stack: within the Sun
+    limits (exopipe/common/sun_limits.py; Gregg 2026-12-27) and ``admitted`` by the night rule of clv15 phase3_snapshot_search, which
+    the stacker applies again itself. Refuses while that rule admits images outside the limits: the stacker would stack them. One
+    image is no sign of it: Phase 1 judges an image at its start."""
+    import numpy as np
+    from astropy.time import Time
+    from exopipe.common import sun_limits
+    inside = ~sun_limits.outside(*sun_limits.sun(Time(np.asarray(mids, dtype=float), format='unix')))
+    late = int(np.sum(np.asarray(admitted) & ~inside))
+    if late > 1:
+        raise Refusal(f'{what}: the night rule of clv15 phase3_snapshot_search.py (night_verdict), which the stacker applies, admits '
+                      f'{late} 10-second images outside the Sun limits of {sun_limits.RISING_MAX_DEG:g} deg rising and '
+                      f'{sun_limits.SETTING_MAX_DEG:g} deg setting (Gregg 2026-12-27): it needs the change that '
+                      f'lib/snapshot_engine/phase3_snapshot_search.py has - REFUSING')
+    return np.asarray(admitted) & inside
+
+
 def admit_plan(lst, cells, subbands_=None, nonmember=None):
     """(jobs on the main cube root, jobs on the deep-flow cubes, left-out reasons) for the cells of one LST: the heredoc of
     sublst_run_lst_nocat.sh:82-186 line for line. ``nonmember``: a list that receives '<cell> <sb>' of every job admitted
@@ -1266,7 +1286,8 @@ def admit_plan(lst, cells, subbands_=None, nonmember=None):
     against the stacker); the co-add's exclusion reader from its moved home (lib/masters/coadd); BEAM_AREA_MAX from config
     instead of `from phase3_sublst_stack import` (mirror-checked; avoids the stacker's sys.path insertion of the production
     package). clv15 phase3_snapshot_cube, phase3_snapshot_search.night_verdict + frames_from_gpu and
-    phase3_tier_rules.flux_scale_failed are imported IN PLACE (legacy roots on sys.path through core.env.legacy)."""
+    phase3_tier_rules.flux_scale_failed are imported IN PLACE (legacy roots on sys.path through core.env.legacy). One change of
+    value: the Sun limits in every band (dark_frames)."""
     import calendar
     import time as _time
     import numpy as np
@@ -1276,7 +1297,7 @@ def admit_plan(lst, cells, subbands_=None, nonmember=None):
     import phase3_snapshot_cube as CB
     from phase3_snapshot_search import night_verdict, frames_from_gpu
     from phase3_tier_rules import flux_scale_failed
-    from exopipe.phase3.core.exclusions import refuse_frame_overrides
+    from exopipe.phase3.core.exclusions import Admission, refuse_frame_overrides
     from exopipe.phase3.lib.masters.coadd import load_exclusions, is_excluded
     s = _sec()
     # nocat:103 (exopipe_ops c845cd6, d57b66f): per cell - 'snapshot-gpu' on a GPU-frame cell (Gregg 2026-11-10), else
@@ -1333,16 +1354,22 @@ def admit_plan(lst, cells, subbands_=None, nonmember=None):
                 beam_bad |= (ar / np.median(ar[g])) > BEAM_AREA_MAX
         dark = np.array([night_verdict(_time.strftime("%Y%m%d_%H%M%S", _time.gmtime(int(np.floor(k)))), lst, night, sb) == ""
                          for k in tk])
+        dark = dark_frames(tk, dark, f"{c} {sb}")
         return int(np.sum(dark & ~blank & ~beam_bad)), len(ts)
 
     SBS = list(subbands_) if subbands_ else list(subbands())
     out, outd, drop = [], [], []
     nonmem = nonmember_nights(lst)
+    phase2 = Admission()
     for c in cells:
         night = c.split("_", 1)[1]
         for sb in SBS:
             if is_excluded(lst, sb, night, excl_g if frames_from_gpu(lst, night) else excl):
                 drop.append("%s %s (data_decisions)" % (c, sb))
+                continue
+            why = phase2.refusal(lst, sb, night)
+            if why:
+                drop.append("%s %s (%s)" % (c, sb, why))
                 continue
             wp = frozen_weights(lst, sb)                    # frozen copy (ruling B, 2026-10-08)
             dc = None
@@ -1477,9 +1504,11 @@ def stage_admit(run, opts, sel):
             if _CLEARED_P3:
                 u.note(f'inherited environment variables removed before the in-place imports: {_CLEARED_P3}')
             nights = [c.split('_', 1)[1] for c in cells]
+            from exopipe.phase3.core.exclusions import Admission
             ex = None
             for sb in sel.subbands:
                 ex, _ = exclusion_readers_agree(lst, sb, nights)
+            ex = Admission(ex)
             u.set_admitted([f'{n}/{sb}' for n in nights for sb in sel.subbands if not ex.is_excluded(lst, sb, n)])
             for p in pins + [frozen_weights(lst, sb) for sb in sel.subbands] + [cfg().paths.DATA_DECISIONS,
                                                                                  solar_audit_path(), nonmember_file()]:
@@ -1621,8 +1650,9 @@ def _stack_unit(run, opts, root, lst, cell, sb, stokes, croot, plan_files):
         miss = [p for p in cubes + [master, weights] if not os.path.exists(p)]
         if miss:
             u.refuse(f'G-S04: REFUSED: missing input {miss[0]} ({len(miss)} missing)')
-        if exclusions.for_tier('sublst').is_excluded(lst, sb, night):
-            u.refuse(f'G-S04: REFUSED: {lst} {sb} {night} is excluded in data_decisions.csv (core.exclusions)')
+        why = exclusions.admission('sublst').why(lst, sb, night)
+        if why:
+            u.refuse(f'G-S04: REFUSED: {lst} {sb} {night}: {why} (core.exclusions)')
         u.set_admitted([f'{night}/{sb}'])
         for p in inputs:
             if os.path.exists(p):
@@ -1862,6 +1892,26 @@ def stack_gate(run, lst, sb, jobs):
     return bad, refused
 
 
+def v_masters_curve(lst, sb, stacks):
+    """(the X-Y calibration of the nights that go into the Stokes V window Masters, None), or (None, why there is no such Master): the
+    nights must be of one calibration, and at least masters_build.MIN_DATES_FOR_NEW_V of them when it is a new one."""
+    from exopipe.phase3.lib.flow.tests import _weights
+    weights, _ = _weights(lst, sb)
+    of = {}
+    for p in stacks:
+        night = p.split(os.sep)[-4].split('_', 1)[1]                       # <LST>_<night>/<subband>/V/<stack>
+        if (weights or {}).get(night, 0) > 0:
+            of.setdefault(xy_curve.of_file(p), set()).add(night)
+    if len(of) > 1:
+        return None, ('Stokes V nights of different X-Y calibrations (their leakage of Stokes I differs): '
+                      + '; '.join(f'{c!r} {sorted(n)}' for c, n in sorted(of.items())))
+    curve = next(iter(of), xy_curve.FIXED)
+    need = cfg().masters_build.MIN_DATES_FOR_NEW_V
+    if curve != xy_curve.FIXED and len(of[curve]) < need:
+        return None, f'{len(of[curve])} nights of X-Y calibration {curve!r}; Stokes V Masters of a new calibration need {need}'
+    return curve, None
+
+
 def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
     name = f'loo_{lst}_{sb}'
     sroot = os.path.join(root, lst)
@@ -1891,8 +1941,12 @@ def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
         u.check('loo.admission_files', n_adm >= n_jobs, value=n_adm,
                 detail=f'{n_adm} admission files for {n_jobs} done (night, Stokes) jobs (nocat:210)')
         from exopipe.phase3.core import exclusions
-        ex = exclusions.for_tier('sublst')
+        ex = exclusions.admission('sublst')
         u.set_admitted([f'{n}/{sb}' for n in nights if not ex.is_excluded(lst, sb, n)])
+        p2 = {n: why for n in sorted({p.split(os.sep)[-4].split('_', 1)[1] for p in stacks})   # <LST>_<night>/<subband>/<Stokes>/
+              for why in [ex.refusal(lst, sb, n)] if why}
+        if p2:                                  # the engine takes every stack it finds into the window Masters
+            u.refuse(f'G-S05: window stacks of {lst} {sb} from nights that Phase 2 refused: {p2}')
         for p in inputs:
             if os.path.exists(p):
                 u.add_input(p)
@@ -1903,6 +1957,12 @@ def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
         engine_refused = []
         for S in stokes:
             log = os.path.join(sroot, 'logs', f'loo_{lst}_{sb}_{S}.log')
+            if S == 'V':
+                curve, why = v_masters_curve(lst, sb, [p for p in stacks if p.split(os.sep)[-2] == 'V'])
+                if why:
+                    u.refuse_item(os.path.join(mroot, sb, S), why, gate='loo.v_xy_curve')
+                    engine_refused.append(f'{S}: {why[:300]}')
+                    continue
             st, why, lines = run_engine(u, 'loo', 'loo', ['--root', sroot, '--master-root', mroot, '--lst', lst,
                                                           '--subband', sb, '--stokes', S],
                                         log, rf'^SUBLST-LOO {lst} {sb} {S} windows=', unbuffered=True)
@@ -1922,6 +1982,9 @@ def _loo_unit(run, opts, root, lst, sb, stokes, jobs, plan_files):
             resid = sorted(glob.glob(os.path.join(sroot, f'{lst}_*', sb, S, f'sublst_{lst}_*_{sb}_{S}_w[0-9]_resid_loo.fits')))
             u.check(f'loo.masters_written_{S}', len(masters) == nwin, value=len(masters), detail=why[:200])
             u.check(f'loo.residuals_written_{S}', len(resid) == nres, value=len(resid), detail=why[:200])
+            if S == 'V':                                # the engine must write the calibration's name
+                other = [os.path.basename(p) for p in masters + resid if xy_curve.of_file(p) != curve]
+                u.check('loo.v_xy_curve', not other, value=len(other), detail=f'{curve!r}; not so: {other[:3]}')
             for p in masters:
                 u.add_output(p, 'sublst_window_master', lst=lst, subband=sb)
                 u.add_output(p[:-5] + '_weights.csv', 'csv_table', required_columns=('night', 'weight'), min_rows=2)

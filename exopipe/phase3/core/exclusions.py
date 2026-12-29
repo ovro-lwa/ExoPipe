@@ -24,6 +24,9 @@ tier must share):
   coadd_full_pipeline.snapshot_exclusion_test, exopipe 36351ca): 'snapshot-gpu' on a cell whose 10-s frames are the GPU
   pipeline's (``gpu_frame_cells``), 'snapshot' on every other night. ``for_tier(tier)`` is the read of a tier's readers.
 
+PHASE 2'S REFUSALS. A subband that Phase 2 refused is not in this list, but no step admits it either: a step that takes an image
+of a night into something new asks ``admission(tier)``, which holds the refusal beside the list.
+
 Every product that depends on an admitted night set records ``Exclusions.fingerprint()`` and the admitted nights, so
 an exclusion change makes every cached or adopted result older than it stale (deep requirement (d), 2026-10-13).
 
@@ -419,6 +422,68 @@ def for_tier(tier, fresh=False, path=None):
     if tier in CFG.exclusions.SNAPSHOT_SCOPE_TIERS:
         return PerNight(path, fresh=fresh)
     raise Refusal(f'REFUSING: no exclusion read for tier {tier!r} (deep, or one of {CFG.exclusions.SNAPSHOT_SCOPE_TIERS})')
+
+
+class Admission:
+    """What may be admitted now: a tier's exclusion list (``for_tier``) and, beside it, what Phase 2 refused of the hour
+    (core/inputs.phase2_refused; R-GREGG-20261227-SUBBAND-FAILING-FLUX-SCALE-TEST-IN-PHASE-2-LEAVES-THE-SEARCHES-TOO). For the
+    steps that take a night's image into something new: a Master, a search, the photometry, a wideband. A band is out when one
+    of its members is refused, except the subbands of ``CFG.exclusions.SUBBAND_ONLY`` (18 MHz), as for the list. Archived
+    results are judged by the list alone (``for_tier``): the ruling removes none of them (its ledger row). ``path``, ``rows``, ``of``
+    and ``fingerprint`` are the list's own (``listed``; None: only ``refusal`` is asked). ``phase2_root``: another Phase 2 archive
+    than the config's. One object reads the refusals of an hour once."""
+
+    def __init__(self, listed=None, phase2_root=None):
+        listed = listed.listed if isinstance(listed, Admission) else listed
+        self.listed, self.phase2_root, self._hours = listed, phase2_root, {}
+
+    @property
+    def path(self):
+        return self.listed.path
+
+    @property
+    def rows(self):
+        return self.listed.rows
+
+    def of(self, lst, date):
+        return self.listed.of(lst, date)
+
+    def fingerprint(self):
+        return self.listed.fingerprint()
+
+    def refusal(self, lst, scope, date):
+        """Why Phase 2's refusals keep the scope out ('' when they do not); ``scope`` and ``date`` as is_excluded takes them."""
+        from exopipe.phase3.config import CFG
+        from exopipe.phase3.core import inputs
+        night, bands = night_of(date), CFG.instrument.SUBBAND_BANDS
+        if (lst, night) not in self._hours:
+            self._hours[lst, night] = inputs.phase2_refused(lst, night, self.phase2_root)
+        hour, fs = self._hours[lst, night], _norm_scope(scope)
+        members = [m for b, subs in bands.items() if fs in (b, 'Full') for m in subs if m not in CFG.exclusions.SUBBAND_ONLY]
+        return '; '.join(f'Phase 2 refused {sb} ({hour[sb]})' for sb in members or [fs + 'MHz'] if sb in hour)
+
+    def why(self, lst, scope, date):
+        """Why the scope is not admitted, in words; '' when it is."""
+        if self.listed.is_excluded(lst, scope, date):
+            return 'excluded in data_decisions.csv'
+        return self.refusal(lst, scope, date)
+
+    def is_excluded(self, lst, scope, date):
+        return bool(self.why(lst, scope, date))
+
+    def excluded_constituents(self, lst, scope, dates):
+        return sorted(d for d in dates if self.is_excluded(lst, scope, d))
+
+    def admitted(self, lst, scope, dates):
+        return sorted(d for d in dates if not self.is_excluded(lst, scope, d))
+
+    def is_whole_night_excluded(self, lst, date):
+        return all(self.is_excluded(lst, b, date) for b in ('Red', 'Green', 'Blue'))
+
+
+def admission(tier=None, **read):
+    """The ``Admission`` of a tier (``read``: the other arguments of ``for_tier``)."""
+    return Admission(for_tier(tier, **read))
 
 
 def is_excluded(lst, scope, date):

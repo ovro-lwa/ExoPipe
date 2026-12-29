@@ -321,7 +321,7 @@ class _Pool:
         return map(fn, it)
 
 
-def _p2_stack(monkeypatch, run_dir, skip_bands=(), seen=None):
+def _p2_stack(monkeypatch, run_dir, skip_bands=(), seen=None, curve=lambda path: 'fixed'):
     """({band image name: its stack inputs}, sorted Full variant keys, rows of the not-formed record); seen (a dict) gets
     'history', 'rms', 'tasks' (each Full task) and 'carveout' (rows of the carve-out record)"""
     import concurrent.futures
@@ -341,6 +341,7 @@ def _p2_stack(monkeypatch, run_dir, skip_bands=(), seen=None):
                      ('_generate_3color_pngs', lambda *a, **k: None), ('_stack_images', stack),
                      ('_create_one_full_product', lambda task: seen['tasks'].append(task) or full.append(task[0]) or 1)):
         monkeypatch.setattr(PA, name, fn)
+    monkeypatch.setattr(PA.xy_curve, 'of_file', curve)              # the files are empty
     monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _Pool)
     PA._10min_accumulator.clear()
     PA.run_wideband_stacking(run_dir, skip_bands=set(skip_bands))
@@ -586,6 +587,7 @@ def test_the_product_header_says_18mhz_is_absent(tmp_path):
     assert h['NSTACK'] == 14 and EX.CARVEOUT_HISTORY in [str(x) for x in h['HISTORY']], repr(h)
 
 
+UNTAPERED = ['I-Deep-NoTaper-Robust-0', 'I-Deep-NoTaper-Robust-0.75']
 T0 = time.time()          # the start of the wideband step of _front_wideband_check
 GRID_SHRINK = 20          # the images of _p1_grid_run are this much smaller than the archived ones (1508, 2358, 3122 pixels)
 
@@ -649,6 +651,27 @@ def test_the_front_end_accepts_the_real_steps_records(tmp_path, monkeypatch, ref
     assert sorted((b, p) for b, p, _ in rows) == [(b, 'every product') for b in not_formed], rows
     status, why, out = _front_wideband_check(run_dir)
     assert (status, why, out['bands_not_formed']) == ('done', None, not_formed), (status, why, out)
+
+
+@pytest.mark.parametrize('sb,products,named', [('82MHz', UNTAPERED, ['Blue']), ('82MHz', UNTAPERED[:1], ['Blue']), ('18MHz', UNTAPERED, []), ('82MHz', None, ['Blue'])])
+def test_an_untapered_image_that_the_recipe_refused_leaves_only_its_product_out(tmp_path, monkeypatch, sb, products, named):
+    """The subband is done with its tapered images (engine_gate); the wideband step names the product, and the front end accepts exactly
+    that. None: the same images are gone without a word in COMPLETED.json"""
+    from exopipe.phase1 import engine_gate
+    assert set(UNTAPERED) == set(engine_gate.UNTAPERED)
+    run_dir = _p1_grid_run(tmp_path)
+    for name in products or UNTAPERED:
+        os.remove(os.path.join(run_dir, sb, f'I/deep/{sb}-I-NoTaper-Deep-{name.split("NoTaper-")[1]}-image_dewarped.fits'))
+    record = {'recipe_refused': {p: 'CLEAN diverged' for p in products} if products else {}}
+    _touch(os.path.join(run_dir, sb, EX.COMPLETED_RECORD), 2000, json.dumps(record))
+    made, rows = _p1_real_step(monkeypatch, run_dir)
+    lost = [f'Blue I deep NoTaper {n.split("NoTaper-")[1]}' for n in products or UNTAPERED] if named else []
+    assert sorted(f'{b} {p}' for b, p, _ in rows) == sorted(lost) and made == _formed(BANDS) - {x.replace(' ', '_') for x in lost}, rows
+    status, why, out = _front_wideband_check(run_dir)
+    if products is None:
+        assert status == 'error' and "names ['Blue'] not formed" in why, why
+    else:
+        assert (status, why, out['bands_not_formed'], sorted(out['products_not_formed'])) == ('done', None, [], sorted(lost)), (status, why, out)
 
 
 def test_images_on_different_grids_are_never_stacked(tmp_path, monkeypatch):

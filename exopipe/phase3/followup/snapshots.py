@@ -51,13 +51,14 @@ _TS = re.compile(r'Snapshot-(\d{8}_\d{6})-')
 
 def snap_refusal(lst, date, scope):
     """Why T5 may not read the 10-s frames of (lst, date, scope), or None: the subband-night is excluded for the snapshot
-    tiers (data_decisions.csv read per night as the search reads it, core/exclusions.PerNight). Exclusion is total: such a
-    subband-night is refused, not read from another frame tree."""
+    tiers (data_decisions.csv read per night as the search reads it, core/exclusions.PerNight), or Phase 2 refused it
+    (core/exclusions.Admission). Exclusion is total: such a subband-night is refused, not read from another frame tree."""
     from exopipe.phase3.core import exclusions as EX
     if EX.PerNight().is_excluded(lst, scope, date):
         return (f'refused: {lst} {date} {scope} is excluded for the snapshot tiers (data_decisions.csv, scope '
                 f'{"snapshot-gpu" if (lst, date) in EX.gpu_frame_cells() else "snapshot"})')
-    return None
+    why = EX.Admission().refusal(lst, scope, date)
+    return f'refused: {lst} {date} {scope}: {why}' if why else None
 
 
 def _phase1_snap_dir(lst, date, scope, clean=False):

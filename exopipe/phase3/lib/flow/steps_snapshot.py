@@ -318,8 +318,11 @@ def flow_subband(u, args, run, cell, sb, gpu, info, partial_list):
     on_disk = staged_on_disk(sdir, sb)
     if not on_disk:
         raise NoInput(f'no staged frame of {sb} in {sbdir}')
-    E = exclusions.for_tier('snapshot')
+    E = exclusions.admission('snapshot')
     u.add_input(E.path, extra={'role': 'data_decisions'})
+    if E.refusal(lst, sb, date):
+        u.set_admitted([])
+        raise NoInput(f'{lst} {sb} {date} is not flowed: {E.refusal(lst, sb, date)}')
     if E.is_excluded(lst, sb, date):
         if c.flow_snapshot.EXCLUDED_SUBBAND == 'refuse':
             raise Refusal(f'{lst} {sb} {date} is excluded in data_decisions.csv (flow_snapshot.EXCLUDED_SUBBAND=refuse)')
@@ -518,7 +521,7 @@ def _resumable(run, name, cell=None, sb=None):
         if not ok:
             print(f'flow snapshot {name}: not resumed ({why})')
             return None
-        admitted = [] if exclusions.for_tier('snapshot').is_excluded(lst, sb, date) else [date]
+        admitted = [] if exclusions.admission('snapshot').is_excluded(lst, sb, date) else [date]
     ok, why = run.resume_check(name, inputs=None, admitted=admitted)
     if not ok:
         print(f'flow snapshot {name}: not resumed ({why})')
@@ -607,7 +610,7 @@ def plan(args, run, cells_, stages):
     """--dry-run: the gates, the frame sets and the outputs of each cell; writes nothing."""
     from exopipe.phase3.core import exclusions, inputs
     rc = 0
-    E = exclusions.for_tier('snapshot')
+    E = exclusions.admission('snapshot')
     for cell, sbs, _explicit in cells_:
         lst, date = cell.split('_')
         P = []
@@ -628,7 +631,8 @@ def plan(args, run, cells_, stages):
                 p1 = f'Phase-1 {len(fr["I"])} I + {len(fr["V"])} V frames (one per integration)'
             except Refusal as e:
                 p1 = f'Phase-1: {e}'
-            excl = ' EXCLUDED in data_decisions (flowed, recorded)' if E.is_excluded(lst, sb, date) else ''
+            excl = (f' NOT FLOWED: {E.refusal(lst, sb, date)}' if E.refusal(lst, sb, date) else
+                    ' EXCLUDED in data_decisions (flowed, recorded)' if E.is_excluded(lst, sb, date) else '')
             gpu = info['gpus'][k % len(info['gpus'])] if info.get('gpus') else '-'
             say(f'  {sb}: Master {mstate} ({os.path.realpath(m)}); staged here {len(staged)}; {p1}; GPU {gpu}{excl}')
         say(f'flow: per subband {C.cfg().site.PYTHON.get("flow")} clv15/phase3_snapshot_flow.py --stage <staging>/<sb> '

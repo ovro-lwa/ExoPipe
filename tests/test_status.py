@@ -219,7 +219,8 @@ def build_world():
         for sc in ('18MHz', 'Full'):
             name = (f'{sc}-I-Taper-10s-Robust-0.75-x-image_dewarped.fits' if sc.endswith('MHz')
                     else f'{sc}_I_deep_Taper_Robust-0.75_dewarped_x_LST{l}.fits')
-            fits_header_file(f'{W}/phase2/{l}/{d}/{sci}/{sc}/I/deep/{name}', [('INTTIME', 1000.0)])
+            fits_header_file(f'{W}/phase2/{l}/{d}/{sci}/{sc}/I/deep/{name}',
+                             [('INTTIME', 1000.0), ('DATE-OBS', f'{d}T06:00:00'), ('DATE-END', f'{d}T07:00:00')])   # (a dark hour)
     os.makedirs(f'{W}/phase1/05h/2099-01-01/Run_20990102_000000', exist_ok=True)     # Phase 1 newer than Phase 2
     when = calendar.timegm((2025, 6, 1, 0, 0, 0))
     for cell, cons, op in (('05h_18MHz', ('2099-01-01', '2099-01-02'), None),

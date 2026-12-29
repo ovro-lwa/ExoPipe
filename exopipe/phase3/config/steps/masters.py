@@ -98,7 +98,9 @@ class masters_stagein(_Section):
     EPOCH_GATE_CARRY_DIR = '/lustre/gh/main/exopipe_ops/membership_rebuild_20261007/epoch_gate_carry'    # empty since 2026-10-10 (rebuild_cell.sh:41); read only when EPOCH_GATE_CARRY is 'carry'
     EPOCH_GATE_CARRY = 'none'                 # B-05 (a), Gregg 2026-10-13: no carried epoch-gate record - the build gates every night on its OWN master
                                               # (masters_build.EPOCH_GATE_SOURCE 'own-master'); 'carry' = production (rebuild_cell.sh:39-43: the carried record, else the cell's own)
-    STRIP_CARD_PREFIXES = ('SH', 'FLUX')  # cards removed from a reconstructed native reference (rebuild_cell.sh:74, 91, 111)
+    # cards removed from a reconstructed native reference (rebuild_cell.sh:74, 91, 111); HRSC: the number per LST hour and band of the
+    # co-adds of 2026-12-29 (HRSCALE, HRSCERR, HRSCVER), which flux_correction.pixel_factor divides out with the other two
+    STRIP_CARD_PREFIXES = ('SH', 'FLUX', 'HRSC')
     PROTECTED_KEYS = ('REF_OVERRIDE_TABLE', 'REF_OVERRIDE_TABLE_SHA1', 'REF_OVERRIDE_I_TABLE', 'REF_PREVGEN_TABLE',
                       'PREVIOUS_GENERATION_REFERENCE', 'V_OPTIONAL_BRANCHES')
     RULED = {'REF_OVERRIDE_TABLE': 'ROUND-RESTART-LIST-A-87-CELLS-FLEET-QUEUE-ALIGNED',
@@ -198,6 +200,11 @@ class masters_build(_Section):
     QA3_LO_DEFAULT = 0.7                      # membership.py:47 (32 and 36 MHz take 0.7: no separate ruling found, membership.py:21)
     NIGHT_GATE = dict(threshold=0.5, max_shift_deg=3.0, blowup_jy=1e6, block=4, radius=0.7)   # night_image_gate.py:24-28; R-NIGHT-IMAGE-GATE-BEFORE-BOTH-GATES
     MIN_DATES_FOR_COADD = 3                   # survey I and V masters (coadd_full_pipeline.py:84; no ruling found, ledger 2219)
+    V_XY_CURVE = 'fixed'                      # the X-Y calibration of the nights a Stokes V co-add takes (common/xy_curve.py): one only, their leakage of
+                                              # Stokes I differs. 'fixed' = the table every night had until the new calibration. The name of the new one is set here
+                                              # together with phase1/engine_settings.XY_CURVE_TABLES
+    MIN_DATES_FOR_NEW_V = 10                  # nights of a Stokes V co-add, or a 10-minute Stokes V Master, of another calibration than 'fixed' (Gregg: "10 is
+                                              # good. 20 even better.")
     MIN_DATES_FOR_VARIANT = 2                 # I Taper R0, NoTaper R0/R-0.75 (coadd_full_pipeline.py:88; R-GREGG-20261012-VARIANTS-FROM-2-NIGHTS-23HGREEN)
     VARIANT_MAX_ABS_JY = 1e5                  # Jy/beam, absolute divergence gate (coadd_full_pipeline.py:2902; R-NONSURVEY-VARIANT-RECOVERY-CAMPAIGN-GO)
     VARIANT_MIN_FINITE = 0.99                 # finite-pixel fraction (coadd_full_pipeline.py:2902)
@@ -257,6 +264,8 @@ class masters_build(_Section):
              'QA3_HI': 'R-QA3-BOUNDS-PROCESS-APPROVED', 'QA3_LO': 'R-QA3-BOUNDS-PROCESS-APPROVED',
              'NIGHT_GATE': 'R-NIGHT-IMAGE-GATE-BEFORE-BOTH-GATES',
              'MIN_DATES_FOR_VARIANT': 'R-GREGG-20261012-VARIANTS-FROM-2-NIGHTS-23HGREEN',
+             'V_XY_CURVE': 'R-GREGG-20261228-EXISTING-COADDS-ARE-NOT-REMADE-NEW-COADDS-FROM-NEW-DATA',
+             'MIN_DATES_FOR_NEW_V': 'R-GREGG-20261228-NEW-STOKES-V-COADDS-FROM-10-NIGHTS-20-BETTER',
              'VARIANT_MAX_ABS_JY': 'R-NONSURVEY-VARIANT-RECOVERY-CAMPAIGN-GO',
              'VARIANT_REL_K': 'R-VARIANT-GATE-3X-WITHIN-CELL',
              'COADDOP': 'LANDED-FLAT-DC-FLUX-SCALE-V3',

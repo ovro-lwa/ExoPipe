@@ -409,6 +409,30 @@ def test_a_missing_folder_is_no_refusal(tmp_path):
     assert R.find_subband_alignment_image(str(tmp_path), 73) is None and refuse_other_kinds(_touch(tmp_path / 'e', [])) == []
 
 
+def test_the_coadd_finders_and_their_copies_choose_by_kind(tmp_path):
+    """The five finders of the co-add and core.inputs' copy of them, in folders where images of the other kinds sort first and are
+    the only dewarped ones."""
+    from exopipe.phase3.core import inputs as IN
+    from exopipe.phase3.lib.masters import coadd as CO
+    sci = str(tmp_path / 'Science_20260527_001300')
+    for scope in ('73MHz', 'Red'):
+        for s in 'IV':
+            _touch(f'{sci}/{scope}/{s}/deep',
+                   [f'{scope}-{s}-Deep-{k}-Robust-{r}-image-20250110_1.fits'.replace('-image-20250110_1.fits', e)
+                    for k in ('Diffuse', 'Taper2') for r in ('0', '0.75') for e in ('-image_dewarped.fits', '-20250110-image.fits')]
+                   + [f'{scope}-{s}-Deep-{k}-Robust-{r}-20250110-image.fits' for k in ('Taper', 'NoTaper') for r in ('0', '0.75')])
+    got = {'I survey, subband': (CO.find_subband_alignment_image(sci, 73), IN.survey_subband(sci, 73)[0], '-I-Deep-Taper-Robust-0.75-'),
+           'I survey, band': (CO.find_wideband_alignment_image(sci, 'Red', '07h', '2025-01-10'), IN.survey_wideband(sci, 'Red')[0], '-I-Deep-Taper-Robust-0.75-'),
+           'V, subband': (CO.find_stokes_v_deep_image(sci, '73'), IN.stokes_v_image(sci, '73'), '-V-Deep-Taper-Robust-0-'),
+           'V, band': (CO.find_stokes_v_deep_image(sci, 'Red'), IN.stokes_v_image(sci, 'Red'), '-V-Deep-Taper-Robust-0-')}
+    for v in ('Taper_R0', 'NoTaper_R0', 'NoTaper_R075', 'Taper_R075'):
+        want = f'-I-Deep-{v.split("_")[0]}-Robust-{"0.75" if v.endswith("075") else "0"}-'
+        got[f'{v}, subband'] = (CO.find_subband_variant_image(sci, 73, v), IN.variant_subband(sci, 73, v), want)
+        got[f'{v}, band'] = (CO.find_wideband_deep_images(sci, 'Red', 'I', v), IN.variant_wideband(sci, 'Red', 'I', v), want)
+    bad = {k: (a, b) for k, (a, b, want) in got.items() if a != b or a is None or want not in os.path.basename(a)}
+    assert not bad, bad
+
+
 # ---- 4. the pinned text ------------------------------------------------------------------------------------------------
 def test_the_pinned_finders_are_unchanged():
     from exopipe.phase3.core import inputs as IN

@@ -3,8 +3,10 @@ writes it into every plan file, and by the engine step. Design: STEP5B_GPU_PHASE
 2026-12-27. The commits stay None until Gregg signs the peel and the imaging off; no plan for the real engine is written before.
 """
 # The engine's pinned versions: full git commits of the gsi and TTCalX repositories.
+# TTCalX: the imager is the one that Gregg signed off on 2026-12-29 (aeca537, with his option that leaves antennas out of Stokes V).
+# The commit also carries peel code that he has not signed off: the final one is a merge with the signed-off peel and calibration.
 GSI_COMMIT = None
-TTCALX_COMMIT = None
+TTCALX_COMMIT = '0f569efca738335b6ef8c0686b352f5a44e88544'
 
 # The instant a measurement set's visibilities are taken to belong to, 'start' or 'middle' of each integration: one switch for
 # all programs, made at the signed-off versions (Gregg 2026-12-26). A calibration table made with the other one is refused.
@@ -28,21 +30,34 @@ SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': F
 # commits. The step refuses to start the engine for a plan with a flag that it would ignore.
 FLAGS_APPLIED = {'line_channels': False, 'known_bad_baselines': False, 'realtime_flags': False}
 
-# Antennas turned about the vertical (wind) stay out of Stokes V until their rotation is repaired; Stokes I keeps them (Gregg
-# 2026-12-29, for new data: hours before V_WITHOUT_TURNED_FROM keep them in both). The calibration chat keeps the list.
-TURNED_ANTENNAS = '/lustre/gh/calibration/pipeline/clv1/study/deploy/turned_antennas.json'
-V_WITHOUT_TURNED_FROM = '2026-12-29'
-# Whether the pinned engine can leave antennas out of Stokes V (its setting imaging.v_exclude_antennas, card VANTOUT on every
-# Stokes V image). Set together with the commits; until then the step refuses to start the engine for a plan that names some.
+# Antennas turned about the vertical (wind) stay out of Stokes V, on new and archived nights alike; Stokes I keeps them. Which ones,
+# each night's own calibration says; no list is kept (Gregg 2026-12-29). Whether the pinned engine can leave antennas out of
+# Stokes V (its setting imaging.v_exclude_antennas, card VANTOUT on every Stokes V image). Set together with the commits; until
+# then the step refuses to start the engine for a plan that names some.
 V_EXCLUDE_APPLIED = False
 
-# Production's Phase 1 Sun limits (ORCA orca/utils/sun_cut.py): highest altitude of the Sun at a set's start, in degrees.
-SUN_MAX_ALT_RISING_DEG = -12.0
-SUN_MAX_ALT_SETTING_DEG = -18.0
+# The hourly recipe of the imager (second tapered pass, untapered images with a large-scale step, diffuse images; signed off by Gregg
+# 2026-12-29) starts from a sky map of the subband, which sky_prior.py makes for the hour from the files in these two folders. The
+# plan holds the checksums that the folders' lists (SHA256SUMS) give. 13 MHz has no map and is imaged without the recipe.
+SKY_MAPS = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'
+SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
+
+# The X-Y phase and leakage tables that a calibration record of format 2 names (one pair per bandpass table, from a measured
+# curve). True only when the pinned engine applies cal.leakage and Gregg has signed off the calibration; until then every plan
+# takes the fixed X-Y table, whatever the record names. Every image says which it was (header card XYCURVE): Stokes V images of
+# different curves do not belong in one co-add, nor a night of one on a co-add of another.
+XY_CURVE_TABLES = False
+XY_CURVES = {'array-frame-2': (  # usable curves: name, sha256 of its files. The calibration uses each file for its own nights only
+    '9f1d1aa75aea1369cfeffe2893b56cb960df0bbb1887bc3d3350ea818944017a',          # from 2026-11-28 on
+    '76fc775f910431575743d96deacd1595420c5664ce790bd35c1e676873db8c00')}         # 2023-11-21 to 2026-11-18
+XY_CURVE_FILE = None             # the file, for the program that makes the pairs; needed when the switch is on
+FIXED_XY = 'fixed'               # XYCURVE of images made with the fixed X-Y table; an image without the card counts as this, too
+
+# The Sun limits of a set's start (production's Phase 1: ORCA orca/utils/sun_cut.py) are in exopipe/common/sun_limits.py, for
+# Phase 3 too.
 
 SETS_PER_HOUR = 358              # 10 s sets in one LST hour (3590.2 s)
 MAX_MISSING_FRACTION = 0.40      # more missing sets than this refuse a new hour (rule of 2026-12-26; not for archived sets)
-MAX_ANTENNA_RECORD_GAP_H = 30.0  # an antenna-health record further than this from the hour refuses it
 
 # The engine averages raw sets (192 channels) by 4 after the calibration, archived sets (48) not at all: chanbin per count.
 CHANBIN = {192: 4, 48: 1}
@@ -57,10 +72,12 @@ RUN = {'hours': 'all', 'layout': 'lst', 'sun_cut': True, 'keep_ms_root': None, '
 RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node': False,
           'checkpoint': 'local'}     # the engine needs a record file beside the hour in memory: it lies in the attempt's work folder
 SWITCHED_OFF = {'peel': {'ground_term_store': ''}, 'v3': {'hour_v_own_mean': False}}     # the engine's names of SWITCHES
-TIMEOUT_S = 10800                # the engine is stopped after this long (gsi's own limit for a band-hour)
+TIMEOUT_S = 6600                 # the engine is stopped after this long: three times a subband's 1,870-2,180 s (2026-12-29, two jobs
+                                 # side by side), because the imager may repeat a diverged CLEAN
 # Loading raw data costs a node's recorders far more packets than the GPU work does. Slow visibilities lost on a node: 0.001 % without
 # GPU jobs; with both GPUs busy 0.026 % with no job loading, 0.146 % with one, 0.310 % with two (production's run of 2026-12-27). So
-# one v2 job of a node loads at a time, and it starts only with this much memory free in every bank (approved by Gregg 2026-12-27).
+# one v2 job of a node loads at a time, and on a node with recorders it starts only with this much memory free in every bank
+# (approved by Gregg 2026-12-27). File cache is not free memory: the engine gives back the pages of every raw set it has read.
 LOADING_FREE_GIB = 4
 LOADING_WAIT_S = 3600            # a job that has had no turn to load after this long ends as a wait
 MEMORY_WAIT_S = 600              # and one without the memory; on 2026-12-27 it was short for 328 s at most beside production's jobs,

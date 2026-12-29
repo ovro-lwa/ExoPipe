@@ -5,10 +5,12 @@
     exopipe3 drive tick --dry-run --epochs 13h_2026-04-19 --nodes lwacalim07 --partition lowprio
                                                          # what one pass would submit for that hour: nothing submitted,
                                                          # cancelled or written
-    exopipe3 drive add --epochs @backlog.txt             # backlog hours (tier 'backlog'), run newest night first
+    exopipe3 drive add --epochs @backlog.txt             # hours of the archive (tier 'backlog'), run newest night first
     exopipe3 drive add --epochs 13h_2026-11-30 --bp-table /lustre/pipeline/calibration/results/<...>.B.flagged
-                                                         # with front.ENABLED: from v2 Phase 1, calibrated with this
-                                                         # bandpass table (required; it must exist)
+                                                         # with front.ENABLED: from v2 Phase 1; on its CPU route
+                                                         # calibrated with this bandpass table (required; it must exist),
+                                                         # on its GPU route without --bp-table: the calibration record of
+                                                         # the night names it (front.CAL_RECORDS)
     exopipe3 drive add --epochs 13h_2026-11-30 --phase1-root /lustre/pipeline/exopipe/phase1
                                                          # from ORCA's Phase 1 output (after the cutover): the front
                                                          # end's wideband step, Phase 2 and copy-out, then Phase 3
@@ -22,11 +24,13 @@
     exopipe3 drive front-stage EPOCH STAGE               # the body of a front-end stage job (core/front.py: plan,
                                                          # p1.<subband>, wb, p2, p2out; submitted by the driver, not by hand)
 
-Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's last write, driver.PHASE2_READY_FILE) or added
-         with `drive add`; the runner's chain record of each hour (runner.JOBS_ROOT/<job>/items/<epoch>.json); squeue and sacct
-         of the user's jobs. --set / --config / --ruling-for are forwarded into every step command (as `run submit` does), and
-         every step command gets --resume; --parity and --injected are refused (such runs are `run submit` jobs).
-Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, requests/, last_pass.json, LOCK); one runner
+Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's last write, driver.PHASE2_READY_FILE), just recorded
+         by the array (front.RAW_FIRST_NIGHT; core/new_hours.py) or added with `drive add`; the runner's chain record of each
+         hour (runner.JOBS_ROOT/<job>/items/<epoch>.json); squeue and sacct of the user's jobs.
+         --set / --config / --ruling-for are forwarded into every step command (as `run submit` does), except the settings of the
+         driver's own sections, driver.* and front.*, and a --config file with only such settings; every step command gets --resume;
+         --parity and --injected are refused (such runs are `run submit` jobs).
+Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, requests/, last_pass.json, alarms.log, LOCK); one runner
          job record per hour (`exopipe3 run status <job>` shows it); Slurm jobs <driver.JOB_PREFIX><epoch>.s<k> (stage k),
          .fin (the closing steps: the peel measurements and the email) and periodic.<name>; with front.ENABLED, the front end of
          each added hour (core/front.py: v2 Phase 1 per subband, the wideband step, Phase 2 --defer_email; jobs
@@ -36,10 +40,12 @@ Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, reque
 Failure modes: a second driver (`drive loop` / `drive tick` exit 75, driver.EXIT_LOCK_HELD: the LOCK is held - a wait, the
 service restarts on it); a partition of driver.PARTITIONS (or --partition) that sinfo does not list
 for this user - the Slurm configuration not applied, or a group not allowed (`drive loop` and `drive tick` refuse, exit 2,
-naming it; in a pass, the hours of its tier wait); squeue failing (that pass does nothing); no partition for a tier, no node,
-no space (the hour waits, with the reason in `drive status`); a stage ending error / killed / timeout / out of memory (the
-chain is resubmitted from it, driver.RETRY times, then the hour ends 'failed' and its closing steps run); a refused stage
-(the hour ends 'refused'); a failed production record (an ALARM line, tried again with back-off; `drive retention-skip`).
+naming it; in a pass, the hours of its tier wait); front.RAW_FIRST_NIGHT set with a front end that would refuse every new hour (the
+same: exit 2, naming why), or while the recorders' folder cannot be read (exit 74, driver.EXIT_LATER: the service tries again);
+squeue failing (that pass does nothing); no partition for a tier, no node, no space (the hour waits, with the reason in `drive
+status`); a stage ending error / killed / timeout / out of memory (the chain is resubmitted from it, driver.RETRY times, then the
+hour ends 'failed' and its closing steps run); a refused stage (the hour ends 'refused'); a failed production record (an ALARM
+line, tried again with back-off; `drive retention-skip`).
 Design: core/driver.py.
 """
 import os
@@ -60,11 +66,12 @@ def add_arguments(p):
     p.add_argument('step', nargs='?', type=int, help='chain step index, 0-based (stage)')
     p.add_argument('--epochs', help='hours <LST>_<date>: list or @file (add, retry, retention-skip, status; tick, loop: add '
                                     'them as backlog first, with no bandpass table: with front.ENABLED such an hour is '
-                                    'refused, use drive add --bp-table)')
+                                    'refused on the CPU route, use drive add --bp-table)')
     p.add_argument('--phase1-root', help='add: the hours enter the front end at the wideband step, from the latest Phase 1 '
                    'run <root>/<LST>/<date>/Run_* (ORCA\'s Phase 1 output of a production night); refused in the refactor '
                    'window when the root is a production root')
-    p.add_argument('--bp-table', help='add: the bandpass table Phase 1 of these hours calibrates with (with front.ENABLED; it '
+    p.add_argument('--bp-table', help='add: the bandpass table Phase 1 of these hours calibrates with (with front.ENABLED, CPU '
+                   'route only; it '
                    'must exist, and an hour with none is refused at its first start; not checked otherwise); retry: another '
                    'table, for an hour that waits or ended with no subband done and no image in its Phase 1 run')
     p.add_argument('--tier', default='backlog', choices=['backlog', 'night'], help='tier of hours added (add, tick --epochs)')
@@ -109,12 +116,15 @@ def _lock(action):
 
 
 def run(args, run):
-    from exopipe.phase3.core import driver, slurm
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import driver, new_hours, slurm
     a = args.action
     if getattr(args, 'injected', False) or getattr(args, 'parity', False):
         raise SystemExit('refused: the driver runs the production chain; an injected or parity run is a `run submit` job')
     if args.bp_table and a not in ('add', 'retry'):
         raise SystemExit('--bp-table is an option of drive add and drive retry')
+    if args.bp_table and CFG.front.PHASE1_ROUTE == 'gpu':
+        raise SystemExit('refused: --bp-table: on the GPU route (front.PHASE1_ROUTE) the calibration record of the night names the table')
     if a == 'stage':
         if not (args.job and args.item and args.step is not None):
             raise SystemExit('drive stage needs JOB ITEM K')
@@ -171,9 +181,15 @@ def run(args, run):
               f'hour waiting for its production record')
         return 0
     eps = _epochs(args.epochs) if args.epochs else ()
-    if a in ('tick', 'loop') and not args.dry_run:
-        why = driver.partitions_refusal(_pass(args, False))
-        if why:
+    if a in ('tick', 'loop'):
+        later = new_hours.away()
+        why = later or driver.partitions_refusal(_pass(args, False)) or new_hours.refusal(args.partition)
+        if why and args.dry_run:
+            print(f'without --dry-run, drive {a} refuses: {why}', flush=True)
+        elif later:
+            print(f'drive {a}: {later}; nothing submitted', flush=True)
+            return driver.EXIT_LATER
+        elif why:
             from exopipe.phase3.core.record import Refusal
             raise Refusal(f'drive {a}: {why}; nothing submitted')
     if a == 'tick':

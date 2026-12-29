@@ -281,8 +281,9 @@ def _window_env(monkeypatch):
     rts = front.roots()
     assert front.root_refusal(rts) is None, front.root_refusal(rts)
     for var, name in ((PR.PHASE1_ROOT_ENV, 'phase1'), (PR.PHASE2_ROOT_ENV, 'phase2'), (PR.PHASE2_WORK_ROOT_ENV, 'phase2_work'),
-                      (PR.JUPITER_ROOT_ENV, 'jupiter'), (PR.RAW_ROOT_ENV, 'raw')):
+                      (PR.JUPITER_ROOT_ENV, 'jupiter')):
         monkeypatch.setenv(var, rts[name])
+    monkeypatch.setenv(PR.RAW_ROOT_ENV, CFG.paths.RAW_ROOT)              # the hour's own (new_hours.raw_root)
     import json
     monkeypatch.setenv(PR.SETTINGS_ENV, json.dumps(CFG.front.PHASE1_SETTINGS))
     return rts, [os.path.normpath(p) for p in front.production_roots()]
@@ -304,6 +305,7 @@ PROGRAMS = ('exopipe/phase1/process_subband.py', 'exopipe/phase1/post_process_sc
 # The scripts the programs' code starts by path: every '.py' literal in the code they reach names a program or one of
 # these (test 7b checks it), and their code is reached too (each one's definitions and __main__ block).
 SUBPROCESS_SCRIPTS = {
+    'exopipe/common/pipeline_config.py': 'sun_limits.site (loaded by its path, exopipe/common/)',
     'exopipe/phase2/align_images.py': 'phase2_controller and phase3/lib/search/search_i (exopipe/phase2/)',
     'exopipe/phase2/flow_cascade_dewarp.py': 'cascade_dewarp (conda run, the flow environment)',
     'exopipe/phase3/lib/search/search_v.py': 'phase2_controller (<package>/phase3/lib/search/)',

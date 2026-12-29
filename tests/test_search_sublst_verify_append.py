@@ -221,7 +221,7 @@ def _plan(root, night):
     return dict(cell=CELL, stokes=S, band=BAND, arm=ARM, label=LABEL, publish=os.path.join(root, 'out', f'search_{ARM}',
                                                                                           f'{CELL}_{S}'),
                 date=night, refuse='', noinput='', gates=[], tree='t', coadd=os.path.join(root, 'coadd'), windows=[],
-                excluded_nights=[], included_dates=[night], admitted=[night], inputs=[])
+                excluded_nights=[], phase2_refused={}, included_dates=[night], admitted=[night], inputs=[])
 
 
 def _append(root, night, bad_stamp=False, bad_frame=False, attempt_hook=None, publish_hook=None,

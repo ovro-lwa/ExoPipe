@@ -348,10 +348,10 @@ def parallel(fn, items, workers):
 
 
 def exclusions():
-    """The 10-minute tier's read, per night (core.exclusions.for_tier; the in-place tree and wideband read the same way,
-    clv15 3e64f79)."""
+    """What the 10-minute tier admits: its read of the exclusions, per night (core.exclusions.for_tier; the in-place tree and
+    wideband read the same way, clv15 3e64f79), and what Phase 2 refused (core.exclusions.admission)."""
     from exopipe.phase3.core import exclusions as ex
-    return ex.for_tier('sublst')
+    return ex.admission('sublst')
 
 
 def report(u):
@@ -1258,7 +1258,8 @@ def stage_wideband(ctx, lst, nights, per_hour):
                     run_n.append(n)
                 else:
                     u.refuse_item(os.path.join(root, f'{lst}_{n}', G), f'({lst}, {G}, {n}) is excluded under '
-                                  f'core.exclusions (band rule) - not passed to the engine', gate='exclusions')
+                                  f'core.exclusions (band rule: {ex.why(lst, G, n)}) - not passed to the engine',
+                                  gate='exclusions')
             if not run_n:
                 raise NoInput(f'no admitted night with window stacks under {root}'
                               + (f' ({len(u.refused_items)} excluded)' if u.refused_items else ''))

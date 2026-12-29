@@ -76,7 +76,7 @@ def stage(flow=(0.0, 0.0), rc=0, drop=(), listed=True, approved=(), **tree):
                     d = os.path.join(t.root, LST, f'{LST}_{n}', sb, S)
                     os.makedirs(d, exist_ok=True)
                     for k in t.windows:
-                        open(os.path.join(d, f'sublst_{LST}_{n}_{sb}_{S}_w{k}.fits'), 'w').close()
+                        fits.PrimaryHDU().writeto(os.path.join(d, f'sublst_{LST}_{n}_{sb}_{S}_w{k}.fits'), overwrite=True)
         scratch = os.path.join(t.dir, 'scratch')
         lock = os.path.join(t.dir, 'gpu0.lock')
         open(lock, 'w').close()
@@ -245,14 +245,16 @@ def test_residual_header():
 
 
 def test_windows_to_align():
-    def item(S, k, refuse=None):
-        return dict(S=S, k=k, refuse=refuse)
+    def item(S, k, refuse=None, gate='N-7'):
+        return dict(S=S, k=k, refuse=refuse, gate=gate if refuse else None)
     a = dict(items=[item('I', 0), item('V', 0), item('I', 1, 'N-7: no installed window Master'), item('V', 1),
-                    item('V', 2), item('I', 3), item('V', 3, 'N-7: no installed window Master')])
+                    item('V', 2), item('I', 3), item('V', 3, 'N-7: no installed window Master'),
+                    item('I', 4), item('V', 4, 'N-14: another X-Y calibration', F.NM.OTHER_CURVE)])
     ks, items, left = R.windows_to_align(a)
-    assert ks == [0, 3] and set(items) == {('I', 0), ('V', 0), ('I', 1), ('V', 1), ('V', 2), ('I', 3), ('V', 3)}
+    assert ks == [0, 3, 4] and set(items) == {(S, k) for S in 'IV' for k in range(5)} - {('I', 2)}
     assert left == {('I', 1): 'no-master', ('V', 3): 'no-master',
                     ('V', 1): 'i-window',          # the Stokes I window has no Master: production refuses the V window
+                    ('V', 4): 'other-curve',       # this night's Stokes V has another calibration than the Master's nights
                     ('V', 2): 'i-stack'}, left     # the NIGHT has no Stokes I stack of the window: left out
     # the lines of windows left out for every night end as the approvals judge accepts them
     # (exopipe_ops/sublst_refine_approved.py:27), and the V line is production's (refine.py:139-140)

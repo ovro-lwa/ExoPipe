@@ -1973,11 +1973,21 @@ def retention(U, keep=None, keep_adopted=False):
 
 
 def _rmtree_racing(path):
-    """shutil.rmtree that tolerates entries another process removes at the same time (FileNotFoundError)."""
+    """Deletes a version's directory at no more than serve.RETIRE_FILES_PER_S files a second; tolerates entries another process
+    removes at the same time (FileNotFoundError)."""
     def _err(func, p, exc_info):
         if not issubclass(exc_info[0], FileNotFoundError):
             raise exc_info[1]
-    shutil.rmtree(path, onerror=_err)
+    rate, n, t0 = float(_S().RETIRE_FILES_PER_S), 0, time.monotonic()
+    for top, _dirs, files in os.walk(path):                    # links are not followed
+        for f in files:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(top, f))
+            n += 1
+            ahead = n / rate - (time.monotonic() - t0)
+            if ahead > 0.2:
+                time.sleep(ahead)
+    shutil.rmtree(path, onerror=_err)                          # the directories, links to directories, what came since
 
 
 def _retiring_state(R):

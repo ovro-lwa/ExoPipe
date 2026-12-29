@@ -233,7 +233,8 @@ def pregates(c, stokes, tier='deep', date=None, work_cell=None, x2_mode='compute
                          'noinput'))
         if excl is not None:
             x = excl.is_excluded(c.lst, c.scope, date)
-            out.append(_gate('D-G8', not x, f'night {date} ' + ('admitted' if not x else 'EXCLUDED by data_decisions'),
+            out.append(_gate('D-G8', not x, f'night {date} ' + ('admitted' if not x else
+                                                                'EXCLUDED by data_decisions or refused by Phase 2'),
                              'noinput'))
     if tier == 'deep':
         from exopipe.phase3.lib.masters import night_image_gate as ng, epoch_gate as eg
@@ -284,9 +285,10 @@ def pregates(c, stokes, tier='deep', date=None, work_cell=None, x2_mode='compute
 
 def preview(c, stokes, excl, included=None, tier='deep'):
     """Record-based prediction of the engine's whole-epoch removals, in the engine's order (phase3_deep.py:1088-1180):
-    data_decisions exclusions, night-image FAIL, epoch-gate FAIL (deep), the 10x sanity discard. The input-provenance
-    and beam gates (:1257-1365) need every stage-1 header and are left to the engine. Returns a dict with the removals,
-    the owed epochs (remaining, intersected with ``included``) and, per owed epoch, the master it subtracts."""
+    data_decisions exclusions and Phase 2's refusals (``excl``: core.exclusions.admission), night-image FAIL, epoch-gate FAIL
+    (deep), the 10x sanity discard. The input-provenance and beam gates (:1257-1365) need every stage-1 header and are left to
+    the engine. Returns a dict with the removals, the owed epochs (remaining, intersected with ``included``) and, per owed
+    epoch, the master it subtracts."""
     import math
     from exopipe.phase3.lib.frames.deep_engine import engine_values
     v = engine_values(tier)
@@ -352,6 +354,8 @@ def preview(c, stokes, excl, included=None, tier='deep'):
             if stale and stale[0] == 'PARENTDG':
                 pd, cd = stale[1], stale[2]
                 loo[d] = f'LOO STALE (PARENTDG {pd[:8]} != CONSTDIG {cd[:8]}): the engine REFUSES (D-G16)'
+            elif stale and stale[0] == 'HRSCVER':
+                loo[d] = f'LOO STALE (HRSCVER {stale[1]!r} != {stale[2]!r}, another flux scale): the engine REFUSES (D-G16)'
             elif stale:
                 loo[d] = 'LOO STALE (legacy, COADDOP differs): the engine REFUSES (D-G16)'
             else:

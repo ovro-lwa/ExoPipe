@@ -45,7 +45,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
 
-from exopipe.common import phase2_config as cfg
+from exopipe.common import phase2_config as cfg, xy_curve
 from exopipe.common.image_names import of_kind
 from exopipe.phase2.hourly_resample import stack_card
 from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
@@ -353,7 +353,7 @@ def _stack_images(img_list, weights, out_path, history_str,
         # command line stays in HISTORY for imaging-parameter
         # provenance).
         for key in [k for k in list(ref_header.keys())
-                    if str(k).startswith('WSC')]:
+                    if str(k).startswith('WSC') or k in xy_curve.BAND_CARDS]:
             del ref_header[key]
 
         ref_header['BTYPE'] = 'Intensity'
@@ -640,6 +640,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
 
     noise_data = []
     deep_rms = {}      # {subband: rms} for THERMNOI stamping
+    curves = {}        # {subband: X-Y calibration of its Stokes V image}
     tenmin_rms = {}    # {(subband, timestamp): rms}
     for sb_dir in sb_dirs:
         try:
@@ -672,6 +673,7 @@ def run_wideband_stacking(run_dir, skip_bands=()):
                 'file': os.path.basename(v_imgs[0])
             })
             deep_rms[os.path.basename(sb_dir)] = rms
+            curves[os.path.basename(sb_dir)] = xy_curve.of_file(v_imgs[0])
             logger.info(f"  {freq:.0f}MHz: RMS = {rms*1000:.2f} mJy/beam "
                         f"({os.path.basename(v_imgs[0])})")
         else:
@@ -697,6 +699,11 @@ def run_wideband_stacking(run_dir, skip_bands=()):
         if b_name not in skip_bands and gaps:
             _not_formed(b_name, 'every product', f"member(s) without a valid V deep image for the inverse-variance "
                                                  f"weight: {' '.join(gaps)}")
+            skip_bands.add(b_name)
+    for b_name in ('Red', 'Green', 'Blue', 'Full'):
+        names = sorted({curves[sb] for sb in wideband_members(b_name) if sb in curves})
+        if b_name not in skip_bands and len(names) > 1:
+            _not_formed(b_name, 'every product', f"members of different X-Y calibrations: {' '.join(names)}")
             skip_bands.add(b_name)
     if skip_bands & {'Red', 'Green', 'Blue'} and 'Full' not in skip_bands:
         _not_formed('Full', 'every product', f"band(s) not formed: {' '.join(sorted(skip_bands - {'Full'}))}")

@@ -62,7 +62,7 @@ FAKE_PHASE = os.path.join(REPO, 'tests', 'front_fake_phase.py')
 E = '07h_2026-01-03'
 DATE = '2026-01-03'
 SBS = ('18MHz', '23MHz', '27MHz')
-KINDS = ('plan', 'phase1', 'engine', 'wideband', 'phase2', 'copyout')        # front.RESOURCES
+KINDS = ('plan', 'phase1', 'engine', 'wideband', 'phase2', 'copyout', 'calibration')        # front.RESOURCES
 
 
 class Front(Scenario):
@@ -71,7 +71,7 @@ class Front(Scenario):
     and an XY table that exist, and a plan for the fake (FRONT_FAKE_PLAN)."""
 
     def __init__(self, name, plan=None, front=None, paths=None, bp=None, allow=True, **drv):
-        super().__init__(name, CHAIN3, **drv)
+        super().__init__(name, CHAIN3, **dict({'LICENSE_LIMITS': {'lustre_heavy': 0}}, **drv))         # Slurm keeps the licenses (today's: test_drive_slurm.py)
         self.plan, self.front, self.paths, self.named, self.allow = plan or {}, front or {}, paths or {}, bp, allow
 
     def __enter__(self):
@@ -87,11 +87,15 @@ class Front(Scenario):
         self.allow_file = os.path.join(self.d, 'allow_incomplete_cells.txt')
         with open(self.allow_file, 'w') as f:
             f.write('06h 2026-01-03\n' + ('07h 2026-01-03\n' if self.allow else ''))
-        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy,
+        self.cal = os.path.join(self.d, 'cal')
+        os.makedirs(self.cal)
+        self.record()
+        fr = dict(ENABLED=True, SUBBANDS=SBS, XY_TABLE=self.xy, CAL_RECORDS=self.cal,
                   ALLOW_INCOMPLETE_CELLS_FILE=self.allow_file, PHASE2_WORK_TEST_ROOT=self.p2w,
                   PHASE1_PROGRAM=(FAKE_PHASE, 'phase1'), WIDEBAND_PROGRAM=(FAKE_PHASE, 'wideband'),
                   PHASE2_PROGRAM=(FAKE_PHASE, 'phase2'), PHASE1_FLAGS=('--hot_baselines',),
-                  RESOURCES={k: {'cpus': 2, 'mem': '1G', 'time': '00:05:00'} for k in KINDS})
+                  RESOURCES={k: {'cpus': 2, 'mem': '1G', 'time': '00:05:00'} for k in KINDS},
+                  WORK_BYTES={'engine': 0, 'phase2': 0}, MIN_CORES={'engine': 1, 'phase2': 1})
         fr.update(self.front)
         pa = dict(PHASE1_TEST_ROOT=self.p1, PHASE2_TEST_ROOT=self.p2, RAW_ROOT=self.raw)
         pa.update(self.paths)
@@ -103,6 +107,16 @@ class Front(Scenario):
         self.set_plan(self.plan)
         os.environ['FRONT_FAKE_PLAN'] = self.plan_path
         return self
+
+    def record(self, number='', night=DATE, **change):
+        """The calibration's record of a night, which names self.bp for all of it and no turned antenna; returns its path"""
+        rec = {'format': 1, 'night': night, 'table': self.bp, 'sha256': 'a' * 64, 'kind': 'night', 'commit': '4d37d8e', 'model_time': 'start',
+               'valid_from': '2026-01-01T00:00:00Z', 'valid_to': '2026-01-06T00:00:00Z', 'reason': '', 'subbands': [],
+               'turned_antennas': [], 'turned_from': ['r']}
+        path = os.path.join(self.cal, f'calibration_table_{night}{number}.json')
+        with open(path, 'w') as f:
+            json.dump(dict(rec, **change), f)
+        return path
 
     def tick(self, epochs=(), tier='backlog', dry=False):
         """A pass; the hours epochs are first requested as `drive add --bp-table` does."""
@@ -214,7 +228,7 @@ def test_hour_end_to_end_partial_refusal():
         # the wideband step --defer_email, after every subband ended
         out = S.tick()
         assert S.names('PENDING') == [_pre('wb')], S.names()
-        assert S.job_of('wb')['opts'].get('licenses') is None              # not a Lustre-heavy kind (driver.LICENSES '')
+        assert S.job_of('wb')['opts'].get('licenses') is None              # not a Lustre-heavy kind
         S.run_ready()
         wb = S.stage('wb')
         run = os.path.join(S.p1, '07h', DATE, sp['run_label'])
@@ -412,7 +426,7 @@ def test_one_root_for_discovery():
     with Front('front_disc', FIRST_NIGHT='2026-01-01') as S:
         prod = os.path.join(S.d, 'prod_p2')
         CFG.set('paths.PHASE2_ROOT', prod)
-        assert front.roots() == S.roots(), front.roots()
+        assert dict(front.roots(), raw=S.raw) == S.roots(), front.roots()
 
         def run(root, lst, date):
             d = os.path.join(root, lst, date, 'Science_20260104_000000', 'QA')

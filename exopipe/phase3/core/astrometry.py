@@ -213,6 +213,8 @@ def elevation_exact_deg(ra_deg, dec_deg, t_utc):
         # Python 3.6 children: 2024); there is no leap second after 2016-12-31 in the pinned table (iers_table), so TAI - UTC
         # is 37 s throughout and the warning says nothing about the result
         warnings.filterwarnings('ignore', message='.*dubious year')
+        # astropy's note on its own leap-second file, for the same reason (seen where no newer file is in the user's cache)
+        warnings.filterwarnings('ignore', message='leap-second file is expired')
         for k in range(len(tu)):
             sel = idx[order[bounds[k]:bounds[k + 1]]]
             sc = SkyCoord(ra=ra[sel] * u.deg, dec=dec[sel] * u.deg, frame='icrs')
