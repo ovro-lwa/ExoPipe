@@ -21,9 +21,9 @@ The engine makes no choice of its own: its configuration is its own template wit
 - Copies and moves by the engine's worker are v2's safe ones (engine_sitecustomize).
 - GPU: one of this node's, by PCI bus number from the site file (GPU_PCI_BUS), under the lock that the other GPU programs take
   (GPU_LOCKS); a node that shows fewer GPUs than the site file names is an error, and a GPU in use without its lock is not taken.
-- Loading: one v2 job of a node loads raw data at a time, and only with memory free in every bank (engine_settings.LOADING_*), for
-  the sake of the node's recorders, and not after they lost packets (front.recorder_busy, asked again when the turn has come). The
-  turn comes before the GPU and ends when the engine's log says that all sets are read.
+- Loading: one v2 job of a node loads raw data at a time (engine_settings.LOADING_*). On a node with recorders it starts only with
+  memory free in every bank, and not after they lost packets (front.recorder_busy, asked again when the turn has come). The turn
+  comes before the GPU and ends when the engine's log says that all sets are read.
 - Afterwards nothing of the engine is left on the node: no process, no folder, none of its files in /dev/shm.
 
 Exit status: 0 = the engine ended without an error (engine_run.json in the attempt's folder, for the gate); 3
@@ -550,15 +550,18 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
             wait, said = front.recorder_busy()                                   # again: the wait for the turn may have been long
             if wait:
                 raise NodeBusy(f'heavy work must wait on this recording node: {said}')
+            recorders = said is not None                 # elsewhere the kernel makes room when the engine needs it: no wait for memory
             place_tables(plan, work)
             prior = make_sky_prior(plan, work)
             manifest, config = os.path.join(out, 'manifest.txt'), os.path.join(out, 'config')
-            wait_for_memory()
+            if recorders:
+                wait_for_memory()
             sets = stage_sets(plan, work)
             with open(manifest, 'w') as f:
                 f.write('\n'.join(sets) + '\n')
             with gpu as index:
-                wait_for_memory()                                                # again: the wait for the GPU may have been long
+                if recorders:
+                    wait_for_memory()                                            # again: the wait for the GPU may have been long
                 write_config(plan, template, config, out, work, shm, index, ttcalx or '', prior)
                 cmd = command + [str(index), config, subband.replace('MHz', ''), '0', manifest]
                 record.update(gpu=index, command=cmd, started_utc=_now())

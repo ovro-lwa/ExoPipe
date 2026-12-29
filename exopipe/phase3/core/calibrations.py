@@ -33,7 +33,7 @@ DUE_S = 180                      # a run's raw files are complete this long afte
 GRACE_S = 300                    # a job that is not in the queue this long after its submission, and left no record, has died
 RETRY = 1
 HEALTH_WAIT_S = 8 * 3600         # after the middle of the night (08:00 UTC): from then on an earlier antenna-health record will do
-RAW_KEPT_S = 24 * 3600           # raw data are deleted soon after (24.5 h)
+RAW_KEPT_S = 24 * 3600           # after the start of its UTC hour: raw data are deleted by whole hours, 20 minutes later (seen 2026-12-29)
 LATE_S = 6 * 3600
 KEEP_S = 10 * 86400              # a night's state is dropped this long after its end
 OTHERS_S = 30 * 3600             # beamformer tables that others published within this time: another publisher is at work
@@ -289,7 +289,7 @@ def submit(ps, st, now):
     for t0, r in sorted(st['runs'].items()):
         if r['status'] != 'planned' or now < _ts(t0) + DUE_S or now < _ts(r.get('not_before') or t0):
             continue
-        if now > _ts(t0) + RAW_KEPT_S:
+        if now > _ts(t0) // 3600 * 3600 + RAW_KEPT_S:
             r.update(status='failed', reason='its raw data are gone')
             ps.out(f'ALARM calibration run {t0}: not made while its raw data existed')
             continue

@@ -570,6 +570,7 @@ def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch,
     monkeypatch.setattr(ES, 'LOADING_WAIT_S', 0)
     monkeypatch.setattr(ES, 'MEMORY_WAIT_S', 0)
     with open(os.path.join(bench.shm, '.loading'), 'w') as other, monkeypatch.context() as m:
+        m.setattr(front, 'recorder_busy', lambda: (False, ''))                   # recorders, and they lost nothing
         if case == 'another job loads':
             fcntl.flock(other, fcntl.LOCK_EX)
         elif case == 'little memory':
@@ -586,7 +587,7 @@ def test_no_loading_beside_another_job_or_with_little_memory(bench, monkeypatch,
         assert not os.path.exists(os.path.join(out, 'engine.log')) and bench.archive('REFUSED.json') is None
         assert why in rec['error']
         assert len(staged) == (case == 'little memory after the GPU')            # staging is loading too
-    bench.banks(4, 4)
+    bench.banks(3.9, 100)                                                        # a node without recorders does not wait for memory
     assert bench.run() == 0
 
 
@@ -600,7 +601,8 @@ def test_only_one_job_of_a_node_has_the_turn(bench, monkeypatch):
             pass
 
 
-def test_a_job_waits_for_its_turn_and_then_for_memory(bench, staged):
+def test_a_job_waits_for_its_turn_and_then_for_memory(bench, monkeypatch, staged):
+    monkeypatch.setattr(front, 'recorder_busy', lambda: (False, ''))
     bench.sets(SB, 300)
     bench.plan((SB,))
     bench.banks(100, 1)

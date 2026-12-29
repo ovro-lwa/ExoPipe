@@ -279,9 +279,11 @@ def test_no_run_without_a_usable_antenna_health_record(cal, health, said):
         S.at('2026-01-03T09:00:00Z')
         assert any(l.startswith('ALARM calibration runs of 2026-01-03 wait: ') and said in l for l in S.tick())
         assert S.asked[-1] == '2026-01-03T08:00:00Z'                                                  # the record nearest to the night's middle
-        S.at('2026-01-03T23:00:00Z')
-        out = S.tick()
-        assert any(l.startswith(f'ALARM calibration run {RUNS[0]}: not made while its raw data existed') for l in out), out
+        gone = f'ALARM calibration run {RUNS[0]}: not made while its raw data existed'
+        S.at('2026-01-03T22:00:00Z')                                            # raw data go by whole hours, the run's of 22:30 with 22:00
+        assert not any(l.startswith(gone) for l in S.tick())
+        S.at('2026-01-03T22:00:01Z')
+        assert any(l.startswith(gone) for l in S.tick())
         assert [S.runs()[t] for t in RUNS] == ['failed', 'planned', 'planned'] and S.lines('jobs') == S.lines('choices') == []
         S.at('2026-01-04T03:00:00Z')
         S.tick()
