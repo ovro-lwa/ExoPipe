@@ -86,7 +86,7 @@ One invocation takes ONE item; --out is the night's own directory (default catal
         registry up to and including that night only. The night's size rule must be F's. RULING (1): the detections the
         all-nights build did not serve (its record) and those the deltas of the nights registered before did not serve
         (their builder_delta.json builder_removed; <night>/_side/held_<K>.json) stay out of every touched source
-        (wraps/builder_grouping F12).
+        (wraps/builder_grouping F12); an identity no night saw since the newest of those deltas is judged as that one did.
   <label>.night.record   <night directory>/deep_delta.json (DELTA): the night, the frozen pass, the nights the deltas hold,
         the grouping tables, per key the catalog directory, its builder_delta.json (sha1) and its content-test counts, the
         keys refused (D-I7) and the inputs (delta_inputs) - what the pages read. A rerun whose inputs and delta records are
@@ -827,9 +827,10 @@ def held_before(K, before, label):
     """RULING (1) "no for earlier verdicts (a detection removed by a gate stays removed until the periodic audit pass)": the
     detections of key K the per-hour deltas of the nights registered before this one did not serve ({cand_id: [why, where]};
     each night's deep_delta.json names its builder_delta.json, whose builder_removed lists them; the first night that removed a
-    detection names it), and the nights read / without a delta of K (one that never ran made no verdict)."""
+    detection names it), the nights read / without a delta of K (one that never ran made no verdict), and the newest delta
+    record read (dict(path, sha1); None without one)."""
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
-    held, read, without = {}, [], []
+    held, read, without, newest = {}, [], [], None
     for L, n, d in before:
         p = os.path.join(d, DELTA)
         try:
@@ -852,7 +853,8 @@ def held_before(K, before, label):
         for c, why in dr['builder_removed'].items():
             held.setdefault(c, [why, f'per-hour delta of {L} {n}'])
         read.append(f'{L}_{n}')
-    return held, read, without
+        newest = dict(path=q, sha1=k['delta_record_sha1'])
+    return held, read, without, newest
 
 
 def _delta(run, d, st, out, label, K, table, sha, nights, before):
@@ -900,13 +902,13 @@ def _delta(run, d, st, out, label, K, table, sha, nights, before):
                      f'{st["size_rule"].get("rule")!r}')
         cat = os.path.join(out, f'source_catalogs_{K}')
         try:
-            held, read, without = held_before(K, before, label)
+            held, read, without, newest = held_before(K, before, label)
         except _rec().Refusal as e:
             u.refuse(f'{K}: {e}')
         held_p = os.path.join(out, '_side', f'held_{K}.json')
         rec_ = _rec()
-        rec_.atomic_write_json(held_p, dict(version=1, key=K, held=held, nights_read=read, nights_without_delta=without),
-                               place=False)
+        rec_.atomic_write_json(held_p, dict(version=1, key=K, held=held, newest=newest, nights_read=read,
+                                            nights_without_delta=without), place=False)
         u.meta['held'] = dict(detections=len(held), nights_read=read, nights_without_delta=without)
         bdir = os.path.join(out, '_side', f'building_{K}')
         if os.path.lexists(bdir):
@@ -924,7 +926,7 @@ def _delta(run, d, st, out, label, K, table, sha, nights, before):
         u.meta['grouping_builder'] = hits[-2:]
         if rc != 0 or not any(h.startswith('GROUPING-BUILDER done') for h in hits):
             u.refuse(f'{K}: the delta build failed (exit {rc}): {(hits or tail or [""])[-1]}')
-        ok, detail, counts = DB.content_test(new, m['appended'])
+        ok, detail, counts = DB.content_test(new, m['appended'], held=held)
         u.check(f'delta.content.{K}', ok, value=counts.get('sources'), detail=detail, path=cat)
         if not ok:
             u.refuse(f'{K}: the delta content test failed: {detail}')

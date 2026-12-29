@@ -226,7 +226,7 @@ def assemble(build_dir, frozen_from, night_dirs, keys, tag):
                 leakveto={n: r for n, (_t, r) in P['leakveto'].items()}, vetoed=P['vetoed'], digest=P['digest'])
 
 
-def content_test(cat_dir, night_cands, vetoed=(), omitted=(), omission=None):
+def content_test(cat_dir, night_cands, vetoed=(), omitted=(), omission=None, held=()):
     """The stage's content test on one delta catalog directory (source_catalogs_<tag>_<K> of a night):
       - builder_delta.json is there and names the touched identities;
       - every source of the master tables is a source of a touched identity (no untouched source is in a delta);
@@ -234,7 +234,9 @@ def content_test(cat_dir, night_cands, vetoed=(), omitted=(), omission=None):
         removed table of the delta, or (veto build) is vetoed by the merged leak-veto tables (``vetoed``) and then a member
         of none, or lies in an OMIT cell of the deep omission the build followed (``omitted``: the stage's own reading of
         the table over the build's input, grouping_stage.omitted_in; the runner drops those rows before the builder, as
-        every 10-minute design-B build does, wraps/builder_grouping.py) and then is a member of none;
+        every 10-minute design-B build does, wraps/builder_grouping.py) and then is a member of none, or was removed by the
+        delta of a night appended before (``held``: the stage's own list of those, where one delta holds all the nights) and is
+        named so in the record (its held) and then is a member of none: an earlier verdict stands;
       - an OMIT-cell detection is in no removed table either: the builder never reads an OMIT row, so one in a table the
         builder removed it to was read by the builder;
       - the night's detections the delta record names as dropped by the deep omission (its omission.dropped_cand_ids) are
@@ -275,25 +277,30 @@ def content_test(cat_dir, night_cands, vetoed=(), omitted=(), omission=None):
     omit_removed = sorted(omit & removed)
     other_table = omission is not None and not omission.same(dl.get('omission'))
     unrecorded, undecided = sorted(omit - dropped), sorted(dropped - omit)
-    lost = sorted(c for c in night_cands - vetoed - omit if c not in member_of and c not in removed)
+    earlier = night_cands & set(held) & set(dl.get('held') or {})
+    held_member = sorted(c for c in earlier if c in member_of)
+    lost = sorted(c for c in night_cands - vetoed - omit - earlier if c not in member_of and c not in removed)
     counts = dict(sources=sources, touched_identities=len(dl.get('touched', [])), new_detections=dl.get('new_detections'),
                   night_selected=len(night_cands), night_members=len([c for c in night_cands if c in member_of]),
                   night_removed=len([c for c in night_cands if c not in member_of and c in removed]),
                   night_vetoed=len(night_cands & vetoed), untouched_sources=len(untouched), in_two_sources=len(twice),
                   vetoed_but_member=len(back), in_neither=len(lost), night_omitted=len(omit),
                   omitted_but_member=len(omit_member), omitted_but_removed=len(omit_removed),
-                  omission_mismatch=len(unrecorded) + len(undecided), omission_table_differs=int(other_table))
-    ok = not (untouched or twice or back or lost or omit_member or omit_removed or unrecorded or undecided or other_table)
+                  omission_mismatch=len(unrecorded) + len(undecided), omission_table_differs=int(other_table),
+                  held=len(earlier), held_but_member=len(held_member))
+    ok = not (untouched or twice or back or lost or held_member or omit_member or omit_removed or unrecorded or undecided or other_table)
     detail = (f'{sources} source(s) of {counts["touched_identities"]} touched identities; of the night\'s {len(night_cands)} '
               f'selected detection(s) {counts["night_members"]} are members of a delta source, {counts["night_removed"]} are in a '
               f'removed table, {counts["night_vetoed"]} are leak-vetoed, {counts["night_omitted"]} are in OMIT cells of the '
-              f'deep omission (dropped before the builder)')
+              f'deep omission (dropped before the builder)'
+              + (f', {len(earlier)} were removed by the delta of an earlier night' if earlier else ''))
     if not ok:
         detail += (f'; FAILED: sources of no touched identity {untouched[:5]}, detections in two sources {twice[:5]}, vetoed '
                    f'detections that are members {back[:5]}, detections in neither a source nor a removed table {lost[:5]}, '
                    f'OMIT-cell detections that are members {omit_member[:5]}, OMIT-cell detections in a removed table '
                    f'{omit_removed[:5]}, OMIT-cell detections the delta record does not name as dropped {unrecorded[:5]}, '
-                   f'detections the delta record names as dropped that are in no OMIT cell {undecided[:5]}')
+                   f'detections the delta record names as dropped that are in no OMIT cell {undecided[:5]}, detections an earlier '
+                   f'night\'s delta removed that are members {held_member[:5]}')
         if other_table:
             ro = dl.get('omission') or {}
             detail += (f'; the delta record\'s deep omission {ro.get("path") or "(none)"} (sha256 '

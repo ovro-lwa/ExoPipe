@@ -1192,7 +1192,7 @@ class _Item:
         with run.unit(f'{label}.{INC.STAGE_DELTA}.{K}') as u:
             if K != 'V_sb':
                 raise record.NoInput('no selected row (the test)')
-            held, _read, _without = INC.held_before(K, before, label)
+            held, _read, _without, _newest = INC.held_before(K, before, label)
             self.deltas.append((st['night'], list(nights), [list(x) for x in before], sorted(held)))
             os.makedirs(cat, exist_ok=True)
             p = os.path.join(cat, DB.DELTA_RECORD)
@@ -1308,9 +1308,10 @@ def test_earlier_deltas_removals_are_held_and_the_delta_record_is_valid_only_for
             json.dump(dict(keys={'V_sb': dict(delta_record=q, delta_record_sha1=INC._sha1(q))} if keys else {}),
                       open(os.path.join(nd, INC.DELTA), 'w'))
         return (LST, n, nd), q
-    (a, qa), (b, _qb) = night('2025-10-11', {'VD_x': 'sigma-stack singleton'}), night('2025-10-12', {'VD_x': 'f', 'VD_y': 'f'})
+    (a, qa), (b, qb) = night('2025-10-11', {'VD_x': 'sigma-stack singleton'}), night('2025-10-12', {'VD_x': 'f', 'VD_y': 'f'})
     (c, _qc), (e, _qe) = night('2025-10-13', {}, keys=False), night('2025-10-16', {}, keys=None)
-    held, read, without = INC.held_before('V_sb', [a, b, c, e], LABEL)
+    held, read, without, newest = INC.held_before('V_sb', [a, b, c, e], LABEL)
+    assert newest == dict(path=qb, sha1=INC._sha1(qb)) and INC.held_before('V_sb', [c, e], LABEL)[3] is None, newest
     assert held == {'VD_x': ['sigma-stack singleton', f'per-hour delta of {LST} 2025-10-11'],
                     'VD_y': ['f', f'per-hour delta of {LST} 2025-10-12']}, held     # the first night that removed it
     assert read == [f'{LST}_2025-10-11', f'{LST}_2025-10-12'] and without == [f'{LST}_2025-10-13', f'{LST}_2025-10-16']
