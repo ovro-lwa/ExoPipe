@@ -26,8 +26,8 @@ HOW = ('the whole image', 'a part of the window', 'a part of the hour')      # w
 
 
 def outside(alt_deg, rising):
-    """Whether the Sun at this altitude (deg), rising or not, is past its limit."""
-    return np.asarray(alt_deg) > np.where(rising, RISING_MAX_DEG, SETTING_MAX_DEG)
+    """Whether the Sun at this altitude (deg), rising or not, is past its limit; an altitude that is no number is."""
+    return ~(np.asarray(alt_deg) <= np.where(rising, RISING_MAX_DEG, SETTING_MAX_DEG))
 
 
 @functools.lru_cache(maxsize=None)
