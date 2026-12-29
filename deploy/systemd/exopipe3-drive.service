@@ -9,8 +9,8 @@
 #   2. install -m 0644 deploy/systemd/exopipe3-drive.service /etc/systemd/system/exopipe3-drive.service
 #      install -m 0644 deploy/systemd/exopipe3-drive-alert@.service /etc/systemd/system/exopipe3-drive-alert@.service
 #      systemctl daemon-reload
-#   3. preconditions, as pipeline: `sinfo -h -o %R` lists exopipe_night and exopipe_backlog (the Slurm configuration of
-#      cutover row 36 applied); `drive tick --dry-run` prints the expected actions (see the env file)
+#   3. preconditions, as pipeline: `sinfo -h -o %R` lists the partitions of driver.PARTITIONS; `drive tick --dry-run` prints the
+#      expected actions (see the env file)
 #   4. systemctl enable --now exopipe3-drive
 # Check: systemctl status exopipe3-drive; the log DRIVE_LOG; `exopipe3 drive status`.
 # Stop: systemctl stop exopipe3-drive - SIGTERM to the driver only (KillMode=mixed): the current pass finishes, then it

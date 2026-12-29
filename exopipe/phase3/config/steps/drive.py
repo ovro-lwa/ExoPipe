@@ -84,6 +84,10 @@ class driver(_Section):
     JOB_PREFIX = 'exo3_'
     # How a chain step runs: <runner job's python> STEP_HEAD <step argv> (the runner's chain: python -m exopipe.phase3 <step>).
     STEP_HEAD = ('-m', 'exopipe.phase3')
+    # Every ALARM line of the driver's log is also appended to <driver root>/alarms.log and given to ALARM_CMD (a command line, e.g. a
+    # program that sends mail) as its one argument, '' = none; the same line once in ALARM_REPEAT_S.
+    ALARM_CMD = ''
+    ALARM_REPEAT_S = 3600        # s
     POLL_S = 60                  # s between two passes of `drive loop` (design 5.3: each minute)
     # Discovery back-off: an hour whose Phase 2 run is not ready is looked at again after a delay that starts at POLL_S and
     # doubles up to this cap (so a date that never becomes ready costs one Lustre look per cap, not one per pass); the cap is

@@ -28,7 +28,7 @@ Inputs:  hours <LST>_<date> found by discovery (driver.FIRST_NIGHT; Phase 2's la
          by the array (front.RAW_FIRST_NIGHT; core/new_hours.py) or added with `drive add`; the runner's chain record of each hour (runner.JOBS_ROOT/<job>/items/<epoch>.json); squeue and sacct
          of the user's jobs. --set / --config / --ruling-for are forwarded into every step command (as `run submit` does), and
          every step command gets --resume; --parity and --injected are refused (such runs are `run submit` jobs).
-Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, requests/, last_pass.json, LOCK); one runner
+Outputs: driver state under driver.ROOT (hours/, finished/, periodic.json, requests/, last_pass.json, alarms.log, LOCK); one runner
          job record per hour (`exopipe3 run status <job>` shows it); Slurm jobs <driver.JOB_PREFIX><epoch>.s<k> (stage k),
          .fin (the closing steps: the peel measurements and the email) and periodic.<name>; with front.ENABLED, the front end of
          each added hour (core/front.py: v2 Phase 1 per subband, the wideband step, Phase 2 --defer_email; jobs

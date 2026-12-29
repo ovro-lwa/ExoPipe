@@ -65,7 +65,7 @@ of such an hour reads its own roots (front.chain_forward).
 Not here (design, other items): page-build coalescing (the publish builder: the chain's pages step is the build request); Slurm configuration (plan
 step 1, cutover row 36: the partitions driver.PARTITIONS names, CpuSpecList, licenses; `drive loop` and `drive tick` refuse
 while sinfo does not list the partitions: partitions_refusal); the service that runs `drive loop`
-(deploy/systemd/exopipe3-drive.service, installed by an administrator).
+(deploy/systemd/exopipe3-drive.service, installed by an administrator, or deploy/cron/exopipe3-drive-keep.sh from a crontab).
 """
 import datetime
 import fcntl
@@ -144,7 +144,7 @@ def _host():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# state: hours/<epoch>.json (waiting or in flight), finished/<epoch>.json, periodic.json, requests/, LOCK
+# state: hours/<epoch>.json (waiting or in flight), finished/<epoch>.json, periodic.json, requests/, alarms.log, LOCK
 # ---------------------------------------------------------------------------------------------------------------------
 
 def root():
@@ -202,6 +202,31 @@ EXIT_LOCK_HELD = 75          # `drive loop` / `drive tick` when another driver h
 
 class LockHeld(Refusal):
     """Another driver holds the LOCK (steps/drive.py exits EXIT_LOCK_HELD)."""
+
+
+_ALARMED = {}                # ALARM line -> when it was last written (s since 1970), per driver process
+
+
+def alarm(text):
+    """An ALARM line: appended to <root>/alarms.log and given to driver.ALARM_CMD as its one argument, the same line once in
+    driver.ALARM_REPEAT_S. What goes wrong here is printed: it never stops a pass."""
+    cfg, now = _cfg().driver, time.time()
+    if now - _ALARMED.get(text, 0) < cfg.ALARM_REPEAT_S:
+        return
+    _ALARMED[text] = now
+    try:
+        with open(os.path.join(root(), 'alarms.log'), 'a') as f:
+            f.write(f'{_now()} {text}\n')
+    except OSError as e:
+        print(f'{_now()} alarms.log not written: {e}', flush=True)
+    if cfg.ALARM_CMD:
+        try:
+            r = subprocess.run(shlex.split(cfg.ALARM_CMD) + [text], capture_output=True, text=True, timeout=60)
+            why = '' if r.returncode == 0 else f'exit {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}'
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why = f'{type(e).__name__}: {e}'
+        if why:
+            print(f'{_now()} driver.ALARM_CMD failed: {why}', flush=True)
 
 
 class Lock:
@@ -675,13 +700,19 @@ class Pass:
         self.submitted = set()      # the front end's jobs of this pass (squeue was read before them)
         self.gpu_jobs = None        # {host: live GPU jobs of the front ends}, counted at first need (front.gpu_node)
         self.actions = []
-        self.out = out or (lambda s: print(s, flush=True))
+        self.say = out or (lambda s: print(s, flush=True))
         self.changed = set()
         self._free = {}             # (host, path) -> free bytes, read once per pass (free_bytes runs ssh for another host)
         self._states = {}           # node -> sinfo state, read once per pass (None: sinfo failed)
         self._all = False           # every node sinfo lists, read once per pass (None: sinfo failed)
         self._parts = False         # partitions sinfo lists for this user, read once per pass (None: sinfo failed)
         self.rt_runs, self.rt_spent = 0, 0.0   # `retention record` runs and their seconds in this pass (record_retention)
+
+    def out(self, text):
+        """One line of the driver's log; an ALARM line also goes where a person sees it (alarm)."""
+        self.say(text)
+        if text.startswith('ALARM') and not self.dry:
+            alarm(text)
 
     def free(self, host, path):
         if (host, path) not in self._free:
@@ -1872,8 +1903,9 @@ def loop(ps_factory, interval=None):
         t0 = time.time()
         try:
             tick(ps_factory())
-        except (Exception, SystemExit):            # noqa: BLE001 - one bad pass never stops the driver; it is printed
+        except (Exception, SystemExit) as e:       # noqa: BLE001 - one bad pass never stops the driver; it is printed
             print(f'{_now()} pass failed:\n{traceback.format_exc()}', flush=True)
+            alarm(f'ALARM a pass of the driver failed: {type(e).__name__}: {e}')
         while not stop['now'] and time.time() - t0 < interval:
             time.sleep(1)
     print(f'{_now()} driver loop stopped', flush=True)

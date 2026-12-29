@@ -145,6 +145,7 @@ class Scenario:
         self._free = driver.free_bytes
         driver.free_bytes = lambda host, path: FREE.get(host)
         driver._NOT_READY.clear()
+        driver._ALARMED.clear()
         FREE.clear()
         FREE.update(nodeA=1000e9, nodeB=1000e9)
         self.printed = []
