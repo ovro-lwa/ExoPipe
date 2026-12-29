@@ -58,6 +58,8 @@ class serve(_Section):
                                             # version the pointer or another link names, a held one, one being built and an
                                             # adopted one without its manifest; the others are retired only by `serve --stages
                                             # retire` (a dry run first, then --retire-plan)
+    RETIRE_FILES_PER_S = 80                 # files/s at which a retired version is deleted: the rule for large deletions on a node
+                                            # whose recorders are running
     RUN_VERSIONS_MUTABLE = ('judgements*/judgements.jsonl', 'incremental.log', 'page_index/*', 'page_index_build.log',
                             'PUBLISH_IN_PROGRESS.txt*')   # (fnmatch, relative to the run) the review state appended while a
                                             # version is served: left out of its manifest (classify_transients.py:3147 journal,
