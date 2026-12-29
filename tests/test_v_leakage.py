@@ -144,11 +144,14 @@ def test_true_circular_polarization_stays():
 def test_nothing_is_taken_out_twice():
     with tempfile.TemporaryDirectory() as d:                            # visibilities corrected: only the beam's row
         place = night(d, coef=BEAM_ONLY, c=-0.003, LEAKCOR=True, XYCURVE='curve-2')
+        refused('not tested yet', run, d, table(d), True)               # until one real image was
+        V.CORRECTED_TESTED = True
         r = run(d, table(d), night_constant=True)[SB]
         assert r['tables'] == 'corrected' and r['xycurve'] == 'curve-2' and abs(r['c'] + 0.003) < 0.0005 and left(d, place) < 0.0025
         again = run(d, table(d), night_constant=True)[SB]               # a rerun of the same folder leaves the images
         assert again == r and left(d, place) < 0.0025
         refused('corrected before', run, d, table(d, version='test-v2'), True)
+        V.CORRECTED_TESTED = False
 
 
 def test_refusals():
