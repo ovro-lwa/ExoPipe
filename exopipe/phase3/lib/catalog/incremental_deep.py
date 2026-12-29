@@ -1050,11 +1050,13 @@ def run(args, run, epochs):
         if any(_status(run, f'{label}.{x}')[0] not in ('done', 'no-input', 'skipped-valid') for x in d.stages):
             return None
     # 4. THE GROUPING and 5. THE DELTA BUILDS, one item at a time
+    # (a refusal before the grouping has a record of its own: the grouping records of a night that was grouped stay as they are,
+    # its next run reads its tables from them)
     with contextlib.ExitStack() as held:
         try:
             held.enter_context(nights_lock(F, cfg.catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S, f'{lst}_{night}'))
         except Exception as e:              # GS.StageRefusal: the holder named
-            with run.unit(f'{label}.{STAGE_GROUP}.I', tier='deep', stage=STAGE_GROUP) as u:
+            with run.unit(f'{label}.{STAGE_GROUP}.before', tier='deep', stage=STAGE_GROUP) as u:
                 u.refuse(str(e))
             return None
         grouped = st['grouped']
@@ -1066,11 +1068,11 @@ def run(args, run, epochs):
             st = frozen_state(lst, night, label, F, out, cfg)   # D-I8 and the rest again, in both paths, after any wait
             earlier = None if st['grouped'] else earlier_inputs(st, out, label)
         except (rec.Refusal, rec.NoInput, GS.StageRefusal) as e:
-            with run.unit(f'{label}.{STAGE_GROUP}.I', tier='deep', stage=STAGE_GROUP) as u:
+            with run.unit(f'{label}.{STAGE_GROUP}.before', tier='deep', stage=STAGE_GROUP) as u:
                 u.refuse(f'the frozen state read again under the items\' lock: {e}')
             return None
-        if st['grouped'] != grouped:
-            with run.unit(f'{label}.{STAGE_GROUP}.I', tier='deep', stage=STAGE_GROUP) as u:
+        if st['grouped'] != grouped and rolled != f'{lst}_{night}':      # (this night's own unfinished commit: go on from it)
+            with run.unit(f'{label}.{STAGE_GROUP}.before', tier='deep', stage=STAGE_GROUP) as u:
                 u.refuse(f'D-I9 the registry took the night {night} of {lst} from this directory while the item ran')
             return None
         if not st['grouped']:

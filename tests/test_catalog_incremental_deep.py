@@ -1295,6 +1295,31 @@ def test_the_item_commits_both_stokes_with_the_registry_row_holds_earlier_remova
     assert _units(r) == [('night.frozen-state', 'refused')] and r.units[0].reason.startswith('D-I8'), _units(r)
 
 
+def test_a_night_that_died_in_its_grouping_commit_goes_on_and_a_refusal_before_the_grouping_keeps_its_records():
+    F = all_nights(os.path.join(tmp('item3'), 'Run_P3S5'))
+    it, N, o = _Item(F), NIGHT, INC.night_dir(F, LST, NIGHT)
+    rows = [[f'VD_{LST}_{N}_50MHz_0000', LST, '50MHz', 'V', N, '61', '41', '8']]
+    reg = [(LST, N, os.path.realpath(o))]
+    tie = INC.frozen_tie(F, LABEL)
+
+    def died(*a, **k):
+        raise OSError('the test: the item died before the registry row')
+    with Patch((INC, 'register_night', died)):
+        r = it.run(o, N, rows)
+    assert _units(r)[-1] == ('night.group.commit', 'refused') and not INC.nights_registered(F, tie), _units(r)
+    r = it.run(o, N, rows, resume=True)                 # rolled forward: the night is grouped, its deltas are owed
+    assert _units(r)[-1] == ('night.record', 'done') and r.exit_code() == 0, _units(r)
+    assert INC.nights_registered(F, tie) == reg and len(it.deltas) == 1, it.deltas
+    r = it.run(o, N, rows, resume=True)
+    assert _units(r)[-1] == ('night.record', 'skipped-valid'), _units(r)
+    # another hour's item holds the lock longer than this one waits: refused, and the next run goes on
+    with Patch((CFG.catalog_incremental, 'DEEP_NIGHT_LOCK_WAIT_S', 0)), INC.nights_lock(F, 0, 'another hour'):
+        r = it.run(o, N, rows, resume=True)
+    assert _units(r)[-1] == ('night.group.before', 'refused') and 'is held by another' in r.units[-1].reason, (_units(r), r.units[-1].reason)
+    r = it.run(o, N, rows, resume=True)
+    assert _units(r)[-1] == ('night.record', 'skipped-valid') and r.exit_code() == 0, _units(r)
+
+
 def test_earlier_deltas_removals_are_held_and_the_delta_record_is_valid_only_for_its_inputs():
     d = tmp('held')
 
