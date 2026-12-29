@@ -176,6 +176,10 @@ def stage_sets(plan, work):
     """The sets as the engine will read them: tar files where they are, plain folders as checked copies in <work>/sets. An
     archived set's real-time flags (flagmeta.bin) lie beside the set in both cases: that is where the engine looks for them."""
     files, flags = plan['sets']['files'], []
+    gone = [f for f in files if not os.path.exists(f)]
+    if gone:                                                     # refused, not failed: the hour's other subbands go on
+        raise SubbandRefusal(f'{len(gone)} of the {len(files)} raw sets of the plan are not there any more, first {gone[0]} (the '
+                             'recorders\' own sets are deleted after about a day)', step=STEP)
     if plan['sets']['archived']:
         flags = [night_plan.flagmeta_path(f) for f in files]
         cut = [f for f in flags if os.path.getsize(f) != engine_settings.FLAGMETA_BYTES]

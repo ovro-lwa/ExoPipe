@@ -251,12 +251,12 @@ def test_the_turned_antennas_reach_the_configuration(bench):
         assert yaml.safe_load(open(f'{folder}/pipeline.yaml'))['imaging'] == ({'v_exclude_antennas': numbers} if numbers else {})
 
 
-@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut'])
+@pytest.mark.parametrize('case', ['table changed', 'one name', 'switch on', 'zeros not flagged', 'no antennas', 'flags cut', 'sets deleted'])
 def test_refused_before_the_engine_starts(bench, case):
     if case == 'flags cut':
         bench.plain_archived_sets(flag_bytes=95)
     else:
-        bench.sets(SB, 300)
+        files = bench.sets(SB, 300)
     if case == 'one name':
         other = os.path.join(bench.tmp, 'other', 'bp.tab')
         shutil.copytree(bench.tables['xy'], other)
@@ -271,11 +271,15 @@ def test_refused_before_the_engine_starts(bench, case):
         bench.change_plan(lambda p: p['engine']['peel'].pop('flag_zero'))
     elif case == 'no antennas':
         bench.change_plan(lambda p: p['antennas'].update(bad_correlator_numbers=[]))
+    elif case == 'sets deleted':                                                 # the recorders' folder keeps them for a day
+        for f in files[:2]:
+            os.remove(f)
     bench.fake('raise SystemExit("must not start")')
     assert bench.run() == REFUSED
     said = {'table changed': 'changed after the plan', 'one name': 'same name', 'switch on': 'ground_term is switched on',
             'zeros not flagged': 'flag_zero is not on in the plan',
-            'no antennas': 'no bad antenna', 'flags cut': 'do not have 96 bytes'}[case]
+            'no antennas': 'no bad antenna', 'flags cut': 'do not have 96 bytes',
+            'sets deleted': '2 of the 300 raw sets of the plan are not there any more, first '}[case]
     rec = bench.archive('REFUSED.json')
     assert said in rec['reason'] and rec['attempt_id'] == bench.archive('ATTEMPT.json')['attempt_id'] and rec['exit_code'] == REFUSED
     assert 'exit_status' not in (bench.attempt()[1] or {})
