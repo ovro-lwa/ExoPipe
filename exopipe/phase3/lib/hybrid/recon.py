@@ -638,7 +638,7 @@ def write_pbcorr_split(prod, C, band, v, ind, workdir, span):
     pn = parse_name(prod['prodname']); pn['proc'] = list(pn['proc']) + ['pbcorr']; name = build_name(**pn)
     path = f'{workdir}/I_deep_NoTaper_{v}_lsrecon_pbcorr_{band}.fits'
     h['PBFLOOR'] = (PBA.PB_FLOOR, 'PB floor below which pixels set NaN')
-    for k in ('PBLIBV', 'PBMODEL', 'PBCHROM', 'PBRESID', 'PBROBUST', 'PBBMAJ'):
+    for k in ('PBLIBV', 'PBMODEL', 'PBCHROM', 'PBRESID', 'PBROBUST', 'PBBMAJ', 'PBSMEAR', 'PBSTOKES'):
         if k in ph:
             h[k] = (ph[k], ph.comments[k])
     h['PBMETHOD'] = ('lsrecon-split', 'compact / full PB; extended + step + residual / diffuse PB')

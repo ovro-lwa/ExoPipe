@@ -45,6 +45,7 @@ import os
 import re
 
 from exopipe.phase3.core.validate import content_test
+from exopipe.phase3.lib.photometry import beam_map
 
 # The deep forced table's columns in production order (deep_forced_phot.py:209-215, deep_forced_radio.RADIO_COLS :73-74):
 # a FORMAT contract of the product, compared with the engine source by tests/test_photometry.py.
@@ -310,14 +311,14 @@ def fl2_frames(path, **ctx):
 
 @content_test('photometry_frame_list', 'FL3_pb_by_weighting')
 def fl3_pb(path, **ctx):
+    from astropy.io import fits
     f = _cfg().photometry_frames
     _, rows = read_csv(path)
     bad, n_else = [], 0
     for r in rows:
-        want = f.PB_NAME[r['stokes']].format(band=r['band'])
-        if os.path.basename(r['pb_path']) != want:
-            bad.append('%s_%s %s %s: PB %s != %s' % (r['lst'], r['band'], r['date'], r['stokes'],
-                                                     os.path.basename(r['pb_path']), want))
+        why = beam_map.name_problem(r['pb_path'], r['stokes'], r['band'], f.PB_NAME)
+        if why:
+            bad.append('%s_%s %s %s: PB %s: %s' % (r['lst'], r['band'], r['date'], r['stokes'], os.path.basename(r['pb_path']), why))
             continue
         if r['weights_path'] and os.path.dirname(r['weights_path']) != os.path.dirname(r['pb_path']):
             bad.append('%s_%s: PB map and weights.csv in different directories' % (r['lst'], r['band']))
@@ -329,9 +330,17 @@ def fl3_pb(path, **ctx):
         if st == 'missing':
             bad.append('missing %s' % p)
         n_else += st == 'elsewhere'
+        q = next((x for x in (p, _unstage(p, smap)) if os.path.exists(x)), None)
+        if q:                                           # what the name cannot tell: the beam the map was made with
+            h = fits.getheader(q)
+            for S, band in sorted({(r['stokes'], r['band']) for r in rows if r['pb_path'] == p}):
+                why = beam_map.name_problem(p, S, band, f.PB_NAME, h)
+                if why:
+                    bad.append('%s: %s' % (p, why))
+            bad += ['%s without %s' % (p, x) for x in beam_map.companions(q, h) if not os.path.exists(x)]
     if bad:
         return False, len(bad), _fmt(bad)
-    return True, len({r['pb_path'] for r in rows}), 'I rows PB_deep_R075_<band>, V rows PB_deep_<band>' + (
+    return True, len({r['pb_path'] for r in rows}), 'I rows PB_deep_R075_<band>, V rows PB_deep_<band> (empirical beam: PB_deep_V_<band>)' + (
         '; %d maps node-local to another host' % n_else if n_else else '')
 
 
@@ -753,7 +762,7 @@ def _map_identity(h, lst, band, S):
 def _t7(path, res, ctx):
     """The printed pb of EVERY target row against the beam map of the row's OWN LST, band and Stokes. The map is the pb_path the
     measured frame list (_frame_list_path) gives the row's (lst, band, date, Stokes). It is identified by content, not by its
-    name alone: name photometry_frames.PB_NAME[Stokes], header cards (_map_identity), and the sha1 the measuring unit took
+    name alone: name and beam (beam_map.name_problem), header cards (_map_identity), and the sha1 the measuring unit took
     before its engine started (ctx pb_sha1; a run by hand has none and says so). The map, bilinear at the target's exact list
     position, must print ('%.4f') as the row's pb; a map without a value there (NaN, or outside it), a map this host cannot
     read, and a table without rows (_no_rows) fail. T6 compares flux_pbcorr with value / the PRINTED pb only, so until
@@ -766,6 +775,7 @@ def _t7(path, res, ctx):
     from astropy.io import fits
     from astropy.wcs import WCS
     from scipy.ndimage import map_coordinates
+    from exopipe.phase3.lib.masters import pb_apply
     c = _cfg()
     f, edge = c.photometry_frames, c.photometry_measure.EDGE_PX['deep']
     rows = res.get('_t4') or {}
@@ -778,10 +788,10 @@ def _t7(path, res, ctx):
     bad, by_map = [], {}
     n_bad = done = n_maps = n_printed = 0
     for k in sorted(rows):
-        want, p = f.PB_NAME[k[3]].format(band=k[1]), named.get(k)
-        if p is None or os.path.basename(p) != want:
-            bad.append('%s: %s' % ('_'.join(k), 'not in %s' % os.path.basename(fl) if p is None else
-                                   'the frame list names %s, Stokes %s needs %s' % (os.path.basename(p), k[3], want)))
+        p = named.get(k)
+        why = 'not in %s' % os.path.basename(fl) if p is None else beam_map.name_problem(p, k[3], k[1], f.PB_NAME)
+        if why:
+            bad.append('%s: %s' % ('_'.join(k), why if p is None else 'the frame list names %s, %s' % (os.path.basename(p), why)))
             n_bad += len(rows[k])
         else:
             by_map.setdefault((p,) + k[:2] + k[3:], []).append(k)
@@ -803,6 +813,18 @@ def _t7(path, res, ctx):
         with fits.open(io.BytesIO(raw)) as h:
             d = np.squeeze(h[0].data).astype(np.float64)
             why, w = _map_identity(h[0].header, lst, band, S), WCS(h[0].header).celestial
+            why = '; '.join(x for x in (why, beam_map.name_problem(p, S, band, f.PB_NAME, h[0].header)) if x)
+            other = beam_map.companions(q, h[0].header)
+        if other:                                       # the empirical beam: the engine divides by the map times the loss of a peak
+            for a, x in zip(beam_map.companions(p, {'PBSMEAR': False}), other):
+                if sha1 is not None and (not os.path.exists(x) or hashlib.sha1(open(x, 'rb').read()).hexdigest() != sha1.get(a)):
+                    bad.append('%s: %s is not the file the unit recorded before its engine started' % (cell, a))
+            try:
+                d = pb_apply.peak_beam(q)
+            except RuntimeError as e:
+                bad.append('%s: no divisor for %d rows: %s' % (cell, len(rr), e))
+                n_bad += len(rr)
+                continue
         if why:
             bad.append('%s: %s is another map: %s' % (cell, p, why))
         pos = [_exact_position(lists, smp, nm, ras, decs) for ras, decs, _, _, _, smp, nm, _ in rr]

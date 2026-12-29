@@ -284,6 +284,88 @@ os.remove(os.path.join(run, 'frames_09.csv'))
 r, r2 = T.t7(p), T.t7(p, frames_csv=os.path.join(run, 'frames_07.csv'))
 check('T7: no frame list fails, given or not', not r[0] and not r2[0] and 'frame list missing' in r[2] + r2[2], (r, r2))
 
+# ---- 3b. a cell with the empirical beam (Gregg 2026-12-29): Stokes V has a map of its own, a forced value is divided by the map
+# times the smearing loss of a peak beside it
+from exopipe.phase3.lib.masters import pb_apply as PBA                  # noqa: E402
+from exopipe.phase3.lib.photometry import beam_map                      # noqa: E402
+
+
+def empirical(name, listed_v='V', edit=None):
+    run, rows, maps = cell(name)
+    cf, loss = os.path.dirname(maps['I']), {'R0': 0.97, 'R075': 0.91}
+    new = {'I': maps['I'], 'V': os.path.join(cf, PBA.deep_pb_name(BAND, 'R0', 'V'))}
+    for p, src, st in ((maps['I'], maps['I'], 'I'), (maps['V'], maps['I'], 'I'), (new['V'], maps['V'], 'V')):
+        d, h = (np.squeeze(fits.getdata(src)) * (0.98 if p == maps['V'] else 1)).astype(np.float32), map_header('I' if p == maps['I'] else 'V')
+        h['PBSMEAR'], h['PBSTOKES'], h['PBRESID'] = False, st, 'v-test'
+        fits.writeto(p + '.new', d, h)
+    for p in (maps['I'], maps['V'], new['V']):
+        os.replace(p + '.new', p)
+    true = {}
+    for S, rob in (('I', 'R075'), ('V', 'R0')):
+        h = fits.getheader(new[S])
+        h['PBSMEAR'] = True
+        k = os.path.join(cf, PBA.peak_pb_name(BAND, rob))
+        fits.writeto(k, np.full((NPIX, NPIX), loss[rob], np.float32), h)
+        true[S] = os.path.join(run, 'divisor_%s.fits' % S)
+        fits.writeto(true[S], PBA.peak_beam(new[S]), h)
+    for r in rows:
+        r['pb_path'] = new[r['stokes']] if r['stokes'] == 'I' or listed_v == 'V' else maps['V']
+    write_list(os.path.join(run, 'frames_07.csv'), rows)
+    if edit:
+        edit(cf)
+    return run, rows, new, true
+
+
+def read_with(new):
+    return {p: hashlib.sha1(open(p, 'rb').read()).hexdigest() for m in new.values() for p in [m] + beam_map.companions(m, fits.getheader(m))}
+
+
+run, rows, new, true = empirical('empirical')
+fl, sh = os.path.join(run, 'frames_07.csv'), read_with(new)
+good = table(run, rows, lambda r: true[r['stokes']])
+r, f3 = T.t7(good, frames_csv=fl, pb_sha1=sh), T.fl3_pb(fl)
+check('empirical beam: V rows on PB_deep_V, every row divided by map x smearing loss passes T7; FL3 passes; five files are recorded',
+      r[0] and r[1] == 4 * N_PER_FRAME and f3[0] and len(sh) == 5, (r, f3, sorted(sh)))
+r = T.t7(good, frames_csv=fl, pb_sha1={p: ('0' * 40 if 'PB_peak_R075' in p else s) for p, s in sh.items()})
+check('empirical beam: a smearing map changed since the engine started fails T7', not r[0] and 'PB_peak_R075' in r[2], r)
+r = T.t7(table(run, rows, lambda r: new[r['stokes']]), frames_csv=fl)
+check('empirical beam: rows divided by the map without the smearing loss fail T7', not r[0] and r[1] == 4 * N_PER_FRAME, r)
+run, rows, new, true = empirical('empirical_old_v', listed_v='I')
+r, f3 = T.t7(table(run, rows, own(rows)), frames_csv=os.path.join(run, 'frames_07.csv')), T.fl3_pb(os.path.join(run, 'frames_07.csv'))
+check('empirical beam: V rows on the Stokes I map of such a cell fail T7 and FL3', not r[0] and not f3[0] and
+      'Stokes V needs PB_deep_V_%s' % BAND in r[2] and 'Stokes V needs PB_deep_V_%s' % BAND in f3[2], (r, f3))
+run, rows, new, true = empirical('empirical_no_loss', edit=lambda cf: os.remove(os.path.join(cf, PBA.peak_pb_name(BAND, 'R0'))))
+r, f3 = T.t7(table(run, rows, lambda r: true[r['stokes']]), frames_csv=os.path.join(run, 'frames_07.csv')), T.fl3_pb(os.path.join(run, 'frames_07.csv'))
+check('empirical beam: without the smearing map T7 and FL3 fail', not r[0] and not f3[0] and 'no divisor for' in r[2] and 'without' in f3[2], (r, f3))
+def staged(name, new_beam):
+    """The files under the stage directory after the copy of what the frame list names and stage_with_beam_maps, with the record."""
+    from exopipe.phase3.lib.photometry import steps_deep as SD
+    run, rows, maps = empirical(name)[:3] if new_beam else cell(name)
+    stg, copied, meta = os.path.join(run, 'stage'), [], {}
+
+    def copy(h, lst, dst, u, r):
+        for p in open(lst).read().split() if isinstance(lst, str) else lst:
+            os.makedirs(os.path.dirname(dst + p), exist_ok=True)
+            shutil.copy(p, dst + p)
+            copied.append((h, os.path.basename(p)))
+    named = sorted({r['pb_path'] for r in rows})
+    copy('node', named, stg, None, None)
+    unit = type('U', (), dict(meta=meta, refuse=lambda self, why: (_ for _ in ()).throw(RuntimeError(why))))()
+    real, SD.copy_from, logs, SD.K.logs_dir = SD.copy_from, copy, SD.K.logs_dir, lambda r: run
+    try:
+        SD.stage_with_beam_maps({'node': named}, [dict(r, pb_path=stg + r['pb_path']) for r in rows], stg, unit, None)
+    finally:
+        SD.copy_from, SD.K.logs_dir = real, logs
+    return stg, named, copied[len(named):], meta
+
+
+stg, named, extra, meta = staged('stage_new', True)
+check('staging: with the maps of the empirical beam the Robust 0 map and both smearing maps are copied, and the copies give the divisor',
+      sorted(extra) == [('node', n % BAND) for n in ('PB_deep_%s.fits', 'PB_peak_%s.fits', 'PB_peak_R075_%s.fits')]
+      and len(meta['with_beam_maps']) == 3 and all(np.array_equal(PBA.peak_beam(stg + p), PBA.peak_beam(p)) for p in named), (extra, meta))
+check('staging: nothing more is copied with maps before that beam', staged('stage_old', False)[2:] == ([], {}))
+check('a cell before that beam: nothing is read with its maps', all(beam_map.companions(p, fits.getheader(p)) == [] for p in cell('before')[2].values()))
+
 # ---- 4. what this host cannot read, a table without rows, entries no longer listed
 run, rows, maps = cell('elsewhere')
 fl = os.path.join(run, 'frames_07.csv')
