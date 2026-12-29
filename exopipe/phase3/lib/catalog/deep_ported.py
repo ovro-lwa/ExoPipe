@@ -373,30 +373,33 @@ def parents_missing(par, coadd_root, reasons=None):
 
 
 def parents_unusable(par):
-    """The snapshot's catalogues and sidecars no reader can use, as [(file, why)]: an empty catalogue, one whose first data
-    row is not a finite RA / Dec / peak (columns 4, 6, 10 as ops/gate_inputs._read_gaul), a sidecar that is empty, not JSON
-    or names no master. Production 2026-10-31 (deep chat; exopipe_ops 9d6a331): 7 of 912 files of a pass's snapshot were
-    0-byte copies of intact Lustre sources and the pass stopped at conformance on a JSONDecodeError; the union now re-copies
-    with a size check. The sidecar records no catalogue size or checksum, so a reader that trusts it would take an empty
-    catalogue for a cell without parent sources: the preflight names every such file and refuses."""
+    """The snapshot's catalogues and sidecars no reader can use, as [(file, why)]: an empty catalogue, one without a data row
+    of finite RA / Dec / peak (columns 4, 6, 10; ops/gate_inputs._read_gaul leaves the other rows out: a Gaussian in the
+    corner of the image, beyond the horizon, has no RA / Dec, and in 48 of the 456 catalogues of 2026-11-10 the first row
+    is one), a sidecar that is empty, not JSON or names no master. Production 2026-10-31 (deep chat; exopipe_ops 9d6a331):
+    7 of 912 files of a pass's snapshot were 0-byte copies of intact Lustre sources and the pass stopped at conformance on
+    a JSONDecodeError; the union now re-copies with a size check. The sidecar records no catalogue size or checksum, so a
+    reader that trusts it would take an empty catalogue for a cell without parent sources: the preflight names every such
+    file and refuses."""
     bad = []
     for c in sorted(glob.glob(f'{par}/master_R075_*.gaul.csv')):
         if os.path.getsize(c) == 0:
             bad.append((c, 'empty catalogue (0 bytes)'))
         else:
-            row = None
+            ok = False
             with open(c) as f:
                 for ln in f:
                     if ln.startswith('#') or not ln.strip():
                         continue
                     row = ln.split(',')
-                    break
-            try:
-                ok = row is not None and all(math.isfinite(float(row[i])) for i in (4, 6, 10))
-            except (ValueError, IndexError):
-                ok = False
+                    try:
+                        ok = all(math.isfinite(float(row[i])) for i in (4, 6, 10))
+                    except (ValueError, IndexError):
+                        continue
+                    if ok:
+                        break
             if not ok:
-                bad.append((c, 'no finite first row (truncated or not a Gaussian list)'))
+                bad.append((c, 'no row of finite RA / Dec / peak (truncated or not a Gaussian list)'))
         side = c + '.gen.json'
         if os.path.exists(side):
             try:
