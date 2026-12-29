@@ -168,6 +168,7 @@ def test_item1_narrow_cutover_allowance():
     backfill = set(CLI.PERHOUR_BACKFILLS)      # one-time backfills a per-hour step needs (cutover rows)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= ({'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5',
                                                         'archive:search_deep',      # the deep search's launch file (12-15)
+                                                        'front:epoch',              # Phase 1 and 2, before the chain (12-29)
                                                         'peelqa:epoch'}             # the closing step before the email (12-23)
                                                        | perhour | backfill)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED_OPS_FILES) <= set(CFG.paths.PRODUCTION_WRITES_ALLOWED)

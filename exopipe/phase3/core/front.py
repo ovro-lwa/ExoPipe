@@ -220,7 +220,7 @@ def phase1_run_dir(spec):
     return os.path.join(spec['roots']['phase1'], spec['lst'], spec['date'], spec['run_label'])
 
 
-ALLOW_KEY = 'front:epoch'                             # the front end's key in paths.PRODUCTION_WRITES_ALLOWED (not entered yet)
+ALLOW_KEY = 'front:epoch'                             # the front end's key in paths.PRODUCTION_WRITES_ALLOWED
 
 
 def roots():

@@ -23,7 +23,7 @@ class instrument(_Section):
     del _p2
 
 
-# the roots the front end of the per-hour driver writes (the key 'front:epoch' below, not entered)
+# the roots the front end of the per-hour driver writes (the key 'front:epoch' below)
 _FRONT_ROOTS = ('/lustre/pipeline/exopipe/phase1', '/lustre/pipeline/exopipe/phase2', '/fast/gh/main/phase2',
                 '/lustre/gh/main/phase3/jupiter/phase1_flagged')
 # the roots the sub-LST pages write (paths.PRODUCTION_WRITES_ALLOWED 'pages:sublst:replace' and the per-hour key
@@ -293,6 +293,9 @@ class paths(_Section):
         # read-only, 15 of 15 subbands, exit 0, every array of the 30 reductions equal to an independent run of the two tools
         # (PR #320, its review and its difference check, 2026-12-23).
         'peelqa:epoch': ('/lustre/gh/main/phase3/peel_qa',),
+        # Phase 1 and 2 of a new hour (core/front.py; Gregg's answer: LEDGER_ID): the driver's front end writes production, and the
+        # Phase 3 chain of its hours reads it.
+        'front:epoch': _FRONT_ROOTS,
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
         # archive_quarantine.LAUNCH_EPOCH_FILE alone, under archive.RECORDS_ROOT/frame_quarantine. The per-hour deep search
         # fixes its launch epoch from it before any unit and refuses while it is absent; one launch begins the per-hour era.
@@ -510,9 +513,9 @@ class paths(_Section):
     #                                                                                                  needs Gregg's ruling
     #   the front end of the driver, Phase 1 and 2 of an hour (core/front.py), before the chain; not covered by that ruling either
     #   'front:epoch'           _FRONT_ROOTS: the Phase 1 and Phase 2 trees, Phase 2's working folder on each node, and the
-    #                           copies for the Jovian processing. Until it is entered every hour of the front end goes to the
+    #                           copies for the Jovian processing. Without it every hour of the front end goes to the
     #                           test roots, and the keyed steps of its Phase 3 chain refuse it: a run with a key takes no other
-    #                           Phase 1 or 2 root than the configured one                               needs Gregg's ruling
+    #                           Phase 1 or 2 root than the configured one                               ENTERED with Gregg's answer
     #   No key: the 10-second tier (not covered by the ruling), every whole-cell, --parity or injected run.
     # Config keys ('section.KEY') whose values are PINNED inputs - frozen, checksummed inputs a ruling names (e.g. a
     # frozen master tree, a tier-rule pin). They are protected like the keys in PROTECTED (DESIGN 11.4, 11.6).

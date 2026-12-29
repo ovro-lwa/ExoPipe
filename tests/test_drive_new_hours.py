@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import types
@@ -13,7 +14,7 @@ import pytest
 
 sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))]
 from exopipe.phase3.core import driver, front, new_hours                                             # noqa: E402
-from test_drive import _cli, REPO                                                                        # noqa: E402
+from test_drive import _cli, NO_KEY, REPO                                                                        # noqa: E402
 from test_drive_front import DATE, E, SBS, _pre                                                    # noqa: E402
 from test_drive_front_gpu import Gpu                                                               # noqa: E402
 
@@ -568,19 +569,25 @@ def test_the_driver_does_not_start_where_every_new_hour_would_be_refused(change,
 
 
 def test_the_key_of_the_front_end():
-    """Entered in no commit yet. Its roots are the four that the front end writes in production"""
+    """Its roots are the four that the front end writes in production. No driver test has the key, nor a program that one starts"""
     from exopipe.phase3.config import CFG
     from exopipe.phase3.config.shared import _FRONT_ROOTS
     CFG.reset()
     p, fr = CFG.paths, CFG.front
-    assert front.ALLOW_KEY == 'front:epoch' and front.ALLOW_KEY not in p.PRODUCTION_WRITES_ALLOWED and not p.PRODUCTION_WRITES
-    assert _FRONT_ROOTS == (p.PHASE1_ROOT, p.PHASE2_ROOT, fr.PHASE2_WORK_ROOT, fr.JUPITER_ROOT)
+    assert front.ALLOW_KEY == 'front:epoch' and p.PRODUCTION_WRITES_ALLOWED[front.ALLOW_KEY] == _FRONT_ROOTS and not p.PRODUCTION_WRITES
+    assert _FRONT_ROOTS == (p.PHASE1_ROOT, p.PHASE2_ROOT, fr.PHASE2_WORK_ROOT, fr.JUPITER_ROOT) == tuple(front.roots().values())
     with open(os.path.join(REPO, 'exopipe', 'phase1', 'jupiter_flag_qa.py')) as f:
         assert f'\nJOVIAN_ROOT = "{fr.JUPITER_ROOT}"' in f.read()
-    assert front.roots()['phase1'] == p.PHASE1_TEST_ROOT and front.root_refusal(front.roots()) is None
+    assert front.root_refusal(front.roots()) is None
+    with New('no_key') as S:
+        assert front.roots()['phase1'] == S.p1 and front.roots()['phase2'] == S.p2
+    assert front.ALLOW_KEY in p.PRODUCTION_WRITES_ALLOWED
+    ask = NO_KEY.split('from exopipe.phase3.cli')[0] + 'from exopipe.phase3.core import front; print(front.roots()["phase1"])'
+    r = subprocess.run([sys.executable, '-c', ask], cwd=REPO, env=dict(os.environ, PYTHONPATH=REPO), capture_output=True, text=True)
+    assert r.stdout.strip() == p.PHASE1_TEST_ROOT, r.stdout + r.stderr
 
 
-def test_with_its_key_the_front_end_writes_production_and_the_chain_needs_no_other_root(monkeypatch):
+def test_with_its_key_the_front_end_writes_production_and_the_chain_needs_no_other_root():
     from exopipe.phase3.config import CFG
     with New('key') as S:
         prod = {k: os.path.join(S.d, 'production', k) for k in front.WRITE_ROOTS}
@@ -592,12 +599,12 @@ def test_with_its_key_the_front_end_writes_production_and_the_chain_needs_no_oth
         assert S.spec()['roots']['phase1'] == S.p1 and len(front.chain_forward(S.hour(E))) == 4        # not entered: as before
         assert 'production root' in front.root_refusal(prod)
         for left_out in front.WRITE_ROOTS:
-            monkeypatch.setattr(CFG.paths, 'PRODUCTION_WRITES_ALLOWED', {front.ALLOW_KEY: [r for k, r in prod.items() if k != left_out]})
+            CFG.paths.PRODUCTION_WRITES_ALLOWED = {front.ALLOW_KEY: [r for k, r in prod.items() if k != left_out]}
             assert front.roots() == prod
             if left_out != 'jupiter':                                            # in this test it lies under no production root
                 assert f'the {left_out} root {prod[left_out]} is or overlaps' in front.root_refusal(prod)
                 assert 'refactor window' in new_hours.refusal()
-        monkeypatch.setattr(CFG.paths, 'PRODUCTION_WRITES_ALLOWED', {front.ALLOW_KEY: tuple(prod.values())})
+        CFG.paths.PRODUCTION_WRITES_ALLOWED = {front.ALLOW_KEY: tuple(prod.values())}
         assert front.root_refusal(prod) is None and new_hours.refusal() is None
         assert front.root_refusal(S.spec()['roots']) is None                     # an hour under way keeps its test roots
         S.dark({'08h': 1.0})

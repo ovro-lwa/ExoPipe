@@ -22,7 +22,7 @@ exopipe/phase3/core/front.py), nothing submitted.
    pipeline_config (an unknown name: ValueError), and raw_root() is EXOPIPE_RAW_ROOT (the raw finder reads it); unset,
    nothing changes; process_subband, post_process_science and phase2_controller call apply() before anything else in their
    main; the two config modules keep production's text (dewarp gate G-D0b pins them).
-7. With the refactor window's roots set (core/front.roots of the default configuration), nothing the three programs write
+7. With the refactor window's roots set (core/front.roots without the key front:epoch), nothing the three programs write
    lands under a production root (core/front.production_roots: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT,
    paths.PRODUCTION_ROOTS): every write location they read resolves outside them, and every absolute path written in the
    Phase 1 / Phase 2 / common / tools modules they import or start that lies under one is one of the four apply() replaces.
@@ -278,6 +278,8 @@ def _window_env(monkeypatch):
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import front
     assert not CFG.paths.PRODUCTION_WRITES
+    monkeypatch.setattr(CFG.paths, 'PRODUCTION_WRITES_ALLOWED', {k: v for k, v in CFG.paths.PRODUCTION_WRITES_ALLOWED.items()
+                                                                 if k != front.ALLOW_KEY})     # without its key: the test roots
     rts = front.roots()
     assert front.root_refusal(rts) is None, front.root_refusal(rts)
     for var, name in ((PR.PHASE1_ROOT_ENV, 'phase1'), (PR.PHASE2_ROOT_ENV, 'phase2'), (PR.PHASE2_WORK_ROOT_ENV, 'phase2_work'),

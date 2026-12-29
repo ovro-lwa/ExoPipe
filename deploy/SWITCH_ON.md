@@ -11,7 +11,7 @@ Phase 1 on the GPUs, Phase 2 and the Phase 3 chain, and sends the hour's email. 
 | 1 | The versions of the GPU engine are signed off: `engine_settings.py`, `front.ENGINE_FLAGS`. Without it every hour is refused. | PI |
 | 2 | Slurm: `scontrol update nodename=lwacalim00,lwacalim05 state=resume`. lwacalim00 is the only GPU node without a data recorder; without it there are no calibration runs, and no hour starts. | administrator |
 | 3 | One user can write everywhere. Shortest: the driver runs as `gh`, and `setfacl -m u:gh:rwx,d:u:gh:rwx /lustre/pipeline/exopipe/phase1`, as phase2 and phase3 have it. | PI, administrator |
-| 4 | The key `front:epoch` is entered in `paths.PRODUCTION_WRITES_ALLOWED` with `_FRONT_ROOTS`, in a commit of its own. Without it the images go to the test folders and Phase 3 refuses them. | PI |
+| 4 | The key `front:epoch` is in `paths.PRODUCTION_WRITES_ALLOWED` (in v2 since the commit that says so here). A commit of v2 without it sends the images to the test folders, and Phase 3 refuses them. | done |
 | 5 | The other keys of the chain, as far as wanted: a step without its key ends as 'not-allowed', and the chain goes on. `archive:epoch` opens the archive. | PI |
 | 6 | The site file gets the lines below. | refactor chat |
 | 7 | The production imaging of new nights is stopped, or both write a run for the same hour. | PI |

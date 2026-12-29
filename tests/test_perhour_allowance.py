@@ -635,7 +635,8 @@ def test_as_committed_only_the_entered_keys_open():
                        'search:deep:epoch': (os.path.dirname(CFG.search_run.COLLECT_ROOT), CFG.search_run.PRODUCTION_WORK_ROOT,
                                              CFG.search_run.PRODUCTION_ATTEMPT_ROOT, CFG.paths.PHASE3_ARCHIVE_ROOT,
                                              os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine')),
-                       PHOT: (PHOT_ROOT,), 'peelqa:epoch': (CFG.paths.PEEL_QA_ROOT,)}, entered
+                       PHOT: (PHOT_ROOT,), 'peelqa:epoch': (CFG.paths.PEEL_QA_ROOT,),
+                       'front:epoch': (CFG.paths.PHASE1_ROOT, CFG.paths.PHASE2_ROOT, CFG.front.PHASE2_WORK_ROOT, CFG.front.JUPITER_ROOT)}, entered
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:build-stats') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('masters:deep:provisional-identity') == deep
     assert CFG.paths.PRODUCTION_WRITES_ALLOWED.get('pages:sublst:replace') == pages_roots()
