@@ -86,6 +86,10 @@ The pin (PIN_COMMIT / PIN_BLOBS below)
   PIN_BLOBS holds the git blob id of every ported file at the pin commit. Production keeps moving: tests/test_snapshot_engine.py
   reports every pinned file production has changed since (one explicit failure naming what to port), as tests/production_pin.py
   does for the ops ports. Moving the pin is a port round.
+  One change here goes ahead of the pin: the night rule of phase3_snapshot_search.py refuses a 10-second image outside the Sun
+  limits of exopipe/common/sun_limits.py in every band (Gregg 2026-12-27; at the pin only in a band the solar audit marks
+  QUARANTINE). Production's file needs the same change: the stacks, the chain, the forced photometry and the cutouts import its
+  night rule. tests/test_sun_limits.py compares the two and reports the difference.
 
 Still run or imported IN PLACE (not ported; resolved through the legacy clv15 root placed LAST on sys.path, or by an absolute path
 in the engine itself):

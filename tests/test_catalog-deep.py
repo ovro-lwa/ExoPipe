@@ -829,9 +829,11 @@ def test_overrides_of_bound_keys_refused():
     make_world()
     rc, err = cli('--stages', 'preflight', '--set', 'catalog_conform.SANITY_X=4.0')
     assert rc == 2 and 'PROTECTED' in err, (rc, err[-400:])
+    rc, err = cli('--stages', 'preflight', '--set', 'catalog_conform.TWILIGHT_RISING_DEG=-10.0')     # exopipe/common/sun_limits.py
+    assert rc == 2 and 'PROTECTED' in err, (rc, err[-400:])
     rc, err = cli('--stages', 'preflight', '--set', 'astrometry.K_ASSOC=3.1', expect=2)
     assert 'carry as literals' in rec(f'{LABEL}.preflight')['reason']
-    rc, err = cli('--stages', 'preflight', '--set', 'catalog_conform.TWILIGHT_RISING_DEG=-10.0', expect=2)
+    rc, err = cli('--stages', 'preflight', '--set', 'catalog_conform.PULSAR_PRECUT_DEG=1.4', expect=2)
     assert 'does not use' in rec(f'{LABEL}.preflight')['reason']
     rc, err = cli('--dry-run', '--stages', 'preflight', '--set', 'catalog_conform.TABLE_PREFIX[sublst]=x', expect=0)
 

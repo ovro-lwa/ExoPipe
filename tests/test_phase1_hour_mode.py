@@ -304,6 +304,7 @@ PROGRAMS = ('exopipe/phase1/process_subband.py', 'exopipe/phase1/post_process_sc
 # The scripts the programs' code starts by path: every '.py' literal in the code they reach names a program or one of
 # these (test 7b checks it), and their code is reached too (each one's definitions and __main__ block).
 SUBPROCESS_SCRIPTS = {
+    'exopipe/common/pipeline_config.py': 'sun_limits.site (loaded by its path, exopipe/common/)',
     'exopipe/phase2/align_images.py': 'phase2_controller and phase3/lib/search/search_i (exopipe/phase2/)',
     'exopipe/phase2/flow_cascade_dewarp.py': 'cascade_dewarp (conda run, the flow environment)',
     'exopipe/phase3/lib/search/search_v.py': 'phase2_controller (<package>/phase3/lib/search/)',

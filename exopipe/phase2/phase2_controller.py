@@ -46,6 +46,7 @@ from datetime import datetime
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 from exopipe.common import phase2_config as cfg
+from exopipe.common.image_names import of_kind, refuse_other_kinds_in
 from exopipe.common.imaged_subbands import IMAGED_ONLY
 
 # --- Logging ---------------------------------------------------------
@@ -294,8 +295,9 @@ def copy_to_nvme(subband_map, work_dir):
     Skips wsclean auxiliary products (dirty, model, psf, residual, mask).
 
     The hour's diffuse images (compact sources subtracted from the visibilities) are in a folder of their own, <subband>/I/diffuse,
-    since the image finders of Phase 2 and Phase 3 take every name in I/deep without "NoTaper" for a tapered image. Only an hour
-    imaged with the recipe has it. The images go through Phase 2 as the NoTaper ones (Gregg 2026-12-03).
+    since two image finders (cascade_dewarp.py, Phase 3's core/inputs.py) still take every name in I/deep without "NoTaper" for a
+    tapered image; an image of another kind in deep or 10min stops the run (image_names.refuse_other_kinds_in). Only an hour
+    imaged with the recipe has the folder. The images go through Phase 2 as the NoTaper ones (Gregg 2026-12-03).
     """
     logger.info(f"\nCopying to NVMe: {work_dir}")
 
@@ -792,6 +794,15 @@ def run_all_photometry(work_dir, subband_list, args, logger):
                 if m and m.group(1) in v_by_tag:
                     wb_10min_pairs.append(
                         (if_path, v_by_tag[m.group(1)], m.group(1)))
+
+        if wb_10min_pairs and i_pbcorr:         # the photometry subtracts the hour image from them
+            from astropy.io import fits as _wb_fits
+            from exopipe.phase2.hourly_resample import difference_refusal
+            _hour = sub_ref or i_pbcorr
+            _why = difference_refusal(_hour, _wb_fits.getheader(_hour), _wb_fits.getheader(wb_10min_pairs[0][0]))
+            if _why:
+                logger.error(f"  Wideband {band}: the {len(wb_10min_pairs)} pairs of 10-minute images are not measured: {_why}")
+                wb_10min_pairs = []
 
         if i_pbcorr and v_pbcorr:
             wb_bands.append((band, i_pbcorr, v_pbcorr, wb_10min_pairs, sub_ref))
@@ -1466,8 +1477,7 @@ def _find_matching_i(v_image_path, i_dir, band_label, category):
     if m:
         ts = m.group(1)
         candidates = glob.glob(os.path.join(i_dir, f"*{ts}*Taper*-image*.fits"))
-        candidates = [f for f in candidates
-                      if 'pbcorr' not in f and 'NoTaper' not in f]
+        candidates = [f for f in of_kind(candidates) if 'pbcorr' not in f]
         # Prefer dewarped
         dewarped = [f for f in candidates if '_dewarped' in f]
         if dewarped:
@@ -1485,18 +1495,17 @@ def _find_transient_images(base_dir, pol, category, suffix_filter=None):
     """
     # Prefer dewarped image products
     pat = os.path.join(base_dir, pol, category, "*Taper*-image*_dewarped.fits")
-    imgs = [f for f in glob.glob(pat)
+    imgs = [f for f in of_kind(glob.glob(pat))
             if "pbcorr" not in f and "_dewarped_dewarped" not in f]
     if not imgs:
         # Fallback: raw image products
         pat = os.path.join(base_dir, pol, category, "*Taper*-image*.fits")
-        imgs = [f for f in glob.glob(pat)
+        imgs = [f for f in of_kind(glob.glob(pat))
                 if "pbcorr" not in f and "dewarped" not in f]
 
     if suffix_filter:
         filtered = [f for f in imgs
-                    if suffix_filter in os.path.basename(f)
-                    and "NoTaper" not in os.path.basename(f)]
+                    if suffix_filter in os.path.basename(f)]
         if filtered:
             imgs = filtered
 
@@ -1859,6 +1868,7 @@ def main():
         key=lambda x: int(x.replace('MHz', ''))
     )
     logger.info(f"\nSubbands on NVMe: {subband_list}")
+    refuse_other_kinds_in(work_dir, subband_list)      # before any step looks for an image by name
 
     # -- STEP 3: Cascade Dewarping --
     # -- STEP 2b: Header Validation and Correction --
@@ -1880,7 +1890,9 @@ def main():
         logger.info("\nSkipping dewarping")
     else:
         pb_correct.correct_hour_at_middle(work_dir, subband_list, logger, max_workers=min(args.workers, 8))
+        from exopipe.phase2 import hourly_resample
         from exopipe.phase2.cascade_dewarp import run_cascade_dewarping
+        hourly_resample.remove_resampled(work_dir, subband_list, logger)
         dewarp_results = run_cascade_dewarping(
             work_dir, logger,
             anchor_method=args.anchor_method,
@@ -1895,6 +1907,14 @@ def main():
         _also = [sb for sb in args.imaged_only if sb in subband_list]
         if _also:
             dewarp_imaged_only(work_dir, _also, dewarp_results, args, logger)
+        # the hour images again with a cubic spline, from the shift fields the cascade saved (Gregg 2026-12-27); last, since
+        # 13 MHz is dewarped on the cascade's own hour image
+        n = min(args.workers, 8)
+        hourly_resample.resample_hour(work_dir, [sb for sb in subband_list if sb not in _also], logger, max_workers=n)
+        try:
+            hourly_resample.resample_hour(work_dir, _also, logger, max_workers=n)
+        except hourly_resample.ResampleRefused as e:           # stops nothing, like the rest of 13 MHz
+            logger.error(f"  {', '.join(_also)}: hour images not all resampled with the spline: {e}")
 
     # --dewarp_anchor_only implies skip everything after dewarping
     if args.dewarp_anchor_only:

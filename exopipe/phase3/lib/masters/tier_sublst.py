@@ -1259,6 +1259,24 @@ def stage_prep(run, opts, sel, root):
 # stage: admit  (port of the job-list heredoc, sublst_run_lst_nocat.sh:82-186)
 # =====================================================================================================================
 
+def dark_frames(mids, admitted, what):
+    """Per 10-second image of ``what``, given the middles of the integrations (UNIX s), whether it may enter a stack: within the Sun
+    limits (exopipe/common/sun_limits.py; Gregg 2026-12-27) and ``admitted`` by the night rule of clv15 phase3_snapshot_search, which
+    the stacker applies again itself. Refuses while that rule admits images outside the limits: the stacker would stack them. One
+    image is no sign of it: Phase 1 judges an image at its start."""
+    import numpy as np
+    from astropy.time import Time
+    from exopipe.common import sun_limits
+    inside = ~sun_limits.outside(*sun_limits.sun(Time(np.asarray(mids, dtype=float), format='unix')))
+    late = int(np.sum(np.asarray(admitted) & ~inside))
+    if late > 1:
+        raise Refusal(f'{what}: the night rule of clv15 phase3_snapshot_search.py (night_verdict), which the stacker applies, admits '
+                      f'{late} 10-second images outside the Sun limits of {sun_limits.RISING_MAX_DEG:g} deg rising and '
+                      f'{sun_limits.SETTING_MAX_DEG:g} deg setting (Gregg 2026-12-27): it needs the change that '
+                      f'lib/snapshot_engine/phase3_snapshot_search.py has - REFUSING')
+    return np.asarray(admitted) & inside
+
+
 def admit_plan(lst, cells, subbands_=None, nonmember=None):
     """(jobs on the main cube root, jobs on the deep-flow cubes, left-out reasons) for the cells of one LST: the heredoc of
     sublst_run_lst_nocat.sh:82-186 line for line. ``nonmember``: a list that receives '<cell> <sb>' of every job admitted
@@ -1267,7 +1285,8 @@ def admit_plan(lst, cells, subbands_=None, nonmember=None):
     against the stacker); the co-add's exclusion reader from its moved home (lib/masters/coadd); BEAM_AREA_MAX from config
     instead of `from phase3_sublst_stack import` (mirror-checked; avoids the stacker's sys.path insertion of the production
     package). clv15 phase3_snapshot_cube, phase3_snapshot_search.night_verdict + frames_from_gpu and
-    phase3_tier_rules.flux_scale_failed are imported IN PLACE (legacy roots on sys.path through core.env.legacy)."""
+    phase3_tier_rules.flux_scale_failed are imported IN PLACE (legacy roots on sys.path through core.env.legacy). One change of
+    value: the Sun limits in every band (dark_frames)."""
     import calendar
     import time as _time
     import numpy as np
@@ -1334,6 +1353,7 @@ def admit_plan(lst, cells, subbands_=None, nonmember=None):
                 beam_bad |= (ar / np.median(ar[g])) > BEAM_AREA_MAX
         dark = np.array([night_verdict(_time.strftime("%Y%m%d_%H%M%S", _time.gmtime(int(np.floor(k)))), lst, night, sb) == ""
                          for k in tk])
+        dark = dark_frames(tk, dark, f"{c} {sb}")
         return int(np.sum(dark & ~blank & ~beam_bad)), len(ts)
 
     SBS = list(subbands_) if subbands_ else list(subbands())

@@ -20,6 +20,8 @@ from astropy.wcs import WCS, FITSFixedWarning
 from astropy.nddata import Cutout2D
 from astropy.stats import mad_std
 
+from exopipe.common.image_names import of_kind
+
 # --- CASA IMPORTS ---
 CASA_TASKS_AVAILABLE = False
 try:
@@ -301,7 +303,7 @@ def run_flux_check(run_dir, exclude_subbands=()):
         pattern = os.path.join(run_dir, "*MHz", "I", "deep",
                                f"*Taper*Robust-0.75*{pat_suffix}")
         hits = sorted(glob.glob(pattern))
-        hits = [img for img in hits if "NoTaper" not in img and img.split('/')[-4] not in exclude_subbands]
+        hits = [img for img in of_kind(hits) if img.split('/')[-4] not in exclude_subbands]
         if pat_suffix == '*pbcorr.fits':
             hits = [f for f in hits if 'dewarped' not in f]
         elif pat_suffix == '*image*.fits':

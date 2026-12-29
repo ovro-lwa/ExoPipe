@@ -36,6 +36,7 @@ from exopipe.phase1 import hot_baseline_step   # step 5 (light imports; tested i
 from exopipe.phase1 import hour_v_step   # the hour V step's column, peel-port item 9 (light imports; tested in CI)
 from exopipe.phase1 import image_grid   # each subband's image size and pixel scale (light imports; tested in CI)
 from exopipe.phase1 import line_channel_flag   # listed line channels flagged before the peel (light imports; tested in CI)
+from exopipe.common.image_names import of_kind
 from exopipe.phase1 import known_bad_flag   # the known-bad baselines flagged before the peel (light imports; tested in CI)
 from exopipe._safe_copy import checked_copy
 from casacore.tables import table
@@ -1198,17 +1199,17 @@ def run_stage_image(args):
                 """Find tapered, dewarped, non-pbcorr images. Optionally filter by suffix."""
                 # Prefer dewarped in science_out_dir (that's where dewarping writes)
                 pat = os.path.join(science_out_dir, pol, category, "*Taper*_dewarped.fits")
-                imgs = [f for f in glob.glob(pat)
+                imgs = [f for f in of_kind(glob.glob(pat))
                         if "pbcorr" not in f and "_dewarped_dewarped" not in f]
                 if not imgs:
                     # Also check work_dir for dewarped files from prior runs
                     pat = os.path.join(args.work_dir, pol, category, "*Taper*_dewarped.fits")
-                    imgs = [f for f in glob.glob(pat)
+                    imgs = [f for f in of_kind(glob.glob(pat))
                             if "pbcorr" not in f and "_dewarped_dewarped" not in f]
                 if not imgs:
                     # Fallback: raw (non-dewarped, non-pbcorr) from work_dir
                     pat = os.path.join(args.work_dir, pol, category, "*Taper*image*.fits")
-                    imgs = [f for f in glob.glob(pat) if "pbcorr" not in f and "dewarped" not in f]
+                    imgs = [f for f in of_kind(glob.glob(pat)) if "pbcorr" not in f and "dewarped" not in f]
                     if imgs:
                         logger.warning(f"No dewarped non-pbcorr images for {pol}/{category}  "
                                        f"falling back to {len(imgs)} raw images")
@@ -1221,8 +1222,7 @@ def run_stage_image(args):
                 # Apply suffix filter if specified (e.g., match robust weighting)
                 if suffix_filter:
                     filtered = [f for f in imgs
-                                if suffix_filter in os.path.basename(f)
-                                and "NoTaper" not in os.path.basename(f)]
+                                if suffix_filter in os.path.basename(f)]
                     if filtered:
                         imgs = filtered
                     else:

@@ -87,6 +87,9 @@ def setting(section, **new):
             setattr(sec, k, v)
 
 
+OPEN = 'catalog_conform.SUN_HOUR_PARTLY_OUTSIDE'
+
+
 def without_ruling(key):
     """While it holds, the configuration's ``key`` ('section.KEY') stands without its ruling."""
     sec, k = key.split('.')
@@ -292,7 +295,7 @@ def test_each_cause():
     """Each cause passes by its rule, with the counts and the list, and refuses when its rule has no ruling."""
     S = served()
     cases = [(rule, c, dict(lose=[c], judged=[(c, rule)])) for rule in (
-        'elevation', 'daytime', 'jupiter-track', 'table', 'noise', 'row-line', 'size', 'excluded') for c in (B1, E1)]
+        'elevation', 'daytime', 'sun limits', 'jupiter-track', 'table', 'noise', 'row-line', 'size', 'excluded') for c in (B1, E1)]
     cases += [(STACK, c, dict(tests={c: (STACK, (8.1, 8.4))})) for c in (B1, E1)]
     cases += [(SIZE78, c, dict(tests={c: (SIZE78, 7.5)})) for c in (B1, E1)]
     cases += [(BELOW7, c, dict(tests={c: (BELOW7, -6.9)})) for c in (B1, E1)]
@@ -316,6 +319,15 @@ def test_each_cause():
         check(f'{cause} ({c}): refused while its rule has no ruling, nothing asked of Gregg', ok is None and why
               and f': {c} (' in why and f' - {key} stands in the configuration without a ruling' in why
               and 'for us to repair, not a question to Gregg' in why and "needs Gregg's word" not in why, why)
+    # OPEN with Gregg (2026-12-27): the hour of which only a part lies outside the Sun limits. Its key has no ruling, so the switch waits
+    # for one; the answer is entered in catalog_conform.RULED, and nothing else changes
+    key, W = OPEN, version(**dict(GONE, lose=[B1], judged=[(B1, 'sun limits (part of the hour)')]))
+    ok, why, _ = gate(S, W)
+    with setting('catalog_conform', RULED=dict(CFG.catalog_conform.RULED, SUN_HOUR_PARTLY_OUTSIDE='R-GREGG-HIS-ANSWER')):
+        ok2, why2, g = gate(S, W)
+    check('an hour partly outside the Sun limits: refused until its key stands with a ruling, passed by it then', ok is None
+          and f'{key} stands in the configuration without a ruling' in (why or '') and ok2 and why2 is None
+          and losses(W)[B1]['ruling'] == 'R-GREGG-HIS-ANSWER', (ok, why, ok2, why2))
     W = version(**GONE)
     for c, key in ((F1, 'serve.DEEP_RETIRED_SNR_FLOOR'), (F3, 'catalog_conform.TABLE_XM_EXEMPT')):
         with without_ruling(key):
@@ -1101,7 +1113,7 @@ def test_config():
     c = CFG.catalog_conform
     keys = {k for rules in (SR.RULES, TR.RULES) for v in rules.values() for k in (v.values() if isinstance(v, dict) else [v])}
     bad = [k for k in sorted(keys) if not CFG.ruled(k) or not hasattr(getattr(CFG, k.split('.')[0]), k.split('.')[1])]
-    check('every rule is in the configuration, with its ruling', not bad and len(keys) > 15, bad)
+    check('every rule is in the configuration, with its ruling, but the one that is open with Gregg', bad == [OPEN] and len(keys) > 15, bad)
     check('... in a section that the serve step declares (its record holds the rule)', {k.split('.')[0] for k in keys} <= set(serve.CONFIG),
           sorted({k.split('.')[0] for k in keys} - set(serve.CONFIG)))
     check('the deep causes: every rule of the judge-again but the two that remove no served row, the three tests for single detections, the '

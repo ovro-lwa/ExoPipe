@@ -2427,7 +2427,6 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                                + ': an append with the gate off would mix the rules in one attempt; REFUSING')
     if os.environ.get('P3_BEAM_GATE_OFF') != '1':
         _p2 = '/lustre/pipeline/exopipe/phase2'
-        _irob_f = 'Robust-0.75'
         _areas = {}
         for d in dates:
             # 2026-09-04 23:10 UT: the Stage-1 subtracted product carries the
@@ -2445,16 +2444,11 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
             # old dewarped-only glob silently found NO header for those epochs
             # and the gate never keyed on them. Match the survey variant with
             # or without the token, prefer the dewarped file when both exist.
-            _g = sorted([x for x in
-                         glob.glob(f'{_p2}/{lst}/{_kd(d)}/*/{scope}/I/deep/'
-                                   f'*_I_deep_Taper_{_irob_f}*.fits')
-                         + glob.glob(f'{_p2}/{lst}/{_kd(d)}/*/{scope}/I/deep/'
-                                     f'*Taper-*-{_irob_f}-*.fits')
-                         if 'pbcorr' not in os.path.basename(x)],
-                        key=lambda x: (0 if 'dewarped' in os.path.basename(x) else 1, x))
+            # The tapered image only: until 2026-12-27 '*Taper-*' took the subbands' NoTaper image, which sorts first.
+            _g = _WBA.survey_image(_p2, lst, _kd(d), scope)
             if _g:
                 try:
-                    _h = fits.getheader(_g[0])
+                    _h = fits.getheader(_g)
                     _areas[d] = float(_h['BMAJ']) * float(_h['BMIN'])
                 except Exception:
                     pass
@@ -2826,7 +2820,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
     if _b02:                                                           # WAVE2 B-02: the DAYTIME GATE per frame (step 3a) - the
         _dfr = _RR.daytime_candidate_frames(lst, scope, ebase, dates, {'I': resid_I, 'V': resid_V},   # WAVE2 B-02: the
                                             {'I': skip_I_dates, 'V': skip_V_dates})   # WAVE2 B-02: conformance's rule, on the frames searched
-        _day = _RR.daytime_frames(_dfr)                                # WAVE2 B-02: (Sun up, twilight in a quarantined band, no times)
+        _day = _RR.daytime_frames(_dfr)                                # WAVE2 B-02: (Sun up, twilight, no times)
         if _day:                                                       # WAVE2 B-02
             skip_I_dates |= {d for (_st, d) in _day if _st == 'I'}     # WAVE2 B-02: that Stokes' search skips the frame - still
             skip_V_dates |= {d for (_st, d) in _day if _st == 'V'}     # WAVE2 B-02: archived, still in every population

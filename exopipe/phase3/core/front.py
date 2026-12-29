@@ -24,10 +24,11 @@ THE GATES AT THE FIRST START (the hour is refused; nothing is submitted): a root
 instrument.ALL_SUBBANDS (GPU route: nor 13 MHz, exopipe/common/imaged_subbands.py); front.SUBBANDS without one of
 instrument.ALL_SUBBANDS for a cell not listed in front.ALLOW_INCOMPLETE_CELLS_FILE (a listed cell's Phase 2 runs with
 --allow_incomplete, as production's batch); no bandpass table named for the hour (`drive add --bp-table PATH`), or one that does not exist; front.XY_TABLE absent; front.PHASE1_SETTINGS naming a setting Phase 1 does not
-take. The bandpass table is ExoPipe V1's rule (pipeline_controller.pre_flight_audit: --bp_table and --xy_table are required
+take; on the CPU route, an hour of new data with turned antennas (cpu_refusal). The bandpass table is ExoPipe V1's rule (pipeline_controller.pre_flight_audit: --bp_table and --xy_table are required
 and must exist): the operator names it; no default table, no waiting for one, no check of its quality. With --phase1-root (no
 Phase 1 runs, so no bandpass table): no Phase 1 run <root>/<LST>/<date>/Run_* (the latest is used). An hour that goes on after
-`drive retry` is checked again for its roots and, while a subband stage has not ended, for its bandpass table.
+`drive retry` is checked again for its roots and, while a subband stage has not ended, for its bandpass table and (CPU route)
+for turned antennas.
 
 THE STAGES. One per subband of front.SUBBANDS ('p1.<subband>'), then 'wb' (post_process_science.py --defer_email over the
 hour's Phase 1 run), then 'p2' (phase2_controller.py --defer_email, on /fast), then 'p2out' (the copy-out, on Phase 2's node:
@@ -69,7 +70,8 @@ on that plan and the engine gate, judged as above by the same records in the arc
 its own refusal there. Each of these jobs goes to one node (--nodelist) of the site's pool NODE_POOLS[front.GPU_POOL]: the one
 with the fewest live GPU jobs of all hours, never more than the pool's number (gpu_node); when all are full the stage waits for
 the next pass. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
-read), or no free GPU (exit 75), ends 'waiting', is submitted again uncounted, and its node is left alone for front.GPU_PAUSE_S.
+read), or no free GPU or no turn to load raw data (exit 75), ends 'waiting', is submitted again uncounted, and its node is left
+alone for front.GPU_PAUSE_S.
 Refused at the first start besides the gates above: no pool, a pool's node without its GPUs in the site file (GPU_PCI_BUS), no
 engine named (front.ENGINE_FLAGS). `drive retry` with a subband not done plans the hour again.
 
@@ -317,7 +319,7 @@ def _config_refusal(rts, subbands, lst, date, entry, bp_table):
         return f'front.PHASE1_SETTINGS: {bad} are not Phase 1 settings (phase_roots.SETTINGS_KEYS)', False
     if fr.PHASE1_ROUTE not in ROUTES:
         return f'front.PHASE1_ROUTE = {fr.PHASE1_ROUTE!r} is none of {ROUTES}', False
-    why = gpu_refusal() if fr.PHASE1_ROUTE == 'gpu' else None
+    why = gpu_refusal() if fr.PHASE1_ROUTE == 'gpu' else cpu_refusal(lst, date)
     return why, allow and not why
 
 
@@ -353,6 +355,21 @@ def gpu_refusal():
     if not fr.ENGINE_FLAGS:
         return 'front.ENGINE_FLAGS names no engine (--gsi <checkout> --ttcalx <checkout>)'
     return None
+
+
+def cpu_refusal(lst, date):
+    """Why Phase 1 on CPUs cannot make the hour, or None: its images of Stokes I and V hold the same antennas, and the turned ones
+    stay out of the Stokes V of new data (Gregg 2026-12-29; engine_settings.V_WITHOUT_TURNED_FROM)."""
+    import datetime
+    from exopipe.common import exclusions as ex
+    from exopipe.phase1 import night_plan
+    start = datetime.datetime.utcfromtimestamp(ex.lst_hour_starts(lst, date)[0])
+    try:
+        out = night_plan.turned_antennas(start, start + datetime.timedelta(seconds=ex.SIDEREAL_HOUR_UTC_S))['correlator_numbers']
+    except ex.SubbandRefusal as e:
+        return str(e)
+    return (f"front.PHASE1_ROUTE is cpu, which cannot leave the turned antennas {', '.join(map(str, out))} (correlator numbers) out "
+            'of Stokes V') if out else None
 
 
 def external_run(root, lst, date):
@@ -434,10 +451,13 @@ def start(ps, hours, h):
     else:
         why = root_refusal(spec['roots'])
         bp = (spec.get('phase1') or {}).get('bp_table')
-        if not why and bp and not os.path.exists(bp) and any(
+        if not why and bp and any(
                 kind_of(k) == 'phase1' and stage_record(epoch, k).get('status') not in ENDED for k in stage_keys(spec)):
-            why = (f'the bandpass table {bp} of its spec does not exist; put it back, or name another with `drive retry '
-                   f'--epochs {epoch} --bp-table PATH`')
+            if not os.path.exists(bp):
+                why = (f'the bandpass table {bp} of its spec does not exist; put it back, or name another with `drive retry '
+                       f'--epochs {epoch} --bp-table PATH`')
+            elif not on_gpu(spec):
+                why = cpu_refusal(spec['lst'], spec['date'])
         if why:
             end(ps, h, 'refused', f'front end not resumed: {why}')
             return True
@@ -989,7 +1009,7 @@ def _command(spec, key, t0):
 
         def check(rc):
             if rc == os.EX_TEMPFAIL and on_gpu(spec):
-                return 'waiting', f'no GPU of {_drv()._host()} was free within {_cfg().front.GPU_WAIT_S:.0f} s', {}
+                return 'waiting', f'{_drv()._host()} had no free GPU or no turn to load raw data (the job\'s log says which)', {}
             if rc == ex.REFUSED_EXIT_CODE:
                 t = _mtime(os.path.join(sb_dir, ex.REFUSAL_RECORD))
                 why = ex.phase1_refusal(sb_dir)
