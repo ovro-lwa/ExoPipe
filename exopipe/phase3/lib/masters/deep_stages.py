@@ -593,7 +593,7 @@ def build(cell, args, run, out, ran_now):
             u.note(f'input refusals (B-03 same-state, {input_resolver.REFUSALS_FILE}): '
                    + '; '.join(f'{k} {len(v)} night(s) {sorted(v)}' for k, v in sorted(by.items()))[:1500])
             u.add_output(input_resolver.refusals_path(cell_dir), 'input_refusals', cell=cell)
-            short = input_resolver.masters_below_minimum(cell_dir, sc, by, co.MIN_DATES_FOR_COADD, co.MIN_DATES_FOR_VARIANT)
+            short = input_resolver.masters_below_minimum(cell_dir, sc, by, co.MIN_DATES_FOR_V, co.MIN_DATES_FOR_VARIANT)
             if short:                          # the master is not built: say why before its absence fails the content tests
                 u.refuse('B-03 same-state: ' + '; '.join(short) + ' - the cell keeps its installed generation until it has '
                          'enough nights in that state (what such a cell should do is Gregg\'s: DECISIONS_PENDING.md)')
@@ -1650,9 +1650,9 @@ def _plan_build(cell, args, out, planned):
             from exopipe.phase3.lib.masters import input_resolver
             left = input_resolver.nights_left(lst, sc, [x for x in dates if x[0] in set(adm)])
             lines.append('B-03 same-state, admitted nights with an image in their survey image\'s state (the master needs '
-                         f'{co.MIN_DATES_FOR_COADD} for V, {co.MIN_DATES_FOR_VARIANT} for a variant, after the stage-2 '
+                         f'{co.MIN_DATES_FOR_V} for V, {co.MIN_DATES_FOR_VARIANT} for a variant, after the stage-2 '
                          'and epoch checks): ' + ', '.join(f'{k} {v}' for k, v in sorted(left.items())))
-            low = [k for k, v in left.items() if v < (co.MIN_DATES_FOR_COADD if k == 'V' else co.MIN_DATES_FOR_VARIANT)]
+            low = [k for k, v in left.items() if v < (co.MIN_DATES_FOR_V if k == 'V' else co.MIN_DATES_FOR_VARIANT)]
             if low:
                 gates.append(f'B-03 same-state leaves {low} below the minimum before any check: no master of it')
         from exopipe.phase3.lib.masters import input_resolver

@@ -63,6 +63,7 @@ Frame file names (Phase 1): old era '<sb>-Pilot-Snapshot-<ts>-<I|V>-image.fits[.
 snapshots_clean/. CLEAN files named by interval index (t0000...) come from CLEAN runs that stopped partway and are not
 frames (refactor finding D12): they are counted and reported, never used.
 """
+import contextlib
 import csv
 import datetime
 import glob
@@ -74,6 +75,7 @@ import os
 import re
 
 from exopipe.common.image_names import taper_kind
+from exopipe.common import xy_curve
 from exopipe.phase3.core.record import Refusal
 
 _PAT_OLD = re.compile(r'^(?P<sb>\d+MHz)-Pilot-Snapshot-(?P<ts>\d{8}_\d{6})-(?P<st>[IV])-image\.fits(?P<fz>\.f[sz])?$')
@@ -604,6 +606,7 @@ FINDER_PINS = {'find_subband_alignment_image': 'd2478acc9c05361e87b048a9b11d38c4
                'is_subband': 'd55ee27938d347484d6c7508dad692d619b86b8e',
                'find_latest_science_dir': 'b5cea611a115359a2a15c1fcc83e78d155c5f0c8'}
 VARIANTS = ('Taper_R0', 'Taper_R075', 'NoTaper_R0', 'NoTaper_R075')
+_V_CURVE = None          # v_nights_of
 
 
 def source_block(text, name):
@@ -802,19 +805,54 @@ def dewarped(path):
     return path is not None and 'dewarped' in os.path.basename(path)
 
 
+def v_master_curve(cell_dir, scope):
+    """The X-Y curve of the nights in a cell's Stokes V co-add (its card; common.xy_curve), or None when the cell has no such co-add.
+    scope: '23MHz' or a band name."""
+    p = os.path.join(cell_dir, 'coadd_final', f'V_deep_Taper_R0_{scope}.fits')
+    return xy_curve.of_file(p) if os.path.exists(p) else None
+
+
+@contextlib.contextmanager
+def v_nights_of(curve):
+    """A block in which Stokes V images count as fit for a co-add when they are of this X-Y curve: the curve of the co-add that a night
+    is compared with. None: that of masters_build.V_XY_CURVE, which a build takes."""
+    global _V_CURVE
+    old, _V_CURVE = _V_CURVE, curve
+    try:
+        yield
+    finally:
+        _V_CURVE = old
+
+
+def curve_mismatch(path, product):
+    """None when ``path`` is no Stokes V image or was made with the X-Y calibration that the Stokes V co-add takes; else why it is
+    refused (common.xy_curve). A header that cannot be read is a refusal."""
+    if product.split('_')[0] != 'V':
+        return None
+    want = _V_CURVE or _cfg().masters_build.V_XY_CURVE
+    try:
+        has = xy_curve.of_file(path)
+    except OSError as e:
+        return f'{product}: its header cannot be read: {e}'
+    if has == want:
+        return None
+    return f'{product} made with X-Y calibration {has!r}, the Stokes V co-add takes nights of {want!r} (their leakage of Stokes I differs)'
+
+
 def state_mismatch(sci_dir, scope, path, product):
     """B-03 same-state (Gregg 2026-10-14): None when ``path`` - the night's V or I-variant image - is in the same dewarp state
     as the night's survey image, whose flow aligns every product of the night; else why it is refused. A raw product on a
     dewarped survey image keeps its ionospheric warp (the survey's flow no longer carries it); a dewarped product on a raw
     survey image gets the raw flow's warp correction a second time. Both raw is kept: the flow was measured on that night's
-    raw survey image, which carries the same warp."""
+    raw survey image, which carries the same warp. A V image is refused, too, when it was made with another X-Y calibration than
+    the nights of the co-add (curve_mismatch)."""
     if path is None:
         return None
     surv, _raw = survey_image(sci_dir, scope)
     if surv is None:
         return f'{product}: no survey image of the night to take the flow from'
     if dewarped(path) == dewarped(surv):
-        return None
+        return curve_mismatch(path, product)
     if dewarped(surv):
         return f'raw {product} on a dewarped survey image (its warp would stay: the flow is measured on the dewarped image)'
     return f'dewarped {product} on a raw survey image (the raw image\'s flow would apply its warp correction again)'
