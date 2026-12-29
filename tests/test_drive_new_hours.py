@@ -144,18 +144,44 @@ def test_only_from_the_first_night_and_only_dark_hours():
         assert S.hours() == [f'06h_{DATE}', E, f'08h_{DATE}']
 
 
-def test_an_hour_waits_for_the_last_sets_of_every_subband():
+@pytest.mark.parametrize('last', SBS)
+def test_an_hour_waits_for_the_last_sets_of_every_subband(last):
+    others = [sb for sb in SBS if sb != last]
     with New('grace') as S:
-        S.record_sets(BEGIN, END + 120, SBS[1:])
-        S.record_sets(BEGIN, END, SBS[:1])                                       # stopped with the hour
+        S.record_sets(BEGIN, END + 120, others)
+        S.record_sets(BEGIN, END, [last])                                        # stopped with the hour
         for S.now in (END + 200, END + 1799):
             assert S.tick() == [] and S.hours() == []
-        S.record_sets(END + 1801, END + 1900, SBS[:1])                           # it comes back
+        S.record_sets(END + 1801, END + 1900, [last])                            # it comes back
         assert any('NEW HOUR' in l and 'no set' not in l for l in S.tick())
     with New('silent') as S:
-        S.record_sets(BEGIN, END + 120, SBS[1:])
+        S.record_sets(BEGIN, END + 120, others)
         S.now = END + 1801
-        assert any(l.startswith(f'NEW HOUR {E}') and l.endswith('no set after its end after 1800 s: 18MHz') for l in S.tick())
+        assert any(l.startswith(f'NEW HOUR {E}') and l.endswith(f'no set after its end after 1800 s: {last}') for l in S.tick())
+
+
+def test_an_added_hour_waits_for_its_last_sets_too():
+    """It holds no other hour back; after the grace time it goes as it is"""
+    old = '07h_2026-01-02'                                                       # read from the archive, so behind it
+    with New('added_early', front={'RAW_FIRST_NIGHT': None}) as S:
+        with open(S.allow_file, 'a') as f:
+            f.write('07h 2026-01-02\n')
+        S.record(night='2026-01-02')
+        S.record_sets(BEGIN, END + 120, SBS[1:])
+        S.now = END - 600
+        S.tick([E, old])
+        assert S.hour(E)['waiting_reason'] == f'{new_hours.INCOMPLETE}: 18MHz, 23MHz, 27MHz' and S.hour(old)['state'] == 'front'
+        assert not any(' waits: ' in l for l in S.tick())                        # said once
+        S.now = END + 200
+        S.tick()
+        assert (S.hour(E)['state'], S.hour(E)['waiting_reason']) == ('waiting', f'{new_hours.INCOMPLETE}: 18MHz')
+        S.record_sets(END, END + 120, SBS[:1])
+        S.tick()
+        assert S.hour(E)['state'] == 'front' and S.spec()['roots']['raw'] == S.buffer
+    with New('added_grace', front={'RAW_FIRST_NIGHT': None}) as S:
+        S.now = END + 1801
+        S.tick([E])
+        assert S.hour(E)['state'] == 'front'
 
 
 def test_a_set_after_the_end_may_lie_in_a_later_folder():
@@ -177,12 +203,90 @@ def test_13_mhz_and_all_others_are_looked_for():
         assert any('NEW HOUR' in l for l in S.tick())
 
 
-def test_the_newest_hour_is_first():
+def in_order(hours):
+    return [h['epoch'] for h in sorted(hours, key=driver._order_key)]
+
+
+def test_the_newest_hour_of_the_archive_is_first():
     """By time: on 2026-10-20 LST 23h (05 UTC) comes before 01h (07 UTC)"""
-    from exopipe.phase3.config import CFG
-    CFG.reset()
-    hours = [driver.new_hour(e, 'night', 'raw') for e in ('01h_2026-10-20', '23h_2026-10-20', '05h_2026-10-19')]
-    assert [h['epoch'] for h in sorted(hours, key=driver._order_key)] == ['05h_2026-10-19', '23h_2026-10-20', '01h_2026-10-20']
+    with New('order_archive') as S:
+        S.now = driver.hour_utc_range('01h_2026-10-20')[0] + 30 * 3600
+        hours = [driver.new_hour(e, 'night', 'raw') for e in ('23h_2026-10-20', '01h_2026-10-20', '05h_2026-10-19')]
+        assert in_order(hours) == ['01h_2026-10-20', '23h_2026-10-20', '05h_2026-10-19']
+
+
+def test_the_hour_whose_raw_data_are_deleted_first_is_first():
+    """Within its tier, before those of the archive, also while it is under way; once its subbands have ended it goes among the others"""
+    old, first, later = f'07h_2026-01-01', E, f'08h_{DATE}'
+    with New('order_raw', WINDOW_HOURS={'night': 9, 'backlog': 9}) as S:
+        S.now = END + 4000
+        hours = {e: driver.new_hour(e, 'night', 'add') for e in (old, later, first)}
+        hours['06h_2026-01-03'] = driver.new_hour('06h_2026-01-03', 'backlog', 'add')
+        assert in_order(hours.values()) == [first, later, old, '06h_2026-01-03']
+        S.record_sets(BEGIN, END + 3700)
+        S.dark({'07h': 1.0, '08h': 1.0})
+        S.tick()
+        S.run_ready()                                                            # the two plans
+        S.tick()
+        assert set(S.where()) == {_pre(f'p1.{sb}') for sb in SBS}                # all three places
+        hours = driver.load_hours()
+        assert in_order(hours.values()) == [first, later] and [new_hours.unread(h) for h in hours.values()] == [3, 3]
+        S.run_ready()
+        S.tick()
+        assert in_order(driver.load_hours().values()) == [later, first]
+
+
+NIGHT = [f'{k:02d}h' for k in range(1, 13)]
+
+
+@pytest.mark.parametrize('order', ['deleted first', 'newest first'])
+def test_a_night_that_waited_for_its_calibration_is_read_in_time(monkeypatch, order):
+    """Twelve hours of 16 subbands may start 14.5 h after the first one began, on 8 places, 1900 s per job. Slurm is simulated: a job ends
+    when its time is over. In the order of the deletion nothing is lost; with the newest hour first (as it was) something is"""
+    start = driver.hour_utc_range(f'01h_{DATE}')[0] + 14.5 * 3600
+    clock, jobs, ended, lost, gmtime = [start], {}, {}, [], time.gmtime
+    pool = tuple((f'gpu{x}', 2) for x in 'ABCD')
+    with New('night', pool=pool, front={'SUBBANDS': None, 'ENGINE_SUBBAND_BYTES': 0}, WINDOW_HOURS={'night': 24, 'backlog': 4}) as S:
+        every = front.hour_subbands('gpu')
+        S.dark(dict.fromkeys(NIGHT, 1.0))
+        cal = {'record': {'table': S.bp}, 'path': S.record()}, [], None
+        if order == 'newest first':
+            monkeypatch.setattr(driver, '_order_key', lambda h: -driver.hour_utc_range(h['epoch'])[0])
+
+        def submit(cmd, **kw):
+            jid = str(len(jobs) + len(ended) + 1)
+            jobs[jid] = kw['name'][len('exo3_'):].split('.', 1) + [clock[0]]
+            return jid
+        for name, fake in (('submit', submit), ('live', lambda user: {j: dict(state='RUNNING', reason='None', name='exo3_' + '.'.join(v[:2]))
+                                                                      for j, v in jobs.items()}),
+                           ('accounting', lambda ids: {j: ended[j] for j in ids if j in ended}), ('nodes', lambda: {'cpu'}),
+                           ('node_states', lambda nodes: dict.fromkeys(nodes, 'idle')), ('partitions', lambda: {'nightp', 'backp'})):
+            monkeypatch.setattr(driver.slurm, name, fake)
+        monkeypatch.setattr(new_hours, 'recorded_past', lambda sb, t: True)
+        monkeypatch.setattr(front, 'calibration', lambda lst, date: cal)
+        monkeypatch.setattr(new_hours, '_now', lambda: clock[0])
+        monkeypatch.setattr(time, 'time', lambda: clock[0])
+        monkeypatch.setattr(time, 'gmtime', lambda t=None: gmtime(clock[0] if t is None else t))
+        most, said = 0, []
+        while clock[0] < start + 24 * 3600 and not (len(ended) and not jobs):
+            for j, (epoch, key, t) in list(jobs.items()):
+                if clock[0] - t < {'plan': 300}.get(key, 1900) or key == 'wb':
+                    continue
+                if key != 'plan' and clock[0] > new_hours.gone(epoch):
+                    lost.append((epoch, key))
+                front._wjson(front.stage_path(epoch, key), {'stage': key, 'status': 'done', 'slurm_job': j, 'started': driver._now()})
+                ended[j] = {'state': 'COMPLETED', 'exit': '0:0', 'elapsed': '00:30:00', 'nodes': 'cpu'}
+                del jobs[j]
+            said += [l for l in S.tick() if l.startswith('ALARM')]
+            most = max(most, sum(key.startswith('p1.') for _, key, _ in jobs.values()))
+            if all(key == 'wb' for _, key, _ in jobs.values()) and jobs:
+                break
+            clock[0] += 120
+        done = {lst: sum(front.stage_record(f'{lst}_{DATE}', f'p1.{sb}').get('status') == 'done' for sb in every) for lst in NIGHT}
+        monkeypatch.undo()
+    assert most == 8 and len(every) == 16
+    good = not lost and not said and set(done.values()) == {16}
+    assert good == (order == 'deleted first'), (lost, done, said)
 
 
 def test_the_sun_limits_are_those_of_the_plan():
@@ -201,9 +305,49 @@ def test_an_error_does_not_stop_the_pass(monkeypatch):
     def broken(date):
         raise OSError('Lustre is away')
     with New('error') as S:
+        S.record_sets(BEGIN, END + 120)
         monkeypatch.setattr(new_hours, 'dark_share', broken)
         out = S.tick([E])
         assert 'ALARM new hours not looked for: OSError: Lustre is away' in out and S.hour(E)['state'] == 'front'
+
+
+def test_an_error_at_one_hour_does_not_hold_the_others_back(monkeypatch):
+    real = new_hours.recorded_past
+
+    def broken(subband, t):
+        if t == END:
+            raise OSError('Lustre is away')
+        return real(subband, t)
+    with New('error_one') as S:
+        S.dark(SHARES)
+        S.record_sets(BEGIN - 3600, END + 3800)
+        S.now = END + 3900                                                       # 07h is past its grace time: it is not looked at any more
+        monkeypatch.setattr(new_hours, 'recorded_past', broken)
+        out = S.tick()
+        assert S.hours() == [f'06h_{DATE}', f'08h_{DATE}'] and f'ALARM new hour {E} not looked at: OSError: Lustre is away' in out, out
+        monkeypatch.undo()
+        S.tick()
+        assert S.hours() == [f'06h_{DATE}', E, f'08h_{DATE}']
+
+
+def test_an_hour_whose_record_cannot_be_read_is_not_taken_again():
+    with New('unreadable') as S:
+        S.record_sets(BEGIN, END + 120)
+        S.tick()
+        path, jobs = driver.hour_path(E), set(S.jobs())
+        with open(path) as f:
+            kept = f.read()
+        with open(path, 'w') as f:
+            f.write(kept[:40])
+        out = S.tick() + S.tick([E])
+        assert sum(l.startswith(f'ALARM {E}: its record {path} cannot be read') for l in out) == 2 and set(S.jobs()) == jobs, out
+        assert any(l == f'{E}: its record {path} cannot be read; not added' for l in out), out
+        with open(path) as f:
+            assert f.read() == kept[:40]
+        with open(path, 'w') as f:
+            f.write(kept)
+        S.through(8)
+        assert S.hour(E)['state'] == 'finished' and len(S.calls('plan')) == 1
 
 
 # ---- raw data that will be gone ------------------------------------------------------------------------------------------
@@ -213,16 +357,19 @@ def test_an_hour_that_cannot_be_read_in_time_is_refused():
         os.remove(S.record())
         S.record_sets(BEGIN, END + 120)
         S.tick()
-        S.now = GONE - 1901
+        S.now = GONE - 7201
+        assert not any('ALARM' in l for l in S.tick())
+        S.now = GONE - 7199                                                      # less than 2 h
         out = S.tick()
-        assert S.hour(E)['state'] == 'waiting' and any(l.startswith(f'ALARM new hour {E}: Phase 1 has not ended 12 h') for l in out)
+        assert S.hour(E)['state'] == 'waiting' and any(l.startswith(f'ALARM hour {E}: 3 of its subbands are not read yet') for l in out), out
+        S.now = GONE - 1901
         assert not any('ALARM' in l for l in S.tick())                           # once
         S.now += 2
         out = S.tick()
         h = S.hour(E)
         assert (h['state'], h['outcome']) == ('finished', 'refused') and not S.jobs()
         why = (f'not started: its raw data in {S.buffer} are deleted from {at(GONE)} on, before Phase 1 could have read them: 3 GPU '
-               f'jobs after 0 of the hours under way, on 3 places, take about 0.5 h (it waited: {front.NO_RECORD} in {S.cal})')
+               f'jobs after 0 of the hours before it, on 3 places, take about 0.5 h (it waited: {front.NO_RECORD} in {S.cal})')
         assert h['front']['reason'] == why and f'ALARM new hour {E} refused: {why}' in out, h['front']
         S.now += 86400                                                           # its averaged sets are in the archive now
         S.record()
@@ -231,8 +378,33 @@ def test_an_hour_that_cannot_be_read_in_time_is_refused():
         assert S.hour(E)['state'] == 'front' and S.spec()['roots']['raw'] == S.raw
 
 
-def test_the_jobs_under_way_count():
-    """08h has three jobs on one place: 07h needs six runs"""
+def test_the_hours_before_it_count():
+    """07h has three jobs on one place: 08h needs six runs, whether 07h is under way or waits as well"""
+    e8 = f'08h_{DATE}'
+    last = new_hours.gone(e8) - 6 * 1900
+    with New('queue_waiting', pool=(('gpuA', 1),)) as S:
+        os.remove(S.record())
+        S.dark({'07h': 1.0, '08h': 1.0})
+        S.now = last + 1
+        S.tick()
+        assert S.hour(E)['state'] == 'waiting' and '3 GPU jobs after 3 of the hours before it' in S.hour(e8)['front']['reason']
+    with New('queue_archive', pool=(('gpuA', 1),), front={'RAW_FIRST_NIGHT': None}) as S:        # of the hours behind it, their jobs in Slurm
+        S.record_sets(BEGIN, END + 120)
+        old = '07h_2026-01-02'
+        with open(S.allow_file, 'a') as f:
+            f.write('07h 2026-01-02\n')
+        S.record(night='2026-01-02')
+        S.tick([old])
+        S.run_ready()
+        S.tick()
+        assert list(S.where()) == [f'exo3_{old}.p1.18MHz']
+        os.remove(S.record())
+        S.now = GONE - 4 * 1900 - 1
+        S.tick([E])
+        assert S.hour(E)['state'] == 'waiting', S.hour(E)
+        S.now += 2
+        S.tick()
+        assert '3 GPU jobs after 1 of the hours before it, on 1 places' in S.hour(E)['front']['reason']
     with New('queue', pool=(('gpuA', 1),)) as S:
         S.record_sets(BEGIN, END + 3720)
         with open(S.cfg, 'a') as f:
@@ -242,13 +414,13 @@ def test_the_jobs_under_way_count():
         S.dark({'07h': 1.0, '08h': 1.0})
         S.now = END + 3800
         S.tick()
-        assert (S.hour(E)['state'], S.hour(f'08h_{DATE}')['state']) == ('waiting', 'front')
-        S.now = GONE - 6 * 1900 - 1
+        assert (S.hour(E)['state'], S.hour(e8)['state']) == ('front', 'waiting')
+        S.now = last - 1
         S.tick()
-        assert S.hour(E)['state'] == 'waiting'
+        assert S.hour(e8)['state'] == 'waiting'
         S.now += 2
         S.tick()
-        assert '3 GPU jobs after 3 of the hours under way, on 1 places' in S.hour(E)['front']['reason']
+        assert '3 GPU jobs after 3 of the hours before it, on 1 places' in S.hour(e8)['front']['reason']
 
 
 def test_hours_that_passed_while_the_driver_was_down_are_named():
@@ -271,16 +443,27 @@ def test_an_hour_added_by_hand_is_refused_too_but_not_the_archive_s():
         assert S.hour('06h_2026-01-03')['state'] == 'front', S.hour('06h_2026-01-03')
 
 
-def test_a_new_hour_under_way_that_takes_too_long_is_named():
+def test_an_hour_under_way_that_cannot_be_read_in_time_is_named():
+    """With less than 2 h left; earlier if its subbands take longer than what is left; not before"""
     with New('slow_hour', plan={'p1.18MHz': ['wait'] * 9}) as S:
         S.record_sets(BEGIN, END + 120)
         S.tick()
         for _ in range(2):
             S.run_ready()
             S.tick()
-        S.now = END + 12 * 3600 + 1
-        said = [l for l in S.tick() if l.startswith('ALARM')]
-        assert len(said) == 1 and f'ALARM new hour {E}: Phase 1 has not ended 12 h after the hour' in said[0] and 'Phase 1 2/3 done' in said[0], said
+        S.now = GONE - 7201
+        assert not any(l.startswith('ALARM') for l in S.tick())
+        S.now = GONE - 7199
+        said = [l for l in S.tick() + S.tick() if l.startswith('ALARM')]
+        assert len(said) == 1 and said[0].startswith(f'ALARM hour {E}: 1 of its subbands are not read yet, and its raw data are deleted from '
+                                                     f'{at(GONE)} on: 1 GPU jobs after 0') and 'Phase 1 2/3 done' in said[0], said
+    with New('long_hour', pool=(('gpuA', 1),), front={'ENGINE_JOB_S': 4000}) as S:
+        S.record_sets(BEGIN, END + 120)
+        S.tick()
+        S.now = GONE - 12001
+        assert not any(l.startswith('ALARM') for l in S.tick())
+        S.now += 2
+        assert sum(l.startswith(f'ALARM hour {E}: 3 of its subbands') for l in S.tick()) == 1 and S.hour(E)['state'] == 'front'
 
 
 def test_a_failed_new_hour_raises_an_alarm_an_added_one_does_not():

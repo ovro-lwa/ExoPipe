@@ -358,10 +358,14 @@ def gpu_pool(name=None):
     return _drv()._runner().parse_nodes(name) if (_cfg().site.NODE_POOLS or {}).get(name) else []
 
 
+def not_ended(h):
+    """How many subbands of the hour, whose front end has started, have not ended."""
+    return sum(1 for sb in h['front'].get('subbands') or () if h['front']['stages'].get(f'p1.{sb}') not in ENDED)
+
+
 def open_subbands(hours):
     """How many subbands of the hours under way on the GPU route have not ended."""
-    return sum(1 for h in hours.values() if h.get('state') == 'front' and on_gpu(h.get('front') or {})
-               for sb in h['front']['subbands'] if h['front']['stages'].get(f'p1.{sb}') not in ENDED)
+    return sum(not_ended(h) for h in hours.values() if h.get('state') == 'front' and on_gpu(h.get('front') or {}))
 
 
 def no_room(hours):
@@ -458,7 +462,7 @@ def new_spec(h, rts, subbands, entry, run_label, bp_table, allow, cal_record=Non
 def start(ps, hours, h):
     """The hour's front end starts (or, after `drive retry`, goes on): its spec is written at the first start, it enters
     state 'front' (a window place of its tier) and its stages are submitted (advance). True when it started or ended (a gate
-    refused it); False when it must wait (the reason recorded: no partition, no room for its Phase 1)."""
+    refused it); False when it must wait (the reason recorded: no partition, no room for its Phase 1, its last sets)."""
     from exopipe.phase3.core import new_hours
     drv = _drv()
     epoch = h['epoch']
@@ -486,13 +490,15 @@ def start(ps, hours, h):
                 why = f'{NO_RECORD} in {cfg.front.CAL_RECORDS}'
         elif entry == 'phase1':
             no_table = table_refusal(lst, date, bp)
+        if entry == 'phase1' and not why and new_hours.raw_root(epoch) == cfg.paths.RAW_BUFFER_ROOT:
+            why = new_hours.incomplete(epoch)
         if why:
             if h.get('waiting_reason') != why:
                 ps.out(f'{epoch} waits: {why}')
                 ps.changed.add(epoch)
             h['waiting_reason'] = why
             return False
-        rts = dict(roots(), raw=new_hours.raw_root(epoch))
+        rts = dict(roots(), raw=new_hours.set_raw_root(h))
         if entry == 'wideband':
             rts.update(phase1=h['phase1_root'], jupiter=None)           # no Phase 1 runs: no Jupiter copies
             subbands = list(cfg.instrument.ALL_SUBBANDS)

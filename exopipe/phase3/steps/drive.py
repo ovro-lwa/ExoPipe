@@ -5,7 +5,7 @@
     exopipe3 drive tick --dry-run --epochs 13h_2026-04-19 --nodes lwacalim07 --partition lowprio
                                                          # what one pass would submit for that hour: nothing submitted,
                                                          # cancelled or written
-    exopipe3 drive add --epochs @backlog.txt             # backlog hours (tier 'backlog'), run newest night first
+    exopipe3 drive add --epochs @backlog.txt             # hours of the archive (tier 'backlog'), run newest night first
     exopipe3 drive add --epochs 13h_2026-11-30 --bp-table /lustre/pipeline/calibration/results/<...>.B.flagged
                                                          # with front.ENABLED: from v2 Phase 1; on its CPU route
                                                          # calibrated with this bandpass table (required; it must exist),

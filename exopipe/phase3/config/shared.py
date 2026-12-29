@@ -112,8 +112,8 @@ class paths(_Section):
     PHASE2_TEST_ROOT = '/lustre/gh/main/exopipe_v2_test/phase2'
     # Raw input of Phase 1 in the front end: <root>/<subband>/<UT date>/<UT hour>/<set>.ms or .ms.tar, one layout in both places and
     # one finder (exopipe/phase2/pipeline_utils.find_archive_files_for_subband; passed as exopipe/common/phase_roots.py
-    # EXOPIPE_RAW_ROOT). RAW_BUFFER_ROOT: what the recorders write, every 10-s set with its 192 channels, deleted about 24.5 h
-    # later. RAW_ROOT: the archive of night-time sets averaged to 48 channels. core/new_hours.raw_root says which of them an hour
+    # EXOPIPE_RAW_ROOT). RAW_BUFFER_ROOT: what the recorders write, every 10-s set with its 192 channels; the folder of a UTC hour is
+    # deleted 24 h 20 min after that hour began (seen on 2026-12-29). RAW_ROOT: the archive of night-time sets averaged to 48 channels. core/new_hours.raw_root says which of them an hour
     # is read from. retention.RAW_ROOT names the archive for the retention step (its own key).
     RAW_BUFFER_ROOT = '/lustre/pipeline/slow'
     RAW_ROOT = '/lustre/pipeline/night-time/averaged'

@@ -29,7 +29,7 @@ EACH PASS (tick, once a minute under `drive loop`):
      paths.PHASE2_ROOT; with front.ENABLED under the front end's Phase 2 root, front.roots()['phase2']) holds
      driver.PHASE2_READY_FILE (Phase 2's last write in per-hour mode) enters as a 'night' hour (an hour not ready is looked
      at again after a delay doubling up to driver.DISCOVER_BACKOFF_MAX_S); and the hours that the array has just recorded
-     (front.RAW_FIRST_NIGHT set; core/new_hours.py);
+     (front.RAW_FIRST_NIGHT set; core/new_hours.py). An hour whose record cannot be read is named (ALARM) and left alone;
   3. squeue once (a failed squeue: nothing is done this pass); sacct for the jobs that ended (state, exit, elapsed, peak memory,
      node: recorded per submission, requirement 8 of the design);
   4. each hour in flight, from its record: the first step not done, no-input or cells-refused is the open step. A live job
@@ -43,7 +43,8 @@ EACH PASS (tick, once a minute under `drive loop`):
      hour's space booking is released, its production record is written to the retention table (record_retention:
      `exopipe3 retention record`, cutover row 40; refused, failed and no-input hours get none), and once that is done and
      sacct has every submission's end it moves to finished/;
-  5. waiting hours are submitted in catch-up windows (driver.WINDOW_HOURS per tier, night before backlog, newest night first),
+  5. waiting hours are submitted in catch-up windows (driver.WINDOW_HOURS per tier, night before backlog; within a tier first those
+     read from the recorders' folder, in the order in which it is deleted, then the others, newest night first: _order_key),
      each once sinfo lists its tier's partition for this user (driver.PARTITIONS; else it waits, with the reason) and after
      its space booking: driver.SCRATCH_BOOK_BYTES on the chosen node's scratch disk (and driver.SHARED_BOOK),
      against the disk's real free space minus every other booking minus the floor; an hour that does not fit waits;
@@ -167,6 +168,12 @@ def load_hours():
             if h:
                 out[h['epoch']] = h
     return out
+
+
+def unreadable(hours):
+    """The hours whose record under hours/ load_hours could not read"""
+    d = os.path.join(root(), 'hours')
+    return sorted({f[:-5] for f in os.listdir(d) if f.endswith('.json')} - set(hours)) if os.path.isdir(d) else []
 
 
 def finished_epochs():
@@ -1471,7 +1478,11 @@ def book(ps, hours, h):
 
 
 def _order_key(h):
-    return hour_utc_range(h['epoch'])[0]           # its begin: the LST labels of one night may pass 23h
+    """The hours in the order in which they are served: night before backlog; then those still to be read from the recorders' folder, in the
+    order in which their raw data are deleted; then the others, the newest first (by their begin: the LST labels of one night may pass 23h)."""
+    from exopipe.phase3.core import new_hours
+    begin = hour_utc_range(h['epoch'])[0]
+    return (TIERS.index(h['tier']),) + ((0, begin) if new_hours.unread(h) else (1, -begin))
 
 
 def start_hour(ps, hours, h):
@@ -1535,14 +1546,13 @@ def start_hour(ps, hours, h):
 
 
 def submit_waiting(ps, hours):
-    """Catch-up windows: per tier (night first), the newest waiting hours up to driver.WINDOW_HOURS in flight."""
-    from exopipe.phase3.core import front
+    """Catch-up windows: per tier (night first), the waiting hours in the order of _order_key up to driver.WINDOW_HOURS in flight."""
+    from exopipe.phase3.core import front, new_hours
     cfg = _cfg()
     for tier in TIERS:
         cap = int((cfg.driver.WINDOW_HOURS or {}).get(tier, 0))
         inflight = sum(1 for h in hours.values() if h['tier'] == tier and h['state'] in IN_FLIGHT)
-        waiting = sorted((h for h in hours.values() if h['tier'] == tier and h['state'] == 'waiting'), key=_order_key,
-                         reverse=True)
+        waiting = sorted((h for h in hours.values() if h['tier'] == tier and h['state'] == 'waiting'), key=_order_key)
         behind = {}                                # an hour that waits holds the later ones back, front ends and chains separately
         for i, h in enumerate(waiting):
             if inflight >= cap:
@@ -1559,8 +1569,8 @@ def submit_waiting(ps, hours):
                     ps.changed.add(h['epoch'])
             elif start_hour(ps, hours, h):
                 inflight += 1
-            elif pinned_node(h) or (h.get('waiting_reason') or '').startswith((front.NO_RECORD, front.OFF)):
-                continue                           # it waits for its own node, its night's calibration or the front end: only it
+            elif pinned_node(h) or (h.get('waiting_reason') or '').startswith((front.NO_RECORD, front.OFF, new_hours.INCOMPLETE)):
+                continue                           # it waits for its own node, its night's calibration, its last sets or the front end: only it
             else:
                 behind[part] = f'behind {h["epoch"]} ({h["waiting_reason"]})'
 
@@ -1661,7 +1671,8 @@ def add_hour(ps, hours, known, epoch, tier, source, phase1_root=None, bp_table=N
         ps.out(f'{epoch}: already known ({hours[epoch]["state"]}); not added')
         return
     if epoch in known:
-        ps.out(f'{epoch}: already finished; use `drive retry` to run it again')
+        ps.out(f'{epoch}: ' + (f'its record {hour_path(epoch)} cannot be read; not added' if os.path.exists(hour_path(epoch)) else
+                               'already finished; use `drive retry` to run it again'))
         return
     h = new_hour(epoch, tier, source)
     if phase1_root:
@@ -1855,7 +1866,10 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
     """One pass (module docstring). Returns the pass (its actions)."""
     from exopipe.phase3.core import calibrations, new_hours
     hours = load_hours()
-    known = set(hours) | finished_epochs()
+    lost = unreadable(hours)
+    for epoch in lost:
+        ps.out(f'ALARM {epoch}: its record {hour_path(epoch)} cannot be read: nothing is done for the hour, and it is not taken again')
+    known = set(hours) | set(lost) | finished_epochs()
     applied = apply_requests(ps, hours, known)
     for epoch in explicit or ():
         add_hour(ps, hours, known, epoch, explicit_tier, 'tick')
@@ -1871,8 +1885,7 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
     account(ps, hours)
     for h in [x for x in hours.values() if x['state'] == 'accounting']:
         settle(ps, h)
-    flight = sorted((h for h in hours.values() if h['state'] in IN_FLIGHT), key=_order_key, reverse=True)
-    for h in sorted(flight, key=lambda x: TIERS.index(x['tier'])):      # night first, newest night first
+    for h in sorted((h for h in hours.values() if h['state'] in IN_FLIGHT), key=_order_key):
         advance(ps, h)
     new_hours.watch(ps, hours)
     submit_waiting(ps, hours)
@@ -1942,7 +1955,7 @@ def status_lines(live=None, epochs=None, finished=False):
     out += calibrations.status_lines()
     ps = Pass()
     ps.live = live or {}
-    for e in sorted(hours, key=lambda x: _order_key(hours[x]), reverse=True):
+    for e in sorted(hours, key=lambda x: hour_utc_range(x)[0], reverse=True):
         h = hours[e]
         if epochs and e not in epochs:
             continue

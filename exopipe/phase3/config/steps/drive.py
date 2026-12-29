@@ -37,8 +37,8 @@ class driver(_Section):
     # at submission as the node with the most booked-for room on its scratch disk; every stage of the hour runs there (the
     # runner's chain rule: one node runs every step of an item, which share node-local scratch). None = give --nodes.
     NODE_POOL = None
-    # Catch-up windows (design 5.3): hours in flight at once per tier (submitted and not finished), newest night first. Hours
-    # beyond the window wait in hours/ (MaxJobCount is 10,000 jobs; a chain is about 23 jobs).
+    # Catch-up windows (design 5.3): hours in flight at once per tier (submitted and not finished), in the order of
+    # core/driver._order_key. Hours beyond the window wait in hours/ (MaxJobCount is 10,000 jobs; a chain is about 23 jobs).
     WINDOW_HOURS = {'night': 24, 'backlog': 4}
     # Resubmissions of one stage of an hour that ended without done, no-input or refused (error, killed, timeout, node
     # failure, out of memory), counted per stage; after them the hour ends 'failed' and its closing steps run. The closing
@@ -193,7 +193,6 @@ class front(_Section):
     # Sun as may be missing for other reasons, engine_settings.MAX_MISSING_FRACTION).
     RAW_DARK_SHARE = 0.6
     RAW_GRACE_S = 1800           # s after an hour's end: from then on it is taken without the sets that have not arrived
-    RAW_ALARM_H = 12             # h after an hour's end: an ALARM line when its Phase 1 has not ended by then
     # Mean run time of one GPU job, for the question whether an hour can still be read before its raw data are deleted: 31 GPU-minutes
     # per subband and hour (STEP5B_GPU_PHASE1_DESIGN_20261130.md, run times: LST 07h 2026-12-09 at 50 MHz; the hardest one took 48).
     ENGINE_JOB_S = 1900
