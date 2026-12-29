@@ -7,6 +7,7 @@ import sys
 import time
 import types
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,11 +23,13 @@ JOB = 'exo3_calibration'
 SOURCE = {
     '__init__': '',
     'schedule': """
+        import os
         from datetime import datetime, timedelta
         from types import SimpleNamespace as Slot
         def windows(date):
             at = lambda h, m: Slot(time=datetime.strptime(date, '%Y-%m-%d') + timedelta(hours=h, minutes=m))
-            return {'night': [at(2, 15), at(2, 35)], 'day': [at(22, 30)]}
+            late = os.path.exists(os.path.join(os.environ['FAKE_CAL'], 'february'))
+            return {'night': [at(2, 15), at(2, 35)], 'day': [at(19, 45) if late else at(22, 30)]}
         def first_after(t):
             return Slot(time=t + timedelta(minutes=40))
         """,
@@ -42,7 +45,8 @@ SOURCE = {
         """,
     'table_choice': """
         import json, os, sys
-        if os.path.exists(os.path.join(os.environ['FAKE_CAL'], 'broken')):
+        broken = os.path.join(os.environ['FAKE_CAL'], 'broken')
+        if os.path.exists(broken) and open(broken).read() in ('', sys.argv[1]):                      # for one night, or for all
             raise OSError('no results')
         with open(os.path.join(os.environ['FAKE_CAL'], 'choices'), 'a') as f:
             f.write(json.dumps(sys.argv[1:]) + chr(10))
@@ -72,12 +76,19 @@ SOURCE = {
             json.dump({'argv': sys.argv[1:], 'env': {k: v for k, v in os.environ.items() if k.startswith(('OVRO_', 'NUMPY_'))}}, f)
         how = os.environ.get('FAKE_CAL_RUN', 'successful')
         for stamp in {'none': (), 'two': ('A', 'B')}.get(how, ('A',)):
-            tables = os.path.join(arg('--output-dir'), arg('--date'), '00h', 'unsuccessful' if how == 'unsuccessful' else 'successful', stamp, 'tables')
+            tables = os.path.join(arg('--output-dir'), arg('--date'), '00h', 'successful', stamp, 'tables')
             os.makedirs(tables)
             with open(os.path.join(tables, 'x.B.flagged'), 'w') as f:
                 f.write('solutions')
+            qa = os.path.join(os.path.dirname(tables), 'QA')
+            os.makedirs(qa)
+            if how != 'no verdict':
+                with open(os.path.join(qa, 'calibration_verdict_x.json'), 'w') as f:
+                    json.dump({'nightly': 'FAIL' if how == 'bad bandpass' else 'PASS', 'template': 'PASS',
+                               'error': 'no store' if how == 'verdict error' else None}, f)
+        open('casa-1.log', 'w').close()
         open(os.path.join(arg('--scratch-dir'), 'big'), 'w').close()
-        sys.exit(how == 'status 1')
+        sys.exit(how == 'status 1' or how == 'bad bandpass' and '--no-verdict-gate' not in sys.argv)
         """}
 # The driver's job in the step's place: notes its arguments, and writes the record that <FAKE_CAL>/outcomes (a list, the last one stays) says
 FAKE_JOB = """
@@ -229,13 +240,14 @@ def test_a_night_from_its_runs_to_its_hours(cal):
         jobs = S.lines('jobs')
         assert [a[a.index('--t0') + 1] for a in jobs] == RUNS and S.runs() == dict.fromkeys(RUNS, 'done')
         a = jobs[0]
-        assert [a[a.index(k) + 1] for k in ('--bad_antennas', '--code', '--root', '--work_root')] == ['3,41', S.code, S.root, '/fast/engine']
+        assert [a[a.index(k) + 1] for k in ('--antennas_before', '--code', '--root', '--work_root')] == [
+            '2026-01-03T05:00:00Z', S.code, S.root, '/fast/engine']
         assert S.lines('choices') == [['2026-01-03', '--results', S.root + '/results', '--write', S.cal]], S.lines('choices')
         assert starts(out) and '  a table' in out, out                                               # in the same pass
         S.tick()
         assert len(S.lines('choices')) == 1 and S.asked[-1] == '2026-01-03T05:00:00Z' and len(S.asked) == 2
         r = _cli('drive', 'status', '--all', '--cores', 'none', '--config', S.cfg, env={'FAKE_SLURM_STATE': S.state})
-        assert 'calibration of 2026-01-03: tables chosen; bad antennas known; runs 22:30 done, 02:15 done, 02:35 done' in r.stdout, r.stdout
+        assert 'calibration of 2026-01-03: tables chosen; antenna-health record there; runs 22:30 done, 02:15 done, 02:35 done' in r.stdout, r.stdout
 
 
 def test_switched_off_nothing_is_asked_and_a_record_counts_as_it_stands(cal):
@@ -253,10 +265,11 @@ def test_a_dry_run_writes_nothing(cal):
 
 
 @pytest.mark.parametrize('health,said', [
-    (('2026-01-03T02:30:00Z', list(range(101))), 'names 101 antennas, more than 100'), (None, 'no answer'),
-    (('2026-01-02T19:59:00Z', [3]), 'the newest antenna-health record is of 2026-01-02T19:59:00Z')])
-def test_no_run_without_the_antennas_of_its_night(cal, health, said):
-    """From 08:00 UTC on it is an alarm; the runs are held while their raw data are there, and given up after that"""
+    (None, 'no answer'), (('2025-12-20T07:59:00Z', [3]), 'the newest antenna-health record is of 2025-12-20T07:5'),
+    (('2026-01-03T08:01:00Z', [3]), 'the newest antenna-health record is of 2026-01-03T08:0')])
+def test_no_run_without_a_usable_antenna_health_record(cal, health, said):
+    """From 08:00 UTC on it is an alarm; the runs are held while their raw data are there, and given up after that. The last case: the
+    store has nothing before the time asked for and gives its first record"""
     with cal('cal_antennas') as S:
         S.health = health
         out = S.tick([E])
@@ -273,6 +286,21 @@ def test_no_run_without_the_antennas_of_its_night(cal, health, said):
         S.tick()
         assert [S.runs()[t] for t in RUNS] == ['failed'] * 3
         assert len(S.lines('choices')) == 1                                                           # it says why there is no table
+
+
+def test_from_16_h_utc_on_an_earlier_antenna_health_record_will_do(cal):
+    """Not older than 14 days; the time that the runs are given stays 08:00 UTC, before which the night's own record would come first"""
+    with cal('cal_late_health') as S:
+        S.health = ('2025-12-20T08:01:00Z', [3])
+        S.at('2026-01-03T15:59:00Z')
+        out = S.tick()
+        assert S.where() == {} and any(l.startswith('ALARM calibration runs of 2026-01-03 wait: ') for l in out), out
+        S.at('2026-01-03T16:10:00Z')
+        out = S.tick()
+        assert S.where() == {JOB: 'gpuA'} and any('record is of 2025-12-20T08:0' in l and '; they use it' in l and 'ALARM' in l for l in out), out
+        S.run_ready()
+        S.tick()
+        assert S.lines('jobs')[0][S.lines('jobs')[0].index('--antennas_before') + 1] == '2026-01-03T08:00:00Z'
 
 
 @pytest.mark.parametrize('outcomes,after,jobs', [
@@ -419,9 +447,9 @@ def test_a_fault_is_an_alarm_and_the_hours_wait(cal, broken):
                 S.load('2026-01-03T04:00:00Z', 'pipeline')                                            # known only now
                 S.write(source, before + '# changed') if broken.startswith('code') else fault(True)
             out = S.tick([E])
-        step, said = {'code': ('plan', 'with changed files'), 'choice': ('choose', 'no results'), 'no log': ('plan', 'No such file')}[
-            broken if broken == 'no log' else broken.split()[0]]
-        assert any(l.startswith(f'ALARM calibrations, {step}: ') and said in l for l in out) and not starts(out), out
+        begin, said = {'code': (' of 2026-01-03: ', 'with changed files'), 'choice': (' of 2026-01-03: ', 'no results'),
+                       'no log': (', plan: ', 'No such file')}[broken if broken == 'no log' else broken.split()[0]]
+        assert any(l.startswith(f'ALARM calibrations{begin}') and said in l for l in out) and not starts(out), out
         assert S.hour(E).get('front') is None and 'no calibration record of its night that counts' in S.hour(E)['waiting_reason'], S.hour(E)
         if broken == 'no log':
             fault(True, 'settings.log')
@@ -430,6 +458,75 @@ def test_a_fault_is_an_alarm_and_the_hours_wait(cal, broken):
         else:
             fault(False)
         assert starts(S.tick()) == (broken != 'code')                                                 # the next pass goes on; there the runs are due
+
+
+def make_all(S, when, health):
+    S.at(when)
+    S.health = (health, [3])
+    out = []
+    for _ in range(5):
+        out += S.tick()
+        S.run_ready()
+    return out
+
+
+def test_a_night_whose_choice_fails_does_not_hold_up_the_next(cal):
+    with cal('cal_next') as S:
+        S.write('broken', '2026-01-03')
+        assert any(l.startswith('ALARM calibrations of 2026-01-03: ') for l in make_all(S, '2026-01-03T05:00:00Z', '2026-01-03T02:30:00Z'))
+        make_all(S, '2026-01-04T05:00:00Z', '2026-01-04T02:30:00Z')
+        assert {n: e['chosen'] is not None for n, e in S.cals.state()['nights'].items()} == {'2026-01-03': False, '2026-01-04': True}
+
+
+def test_a_night_that_passed_while_the_driver_was_down_is_made_up_for(cal):
+    """Its runs while their raw data are there; one that passed wholly gets its records too, else its hours would wait for ever"""
+    with cal('cal_down') as S:
+        make_all(S, '2026-01-03T05:00:00Z', '2026-01-03T02:30:00Z')
+        make_all(S, '2026-01-05T20:10:00Z', '2026-01-05T02:30:00Z')
+        assert list(S.cals.state()['nights']) == ['2026-01-03', '2026-01-04', '2026-01-05', '2026-01-06']
+        assert {t: r for t, r in S.runs().items() if '2026-01-03T22' < t < '2026-01-05T20'} == {
+            '2026-01-03T22:30:00Z': 'failed', '2026-01-04T02:15:00Z': 'failed', '2026-01-04T02:35:00Z': 'failed',
+            '2026-01-04T22:30:00Z': 'done', '2026-01-05T02:15:00Z': 'done', '2026-01-05T02:35:00Z': 'done'}
+        assert [c[0] for c in S.lines('choices')] == ['2026-01-03', '2026-01-04', '2026-01-05']
+
+
+def test_a_run_that_a_busy_node_sent_away_goes_to_another_one(cal):
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import front
+    with cal('cal_away', front={'GPU_PAUSE_S': 900}) as S:
+        CFG.site.NODE_POOLS['calibration'] = [('gpuA', 1), ('gpuB', 1)]
+        S.write('outcomes', '["waiting"]')
+        S.health = ('2026-01-03T02:30:00Z', [3])
+        S.tick()
+        S.only(RUNS[2])
+        seen = []
+        for when in ('05:00', '05:11', '05:22'):                                                      # at 05:22, 05:00 is over 900 s ago
+            S.at(f'2026-01-03T{when}:00Z')
+            S.mp.setattr(front, 'time', S.cals.time)
+            S.tick()
+            seen.append(S.where().get(JOB))
+            S.run_ready()
+            S.tick()
+        assert seen == ['gpuA', 'gpuB', 'gpuA'], seen
+
+
+@pytest.mark.parametrize('kind', ['night', 'day'])
+def test_in_spring_the_hours_wait_for_the_runs_by_day_only_if_they_can_help(cal, kind):
+    """There the runs by day come at the end of the night that they count for"""
+    with cal('cal_spring') as S:
+        S.write('february', '')
+        S.record(kind=kind, table=S.bp if kind == 'night' else None)
+        S.at('2026-01-03T05:00:00Z')
+        S.health = ('2026-01-03T02:30:00Z', [3])
+        out = S.tick([E])
+        for _ in range(3):
+            S.run_ready()
+            out += S.tick()
+        assert S.runs() == {RUNS[1]: 'done', RUNS[2]: 'done', '2026-01-03T19:45:00Z': 'planned'} and len(S.lines('choices')) == 1, out
+        assert starts(out) == (kind == 'night') and any('  not final: ' in l for l in out) == (kind == 'day'), out
+        S.record(kind='day')
+        make_all(S, '2026-01-03T19:50:00Z', '2026-01-03T02:30:00Z')
+        assert len(S.lines('choices')) == (1 if kind == 'night' else 2) and S.hour(E).get('front')
 
 
 def test_a_night_from_before_the_driver_made_calibrations(cal):
@@ -485,6 +582,38 @@ def test_the_beamformer_gets_the_table_once_and_never_beside_another_publisher(c
         assert not any('beamformer' in l for l in S.tick())
 
 
+@pytest.mark.parametrize('how', ['killed', 'refused'])
+def test_a_publication_that_did_not_end_is_made_again(cal, monkeypatch, how):
+    """The folder then holds newer files than any earlier publisher's: our own"""
+    with cal('cal_beam2', front={'CAL_BEAMFORMER': 'x'}) as S:
+        from exopipe.phase3.config import CFG
+        folder = os.path.join(S.here, 'latest')
+        os.makedirs(folder)
+        CFG.set('front.CAL_BEAMFORMER', folder)
+        S.record(run_utc='2026-01-03T02:35:04Z')
+        whole, calls = S.cals.program, []
+
+        def program(*argv):
+            said = whole(*argv)
+            if 'ovro_fastcal.beamformer' in argv:
+                calls.append(argv)
+                if len(calls) == 1:
+                    raise KeyboardInterrupt if how == 'killed' else RuntimeError('refused')
+            return said
+        monkeypatch.setattr(S.cals, 'program', program)
+        if how == 'killed':
+            with pytest.raises(KeyboardInterrupt):
+                S.ready()
+        else:
+            assert any(l.startswith('ALARM calibrations, publish: RuntimeError: refused') for l in S.ready())
+        os.utime(folder, (S.cals._ts('2026-01-03T05:00:00Z'),) * 2)
+        S.tick()
+        assert len(calls) == 1                                                                        # not in every pass
+        S.at('2026-01-03T05:11:00Z')
+        out = S.tick()
+        assert len(calls) == 2 and any('beamformer tables of ' in l for l in out) and not any('ALARM' in l for l in out), out
+
+
 # ---- the step ------------------------------------------------------------------------------------------------------------
 class StepBench(Bench):
     def __init__(self, tmp_path, monkeypatch):
@@ -497,10 +626,30 @@ class StepBench(Bench):
         monkeypatch.setattr(EN, 'one_gpu', lambda wait_s: EN.contextlib.nullcontext(1))
         monkeypatch.setattr('exopipe.phase3.core.front.has_recorder', lambda: False)
         monkeypatch.setenv('FAKE_CAL', self.tmp)
+        self.read, self.asked, self.power = [], [], np.ones((352, 2))
+        for sb in ('32MHz', '41MHz', '73MHz'):
+            hour = os.path.join(self.tmp, 'raw', sb, '2026-01-03', '02')
+            os.makedirs(hour)
+            for t in ('021459', '021503', '021513', '021523', '021553', '021603'):
+                open(os.path.join(hour, f'20260103_{t}_{sb}.ms.tar'), 'w').close()
+            open(os.path.join(hour, f'20260103_021533_{sb}.ms.tar.tmp.12'), 'w').close()
+        monkeypatch.setattr(STEP, 'RAW', os.path.join(self.tmp, 'raw'))
+        monkeypatch.setattr(STEP.antenna_check, 'read_levels', self.levels)
+        monkeypatch.setattr('exopipe.phase2.pipeline_utils.lookup_bad_antennas', self.lookup)
 
-    def calibrate(self, bad='3,41'):
-        rc = STEP.main(['--t0', '2026-01-03T02:15:00Z', '--bad_antennas', bad, '--code', self.code, '--root', self.root, '--record', self.rec,
-                        '--work_root', self.work])
+    def levels(self, path, scratch):
+        assert scratch.startswith(self.work) and os.path.isdir(scratch)
+        self.read.append(os.path.basename(path))
+        return {'power': self.power, 'cross': np.ones((352, 2)), 'lost': np.zeros((352, 2)), 'pair': 9.0}
+
+    def lookup(self, mjd, name, logger):
+        self.asked.append(mjd)
+        return {'matched_health_mjd': 61043.1, 'gap_days': 61043.1 - mjd, 'bad_correlator_numbers': self.listed}
+
+    def calibrate(self, listed=(3, 41)):
+        self.listed = list(listed)
+        rc = STEP.main(['--t0', '2026-01-03T02:15:00Z', '--antennas_before', '2026-01-03T08:00:00Z', '--code', self.code, '--root', self.root,
+                        '--record', self.rec, '--work_root', self.work])
         with open(self.rec) as f:
             return rc, json.load(f)
 
@@ -512,12 +661,15 @@ def step(tmp_path, monkeypatch):
     assert b.left_on_the_node() == []
 
 
-@pytest.mark.parametrize('how', ['successful', 'unsuccessful'])
+@pytest.mark.parametrize('how', ['successful', 'bad bandpass'])
 def test_a_run_is_copied_to_the_results(step, monkeypatch, how):
+    """Also one whose own bandpass failed its check: table_choice may use its template table"""
     monkeypatch.setenv('FAKE_CAL_RUN', how)
     rc, rec = step.calibrate()
-    to = os.path.join(step.root, 'results', '2026-01-03', '00h', how, 'A')
+    to = os.path.join(step.root, 'results', '2026-01-03', '00h', 'successful', 'A')
     assert (rc, rec['status'], rec['result'], rec['bad_antennas']) == (0, 'done', to, [3, 29, 37, 41]), rec
+    assert rec['verdict'] == {'nightly': 'FAIL' if how == 'bad bandpass' else 'PASS', 'template': 'PASS'}
+    assert not [n for n in os.listdir() if n.startswith('casa-1')]
     assert open(os.path.join(to, 'tables', 'x.B.flagged')).read() == 'solutions' and os.listdir(os.path.dirname(to)) == ['A']
     with open(step.rec.replace('.json', '.run.json')) as f:
         run = json.load(f)
@@ -531,11 +683,30 @@ def test_a_run_is_copied_to_the_results(step, monkeypatch, how):
 
 
 def test_no_bad_antenna_in_the_record_means_the_calibration_s_fallback_list(step):
-    assert step.calibrate(bad='')[1]['bad_antennas'] == [1, 2]
+    assert step.calibrate([])[1]['bad_antennas'] == [1, 2]
 
 
-@pytest.mark.parametrize('how,said', [('none', 'status 0 and 0 finished runs'), ('two', 'status 0 and 2 finished runs'), ('status 1', 'status 1 and 1 finished')])
-def test_a_run_without_one_result_has_failed(step, monkeypatch, how, said):
+def test_the_antennas_are_those_of_the_record_and_of_the_minute_s_own_sets(step):
+    step.power[200, 1] = 9.0
+    rec = step.calibrate()[1]
+    assert rec['bad_antennas'] == [3, 29, 37, 41, 200] and rec['antennas']['in_record'] == [3, 41], rec
+    assert rec['antennas']['own_check']['bad_correlator_numbers'] == [200]
+    assert sorted(step.read) == sorted(f'20260103_{t}_{sb}.ms.tar' for sb in ('32MHz', '41MHz', '73MHz') for t in ('021513', '021553'))
+    assert abs(step.asked[0] - (61043 + 8 / 24)) < 1e-6
+
+
+def test_no_run_when_the_antennas_cannot_be_checked(step):
+    step.power[:200] = 0.0
+    step.power[:90] = 9.0
+    rc, rec = step.calibrate()
+    assert (rc, rec['status']) == (1, 'failed') and 'more than half of the antennas are bad' in rec['reason'], rec
+    assert not os.path.exists(step.rec.replace('.json', '.log'))
+
+
+@pytest.mark.parametrize('how,said', [
+    ('none', 'status 0 and 0 finished runs'), ('two', 'status 0 and 2 finished runs'), ('status 1', 'status 1 and 1 finished'),
+    ('no verdict', '0 records of the check'), ('verdict error', 'did not work: no store')])
+def test_a_run_without_one_checked_result_has_failed(step, monkeypatch, how, said):
     monkeypatch.setenv('FAKE_CAL_RUN', how)
     rc, rec = step.calibrate()
     assert (rc, rec['status']) == (1, 'failed') and said in rec['reason'] and not os.path.exists(os.path.join(step.root, 'results')), rec
@@ -551,7 +722,7 @@ def test_a_copy_that_fails_leaves_nothing_in_the_results(step, monkeypatch):
     assert os.listdir(os.path.join(step.root, 'results', '2026-01-03', '00h', 'successful')) == []
 
 
-@pytest.mark.parametrize('cause', ['recorder', 'gpu', 'code'])
+@pytest.mark.parametrize('cause', ['recorder', 'gpu', 'code', 'new file'])
 def test_a_busy_gpu_is_waited_for_and_a_recording_node_or_changed_code_refused(step, monkeypatch, cause):
     if cause == 'recorder':
         monkeypatch.setattr('exopipe.phase3.core.front.has_recorder', lambda: True)
@@ -559,12 +730,14 @@ def test_a_busy_gpu_is_waited_for_and_a_recording_node_or_changed_code_refused(s
         def busy(wait_s):
             raise EN.NodeBusy('no free GPU')
         monkeypatch.setattr(EN, 'one_gpu', busy)
+    elif cause == 'new file':                                                                         # the program would call its code changed
+        open(os.path.join(step.code, STEP.SOURCE, 'notes.txt'), 'w').close()
     else:
         with open(os.path.join(step.code, STEP.SOURCE, 'ovro_fastcal', 'schedule.py'), 'a') as f:
             f.write('# changed\n')
     rc, rec = step.calibrate()
     want = {'recorder': (1, 'failed', 'a data recorder runs on this node'), 'gpu': (os.EX_TEMPFAIL, 'waiting', 'no free GPU'),
-            'code': (1, 'failed', 'with changed files')}[cause]
+            'code': (1, 'failed', 'with changed files')}.get(cause, (1, 'failed', 'with changed files'))
     assert (rc, rec['status']) == want[:2] and want[2] in rec['reason'] and not os.path.exists(step.rec.replace('.json', '.log')), rec
 
 

@@ -87,15 +87,15 @@ def _now():
 
 
 # ---- the inputs ----------------------------------------------------------------------------------------------------------
-def check_checkout(path, commit, what):
-    """Refuses unless path is a clean git checkout at the commit."""
+def check_checkout(path, commit, what, untracked=False):
+    """Refuses unless path is a clean git checkout at the commit; untracked: files that git does not know count too."""
     def git(*args):
         r = subprocess.run(['git', '-c', f'safe.directory={path}', '-C', path] + list(args), stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, universal_newlines=True)
         if r.returncode:
             raise AttemptFailed(f'{what} {path}: git {args[0]} failed: {r.stderr.strip()}')
         return r.stdout.strip()
-    head, changed = git('rev-parse', 'HEAD'), git('status', '--porcelain', '--untracked-files=no')
+    head, changed = git('rev-parse', 'HEAD'), git('status', '--porcelain', f'--untracked-files={"normal" if untracked else "no"}')
     if head != commit or changed:
         raise SubbandRefusal(f'{what} {path} is at {head}{" with changed files" if changed else ""}, not the planned {commit}', step=STEP)
 
@@ -454,7 +454,7 @@ def clear_shared_memory():
                 shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
 
 
-def run_engine(cmd, env, log, timeout_s, loaded):
+def run_engine(cmd, env, log, timeout_s, loaded, cwd=None):
     """Runs the engine, output to log; returns its exit status. Calls loaded() when the log says that all sets are read. Nothing the
     engine started outlives this call, and its files in /dev/shm go too; should this process be killed outright, the engine keeps
     the locks of the GPU, of the turn to load and of the attempt's folders."""
@@ -463,7 +463,7 @@ def run_engine(cmd, env, log, timeout_s, loaded):
     clear_shared_memory()
     end, said = time.time() + timeout_s, ''
     with open(log, 'w') as f:
-        p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
+        p = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
                              close_fds=False)                                      # inheritable: the locks, nothing else
     try:
         with open(log, errors='replace') as f:

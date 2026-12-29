@@ -634,7 +634,7 @@ def gpu_node(ps, pool=None):
         for x in calibrations.jobs() + [x for h in fronts for x in h.get('submissions') or [] if x.get('gpu')]:
             if x['jobid'] in ps.live:
                 ps.gpu_jobs[x['node']] = ps.gpu_jobs.get(x['node'], 0) + 1
-    left_alone = {host for h in fronts for host, t in h['front'].get('waited', {}).items()
+    left_alone = {host for sent in [h['front'].get('waited', {}) for h in fronts] + [calibrations.waited()] for host, t in sent.items()
                   if time.time() - _ts(t) < fr.GPU_PAUSE_S}
     why, free = [], []
     for i, (host, most) in enumerate(gpu_pool(pool)):
