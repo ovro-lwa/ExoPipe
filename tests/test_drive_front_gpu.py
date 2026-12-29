@@ -112,6 +112,28 @@ def test_a_node_that_slurm_cannot_use_gets_no_job():
         assert set(S.where().values()) == {'gpuB'} and len(S.where()) == 3, S.where()
 
 
+def test_repeated_waits_raise_an_alarm_with_the_engine_s_reason():
+    """Every third wait in a row of one stage, with the free memory that the engine step wrote; an end of another kind starts the count again;
+    a second look at the same job counts nothing"""
+    plan = {'p1.18MHz': ['wait', 'wait_memory', 'wait_memory', 'fail', 'wait', 'wait', 'done']}
+    with Gpu('gpu_alarm', plan, pool=(('gpuA', 3),)) as S:
+        S.tick([E])
+        S.run_ready()                                                            # the plan
+        said, reasons = [], []
+        for n in range(7):
+            S.tick()
+            S.run_ready()
+            reasons.append(S.stage('p1.18MHz').get('reason') or '')
+            for _ in range(2 if n == 0 else 1):                                  # twice: no job is counted twice
+                said += [(n + 1, l) for l in S.tick(dry=n == 0) if l.startswith('ALARM')]
+            sent = S.hour(E)['front'].get('sent_away', {}).get('p1.18MHz', [])
+            assert len(sent) == (0 if n == 0 else [1, 2, 3, 0, 1, 2, 0][n]), (n, sent)
+        assert S.stage('p1.18MHz')['status'] == 'done' and 'the job\'s log says which' in reasons[0], reasons
+        assert reasons[1].endswith(': a memory bank had less than 4 GiB free: 100.00, 3.90'), reasons
+        assert [n for n, _ in said] == [3] and said[0][1].startswith(f'ALARM {E}: p1.18MHz was sent away 3 times in a row, last by gpuA: ') \
+            and said[0][1].endswith('100.00, 3.90'), said
+
+
 @pytest.mark.parametrize('cause', ['no free GPU', 'recorder', 'no answer', 'no cores'])
 def test_waiting_is_not_failing(cause):
     """More waits than driver.RETRY allows failures, then the subband runs; its node is left alone in between"""

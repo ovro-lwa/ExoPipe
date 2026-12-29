@@ -307,6 +307,9 @@ class front(_Section):
     GPU_POOL = 'phase1_gpu'
     GPU_WAIT_S = 600
     GPU_PAUSE_S = 900
+    # After every so many waits of one stage in a row an ALARM line: a cause that does not pass by itself (a memory bank that stays full)
+    # would else hold the hour until its raw data are gone.
+    WAITS_ALARM = 3
     RECORDER_IDLE_CMD = 'bash /lustre/gh/main/exopipe_ops/recorder_idle.sh'
     RECORDER_ASK_S = 60
     # The nodes of the stages without a GPU (plan, wideband, Phase 2, Phase 1 on CPUs): this pool of the site file; Slurm chooses among

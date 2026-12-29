@@ -79,7 +79,7 @@ its own refusal there. Each of these jobs goes to one node (--nodelist) of the s
 with the fewest live GPU jobs of all hours, never more than the pool's number (gpu_node); when all are full the stage waits for
 the next pass. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
 read), or no free GPU or no turn to load raw data (exit 75), ends 'waiting', is submitted again uncounted, and its node is left
-alone for front.GPU_PAUSE_S.
+alone for front.GPU_PAUSE_S. After every front.WAITS_ALARM waits of one stage in a row the driver writes an ALARM with the reason.
 Refused at the first start besides the gates above: no pool, a pool's node without its GPUs in the site file (GPU_PCI_BUS), no
 engine named (front.ENGINE_FLAGS). `drive retry` with a subband not done plans the hour again.
 
@@ -642,6 +642,19 @@ def _ts(text):
     return _drv()._ts(text)
 
 
+def _why_sent_away(sb_dir, spec, sb, t0):
+    """Why engine_step.py ended with exit 75: the error in this attempt's own record (no turn to load, no free GPU, too little free
+    memory, with its numbers); without that record what the exit status means"""
+    from exopipe.common import exclusions as ex
+    from exopipe.phase1 import engine_step
+    lst, date = spec['epoch'].split('_')
+    att = (_rjson(os.path.join(sb_dir, ex.ATTEMPT_RECORD), {}) or {}).get('attempt_id')
+    run = os.path.join(engine_step.attempts_folder(spec['roots']['phase1'], lst, date, spec['run_label'], sb), str(att), engine_step.RUN_RECORD)
+    error = (_rjson(run, {}) or {}).get('error') if att and (_mtime(run) or 0) >= t0 else None
+    return f'{_drv()._host()}: {error.split(": ", 1)[-1]}' if error else \
+        f'{_drv()._host()} had no free GPU or no turn to load raw data (the job\'s log says which)'
+
+
 def left_alone(ps):
     """The nodes that sent a job away as busy within the last front.GPU_PAUSE_S"""
     from exopipe.phase3.core import calibrations
@@ -778,6 +791,13 @@ def advance(ps, h, spec=None):
                 waited, node = f.setdefault('waited', {}), x['node'] or rec['host']
                 waited[node] = max(waited.get(node, ''), rec['finished'])
                 ps.changed.add(epoch)
+                sent = f.setdefault('sent_away', {}).setdefault(x['step'], [])
+                if x['jobid'] not in sent:
+                    sent.append(x['jobid'])
+                    if len(sent) % _cfg().front.WAITS_ALARM == 0:
+                        ps.out(f'ALARM {epoch}: {x["step"]} was sent away {len(sent)} times in a row, last by {node}: {rec.get("reason")}')
+        for k in [k for k in f.get('sent_away', {}) if (recs.get(k) or {}).get('status') in ENDED + ('error', 'interrupted')]:
+            del f['sent_away'][k]                   # it ran: counted again from the start
     if 'plan' in keys and not _one(ps, h, spec, recs, live, 'plan'):
         return
     p1 = [k for k in keys if kind_of(k) == 'phase1']
@@ -1117,7 +1137,7 @@ def _command(spec, key, t0):
 
         def check(rc):
             if rc == os.EX_TEMPFAIL and on_gpu(spec):
-                return 'waiting', f'{_drv()._host()} had no free GPU or no turn to load raw data (the job\'s log says which)', {}
+                return 'waiting', _why_sent_away(sb_dir, spec, sb, t0), {}
             if rc == ex.REFUSED_EXIT_CODE:
                 t = _mtime(os.path.join(sb_dir, ex.REFUSAL_RECORD))
                 why = ex.phase1_refusal(sb_dir)

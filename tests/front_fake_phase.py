@@ -87,7 +87,13 @@ def main():
         return ex.REFUSED_EXIT_CODE if outcome == 'refuse' else 0
     if kind == 'engine':
         args.lst_label, args.hour_date, args.run_label = args.night.split(os.sep)[-4:-1]
-        if outcome == 'wait':
+        if outcome in ('wait', 'wait_memory'):
+            if outcome == 'wait_memory':                                         # as engine_step.run_attempt leaves it
+                from exopipe.phase1 import engine_step
+                att = f'{args.subband}-{time.time():.6f}'
+                _wjson(os.path.join(roots['phase1'], args.lst_label, args.hour_date, args.run_label, args.subband, ex.ATTEMPT_RECORD), {'attempt_id': att})
+                _wjson(os.path.join(engine_step.attempts_folder(roots['phase1'], args.lst_label, args.hour_date, args.run_label, args.subband), att,
+                                    engine_step.RUN_RECORD), {'error': 'NodeBusy: a memory bank had less than 4 GiB free: 100.00, 3.90'})
             return os.EX_TEMPFAIL
         with open(args.night) as f:
             if json.load(f)['subbands'][args.subband]['status'] != 'planned':
