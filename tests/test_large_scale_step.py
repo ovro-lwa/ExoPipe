@@ -51,8 +51,9 @@ def test_an_image_that_cannot_be_read_is_refused(cell):                         
 
 def test_a_co_add_does_not_take_the_cards_of_its_template_night(tmp_path):
     ims = [image(str(tmp_path / f'{k}.fits'), value=k, BMAJ=0.2, BMIN=0.2, BPA=0.0) for k in (1, 2, 3)]
-    co.coadd_inverse_variance(ims, [1, 1, 1], str(tmp_path / 'm.fits'), fits.Header({'LSUSED': True, 'LSEXCESS': 2.0, 'LSCALLS': 4}))
-    assert not set(L.CARDS) & set(fits.getheader(str(tmp_path / 'm.fits')))
+    of_one_night = {'LSUSED': True, 'LSEXCESS': 2.0, 'LSCALLS': 4, 'CLMGAIN': 0.6, 'CLSTOP': True, 'CLPOSPSF': True, 'CLDIVERG': True}      # as the imager writes them
+    co.coadd_inverse_variance(ims, [1, 1, 1], str(tmp_path / 'm.fits'), fits.Header(of_one_night))
+    assert not set(of_one_night) & set(fits.getheader(str(tmp_path / 'm.fits')))
 
 
 KIND = 'I-NoTaper-Robust-0-image'

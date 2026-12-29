@@ -9,7 +9,8 @@ not have the card.
 from astropy.io import fits
 
 CARD = 'LSUSED'
-CARDS = (CARD, 'LSEXCESS', 'LSCALLS')     # of one image: a co-add or a stack does not take them from its template
+# Cards of one image, which a co-add or a stack does not take from its template: of the step, and of a CLEAN that was made again
+CARDS = (CARD, 'LSEXCESS', 'LSCALLS') + ('CLMGAIN', 'CLSTOP', 'CLPOSPSF', 'CLDIVERG')
 
 
 def without(path):
