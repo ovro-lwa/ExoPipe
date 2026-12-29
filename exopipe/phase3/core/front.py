@@ -102,6 +102,12 @@ Phase 1 run holds no image, the front end starts afresh with it (a new spec and 
 kept in <driver root>/front/<epoch>.superseded_<UTC>); else refused, nothing runs. So does `drive retry` of an hour of the GPU
 route when another calibration record counts for it than its spec's; once Phase 1 has made something, it goes on with its own record,
 and the subbands not done are refused if that one's table no longer holds for them (night_plan.check_inputs).
+
+`drive retry` AND THE RAW DATA. While no subband is done, the hour's raw data are looked for anew: in the recorders' folder or, once they
+are deleted there, in the archive (new_hours.raw_root). Once one is done the hour keeps its folder; when that was the recorders' and it is
+deleted, its refused subbands stay refused. A new hour that has finished with refused subbands is run again by `drive retry` with those
+subbands, the wideband step, Phase 2 and a new Phase 3 chain while their raw data can still be had (lost_subbands); else, as an hour of
+`drive add` always, only its chain steps that did not end done run again.
 """
 import json
 import os
@@ -879,6 +885,11 @@ def done(ps, h, rec):
            f'waits for its start')
     if ps.dry:
         return
+    if h.get('source') == 'raw' and f.get('refused'):
+        until = f' (until {h["raw_until"]})' if h.get('raw_until') else ''
+        ps.out(f'ALARM new hour {h["epoch"]} goes on without {len(f["refused"])} of its {len(f["subbands"])} subbands; `drive retry` runs them '
+               f'again once the hour has finished, while their raw data are there{until}: '
+               + '; '.join(f'{sb}: {why}' for sb, why in sorted(f['refused'].items())))
     f.update(outcome='done', finished=_now())
     h.update(state='waiting', phase2_run=rec.get('run_dir'), booking={}, waiting_reason=None,
              why_next='front end done')
@@ -901,8 +912,33 @@ def end(ps, h, outcome, why):
     drv.finish(ps, h, why)
 
 
+def raw_gone(epoch, spec):
+    """Does the hour's Phase 1 read from the recorders' folder, and are its raw data deleted there?"""
+    from exopipe.phase3.core import new_hours
+    root = _cfg().paths.RAW_BUFFER_ROOT
+    return spec['roots'].get('raw') == root and new_hours.raw_root(epoch) != root
+
+
+def stay_refused(ps, epoch, spec):
+    """The refused subband stages that `drive retry` leaves as they are, since their raw data are gone; says so"""
+    keys = [k for k in stage_keys(spec) if kind_of(k) == 'phase1' and stage_record(epoch, k).get('status') == 'refused']
+    if not keys or not raw_gone(epoch, spec):
+        return []
+    ps.out(f'{epoch}: {", ".join(keys)} stay refused: the raw data in {spec["roots"]["raw"]} are deleted')
+    return keys
+
+
+def lost_subbands(ps, h):
+    """The refused subbands of a new hour that has finished, which `drive retry` runs again: none once their raw data are gone."""
+    spec = _rjson(spec_path(h['epoch'])) if h.get('source') == 'raw' else None
+    if not spec or stay_refused(ps, h['epoch'], spec):
+        return []
+    return [sb for sb in spec['subbands'] if stage_record(h['epoch'], f'p1.{sb}').get('status') == 'refused']
+
+
 def retry(ps, hours, h, bp_table=None):
-    """`drive retry` of an hour that ended before its Phase 3 chain started (no runner job): every front stage not done runs
+    """`drive retry` of an hour that has no runner job (it ended before its Phase 3 chain started; or driver.retry_hour took the job
+    from it, since refused subbands run again): every front stage not done runs
     again (on the GPU route the plan too when a subband does), and every later stage when a subband, the wideband step or Phase 2
     runs again; a copy-out not done runs Phase 2 again too (its /fast run may be gone); its failure counts are reset. An hour
     refused before its spec was written starts afresh, with bp_table (`drive retry --bp-table`) as its bandpass table when given.
@@ -942,8 +978,17 @@ def retry(ps, hours, h, bp_table=None):
     if spec:
         keys = stage_keys(spec)
         recs = {k: stage_record(epoch, k) for k in keys}
-        again = [k for k in keys if recs[k].get('status') != 'done']
-        if any(kind_of(k) == 'phase1' for k in again):
+        if spec.get('entry', 'phase1') == 'phase1' and not any(kind_of(k) == 'phase1' and recs[k].get('status') == 'done' for k in keys):
+            from exopipe.phase3.core import new_hours
+            root = new_hours.set_raw_root(h)
+            if root != spec['roots'].get('raw'):
+                ps.act(f'{epoch}: no subband is done, and its raw data are now looked for in {root} (before: {spec["roots"].get("raw")})')
+                spec['roots']['raw'] = root
+                if not ps.dry:
+                    _wjson(spec_path(epoch), spec)
+        stay = stay_refused(ps, epoch, spec)
+        again = [k for k in keys if recs[k].get('status') != 'done' and k not in stay]
+        if any(kind_of(k) == 'phase1' for k in again) and not raw_gone(epoch, spec):
             again += ['plan']                               # what it refused or left out may be possible now
         if any(kind_of(k) == 'phase1' for k in again) or 'wb' in again:
             again = list(dict.fromkeys(again + ['wb', 'p2', 'p2out']))
@@ -954,7 +999,7 @@ def retry(ps, hours, h, bp_table=None):
         ps.out(f'{epoch}: --bp-table {bp_table} does not apply: it enters at the wideband step (--phase1-root)')
     elif bp_table:
         h['bp_table'] = bp_table
-    ps.act(f'RETRY {epoch}: ended {h.get("outcome")} before its Phase 3 chain; '
+    ps.act(f'RETRY {epoch}: ended {h.get("outcome")}{"" if h.get("jobs_previous") else " before its Phase 3 chain"}; '
            + (f'front stages {", ".join(again)} run again' if again else
               ('its front end starts afresh' + (f' with the bandpass table {h["bp_table"]}' if h.get('bp_table') else '')
                if f and f.get('outcome') != 'done' else 'its Phase 3 chain starts')))
@@ -973,8 +1018,10 @@ def retry(ps, hours, h, bp_table=None):
         for x in h.get('submissions') or []:       # the old spec's jobs are not attempts of the new one (_last_submission)
             if x.get('kind') == 'front':
                 x['superseded'] = True
-    elif f and f.get('outcome') != 'done':
+    elif f and (again or f.get('outcome') != 'done'):
         f.update(failures={}, counted={}, given_up={}, outcome=None, reason=None)
+        f['stages'] = {k: s for k, s in (f.get('stages') or {}).items() if k not in again}
+    h.pop('late_alarm', None)
     h.update(state='waiting', failures={}, fin_failures=0, outcome=None, booking={}, waiting_reason=None,
              why_next='retry requested (drive retry)')
     drv._note(h, 'retry requested')

@@ -475,6 +475,80 @@ def test_a_failed_new_hour_raises_an_alarm_an_added_one_does_not():
             assert any(l.startswith(f'ALARM new hour {E} refused: the plan step refused') for l in out) == (how == 'new'), out
 
 
+# ---- a part of the hour is lost ------------------------------------------------------------------------------------------
+def retry(S, dry=False):
+    r = _cli('drive', 'retry', '--epochs', E, '--cores', 'none', '--config', S.cfg)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return S.tick(dry=dry)
+
+
+def test_the_refused_subbands_of_a_finished_new_hour_run_again():
+    """One ALARM names them; `drive retry` makes them, the later stages and a new chain, and nothing that is done"""
+    with New('lost', plan={'p1.23MHz': ['refuse', 'done']}) as S:
+        S.record_sets(BEGIN, END + 120)
+        out = S.tick() + S.through(12)
+        said = [l for l in out if l.startswith('ALARM')]
+        assert len(said) == 1 and said[0].startswith(f'ALARM new hour {E} goes on without 1 of its 3 subbands; `drive retry`'), said
+        assert f'(until {at(GONE)}): 23MHz: ' in said[0] and 'antenna lookup failed' in said[0], said
+        h = S.hour(E)
+        assert (h['state'], h['outcome']) == ('finished', 'done') and len(S.calls('p1.23MHz')) == 1
+        before = json.dumps(h), len(S.jobs())
+        out = retry(S, dry=True)
+        assert any(l.startswith(f'DRY-RUN RETRY {E}: ended done; front stages plan, p1.23MHz, wb, p2, p2out run again') for l in out), out
+        assert (json.dumps(S.hour(E)), len(S.jobs())) == before and S.stage('p1.23MHz')['status'] == 'refused'
+        out = S.tick() + S.through(12)
+        assert any(l.startswith(f'{E}: finished without 23MHz: they run again, then a new Phase 3 chain') for l in out), out
+        new = S.hour(E)
+        assert (new['state'], new['outcome'], new['jobs_previous']) == ('finished', 'done', [h['job']]) and new['job'] not in (None, h['job'])
+        assert new['front']['refused'] == {} and new['phase2_run'] != h['phase2_run'] and not any(l.startswith('ALARM') for l in out), out
+        assert [len(S.calls(k)) for k in ('plan', 'p1.18MHz', 'p1.23MHz', 'p1.27MHz', 'wb', 'p2')] == [2, 1, 2, 1, 2, 2]
+        n = len([x for x in h['submissions'] if x['kind'] == 'stage'])
+        assert len([x for x in new['submissions'] if x['kind'] == 'stage']) == 2 * n > 0
+
+
+def test_refused_subbands_stay_refused_once_their_raw_data_are_deleted():
+    """The hour keeps its folder once a subband is done. A finished hour is retried as before; one that failed goes on without them"""
+    with New('lost_late', plan={'p1.23MHz': ['refuse', 'done']}) as S:
+        S.record_sets(BEGIN, END + 120)
+        S.tick()
+        S.through(12)
+        h, S.now = S.hour(E), GONE
+        assert h['state'] == 'finished'
+        out = retry(S)
+        assert any(l == f'{E}: p1.23MHz stay refused: the raw data in {S.buffer} are deleted' for l in out), out
+        assert any(l.startswith(f'RETRY {E}: ended done; every step ended done') for l in out) and S.hour(E)['job'] == h['job'], out
+        S.through(3)
+        assert len(S.calls('p1.23MHz')) == 1
+    with New('lost_failed', plan={'p1.23MHz': ['refuse', 'done'], 'wb': ['fail'] * 3 + ['done']}) as S:
+        S.record_sets(BEGIN, END + 120)
+        S.tick()
+        S.through(8)
+        assert S.hour(E)['outcome'] == 'failed' and S.hour(E)['state'] == 'finished', S.hour(E)
+        S.now = GONE
+        out = retry(S)
+        assert any('front stages wb, p2, p2out run again' in l for l in out), out
+        S.through(12)
+        assert S.hour(E)['outcome'] == 'done' and len(S.calls('plan')) == len(S.calls('p1.23MHz')) == 1, S.hour(E)
+
+
+@pytest.mark.parametrize('late', [False, True])
+def test_a_retry_looks_for_the_raw_data_anew_while_no_subband_is_done(late):
+    with New('lost_all', plan={f'p1.{sb}': ['refuse', 'done'] for sb in SBS}) as S:
+        S.record_sets(BEGIN, END + 120)
+        S.tick()
+        S.through(4)
+        h = S.hour(E)
+        assert h['outcome'] == 'refused' and S.spec()['roots']['raw'] == S.buffer and h['raw_until'] == at(GONE)
+        S.now = GONE if late else GONE - 7300
+        out = retry(S)
+        root = S.raw if late else S.buffer
+        assert S.spec()['roots']['raw'] == root and (S.hour(E).get('raw_until') is None) == late, S.hour(E)
+        assert any('no subband is done, and its raw data are now looked for in' in l for l in out) == late, out
+        assert new_hours.unread(S.hour(E)) == (0 if late else 3)
+        S.through(3)
+        assert S.calls('plan')[-1]['roots']['raw'] == S.calls('p1.18MHz')[-1]['roots']['raw'] == root and len(S.calls('plan')) == 2
+
+
 # ---- switches ------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize('change, said', [
     ({}, None), ({'RAW_FIRST_NIGHT': 'tonight'}, 'no date'), ({'ENABLED': False}, 'front.ENABLED is False'),

@@ -1050,7 +1050,7 @@ def advance(ps, h):
         why = f'stage {k + 1}\'s job waits on a parent job that failed ({DEP_NEVER}) although the record shows the parent done'
     elif s in ('error', 'interrupted', 'running'):
         why = f'stage {k + 1} ({j["chain_steps"][k][0]}) ended {s if s != "running" else "without recording an end (killed)"}'
-    elif any(sub['kind'] == 'stage' and sub['step'] == k for sub in h['submissions']):
+    elif any(sub['kind'] == 'stage' and sub['step'] == k and not sub.get('superseded') for sub in h['submissions']):
         why = f'stage {k + 1} has no live job and never started (cancelled or lost while pending)'
     else:
         why = f'first submission from stage {k + 1}'
@@ -1697,7 +1697,8 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
     (`drive retry --code`): its runner job's steps run from that commit from now on (runner.repin_code) - an hour that
     ended not-allowed needs the commit whose allowance lets its steps write. ``bp_table`` (`drive retry --bp-table`): another
     bandpass table for its Phase 1, while that has made nothing (front.retry), else the hour is not retried; an hour still
-    waiting for its first start only takes the table."""
+    waiting for its first start only takes the table. A new hour that finished without some subbands runs those again
+    (front.lost_subbands), and then a new chain, whose --resume skips the units whose inputs are the same."""
     w = hours.get(epoch)
     if (w and bp_table and w['state'] == 'waiting' and w.get('source') != 'discovered'
             and not (w.get('front') or w.get('job') or w.get('phase1_root'))):
@@ -1712,11 +1713,19 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
     if not h:
         ps.out(f'{epoch}: no finished hour of the driver; nothing to retry')
         return
+    from exopipe.phase3.core import front
+    lost = front.lost_subbands(ps, h) if h.get('job') and not bp_table else []
+    if lost:
+        ps.act(f'{epoch}: finished without {", ".join(lost)}: they run again, then a new Phase 3 chain (the last one: runner job {h["job"]})')
+        h.setdefault('jobs_previous', []).append(h['job'])
+        h.update(job=None, node=None, counted={})
+        for x in h.get('submissions') or []:
+            if x.get('kind') != 'front':
+                x['superseded'] = True
     if h.get('front') and not h.get('job'):        # it ended in its front end, before its chain had a runner job
-        from exopipe.phase3.core import front
         if code:
-            ps.out(f'{epoch}: ended in its front end, before its chain had a runner job: --code {code[:12]} does not '
-                   f'apply (its chain job is made with the loop\'s --code)')
+            ps.out(f'{epoch}: --code {code[:12]} does not apply: its chain has no runner job yet, and that is made with the '
+                   f'loop\'s --code')
         if not ps.dry and h.get('retention'):      # it runs again: its new end gets its own production record
             h.setdefault('retention_previous', []).append(h.pop('retention'))
         front.retry(ps, hours, h, bp_table)
