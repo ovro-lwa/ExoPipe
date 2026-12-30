@@ -17,6 +17,7 @@ Phase 1 on the GPUs, Phase 2 and the Phase 3 chain, and sends the hour's email. 
 | 7 | The production imaging of new nights is stopped in the night in which v2 starts by itself (Gregg 2026-12-30: "Yes"), or both write a run for the same hour. | who runs it today |
 | 8 | Which hours count as night: those of which at least 60 % lie within the Sun limits of Phase 1 (`front.RAW_DARK_SHARE`). Decided (Gregg 2026-12-30: "Fine"). Worst case: of the sets that remain up to 40 % may be missing, so an hour can be made of 36 % of its sets. | - |
 | 9 | The order: the design (section 5.3) runs the newest hours first. Hours that are read from the recorders' folder now go in the order in which their raw data are deleted, ahead of those of the archive (newest first, as designed): with the newest first, a night that had waited for its calibration lost subbands. | PI, to know |
+| 10 | The two files of the X-Y phase and leakage correction are installed: `engine_settings.XY_CURVE_FILE` (`/lustre/pipeline/calibration/xy_leakage_curve.npz`, a curve with a checksum of `engine_settings.XY_CURVES`) and `<front.CAL_ROOT>/xy_antenna_pattern.npz`, readable for user `pipeline`. Without either the driver chooses no night's tables, and the hours wait. | calibration chat |
 
 Site file:
 
