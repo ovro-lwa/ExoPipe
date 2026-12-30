@@ -88,6 +88,10 @@ RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node
 UNKNOWN_GAINS = 'flag'           # data without a measured bandpass gain (flagged on all antennas, or outside an antenna's first and last
                                  # solution channel: the calibration's own rule) are flagged; the engine's default takes the neighbours' gain
 SWITCHED_OFF = {'peel': {'ground_term_store': ''}, 'v3': {'hour_v_own_mean': False}}     # the engine's names of SWITCHES
+# A 10 s set stays out of the hour and 10-minute images if the noise of its Stokes V image is above this many times the median of
+# the hour's sets (Gregg 2026-12-30), or below half of it. Production's limit is the median plus 3 times the scatter: at LST 04h of
+# 2026-12-30 only 2 to 5 % above the median. It left out 10 to 48 of 358 sets, and the noise of the hour was 1.5 to 5 % higher for it.
+MAX_NOISE_OVER_MEDIAN = 1.25
 TIMEOUT_S = 6600                 # the engine is stopped after this long: three times a subband's 1,870-2,180 s (2026-12-29, two jobs
                                  # side by side), because the imager may repeat a diverged CLEAN
 HOUR_TIMEOUT_S = 4500            # of this, the most for the images of the hour: the engine refuses a configuration in which TIMEOUT_S is

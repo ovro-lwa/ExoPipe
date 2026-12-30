@@ -388,6 +388,8 @@ def check_records(plan, prov, folder, run_record, imaged, problems):
     same('antennas left out of Stokes V', (prov.get('imaging') or {}).get('v_exclude_antennas') or [], plan['stokes_v_without']['correlator_numbers'])
     for key, want in dict(engine_settings.SWITCHED_OFF['peel'], **eng['peel']).items():
         same(f'peel.{key}', peel.get(key) or False, want or False)               # the engine leaves out what is off
+    same('highest noise of a set in the hour images, times the median', ((prov.get('hour') or {}).get('qa') or {}).get('max_over_median'),
+         engine_settings.MAX_NOISE_OVER_MEDIAN)
     same('hour_v_own_mean', (prov.get('hour_v_own_mean') or {}).get('state'), 'off')
     before = prov.get('flags_before_peel') or {}
     for key, want in plan['flags_before_peel'].items():
