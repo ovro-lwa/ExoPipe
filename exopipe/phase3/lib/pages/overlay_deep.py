@@ -34,7 +34,9 @@ Units, in order (the first that does not end done stops the step):
   <label>:overlay        O/overlay.json (RECORD), written last and removed first: an overlay without it is not served
 
 LOCK. The step holds the run's writer lock EXCLUSIVE (versions.writer_lock) from the first gate to the record: one overlay
-writer at a time, no writer step under it, no snapshot of a half-written overlay.
+writer at a time, no writer step under it, no snapshot of a half-written overlay. Before it takes the lock it waits for another
+hour's grouping commit to end (incremental_deep.no_commit); under the lock it waits for nothing (incremental_deep LOCKS), and a
+commit file found there is a dead item's, for a live one holds the writer lock shared.
 """
 import collections
 import contextlib
@@ -165,11 +167,12 @@ def run(args, run_):
         raise common.Refusal(f'--out {run_.out_root}: the pages of the added nights are written to {overlay_root(F)}')
     if args.dry_run:
         return dry_run(args, label, item, F)
-    ID.standing(F, label)                  # before the all-nights pass has finished: refused in words, nothing written
+    ID.no_commit(F, label, common.CFG().catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S)
     O = overlay_dir(F, label)
-    what = f'the pages of the nights added to {U}'
-    with versions.writer_lock(U, what), common.Lease(run_.out_root, O, common.CFG().pages.LEASE_WAIT_S, children=True):
-        build(args, a, run_, label, item, F, O)
+    with versions.writer_lock(U, f'the pages of the nights added to {U}'):
+        ID.standing(F, label)              # before the all-nights pass has finished: refused in words, nothing written
+        with common.Lease(run_.out_root, O, common.CFG().pages.LEASE_WAIT_S, children=True):
+            build(args, a, run_, label, item, F, O)
     return None
 
 

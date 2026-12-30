@@ -60,7 +60,7 @@ from exopipe.phase3.lib.serve import versions as V                     # noqa: E
 LABEL = 'P3S5'
 RUN = f'Run_{LABEL}'
 KEYS = CFG.catalog.DEEP_ASSOC_KEYS
-D1, D2, X, Y = '2030-01-01', '2030-01-02', '2030-01-05', '2030-01-06'
+D1, D2, X, Y, Z = '2030-01-01', '2030-01-02', '2030-01-05', '2030-01-06', '2030-01-07'
 H, H2 = '10h', '04h'
 BANDS = ('46MHz', '50MHz', 'Blue')
 NO_INPUT = record.EXIT_NO_INPUT
@@ -97,7 +97,9 @@ NIGHT = {X: [det('V', H, X, '46MHz', 1, A_RA + 0.012, A_DEC, 15.0, stat=10.0),  
              det('I', H, X, 'Blue', 1, 185.0, 33.0, 10.0)],                     # M: new
          Y: [det('V', H, Y, '46MHz', 1, 180.001, 55.0, 9.0),                    # N again
              det('V', H, Y, '50MHz', 1, 160.0005, 45.0, -8.5),                  # B again
-             det('V', H, Y, 'Blue', 1, 190.0, 60.0, 9.9)]}                      # P: new
+             det('V', H, Y, 'Blue', 1, 190.0, 60.0, 9.9)],                      # P: new
+         Z: [det('V', H, Z, '46MHz', 1, A_RA + 0.01, A_DEC, 11.0),              # A again
+             det('V', H, Z, '50MHz', 1, 190.001, 60.0, 9.7)]}                   # P again
 
 
 def key_of(r):
@@ -382,8 +384,8 @@ class World:
     # ---- the all-nights pass --------------------------------------------------------------------------------------
 
     def all_nights(self, F, dets=BASE, more=()):
-        """The finished all-nights pass in ``F``, its pages too. ``more``: units of the catalog step written again."""
-        lab, nights = LABEL, {D1: [H, H2], D2: [H, H2]}
+        """The finished all-nights pass in ``F``, its pages too. ``more``: added nights that it holds too (a later pass)."""
+        lab, nights = LABEL, dict({D1: [H, H2], D2: [H, H2]}, **{n: [H] for n in more})
         self.attempts(nights)
         os.makedirs(F, exist_ok=True)
         tables(F, dets, nights)
@@ -411,7 +413,7 @@ class World:
             with stage_unit(run, f'group.{S}', cat) as u:
                 d = GS.load_det('deep', S, cat, f'{F}/frame_beam_bmaj.csv')
                 p, _s, _r = GS.run_group(d, 'deep', S, F, state, u.name, dict(master_catalog=cat, frame_beam=f'{F}/frame_beam_bmaj.csv'),
-                                         new_state=True, reserved_names=reserved.get(S))
+                                         new_state=not more, reserved_names=reserved.get(S))
                 u.meta.update(grouping_table=p['detections'], grouping_table_sha1=p['detections_sha1'])
                 tab[S] = (p['detections'], p['detections_sha1'])
         for K in KEYS:
@@ -578,7 +580,7 @@ def world(state):
     global WORLD, SAVED
     if WORLD is None:
         w, SAVED = World(tempfile.mkdtemp(prefix='w', dir=TMP)), tempfile.mkdtemp(prefix='saved', dir=TMP)
-        w.attempts({X: [H], Y: [H]})
+        w.attempts({X: [H], Y: [H], Z: [H]})
         with Patch(*w.patches):
             w.all_nights(w.U, [r for r in BASE if r['band'] != 'Blue' or r['stokes'] != 'V'])
         ended(w.cli('pages', '--tier', 'deep', '--run', LABEL, '--deep-parent-dir', 'pass'), merge='done')
@@ -977,6 +979,43 @@ def test_nights_of_an_earlier_pass_are_not_shown():
     refused(lambda: OD.check(W, LABEL), 'D-I9')
 
 
+def test_nights_go_on_after_a_second_all_nights_pass():
+    """A new all-nights pass that holds X: the registry of the old one is kept under its name, and the next night starts a new one,
+    in the directory of an attempt that stood on the old pass too."""
+    w = world('X')
+    ended(w.catalog(Y), record='done')
+    W = work(w)
+    p = f'{W}/{ID.PER_HOUR}/{ID.NIGHTS}'
+    old, tie = open(p).read(), ID.frozen_tie(W, LABEL)
+    with Patch(*w.patches):
+        w.all_nights(W, BASE + NIGHT[X], more=[X])
+    assert ID.frozen_tie(W, LABEL) != tie
+    ended(w.cli('pages', '--tier', 'deep', '--run', LABEL, '--deep-parent-dir', 'pass'), merge='done')
+    ended(w.cli('serve', '--tier', 'deep', '--run', LABEL), deep_Run_P3S5_switch='done')
+    assert not OD.applied(w.U) and open(p).read() == old                     # the pass alone; nothing was added to it yet
+    code, text, _u = w.forced(Y)
+    assert code == NO_INPUT, text[-800:]
+    for n in (Y, Z):
+        ended(w.catalog(n), record='done')
+        ended(w.forced(n), catflux='done')
+        ended(w.pages(n), overlay='done')
+        ended(w.serve(n), deep_Run_P3S5_added_nights='done')
+    now = ID.frozen_tie(W, LABEL)
+    assert [(r['night'], r['frozen_grouping']) for r in rows_of(p)] == [(Y, now), (Z, now)]
+    aside = sorted(glob.glob(f'{p}.of_*'))
+    assert [os.path.basename(x) for x in aside] == [f'{ID.NIGHTS}.of_{ID.short_tie(tie)}'] and open(aside[0]).read() == old, aside
+    # the stages of Y's first attempt, on the old pass, were run again: its records are kept under another name
+    r = record.record_path(ID.night_dir(W, H, Y), 'catalog', f'{LABEL}.fitpos')
+    assert os.path.isfile(r) and os.path.isfile(f'{r}.of_{ID.short_tie(tie)}'), os.listdir(os.path.dirname(r))
+    s = survivors(w.U)
+    assert (s[('V', '46MHz', 'J1001+4000')]['n_det'], s[('V', '46MHz', 'J1200+5500')]['n_det']) == ('3', '2'), sorted(s)
+    # rows of both passes in one registry: refused, with both ties and the way out
+    append(p, old.splitlines(True)[1])
+    code, text, _u = w.catalog(Z)
+    assert code == 2 and all(x in text for x in ('D-I9 1 of the 3 rows', ID.short_tie(tie), ID.short_tie(now), 'To go on: move those rows')), (
+        text[-1200:])
+
+
 def test_an_overlay_that_moved_is_not_placed():
     for name, words, change in (
             ('a table of the overlay', 'changed since', lambda W, O: append(f'{O}/grouping_V/detections.csv', '\n')),
@@ -1139,24 +1178,115 @@ def test_one_writer_at_a_time():
     assert not d, d
     w = world('XY')
     want = content(w.U)
-    # what is placed is judged and cloned under one hold of the lock
-    w, held = world('pX'), []
-    for obj, name, f in ((OD, 'check', OD.check), (V, 'snapshot', V.snapshot)):
+    # what is placed is judged and cloned under one hold of the lock; the pages read the added nights under theirs
+    w, held = world('cX'), []
+    for obj, name, f in ((OD, 'check', OD.check), (V, 'snapshot', V.snapshot), (ID, 'standing', ID.standing)):
         def seen(*a, _f=f, _n=name, **k):
             held.append((_n, len(V._EXCL)))                                  # called under the lock
             return _f(*a, **k)
         w.patches.append((obj, name, seen))
     try:
+        ended(w.pages(X), overlay='done')
         ended(w.serve(X), deep_Run_P3S5_added_nights='done')
     finally:
-        del w.patches[-2:]
-    assert held == [('check', 1), ('check', 1), ('snapshot', 1)], held
+        del w.patches[-3:]
+    assert held[-3:] == [('check', 1), ('check', 1), ('snapshot', 1)] and {('standing', 1)} == set(held[:-3]), held
     w = world('cXY')
     for step in (w.pages, w.serve):
         pids = [in_child(lambda n=n: step(n)[0]) for n in (X, Y)]
         assert [os.WEXITSTATUS(os.waitpid(p, 0)[1]) for p in pids] == [0, 0], step.__name__
     d = differ(want, content(w.U))
     assert not d, d
+
+
+def until(true, what, s=60):
+    end = time.time() + s
+    while not true():
+        assert time.time() < end, f'not within {s} s: {what}'
+        time.sleep(0.05)
+
+
+def test_the_steps_wait_for_another_hours_commit():
+    """forced and pages while the catalog item of another night commits its grouping: they wait for it to end. The commit file of a
+    dead item refuses, and that item's next run finishes the commit."""
+    real = ID._roll_forward
+    for step, state in (('forced', 'cX'), ('pages', 'cX'), ('forced', 'aX')):
+        w = world(state)
+        pend = f'{work(w)}/{ID.PER_HOUR}/{ID.PENDING}'
+
+        def slow(*a):
+            time.sleep(4)
+            return real(*a)
+        pid = in_child(lambda: w.catalog(Y, patches=[(ID, '_roll_forward', slow)])[0])
+        until(lambda: os.path.exists(pend), 'the commit of Y')
+        got = getattr(w, step)(X)
+        assert os.WEXITSTATUS(os.waitpid(pid, 0)[1]) == 0
+        ended(got, **{dict(forced='catflux', pages='overlay')[step]: 'skipped-valid' if (step, state) == ('forced', 'cX') else 'done'})
+    w = world('cX')
+    pend = f'{work(w)}/{ID.PER_HOUR}/{ID.PENDING}'
+    killed(lambda **k: w.catalog(Y, **k), ID, 'register_night')
+    was = tree(w.T)
+    for step in (w.forced, w.pages):
+        code, text, _u = step(X)
+        assert code == 2 and 'is not finished and its item has ended' in text and f'--epochs {H}_{Y}' in text, text[-1200:]
+    d = differ(was, tree(w.T))
+    assert not d and os.path.exists(pend), d
+    ended(w.catalog(Y), record='done')
+    ended(w.pages(X), overlay='done')
+    # an item that holds the lock for longer than a step waits is named
+    with open(pend, 'w') as f:
+        json.dump(dict(lst=H, night=Y), f)
+    with ID.nights_lock(work(w), 0, 'a slow item'):
+        t = time.time()
+        refused(lambda: ID.no_commit(work(w), LABEL, 1), f'pid {os.getpid()} ')
+        assert 1 <= time.time() - t < 10
+    os.remove(pend)
+
+
+def test_an_item_that_waits_holds_up_no_other_step():
+    """While another hour holds the items' lock, the catalog item of Y waits for it without the run's writer lock: the pages and
+    the publish of X go on. The item takes the writer lock after the items' lock."""
+    w = world('cX')
+    W, go = work(w), os.path.join(w.root, 'go')
+    order, lock, writer = [], ID.nights_lock, V.hold_writer
+
+    def other():
+        with lock(W, 0, 'another hour'):
+            with open(f'{go}.held', 'w'):
+                pass
+            until(lambda: os.path.exists(go), 'the pages and the publish', 300)
+        return 0
+
+    def item():
+        def items(*a):
+            order.append('items')
+            with open(f'{go}.waits', 'w'):
+                pass
+            return lock(*a)
+
+        def hold(*a, **k):
+            order.append('writer')
+            return writer(*a, **k)
+        rc = w.catalog(Y, patches=[(ID, 'nights_lock', items), (V, 'hold_writer', hold)])[0]
+        return rc or int(order != ['items', 'writer'])
+    a = in_child(other)
+    try:
+        until(lambda: os.path.exists(f'{go}.held'), 'the lock')
+        b = in_child(item)
+        until(lambda: os.path.exists(f'{go}.waits'), 'the item of Y at the lock')
+        time.sleep(0.5)
+        short = [(CFG.serve, 'WRITER_LOCK_WAIT_S', 1.0)]
+        ended(w.pages(X, patches=short), overlay='done')
+        ended(w.serve(X, patches=short), deep_Run_P3S5_added_nights='done')
+    finally:
+        with open(go, 'w'):
+            pass
+        rc = [os.WEXITSTATUS(os.waitpid(p, 0)[1]) for p in (a, b)]
+        for p in (go, f'{go}.waits', f'{go}.held'):
+            os.remove(p)
+    assert rc == [0, 0], rc
+    ended(w.forced(Y), catflux='done')
+    assert CFG.serve.WRITER_LOCK_WAIT_S > CFG.catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S
 
 
 def main(names):

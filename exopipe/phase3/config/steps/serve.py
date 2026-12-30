@@ -158,9 +158,11 @@ class serve(_Section):
                                             # clone (cp --reflink=always; /fast is XFS with reflink); on a file system without
                                             # clones a run up to this size is copied in full and a larger one is REFUSED (Run_P3S5
                                             # 2026-11-24: 188.6 GB in 1,511,521 files on a /fast 96% full - never duplicated)
-    WRITER_LOCK_WAIT_S = 3600.0             # s: the longest a run's writer step waits for its writer lock (a snapshot or a
+    WRITER_LOCK_WAIT_S = 10800.0            # s: the longest a run's writer step waits for its writer lock (a snapshot or a
                                             # conversion holds it: minutes), and a snapshot or a conversion for the writer steps
-                                            # to finish (lib/serve/versions.py WORK); then gate G32 refuses, nothing written
+                                            # to finish (lib/serve/versions.py WORK); then gate G32 refuses, nothing written.
+                                            # Longer than catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S: pages and serve outlast the
+                                            # per-hour deep items that wait for each other
     # GATE G33 (lib/serve/versions.py seal, served_read): WHAT THE SERVED PAGES AND THE TWO-PORT SERVER READ from a run, by
     # class - (fnmatch on the path relative to the run; '*' matches '/' too). A version in which a file of these classes names
     # the run's work directory, or any link resolves into it, is refused; every other file (logs, summaries, scripts, caches)

@@ -148,9 +148,12 @@ def night_catflux(args, run):
                       'catalogs of that night\'s own directory' % len(ep))
     (lst, night), a = ep[0], _item_args(args)
     label = a.run_label
-    F = ID.frozen_dir(a, lock=not run.dry_run)          # the run's work directory; its writer lock held shared
-    got = ID.standing(F, label)
+    F = ID.frozen_dir(a)                                # the run's work directory
+    # judged before the writer lock is taken: another hour's live commit is waited for (incremental_deep LOCKS)
+    got = ID.standing(F, label, wait_s=0 if run.dry_run else K.cfg().catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S)
     out = ID.standing_item(got, lst, night)
+    if not run.dry_run:
+        ID.hold_writer(a, F)
     if ID._real(run.out_root) != ID._real(out):
         raise Refusal('--out %s: the night %s of %s was added from %s, and its catalogs are completed there'
                       % (run.out_root, night, lst, out))

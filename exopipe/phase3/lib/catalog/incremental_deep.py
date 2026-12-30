@@ -11,8 +11,8 @@ The frozen state is the all-nights deep pass's run directory F (default paths.TR
 names; --deep-frozen-from another, e.g. a scratch pass), as its writer steps write it (frozen_dir,
 versions.writer_out): a versioned run's pointer is read and written through its WORK directory - the item writes
 F/_per_hour, F's grouping state and F/_nights, never the sealed version the pointer serves (OPTB_CATALOG_PLAN 2d) -
-and the item holds the run's writer lock shared (a snapshot never copies a half-written per-hour state); a legacy run
-is F itself. Its grouping state F/<catalog_grouping.STATE_SUBDIR>, its grouping
+and the item writes F under the run's writer lock, shared (a snapshot never copies a half-written per-hour state; LOCKS,
+below); a legacy run is F itself. Its grouping state F/<catalog_grouping.STATE_SUBDIR>, its grouping
 tables F/grouping_<S>/detections.csv, the frozen record of each catalog key F/source_catalogs_<K>/builder_frozen.json (the
 associate stage writes it under design B, wraps/builder_grouping.py mode `record`), and its pulsar evidence
 F/pulsar_evidence.csv (conform_check.PULSAR_EVIDENCE, written by the pulsar stage). WHAT WRITES IT: FIRST_RUN.
@@ -44,8 +44,9 @@ One invocation takes ONE item; --out is the night's own directory (default catal
               registered night (this one included: its fitted catalog and its selected rows of each key) is in a cell-night
               excluded now - an exclusion added since needs a new all-nights pass;
         D-I9  the night is not appended twice: the nights registry F/_per_hour/nights.csv lists it from no other directory;
-              every registry row names F's grouping tables (frozen_grouping 'I:<sha1>;V:<sha1>'): a row of another frozen
-              pass, or a registry of another layout, REFUSES.
+              every registry row names F's grouping tables (frozen_grouping 'I:<sha1>;V:<sha1>'). A registry whose rows are all
+              of another frozen pass counts as empty, and the first night added to F renames it aside, the old tables' sha1 in
+              its name (register_night); rows of F and of another pass in one registry, or another layout, REFUSE.
         When F's image table already holds rows of the night of this hour, the view unit ends no-input (exit 3; the chain
         goes on) if the night's view holds no other image row (the rows are the all-nights pass's, never appended a second
         time), and REFUSES a partial overlap.
@@ -91,8 +92,14 @@ One invocation takes ONE item; --out is the night's own directory (default catal
         the grouping tables, per key the catalog directory, its builder_delta.json (sha1) and its content-test counts, the
         keys refused (D-I7) and the inputs (delta_inputs) - what the pages read. A rerun whose inputs and delta records are
         unchanged ends skipped-valid without building.
-LOCKED_STAGES, the grouping, the delta builds and the record of one item hold F/_per_hour/<NIGHT_LOCK> (an item of another hour waits up to
-catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S, then refuses).
+LOCKS, in one order everywhere: the items' lock F/_per_hour/<NIGHT_LOCK>, then the run's writer lock (hold_writer: SHARED, until
+the process ends), then the grouping state's own. LOCKED_STAGES, the grouping, the delta builds and the record of one item hold the
+first two; an item of another hour waits up to catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S for the first, then refuses. It waits
+WITHOUT the writer lock, so pages and serve, which take that one EXCLUSIVE, never wait for an item that waits (what the item wrote
+before lies in F/_nights, which no version copies). NO DEADLOCK: that would need a process that keeps the writer lock from others
+while it waits for the items' lock. pages and serve never wait for the items' lock under theirs (pages lets a live commit end
+first, no_commit), forced neither, and shared holders do not exclude each other - so the item of a run not converted yet may take
+the writer lock first: it has no pages of added nights, and no conversion moves the directory under the item.
 AN ITEM RUN AGAIN: without --resume the gate REFUSES a night directory holding done units of an earlier attempt and a night
 the registry already holds from this directory. With --resume (the chain line passes it): a night the registry holds from this
 directory runs its delta builds and record again (the grouping is never run again for no new night); otherwise the view is
@@ -111,6 +118,7 @@ import json
 import os
 import shutil
 import sys
+import time
 
 STAGE_GATE = 'night.frozen-state'
 STAGE_VIEW = 'night.view'
@@ -255,9 +263,15 @@ def frozen_tie(F, label):
                          for S in ('I', 'V')})
 
 
+def short_tie(tie):
+    """A tie to read, and for a file name: I-<12 characters of its sha1>_V-<12>."""
+    return '_'.join(x.replace(':', '-')[:14] for x in tie.split(';'))
+
+
 def nights_registered(F, tie):
-    """[(lst, night, dir)] of F/_per_hour/nights.csv, in order (none: empty). REFUSES a registry of another layout and a row
-    of another frozen pass (its frozen_grouping is not ``tie``, grouping_tie of F's tables): the nights are F's only."""
+    """[(lst, night, dir)] of F/_per_hour/nights.csv, in order (none: empty). The nights are F's only: a registry whose every row
+    is of another frozen pass (its frozen_grouping is not ``tie``, grouping_tie of F's tables) counts as empty (register_night
+    renames it aside). REFUSES one with rows of both, and a registry of another layout."""
     p = os.path.join(F, PER_HOUR, NIGHTS)
     if not os.path.isfile(p):
         return []
@@ -269,18 +283,40 @@ def nights_registered(F, tie):
         raise _rec().Refusal(f'D-I9 {p} is not the registry layout {NIGHTS_COLS} (header {hdr}): a registry of another '
                              f'version - REFUSING')
     other = [x for x in rows if x[3] != tie]
+    if other and len(other) == len(rows):
+        return []
     if other:
-        raise _rec().Refusal(f'D-I9 {len(other)} row(s) of {p} were appended to another frozen pass (frozen_grouping '
-                             f'{other[0][3][:40]!r}, this pass {tie[:40]!r}; e.g. {other[0][:2]}): the registry is not '
-                             f'this pass\'s - REFUSING')
+        raise _rec().Refusal(f'D-I9 {len(other)} of the {len(rows)} rows of {p} were appended to another frozen pass (its '
+                             f'grouping tables {short_tie(other[0][3])}, this pass\'s {short_tie(tie)}; e.g. '
+                             f'{other[0][:2]}): the registry is of two passes - REFUSING. To go on: move those rows '
+                             f'to a file of their own beside it (keep them) and leave the rows of this pass')
     return [tuple(x[:3]) for x in rows]
 
 
+def _tie_of(path):
+    """The tie that a night's gate record (GATE_RECORD) names; None without one."""
+    try:
+        with open(path) as f:
+            return json.load(f).get('tie')
+    except (OSError, ValueError):
+        return None
+
+
 def register_night(F, lst, night, out, tie):
+    """The night's row in the registry (the caller holds the items' lock and the writer lock). A registry of another frozen pass is
+    renamed aside first and kept: nights.csv.of_<short_tie>."""
     p = os.path.join(F, PER_HOUR, NIGHTS)
     rows = nights_registered(F, tie)
     if any(L == lst and n == night for L, n, _d in rows):
         raise _rec().Refusal(f'D-I9 the night {night} of {lst} is in {p} already')
+    old = [] if rows else _rows(p)
+    if old:
+        base = aside = f'{p}.of_{short_tie(old[-1]["frozen_grouping"])}'
+        n = 1
+        while os.path.lexists(aside):
+            n, aside = n + 1, f'{base}.{n + 1}'
+        os.rename(p, aside)
+        print(f'{p}: its {len(old)} night(s) were added to an earlier all-nights pass; kept as {aside}', file=sys.stderr)
     rows.append((lst, night, _real(out)))
     os.makedirs(os.path.dirname(p), exist_ok=True)
     from exopipe.phase3.core import placement
@@ -666,6 +702,36 @@ def nights_lock(F, wait_s, what):
     return GS._Lock(os.path.join(F, PER_HOUR, NIGHT_LOCK), f'per-hour deep item {what}', wait_s=wait_s)
 
 
+def hold_writer(args, F, cfg=None):
+    """The writer lock of F's run SHARED until this process ends (frozen_dir), taken after every wait for the items' lock (LOCKS of
+    the module text). REFUSES when the run was converted meanwhile: F is then no longer its work directory."""
+    now = frozen_dir(args, cfg, lock=True)
+    if _real(now) != _real(F):
+        raise _rec().Refusal(f'the all-nights pass moved from {F} to {now} while this step ran: run it again')
+
+
+def no_commit(F, label, wait_s=0):
+    """Returns when no grouping commit is under way (F/_per_hour/PENDING). While another process holds the items' lock the commit
+    is being made or rolled forward: waited for, up to ``wait_s``. A commit file under the free lock is a dead item's: REFUSES,
+    naming the command that rolls it forward."""
+    from exopipe.phase3.lib.catalog import grouping_stage as GS
+    pend, end = os.path.join(F, PER_HOUR, PENDING), time.time() + wait_s
+    while os.path.exists(pend):
+        try:
+            with nights_lock(F, 0, 'a reader of the added nights'):
+                if not os.path.exists(pend):
+                    return
+                with open(pend) as f:
+                    doc = json.load(f)
+                raise _rec().Refusal(f'{pend}: the grouping commit of {doc.get("lst")}_{doc.get("night")} is not finished and its '
+                                     f'item has ended - the next item of `catalog --tier deep --incremental` rolls it forward; '
+                                     f'run {_rerun(label, doc)}')
+        except GS.StageRefusal as e:
+            if time.time() >= end:
+                raise _rec().Refusal(f'{pend}: a grouping commit is not finished after {wait_s:.0f} s of waiting ({e})') from None
+        time.sleep(1)
+
+
 def earlier_inputs(st, out, label):
     """[(dir, catalog, beams)] of the frozen pass and every night appended before this one, in that order."""
     F = st['frozen_from']
@@ -974,13 +1040,15 @@ def run(args, run, epochs):
         raise rec.Refusal(f'catalog --tier deep --incremental runs its own stages and grouping: do not give {", ".join(named)}')
     label = getattr(args, 'run_label', None) or cfg.catalog.DEEP_RUN_LABEL
     args.run_label = label
-    F = frozen_dir(args, cfg, lock=not run.dry_run)      # the work directory of a versioned run, its writer lock held
+    from exopipe.phase3.lib.serve import versions
+    F = frozen_dir(args, cfg)                            # the work directory of a versioned run
+    if not run.dry_run and not versions.work_root(F):    # a run not converted yet: no conversion moves it under the item (LOCKS)
+        F = frozen_dir(args, cfg, lock=True)
     out = os.path.abspath(run.out_root)
     inside = _real(out) == _real(F) or _real(out).startswith(_real(F) + os.sep)
     if inside and not _real(out).startswith(os.path.join(_real(F), '_nights') + os.sep):
         raise rec.Refusal(f'--out {out}: the night directory is never the all-nights pass {F} itself nor a directory of it '
                           f'other than its _nights/')
-    from exopipe.phase3.lib.serve import versions
     R = versions.work_root(F)
     if R and not inside and (_real(out) + os.sep).startswith(_real(R) + os.sep):
         raise rec.Refusal(f'--out {out}: inside the versions root {R} of the all-nights pass but not in its work '
@@ -1026,6 +1094,10 @@ def run(args, run, epochs):
                          f'own parent snapshot {st["parent_dir"]}: the frozen statistics stand on that one - a new all-nights '
                          f'pass is owed when the parents moved on')
         p = os.path.join(out, GATE_RECORD)
+        if _tie_of(p) not in (None, st['tie']):              # the directory's earlier attempt stood on another all-nights pass: its
+            old = [rec.record_path(out, 'catalog', f'{label}.{s}') for s in done_before] + [os.path.join(out, VIEW_DIR)]
+            for q in filter(os.path.lexists, old):           # view and night pass are made again, the old ones are kept aside
+                os.rename(q, f'{q}.of_{short_tie(_tie_of(p))}')
         rec.atomic_write_json(p, st, place=False)
         u.add_output(p, 'night_frozen_state', test=False)
         u.meta['frozen_state'] = dict(frozen_from=F, keys=sorted(st['frozen_records']), nights_before=len(st['nights_before']),
@@ -1055,7 +1127,8 @@ def run(args, run, epochs):
     with contextlib.ExitStack() as held:
         try:
             held.enter_context(nights_lock(F, cfg.catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S, f'{lst}_{night}'))
-        except Exception as e:              # GS.StageRefusal: the holder named
+            hold_writer(args, F, cfg)       # after it, never before (LOCKS)
+        except Exception as e:              # GS.StageRefusal: the holder named; G32 of the writer lock
             with run.unit(f'{label}.{STAGE_GROUP}.before', tier='deep', stage=STAGE_GROUP) as u:
                 u.refuse(str(e))
             return None
@@ -1179,7 +1252,7 @@ def delta_valid(p, inputs, refused_ok=False):
 # what the later steps of the chain stand on: the newest night's deltas (forced, pages and serve of the deep tier)
 # ---------------------------------------------------------------------------------------------------------------------
 
-def standing(F, label, ready=None):
+def standing(F, label, ready=None, wait_s=0):
     """What the per-hour catalog items have added to the all-nights pass F, for the steps after them: a dict of
       tables   the all-nights grouping tables ({S: {path, sha1}}), tie: grouping_tie of them;
       nights   the registry's nights in order, [(lst, night, dir)];
@@ -1188,8 +1261,8 @@ def standing(F, label, ready=None):
                without one. ``ready``(dir, doc): '' or, in words, what the reader's own step still owes the night;
       owed     the nights registered after it, [(lst, night, dir, why)]: what each still lacks.
     Refusal in words when the all-nights pass has not finished (FIRST_RUN), its tables moved (D-I3), a grouping commit is
-    not finished, the registry is of another pass (D-I9), or a night's delta record was made from other inputs than the
-    present ones. Read only."""
+    not finished (no_commit: ``wait_s``, for a caller that does not hold the writer lock, is how long a live one is waited for),
+    the registry is of two passes (D-I9), or a night's delta record was made from other inputs than the present ones. Read only."""
     rec = _rec()
     if not os.path.isdir(F):
         raise rec.Refusal(f'D-I2 no all-nights deep pass at {F}. {FIRST_RUN}')
@@ -1199,12 +1272,7 @@ def standing(F, label, ready=None):
                           f'there is no frozen state a night could be added to. {FIRST_RUN}')
     tables = frozen_tables(F, label)
     tie = grouping_tie(tables)
-    pend = os.path.join(F, PER_HOUR, PENDING)
-    if os.path.exists(pend):
-        with open(pend) as f:
-            doc = json.load(f)
-        raise rec.Refusal(f'{pend}: the grouping commit of {doc.get("lst")}_{doc.get("night")} is not finished - the next '
-                          f'item of `catalog --tier deep --incremental` rolls it forward; run {_rerun(label, doc)}')
+    no_commit(F, label, wait_s)
     regd = nights_registered(F, tie)
     got = dict(tables=tables, tie=tie, nights=regd, newest=None, doc=None, path=None, sha1=None, owed=[])
     for i in range(len(regd) - 1, -1, -1):
