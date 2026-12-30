@@ -54,6 +54,11 @@ SOURCE = {
             raise OSError('no results')
         with open(os.path.join(os.environ['FAKE_CAL'], 'choices'), 'a') as f:
             f.write(json.dumps(sys.argv[1:]) + chr(10))
+        record = os.path.join(sys.argv[sys.argv.index('--write') + 1], 'calibration_table_%s.json' % sys.argv[1])
+        if not os.path.exists(record):                                           # every night gets one, also without a table
+            with open(record, 'w') as f:
+                json.dump({'format': 2, 'kind': 'night', 'table': '', 'xy_reason': 'no bandpass table', 'subbands': [],
+                           'valid_from': sys.argv[1] + 'T00:00:00Z', 'valid_to': sys.argv[1] + 'T20:00:00Z'}, f)
         print('NO TABLE' if os.path.exists(os.path.join(os.environ['FAKE_CAL'], 'none')) else 'a table')
         sys.exit(os.path.exists(os.path.join(os.environ['FAKE_CAL'], 'none')))
         """,
