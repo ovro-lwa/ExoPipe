@@ -37,6 +37,10 @@ holding its cubes, could not fork `git rev-parse --show-toplevel` - [Errno 12] C
   test_filesystem_boundary as git, the checkout top is never looked for across a filesystem boundary: exopipe/common on a
                            device of its own (os.stat mocked; and a real tmpfs mount in a user namespace where the system
                            allows one) refuses, the step's tag passed or not
+  test_code_roots_of_another_user
+                           git refuses the code trees of another user; core/env.legacy names the site's to git: their commits are
+                           read here and in a child, a tree that is not one of them is refused as before, and nothing is set for
+                           a user who owns them all
   test_end_to_end          check_code_identity in the step process, then core.legacy.run, then the child: the child stamps
                            the step's tag and the call's result and unit record carry the note; with the tags removed the
                            call refuses
@@ -905,9 +909,47 @@ def test_end_to_end():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_code_roots_of_another_user():
+    """GIT_TEST_ASSUME_DIFFERENT_OWNER: git treats every repository as another user's (its own test switch)"""
+    code = ("import json, os, subprocess, sys; from exopipe.phase3.config import CFG; from exopipe.phase3.core import env, record; "
+            "a, b, own = sys.argv[1:4]; CFG.site.LEGACY_CODE_ROOTS = [a, a + '_not_there']; me = os.geteuid(); "
+            "os.geteuid = (lambda: me) if own == 'own' else (lambda: me + 1); before = record.tree_tag(a); env.legacy(); env.legacy(); "
+            "child = subprocess.run(['git', '-C', a, 'rev-parse', '--short', 'HEAD'], stdout=subprocess.PIPE, universal_newlines=True); "
+            "print(json.dumps([before, record.tree_tag(a), child.stdout.strip(), record.tree_tag(b)[1], "
+            "{k: v for k, v in os.environ.items() if k.startswith(('GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))}]))")
+    with tempfile.TemporaryDirectory(prefix='exopipe3_trust_') as d:
+        d = os.path.realpath(d); tag = {}
+        for name in ('code', 'other'):
+            p = os.path.join(d, name)
+            subprocess.run(['git', 'init', '-q', p], check=True)
+            subprocess.run(['git', '-C', p, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', name], check=True)
+            tag[name] = subprocess.run(['git', '-C', p, 'rev-parse', '--short', 'HEAD'], stdout=subprocess.PIPE, universal_newlines=True,
+                                       check=True).stdout.strip()
+        os.symlink(os.path.join(d, 'code'), os.path.join(d, 'link'))
+        base = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        base.update(PYTHONPATH=REPO, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.abbrev', GIT_CONFIG_VALUE_0='7',
+                    GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)  # GitHub's machines name every folder safe in /etc/gitconfig
+
+        def run(root, own):
+            e = dict(base) if own == 'own' else dict(base, GIT_TEST_ASSUME_DIFFERENT_OWNER='1')
+            r = subprocess.run([sys.executable, '-c', code, os.path.join(d, root), os.path.join(d, 'other'), own], cwd=d, env=e,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+            assert r.returncode == 0, r.stderr[-800:]
+            return json.loads(r.stdout.splitlines()[-1])
+        for root, named in (('code', ['code']), ('link', ['link', 'code'])):
+            before, after, child, other, env = run(root, 'another')
+            assert 'dubious ownership' in before[1] and child == tag['code'] and 'dubious ownership' in other, (before, child, other)
+            assert after == [tag['code'], ''] or root == 'link', after
+            assert env == dict({'GIT_CONFIG_COUNT': str(1 + len(named)), 'GIT_CONFIG_KEY_0': 'core.abbrev', 'GIT_CONFIG_VALUE_0': '7'},
+                               **{f'GIT_CONFIG_KEY_{i + 1}': 'safe.directory' for i in range(len(named))},
+                               **{f'GIT_CONFIG_VALUE_{i + 1}': os.path.join(d, x) for i, x in enumerate(named)}), env
+        before, after, child, other, env = run('code', 'own')
+        assert before == after == [tag['code'], ''] and other == '' and env['GIT_CONFIG_COUNT'] == '1' and len(env) == 3, (before, after, env)
+
+
 TESTS = [test_check_never_forks, test_git_env_refuses, test_toplevel_rules, test_gittag_must_be_the_checkouts_head_commit,
          test_step_resolves_tags, test_child_takes_step_tag, test_grandchild_takes_step_tag, test_filesystem_boundary,
-         test_end_to_end]
+         test_code_roots_of_another_user, test_end_to_end]
 
 
 def main():
