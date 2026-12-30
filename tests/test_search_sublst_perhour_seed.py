@@ -41,6 +41,7 @@ import types
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
+from exopipe.phase3.core.record import Refusal                 # noqa: E402
 from exopipe.phase3.lib.search import gate_population as GP    # noqa: E402
 from exopipe.phase3.lib.search import size_rule as SZ          # noqa: E402
 from exopipe.phase3.lib.search import tests as ST              # noqa: E402
@@ -602,13 +603,13 @@ def test_detect_upgrades_the_seed_after_its_state_and_before_the_engine():
     at = {}
     for n in ast.walk(det):
         if isinstance(n, ast.Call) and getattr(n.func, 'id', '') in ('seed_attempt', 'seed_state', 'upgrade_seeded_headers',
-                                                                      'legacy_call'):
+                                                                      'drop_own_refusals', 'legacy_call'):
             assert n.func.id not in at, f'{n.func.id} called twice in detect()'
             at[n.func.id] = (n.lineno, ast.dump(n.args[0]) if n.args else None)
-    order = ('seed_attempt', 'seed_state', 'upgrade_seeded_headers', 'legacy_call')
+    order = ('seed_attempt', 'seed_state', 'upgrade_seeded_headers', 'drop_own_refusals', 'legacy_call')
     assert set(at) == set(order), at
     assert [at[k][0] for k in order] == sorted(at[k][0] for k in order), at
-    assert at['seed_state'][1] == at['upgrade_seeded_headers'][1], ('seed_state and the upgrade on different directories', at)
+    assert at['seed_state'][1] == at['upgrade_seeded_headers'][1] == at['drop_own_refusals'][1], ('different directories', at)
 
 
 def test_seed_state_names_a_record_changed_since_the_seed():
@@ -845,6 +846,133 @@ def test_several_units_refused_when_the_fit_stage_forks():
         assert go(workers=2) == 'reached the units'
     finally:
         TS.expand_units, c.search_sublst.FIT_NPROC, TS.gate_backfill = saved_expand, saved_nproc, saved_gb
+
+
+OWN = [f'2026-12-11T{w:02d}' for w in range(6)]             # the windows the append searches
+OLD, NEW = '20261219T043544', '20261225T220544'            # two earlier searches of the whole cell
+
+
+def _refusals(root, plan_date='2026-12-11'):
+    """A published cell whose earlier searches wrote the night 2026-12-11 down as refused, and an attempt's copy of it."""
+    pub, att = os.path.join(root, 'pubcell'), os.path.join(root, 'att')
+    ref = os.path.join(pub, 'transients', LABEL_DIR, 'refusals')
+    os.makedirs(ref)
+    row = '03h,73MHz,{},{},{}\n'.format
+    stale = '"not a constituent, and absent from the record (weights.csv)"'
+    files = {'stale_input': [row(w, stale, t) for t in (OLD, NEW) for w in ['2026-12-10T00'] + OWN],
+             'searchtier': [row(OWN[2], 'coverage 0.61', NEW)],                                   # only the night's own
+             'sanity_V': [row('2025-01-04T03', 'rms 3.1', NEW)],                                  # none of the night's
+             'datadecisions': [row(OWN[0], 'excluded', NEW)],                                     # a record, not a refusal
+             'extraction_V': [f'03h,73MHz,{w},V,too few pixels,{NEW},2026-12-25T23:00:00Z\r\n' for w in ('2025-01-04T01', OWN[5])]}
+    for kind, lines in files.items():
+        with open(os.path.join(ref, f'03h_73MHz_{kind}_excluded.csv'), 'w', newline='') as f:
+            f.write(''.join(lines))
+    with open(os.path.join(ref, '03h_Red_stale_input_excluded.csv'), 'w') as f:                   # another cell's
+        f.write(row(OWN[0], stale, NEW))
+    shutil.copytree(pub, att)
+    plan = dict(publish=pub, label=LABEL, cell='03h_73MHz', arm='B', unit='x', date=plan_date, included_dates=OWN,
+                lst='03h', band='73MHz', stokes='V', coadd=os.path.join(root, 'coadd'), tree=os.path.join(root, 'tree'))
+    return plan, att, ref, os.path.join(att, 'transients', LABEL_DIR, 'refusals'), files
+
+
+def _read(d):
+    out = {}
+    for n in sorted(os.listdir(d)):
+        with open(os.path.join(d, n), newline='') as f:
+            out[n] = f.read()
+    return out
+
+
+def test_an_append_takes_its_own_windows_out_of_the_copied_refusals():
+    """The night's windows leave the attempt's copy, every other line stays byte for byte, the published record and the
+    exclusions' record are not touched, and the content tests hold the windows no longer for refused."""
+    with tempfile.TemporaryDirectory() as root:
+        _plan, att, ref, new, files = _refusals(root)
+        before, run_dir = _read(ref), os.path.dirname(new)
+        assert set(OWN) <= ST.refused_dates(run_dir, 'V')[0]                                 # the case is the real one
+        assert TS.drop_own_refusals(run_dir, '03h_73MHz', OWN, ()) == {'stale_input': 12, 'searchtier': 1, 'extraction_V': 1}
+        assert _read(ref) == before
+        want = dict(before)
+        del want['03h_73MHz_searchtier_excluded.csv']
+        want['03h_73MHz_stale_input_excluded.csv'] = files['stale_input'][0] + files['stale_input'][7]
+        want['03h_73MHz_extraction_V_excluded.csv'] = files['extraction_V'][0]
+        assert _read(new) == want
+        os.remove(os.path.join(new, '03h_Red_stale_input_excluded.csv'))                          # (the readers take every file)
+        assert not set(OWN) & ST.refused_dates(run_dir, 'V')[0]
+        assert '2026-12-10T00' in ST.refused_dates(run_dir, 'V')[0]
+        assert TS.drop_own_refusals(run_dir, '03h_73MHz', OWN, ()) == {}
+
+
+def test_an_append_that_would_leave_an_older_search_as_the_newest_is_refused():
+    with tempfile.TemporaryDirectory() as root:
+        ref = os.path.join(root, 'refusals')
+        os.makedirs(ref)
+        p = os.path.join(ref, '03h_73MHz_stale_input_excluded.csv')
+        old = f'03h,73MHz,2026-12-10T00,x,{OLD}\n'
+        for other, excluded, refuse in ((old, [], True), (old, ['2026-12-09'], True), (old, ['2026-12-10'], False),   # not carried
+                                        (f'03h,73MHz,2026-12-10T00,x,{NEW}\n', [], False), ('', [], False)):
+            with open(p, 'w') as f:
+                f.write(f'{other}03h,73MHz,{OWN[0]},x,{NEW}\n')
+            try:
+                TS.drop_own_refusals(root, '03h_73MHz', OWN, excluded)
+                assert not refuse, 'an older search left as the newest was accepted'
+            except Refusal as e:
+                assert refuse and OLD in str(e) and NEW in str(e), e
+            assert os.path.exists(p) == bool(other)
+        for kind in sorted(ST.REFUSAL_KINDS):                     # an older row of a kind the engine never carries is no reason
+            for q in os.listdir(ref):
+                os.remove(os.path.join(ref, q))
+            q = os.path.join(ref, f'03h_73MHz_{kind}_excluded.csv')
+            with open(q, 'w') as f:
+                f.write(f'03h,73MHz,2026-12-10T00,V,x,{OLD},2026-12-19T05:00:00Z\n' if kind.startswith('extraction') else old)
+            if kind != 'stale_input':
+                with open(p, 'w') as f:
+                    f.write(f'03h,73MHz,{OWN[0]},x,{NEW}\n')
+            else:
+                with open(p, 'a') as f:
+                    f.write(f'03h,73MHz,{OWN[0]},x,{NEW}\n')
+            try:
+                TS.drop_own_refusals(root, '03h_73MHz', OWN, ())
+                assert kind not in GP.CARRIED_GATES, kind
+            except Refusal:
+                assert kind in GP.CARRIED_GATES, kind
+        with open(ENGINE) as f:                                    # the kinds are the engine's
+            tree = ast.parse(f.read())
+        named = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and getattr(n.func, 'attr', '') == 'carried_refusals':
+                named |= {n.args[2].value} if isinstance(n.args[2], ast.Constant) else {
+                    c.value for m in ast.walk(tree) if isinstance(m, ast.For) and getattr(m.target, 'id', '') == n.args[2].id
+                    for c in m.iter.elts}
+        assert named == set(GP.CARRIED_GATES), named
+
+
+def test_publish_removes_an_emptied_refusal_record_and_the_rollback_brings_it_back():
+    with tempfile.TemporaryDirectory() as root:
+        plan, att, ref, new, _files = _refusals(root)
+        before = _read(ref)
+        TS.drop_own_refusals(os.path.dirname(new), '03h_73MHz', OWN, ())
+        after = _read(new)
+        run = types.SimpleNamespace(out_root=os.path.join(root, 'out'))
+        u = types.SimpleNamespace(meta={}, note=lambda m: None)
+        window = TS.append_window(run, plan, att)                       # what the verify after the publish compares with
+        assert window['removed'] == {f'transients/{LABEL_DIR}/refusals/03h_73MHz_searchtier_excluded.csv'}, window['removed']
+        _pub, rollback = TS.publish(u, run, plan, att)
+        now = TS.cell_manifest(plan['publish'], 2)
+        assert TS.window_changes(window['pre'], now, window['written'], window['removed']) == []
+        assert _read(ref) == after and '03h_73MHz_searchtier_excluded.csv' not in after
+        rollback()
+        assert _read(ref) == before
+        # a record of other windows that is missing in the attempt: nothing is published
+        os.remove(os.path.join(new, '03h_73MHz_sanity_V_excluded.csv'))
+        try:
+            TS.publish(u, run, plan, att)
+            raise AssertionError('a missing record of other windows was accepted')
+        except Refusal as e:
+            assert 'sanity_V' in str(e) and 'nothing is published' in str(e), e
+        assert _read(ref) == before
+        # the search of the whole cell (no date) replaces nothing here: its publish keeps to its own rule
+        assert TS.emptied_refusals(dict(plan, date=None), att) == []
 
 
 def _all_tests():

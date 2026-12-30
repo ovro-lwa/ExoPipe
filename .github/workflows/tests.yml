@@ -407,3 +407,5 @@ jobs:
         run: python tests/test_deep_added_nights.py
       - name: outside programs - a program that is not in the repository is refused before it starts, and the unit that ran it at its end, when it is not the version that config/outside_code_pins.json names
         run: python tests/test_outside_code.py
+      - name: the shortest baseline of an image (7 m at 46-82 MHz in the untapered and diffuse Stokes I images) in the headers of band stacks and co-adds - a stack names its members that have it, a co-add says what its nights have in common, nights that differ are refused
+        run: python -m pytest -q tests/test_baseline_limit.py

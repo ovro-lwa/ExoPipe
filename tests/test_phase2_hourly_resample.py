@@ -18,7 +18,10 @@ Synthetic work directory; the linear images and the shift-field file are made by
          the photometry; a beam-corrected image is made again from the undewarped beam-corrected one (the primary beam of
          the test is neither 1 nor flat); the files keep their bytes;
   (ix)   a band stack of two kinds, a stack with members of two kinds and a subband without its shift field are refused, the
-         photometry of the band's 10-minute images is then left out with one error line; a stack carries its members' card."""
+         photometry of the band's 10-minute images is then left out with one error line; a stack carries its members' card;
+  (x)    a multi-night co-add names in its header how the one-hour images of its nights were resampled, whatever its template
+         says; nights resampled in different ways, and a band image with members of two kinds, are refused by name before
+         anything is written; a night that was not dewarped goes with either kind; its leave-one-out co-adds say the same."""
 import hashlib
 import logging
 import os
@@ -318,14 +321,15 @@ def test_the_photometry_of_13mhz_compares_images_of_one_kind(tmp_path, monkeypat
 # (ix) band stacks -----------------------------------------------------------------------------------------------------------
 def test_a_stack_carries_its_members_card(tmp_path):
     from exopipe.phase2 import phase2_science_agg as SA
-    cube, line = {HR.CARD: HR.METHOD}, {}
-    for k, (members, want) in enumerate([((line, line), None), ((cube, cube), HR.METHOD), ((cube, line), HR.MIXED), ((line, cube), HR.MIXED)]):
+    cube, line, raw = {HR.CARD: HR.METHOD}, {}, None                               # raw: not dewarped, by its name
+    for k, (members, want) in enumerate([((line, line), None), ((cube, cube), HR.METHOD), ((cube, line), HR.MIXED), ((line, cube), HR.MIXED),
+                                         ((cube, raw), HR.METHOD), ((raw, cube), HR.METHOD), ((line, raw), None), ((raw, raw), HR.NOT_RESAMPLED)]):
         paths = []
         for i, card in enumerate(members):
             h = fits.Header({'CTYPE1': 'RA---SIN', 'CTYPE2': 'DEC--SIN', 'CRPIX1': 8., 'CRPIX2': 8., 'CDELT1': -.04, 'CDELT2': .04,
                              'CRVAL1': 10., 'CRVAL2': 40., 'BMAJ': .1, 'BMIN': .1, 'BPA': 0., 'CRVAL3': 73e6 + i})
-            h.update(card)
-            paths.append(str(tmp_path / f'{k}_{i}.fits'))
+            h.update(card or {})
+            paths.append(str(tmp_path / f'{k}_{i}-image{"" if card is raw else "_dewarped"}.fits'))
             fits.writeto(paths[-1], np.ones((16, 16), 'f4'), h)
         out = str(tmp_path / f'{k}_stack.fits')
         assert SA._stack_images(paths, [1., 1.], out, 'test')
@@ -333,7 +337,9 @@ def test_a_stack_carries_its_members_card(tmp_path):
         bands = {}
         for b, p in zip(('Red', 'Green', 'Blue'), (paths[0], paths[1], paths[1])):      # the Full image takes it from the three bands, not from Blue
             bands[b] = str(tmp_path / f'{k}_{b}_x.fits')
-            fits.writeto(bands[b], *fits.getdata(p, header=True))
+            data, h = fits.getdata(p, header=True)
+            HR.image_card(h, p, h)                                                          # as the stack of this one member has it
+            fits.writeto(bands[b], data, h)
         assert SA._create_one_full_product((f'I/deep/{k}.fits', bands, dict.fromkeys(bands, 1.), dict.fromkeys(bands, 5), 50e6, 18e6, 85e6, 15,
                                             str(tmp_path / str(k)), ())) is not None
         full, = (tmp_path / str(k) / 'Full').rglob('*.fits')
@@ -372,6 +378,129 @@ def test_the_photometry_leaves_out_a_band_of_two_kinds(tmp_path, monkeypatch, ca
     assert len(got['Red']['snapshots_10min'] or ()) == pairs, got
     said = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(said) == (pairs == 0) and all(re.search('2 pairs of 10-minute images are not measured.*a band stack', s) for s in said), said
+
+
+CUBIC, LINEAR, PLAIN, BAND = 'x-image_dewarped.fits', 'y-image_dewarped.fits', 'z-image.fits', 'Red_I_dewarped.fits'
+
+
+def _nights(tmp_path, kinds, template):
+    """Each night's one-hour image aligned by the co-add's own function. Returns (the co-add module, the nights, the template's header)."""
+    from exopipe.phase3.lib.masters import coadd as CO
+    card = {CUBIC: {HR.CARD: HR.METHOD}, BAND: {HR.CARD: HR.MIXED}}
+    head = fits.Header({'BUNIT': 'Jy/beam', **({HR.CARD: template} if template else {})})
+    out = []
+    for i, name in enumerate(kinds):
+        os.makedirs(str(tmp_path / f'n{i}'))
+        src, dest = str(tmp_path / f'n{i}' / name), str(tmp_path / 'aligned' / f'2027-01-0{i + 1}_Taper_R0.fits')
+        fits.writeto(src, np.full((8, 8), 1. + i, 'f4'), fits.Header({'BMAJ': .1, 'BMIN': .1, 'BPA': 0., **card.get(name, {})}))
+        assert CO.process_variant_image(src, None, np.ones((8, 8)), head, (8, 8), dest)
+        out.append((f'2027-01-0{i + 1}', dest, 1.))
+    return CO, out, head
+
+
+@pytest.mark.parametrize('template', [None, HR.METHOD, HR.MIXED])
+@pytest.mark.parametrize('kinds, card', [([CUBIC] * 3, HR.METHOD), ([LINEAR] * 3, None), ([PLAIN] * 3, None),
+                                         ([CUBIC, PLAIN, CUBIC], HR.METHOD), ([LINEAR, PLAIN, LINEAR], None)])
+def test_a_co_add_says_how_its_nights_were_resampled(tmp_path, kinds, card, template):
+    CO, nights, head = _nights(tmp_path, kinds, template)
+    assert [fits.getheader(p).get(HR.CARD) for _, p, _ in nights] == [
+        {CUBIC: HR.METHOD, LINEAR: None, PLAIN: HR.NOT_RESAMPLED}[k] for k in kinds]
+    out = str(tmp_path / 'coadd.fits')
+    CO.coadd_inverse_variance([p for _, p, _ in nights], [1., 1., 1.], out, head, sigclip=False)
+    assert fits.getheader(out).get(HR.CARD) == card and np.allclose(fits.getdata(out), 2.)
+    assert head.get(HR.CARD) == template                                       # the caller's header is not changed
+    assert CO.write_loo_masters(nights, out, str(tmp_path / 'loo'), 'I.fits') == 3
+    assert {fits.getheader(str(tmp_path / 'loo' / f)).get(HR.CARD) for f in os.listdir(str(tmp_path / 'loo'))} == {card}
+
+
+@pytest.mark.parametrize('kinds, named', [([CUBIC, LINEAR, CUBIC], 'linear: 1, e.g. 2027-01-02_Taper_R0.fits'),
+                                          ([LINEAR, LINEAR, CUBIC], f'{HR.METHOD}: 1, e.g. 2027-01-03_Taper_R0.fits'),
+                                          ([CUBIC, PLAIN, BAND], 'mixed: 1, e.g. 2027-01-03_Taper_R0.fits'),
+                                          ([BAND] * 3, 'mixed: 3')])
+def test_a_co_add_of_two_kinds_is_refused(tmp_path, kinds, named):
+    CO, nights, head = _nights(tmp_path, kinds, None)
+    out = str(tmp_path / 'coadd.fits')
+    with pytest.raises(HR.CoaddRefused, match=re.escape(named)):
+        CO.coadd_inverse_variance([p for _, p, _ in nights], [1., 1., 1.], out, head, sigclip=False)
+    assert not os.path.exists(out)
+
+
+def test_a_band_that_was_not_dewarped_goes_with_either(tmp_path):
+    """Nights of a band: one of the spline's, one with members not dewarped (its card), one of the time before the card. The band
+    images of before have no card and, with one member not dewarped, no "dewarped" in the name: linear."""
+    from exopipe.phase3.lib.masters import coadd as CO
+    head = fits.Header({'BUNIT': 'Jy/beam'})
+
+    def night(i, name, card):
+        src, dest = str(tmp_path / f'{i}_{name}'), str(tmp_path / 'aligned' / f'{i}.fits')
+        fits.writeto(src, np.ones((8, 8), 'f4'), fits.Header({'BMAJ': .1, 'BMIN': .1, 'BPA': 0., **card}))
+        assert CO.process_variant_image(src, None, np.ones((8, 8)), head, (8, 8), dest)
+        return dest
+    spline = [night(i, 'Green_I_deep_Taper_Robust-0.75_dewarped_x.fits', {HR.CARD: HR.METHOD}) for i in (1, 2)]
+    raw = night(3, 'Green_I_deep_Taper_Robust-0.75_x.fits', {HR.CARD: HR.NOT_RESAMPLED})
+    old = night(4, 'Green_I_deep_Taper_Robust-0.75_x.fits', {})
+    out = str(tmp_path / 'coadd.fits')
+    CO.coadd_inverse_variance(spline + [raw], [1., 1., 1.], out, head, sigclip=False)
+    assert fits.getheader(out)[HR.CARD] == HR.METHOD
+    with pytest.raises(HR.CoaddRefused, match='linear: 1, e.g. 4.fits'):
+        CO.coadd_inverse_variance(spline + [old], [1., 1., 1.], str(tmp_path / 'no.fits'), head, sigclip=False)
+    # the difference with a linear 10-minute stack is taken as before the card
+    hour, tenmin = fits.Header({HR.CARD: HR.NOT_RESAMPLED}), fits.Header()
+    assert HR.difference_refusal(raw, hour, tenmin) is None and HR.hour_image_for_difference(raw, 'data', hour, tenmin) == ('data', hour)
+
+
+def _provisional(tmp_path, monkeypatch, cards, off=()):
+    """The provisional stage of a new cell (no co-add yet: its first night is the reference) on small images, with stand-ins for the
+    measurements. Returns the card of the co-add, or the refusal."""
+    from exopipe.phase3.lib.masters import coadd as CO, membership as MB
+    cell = tmp_path / '04h_41MHz'
+    os.makedirs(str(cell / 'flow'), exist_ok=True)
+    dates = []
+    for i, card in enumerate(cards):
+        d, n = f'2027-01-0{i + 1}', 24 if i in off else 20
+        folder = tmp_path / 'src' / d
+        os.makedirs(str(folder), exist_ok=True)
+        p = str(folder / f'41MHz-I-Taper-Robust-0.75-{d}-image_dewarped.fits')
+        fits.writeto(p, np.random.RandomState(i).normal(1, 1, (n, n)).astype('f4'), fits.Header({
+            'CTYPE1': 'RA---SIN', 'CTYPE2': 'DEC--SIN', 'CRPIX1': n / 2, 'CRPIX2': n / 2, 'CDELT1': -.04, 'CDELT2': .04, 'CRVAL1': 10.,
+            'CRVAL2': 40., 'BMAJ': .2, 'BMIN': .2, 'BPA': 0., 'BUNIT': 'Jy/beam', **card}), overwrite=True)
+        dates.append((d, str(folder), p))
+    head, shape = CO.build_template_header(dates[0][2] if 0 not in off else dates[1][2])
+    for name, value in dict(
+            _workdir_base=lambda: str(tmp_path), _ensure_reference_fingerprint=lambda *a: None, discover_dates=lambda *a: dates,
+            admit_night=lambda *a: True, _select_reference=lambda *a: dates[0], _grid_refused_dates=lambda *a: {}, _flow_freshness=lambda *a: [],
+            _modal_grid_template=lambda *a: (head, shape), _off_grid=lambda d, p, s: int(d[-1]) - 1 in off, _reference_astrom_ok=lambda *a, **k: True,
+            get_midpoint_time=lambda *a: None, measure_flux_scale=lambda *a: (None, [1., 0., 0.], 20), _require_flow=lambda *a: None,
+            _night_flux_dc=lambda *a: (1., 1.), find_stokes_v_deep_image=lambda *a: None, CUTOVER_DATE='2020-01-01',
+            coadd_beam_gate=lambda *a: (set(), None)).items():
+        monkeypatch.setattr(CO, name, value)
+    monkeypatch.setattr(MB, 'write_verdict', lambda *a: None)
+    try:
+        CO.run_provisional_lst_freq('04h', '41', set())
+    except HR.CoaddRefused as e:
+        return str(e)
+    return fits.getheader(str(cell / 'coadd_provisional' / 'I_deep_Taper_R075_41MHz.fits')).get(HR.CARD)
+
+
+SPLINE = {HR.CARD: HR.METHOD}
+
+
+@pytest.mark.parametrize('cards, off, want', [
+    ([SPLINE] * 4, (), HR.METHOD), ([{}] * 4, (), None),
+    ([SPLINE, {}, {}, {}], (), f'{HR.METHOD}: 1, e.g. 2027-01-01_aligned_I.fits'), ([{}, SPLINE, SPLINE, SPLINE], (), 'linear: 1, e.g. 2027-01-01_aligned_I.fits'),
+    ([SPLINE] * 4, (0, 2), HR.METHOD), ([{}] * 4, (0, 2), None),                    # the reference and another night on another pixel grid
+    ([SPLINE, SPLINE, {}, SPLINE], (2,), 'linear: 1, e.g. 2027-01-03_aligned_I.fits')])
+def test_the_provisional_stage_knows_every_night(tmp_path, monkeypatch, cards, off, want):
+    got = _provisional(tmp_path, monkeypatch, cards, off)
+    assert (want in got) if want and ': 1, ' in want else (got == want), got       # the refusal's text, or the card
+
+
+@pytest.mark.parametrize('off', [(), (2,)])
+def test_a_night_made_again_is_read_again(tmp_path, monkeypatch, off):
+    assert 'linear: 1' in _provisional(tmp_path, monkeypatch, [SPLINE, SPLINE, {}, SPLINE], off)
+    for p in (tmp_path / '04h_41MHz' / 'prep').iterdir():                           # the refused build was some time ago
+        os.utime(str(p), (1e9, 1e9))
+    assert _provisional(tmp_path, monkeypatch, [SPLINE] * 4, off) == HR.METHOD
 
 
 if __name__ == '__main__':

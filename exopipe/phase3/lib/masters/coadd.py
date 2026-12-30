@@ -56,8 +56,9 @@ from scipy.ndimage import maximum_filter as maxfilt
 from scipy.ndimage import map_coordinates
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
-from exopipe.common import xy_curve
+from exopipe.common import baseline_limit, xy_curve
 from exopipe.common.image_names import of_kind, taper_kind
+from exopipe.phase2 import hourly_resample
 from exopipe.phase3.core import v_state as _VS
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1287,8 +1288,8 @@ def build_template_header(fits_path):
 
 
 def regrid_image(input_path, template_header, output_path):
-    """Reproject input to match template WCS/shape."""
-    if os.path.exists(output_path):
+    """Reproject input to match template WCS/shape. An output that is there is kept, unless the input was made again since."""
+    if os.path.exists(output_path) and os.path.getmtime(output_path) >= os.path.getmtime(input_path):
         return output_path
 
     data, hdr = load_image(input_path)
@@ -1310,6 +1311,8 @@ def regrid_image(input_path, template_header, output_path):
         if key in hdr:
             out_hdr[key] = hdr[key]
     out_hdr['REGRID'] = (True, 'Regridded from pre-cutover resolution')
+    hourly_resample.image_card(out_hdr, input_path, hdr)
+    baseline_limit.stamp(out_hdr, baseline_limit.of(hdr))
 
     save_image(output_path, reprojected, out_hdr)
     return output_path
@@ -1522,6 +1525,8 @@ def process_variant_image(src_path, flow_offsets, scale_map, template_header,
                 'DATE-OBS', 'DATE-BEG', 'MJD-OBS', 'RESTFRQ', 'CRVAL3']:
         if key in hdr:
             out_hdr[key] = hdr[key]
+    hourly_resample.image_card(out_hdr, src_path, hdr)
+    baseline_limit.stamp(out_hdr, baseline_limit.of(hdr))
     save_image(out_path, data, out_hdr)
     return True
 
@@ -1723,10 +1728,16 @@ def coadd_inverse_variance(image_paths, weights, output_path, ref_header,
     variability, transients) that a plain mean smears in, while keeping full
     thermal depth on clean pixels. Falls back to plain mean for <4 images.
     `dates` (optional, parallel to image_paths) is stamped as HISTORY provenance.
-    `curve` (Stokes V): the X-Y calibration of the nights (common.xy_curve), stamped unless it is the one of before."""
+    `curve` (Stokes V): the X-Y calibration of the nights (common.xy_curve), stamped unless it is the one of before.
+    Refuses nights whose one-hour images were resampled in different ways (phase2/hourly_resample.py, card DWINTERP) or
+    made with another shortest baseline (common/baseline_limit.py, card BLMIN)."""
     if not image_paths:
         return None
 
+    out_hdr = ref_header.copy()
+    nights = {p: fits.getheader(p) for p in image_paths}
+    hourly_resample.coadd_card(out_hdr, nights)
+    shortest = baseline_limit.common(nights)
     stack = []
     beam_entries = []
     for p in image_paths:
@@ -1760,9 +1771,9 @@ def coadd_inverse_variance(image_paths, weights, output_path, ref_header,
         result[none_kept] = fb[none_kept]
     result[np.sum(valid_mask, axis=0) == 0] = 0.0
 
-    out_hdr = ref_header.copy()
     for card in xy_curve.NIGHT_CARDS:            # the template's own night
         out_hdr.remove(card, ignore_missing=True)
+    baseline_limit.stamp(out_hdr, shortest)
     if curve not in (None, xy_curve.FIXED):
         out_hdr[xy_curve.CARD] = (curve, 'X-Y calibration of all nights')
     # BEAM FIX (2026-07-11): the template header carries ONE epoch's fitted
@@ -2703,9 +2714,10 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
     ref_rms = get_uniform_rms(ref_data, horizon_mask)
     ref_weight = 1.0 / ref_rms**2 if ref_rms > 0 else 1.0
 
+    for p in glob.glob(f'{prep_dir}/*_aligned_[IV].fits'):       # of a build that was refused: its nights can be made again since
+        os.remove(p)
     ref_i_path = f'{prep_dir}/{ref_date}_aligned_I.fits'
-    if not os.path.exists(ref_i_path):
-        save_image(ref_i_path, ref_data, tmpl_hdr)
+    process_variant_image(ref_img_path, None, np.ones(target_shape), tmpl_hdr, target_shape, ref_i_path)     # its own cards
 
     # ── Reference V ──
     ref_v_src = find_stokes_v_deep_image(ref_date_entry[1], freq_str) if ref_date_entry[1] else None
