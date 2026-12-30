@@ -14,8 +14,8 @@ Phase 1 on the GPUs, Phase 2 and the Phase 3 chain, and sends the hour's email. 
 | 4 | The key `front:epoch` is entered in `paths.PRODUCTION_WRITES_ALLOWED` with `_FRONT_ROOTS`, in a commit of its own. Without it the images go to the test folders and Phase 3 refuses them. | PI |
 | 5 | The other keys of the chain, as far as wanted: a step without its key ends as 'not-allowed', and the chain goes on. `archive:epoch` opens the archive. | PI |
 | 6 | The site file gets the lines below. | refactor chat |
-| 7 | The production imaging of new nights is stopped, or both write a run for the same hour. | PI |
-| 8 | Which hours count as night: those of which at least 60 % lie within the Sun limits of Phase 1 (`front.RAW_DARK_SHARE`). The 60 % are our proposal and wait for the PI's decision. Worst case: of the sets that remain up to 40 % may be missing, so an hour can be made of 36 % of its sets. | PI |
+| 7 | The production imaging of new nights is stopped in the night in which v2 starts by itself (Gregg 2026-12-30: "Yes"), or both write a run for the same hour. | who runs it today |
+| 8 | Which hours count as night: those of which at least 60 % lie within the Sun limits of Phase 1 (`front.RAW_DARK_SHARE`). Decided (Gregg 2026-12-30: "Fine"). Worst case: of the sets that remain up to 40 % may be missing, so an hour can be made of 36 % of its sets. | - |
 | 9 | The order: the design (section 5.3) runs the newest hours first. Hours that are read from the recorders' folder now go in the order in which their raw data are deleted, ahead of those of the archive (newest first, as designed): with the newest first, a night that had waited for its calibration lost subbands. | PI, to know |
 
 Site file:
