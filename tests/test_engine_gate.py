@@ -10,7 +10,8 @@ thing is broken at a time.
 5. No judgment (exit 1, nothing written): no attempt, one that runs, one that failed, one made for another plan.
 6. Products of an earlier attempt go into a quarantine Run with a checksum manifest; only ended attempts of this band-hour are removed.
 7. Peeling solutions: missing, damaged, not named by the engine, of other sets than the images.
-8. A dry run changes nothing. A gate that is interrupted can be run again. The stand-in's images never enter the production archive.
+8. The kept hour: broken files, another content than the images', or none at all: refused.
+9. A dry run changes nothing. A gate that is interrupted can be run again. The stand-in's images never enter the production archive.
 """
 import collections
 import csv
@@ -24,6 +25,7 @@ import re
 import shutil
 import sys
 
+import casacore.tables as casacore
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -34,6 +36,7 @@ from test_engine_step import REFUSED, SB, Bench, tree                           
 from test_night_plan import DATE, LST, RUN                                       # noqa: E402
 from exopipe.common import exclusions, xy_curve                                  # noqa: E402
 from exopipe.phase1 import aoflagger_step, engine_gate as EG, engine_settings as ES, engine_step as EN, jupiter_flag_qa   # noqa: E402
+from exopipe.phase1.engine_standin import standin                                # noqa: E402
 from exopipe.phase3.config import CFG                                            # noqa: E402
 
 N, SIDE, SCALE = 12, 16, 0.049
@@ -156,10 +159,13 @@ def test_the_engine_step_calls_the_gate(bench):
 
 def test_a_sound_attempt_becomes_the_archive_s(bench):
     bench.provenance(lambda p: p['peeled_sources']['per_snapshot'].update({'sky:Cas A': {'selected': 12, 'subtracted': 11}}))
-    made, name = {k: v for k, v in tree(bench.made()).items() if '.fits' in k}, os.path.basename(bench.attempt()[0])
+    before, name = tree(bench.made()), os.path.basename(bench.attempt()[0])
+    made = {k: v for k, v in before.items() if '.fits' in k}
     assert bench.gate() == 0
     archive = os.path.join(bench.images, LST, DATE, RUN, SB)
     got = tree(archive)
+    hour = {k: got.pop(k) for k in list(got) if k.startswith('kept_hour/')}
+    hour = {k: v for k, v in hour.items() if not k.endswith('/table.lock')}         # casacore's, made where a table is opened
     images = sorted(k for k in got if '.fits' in k)
     moved = {k.replace('/deep/', '/diffuse/') if EG.IN_DIFFUSE.match(os.path.basename(k)) else k: k for k in made}
     assert images == sorted(moved) and len(images) == 2 * N + 9 * 5 + 1 + 6 * 5 + 1 + 6 and sum('/diffuse/' in k for k in images) == 5 * 5 + 1
@@ -177,6 +183,10 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
             assert h[i].data.tobytes() == old[i].data.tobytes()
             assert [str(c) for c in h[i].header.cards if c[0] not in want and c[0] not in BAND] == [str(c) for c in old[i].header.cards]
     done = bench.archive('COMPLETED.json')
+    assert hour == {k: v for k, v in before.items() if k.startswith('kept_hour/') and not k.endswith('/table.lock')}
+    ms = f'kept_hour/{bench.stamps[0]}_{SB}_hour.ms'
+    assert done['kept_hour'] == {'ms': ms, 'sets': N, 'files': len(hour) - 1, 'bytes': sum(len(v) for k, v in hour.items() if k.startswith(ms)),
+                                 'sample_count': False}
     assert done['attempt_id'] == bench.archive('ATTEMPT.json')['attempt_id'] == name and done['stage'] == 'engine gate'
     assert done['sets'] == {'planned': N, 'expected': N, 'imaged': N, 'skipped': {}, 'failed': {}, 'left_out_of_hour_images': 0}
     assert done['peeled_sources']['sky:Cas A'] == {'selected': 12, 'subtracted': 11}
@@ -399,6 +409,8 @@ def counts(bench, change):
     change(lines)
     with open(path, 'w') as f:
         f.writelines(json.dumps(r) + '\n' for r in lines.values())
+    if len(lines) == N:
+        standin.keep_hour(bench.made())                                          # with the same flags
     return lines
 
 
@@ -763,6 +775,77 @@ def test_solutions_that_the_engine_does_not_name_are_refused(bench, named):
     assert bench.gate() == REFUSED
     r = bench.archive('REFUSED.json')
     assert 'peeling solutions: the engine names' in r['reason'] and '(disk full)' in r['reason'] and r['kind'] == 'error', r['reason']
+
+
+def in_ms(bench, change, table='', column=None, row=0, n=1):
+    """Changes rows of a column of the kept hour, or of one of its tables"""
+    with casacore.table(bench.there('kept_hour/*.ms') + (table and f'::{table}'), readonly=False, ack=False) as t:
+        t.putcol(column, change(t.getcol(column, row, n)), row, n)
+
+
+def one(index, value):
+    def change(a):
+        a[index] = value
+        return a
+    return change
+
+
+def blank(path):
+    n = os.path.getsize(path)
+    with open(path, 'wb') as f:
+        f.write(bytes(n))
+
+
+def of_record(bench, change):
+    edit_json(bench.there('kept_hour/*.json'), change)
+
+
+ROWS = 1 + 100 + N - 1 + 41                                                      # of a set in the stand-in's kept hour
+KEPT = {
+    'a file cut short': (lambda b: cut(b.there('kept_hour/*.ms/table.f*')), 'table.f0: not as the engine recorded its files'),
+    'a file gone': (lambda b: os.remove(b.there('kept_hour/*.ms/table.info')), 'table.info: not as'),
+    'a file more': (lambda b: open(b.there('kept_hour/*.ms') + '/core', 'w').close(), 'core: not as'),
+    'part of a second hour': (lambda b: os.mkdir(b.made() + '/kept_hour/.x_hour.ms.part'), 'more than one hour and its record'),
+    'no record': (lambda b: os.remove(b.there('kept_hour/*.json')), 'FileNotFoundError'),
+    'an imaged set is not in it': (lambda b: of_record(b, lambda r: r['sets'].pop(4)), '1 imaged sets are not in it'),
+    'a set of another hour': (lambda b: of_record(b, lambda r: r['sets'].append(dict(r['sets'][0], stem='20261028_050000_41MHz'))),
+                              '1 of its sets are not in the plan: 20261028_050000'),
+    'sets not in their rows': (lambda b: of_record(b, lambda r: [s.update(first_row=(s['first_row'] + 1) % (11 * ROWS)) for s in r['sets']]),
+                               'not in the rows of its record'),
+    'rows left over': (lambda b: of_record(b, lambda r: r['sets'][3].update(rows=ROWS - 1)), f'{N * ROWS} rows, {N * ROWS - 1} in its record'),
+    'other flags in one sample': (lambda b: in_ms(b, one((0, 7, 0), True), column='FLAG', row=5 * ROWS + 1), '1 sets with other flags than their images'),
+    'three correlations': (lambda b: in_ms(b, one((0, 1), 9), 'POLARIZATION', 'CORR_TYPE'), 'correlations [9, 9, 11, 12]'),
+    'names of other sets': (lambda b: in_ms(b, lambda a: a[::-1], 'FIELD', 'NAME', n=N), f'{N} fields of {N} sets'),
+    'other channels': (lambda b: in_ms(b, lambda a: a + 24e3, 'SPECTRAL_WINDOW', 'CHAN_FREQ'), 'other channels than in the images of'),
+    'a zero that is not flagged': (lambda b: in_ms(b, one((0, 7, 1), 0), column='DATA', row=6 * ROWS + 1), 'zero or no numbers in'),
+    'a table that does not open': (lambda b: blank(b.there('kept_hour/*.ms/table.dat')), 'RuntimeError'),
+    'no number': (lambda b: in_ms(b, one((0, 7, 2), np.nan), column='DATA', row=11 * ROWS + 1), 'zero or no numbers in'),
+}
+
+
+@pytest.mark.parametrize('case', KEPT)
+def test_a_kept_hour_at_fault_is_made_again(bench, case):
+    change, words = KEPT[case]
+    change(bench)
+    assert bench.gate() == REFUSED
+    r = bench.archive('REFUSED.json')
+    assert r['reason'].startswith('1 problems: the kept hour: ') and words in r['reason'] and r['kind'] == 'error', r['reason']
+
+
+@pytest.mark.parametrize('state', [None, {'state': 'off'}])
+def test_an_hour_that_was_not_kept_is_refused(bench, state):
+    bench.provenance(at('kept_hour', value=state))
+    assert bench.gate() == REFUSED
+    r = bench.archive('REFUSED.json')
+    assert "1 problems: the hour's visibilities were not kept" in r['reason'] and r['kind'] == 'gate', r['reason']
+
+
+def test_a_set_that_was_kept_and_not_imaged_passes(bench):
+    """Its images failed after its visibilities were kept; what is wrong with the data of a set that is read is still found"""
+    lose(bench, 0), fail(bench, 0)
+    assert bench.gate('--dry_run') == 0
+    in_ms(bench, one((0, 7, 1), 0), column='DATA', row=1)
+    assert bench.gate() == REFUSED and f'no numbers in {bench.stamps[0]}' in bench.archive('REFUSED.json')['reason']
 
 
 def test_tables_with_another_checksum_are_refused(bench):

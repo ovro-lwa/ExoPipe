@@ -164,6 +164,8 @@ def test_an_attempt_end_to_end(bench):
     made = tree(os.path.join(out, LST, DATE, RUN, SB))
     prov = json.loads(made.pop('provenance.json'))
     assert len(made.pop('QA/.v3_channels.jsonl').splitlines()) == 1                             # the stand-in's counts of its one set
+    kept = [made.pop(k) for k in list(made) if k.startswith('kept_hour/')]
+    assert kept                                                                                 # its visibilities, which the configuration asks for
     assert set(json.loads(made.pop(f'QA/{SB}-summary.json'))) == {'products', 'recipe', 'qa', 'rejected'}        # the imager's record, the stand-in's own
     assert made == {k: v for k, v in tree(bench.source).items() if 'pbcorr' not in k}
     assert prov['peel']['residual_guard'] is True and prov['peel']['guard_uvmask'] is True and prov['bad_antennas'] == '10,33,40'
@@ -196,7 +198,7 @@ def test_the_configuration_is_the_plan_s(bench):
     want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
             'rfi': False, 'save_solutions': 'sky', 'ground_term_store': ''}
     assert p['peel'] == want and 'peel_overrides' not in p       # the template has some for 18 MHz
-    assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
+    assert p['v3']['hour_v_own_mean'] is False and p['v3']['keep_hour'] is True and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
     assert json.load(open(f'{folder}/plan.json')) == plan
     total, hour = p['batch_timeout_seconds'], p['hour_imaging'].pop('timeout_seconds')
     assert total == ES.TIMEOUT_S and 3600 <= hour <= total - 1800 - 300         # the engine refuses a longer hour (config.py: v3.hour_source=memory)

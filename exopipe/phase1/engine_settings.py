@@ -77,7 +77,9 @@ TEMPLATE = 'gpu-subband-imaging/deploy/config-lst-v5.1-template'
 WORKER = 'gpu-subband-imaging/workers/run_worker.sh'
 RUN = {'hours': 'all', 'layout': 'lst', 'sun_cut': True, 'keep_ms_root': None, 'max_retries': 0, 'stream_hour_images': True,
        'wideband_per_hour': False, 'calcache_cleanup': 'none', 'dispatch_band_order': None}
-RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node': False,
+# keep_hour: the hour's calibrated, peeled visibilities, all four correlations, with their final flags, as one Measurement Set in the
+# subband's folder (kept_hour/): 37 GB per subband and hour, kept for 14 days (approved by Gregg 2026-12-27). The gate requires it.
+RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node': False, 'keep_hour': True,
           'checkpoint': 'local'}     # the engine needs a record file beside the hour in memory: it lies in the attempt's work folder
 UNKNOWN_GAINS = 'flag'           # data without a measured bandpass gain (flagged on all antennas, or outside an antenna's first and last
                                  # solution channel: the calibration's own rule) are flagged; the engine's default takes the neighbours' gain

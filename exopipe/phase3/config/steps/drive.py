@@ -305,9 +305,9 @@ class front(_Section):
     ENGINE_WORK_ROOT = '/fast/gh/main/exopipe_engine'
     # An hour starts on the GPU route only when the file system of the Phase 1 root has room for it above the floors of the section
     # space (the run user's quota and the free space): this many bytes per subband, and as many for each subband of the other GPU
-    # hours that has not ended. Images: 2.4-4.7 GB per subband (LST 07h 2026-12-26, 10 subbands); peeling solutions: about 0.8 GB.
-    # The kept hour (about 37 GB per subband) is not written yet: raise this with it.
-    ENGINE_SUBBAND_BYTES = 8e9
+    # hours that has not ended. Images: 2.4-4.7 GB per subband (LST 07h 2026-12-26, 10 subbands); peeling solutions: about 0.8 GB;
+    # the kept hour: 104 MB per set, 37 GB.
+    ENGINE_SUBBAND_BYTES = 46e9
     # The nodes of the GPU jobs: this pool of the site file, NODE_POOLS[GPU_POOL] = [(host, jobs at a time), ...]. Slurm knows no
     # GPUs yet, so the driver names the node, the one with the fewest GPU jobs. A job that finds no free GPU within GPU_WAIT_S (s),
     # or no turn to load raw data within engine_settings.LOADING_WAIT_S, or a recording node on which heavy work must wait

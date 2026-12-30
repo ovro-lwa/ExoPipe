@@ -21,7 +21,10 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
 - Channels: the engine's counts of unflagged visibilities (QA/.v3_channels.jsonl), added up over the sets of the hour's and of each
   10-minute image, are the imager's own number of samples. No set has any in a channel that the bandpass table has no gain for.
 - Peeling solutions: one file for each pass that the plan saves, undamaged, and of the imaged sets, no more and no fewer.
-- Not tested yet: the kept hour, which the engine does not write yet.
+- The kept hour (kept_hour/<first set>_hour.ms, the calibrated and peeled visibilities): the files that the engine read back and recorded,
+  with their sizes; it opens, has the four correlations and the channels of the images, and holds every imaged set and no set that is
+  not in the plan; in every imaged set each channel has as many unflagged cross-correlations as the imager was given; the unflagged
+  data of its first, middle and last set are numbers, none of them exactly zero.
 
 Passed: every image gets the header cards of the strategy, of the engine's versions and of the X-Y calibration (XYCURVE: the curve
 behind the X-Y phase table or 'fixed'; LEAKCOR: whether the leakage was corrected), and those of the frequencies that its data cover
@@ -90,6 +93,8 @@ CLEAN_RECORD = ('diverged', 'stopped', 'niter_reached', 'max_major_reached', 'lo
 CLEAN_MORE = ('nit_undone', 'residual_over_start', 'failed_at', 'repeats')
 MOST_NAMED = 20                                         # problems written out in REFUSED.json
 RECORDS = (exclusions.ATTEMPT_RECORD, exclusions.COMPLETED_RECORD, exclusions.REFUSAL_RECORD)
+KEPT = 'kept_hour'                                       # folder of the hour's peeled visibilities
+CORRELATIONS = [9, 10, 11, 12]                          # XX, XY, YX, YY in a Measurement Set
 CHANNELS = '.v3_channels.jsonl'                         # in QA: of every set the unflagged cross-correlations per channel, as imaged
 KEPT_OF_ATTEMPT = ('config', 'engine.log', engine_step.RUN_RECORD, 'manifest.txt')      # go into <subband>/engine
 logger = logging.getLogger('engine_gate')
@@ -393,6 +398,78 @@ def check_solutions(plan, prov, folder, imaged, problems):
 
 
 # ---- the frequencies of an image -------------------------------------------------------------------------------------------
+def open_kept(ms, sets, lines):
+    """What is wrong with the visibilities of the Measurement Set ms: a list of texts. sets: {stamp: its record}, lines: {stamp: the
+    engine's counts of an imaged set}"""
+    from casacore import tables as ct                                                    # ordinary reads: no file is mapped into memory
+    found, stamps = [], sorted(sets)
+    with ct.table(f'{ms}::POLARIZATION', ack=False) as t:
+        corr = [int(c) for c in t.getcell('CORR_TYPE', 0)]
+    with ct.table(f'{ms}::SPECTRAL_WINDOW', ack=False) as t:
+        freqs = t.getcell('CHAN_FREQ', 0)
+    with ct.table(f'{ms}::FIELD', ack=False) as t:
+        fields = [name[:15] for name in t.getcol('NAME')]
+    if corr != CORRELATIONS or fields != stamps:
+        return [f'correlations {corr}, {len(fields)} fields of {len(stamps)} sets']
+    other = [s for s, r in lines.items() if len(freqs) != len(r['freqs_hz']) or np.abs(freqs - r['freqs_hz']).max() > 1]
+    if other:
+        return [f'other channels than in the images of {some(other)}']
+    wrong, no_data = [], []
+    with ct.table(ms, ack=False) as t:
+        if t.nrows() != sum(r['rows'] for r in sets.values()):
+            return [f"{t.nrows()} rows, {sum(r['rows'] for r in sets.values())} in its record"]
+        for i, stamp in enumerate(stamps):
+            at, n = sets[stamp]['first_row'], sets[stamp]['rows']
+            if not (t.getcol('FIELD_ID', at, n) == i).all():
+                found.append(f'{stamp}: not in the rows of its record')
+                continue
+            if stamp not in lines and i not in (0, len(stamps) // 2, len(stamps) - 1):
+                continue
+            use = ~t.getcol('FLAG', at, n)
+            both = (use[:, :, 0] & use[:, :, 3])[t.getcol('ANTENNA1', at, n) != t.getcol('ANTENNA2', at, n)]
+            if stamp in lines and np.count_nonzero(both, axis=0).tolist() != lines[stamp]['unflagged']:
+                wrong.append(stamp)
+            if i in (0, len(stamps) // 2, len(stamps) - 1):
+                data = t.getcol('DATA', at, n)[use]
+                if not np.isfinite(data).all() or (data == 0).any():
+                    no_data.append(stamp)
+    return found + ([f'{len(wrong)} sets with other flags than their images: {some(wrong)}'] if wrong else []) + \
+        ([f'unflagged data that are zero or no numbers in {some(no_data)}'] if no_data else [])
+
+
+def check_kept(plan, prov, folder, imaged, problems):
+    """The kept hour against its record, the plan and the images; returns its entry for COMPLETED.json. An hour whose kept visibilities
+    are at fault is made again, like one with a broken image."""
+    state = (prov.get('kept_hour') or {}).get('state')
+    if state != 'stored':
+        problems.records.append(f'the hour\'s visibilities were not kept ({state})')
+        return None
+    ms = os.path.join(folder, KEPT, str(prov['kept_hour'].get('ms')))
+    try:
+        with open(f'{ms[:-3]}.json') as f:
+            record = json.load(f)
+        want = {f['name']: f['bytes'] for f in record['files']}
+        have = {os.path.relpath(os.path.join(d, n), ms): os.path.getsize(os.path.join(d, n)) for d, _, names in os.walk(ms) for n in names
+                if n != 'table.lock'}                                                     # casacore's own, made where a table is opened
+        if have != want:
+            raise ValueError(f'{some({n for n, _ in have.items() ^ want.items()})}: not as the engine recorded its files')
+        if sorted(os.listdir(os.path.dirname(ms))) != sorted([os.path.basename(ms), os.path.basename(ms)[:-3] + '.json']):
+            raise ValueError(f'{some(os.listdir(os.path.dirname(ms)))}: more than one hour and its record')
+        sets, planned = {r['stem'][:15]: r for r in record['sets']}, {os.path.basename(f)[:15] for f in plan['sets']['files']}
+        for what, stamps in (('imaged sets are not in it', imaged - set(sets)), ('of its sets are not in the plan', set(sets) - planned)):
+            if stamps:
+                raise ValueError(f'{len(stamps)} {what}: {some(stamps)}')
+        with open(os.path.join(folder, 'QA', CHANNELS)) as f:
+            lines = {r['stem'][:15]: r for r in map(json.loads, filter(str.strip, f))}
+        found = open_kept(ms, sets, {s: lines[s] for s in imaged})
+        if found:
+            raise ValueError('; '.join(found))
+        return {'ms': os.path.join(KEPT, os.path.basename(ms)), 'sets': len(sets), 'files': len(want), 'bytes': sum(want.values()),
+                'sample_count': record['sample_count']}
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:                  # RuntimeError: casacore's
+        problems.files.append(f'the kept hour: {type(e).__name__}: {e}')
+
+
 def channel_cards(freqs, width, count):
     """The cards of the channels that an image has data in; count: its unflagged visibilities per channel"""
     used = freqs[count > 0]
@@ -549,6 +626,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
         solutions = check_solutions(plan, prov, made, imaged, problems)
         cleans = check_cleans(plan, summary, hour, ten, problems)
         bands = band_cards(plan, made, summary, every, problems)
+        kept = check_kept(plan, prov, made, imaged, problems)
         if problems.refuse():
             return problems.refuse()
         logger.info(f"{plan['subband']}: passed: {len(every)} images, {counts['imaged']} of {counts['planned']} planned sets imaged, "
@@ -569,7 +647,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
                           time_utc=engine_step._now(), engine=plan['engine'], xy_calibration=plan['xy_calibration'], sets=counts,
                           aoflagger_flags=flagger, peeled_sources=peeled,
                           images={'files': len(every), 'bytes': sum(map(os.path.getsize, every))}, cleans=cleans,
-                          recipe_refused=refused,
+                          recipe_refused=refused, kept_hour=kept,
                           hour_images=checksums(p for k, p in hour.items() if k.endswith(('-dirty', '-psf'))),
                           peeling_solutions=checksums(solutions))
             for which, r in ((exclusions.ATTEMPT_RECORD, record), (exclusions.COMPLETED_RECORD, passed)):

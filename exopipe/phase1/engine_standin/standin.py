@@ -5,7 +5,7 @@ same LST hour, night and subband where the engine puts its own: written on the n
 provenance.json has the engine's fields: what was asked for from the configuration, the counts from the images; it flagged nothing,
 and left no antenna out of Stokes V: the images only get the card that says so. Its record of the imager calls every CLEAN sound; with the
 recipe asked for, the products of it that the source does not have are called refused. Its counts of the visibilities per channel are
-made up: no data in the uppermost eighth of the subband.
+made up: no data in the uppermost eighth of the subband; its kept hour is a small Measurement Set with those counts and made-up data.
 
     standin.py <source: a subband folder of an archived run> <gpu> <config folder> <band> <batch> <manifest>"""
 import glob
@@ -39,6 +39,42 @@ def channels(out, band, rejected):
     n = [0 if i in rejected else sum(c) for i, c in enumerate(count)]
     ends = [k * len(n) // 6 for k in range(7)]
     return {'qa': [{'stem': f'{s}_{band}MHz'} for s in stamps], 'rejected': rejected}, sum(n), [sum(n[a:b]) for a, b in zip(ends, ends[1:])]
+
+
+def keep_hour(out):
+    """A Measurement Set in the place of the kept hour, of as many rows per set as its counts per channel need; its entry in provenance.json"""
+    import numpy as np
+    from casacore import tables as ct
+    with open(os.path.join(out, 'QA', '.v3_channels.jsonl')) as f:
+        sets = sorted(map(json.loads, f), key=lambda r: r['stem'])
+    folder, name = os.path.join(out, 'kept_hour'), f"{sets[0]['stem']}_hour"
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    ms, nchan, rows = os.path.join(folder, f'{name}.ms'), len(sets[0]['freqs_hz']), 1 + max(max(r['unflagged']) for r in sets)
+    column = ct.makearrcoldesc('DATA', 0j, valuetype='complex', ndim=2, shape=[nchan, 4])
+    with ct.default_ms(ms, ct.maketabdesc([column])) as t:
+        t.addrows(rows * len(sets))
+        for i, r in enumerate(sets):
+            t.putcol('ANTENNA2', np.arange(rows, dtype='i4'), i * rows, rows)                            # the first row: an antenna with itself
+            t.putcol('FIELD_ID', np.full(rows, i, 'i4'), i * rows, rows)
+            use = np.arange(rows)[:, None] <= np.array(r['unflagged'])
+            t.putcol('FLAG', np.repeat(~use[:, :, None], 4, axis=2), i * rows, rows)
+            t.putcol('DATA', np.where(use[:, :, None], 1 + 1j, 0) * np.ones(4, 'c8'), i * rows, rows)
+    with ct.table(f'{ms}::FIELD', readonly=False, ack=False) as t:
+        t.addrows(len(sets))
+        t.putcol('NAME', [r['stem'] for r in sets])
+    with ct.table(f'{ms}::SPECTRAL_WINDOW', readonly=False, ack=False) as t:
+        t.addrows(1)
+        t.putcell('CHAN_FREQ', 0, np.array(sets[0]['freqs_hz']))
+    with ct.table(f'{ms}::POLARIZATION', readonly=False, ack=False) as t:
+        t.addrows(1)
+        t.putcell('CORR_TYPE', 0, np.array([9, 10, 11, 12], 'i4'))
+    files = [os.path.join(d, n) for d, _, names in os.walk(ms) for n in names if n != 'table.lock']
+    record = {'format': 1, 'ms': f'{name}.ms', 'sets': [{'stem': r['stem'], 'first_row': i * rows, 'rows': rows} for i, r in enumerate(sets)],
+              'files': [{'name': os.path.relpath(p, ms), 'bytes': os.path.getsize(p)} for p in sorted(files)], 'sample_count': False}
+    with open(os.path.join(folder, f'{name}.json'), 'w') as f:
+        json.dump(record, f)
+    return {'state': 'stored', 'ms': f'{name}.ms', 'sets': len(sets)}
 
 
 def imager_record(out, subband, prior, plan, rejected):
@@ -103,6 +139,7 @@ def main(source, gpu, config, band, batch, manifest):
     lines = {q: [x for x in open(q).read().split('\n') if x.strip() and x[0] != '#'] if os.path.exists(q) else [] for q in (skips, rejected)}
     with open(os.path.join(out, 'QA', f'{subband}-summary.json'), 'w') as f:
         json.dump(imager_record(out, subband, prior, plan, [int(x.split()[0]) for x in lines[rejected]]), f)
+    kept = keep_hour(out) if p['v3'].get('keep_hour') else {'state': 'off'}
     flags = {k: {'list_sha256': v['list_sha256'] if isinstance(v, dict) else None, 'sets': n}
              for k, v in p['cal']['flags_before_peel'].items() if v}
     solutions = os.path.join(out, 'peeling_solutions')
@@ -118,6 +155,7 @@ def main(source, gpu, config, band, batch, manifest):
                    'bad_antennas': p['cal']['badants'], 'chanbin': p['chanbin'], 'peel': p['peel'], 'gpu': int(gpu),
                    'imaging': p['imaging'], 'software': {'imager': {'source_git': {'commit': plan['engine']['ttcalx_commit']}}},
                    'n_snapshots_clean': n, 'flags_before_peel': flags, 'hour_v_own_mean': {'state': 'off'},
+                   'kept_hour': kept,
                    'hour': {'n_records': n, 'n_skipped_inputs': len(lines[skips]), 'qa': {'excluded_from_hour': len(lines[rejected])},
                             'cmd': ['stand-in', os.path.join(out, 'I')], 'peel_solutions': solutions,
                             'files': sorted(glob.glob(os.path.join(out, '[IV]', '*', '*.fits')))},
