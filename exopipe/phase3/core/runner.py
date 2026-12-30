@@ -95,6 +95,7 @@ import sys
 import tempfile
 import time
 
+from exopipe.phase3.core import outside_code
 from exopipe.phase3.core.record import UPSTREAM_ENV
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -840,7 +841,8 @@ def cell_refusals(outcome, rc):
     """The step's NEW cell refusals [{'cell', 'subband', 'unit', 'code', 'reason'}] (possibly none: every refused unit was
     a cell an earlier step refused, record.UPSTREAM_CODE) when the step's exit 2 is cell refusals only: the process exit,
     the outcome's exit and the exit its units give (Run.exit_code) are all 2, no refusal before or outside its units, the
-    refused units each name their cell, and every other unit is done, skipped as valid, planned or without input. None
+    refused units each name their cell, none was refused because an outside program is not in its reviewed version
+    (core/outside_code.py), and every other unit is done, skipped as valid, planned or without input. None
     otherwise (the exit then stops a chain item as any refusal does)."""
     if rc != 2 or not isinstance(outcome, dict) or outcome.get('rc') != 2 or outcome.get('unit_exit') != 2:
         return None
@@ -849,6 +851,8 @@ def cell_refusals(outcome, rc):
     units = outcome.get('units') or []
     refused = [u for u in units if u.get('status') == 'refused']
     if not refused or any(u.get('status') not in UNIT_STATUSES for u in units) or any(not u.get('cell') for u in refused):
+        return None
+    if any(outside_code.NAME in str(u.get('reason')) for u in refused):     # an outside program changed: no property of a cell
         return None
     out = []
     for u in refused:

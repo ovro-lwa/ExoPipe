@@ -17,6 +17,8 @@ Rules (CLAUDE.md 3, 4b; architecture 11.1; DESIGN 11.5):
 - "wrote 0" is never done: a unit with nothing to do ends ``no-input`` with a reason (exit 3).
 - A unit whose work a later run does, once something it needs is installed, ends ``waiting`` with a reason (``Waiting``).
 - A gate refuses (``Refusal``, exit 2); it never warns and continues.
+- A unit that ran an outside program in another version than the reviewed one (config/outside_code_pins.json) is refused,
+  whatever it wrote (core/outside_code.py).
 - Exit code of a run: 1 if any unit errored, else 2 if any unit was refused, else 3 only when EVERY unit had no input or
   waits, else 0 (every unit done, skipped as valid, waiting, or recorded no-input).
 - ``--resume`` skips a unit only when its record says done AND its inputs, admitted nights, code and config are
@@ -278,7 +280,7 @@ def ran_hash(hashes):
     """The one hash a record names for a file this process executed: its hash, or 'mixed:h1,h2' when it executed more
     than one version (a reload after an edit, a re-import) - a value no file matches, so --resume re-runs the unit
     (2026-10-15 second review: the last version used to win)."""
-    hs = list(dict.fromkeys(hashes))
+    hs = list(dict.fromkeys(x for h in hashes for x in (h[6:].split(',') if h.startswith('mixed:') else [h])))
     return hs[0] if len(hs) == 1 else 'mixed:' + ','.join(hs)
 
 
@@ -1145,6 +1147,14 @@ class UnitRecord:
             return 'no-input', self.reason or 'no output written (never a done state)'
         return 'done', ''
 
+    def _loaded_code(self):
+        """{absolute path: the hash it was executed with} of every source file this process executed or launched
+        (_CODE_RAN) and every file its in-place children loaded (meta.legacy_code)."""
+        out = {f: ran_hash(h) for f, h in list(_CODE_RAN.items()) if h}
+        for f, h in (self.meta.get('legacy_code') or {}).items():
+            out[f] = ran_hash([out[f], str(h)]) if f in out else str(h)
+        return out
+
     def _fallback_state(self):
         """(refusals, counts) of the fallback sites reached since this unit started in its thread, its children's and
         forked workers' included (core/fallback.py); at the unit's end, the events it took."""
@@ -1184,6 +1194,12 @@ class UnitRecord:
         else:
             self.status, self.reason = 'error', ''.join(traceback.format_exception_only(etype, exc)).strip()
             self.notes.append(''.join(traceback.format_exception(etype, exc, tb))[-4000:])
+        if self.status in ('done', 'no-input'):         # with outside programs of the reviewed versions only
+            from exopipe.phase3.core import outside_code
+            loaded = self._loaded_code()
+            why = outside_code.refusal(loaded) if outside_code.used(loaded) else None
+            if why:
+                self.status, self.reason = 'refused', why
         try:
             self._write_outcome()   # an unwritable record: status error, no record left, the exception propagates
         except BaseException:

@@ -3110,6 +3110,8 @@ def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
                 u.refuse(f'publish: this unit no longer holds the lease of the cell ({clease.path} is gone: reclaimed '
                          f'as stale after a long gap in its heartbeat) - another search of the cell may have started: '
                          f'nothing is published; run the unit again; attempt kept: {attempt}')
+            from exopipe.phase3.core import outside_code
+            outside_code.refuse_changed(f'nothing is published; attempt kept: {attempt}', u._loaded_code())
             if not date and os.path.isdir(plan['publish']):          # --fresh (checked in the plan): move the old one aside
                 old = os.path.join(run.out_root, '_superseded', f'{unit}_{utc_stamp()}')
                 os.makedirs(os.path.dirname(old), exist_ok=True)
