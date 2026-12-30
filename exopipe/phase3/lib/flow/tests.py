@@ -747,6 +747,19 @@ def approved_rows(lst, sb):
     return out
 
 
+def bare_windows(stacks, wts):
+    """The ('V', k, night) whose arm-A residual, beside the stack, has nothing subtracted (card VCOADD, core/v_state.py): the x2
+    residual has nothing subtracted either (LOONCOAD 0) and is owed whatever the calibration of the window Master."""
+    from exopipe.phase3.core import v_state as VS
+    out = set()
+    for (S, k), nd in stacks.items():
+        for n, p in nd.items() if S == 'V' else ():
+            r = p[:-len('.fits')] + '_resid_loo.fits'
+            if not (wts or {}).get(n, 0) > 0 and os.path.isfile(r) and VS.bare_file(r):
+                out.add((S, k, n))
+    return out
+
+
 def other_curve(stacks, wts, expected):
     """The (S, k, night) of ``expected`` that owe no residual: Stokes V of a night that is not in the window Master, made with another
     X-Y calibration than the Master's nights (common/xy_curve.py; sublst_nonmember, N-14)."""
@@ -764,7 +777,7 @@ def sublst_model(lst, sb, stack_root=None, refresh=False):
     """Independent model of what the refine owes for (LST, subband), from the frozen weights, the vetoes and the stack
     listing (sublst_reserve_test_residuals.py R1/R2 logic, x2 arm): stacks {(S, k): {night: path}}, nloo {(S,k,night)},
     allowed {(S,k,night)}, wok {(S,k)}, expected {(S,k,night)} (allowed AND the night has a Stokes I stack in an allowed I
-    window - the I flow registers V), weights path."""
+    window - the I flow registers V), bare {(S,k,night)} (bare_windows: nloo 0), weights path."""
     stack_root = stack_root or os.path.join(_cfg().paths.SUBLST_ROOT, lst)
     key = (os.path.abspath(stack_root), lst, sb)
     if key in _MODEL_CACHE and not refresh:
@@ -792,8 +805,10 @@ def sublst_model(lst, sb, stack_root=None, refresh=False):
     v_waits = VS.noted_nights(os.path.dirname(os.path.abspath(stack_root)), lst)      # no V residual is owed yet
     expected = {(S, k, n) for (S, k, n) in allowed
                 if n in stacks.get(('I', k), {}) and wok.get(('I', k), False) and not (S == 'V' and n in v_waits)}
-    expected -= other_curve(stacks, wts, expected)
-    out = dict(stacks=stacks, nloo=nloo, allowed=allowed, wok=wok, expected=expected, weights=wts, weights_path=wp,
+    bare = bare_windows(stacks, wts)
+    nloo.update(dict.fromkeys(bare, 0))
+    expected -= other_curve(stacks, wts, expected - bare)
+    out = dict(bare=bare, stacks=stacks, nloo=nloo, allowed=allowed, wok=wok, expected=expected, weights=wts, weights_path=wp,
                no_weight=no_weight, stack_root=stack_root)
     _MODEL_CACHE[key] = out
     return out
@@ -897,6 +912,8 @@ def _r1_problems(path, model):
     c = C.header_cards(path)
     if C.card(c, 'LOONCOAD') != model['nloo'][k3]:
         return f'LOONCOAD {C.card(c, "LOONCOAD")} != independent count {model["nloo"][k3]}'
+    if ('VCOADD' in c) != (k3 in model['bare']):
+        return f'VCOADD {C.card(c, "VCOADD")!r}: the arm-A residual of the window was made the other way'
     return ''
 
 
@@ -936,7 +953,12 @@ def cards(path, masters_root=None, stack_root=None, named=False, **ctx):
             problems.append(f'PRODNAME {h["PRODNAME"]!r} is not the window\'s name {want}')
     st_root, mroot = _x2_roots(path, lst, stack_root, masters_root)
     lm = C.card(c, 'LOOMSTR')
-    if lm and not os.path.isfile(os.path.join(mroot, sb, S, str(lm))):
+    if 'VCOADD' in c:                                 # nothing subtracted (core/v_state.py): the cards name no Master
+        from exopipe.phase3.core import v_state
+        from exopipe.phase3.lib.masters import sublst_nonmember as NM
+        h = {x: C.card(c, x) for x in c}
+        problems += [f'VCOADD {h["VCOADD"]!r} on Stokes {S}'] if not (v_state.bare(h, path) and S == 'V') else NM.bare_card_problems(h)
+    elif lm and not os.path.isfile(os.path.join(mroot, sb, S, str(lm))):
         problems.append(f'LOOMSTR {lm} names no arm-A window Master under {mroot}/{sb}/{S}')
     stack = os.path.join(st_root, f'{lst}_{night}', sb, S,
                          os.path.basename(path).replace('_resid_loo.fits', '.fits'))

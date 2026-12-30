@@ -344,7 +344,7 @@ def test_nonmember_unit_never_opens_a_standing_unit():
                '73MHz': ('N-8: a weighted constituent of the w1 Master is excluded now', [m1]),   # excluded since
                '78MHz': (None, [m1, m2])}                                  # a window Master installed since
         NM.master_member = lambda root, lst, sb, night: None
-        NM.assess = lambda run, root, lst, cell, sb, stokes, how, ex: assessed.append(sb) or dict(
+        NM.assess = lambda run, root, lst, cell, sb, stokes, how, ex, bare=False: assessed.append(sb) or dict(
             inputs=now[sb][1], notes=[], refuse=now[sb][0], items=[{'refuse': None, 'resid': 'x', 'gate': None}])
         run = record.Run('frames', ['test'], root, CFG)
         with _Stubs(dd=dd):

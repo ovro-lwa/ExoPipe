@@ -55,6 +55,7 @@ from exopipe.phase3.core.record import Refusal                                  
 from exopipe.phase3.lib.flow import sublst_nonmember_refine as RN                   # noqa: E402
 from exopipe.phase3.lib.frames import tier_sublst as FT                             # noqa: E402
 from exopipe.phase3.lib.masters import sublst_nonmember as NM                       # noqa: E402
+from test_stokes_v_waits import waiting_rule                                        # noqa: E402
 
 CURVE = 'xy_20261215'
 NEW = VS.State(CURVE, 'fixed', 'none')
@@ -469,6 +470,7 @@ def cell(states, rows, master=VS.FIXED, constdig='a' * 16):
         shutil.rmtree(root, ignore_errors=True)
 
 
+@waiting_rule
 def test_the_admission_of_a_waiting_night():
     from exopipe.phase3.lib.masters import admit_stages as AS
     from exopipe.phase3.lib.search import admitted as ADS, deep_step as DS
@@ -657,6 +659,7 @@ I3, V3 = ['I_clean', 'I_epoch', 'I_sub'], ['V_clean', 'V_epoch', 'V_sub']
 OLDN, A1, A2 = '2025-10-14', '2026-12-20', '2026-12-21'
 
 
+@waiting_rule
 def test_the_admit_stage_makes_stokes_i_and_later_stokes_v():
     from exopipe.phase3.lib.masters import admit_stages as AS
     with admit_cell({OLDN: VS.FIXED, A1: NEW, A2: NEW}) as t:
