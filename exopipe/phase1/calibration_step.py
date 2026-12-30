@@ -44,8 +44,9 @@ from exopipe.phase1.engine_step import AttemptFailed, NodeBusy                  
 
 # The calibration that Gregg signed off on 2026-12-29 on condition that the trial passes in the nights of 12-29 and 12-30; both passed (the
 # calibration chat, 2026-12-30). It has the flux densities of Cas A as measured with the array (Gregg 2026-12-29), flags channels that
-# neither the night nor its template measured, and reads a store of earlier runs of format 5 only (CAL_ROOT).
-FASTCAL_COMMIT = '0dcdb6a91049c43a7ba35a3f15267865997236a0'
+# neither the night nor its template measured, and reads a store of earlier runs of format 5 only (CAL_ROOT). A subband that failed takes the
+# template's table with its own level (Gregg 2026-12-30: that level "is much more reliable than a typical night"); passing ones are unchanged.
+FASTCAL_COMMIT = '0e1e0486a8a1b3284bfe87d82d57a68e2d2ed3cd'
 SOURCE = os.path.join('fast-calibration', 'src')         # the program's package within its repository
 GPU_PYTHON = '/opt/devel/pipeline/gsi-v5/venv/bin/python'
 AOFLAG_GPU = '/opt/devel/pipeline/fastcal-v1.1/ttcalx/python/ttcalx_imager/src'       # AOFlagger on the GPU, as the daily calibration's;
