@@ -575,6 +575,7 @@ def test_the_key_of_the_front_end():
     p, fr = CFG.paths, CFG.front
     assert front.ALLOW_KEY == 'front:epoch' and front.ALLOW_KEY not in p.PRODUCTION_WRITES_ALLOWED and not p.PRODUCTION_WRITES
     assert _FRONT_ROOTS == (p.PHASE1_ROOT, p.PHASE2_ROOT, fr.PHASE2_WORK_ROOT, fr.JUPITER_ROOT)
+    assert fr.PHASE2_WORK_ROOT.startswith('/fast/pipeline/') and fr.ENGINE_WORK_ROOT.startswith('/fast/pipeline/')   # its own user's
     with open(os.path.join(REPO, 'exopipe', 'phase1', 'jupiter_flag_qa.py')) as f:
         assert f'\nJOVIAN_ROOT = "{fr.JUPITER_ROOT}"' in f.read()
     assert front.roots()['phase1'] == p.PHASE1_TEST_ROOT and front.root_refusal(front.roots()) is None
