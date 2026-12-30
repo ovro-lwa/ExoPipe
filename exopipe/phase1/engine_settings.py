@@ -70,8 +70,8 @@ MEASURED_SCALE_DEG = {'18MHz': 30, '23MHz': 30, '27MHz': 30, '32MHz': 23, '36MHz
 # different curves do not belong in one co-add, nor a night of one on a co-add of another.
 XY_CURVE_TABLES = False
 XY_CURVES = {'array-frame-2': (  # usable curves: name, sha256 of its files. The calibration uses each file for its own nights only
-    '9f1d1aa75aea1369cfeffe2893b56cb960df0bbb1887bc3d3350ea818944017a',          # from 2026-11-28 on
-    '76fc775f910431575743d96deacd1595420c5664ce790bd35c1e676873db8c00')}         # 2023-11-21 to 2026-11-18
+    '970f4e4151b6448825a04a39d387654784917db1ee7967fcec3c5cbdb513418f',          # from 2026-11-28 on
+    '70803ae5c44d0e5a9184d361aae3ae6acf6202b5effac647d4f0c78289b08d2b')}         # 2023-11-21 to 2026-11-18
 XY_CURVE_FILE = None             # the file, for the program that makes the pairs; needed when the switch is on
 FIXED_XY = 'fixed'               # XYCURVE of images made with the fixed X-Y table; an image without the card counts as this, too
 
