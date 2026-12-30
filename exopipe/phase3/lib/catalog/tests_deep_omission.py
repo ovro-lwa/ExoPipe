@@ -756,8 +756,10 @@ def listed_rows_are_below_the_floor(path, **ctx):
     """deep_omission_floor.csv: the below-floor list of deep_omission.csv beside it - the one its coverage record names, every
     row in a covered cell (wraps/builder_grouping.Omission) - and every row is below the present floor
     (catalog_sublst.ELEV_FLOOR_DEG) at the exact elevation computed here again from the row's own positions and window times
-    (core/astrometry.elevation_exact_deg), equal to the listed one to 1e-6 deg."""
+    (core/astrometry.elevation_exact_deg), equal to the listed one to 1e-6 deg, or its window lies outside the Sun limits as a
+    whole (exopipe/common/sun_limits.py), in the listed words."""
     import numpy as np
+    from exopipe.common import sun_limits
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import astrometry as A
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
@@ -773,12 +775,17 @@ def listed_rows_are_below_the_floor(path, **ctx):
         t = [A.frame_mid_utc(r['date_obs'], r['date_end']).unix for r in rows]
         now = [A.elevation_exact_deg([float(r[a]) for r in rows], [float(r[b]) for r in rows], np.array(t))
                for a, b in (('ra', 'dec'), ('peak_ra', 'peak_dec'))]
-        for r, e, p in zip(rows, *now):
+        sun = sun_limits.refusals([r['date_obs'] for r in rows], [r['date_end'] for r in rows], CFG.catalog_conform.SUN_PARTLY_OUTSIDE)
+        for r, e, p, why in zip(rows, *now, sun):
             if not (abs(e - float(r['elevation_deg'])) < 1e-6 and abs(p - float(r['elevation_peak_deg'])) < 1e-6):
                 msgs.append(f'{r["cand_id"]}: {e:.6f} / {p:.6f} deg, listed {r["elevation_deg"]} / {r["elevation_peak_deg"]}')
-            elif not (e < lim or p < lim) or float(r['floor_deg']) != lim:
-                msgs.append(f'{r["cand_id"]}: {e:.6f} / {p:.6f} deg is not below {lim:g} deg (listed at {r["floor_deg"]})')
-    return _fail(msgs, len(rows), f'{len(rows)} detection(s) below {lim:g} deg listed for {om.path}')
+            elif why != r['sun']:
+                msgs.append(f'{r["cand_id"]}: the Sun limits say {why!r}, listed {r["sun"]!r}')
+            elif not (e < lim or p < lim or why) or float(r['floor_deg']) != lim:
+                msgs.append(f'{r["cand_id"]}: {e:.6f} / {p:.6f} deg is not below {lim:g} deg (listed at {r["floor_deg"]}), nor outside '
+                            f'the Sun limits')
+    n = sum(map(BG.below, rows))
+    return _fail(msgs, len(rows), f'{n} detection(s) below {lim:g} deg and {len(rows) - n} outside the Sun limits listed for {om.path}')
 
 
 def _csv_rows(p):

@@ -1127,18 +1127,19 @@ def _step_omit(argv, out, patches):
     return [u.status for u in run.units], [u.reason for u in run.units], (json.load(open(recs[-1])) if recs else None)
 
 
-def floor_ready(D, low=()):
+def floor_ready(D, low=(), dark=()):
     """The catalog directory ``D`` as the exact floor judges it: every row of its master_catalog.csv gets its LST and its two
     positions (Dec +89 deg: at 36 to 38 deg at every time; the peak of the cand_ids ``low`` at Dec -60 deg: always below the
-    horizon) and frame_times.csv its windows' times. Returns D."""
+    horizon) and frame_times.csv its windows' times: 06 h UTC, but 01 h, outside the Sun limits, for those of ``dark``. Returns D."""
     p = os.path.join(D, 'master_catalog.csv')
     rows = [dict(r, lst=_DO().TENMIN_CID.match(r['cand_id']).group(2), ra='90.0', dec='89.0', peak_ra='90.0',
                  peak_dec='-60.0' if r['cand_id'] in low else '89.0') for r in _rows(p)]
     _wcsv(p, list(rows[0]), rows)
     wins = sorted({(r['stokes'], r['lst'], r['band'], r['date']) for r in rows})
+    hour = {w: '01' if w in {(r['stokes'], r['lst'], r['band'], r['date']) for r in rows if r['cand_id'] in dark} else '06' for w in wins}
     _wcsv(os.path.join(D, 'frame_times.csv'), ['stokes', 'lst', 'band', 'date', 'date_obs', 'date_end'],
-          [dict(stokes=w[0], lst=w[1], band=w[2], date=w[3], date_obs=f'{w[3][:10]}T06:{w[3][-2:]}:00',
-                date_end=f'{w[3][:10]}T06:{int(w[3][-2:]) + 10}:00') for w in wins])
+          [dict(stokes=w[0], lst=w[1], band=w[2], date=w[3], date_obs=f'{w[3][:10]}T{hour[w]}:{w[3][-2:]}:00',
+                date_end=f'{w[3][:10]}T{hour[w]}:{int(w[3][-2:]) + 10}:00') for w in wins])
     return D
 
 
@@ -1377,6 +1378,24 @@ def test_tenmin_floor():
         assert any(word in x for x in DO.splice_check(rp)[0]), (name, DO.splice_check(rp)[0])
     with open(rp, 'w') as f:
         json.dump(good, f)
+    # a window outside the Sun limits (Gregg 2026-12-27), of the rebuilt LST too: its detections are listed and counted apart
+    one = kept_rows(F6r, P)
+    floor_ready(F6r, dark=one)
+    rows = _rows(os.path.join(F6r, 'master_catalog.csv'))
+    win = [(r['stokes'], r['band'], r['date']) for r in rows if r['cand_id'] in one]
+    dark = {r['cand_id'] for r in rows if (r['stokes'], r['band'], r['date']) in win}
+    s = splice('sun')
+    V = BG.Omission(s['table']['path'])
+    assert 0 < len(dark) < len(rows) and set(V.floor) == set(low5 + lowN) | dark and [(d['kind'], d['below'], d['twilight'])
+        for d in s['floor']['directories']] == [('taken in', 1, 0), ('rebuilt', 0, len(dark)), ('night', 1, 0)], s['floor']
+    assert V.outcome(one[0]) == BG.SUN_OUTCOME and V.outcome(low5[0]) == BG.FLOOR_OUTCOME
+    rp = os.path.join(root, '..', 'tenmin_floor_sun', DO.SPLICE_RECORD)
+    assert DO.splice_check(rp)[0] == [], DO.splice_check(rp)[0]
+    with open(rp) as f:
+        good = json.load(f)
+    with open(rp, 'w') as f:
+        json.dump(dict(good, floor=dict(good['floor'], directories=[dict(d, twilight=0) for d in good['floor']['directories']])), f)
+    assert any('the record counts' in x for x in DO.splice_check(rp)[0]), DO.splice_check(rp)[0]
 
 
 def test_tenmin_splice():
