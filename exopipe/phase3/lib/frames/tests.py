@@ -190,10 +190,18 @@ def master_used(path, in_master=None, ncoadd=None, **ctx):
     """The master actually subtracted: LOOMSTR True <=> MSTRFILE is the epoch's own leave-one-out master
     (<date>_<S>_loo_*) with LOOEXCL = the epoch; MSUBFILE = MSTRFILE; with ctx in_master and ncoadd, an in-master epoch of
     a 2 <= NCOADD <= 20 stack used its LOO master (R-LOO-MASTERS; audit R-19) and a night outside the master (no LOO
-    master exists for it) the central master (phase3_deep.py:661-664, 684-685, 1394-1433)."""
+    master exists for it) the central master (phase3_deep.py:661-664, 684-685, 1394-1433). A Stokes V frame from which nothing was
+    subtracted (VCOADD 'none', core/v_state.py) names no master: MSTRFILE 'none', MSUB F, no MSUBFILE or parent card."""
+    from exopipe.phase3.core import v_state
     hdr, _ = _header_data(path)
     d, s, scope, _ = _frame_ident(path, hdr)
     loo, mf, ms = hdr.get('LOOMSTR'), str(hdr.get('MSTRFILE', '') or ''), str(hdr.get('MSUBFILE', '') or '')
+    bare = v_state.bare(hdr, path)
+    if bare or mf == v_state.NONE:
+        ok = (bare and s == 'V' and mf == v_state.NONE and loo is False and hdr.get('MSUB') is False and not ms
+              and 'MSTRDIG' not in hdr)
+        return ok, mf, ('nothing subtracted (VCOADD none)' if ok else f'VCOADD {hdr.get("VCOADD")!r}, Stokes {s}, MSTRFILE {mf}, '
+                        f'LOOMSTR {loo}, MSUB {hdr.get("MSUB")}, MSUBFILE {ms!r}, MSTRDIG {hdr.get("MSTRDIG")!r} do not agree')
     if loo is None or not mf:
         return False, None, 'no LOOMSTR / MSTRFILE'
     if ms and ms != mf:

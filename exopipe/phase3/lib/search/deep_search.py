@@ -974,10 +974,30 @@ def _x2_copy(arr, hdr0, path):
     return True
 
 
+def _bare_v(ebase, scope, dates, searched=True):
+    """The epochs of ``dates`` whose V residual was made with nothing subtracted (core/v_state.py). A missing file is left to the gates
+    that name it; one whose header cannot be read REFUSES when Stokes V is ``searched``: what was subtracted from it is not known."""
+    from exopipe.phase3.core import v_state as _VS
+    out = set()
+    for d in dates:
+        p = f'{ebase}/subtracted/{d}_V_sub_{scope}.fits'
+        try:
+            if os.path.exists(p) and _VS.bare_file(p):
+                out.add(d)
+        except _VS.Refusal:
+            if searched:
+                raise
+    return out
+
+
 def _residual(epoch, master, flow, hdr, cd):
-    """×2-upflow refine epoch -> direct subtract master -> striation clean."""
+    """×2-upflow refine epoch -> direct subtract master (None: nothing) -> striation clean."""
     up = epoch if _REFINE_OFF else fft_decimate2(apply_flow_field(fft_upsample2(epoch), flow))
-    invalid = (up == 0) | (master == 0) | ~np.isfinite(up)
+    invalid = (up == 0) | ~np.isfinite(up)
+    if master is None:
+        master = 0.0
+    else:
+        invalid |= (master == 0)
     if _STRIATION_OFF:
         return np.where(invalid, np.nan, up - master)
     w = WCS(hdr).celestial
@@ -1267,7 +1287,11 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
     h['BUNIT'] = ('Jy/beam', 'Brightness unit')
     h['TELESCOP'] = ('OVRO-LWA', 'Telescope')
     mh = fits.getheader(master_file)
+    from exopipe.phase3.core import v_state as _VS
     loo_used = bool(loo_file and os.path.exists(loo_file))
+    bare = _VS.bare(hs, sp)
+    if bare:                                                   # nothing was subtracted: no parent master to name
+        loo_used = False
     extra = {
         'LOOMSTR': (loo_used, 'Differenced against leave-one-out master'),
         'MSTRFILE': (os.path.basename(loo_file if loo_used else master_file)[:68],
@@ -1281,6 +1305,10 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
     }
     if mh.get('HRSCVER'):       # the flux-scale version of the co-add (coadd_numbers.CARD_VER): MSTRDIG names its nights only
         extra['MSTRHRV'] = (str(mh['HRSCVER'])[:68], 'Parent master flux-scale version (HRSCVER)')
+    if bare:
+        extra = {_k: _v for _k, _v in extra.items() if not _k.startswith('MSTR')}
+        extra['MSTRFILE'] = ('none', 'No master subtracted')
+        extra['VCOADD'] = _VS.BARE_CARD
     if cadence == '10min':
         # contract step 66 (2026-09-12): the archived 10-minute search frame carries its bin cards from the
         # subtracted frame (bin master name and digest, leave-one-out flag and N, night flux factor)
@@ -1321,10 +1349,14 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
         # Phase-2 source for deep; a 10-minute stack built before 2026-12-11: from its archived 10-s frames,
         # lib/search/stack_frequency)
         freq=_frame_frequency(sp, hs, base, d, scope, stokes, cadence, f'{cell_tag} {d}: {os.path.basename(sp)}'))
+    if bare:
+        h['MSUB'] = (False, 'Master co-add subtracted')
+        h.remove('MSUBFILE', ignore_missing=True)
     try:
         h['PRODNAME'] = (prod.build_name(
             scope, stokes, cadence, 'Taper',
             -0.75 if (stokes == 'I' and cadence == 'deep') else 0.0,
+            # ('msub' marks a search frame: the archive, install and page steps select by it; what was subtracted: MSTRFILE)
             proc=['dewarped', 'aligned', 'msub'] + ([] if _STRIATION_OFF else ['ssub']) + _ptok,
             lst=cell_tag.split()[0], epoch=start,
             lst_bin=(int(hs.get('LSTBIN')) if cadence == '10min' and hs.get('LSTBIN') is not None else None)),
@@ -1335,7 +1367,8 @@ def _archive_frame_header(hdr0, base, d, scope, stokes, em, cd, thermnoi, imgrms
                       f'be named unknown')
         h['PRODNAME'] = ('unknown', f'build_name refused: {str(_e)[:40]}')
     h.add_history(f'{label} {stokes} search frame: {os.path.basename(sp)} '
-                  f'(epoch) minus {extra["MSTRFILE"][0]} minus striation model')
+                  + ('(epoch), no co-add subtracted,' if bare else f'(epoch) minus {extra["MSTRFILE"][0]}')
+                  + ' minus striation model')
     return h
 
 
@@ -1568,10 +1601,11 @@ _WCS_CARD = re.compile(r'^(WCSAXES\w?|WCSNAME\w?|CTYPE\d+\w?|CRVAL\d+\w?|CRPIX\d
 #   - those arguments' cards in the standard header (core.products.write_standard_header = phase3_products.write_standard_header;
 #     none of its 11 committed versions names a card the newest lacks);
 #   less THERMNOI, the frame's noise card (decision (1) of 2026-10-16: "THERMNOI stays the frame's noise card").
-# The history adds no card beyond these 26. MSTRHRV (2026-12-29) is new: the parent co-add's flux-scale version.
+# The history adds no card beyond these 26. New: MSTRHRV (2026-12-29), the parent co-add's flux-scale version; VCOADD (2026-12-30),
+# a Stokes V frame from which no co-add was subtracted.
 SEARCH_OWNED_CARDS = frozenset((
     'BUNIT', 'TELESCOP', 'LOOMSTR', 'LOOEXCL', 'MSTRFILE', 'MSTRNSTK', 'MSTRCOOP', 'MSTRMJD', 'MSTRDIG', 'MSTRHRV', 'STRIWIN',
-    'CADENCE',
+    'CADENCE', 'VCOADD',
     'RUNLABEL', 'ORIGIN', 'PRODNAME', 'PBCORR', 'PBFILE',                                      # the frame writers' literals
     'EBMAJ', 'EBMIN', 'EBPA', 'IMGRMS', 'DEWARPED', 'ALIGNED', 'ALIGNREF', 'MSUB', 'MSUBFILE', 'SSUB'))   # the standard header's
 # the engine's record of each archive frame it wrote (P3_ARCHIVE_RECORD, set by the deep step): the frame it superseded, as used
@@ -2197,6 +2231,15 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 elif np.isfinite(_rv) and _rv > 0:
                     (_rmsI if _st == 'I' else _rmsV)[_d] = _rv
             _key = lambda d: d
+        # V frames made with NOTHING subtracted (core/v_state.py: the installed V co-adds have another calibration): their stage-1 rms is
+        # not that of a residual, so they are neither judged by the V search tier nor part of its population. Stated, never silent;
+        # the V sanity gate below judges their search frames
+        _vbare = _bare_v(ebase, scope, [d for d in dates if (d in _mine if _ph10 else cadence == '10min' or _kd(d) in _adm)],   # WAVE2 D-ADMIT
+                         'V' in stokes)
+        _rmsV = {d: x for d, x in _rmsV.items() if d not in _vbare}
+        if _vbare:
+            print(f'  {lst} {scope}: {len(_vbare)} V frame(s) searched with nothing subtracted (no V co-add of their calibration), not '
+                  f'judged by the V search-tier gate: {sorted(_vbare)}')
         _tier = []
         # PER-HOUR 10-minute (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (1), (2)): the population of this gate is the cell's
         # frames at search time, so a whole-cell search records it per Stokes (_tgp -> gate_population.csv) and an append is
@@ -2240,6 +2283,8 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
             _rm = {**_rm, **_ADS.values(_adm, f'stage2_{_st.lower()}_rms_mjy')}   # WAVE2 D-ADMIT: an admitted night's own value, after
                                                                            # the threshold (the same provisional-stage metric)
             _judged = dates if not _ph10 else [d for d in dates if d in _mine]   # PER-HOUR 10-minute: its own windows
+            if _st == 'V' and _vbare:
+                _judged = [d for d in _judged if d not in _vbare]
             for d in _judged:
                 if _rm.get(_key(d), 0) > _thr:
                     _tier.append((d, _st, _rm[_key(d)], _thr))
@@ -2648,6 +2693,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         _pop = [d for d in _pop if d in resid_I]                           # WAVE2 D-ADMIT: a night whose I residual failed leaves
     _rdates = _ADS.residual_dates(dates, _pop, _adm)                       # WAVE2 D-ADMIT: both, as production's dates (eighth review)
     resid_V = {}
+    _vown = set(_adm) | _vbare     # WAVE2 D-ADMIT: the epochs outside the cell's V populations: admitted, or nothing subtracted
     # 2026-09-01 fix: honor stokes='I' — the V side previously ran whenever
     # a V master existed, so an I-only extraction silently re-searched V
     # (duplicating the survey-complete V ledger into the new run's dir).
@@ -2657,15 +2703,16 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         for d in _rdates:                                                  # WAVE2 D-ADMIT (production: dates)
             vp = f'{ebase}/subtracted/{d}_V_sub_{scope}.fits'
             if os.path.exists(vp):
+                _add = 0.0 if d in _vbare else master_V                     # nothing was subtracted: nothing to add back
                 if _STREAM:
-                    dict.__setitem__(epoch_V, d, (lambda _vp=vp: _load(_vp) + master_V))
+                    dict.__setitem__(epoch_V, d, (lambda _vp=vp, _add=_add: _load(_vp) + _add))
                 else:
-                    epoch_V[d] = _load(vp) + master_V
+                    epoch_V[d] = _load(vp) + _add
         if epoch_V:
             vd = list(dict.keys(epoch_V))
             _mV = _loo_masters(master_V, 'V', 'Taper_R0', mVp, _rdates)     # WAVE2 D-ADMIT: _rdates
             resid_V = _build_residuals_mp(epoch_V,
-                                          {d: _mV[d] for d in vd},
+                                          {d: None if d in _vbare else _mV[d] for d in vd},
                                           flows,   # the builder reads flows[d] for d in vd only (same in both modes)
                                           hdr_ref, cd, vd, NPROC_RESID,
                                           spill=(cell_work if _STREAM else None), tag='V')
@@ -2673,7 +2720,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
     if included_dates and os.path.exists(_ssV):
         sstack_V = np.squeeze(fits.getdata(_ssV)).astype(float); print(f'  {lst} {scope}: INCREMENTAL - sigma-stack V from the persisted cell map')
     else:
-        sstack_V = (_sigma_stack(_ADS.only(resid_V, _ADS.without(dates, _adm)), cell_work, hdr0, 'V')   # WAVE2 D-ADMIT: the
+        sstack_V = (_sigma_stack(_ADS.only(resid_V, _ADS.without(dates, _vown)), cell_work, hdr0, 'V')   # WAVE2 D-ADMIT: the
                     if resid_V else None)                                  # cell's nights (production: resid_V - the same mapping)
         _write_sigstack(sstack_V, hdr0, run_root, lst, scope, 'V')
     _ssA_V = _ADS.stacks(dates, _pop, _adm, resid_V, lambda _r: _sigma_stack(_r, cell_work, hdr0, 'V'),   # WAVE2 D-ADMIT
@@ -2800,7 +2847,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                 fallback.site('fallbacks.SEARCH_SANITY_FALLBACK', f'{lst} {scope} {_d}: the V frame rms could not be '
                               f'computed - the epoch would escape the V sanity gate')
                 pass
-        _vf = sorted(v for _d, v in _vr.items() if np.isfinite(v) and v > 0 and _d not in _adm)   # WAVE2 D-ADMIT: the cell's nights
+        _vf = sorted(v for _d, v in _vr.items() if np.isfinite(v) and v > 0 and _d not in _vown)   # WAVE2 D-ADMIT: the cell's nights
         if _b02 and included_dates:                                            # WAVE2 B-02 (step 3b): an append is judged with the
             _vb = _vb0                                                         # WAVE2 B-02: V median its base recorded - the cell's
             _ok_v = _vb is not None                                            # WAVE2 B-02: (its own nights are not); none
@@ -2823,7 +2870,7 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
                             count=bool(resid_V), perhour=_ph)   # an I-only unit (or no V epoch) has no V search for the gate to guard
         if cadence in ('deep', '10min') and not included_dates and resid_V:    # PER-HOUR: a whole-cell search records the V sanity
             # gate's population for the appends it will judge (an addition: nothing reads it here)
-            _vfn = [_d for _d, v in _vr.items() if np.isfinite(v) and v > 0 and _d not in _adm]   # WAVE2 D-ADMIT: the nights of _vf
+            _vfn = [_d for _d, v in _vr.items() if np.isfinite(v) and v > 0 and _d not in _vown]   # WAVE2 D-ADMIT: the nights of _vf
             _vsrow = _GP.row(lst, scope, 'v_sanity', _vfn, _vf[len(_vf) // 2] if _ok_v else None,   # addition: nothing reads it here);
                              SANITY_I_X, SANITY_MIN_NIGHTS, 'applied' if _ok_v else 'below-minimum',   # thin: the recorded outcome
                              'search', _attempt)                       # 'below-minimum' with its n, never an absence; written below

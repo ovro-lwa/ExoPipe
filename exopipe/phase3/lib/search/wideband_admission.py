@@ -279,8 +279,9 @@ def unmeasured_nights(wrows, prows, adm, nights, p):
     judges them by, as the engine names its own (deep_search: not (value > 0)): the sanity gate when weights.csv holds at least
     p['sanity_min'] positive finite qa3 values (both Stokes); the search tier per Stokes when residuals_provisional.csv holds at
     least p['tier_min'] in that Stokes. An admitted night's values are its admissions.csv row's (qa3_rms_mjy,
-    stage2_<s>_rms_mjy). A gate below its minimum judges nobody, so nobody is unmeasured by it."""
-    out = {}
+    stage2_<s>_rms_mjy). A gate below its minimum judges nobody, so nobody is unmeasured by it; nor does the V search tier judge a
+    night from whose Stokes V nothing was subtracted (admitted.bare_v, as the engine)."""
+    out, bare = {}, ADS.bare_v(adm)
     pos = lambda x: x is not None and x > 0
     qa3 = _values(wrows, 'qa3_rms_mjy')
     if len([x for x in qa3.values() if math.isfinite(x) and x > 0]) >= p['sanity_min']:
@@ -296,6 +297,8 @@ def unmeasured_nights(wrows, prows, adm, nights, p):
         if len([x for x in tv.values() if math.isfinite(x) and x > 0]) < p['tier_min']:
             continue
         for d in nights:
+            if st == 'V' and d in bare:
+                continue
             v = _num(adm[d].get('stage2_%s_rms_mjy' % st.lower())) if d in adm else tv.get(d)
             if not pos(v):
                 out.setdefault(d, {}).setdefault(st, []).append(

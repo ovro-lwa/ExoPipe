@@ -123,8 +123,22 @@ def _finite_maxabs(d):
 def admitted_identity(path, **ctx):
     """D-ADMIT: an admitted night's epoch / sub / clean in <cell>/subtracted/ - the members' per-file test (identity_and_ratio:
     epoch - residual - master against the installed master; a night outside weights.csv: identity only). The members'
-    cell-level completeness test (every_admitted_night_has_products) is theirs, not an admitted night's."""
-    return identity_and_ratio(path, **ctx)
+    cell-level completeness test (every_admitted_night_has_products) is theirs, not an admitted night's. A night whose V residual
+    has card VCOADD 'none' (core/v_state.py): nothing was subtracted, so residual = epoch, bit for bit, and its clean has the card."""
+    from exopipe.phase3.core import v_state as VS
+    m = _EPOCH_RE.match(os.path.basename(path))
+    if not m or m.group('st') != 'V':
+        return identity_and_ratio(path, **ctx)
+    e, s_, c = (os.path.join(os.path.dirname(os.path.abspath(path)), os.path.basename(path).replace(f'_V_{m.group("kind")}', f'_V_{k}', 1))
+                for k in ('epoch', 'sub', 'clean'))
+    if not (os.path.exists(e) and os.path.exists(s_)) or not VS.bare_file(s_):
+        return identity_and_ratio(path, **ctx)
+    if m.group('kind') == 'clean':
+        ok, n, detail = identity_and_ratio(path, **ctx)
+        has = VS.bare_file(c)
+        return ok and has, n, detail + ('' if has else '; no card VCOADD, its residual has it')
+    same = _data(e).astype(np.float32).tobytes() == _data(s_).astype(np.float32).tobytes()
+    return same, None, f'nothing subtracted (VCOADD none): residual and epoch bit for bit equal {same}'
 
 
 @content_test('admitted_epoch')
@@ -199,12 +213,14 @@ def admissions_record(path, **ctx):
     """D-ADMIT: <cell>/coadd_final/admissions.csv - the columns (admit_stages.ADMISSION_COLS), each night once, a verdict
     of 'admitted' or 'refused' with a reason for every refusal; an admitted night has its I epoch, sub and clean - and its
     V ones when v_products says 'admitted' - in the cell's subtracted/ with ADMITTED True and ADMITREF its master's
-    CONSTDIG, its row the identity of the installed master (CONSTDIG and data md5: admit.master_identity - an admission
+    CONSTDIG, the V 'sub' and 'clean' with card VCOADD 'none' exactly when v_products says 'nothing subtracted'; its row the
+    identity of the installed master (CONSTDIG and data md5: admit.master_identity - an admission
     into another master no longer describes the cell), and its night-image and epoch checks passed; a refused night has no
     product there, and no ADMITTED product in subtracted/ lacks an admitted row (an orphan of an interrupted run). The
     image, V image and flow sha1s are the ones admitted: a file Phase 2 rewrote since is reported, not a failure (seventh
     review: a re-imaged night is a rebuild's to decide, as for a member)."""
     from astropy.io import fits
+    from exopipe.phase3.core import v_state as VS
     from exopipe.phase3.lib.masters import admit as A, admit_stages as AS
     rows = list(csv.DictReader(open(path, newline='')))
     cols = tuple(rows[0].keys()) if rows else ()
@@ -226,7 +242,7 @@ def admissions_record(path, **ctx):
             probs.append(f'{d}: verdict {r.get("verdict")!r}')
         if r.get('verdict') == 'refused' and not r.get('reason'):
             probs.append(f'{d}: refused without a reason')
-        stokes = ('I', 'V') if r.get('v_products') == 'admitted' else ('I',)
+        stokes = ('I', 'V') if VS.is_admitted(r.get('v_products')) else ('I',)
         prods = [os.path.join(cell, 'subtracted', f'{d}_{st}_{k}_{sc}.fits') for st in stokes for k in ('epoch', 'sub', 'clean')]
         if r.get('verdict') == 'admitted':
             admitted.add(d)
@@ -244,6 +260,9 @@ def admissions_record(path, **ctx):
                 h = fits.getheader(p)
                 if h.get('ADMITTED') is not True or not str(r.get('reference_constdig', '')).startswith(str(h.get('ADMITREF', '#'))):
                     probs.append(f'{d}: {os.path.basename(p)} lacks ADMITTED / ADMITREF {r.get("reference_constdig")}')
+                if '_V_' in os.path.basename(p) and '_epoch_' not in os.path.basename(p) and (
+                        h.get(VS.VCOADD) != (VS.NONE if VS.is_bare(r.get('v_products')) else None)):
+                    probs.append(f'{d}: {os.path.basename(p)}: {VS.VCOADD} {h.get(VS.VCOADD)!r}, the row says {r.get("v_products")!r}')
         elif any(os.path.exists(os.path.join(cell, 'subtracted', f'{d}_{st}_{k}_{sc}.fits'))
                  for st in ('I', 'V') for k in ('epoch', 'sub', 'clean')):
             probs.append(f'{d}: refused but has products in subtracted/')

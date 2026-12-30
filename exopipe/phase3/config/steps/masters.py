@@ -389,6 +389,9 @@ class masters_admit(_Section):
                                               # 'admitted, rebuild pending' and the deep search accepts it, judged against the cell's own
                                               # nights; 'absent' (production): it is a night absent from the co-add record - a membership
                                               # violation, refused by the search's input-provenance gate E15. One value for every step
+    V_OTHER_STATE = 'none'                    # the Stokes V of a night calibrated otherwise than the installed V co-adds (core/v_state.py),
+                                              # one-hour and 10-minute: 'none' (ruled): searched with NOTHING subtracted, until co-adds of
+                                              # its own calibration are installed; 'wait': not searched before then (2026-12-28 to 12-30)
     # the nights and the origin of the provisional masters of the 456 cells installed on 2026-12-22 (two rows per cell: Stokes I
     # and V; sha256, NCOADD, nights, sha1 of the stage-2 records, how the file was made, the evidence), pinned by sha1: what
     # `masters --tier deep --stages provisional-identity` writes <cell>/coadd_provisional/PROVENANCE.json from
@@ -396,7 +399,8 @@ class masters_admit(_Section):
     PROVISIONAL_EVIDENCE_SHA1 = '56c87504b444f720478aa53813afbad424f4abb4'
     PROTECTED_KEYS = ('PROVISIONAL_EVIDENCE', 'PROVISIONAL_EVIDENCE_SHA1')
     RULED = {'ADMITTED_NIGHTS': 'R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',
-             'DC2_MEDIAN_WITHOUT_RECORD': 'R-REFACTOR-20261016-DC2-MEDIAN-1'}
+             'DC2_MEDIAN_WITHOUT_RECORD': 'R-REFACTOR-20261016-DC2-MEDIAN-1',
+             'V_OTHER_STATE': 'RULE-20261230-GREGG-NO-SUBTRACTION-OF-THE-EXISTING-STOKES-V-COADDS-FROM-V2-NIGHTS'}
 
 
 class masters_sources(_Section):

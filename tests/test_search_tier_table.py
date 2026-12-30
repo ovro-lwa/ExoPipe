@@ -103,8 +103,8 @@ class _Adm:
         return ADS.values(adm, col)
 
 
-def run_gate(code, rows, refdir, lst='05h', scope='78MHz', ratio=2.0, adm=None, dates=None, attempt='20300101T000000'):
-    """Execute a gate block on residuals_provisional ``rows``: ({(date, Stokes): (rms, thr)}, refusal rows written, printed)."""
+def run_gate(code, rows, refdir, lst='05h', scope='78MHz', ratio=2.0, adm=None, dates=None, attempt='20300101T000000', bare=()):
+    """Execute a gate block on residuals_provisional ``rows`` (``bare``: the nights whose V image has nothing subtracted): ({(date, Stokes): (rms, thr)}, refusal rows written, printed)."""
     os.makedirs(refdir, exist_ok=True)
     p = os.path.join(refdir, f'{lst}_{scope}_searchtier_excluded.csv')
     if os.path.exists(p):
@@ -114,7 +114,7 @@ def run_gate(code, rows, refdir, lst='05h', scope='78MHz', ratio=2.0, adm=None, 
               dates=sorted(dates if dates is not None else {r['date'] for r in rows if r.get('date')}), _refdir=refdir,
               _attempt=attempt, _ADS=_Adm, _adm=adm or {}, _unm_tier=set(), print=lambda *a, **k: said.append(' '.join(map(str, a))),
               _enough=lambda n, need, what, count=True, perhour=False: n >= need, _ph=False, _ph10=False, SEARCH_TIER_RATIO=ratio, SEARCH_TIER_SIGMA=5.0,
-              SEARCH_TIER_MIN=5)
+              SEARCH_TIER_MIN=5, ebase=refdir, _bare_v=lambda _b, _s, ds, searched=True: set(bare) & set(ds))
     exec(code, ns)
     tier = {(d, st): (r, thr) for d, st, r, thr in ns['_tier']}
     return tier, (open(p).read().splitlines() if os.path.exists(p) else []), said
@@ -171,6 +171,13 @@ def test_gate_synthetic():
     check('gate (D-ADMIT): an admitted night is tested against the cell\'s threshold, never part of it (I 300 > 200 refused, '
           'V 60 searched; the thresholds unchanged)', ta.get(('2025-03-01', 'I')) == (300.0, 200.0)
           and ('2025-03-01', 'V') not in ta and {k: v for k, v in ta.items() if k[0] != '2025-03-01'} == tier, ta)
+    adm['2025-03-01']['stage2_v_rms_mjy'] = '999'                              # above the V threshold: refused when judged
+    tj, tb = [run_gate(br, rows, os.path.join(T, 'gate_bare'), adm=adm, dates=[r['date'] for r in rows] + ['2025-03-01'],
+                           bare=b)[::2] for b in ((), ('2025-03-01',))]
+    check('gate (core/v_state.py): an admitted night from whose Stokes V nothing was subtracted is not judged in V, is judged in I, '
+          'the log says so, the other nights as before (positive control: the same night is refused in V without the card)',
+          ('2025-03-01', 'V') in tj[0] and tb[0] == ta and any('searched with nothing subtracted' in x and '2025-03-01' in x for x in tb[1])
+          and not any('searched with nothing subtracted' in x for x in tj[1]), (tj, tb))
     t25, w25, s25 = run_gate(br, rows, os.path.join(T, 'gate_25'), ratio=2.5)
     check('gate: another ratio is the rule\'s value everywhere (2.5: threshold 250 in I, rule ratio2.5xmedian, the message)',
           set(t25) == {('2025-02-03', 'V')} and all(x.split(',')[6] == 'ratio2.5xmedian' for x in w25)
