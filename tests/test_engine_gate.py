@@ -389,9 +389,25 @@ def test_a_constant_sky_above_the_starting_map_takes_out_the_images_with_large_s
 
 
 @pytest.mark.parametrize('change', [lambda r: r.pop('prior_fit'), lambda r: r['prior'].pop('mean_K')])
-def test_a_fit_that_is_not_recorded_refuses_the_band_hour(bench, change):
+def test_a_fit_that_is_not_recorded_takes_out_the_images_with_large_scales(bench, change):
     summary(bench, lambda d: change(d['recipe']))
-    assert bench.gate() == REFUSED and 'the fit of the starting map is not recorded' in bench.archive('REFUSED.json')['reason']
+    assert bench.gate() == 0 and gone(bench, EG.UNTAPERED + EG.DIFFUSE)
+    assert all('the fit of the starting map is not recorded' in why for why in bench.archive('COMPLETED.json')['gate_refused'].values())
+
+
+def test_a_wrong_card_on_an_image_that_goes_anyway_is_no_problem_of_the_band_hour(bench, monkeypatch):
+    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', {SB: 7})
+    without_closest_pairs(bench, EG.UNTAPERED)                               # the diffuse images lack the card
+    fits.setval(bench.there(f'I/deep/{SB}-I-Deep-Diffuse-Robust-0.75-image*'), 'CLDIVERG', value=True)
+    fits.setval(bench.there(f'I/deep/{SB}-I-Deep-Diffuse-Robust-0-image*'), 'NSNAP', value=3)
+    assert bench.gate() == 0 and gone(bench, EG.DIFFUSE)
+
+
+def test_a_blank_image_of_a_diverged_clean_goes_alone(bench):
+    path = bench.there(f'I/deep/{SB}-I-Deep-Diffuse-Robust-0-image*')
+    with fits.open(path, mode='update') as h:
+        h[0].data[...], h[0].header['CLDIVERG'] = np.nan, True
+    assert bench.gate() == 0 and gone(bench, ['I-Deep-Diffuse-Robust-0'])
 
 
 def test_without_an_image_with_large_scales_no_fit_is_expected(bench):

@@ -114,6 +114,7 @@ class Problems:
     recipe that are refused alone ({product: why}). recipe: was the hour imaged with it?"""
     def __init__(self):
         self.files, self.records, self.products, self.recipe = [], [], {}, False
+        self.images = []                                 # (product, what is wrong with it): no problem once the product is refused itself
 
     def diverged(self, product, why, kind=None):
         """Refuses a product of the recipe with those made from its model; for any other image a problem of the band-hour, of this kind"""
@@ -125,12 +126,13 @@ class Problems:
 
     def refuse(self):
         """The refusal of all of them together, and its kind; None when there is none."""
-        found = self.records + self.files
+        records = self.records + [why for product, why in self.images if product not in self.products]
+        found = records + self.files
         for p in found:
             logger.error(p)
         more = f'; and {len(found) - MOST_NAMED} more, in the log' if len(found) > MOST_NAMED else ''
         return found and (SubbandRefusal(f'{len(found)} problems: ' + '; '.join(found[:MOST_NAMED]) + more, step=STEP),
-                          'gate' if self.records else 'error')
+                          'gate' if records else 'error')
 
 
 def some(things, n=3):
@@ -201,12 +203,12 @@ def check_image(path, sb):
     npix += npix % 2                                     # the imagers make an odd size even
     if data.shape != (npix, npix) or not np.isclose(header.get('CDELT2', 0), scale, rtol=1e-6, atol=0):
         why = f"grid {data.shape} at {header.get('CDELT2')} deg, not {npix} pixels at {scale} deg"
+    elif header.get('CLDIVERG'):                         # first: what a diverged CLEAN leaves may be blank
+        why = DIVERGED
     elif not np.isfinite(data).any():
         why = 'all blank'
     elif not np.nan_to_num(data).any() and '-model' not in os.path.basename(path):
         why = 'all zero'
-    elif header.get('CLDIVERG'):
-        why = DIVERGED
     return why, header.get('DATE-OBS'), header.get('NSNAP'), header.get('VANTOUT', '')
 
 
@@ -306,7 +308,7 @@ def check_large_scale(recipe, hour, problems):
         for name in UNTAPERED if tag in UNTAPERED else DIFFUSE:                           # they share the model
             path = hour.get(f'{name}-image')
             if path and not large_scale_step.without(path):
-                problems.records.append(f'{name}: made without its large-scale step, and no card {large_scale_step.CARD} = F says so')
+                problems.images.append((name, f'{name}: made without its large-scale step, and no card {large_scale_step.CARD} = F says so'))
     return left_out
 
 
@@ -320,23 +322,27 @@ def check_closest_pairs(subband, recipe, hour, problems):
             want = engine_settings.RECIPE_MIN_BASELINE_M.get(subband) if recipe and key[:-6] in UNTAPERED + DIFFUSE else None
             got = fits.getheader(path, memmap=False).get('BLMIN')
             if got != want:
-                problems.records.append(f'{key[:-6]}: baselines shorter than {got} m were left out (card BLMIN), not shorter than {want} m')
+                problems.images.append((key[:-6], f'{key[:-6]}: baselines shorter than {got} m were left out (card BLMIN), not shorter than {want} m'))
 
 
 def check_starting_map(recipe, problems):
     """The fit of the recipe's starting map to the hour: its scale times the map plus a constant sky. A constant larger than the scaled
-    map's own mean brightness is a broken fit: the hour gets no untapered or diffuse image. (The 40 fits recorded until 2026-12-30, LST
-    04h, lie between -50 and +34 %; the images' zero level is not measured, so the constant itself is no fault.)"""
+    map's own mean brightness is a broken fit, and so is one that the imager did not record: the hour gets no untapered or diffuse image.
+    (The 40 fits recorded until 2026-12-30, LST 04h, lie between -50 and +34 %; the images' zero level is not measured, so the constant
+    itself is no fault, and a wrong one within the limit is not seen here.)"""
     made = [p for p in UNTAPERED + DIFFUSE if p in (recipe.get('products') or {})]
     if not made:
         return
     fit = recipe.get('prior_fit') or {}
     constant, scale, mean = numbers = fit.get('constant_K'), fit.get('scale'), (recipe.get('prior') or {}).get('mean_K')
     if not all(isinstance(x, (int, float)) for x in numbers):
-        problems.records.append(f'the fit of the starting map is not recorded: constant {constant} K, scale {scale}, mean of the map {mean} K')
-    elif not abs(constant) <= scale * mean:
-        for p in made:
-            problems.diverged(p, f'the fit of the starting map added a constant sky of {constant:.0f} K, more than the scaled map itself has ({scale * mean:.0f} K)')
+        why = f'the fit of the starting map is not recorded: constant {constant} K, scale {scale}, mean of the map {mean} K'
+    elif abs(constant) <= scale * mean:
+        return
+    else:
+        why = f'the fit of the starting map added a constant sky of {constant:.0f} K, more than the scaled map itself has ({scale * mean:.0f} K)'
+    for p in made:
+        problems.diverged(p, why)
 
 
 def large_scale_record(recipe):
@@ -413,7 +419,8 @@ def check_counts(plan, prov, folder, imaged, in_header, problems):
                             ('hour.n_skipped_inputs', hour.get('n_skipped_inputs'), len(skipped))] + \
                            [(f'NSNAP of {k}', v, n - (out_of_hour or 0)) for k, v in in_header.items()]:
         if got != want:
-            problems.records.append(f'the engine counts {got} ({what}), its files and the plan give {want} of {len(planned)} planned sets')
+            product = re.sub('^NSNAP of |-(dirty|image|model|psf|residual)$', '', what)
+            problems.images.append((product, f'the engine counts {got} ({what}), its files and the plan give {want} of {len(planned)} planned sets'))
     if out_of_hour is None:
         problems.records.append('no count of the sets left out of the hour images (hour.qa.excluded_from_hour)')
     least = plan['sets']['expected'] * (1 - engine_settings.MAX_MISSING_FRACTION)

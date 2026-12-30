@@ -265,6 +265,8 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
     # replaces its own PYTHONPATH with this one, so that the safe copies (engine_env) are named here again.
     p['hour_imaging'].setdefault('env', {}).update(CUPY_CACHE_DIR=os.path.join(os.path.dirname(work), 'cupy_cache'),        # stays
                                                    PYTHONPATH=os.pathsep.join([SAFE_COPIES, os.path.join(ttcalx, IMAGER_SRC)]))
+    for env in (p['hour_imaging']['env'], p['imaging'].get('gpu_env') or {}):
+        env.pop('TTCALX_NUFFT_EXACT', None)                      # stays off; the provenance does not hold the hour imager's environment
     p['hour_imaging'].update(timeout_seconds=es.HOUR_TIMEOUT_S, qa_max_over_median=es.MAX_NOISE_OVER_MEDIAN)
     meters = es.RECIPE_MIN_BASELINE_M.get(plan['subband'])
     closest = ['--recipe-min-baseline', f'{meters:g}'] if meters else []

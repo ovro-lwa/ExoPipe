@@ -204,6 +204,7 @@ def test_the_configuration_is_the_plan_s(bench):
     assert total == ES.TIMEOUT_S and 3600 <= hour <= total - 1800 - 300         # the engine refuses a longer hour (config.py: v3.hour_source=memory)
     assert p['hour_imaging'] == {'qa_max_over_median': 1.25, 'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache',            # no starting map: no recipe
                                                              'PYTHONPATH': f'{EN.HERE}/engine_sitecustomize:/ttcalx/python/ttcalx_imager/src'}}
+    assert p['imaging']['gpu_env'] == {}                              # the template switches repeatable gridding on, here and for the hour
     s = yaml.safe_load(open(f'{folder}/subbands.yaml'))                # v2's grid for every subband, not the template's (it had 13 MHz at 0.037 deg)
     assert {f'{b}MHz': (s['tiers'][t]['pixels'], s['tiers'][t]['scale']) for b, t in s['bands'].items()} == EN.GRID
     assert len(EN.GRID) == 16 and EN.GRID['13MHz'] == EN.GRID['18MHz'] == (1507, 0.0767)
@@ -272,7 +273,7 @@ def test_the_turned_antennas_reach_the_configuration(bench):
         bench.change_plan(lambda p: p['stokes_v_without'].update(correlator_numbers=numbers))
         folder = os.path.join(bench.tmp, f'conf{len(numbers)}')
         EN.write_config(EN.night_plan.load_plan(bench.night(), SB), template, folder, '/o', '/w/a', '/s/a', 1, '/ttcalx')
-        assert yaml.safe_load(open(f'{folder}/pipeline.yaml'))['imaging'] == ({'v_exclude_antennas': numbers} if numbers else {})
+        assert yaml.safe_load(open(f'{folder}/pipeline.yaml'))['imaging'].get('v_exclude_antennas', []) == numbers
 
 
 def test_an_archived_night_s_flags_reach_the_configuration(bench):
