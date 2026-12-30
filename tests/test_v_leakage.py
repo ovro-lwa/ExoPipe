@@ -80,11 +80,11 @@ def left(folder, place, cat='deep'):
 
 
 def run(folder, path, night_constant=False):
-    V.TABLE, V.NIGHT_CONSTANT = path, night_constant
+    before, V.TABLE, V.NIGHT_CONSTANT = (V.TABLE, V.NIGHT_CONSTANT), path, night_constant
     try:
         return V.correct_hour(folder, [SB], LOG, max_workers=1)
     finally:
-        V.TABLE, V.NIGHT_CONSTANT = None, False
+        V.TABLE, V.NIGHT_CONSTANT = before
 
 
 def refused(words, f, *a, **k):
@@ -100,8 +100,16 @@ def test_off_touches_nothing():
     with tempfile.TemporaryDirectory() as d:
         night(d)
         before = {p: open(p, 'rb').read() for pair in V.images(os.path.join(d, SB)) for p in pair}
-        assert V.TABLE is None and V.NIGHT_CONSTANT is False and V.correct_hour(d, [SB], LOG) == {}
+        assert run(d, None) == {}
         assert all(open(p, 'rb').read() == b for p, b in before.items()) and not os.path.exists(os.path.join(d, SB, 'V', f'{SB}-V-leakage.json'))
+
+
+def test_on_in_production_with_the_final_table():
+    from exopipe.phase2 import phase2_controller as P
+    rows, version = V.read_table(V.TABLE)
+    assert V.NIGHT_CONSTANT is True and version == 'night-v5-20261230', version
+    bands = [b for b in P.SUBBANDS if b != '13MHz'] if hasattr(P, 'SUBBANDS') else [f'{b}MHz' for b in (18, 23, 27, 32, 36, 41, 46, 50, 55, 59, 64, 69, 73, 78, 82)]
+    assert set(rows) == {(b, t) for b in bands for t in ('fixed', 'corrected')}, sorted(rows)
 
 
 def test_constant_of_the_table():
@@ -154,11 +162,16 @@ def test_nothing_is_taken_out_twice():
 def test_refusals():
     with tempfile.TemporaryDirectory() as d:
         night(d, LEAKCOR=True)
-        refused('no constant in the table', run, d, table(d))
         refused('no row for images', run, d, table(d, rows=(('fixed', MAP),)))
     with tempfile.TemporaryDirectory() as d:
         night(d, n_sources=20)
         assert run(d, table(d), night_constant=True)[SB]['c_from'] == 'table', 'too few sources: the constant of the table'
+    with tempfile.TemporaryDirectory() as d:                            # none in the table either: 0, and the map is still taken out
+        place = night(d, n_sources=20, coef=BEAM_ONLY, c=0.0, LEAKCOR=True)
+        r = run(d, table(d), night_constant=True)[SB]
+        h = fits.getheader(V.images(os.path.join(d, SB))[0][0])
+        assert r['c'] == 0.0 and r['c_err'] is None and 'too few' in r['c_from'] and left(d, place) < 0.0025, r
+        assert h['LEAKC'] == 0.0 and h['LEAKN'] == r['n_sources'] < V.MIN_SOURCES and 'LEAKCERR' not in h
     with tempfile.TemporaryDirectory() as d:
         night(d, i_cards={'LEAKCOR': True})
         refused('different calibration tables', run, d, table(d))

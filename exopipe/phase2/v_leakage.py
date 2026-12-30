@@ -1,14 +1,14 @@
-"""Stokes I to V leakage of a night's own images (Phase 2, before the primary-beam correction and the hourly dewarp). OFF: does
-nothing until TABLE names a table.
+"""Stokes I to V leakage of a night's own images (Phase 2, before the primary-beam correction and the hourly dewarp).
 
 Every one-hour and 10-minute Stokes V image of the working folder becomes V - (L + c) x I, with I the Stokes I image of the same
 time and weighting:
 - L, the map of the table (l, m = direction cosines from the field center). A subband has one row for images whose calibration
   took out no leakage (tables 'fixed') and one for images whose visibilities were corrected (header card LEAKCOR = T, tables
   'corrected': only what the calibration cannot take out, the beam's own leakage). So nothing is taken out twice.
-- c, one constant of the subband: the table's, or with NIGHT_CONSTANT the night's own, the robust mean of V/I - L over the bright
-  sources of the night's one-hour image. The constant comes mostly from the subtraction of the bright sources and changes from night
-  to night. With fewer than MIN_SOURCES sources the table's is taken; a row without one refuses then.
+- c, one constant of the subband: with NIGHT_CONSTANT the night's own, the robust mean of V/I - L over the bright sources of the
+  night's one-hour image, else the table's. It comes mostly from the subtraction of the bright sources and changes from night to
+  night. With fewer than MIN_SOURCES sources (noisy hours at 18 and 23 MHz) the table's is taken, and 0 when the row has none:
+  c x I, below 1% of I, is then under the noise of V at all but these few sources. Card LEAKN tells.
 Valid for the light of sources, not for the far sidelobes of a source whose V was not CLEANed.
 
 What was taken out is on the images (cards LEAKVER, LEAKC, LEAKCERR, LEAKN) and in <subband>/V/<subband>-V-leakage.json, whose
@@ -23,8 +23,8 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from astropy.io import fits
 
-TABLE = os.environ.get('EXOPIPE_V_LEAKAGE_TABLE') or None      # None: the step is off
-NIGHT_CONSTANT = False                  # Gregg decides (2026-12-29: open)
+TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'leakage', 'v_leakage_night_v5_20261230.csv')    # None: the step is off
+NIGHT_CONSTANT = True                   # each night its own constant (Gregg 2026-12-30)
 MIN_SOURCES = 30
 MAX_ERROR = 0.02                        # a source counts when the noise of V is below this fraction of its Stokes I
 MIN_ELEVATION_DEG = 30.0
@@ -155,7 +155,7 @@ def correct_subband(sb_dir, subband, table, version, night_constant):
                 if n >= MIN_SOURCES:
                     (c, err), origin = robust_mean(r - ell[ys, xs], e), 'night'
             if c is None:
-                raise LeakageRefused(f'{subband}: no constant in the table and {n} sources to measure it')
+                c, origin = 0.0, 'night: too few sources'
         if grid != first:
             raise LeakageRefused(f'{os.path.basename(vp)}: not on the grid of the one-hour image')
         vh[CARD] = (version[:60], 'I to V leakage taken out, V - (L + c) x I')
