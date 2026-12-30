@@ -56,10 +56,13 @@ SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
 # that is not named uses every pair. Tapered images and Stokes V always have all pairs.
 # Ruling R-GREGG-20261230-SEVEN-METER-PAIR-LIMIT-46-TO-82-MHZ-APPROVED.
 RECIPE_MIN_BASELINE_M = {'46MHz': 7, '50MHz': 7, '55MHz': 7, '59MHz': 7, '64MHz': 7, '69MHz': 7, '73MHz': 7, '78MHz': 7, '82MHz': 7}
-# {subband: degrees}: the largest structure that the recipe's untapered and diffuse images show as the hour's data measured it; larger
-# structure is that of the starting map. The gate writes it on these images (card MEASSCL, common/measured_scale.py) and refuses a
-# subband that is not named. None: no card (the sizes are being measured).
-MEASURED_SCALE_DEG = None
+# {subband: degrees}: the size (full width at half maximum) of a smooth structure of which one hour's own data measure 80 percent in the
+# recipe's untapered and diffuse images; of a larger one more comes from the starting map. 30 is the largest size tested. Injected into
+# the visibilities of LST 04h 2026-12-30 at 23, 46, 64 and 73 MHz, calculated for all (exopipe_ops/imaging_paper_20261230/
+# review_answers/measured_scale/measured_scale_by_subband.csv), untapered Robust -0.75, with the limit of RECIPE_MIN_BASELINE_M; measure
+# again if that changes. The gate writes it on these images (card MEASSCL, common/measured_scale.py). None: no card.
+MEASURED_SCALE_DEG = {'18MHz': 30, '23MHz': 30, '27MHz': 30, '32MHz': 23, '36MHz': 20, '41MHz': 26, '46MHz': 11, '50MHz': 10, '55MHz': 9,
+                      '59MHz': 10, '64MHz': 14, '69MHz': 10, '73MHz': 7, '78MHz': 7, '82MHz': 6}
 
 # The X-Y phase and leakage tables that a calibration record of format 2 names (one pair per bandpass table, from a measured
 # curve). True only when the pinned engine applies cal.leakage and Gregg has signed off the calibration; until then every plan
