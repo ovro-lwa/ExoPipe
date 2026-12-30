@@ -9,8 +9,9 @@ not have the card.
 from astropy.io import fits
 
 CARD = 'LSUSED'
-# Cards of one image, which a co-add or a stack does not take from its template: of the step, and of a CLEAN that was made again
-CARDS = (CARD, 'LSEXCESS', 'LSCALLS') + ('CLMGAIN', 'CLSTOP', 'CLPOSPSF', 'CLDIVERG')
+# Cards of one image, which a co-add or a stack does not take from its template: of the step, of a CLEAN that was made again, and the
+# number of antenna pairs left out
+CARDS = (CARD, 'LSEXCESS', 'LSCALLS') + ('CLMGAIN', 'CLSTOP', 'CLPOSPSF', 'CLDIVERG') + ('BLMINN',)
 
 
 def without(path):

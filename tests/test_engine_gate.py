@@ -332,6 +332,29 @@ def test_an_image_without_the_step_says_so_on_its_card(bench):
     assert 'I-Deep-Diffuse-Robust+0.75: made without its large-scale step, and no card LSUSED = F says so' in r and 'Robust-0:' not in r
 
 
+def without_closest_pairs(bench, names, meters=7.0):
+    for name in names:
+        fits.setval(bench.there(f'I/deep/{SB}-{glob.escape(name)}-image*'), 'BLMIN', value=meters)
+
+
+def test_images_without_the_closest_antenna_pairs_pass_when_the_setting_says_so(bench, monkeypatch):
+    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', 7)
+    without_closest_pairs(bench, EG.UNTAPERED + EG.DIFFUSE)
+    assert bench.gate() == 0
+
+
+@pytest.mark.parametrize('setting, cards, says', [
+    (7, ['I-Deep-NoTaper-Robust-0', 'I-Deep-NoTaper-Robust-0.75', 'I-Deep-Diffuse-Robust-0', 'I-Deep-Diffuse-Robust-0.75'],
+     'I-Deep-Diffuse-Robust+0.75: antenna pairs closer than None m were left out (card BLMIN), not closer than 7 m'),
+    (7, 'all and I-Deep-Taper-Robust-0', 'I-Deep-Taper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
+    (0, ['I-Deep-NoTaper-Robust-0'], 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
+    (6, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than 6 m')])
+def test_the_card_of_the_closest_antenna_pairs_must_agree_with_the_setting(bench, monkeypatch, setting, cards, says):
+    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', setting)
+    without_closest_pairs(bench, cards if isinstance(cards, list) else EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0'])
+    assert bench.gate() == REFUSED and says in bench.archive('REFUSED.json')['reason']
+
+
 @pytest.mark.parametrize('name', ['I/deep/*NoTaper-Robust-0.75-model*', 'I/10min/*-residual.fits', 'I/deep/*Diffuse-Robust-0-image*'])
 def test_the_card_of_a_diverged_clean_refuses(bench, name):
     fits.setval(bench.there(name), 'CLDIVERG', value=True)
