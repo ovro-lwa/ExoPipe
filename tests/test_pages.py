@@ -310,11 +310,10 @@ def test_deep_chain_cli():
     rc, o = cli(out, '--stages', 'build', '--sets', 'V_wb', '--full')
     assert rc == 0, o
     assert rec(out, 'T1:build:V_wb')['meta']['rendered'] == 3
-    # --epochs (per hour): accepted, the epoch's panels counted
+    # --epochs (an added night) is the overlay's (tests/test_deep_added_nights.py): it narrows no stage of the run's own pages
     rc, o = cli(out, '--stages', 'build', '--sets', 'V_wb', '--epochs', '07h_2025-10-20', '--fresh')
-    assert rc == 0, o
-    assert rec(out, 'T1:build:V_wb')['meta']['epoch_panels'] == 1
-    print('PASS deep chain through the CLI (tess, input, build, merge; incremental 0 / 1 / full / resume / epochs; env scrub)')
+    assert rc == 2 and 'do not give --stages, --sets' in o, o
+    print('PASS deep chain through the CLI (tess, input, build, merge; incremental 0 / 1 / full / resume; env scrub)')
     return out
 
 

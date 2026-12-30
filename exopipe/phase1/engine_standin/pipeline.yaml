@@ -23,6 +23,6 @@ peel: {maxiter: 0, residual_guard: false, guard_uvmask: false, ground_term_store
 peel_overrides:
   18: {maxiter: 0, residual_guard: false, guard_uvmask: false}
 imaging: {v_exclude_antennas: [0]}
-hour_imaging: {extra_args: [--recipe-prior, template]}
+hour_imaging: {extra_args: [--recipe-prior, template], timeout_seconds: 0}
 env: {ttcalx: template}
 v3: {zest_persistent: true, prefetch: true, retry_on_checkpoint_node: true, checkpoint: none, hour_v_own_mean: true, untar_to: template, spill_dirs: [template]}

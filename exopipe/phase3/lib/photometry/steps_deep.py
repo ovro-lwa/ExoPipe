@@ -697,7 +697,7 @@ def measure_call(args):
     floor, how = m.MIN_ELEVATION_DEG['deep'], m.ELEVATION_FUNCTION['deep']
     if how == 'exact-altaz':
         return 'measure_deep_elevation', [K.engine('measure_deep'), repr(float(floor['I'])), repr(float(floor['V'])),
-                                          K.cfg().catalog_conform.SUN_HOUR_PARTLY_OUTSIDE] + list(args)
+                                          K.cfg().catalog_conform.SUN_PARTLY_OUTSIDE] + list(args)
     if how != 'formula' or floor != ENGINE_FLOOR_DEG:
         raise Refusal('M-ELEVATION: photometry_measure.ELEVATION_FUNCTION[deep] = %r with MIN_ELEVATION_DEG[deep] = %r: '
                       "'exact-altaz' with any limits, or 'formula' with the engine's own %r" % (how, floor, ENGINE_FLOOR_DEG))

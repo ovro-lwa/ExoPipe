@@ -1861,6 +1861,8 @@ def test_the_grouping_takes_a_partition_and_keeps_the_served_ids():
         regroup(cid('high', H1, x), *cut.assign[cid('set', H1, x)][:2])
     if cut.approved is not None:                             # with the same-window step: each identity its own approved-level group
         cut.approved = {c: G._seq_of(a[0]) for c, a in cut.assign.items()}
+    if cut.same_window is not None:                          # with the last step: the same groups before it
+        cut.same_window = dict(cut.approved)
     before = copy.deepcopy(served.__dict__)
     r = G.group_catalog(det, '10min', 'I', state=served, run_label='audit', mode='audit', partition=cut)
     assert served.__dict__ == before                         # the state handed over is not changed

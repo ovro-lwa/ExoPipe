@@ -127,8 +127,7 @@ class catalog_conform(_Section):
     PROTECTED_KEYS = ('SIZE_REMOVE_BEAMS', 'SIZE_FLAG_BEAMS', 'SIZE_SNR', 'NOMINAL_BEAM_ARCSEC', 'AXIS_REMOVE', 'AXIS_FLAG',
                       'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
                       'DEEP_TABLE_CLAMP_MIN_DEG',   # read by the search's engine child and by the check: one value
-                      'TWILIGHT_RISING_DEG', 'TWILIGHT_SETTING_DEG', 'SUN_HOUR_PARTLY_OUTSIDE',   # the same, and by the Masters
-                                                                                                  # and the photometry
+                      'TWILIGHT_RISING_DEG', 'TWILIGHT_SETTING_DEG', 'SUN_PARTLY_OUTSIDE',   # the same, and by the photometry
                       'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES')   # Gregg's go per entry: only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
     SIZE_REMOVE_BEAMS = 2.5                               # beams (nominal band beam), above SIZE_SNR; ops/p3s2_conform.py:22 [lit] (Gregg 2026-09-04 ~20:00 UT)
@@ -264,10 +263,10 @@ class catalog_conform(_Section):
                                                           # outside them earlier leaves the catalog). Until then twilight was refused
                                                           # only in a band the solar audit quarantines (ops/p3s2_conform.py:346, and
                                                           # still its words); exopipe/common/sun_limits.py for every phase and tier
-    SUN_HOUR_PARTLY_OUTSIDE = 'refuse'                    # a one-hour image of which only a part lies outside these limits: 'refuse' or
-                                                          # 'admit'. OPEN with Gregg; 'refuse' is the recommendation. RULED gets his
-                                                          # ruling: until then no switch of the served run lets a detection go for this
-                                                          # reason (served_removals.RULES)
+    SUN_PARTLY_OUTSIDE = 'admit'                          # an image of which only a part lies outside these limits, 'refuse' or 'admit': it
+                                                          # stays (Gregg 2026-12-30: "If they are already there,  then don't bother.").
+                                                          # Only images that exist can be so: Phase 1 and the 10-minute stacks take no
+                                                          # 10-second image outside. No co-add takes such a night (admit.sun_refusal)
     PULSAR_ASSOC_K = 3.034                                # deep pulsar groups (sub-LST: k_pair at 99 per cent); ops/p3s2_conform.py:437 (R-ASSOCIATION-RADIUS-QUADRATURE)
     PULSAR_PRECUT_DEG = 1.5                               # deg pre-selection around each pulsar; ops/p3s2_conform.py:400
     PULSAR_STAT_COEFF = 0.42                              # x beam / max(|SNR|, PULSAR_SNR_FLOOR); ops/p3s2_conform.py:373 (Gregg 2026-09-28)
@@ -327,6 +326,7 @@ class catalog_conform(_Section):
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',
              'TWILIGHT_RISING_DEG': _SUN_LIMITS_20261227, 'TWILIGHT_SETTING_DEG': _SUN_LIMITS_20261227,
+             'SUN_PARTLY_OUTSIDE': 'R-GREGG-20261230-EXISTING-IMAGES-PARTLY-OUTSIDE-THE-SUN-LIMITS-STAY',
              'DAYTIME_SAMPLES': 'R-DAYTIME-GATE-DEEP-CONFORM', 'READMIT_V110_MARGINAL': 'R-V110-MARGINAL-RETAIN-AND-LABEL',
              'PULSAR_ASSOC_K': 'R-ASSOCIATION-RADIUS-QUADRATURE', 'TABLE_XM_EXEMPT': 'R-TABLE-EXEMPTION-PULSARS-ONLY',
              'DEEP_ELEV_EPOCH': ('R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',   # B-02 (a); the convention
@@ -1122,6 +1122,12 @@ class catalog_grouping(_Section):
                                                           # image more than half a beam apart (lib/catalog/grouping.py, THE SAME-WINDOW
                                                           # STEP). A change needs a regroup: an incremental run REFUSES a state made with
                                                           # another setting
+    SAME_WINDOW_LAST_BEAMS = 1.0                          # where the same-window step runs, two of its groups that hold (Gregg 2026-12-30)
+                                                          # one window also join when the smaller group's detections in the windows both
+                                                          # hold fit the larger group (P_MULTIPLES, U_CAP) and the groups' average positions
+                                                          # are at most this many beams (FWHM, of the smaller group) apart (lib/catalog/
+                                                          # grouping.py, THE LAST STEP); None = the step does not run. A change needs a
+                                                          # regroup, as above
     P_MULTIPLES = {('10min', 'I'): 0.85, ('10min', 'V'): 0.85, ('deep', 'I'): 0.85,
                    ('deep', 'V'): None}                   # merge-only multiples level per (tier, Stokes); None = identity level only
                                                           # (deep V until the 3+ group acceptance is calibrated on scrambled skies); B:619
@@ -1132,6 +1138,43 @@ class catalog_grouping(_Section):
                                                           # "multi-epoch just means multiple detections along the time axis - adjacent LST
                                                           # blocks or different nights and everything in between"). The bands of one cell are
                                                           # one image each of the same hour: they never count twice
+    # ---- the known sources: a content test of the group stage (lib/catalog/known_source_windows.py; Gregg 2026-12-26: "Can't you use
+    #      the known sources to get this right?"): in one window, all detections within KNOWN_SOURCE_ERRORS of a listed position
+    #      are in one group. Read by the group stage only
+    KNOWN_SOURCES = (                                     # (name, right ascension, declination in deg J2000, where the position is from)
+        ('J0409+4640', 62.49690528, 46.67334974, 'clv15/LPTs.csv'),                        # long-period transient
+        ('J2303+6523', 345.862083, 65.383111, 'radio position given by Gregg, fix ledger 2026-11-19'),   # long-period transient
+        ('J0034-0534', 8.590976, -5.576867, 'ATNF'),      # ATNF: clv15/pulsars_atnf.csv, the pulsar catalog's current positions
+        ('J0205+6449', 31.408010, 64.828148, 'ATNF'),
+        ('J0218+4232', 34.526494, 42.538160, 'ATNF'),
+        ('J0814+7429', 123.747917, 74.484917, 'ATNF'),
+        ('J0953+0755', 148.288790, 7.926597, 'ATNF'),
+        ('J1810+1744', 272.655353, 17.743717, 'ATNF'),
+        ('J1816+4510', 274.149726, 45.176073, 'ATNF'),
+        ('J1921+2153', 290.436729, 21.883958, 'ATNF'),
+        ('J1939+2134', 294.910666, 21.583090, 'ATNF'),
+        ('J1959+2048', 299.903208, 20.804201, 'ATNF'),
+        ('J2215+5135', 333.886202, 51.593428, 'ATNF'),
+        ('J1904-0707', 286.20023, -7.1293, 'clv15/LPTs.csv'),                                # long-period transient
+        ('J0832+2919', 128.06998, 29.32065, 'own mean position, deep V'),        # sources Gregg labeled "real": the mean of
+        ('J2332+1952', 352.96319, 19.93574, 'own mean position, 10-minute V'))   # their own detections, 2026-12-26
+    KNOWN_SOURCE_NEIGHBORS = {                            # deg J2000: every source of the LST-hour Master catalogs with a peak of at least
+                                                          # 4 Jy/beam at 41 and 46 MHz (median over the LST hours that show it) that lies
+                                                          # 10 to 30 arcmin from a listed source. (Not the peaks at 18 to 27 MHz: there a
+                                                          # listed pulsar's own flux is found several arcmin from its place. Nearer than
+                                                          # 10 arcmin the Master, beam 15 to 16 arcmin, does not separate two sources.) A
+                                                          # detection nearer to one of them, in its own errors, is not the listed source's:
+                                                          # residuals of a neighbor must not stop an hour
+        'J0218+4232': ((34.7854, 42.5435),),              # 11 Jy/beam at 11.5 arcmin
+        'J0953+0755': ((148.7702, 7.9521),),              # 4 Jy/beam at 28.7 arcmin
+        'J1816+4510': ((274.0167, 44.7100),),             # 8 Jy/beam at 28.5 arcmin
+        'J1939+2134': ((295.2297, 21.7041),),             # 4 Jy/beam at 19.2 arcmin
+        'J2303+6523': ((346.3500, 65.6449), (346.1639, 65.6231), (345.8393, 65.5813))}   # 7, 5, 5 Jy/beam at 19.9, 16.3, 11.9 arcmin
+    KNOWN_SOURCE_ERRORS = 3.0                             # a detection's own position errors (as the grouping counts them: U_CAP's unit).
+                                                          # Both tiers and Stokes, 10-minute catalog of 2026-12-24 and deep pass simulated
+                                                          # on 2026-12-25: 0 of 895 windows split at 3, 4 of 949 at 4. Production's
+                                                          # 10-minute Stokes I input of 2026-12-26: 1 of 701 at 3 (J1810+1744, 21h
+                                                          # 2025-08-17, window T05), which refuses
     # ---- the algorithm (design B round 4; measured constants)
     STAGE_A_PRIOR_N0 = 1.0                                # Laplace weight n_k + N0 of a component in stage A (one window); B:506 n0
     STAGE_A_RADIUS_DEG = 2.0                              # deg, same-window candidate radius (performance only); B:46 RNB_A
@@ -1206,6 +1249,9 @@ class catalog_grouping(_Section):
     RULED['SAME_WINDOW_AFTER'] = ('R-GREGG-20261225-YES-TO-ALL-AND-ASK-ABOUT-RULES-NOT-SOURCES-ONLY-LABELED-REAL-IS-ASKED',
                                   _GROUPING_RULING)       # "(4) different bands of the same 10-minute window join at P 0.85 / 4 errors
                                                           # after the approved grouping, Stokes I only, both tiers"
+    RULED.update({k: 'RESULT-20261226-GROUPING-MEASURED-ON-THE-KNOWN-SOURCES' for k in (     # decided by the refactor chat on
+        'KNOWN_SOURCES', 'KNOWN_SOURCE_NEIGHBORS', 'KNOWN_SOURCE_ERRORS')})   # Gregg's question
+    RULED['SAME_WINDOW_LAST_BEAMS'] = 'R-GREGG-20261230-LAST-GROUPING-STEP-OF-THE-TENMIN-CATALOG-ACCEPTED-CATALOGS-SHIFT-TOO-OFTEN'
     RULED['GROUPING'] = _GROUPING_RULING
     RULED['MULTIPLES_RULE'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING)
     RULED['MULTIPLES_TABLES'] = ('R-FORKED-CHAIN-V1-ON-TODAYS-DATA-CUSTOM-MULTIPLES-TABLES',

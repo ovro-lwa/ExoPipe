@@ -220,7 +220,8 @@ def make_run(U, main=MAIN, fork=True):
     for m in main:
         write(f'{U}/candidates/{PAGE_ID[m[3]]}/page.png', 'x')
     for name in SR.ROW_FILES:
-        write(f'{U}/{name}', 'cand_id\n' + ''.join(f'{c}\n' for m in main for c, _ in m[4]))
+        write(f'{U}/{name}', ','.join(SR.PLACE_COLS) + '\n' + ''.join(
+            f'{c},05h,2025-01-01,{m[2]},{m[0]},{c.split("_")[1]},10\n' for m in main for c, _ in m[4]))
     if fork:
         got = {}
         for d, band, sid, mem in FORK:
@@ -328,6 +329,31 @@ def test_chain():
             with open(p, 'w', newline='') as f:
                 f.write(text)
     check('... and passes again on the files as they were', content.chain_equal(q)[0], content.chain_equal(q))
+    # a version with added nights: an unserved multiple is accepted when an earlier verdict removed every detection of it
+    from exopipe.phase3.lib.pages import overlay_deep
+    write(q, good.replace(a, ''))
+    write(qpage, page.replace(a, ''))
+    mine = [r['cand_id'] for r in csv.DictReader(rows.split('\n')) if r['identity_name'] == 'J0001+0001']
+    row = ['V_sb', '23MHz', '2025-01-01', 'source below 7 sigma', 'all-nights build']
+    for what, record, held, want in (
+            ('every detection of it removed by an earlier verdict: passes', '{"digest": "x"}', {c: row for c in mine}, None),
+            ('a detection of it that no verdict removed', '{"digest": "x"}', {c: row for c in mine[1:]}, "does not name 1"),
+            ('the removals of another source', '{"digest": "x"}', {'VD_x': row}, "does not name 1"),
+            ('a run without added nights', None, {c: row for c in mine}, "does not name 1"),
+            ('added nights without the record of the removals', '{"digest": "x"}', None, 'removed_before.json of a run with added')):
+        for n, text in ((overlay_deep.APPLIED, record), (overlay_deep.HELD, held and json.dumps(dict(version=1, held=held)))):
+            if text:
+                write(f'{U}/{n}', text)
+            elif os.path.exists(f'{U}/{n}'):
+                os.remove(f'{U}/{n}')
+        ok, n, why = content.chain_equal(q)
+        check(f'chain_equal, a multiple on no page - {what}', (ok and n == 1 and '1 more' in why) if want is None else
+              not ok and want in why, (ok, n, why))
+    for n in (overlay_deep.APPLIED, overlay_deep.HELD):
+        if os.path.exists(f'{U}/{n}'):
+            os.remove(f'{U}/{n}')
+    write(q, good)
+    write(qpage, page)
     with open(tab, 'w', newline='') as f:
         f.write(flag(' 1.0 '))
     check('the flag is read as the chain\'s writer reads it (retired.is_multiple): " 1.0 " is a multiple',

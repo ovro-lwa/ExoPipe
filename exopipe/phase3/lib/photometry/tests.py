@@ -60,7 +60,7 @@ KEY = ('sample', 'target', 'lst', 'band', 'date', 'stokes')
 BLANK_COLUMNS = ('lst', 'band', 'date', 'stokes', 'n', 'ge3', 'ge4', 'ge5', 'ge6', 'ge7')       # deep_forced_phot.py:217
 ADMISSION_COLUMNS = ('lst', 'band', 'date', 'stokes', 'path', 'admitted', 'reason', 'n_targets', 'n_controls')   # :219
 HOUR_COLUMNS = ('lst', 'band', 'date', 'stokes', 'state', 'n_targets', 'n_controls', 'gate', 'evidence', 'source')
-HOUR_STATES = ('MEASURED', 'NIGHT-REFUSED', 'NO-FRAME', 'CELL-REFUSED', 'MISSING')      # hour_account.py writes them
+HOUR_STATES = ('MEASURED', 'NIGHT-REFUSED', 'NO-FRAME', 'WAITING', 'CELL-REFUSED', 'MISSING')      # hour_account.py writes them
 POS_KINDS = ('gaussian', 'template', 'none')
 # What a deep beam map says about itself (T7; the cards lib/masters writes and lib/masters/tests.py reads): PBROBUST of the
 # Robust -0.75 map of the Stokes I rows and of the Robust 0 map of the Stokes V rows, PBWINDOW; the LST is in CRVAL1 (its
@@ -1238,7 +1238,7 @@ def h1(path, cells=(), stokes=(), epochs=(), frames_csv=None, nshards=None, **ct
         elif '/_records/search/' in src and st in HOUR_STATES and os.path.exists(src):
             with open(src) as f:
                 got = json.load(f).get('status')
-            if got != {'NO-FRAME': 'no-input', 'CELL-REFUSED': 'refused'}.get(st, got):
+            if got != {'NO-FRAME': 'no-input', 'WAITING': 'waiting', 'CELL-REFUSED': 'refused'}.get(st, got):
                 bad.append('%s: %s, but the record it quotes is %s (%s)' % (nm, st, got, src))
         if k not in listed and st == 'MEASURED':
             bad.append('%s: MEASURED without a frame in the list' % nm)
@@ -1271,7 +1271,8 @@ def h1(path, cells=(), stokes=(), epochs=(), frames_csv=None, nshards=None, **ct
         bad.append('MEASURED, but in no table: %s' % _fmt(gone))
     if bad:
         return False, len(bad), _fmt(bad)
-    count = ', '.join('%d %s' % (sum(r['state'] == s for r in rows), s) for s in HOUR_STATES)
+    n = {s: sum(r['state'] == s for r in rows) for s in HOUR_STATES}
+    count = ', '.join('%d %s' % (n[s], s) for s in HOUR_STATES if n[s] or s != 'WAITING')
     return True, len(rows), '%d (cell, Stokes, night), each once: %s; the measured ones are the rows of the %d tables, no cell in ' \
         'two' % (len(rows), count, n_tab)
 

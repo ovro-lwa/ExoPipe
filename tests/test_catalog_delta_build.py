@@ -160,7 +160,7 @@ def test_assemble():
           'window-tie' in refusal(DB.assemble, f'{T}/a/b9', A, [N1], ('V_sb',), 'noveto'))
 
 
-def catalog(d, touched, masters, members, removed=(), record=True, dropped=None, omission=False):
+def catalog(d, touched, masters, members, removed=(), record=True, dropped=None, omission=False, held=None):
     """A delta catalog directory: touched = [(band, source)], masters = [(band, source)], members = [(band, source, cand)];
     dropped: the cand_ids the record names as dropped by the deep omission (None: the record holds no omission key);
     omission: the record's omission as written (None: null, as the builder writes it without one; a dict: the builder's
@@ -171,6 +171,8 @@ def catalog(d, touched, masters, members, removed=(), record=True, dropped=None,
                                                             dropped_cand_ids=sorted(dropped))))
         if omission is not False:
             om = dict(omission=omission)
+        if held is not None:
+            om['held'] = {c: ['46MHz', '2026-12-10', 'source below 7 sigma', 'per-hour delta of 10h 2026-12-10', 'GTI-0'] for c in held}
         with open(f'{d}/builder_delta.json', 'w') as f:
             json.dump(dict(new_detections=2, touched=[dict(identity_id=f'GTI-{i}', kind='new', sources=[[b, s, 1]])
                                                       for i, (b, s) in enumerate(touched)], **om), f)
@@ -196,6 +198,18 @@ def test_content():
           ok and c['night_vetoed'] == 1, detail)
     ok, detail, c = DB.content_test(f'{D}/ok', ['n1', 'n2'], vetoed=['n2'])
     check('content test (veto): a leak-vetoed detection that is a member fails', not ok and c['vetoed_but_member'] == 1, detail)
+    # one delta holds every appended night: what an earlier night's delta removed is in no source and no removed table
+    catalog(f'{D}/held', [('46MHz', 'J1')], [('46MHz', 'J1')], [('46MHz', 'J1', 'n1')], held=['n8'])
+    catalog(f'{D}/heldm', [('46MHz', 'J1')], [('46MHz', 'J1')], [('46MHz', 'J1', 'n1')], held=['n1'])
+    ok, detail, c = DB.content_test(f'{D}/held', ['n1', 'n8'], held=['n8', 'n9', 'n1'])
+    check("content test: a detection an earlier night's delta removed, named so by the stage and by the record, passes and is "
+          'counted; one the build judged again as before is a member',
+          ok and c['held'] == 1 and '1 were removed by the delta of an earlier night' in detail, detail)
+    for what, d, cands, h, want in (('that only the record names', 'held', ['n1', 'n8'], (), 'in_neither'),
+                                    ('that only the stage names', 'held', ['n1', 'n9'], ['n9'], 'in_neither'),
+                                    ('that is a member of a source', 'heldm', ['n1'], ['n1'], 'held_but_member')):
+        ok, detail, c = DB.content_test(f'{D}/{d}', cands, held=h)
+        check(f'content test: an earlier removal {what} fails', not ok and c[want] == 1, detail)
     catalog(f'{D}/untouched', [('46MHz', 'J1')], [('46MHz', 'J1'), ('46MHz', 'J7')], [('46MHz', 'J1', 'n1')])
     ok, detail, c = DB.content_test(f'{D}/untouched', ['n1'])
     check('content test: a source of no touched identity in a delta fails', not ok and c['untouched_sources'] == 1

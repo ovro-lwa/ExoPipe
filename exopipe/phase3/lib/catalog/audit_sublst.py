@@ -270,7 +270,9 @@ def missing_searches(lst, nights, arm, cfg=None, night_dir=None):
     night directory was judged with them (search_run), instead of the published ones."""
     from exopipe.phase3.core import cells
     cfg = cfg or _cfg()
+    from exopipe.phase3.core import v_state
     c, root = cfg.catalog_sublst, cfg.paths.SUBLST_ROOT
+    waits = v_state.noted_nights(root, lst)                       # their Stokes V search waits for a co-add: not missing
     out = {n: [] for n in nights}
     for b in [x for x in cells.scopes() if x != 'Full']:          # no Full band at 10 minutes
         for S in STOKES:
@@ -281,6 +283,8 @@ def missing_searches(lst, nights, arm, cfg=None, night_dir=None):
                     named += [x for r in csv.reader(f) for x in r]
             have = {(m.group(1), int(m.group(2))) for m in map(NIGHT_WINDOW.fullmatch, named) if m}
             for n in nights:
+                if S == 'V' and n in waits:
+                    continue
                 d = os.path.join(c.STACK_ROOT.format(root=root, lst=lst), f'{lst}_{n}', b, S)
                 want = {int(m.group(1)) for m in map(STACK_WINDOW.fullmatch, os.listdir(d) if os.path.isdir(d) else ()) if m}
                 left = {w for w in want if (n, w) not in have}
@@ -351,10 +355,12 @@ def night_verdicts(d, lst, grouped, omission):
             if both != 'selection':
                 out[c] = dict(verdict='kept', rule='', reason='', row=r, both=both)
         elif omission.omitted(c, r['stokes'], lst):
-            low = omission.floor.get(c) if omission.outcome(c, r['stokes']) == _mods()[1]._bg().FLOOR_OUTCOME else None
+            BG = _mods()[1]._bg()
+            how, low = omission.outcome(c, r['stokes']), omission.floor.get(c)
             out[c] = dict(verdict='removed', row=r, **(
                 dict(rule='elevation', reason=f'elevation {low["elevation_deg"]} deg, at its peak {low["elevation_peak_deg"]} deg '
-                                              f'(below-floor list)') if low else
+                                              f'(below-floor list)') if how == BG.FLOOR_OUTCOME else
+                dict(rule='conformance', reason=low['sun']) if how == BG.SUN_OUTCOME else
                 dict(rule='deep_omission', reason='its cell is omitted (deep-omission table)')))
         elif c not in out:
             out[c] = dict(verdict='removed', rule='unexplained', reason='in master_catalog.csv, not in the grouping', row=r)

@@ -426,7 +426,7 @@ LOOP_CALLS = {'coadd': ('prep_night', '_epoch_content_arrays', '_flow_freshness'
                         'beam_gate_image', 'compute_residual_rms', 'epoch_standard_header', 'final_night', 'load_image',
                         'measure_scale2', 'process_variant_image', 'subtract_night'),
               'admit_stages': ('alignment_refusal', 'off_grid', 'move_aside', 'move_aside_files', 'note_thermnoi', 'stage2_verdict', 'v_status',
-                               'write_admissions',
+                               'v_wait', 'write_admissions',
                                '_sha1'),
               'shflux': ('bake',),
               'record': ('utcnow', 'UnitRecord.refuse_item', 'UnitRecord.plan', 'UnitRecord.add_output', 'UnitRecord.note')}
@@ -495,7 +495,10 @@ PATH_EXCEPTS = {
                                           'cosmetic')],  # writers step 1: Phase 2's own measurement; its NaN is thermnoi.measure's
                                                          # 'does not measure' - a derived card left off (no pixel, value, row or
                                                          # verdict), named in HISTORY and the unit's note
+    'record._fits_value': [('ValueError', 'pass', '63f1db5dc6', 'parse')],
     'record._jsonable_ctx': [('(TypeError, ValueError)', 'out[k] = str(v)', '70b8f8b2b1', 'cosmetic')],
+    'v_state.of_file': [('OSError', "raise Refusal(f'{GATE}: {path}: its header cannot be read ({e}), so its Stokes V calibration is not "
+                                    "known')", '9f1aef49a1', 'raise')],
     'validate._discover': [('Exception', "_DISCOVERY_ERRORS[name] = f'{type(e).__name__}: {e}'", '079815da75', 'problem')],
     'validate.run': [('Exception', "passed, value, detail = False, None, f'test raised {type(e).__name__}: {e}'", '6455ebee51', 'problem')],
     'validate.tests_for': [('ImportError', 'pass', '32e3821588', 'problem')],

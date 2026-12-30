@@ -7,7 +7,8 @@ When the rules are approved, what ever happens to the catalog should just procee
 probably real)".
 - WHAT IS COMPARED is what a reader sees: each detection that a page of the served version shows (Pages: a member of a source of the
   page's catalog that the page's queue names) and no source on that page of the new version holds, under whatever name; and each row of
-  the served catalog that the new one lacks, on a page or not. A detection that only changes its source or its name is no loss.
+  the served catalog that the new one lacks, on a page or not. A detection that only changes its source or its name is no loss:
+  a cell that is searched again numbers its detections anew, so each is followed by the place of its search peak (followed).
 - EACH LOSS NEEDS ITS CAUSE (judge): the rule of the pipeline that made it, read from the records of the version itself, never
   recomputed: deep_causes here, tenmin_removals.matched. A cause counts when its rule stands in the configuration with its ruling
   (RULES: the key; CFG.ruled). Then the loss passes, without a list: the report gives the counts per page and rule, and the whole
@@ -38,6 +39,7 @@ import collections
 import csv
 import functools
 import json
+import math
 import os
 
 from exopipe.common import sun_limits
@@ -52,12 +54,15 @@ LIST_COLS = ('page', 'band', 'cand_id', 'page_row', 'the_row', 'cause', 'why', '
 SINGLE_TESTS = ('sigma-stack singleton', '7-8 sigma size/axis (source)', 'source below 7 sigma, unpromoted')   # the builder's
 FORMER_CHAIN = 'former multiples chain, below its floor'
 UNEXPLAINED = 'unexplained'     # no rule
+NEW = 'new:'                    # before the name of a new detection that a served one had, of another place (followed)
+PLACE_COLS = ('cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec')
+SAME_PLACE_ARCMIN = 0.1         # two search peaks of one image this near are one pixel: a tolerance of rounding, not a match radius
 # the causes of a deep loss: the configuration key of the rule (by Stokes where they have one each). A cause that is not here, or
 # whose key has no ruling, approves nothing
 SINGLES_RULES = dict(zip(SINGLE_TESTS, ('catalog_grouping.MULTIPLES_RULE', 'catalog_associate.SIZE_GATE_7_8',
                                         'catalog_associate.E_PROMOTE')))
 RULES = {'elevation': 'catalog_conform.DEEP_ELEV_FLOOR_DEG', 'daytime': 'catalog_conform.DAYTIME_SAMPLES',
-         sun_limits.RULE: 'catalog_conform.TWILIGHT_RISING_DEG', sun_limits.RULE_HOUR: 'catalog_conform.SUN_HOUR_PARTLY_OUTSIDE',
+         sun_limits.RULE: 'catalog_conform.TWILIGHT_RISING_DEG',      # not RULE_PART: such an image stays (Gregg 2026-12-30)
          'jupiter-track': 'catalog_conform.JUPITER_TRACK_RADIUS_DEG', 'table': 'catalog_conform.TABLE_XM_EXEMPT',
          'noise': 'search_detect.SANITY_X', 'row-line': 'search_detect.SANITY_X',
          'size': {'I': 'search_detect.SIZE_RULE', 'V': 'search_detect.SIZE_ENVELOPE_V'}, 'excluded': 'serve.EXCLUSION_GATE_TIERS',
@@ -67,7 +72,7 @@ APPROVALS_COLS = (['run', 'key', 'ruling'], ['run', 'key', 'ruling', 'cause'], [
 RULING_ID = 'R-'                # how the ledger's IDs of Gregg's rulings begin
 # tests_per_instant.reason_kind of a catalog step's recorded reason -> the cause
 KINDS = {'table': 'table', 'pulsar-group': 'table', 'daytime': 'daytime', 'twilight': 'daytime', 'elevation floor': 'elevation',
-         sun_limits.RULE: sun_limits.RULE, sun_limits.RULE_HOUR: sun_limits.RULE_HOUR,
+         sun_limits.RULE: sun_limits.RULE, sun_limits.RULE_PART: sun_limits.RULE_PART,
          'jupiter-track': 'jupiter-track', 'excluded epoch': 'excluded', 'size': 'size', 'axis ratio': 'size', 'size limit': 'size'}
 # (catalog, directory in the run, Stokes of its page index): the main catalogs, the multiples fork's, its pages' views
 SOURCE_DIRS = (('V', 'source_catalogs_V', 'V'), ('I', 'source_catalogs_I', 'I'),
@@ -681,12 +686,65 @@ def dry_form(got, more, served_run):
     return [f'served removals against {served_run}: ' + ('\n'.join(what) or 'the switch passes this check'), *got.lines, *more]
 
 
-def deep_causes(served, new, run):
+def places(run):
+    """{cand_id: (cell, ra, dec, in the catalog)} of the detections in the catalog of ``run`` and in its removal record: the cell (LST,
+    date, band, Stokes) and the place (deg) where the search found it, peak_ra and peak_dec once the position fit wrote them."""
+    out = {}
+    for name in (ROW_FILES[0], REMOVED_FILE):
+        p = os.path.join(run, name)
+        for r in _rows(p, PLACE_COLS) if os.path.isfile(p) else ():
+            at = [r.get(f'peak_{k}') or r[k] for k in ('ra', 'dec')]
+            try:
+                at = [float(x) for x in at]
+            except ValueError:
+                at = [float('nan')] * 2
+            if r['cand_id'] and not all(map(math.isfinite, at)):
+                raise Refusal(f'served removals: {p}: {r["cand_id"]} has no position - it cannot be followed')
+            if r['cand_id']:
+                out.setdefault(r['cand_id'], (tuple(r[k] for k in PLACE_COLS[1:5]), *at, name == ROW_FILES[0]))
+    return out
+
+
+def followed(served, new):
+    """(``new`` (read_state) with the served names of its detections, {served cand_id: its name in the new version; None: not found, and
+    another detection has its name}).
+    The names of a cell hold while each served detection of the catalog that has one in the new version is at its place there. Else the
+    cell was searched again: a served detection is then the one new detection of its cell at the same place (SAME_PLACE_ARCMIN), one of
+    the new catalog before a removed one, and none when two are; the other new ones of the cell are named NEW + their name."""
+    from exopipe.phase3.core.astrometry import sep_arcmin
+    was, now = places(served['run']), places(new['run'])
+
+    def one(c, n):
+        return sep_arcmin(*was[c][1:3], *now[n][1:3]) <= SAME_PLACE_ARCMIN
+    same = {c for c in was if c in now and one(c, c)}
+    again = {was[c][0] for c in was if c not in same and (c in now or was[c][3])}
+    if not again:
+        return new, {}
+    free, names = collections.defaultdict(list), {}
+    for n in now:
+        if n not in same and now[n][0] in again:
+            free[now[n][0]].append(n)
+    for c in sorted((c for c in was if c not in same and was[c][0] in again), key=lambda c: not was[c][3]):
+        at = [n for n in free[was[c][0]] if one(c, n)]
+        at = [n for n in at if now[n][3]] or at
+        names[c] = at[0] if len(at) == 1 else None if c in now else c
+        if len(at) == 1:
+            free[was[c][0]].remove(at[0])
+    back = {n: NEW + n for ns in free.values() for n in ns}
+    back.update({n: c for c, n in names.items() if n in now})
+
+    def t(ids):
+        return {back.get(n, n) for n in ids}
+    return dict(new, rows={k: t(v) for k, v in new['rows'].items()}, sources={
+        k: dict(v, members=frozenset(t(v['members']))) for k, v in new['sources'].items()}), names
+
+
+def deep_causes(served, new, run, names=None):
     """``cause`` of judge for the deep run: why the new version ``run`` (``new``) no longer shows a detection of ``served``. In this
     order: the new catalog holds it, and the builder's record names the test for single detections that took it off the page, with
     values that agree (SinglesTests); the judge-again removed it (removal_reasons); only the former multiples chain showed it, below
     serve.DEEP_RETIRED_SNR_FLOOR; the served version's own catalog step had removed it from the catalog before, when that chain still
-    showed it (REMOVED_FILE). A record is read when a loss asks for it."""
+    showed it (REMOVED_FILE). A record is read when a loss asks for it, under the name that the detection has there (``names``, followed)."""
     from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.catalog.tests_per_instant import reason_kind
     tests, once = SinglesTests(run), functools.lru_cache(None)
@@ -696,11 +754,13 @@ def deep_causes(served, new, run):
         'cand_id', 'removal_reason'))} if served['removed'] else {})
 
     def cause(_page, S, _band, c):
+        n = (names or {}).get(c, c)
+        its = f' as {n}' if n not in (c, None) else ''
         if c in new['rows']['master_catalog.csv']:
-            what, why, ok = tests.named(S, c)
-            return what if ok else UNEXPLAINED, f'in the new catalog, on no page: {why}'
-        if c in judged():
-            return judged()[c], f'the judge-again ({REASON_REPORT})'
+            what, why, ok = tests.named(S, n)
+            return what if ok else UNEXPLAINED, f'in the new catalog{its}, on no page: {why}'
+        if n in judged():
+            return judged()[n], f'the judge-again ({REASON_REPORT}){its and f", {its[1:]}"}'
         if c not in served['rows']['master_catalog.csv'] and retired.applies():
             snr = chain.get((S, c))
             if snr is not None and abs(snr) < CFG.serve.DEEP_RETIRED_SNR_FLOOR:
@@ -714,7 +774,8 @@ def deep_causes(served, new, run):
 def deep_judge(served, new, run, approved):
     """judge for the deep version ``run``, with its causes and the labels of the served run."""
     from exopipe.phase3.lib.serve import journals, page_labels
-    return judge(served, new, deep_causes(served, new, run), RULES, approved,
+    new, names = followed(served, new)
+    return judge(served, new, deep_causes(served, new, run, names), RULES, approved,
                  page_labels.labels(served['run'], journals.deep_catalogs, journals.deep_positions))
 
 

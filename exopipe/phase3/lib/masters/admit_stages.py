@@ -14,6 +14,7 @@ import os
 import sys
 
 from exopipe.phase3.core import inputs as CI, placement
+from exopipe.phase3.core import v_state as VS
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.masters import provisional as PV
 
@@ -48,8 +49,67 @@ def nights(cell, args, co, held=()):
     lst, sc = cell.split('_', 1)
     with contextlib.redirect_stdout(io.StringIO()):          # the finders' failsafe notes: the build's, not ours
         entries = co.discover_dates(lst, DS._freq(sc))
+    held = set(held) | set(v_owed(cell_tree(args, cell), sc, epochs_of(args, lst)))     # Stokes I admitted, Stokes V waited
     return A.nights_to_admit(lst, sc, cell_tree(args, cell), entries, exclusions.load(), co, nights=epochs_of(args, lst),
                              held=held)
+
+
+def v_owed(cd, sc, only=None):
+    """[night] (of ``only``, None: every one) admitted into the cell's Stokes I Master whose Stokes V waited (core/v_state.py;
+    admissions.csv v_products) and whose V image has the calibration of the V Master and of the provisional one (v_provisional) installed
+    now: the stage admits its Stokes V alone. With a V Master or an image that cannot be read none is owed: Stokes I and other nights go on."""
+    wait = {d: r for d, r in v_waiting(cd).items() if only is None or d in only}
+    m_v = os.path.join(cd, 'coadd_final', f'V_deep_Taper_R0_{sc}.fits')
+    if not wait or not os.path.exists(m_v):
+        return []
+
+    def state(p):
+        try:
+            return VS.of_file(p)
+        except Refusal:
+            return None
+    now = {state(p) for p in (m_v, v_provisional(cd, sc)) if p}
+    return [] if None in now else sorted(d for d, r in wait.items() if {state(r['v_image'])} == now)
+
+
+def v_provisional(cd, sc):
+    """The cell's provisional V Master, or None: a night's stage-2 value (stage2_v_rms_mjy, which the search-tier gate judges) is its
+    residual against this one, so that it must have the night's calibration as the V Master must."""
+    p = os.path.join(cd, 'coadd_provisional', f'V_deep_Taper_R0_{sc}.fits')
+    return p if os.path.exists(p) else None
+
+
+def v_alone(co, m_i, m_v):
+    """{night} that the V Master ``m_v`` (None or no such file: none) holds and the I Master ``m_i`` does not: a V Master installed on its own."""
+    if not m_v or not os.path.exists(m_v):
+        return set()
+    from astropy.io import fits
+    v, i = (set(co._constituent_dates(fits.getheader(p))) for p in (m_v, m_i))
+    return v - i
+
+
+def v_waiting(cd):
+    """{night: admissions.csv row} admitted into the cell's Stokes I Master, its Stokes V waiting."""
+    from exopipe.phase3.lib.masters import admit as A
+    p = os.path.join(cd, 'coadd_final', A.ADMISSIONS)
+    if not os.path.exists(p) or not any(VS.is_waiting(r.get('v_products')) for r in A._rows(p)):
+        return {}
+    return {d: r for d, r in A.admitted_rows(cd).items() if VS.is_waiting(r.get('v_products'))}
+
+
+def v_wait(v_img, m_v, cell, date, members=(), prov=None):
+    """The v_products entry of a night whose Stokes V waits, else None: the V Master or the provisional one (``prov``: v_provisional) has
+    another calibration, or the V Master holds the night (``members``: v_alone) - its V residual then comes from the batch steps,
+    without the night itself (masters/v_waiting.py)."""
+    a, b, what = VS.of_file(v_img), VS.of_file(m_v), 'the V Master ' + m_v
+    if a == b and prov:
+        b, what = VS.of_file(prov), 'the provisional V Master ' + prov
+    if a == b and date not in members:
+        return None
+    why = VS.reason(*cell.split('_', 1), date, a, b, what) if a != b else (
+        f'{VS.CODE}: LST {cell.replace("_", ", ", 1)}, {date}: Stokes V waits for its residual without the night itself: the night is a '
+        f'member of the V Master {m_v} (not of the I Master)')
+    return f'{VS.WAITING} ({why})'
 
 
 def prep_inputs(cell, args, co, held=()):
@@ -455,16 +515,21 @@ def prep_changed(prep):
     return sorted(p for p, fp in (prep.get('inputs') or {}).items() if not R.same_fingerprint(fp, R.fingerprint(p)))
 
 
-def v_status(co, sd, freq_str, curve):
+def v_status(co, sd, freq_str):
     """(V image to admit or None, what): the night's V image as the finder in force gives it; when it gives none although
     the night has one (core.inputs.stokes_v_image, the co-add's own choice), the same-state rule refused it - with its
-    reason (core.inputs.state_mismatch) - and that refusal is the admission's to record (sixth review). ``curve``: the X-Y
-    calibration of the cell's Stokes V co-add (core.inputs.v_master_curve), which is subtracted: a night of another has no V."""
+    reason (core.inputs.state_mismatch) - and that refusal is the admission's to record (sixth review). Its X-Y
+    calibration is not judged here: a night of another than the cell's Stokes V co-add waits (v_wait). One whose calibration
+    cannot be read (an empty or cut file, a card that is no name) is refused in Stokes V alone."""
+    cand = CI.stokes_v_image(sd, freq_str)
+    try:
+        curve = VS.of_file(cand).curve if cand else None
+    except Refusal as e:
+        return None, f'refused (B-03 same-state): {e}'
     with CI.v_nights_of(curve):
         v = co.find_stokes_v_deep_image(sd, freq_str)
         if v:
             return v, 'admitted'
-        cand = CI.stokes_v_image(sd, freq_str)
         if cand is None:
             return None, 'no V image'
         why = CI.state_mismatch(sd, freq_str, cand, 'V') or 'the finder in force gives none'
@@ -503,10 +568,10 @@ def admit_inputs(cell, args, co, out, held=()):
     inputs += [p for p in (os.path.join(cd, 'coadd_provisional', f'{v}_{sc}.fits') for _st, v in PROV) if os.path.exists(p)]
     inputs += [p for p in (PV.path_of(cd),) if os.path.exists(p)]   # their identity record, which the stage's gate reads
     inputs += A.screen_inputs(cell, A.master_path(cd), _cfg().masters_verify.DEWARP_SCREEN_RECORD)   # item 7
-    freq_str, curve = DS._freq(sc), CI.v_master_curve(cd, sc)
+    freq_str = DS._freq(sc)
     for d, sd, _img in todo:
         inputs += [os.path.join(W, 'prep', f'{d}_scaled.fits'), os.path.join(W, 'flow', f'{d}_scaled_flow.npy')]
-        v_img, _w = v_status(co, sd, freq_str, curve)
+        v_img, _w = v_status(co, sd, freq_str)
         bimg = co.beam_gate_image(lst, sc, d, sci=sd)
         inputs += [p for p in (v_img, bimg) if p]
         if co.HEADER_STANDARD == 'full':                 # WAVE2 OUTPUT: the V images the night's THERMNOI may be measured on
@@ -558,13 +623,24 @@ def alignment_refusal(nr):
     return reason, cols
 
 
-def write_admissions(cd, rows):
+V_COLS = ('v_image', 'v_image_sha1', 'v_products', 'stage2_v_rms_mjy', 'stage2_v')
+
+
+def write_admissions(cd, rows, v_only=False):
     """Append ``rows`` to <cell>/coadd_final/admissions.csv (ADMISSION_COLS; written to a temporary name and renamed). The
-    stage calls it under the cell lock, once per night as soon as the night's outcome is final."""
+    stage calls it under the cell lock, once per night as soon as the night's outcome is final. ``v_only``: a night whose
+    Stokes V waited: its V_COLS alone are set, in its own row."""
     import csv
     from exopipe.phase3.lib.masters import admit as A
     p = os.path.join(cd, 'coadd_final', A.ADMISSIONS)
     old = list(csv.DictReader(open(p, newline=''))) if os.path.exists(p) else []
+    if v_only:
+        new = {r['date']: {k: r[k] for k in V_COLS} for r in rows}
+        for r in old:
+            r.update(new.pop(r['date'], {}))
+        if new:
+            raise RuntimeError(f'{p} has no row of {sorted(new)} to add the Stokes V of')
+        rows = []
     # the existing file's group, mode and ACL, or the directory's rule for a new file (core/placement.atomic)
     with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=list(ADMISSION_COLS), extrasaction='raise')
@@ -623,7 +699,6 @@ def admit_stage(cell, args, run, out, ran_now):
             for p in inputs:
                 u.add_input(p)
             ents = A.installed_reference(cell, cd)
-            curve = CI.v_master_curve(cd, sc)
 
             def fail(gate, why):
                 u.check(gate, False, detail=why[:400])
@@ -665,6 +740,9 @@ def admit_stage(cell, args, run, out, ran_now):
             commit = R.git_commit(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
             bs_sha1 = _sha1(os.path.join(cd, 'coadd_final', BS.FILE))
             ref_md5 = A.master_identity(cd)[1]                         # the master's pixels (its CONSTDIG names its nights only)
+            m_i, m_v = (next((e['path'] for e in ents if e['stokes'] == s), None) for s in ('I', 'V'))
+            v_members, prov_v = v_alone(co, m_i, m_v), v_provisional(cd, sc)
+            owed = v_owed(cd, sc, [x[0] for x in todo])
             n_adm = n_ref = 0
             decided = []                                               # the nights given a row by this run (eighth review)
             with IP.capture_stdout(DS._log(out, cell, 'admit'), echo=False), ErrorWatch(co) as watch:
@@ -675,10 +753,25 @@ def admit_stage(cell, args, run, out, ran_now):
                                 pixel_factor=f'{factor:.9f}', guard_median=f'{med:.6f}', guard_median_source=med_src,
                                 build_stats_sha1=bs_sha1, commit=commit, utc=R.utcnow())
                     dests = {k: os.path.join(subd, f'{d}_{k[0]}_{k[1]}_{fl}.fits') for k in PRODUCTS}
-                    v_img, v_what = v_status(co, sd, freq_str, curve)
+                    v_img, v_what = v_status(co, sd, freq_str)
                     if v_img and fin_v is None:
                         v_img, v_what = None, 'no V master in the cell'
-                    want = [k for k in PRODUCTS if k[0] == 'I' or v_img]
+                    late, v_kept = d in owed, v_img                    # late: its Stokes I is admitted, the V products alone
+                    try:
+                        wait = v_wait(v_img, m_v, cell, d, v_members, prov_v) if v_img else None
+                    except Refusal as e:                               # a V Master's calibration cannot be read: V alone
+                        v_img, v_what, wait = None, f'refused (B-03 same-state): {e}', None
+                    if late and (wait or not v_img):
+                        for k in PRODUCTS:
+                            if k[0] == 'V':
+                                u.plan(dests[k], 'admitted_epoch')
+                                u.refuse_item(dests[k], f'{d}: ' + (wait or f'its Stokes V waited and has no image to admit now ({v_what})'),
+                                              gate='admit.v_state')
+                        continue
+                    if v_img and wait:                                 # another calibration than the V Master: Stokes V waits
+                        v_img, v_what = None, wait
+                        u.note(wait)
+                    want = [k for k in PRODUCTS if (k[0] == 'I' and not late) or (k[0] == 'V' and v_img)]
                     for k in want:
                         u.plan(dests[k], 'admitted_epoch')
                     if v_what.startswith('refused'):                  # the same-state rule refused the V image: by name
@@ -690,7 +783,7 @@ def admit_stage(cell, args, run, out, ran_now):
                     def refuse_night(reason, gate):
                         for k in want:
                             u.refuse_item(dests[k], f'{d}: {reason}', gate=gate)
-                    present = [p for p in dests.values() if os.path.exists(p)]
+                    present = [p for k, p in dests.items() if os.path.exists(p) and not (late and k[0] == 'I')]
                     if present:
                         if all(fits.getheader(p).get('ADMITTED') is True for p in present):
                             moved = move_aside_files(subd, [os.path.basename(p) for p in present], stamp)
@@ -723,7 +816,7 @@ def admit_stage(cell, args, run, out, ran_now):
                         refuse_night(f'its flow is not current ({stale[0]}) - run `flow --tier deep --stages admit`',
                                      'admit.flow')
                         continue
-                    rowd.update(flow=fp, flow_sha1=_sha1(fp), v_image=v_img or '', v_image_sha1=_sha1(v_img) if v_img else '',
+                    rowd.update(flow=fp, flow_sha1=_sha1(fp), v_image=v_kept or '', v_image_sha1=_sha1(v_kept) if v_kept else '',
                                 v_products=v_what)
                     move_aside_files(prep_final, [f'{d}_regrid.fits', f'{d}_scale_remeasure.fits', f'{d}_I.fits',
                                                   f'{d}_V.fits'], stamp)
@@ -738,6 +831,8 @@ def admit_stage(cell, args, run, out, ran_now):
                         reason, cols = alignment_refusal(nr)
                         rowd.update(cols)
                         refuse_night(f'refused at alignment: {reason}', 'admit.alignment')
+                        if late:                                       # its row (Stokes I admitted, V waiting) stays
+                            continue
                         write_admissions(cd, [rowd])
                         n_ref += 1
                         decided.append(d)
@@ -754,12 +849,13 @@ def admit_stage(cell, args, run, out, ran_now):
                             continue
                     coeffs2, n2 = co.measure_scale2(nr['i_out'], ref['data'], final_wcs, ref['beam_pix'], coadd_mask, ref_hdr)
                     del co.THERMNOI_RECORD[:]
-                    co.subtract_night(d, sd, img, nr['i_out'], v_out, coeffs2, n2, med, ref['data'], fin_v, final_wcs,
-                                      coadd_mask, ref['beam_pix'], fref['tmpl_hdr'], fref['target_shape'], native, fl, freq_str,
-                                      first_scale=pa['scale_map'])
+                    with CI.v_nights_of(VS.of_file(v_img).curve if v_img else None):      # it looks the night's V image up again
+                        co.subtract_night(d, sd, img, nr['i_out'], v_out, coeffs2, n2, med, ref['data'], fin_v, final_wcs,
+                                          coadd_mask, ref['beam_pix'], fref['tmpl_hdr'], fref['target_shape'], native, fl,
+                                          freq_str, first_scale=pa['scale_map'])
                     note_thermnoi(u, co, d)                     # WAVE2 OUTPUT: a night without THERMNOI is named
                     baked = {}
-                    for k in want:
+                    for k in (want if not late else [x for x in PRODUCTS if x[0] == 'I'] + want):   # (the I pair: checked below)
                         src = os.path.join(native, f'{d}_{k[0]}_{k[1]}_{fl}.fits')
                         if not os.path.exists(src):
                             raise RuntimeError(f'{d}: coadd.subtract_night wrote no {os.path.basename(src)}')
@@ -808,10 +904,13 @@ def admit_stage(cell, args, run, out, ran_now):
                                else 'epoch-image check FAIL: ' + e_why)
                         rowd.update(verdict='refused', reason=why)
                         refuse_night(why, 'admit.night_image' if ng['verdict'] == 'FAIL' else 'admit.epoch')
+                        if late:
+                            continue
                         write_admissions(cd, [rowd])                   # no product published (the epoch gate's rule)
                         n_ref += 1
                         decided.append(d)
                         continue
+                    baked = {k: baked[k] for k in want}
                     # the night's products placed together (core/placement.atomic_many: a new product takes the
                     # directory's rule - an earlier one was moved aside or refused above). A placement refusal places none
                     # of them (a failed later rename leaves the earlier ones live, and the reason names them) and refuses
@@ -834,7 +933,7 @@ def admit_stage(cell, args, run, out, ran_now):
                                      f'admissions.csv row: retried at the next run', 'admit.epoch_header')
                         continue                               # no own-source RESTFRQ): the night by name, not the stage
                     rowd.update(verdict='admitted')
-                    write_admissions(cd, [rowd])                       # the row as soon as the products are in place
+                    write_admissions(cd, [rowd], v_only=late)          # the row as soon as the products are in place
                     n_adm += 1
                     decided.append(d)
                     for k in baked:
@@ -854,7 +953,8 @@ def admit_stage(cell, args, run, out, ran_now):
 
 def admit_gates(cell, cd, prep, frec, ents, fail, write):
     """The admit stage's gates before any night, in its order - one definition for the stage and its dry-run plan (seventh
-    review: the plan lacked three of them): admit-prep's inputs unchanged since it ran; a master-dewarped cell's screen
+    review: the plan lacked three of them): the installed masters of the flux-scale version the bake writes on a night (none:
+    'installed'; loo_link.scale_mix); admit-prep's inputs unchanged since it ran; a master-dewarped cell's screen
     (item 7: admit.mdwarp_screen; every Stokes master of the measurement, provisional masters un-warped on the screen's grid);
     the reference copies (write=True: written, or refused when an existing one differs; write=False: an existing copy compared,
     nothing written); the admit flows made against this reference (its MASTER:<COADDOP>:<CONSTDIG> signature - the installed
@@ -865,6 +965,11 @@ def admit_gates(cell, cd, prep, frec, ents, fail, write):
     from exopipe.phase3.lib.flow import steps_deep as FSD
     from exopipe.phase3.lib.masters import admit as A, deep_stages as DS
     lst, sc = cell.split('_', 1)
+    from exopipe.phase3.lib.masters import loo_link
+    for e in ents:                                             # shflux.bake writes no flux-scale version on a night: {}
+        mix = loo_link.scale_mix(e['path'], None, [(f'an admitted {e["var"][0]} night of {cell} as shflux.bake writes it', {})])
+        if mix:
+            fail('admit.flux_version', mix)
     changed = prep_changed(prep)
     if changed:
         fail('admit.prep_inputs', f'admit-prep\'s inputs changed since it ran ({", ".join(os.path.basename(p) for p in changed[:4])}'
@@ -950,11 +1055,22 @@ def plan_admit(cell, args, out, planned):
     lines.append(f'nights to admit: {[x[0] for x in todo] or "none (no input)"}; guard median {med} ({med_src})')
     sc = cell.split('_', 1)[1]
     has_v = any(e['stokes'] == 'V' and e['data'] is not None for e in ents)
-    curve = CI.v_master_curve(cd, sc)
+    m_i, m_v = (next((e['path'] for e in ents if e['stokes'] == s), None) for s in ('I', 'V'))
+    v_members, prov_v = v_alone(co, m_i, m_v), v_provisional(cd, sc)
+    owed = v_owed(cd, sc, [x[0] for x in todo])
     for d, sd, _img in todo:
-        v_img, v_what = v_status(co, sd, DS._freq(sc), curve)
+        v_img, v_what = v_status(co, sd, DS._freq(sc))
         if v_img and not has_v:
             v_img, v_what = None, 'no V master in the cell'
-        lines.append(f'  {d}: subtracted/{d}_{{{"I,V" if v_img else "I"}}}_{{epoch,sub,clean}}_{sc}.fits [admitted_epoch]'
+        try:
+            wait = v_wait(v_img, m_v, cell, d, v_members, prov_v) if v_img else None
+        except _Ref as e:
+            v_img, v_what, wait = None, f'refused (B-03 same-state): {e}', None
+        if d in owed and (wait or not v_img):
+            gates.append(f'{d}: {wait or v_what}')
+            continue
+        if wait:
+            v_img, v_what = None, wait
+        lines.append(f'  {d}: subtracted/{d}_{{{"V" if d in owed else "I,V" if v_img else "I"}}}_{{epoch,sub,clean}}_{sc}.fits [admitted_epoch]'
                      + ('' if v_img else f' (V: {v_what})') + f'; a row in coadd_final/{A.ADMISSIONS}')
     return lines, gates

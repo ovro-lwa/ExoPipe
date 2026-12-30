@@ -349,6 +349,7 @@ def test_j0409():
 
 def main():
     d = tempfile.mkdtemp(prefix='exopipe3_same_window_')
+    KEY.SAME_WINDOW_LAST_BEAMS = None                          # the step after this one has its own test (test_catalog_last_step.py)
     try:
         test_key()
         test_image_rule()

@@ -32,6 +32,7 @@ from astropy.stats import mad_std
 import bdsf
 import traceback
 from exopipe._safe_copy import checked_copy, checked_untar
+from exopipe.common import unknown_gains
 from exopipe.common.image_names import of_kind
 from exopipe.common.exclusions import SubbandRefusal     # a Phase 1 gate's refusal (the refusal record, PR #157's rule)
 
@@ -152,10 +153,17 @@ except Exception as e:
         if result.returncode != 0:
             logger.error(f"Calibration subprocess failed: {result.stderr}")
             return False
-        return True
     except Exception as e:
         logger.error(f"Subprocess launch failed: {e}")
         return False
+    try:
+        whole = unknown_gains.flag(ms_path, bp_table, bp_map)
+    except Exception as e:     # a set that keeps such data is not used
+        logger.error(f"Data beyond the bandpass solutions not flagged: {e}")
+        return False
+    if any(whole.values()):
+        logger.info(f"Channels beyond every antenna's bandpass solutions, flagged: {', '.join(f'window {s}: {c}' for s, c in whole.items() if c)}")
+    return True
 
 
 # --- AUTO-HEAL CONCATENATION ---

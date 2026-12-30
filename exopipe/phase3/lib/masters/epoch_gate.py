@@ -39,10 +39,15 @@ def master_md5(master_path):
 
 
 def evaluate_cell(final_dir, sub_dir, fl):
-    """{date: row} for every night with a Stokes I residual in sub_dir, tested against final_dir's I survey master."""
+    """{date: row} for every night with a Stokes I residual in sub_dir, tested against final_dir's I survey master. RuntimeError
+    when one of the residuals or epoch images is of another flux-scale version than the master (loo_link.scale_mix)."""
     from astropy.io import fits
     from exopipe.phase3.lib.masters import coadd as C
+    from exopipe.phase3.lib.masters import loo_link
     mp = f'{final_dir}/I_deep_Taper_R075_{fl}.fits'
+    # a night of another flux scale is no verdict on the night (its ratio may pass, 0.8-1.25): the cell is refused
+    loo_link.refuse_mix(f'epoch gate, {fl}', mp, None, sorted(glob.glob(f'{sub_dir}/*_I_sub_{fl}.fits')
+                                                              + glob.glob(f'{sub_dir}/*_I_epoch_{fl}.fits')))
     m = np.squeeze(fits.getdata(mp)).astype(np.float64); mmd5 = master_md5(mp)
     rows = {}
     for p in sorted(glob.glob(f'{sub_dir}/*_I_sub_{fl}.fits')):

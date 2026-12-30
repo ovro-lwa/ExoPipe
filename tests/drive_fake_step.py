@@ -44,6 +44,8 @@ def _log(out, text):
 
 
 def main(argv):
+    if argv[:1] == ['peelqa'] or '--before-phase3' in argv:    # the Phase 2 report of a waiting hour (core/new_coadds.report)
+        return 0
     ap = argparse.ArgumentParser()
     ap.add_argument('name')
     ap.add_argument('--epochs', required=True)

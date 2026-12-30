@@ -20,6 +20,12 @@ Nothing is computed: the block is read from the tables the hour's searches, cata
                                                                           # notify.SEND is True, else writes <out>/notify/<item>.eml
     exopipe3 notify --epochs 04h_2025-10-14 --write-to /fast/gh/tmp/mail  # review copy: nothing is sent or posted
     exopipe3 notify --epochs 04h_2025-10-14 --chain-record <jobs>/<job>/items/04h_2025-10-14.json
+    exopipe3 notify --epochs 04h_2026-12-31 --before-phase3               # an hour that waits for its LST's new co-adds
+                                                                          # (core/new_coadds.py): Phase 2's report, before its Phase 3
+
+--before-phase3: Phase 2's report as it is without Phase 3 (its transient detections, no highlights), with a sentence that Phase 3 has
+not run, the peel measurement and the wideband step's report. It is sent when notify.SEND_BEFORE_PHASE3 and notify.SEND are True, else
+written to <out>/notify/<item>_before_phase3.eml and .html. The email at the end of Phase 3 comes as for every hour.
 
 Unit of work: one hour (item <LST>_<date>); record <out>/_records/notify/<item>.json.
 Inputs:  the hour's Phase 2 run directory (core/inputs.latest_science_dir: QA/, Dewarp_Diagnostics/, detections/, the
@@ -52,6 +58,7 @@ SPACE_GATE = False  # no space gate (cli.space_gate_of): a notice is kilobytes, 
 def add_arguments(p):
     g = p.add_argument_group('notify')
     g.add_argument('--chain-record', metavar='FILE', help="the per-hour chain's item record (runner.CHAIN_FINALLY passes it)")
+    g.add_argument('--before-phase3', action='store_true', help="Phase 2's report of an hour whose Phase 3 waits (module docstring)")
     g.add_argument('--write-to', metavar='PREFIX', help='review copy: write <PREFIX>_<item>.eml and .html; send nothing')
     g.add_argument('--top', type=int, help='number of transient candidates listed (default notify.TOP_N)')
     g.add_argument('--phase2-run', metavar='DIR', help="the hour's Phase 2 run directory (default: the latest Science_* "
@@ -73,10 +80,15 @@ def run(args, run):
     items = cells.expand_epochs(args.epochs)
     if args.phase2_run and len(items) != 1:
         raise record.Refusal('--phase2-run names one run directory: give one --epochs item')
+    if args.before_phase3 and args.chain_record:
+        raise record.Refusal('--before-phase3 is the report of an hour whose Phase 3 has not run: it takes no --chain-record')
     top_n = CFG.notify.TOP_N if args.top is None else args.top
     for item in items:
         lst, date = cells.parse_epoch(item)
         rd = args.phase2_run or inputs.latest_science_dir(lst, date)
+        if args.before_phase3:
+            _before_phase3(args, run, item, rd)
+            continue
         # Gregg 2026-12-17: "there's no point sending the emails until all of these steps are ready" (config notify)
         # (amended: only the steps of notify.HOLD_TIERS, or of a tier that cannot be read, hold it; the others are
         # named in the email as not yet available)
@@ -153,3 +165,45 @@ def run(args, run):
                   + (f'HELD, {len(held)} chain steps not yet allowed; ' if held and not args.write_to else '')
                   + (f'NOT sent - written to {copy}.eml and {copy}.html' if copy else 'email sent'), file=sys.stderr)
     return record.EXIT_DONE if run.dry_run else run.exit_code()
+
+
+def _before_phase3(args, run, item, rd):
+    """Module docstring, --before-phase3: one hour."""
+    from exopipe.phase2 import phase2_science_agg as agg
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.core import cells, record
+    from exopipe.phase3.lib.notify import block, peelqa, qa, wideband
+    lst, date = cells.parse_epoch(item)
+    name = f'{item}_before_phase3'
+    copy = (f'{args.write_to}_{name}' if args.write_to else None if CFG.notify.SEND and CFG.notify.SEND_BEFORE_PHASE3
+            else os.path.join(run.out_root, 'notify', name))
+    said = f'NOT sent - written to {copy}.eml and {copy}.html' if copy else 'email sent'
+    if run.dry_run:
+        print(f'{item}: the Phase 2 report before Phase 3 (Phase 2 run {rd}): {said}')
+        return
+    with run.unit(name) as u:
+        if not rd or not os.path.isdir(rd):
+            raise record.NoInput(f'N1: no Phase 2 run directory for {item} under {CFG.paths.PHASE2_ROOT}')
+        u.add_input(rd)
+        iono, limits = qa.ionosphere_rank(rd, item, CFG, run.out_root)
+        wb_html, wb_atts, lim, wb_rec = wideband.report(rd, lst, date, CFG)
+        if wb_rec:
+            u.add_input(wb_rec)
+        html = (f'<p><strong>Phase 3 of this hour has not run.</strong> It waits for the new co-adds of LST {block.esc(lst)}; its searches and '
+                f'forced photometry, and their email, follow after that.</p>\n')
+        if limits + lim:
+            html += '<p><strong>Limits and missing inputs:</strong></p><ul>' + ''.join(f'<li>{x}</li>' for x in limits + lim) + '</ul>\n'
+        html += peelqa.report(item, CFG, None, run.out_root)
+        keep = os.path.join(run.out_root, 'notify', f'{name}_section.html')               # what this step adds, sent or not
+        os.makedirs(os.path.dirname(keep), exist_ok=True)
+        with open(keep, 'w') as f:
+            f.write(html)
+        u.add_output(keep, 'notify_block', test=False)
+        saved = agg.restore_email_inputs(rd)
+        sent = agg.send_email_report(rd, run_command=saved.get('run_command'), run_duration=saved.get('run_duration'), lst=lst, date=date,
+                                     write_to=copy, qa_extra_html=html, ionosphere_rank=iono, appendix_html=wb_html,
+                                     appendix_attachments=wb_atts)
+        u.note(f'limits: {len(limits + lim)}; {said if sent else "SEND FAILED"}')
+        if not sent:
+            raise RuntimeError(f'N3: the mailer did not send the Phase 2 report of {item} (its log line "Email failed" names the cause)')
+        print(f'{item}: {said}', file=sys.stderr)

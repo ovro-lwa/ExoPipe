@@ -286,7 +286,8 @@ def _frames_rows(csv_path):
 def tree_content(path, **ctx):
     """frames.csv: the 16 columns of the tree writer; every row's sub_path is a link resolving to its src residual, whose
     name carries the row's (night, band, Stokes, window) and whose header has LSTBIN = bin, DURATION, no BINMSTR and
-    FLUXBAKE = the fluxbake column; both Stokes per key; PB_bin<k> exists for every bin; no excluded (LST, band, night).
+    FLUXBAKE = the fluxbake column; both Stokes per key (a night whose Stokes V waits or waited may have I alone);
+    PB_bin<k> exists for every bin; no excluded (LST, band, night).
     PB_bin<k>_<band>.fits: finite PB values in [0, 1], PBSRC present, PBNNIGHT = the I rows of bin k, and the central patch
     = the co-add-weight-weighted mean of those nights' window PB maps (frozen deep record weights; a listed non-member
     night without a row there has weight 0; only weight-0 nights = their unweighted mean, as the tree writer).
@@ -302,7 +303,7 @@ def tree_content(path, **ctx):
         msgs = []
         if cols != cols_want:
             return False, None, f'columns {cols} != {cols_want}'
-        keys = {}
+        keys, srcs = {}, {}
         for r in rows:
             sp, src = r['sub_path'], r['src']
             if not os.path.islink(sp) or os.path.realpath(sp) != os.path.realpath(src) or not os.path.exists(src):
@@ -321,7 +322,10 @@ def tree_content(path, **ctx):
             if _excluded(lst, band, r['date']):
                 msgs.append(f"({lst}, {band}, {r['date']}) excluded")
             keys.setdefault(r['key'], set()).add(r['stokes'])
-        half = [k for k, s in keys.items() if s != {'I', 'V'}]
+            srcs[r['key']] = src
+        from exopipe.phase3.core import v_state as VS       # a night whose Stokes V waits is searched in Stokes I alone
+        half = [k for k, s in keys.items() if s != {'I', 'V'}
+                and not (s == {'I'} and VS.night_state(_sublst_root_of(srcs[k])[0], lst, k.split('T')[0]))]
         if half:
             msgs.append(f'{len(half)} key(s) without both Stokes, e.g. {half[0]}')
         for kbin in sorted({int(r['bin']) for r in rows}):

@@ -58,6 +58,7 @@ import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
 from exopipe.common import xy_curve
 from exopipe.common.image_names import of_kind, taper_kind
+from exopipe.phase3.core import v_state as _VS
 
 # ═══════════════════════════════════════════════════════════════════
 # Configuration
@@ -2722,6 +2723,7 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
 
     i_aligned = [] if ref_date == 'MASTER' else [(ref_date, ref_i_path, ref_weight)]
     v_aligned = [(ref_date, ref_v_path, ref_weight)] if (ref_v_path and ref_date != 'MASTER') else []
+    v_states = {d: _VS.of_file(ref_v_src) for d, _p, _w in v_aligned}     # the Stokes V calibration of each night (core/v_state.py)
 
     # ── Target dates ──
     for date, sci_dir, align_img_path in target_dates:
@@ -2846,6 +2848,7 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
                                       tmpl_hdr, target_shape, v_out, _product_mapping(v_src, align_img_path, regrid_coords))
                 if os.path.exists(v_out):
                     v_aligned.append((date, v_out, weight))
+                    v_states[date] = _VS.of_file(v_src)
                 else:
                     print(f"    {date}: V frame could not be aligned ({os.path.basename(v_src)}) - V DROPPED for this epoch (I kept)")
 
@@ -2869,11 +2872,13 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
 
     prov_v_path = None
     if len(v_aligned) >= MIN_DATES_FOR_V:
+        v_state = _VS.of_all(v_states, f'{lst} {fl}: the nights of the provisional V co-add')
         prov_v_path = f'{prov_dir}/V_deep_Taper_R0_{fl}.fits'
         coadd_inverse_variance(
             [p for _, p, _ in v_aligned],
             [w for _, _, w in v_aligned],
             prov_v_path, tmpl_hdr, curve=V_XY_CURVE)
+        _VS.stamp(prov_v_path, v_state)                        # an admitted night is compared with it (admit_stages.v_wait)
 
     # ── Residual analysis ──
     # STAGE 2 = the NON-MATCHED residual rms of the night against the provisional master (Gregg 2026-09-01, "non-matched throughout is
@@ -3714,7 +3719,11 @@ def _epoch_content_check(epoch_path, master_path, sub_path, stokes):
     - master): robust rms of (epoch - residual - master) below 1e-3 of the master's; a residual filed as an epoch fails
     at once. (b) Stokes I only, independent of the identity: at the master's compact bright peaks (local maxima above 20 x
     its robust rms and below 50 Jy/beam, inside 0.9 of the half-width) the median epoch/master ratio lies in 0.8-1.25 (a
-    residual reads ~0). Returns (ok, reason)."""
+    residual reads ~0). Before both: one flux-scale version (loo_link.scale_mix). Returns (ok, reason)."""
+    from exopipe.phase3.lib.masters import loo_link
+    mix = loo_link.scale_mix(master_path, None, [p for p in (epoch_path, sub_path) if os.path.exists(p)])
+    if mix:
+        return False, mix
     e = np.squeeze(fits.getdata(epoch_path)).astype(np.float64); m = np.squeeze(fits.getdata(master_path)).astype(np.float64)
     r = np.squeeze(fits.getdata(sub_path)).astype(np.float64) if os.path.exists(sub_path) else None
     ok, why, _med, _n = _epoch_content_arrays(e, m, r, stokes)
@@ -3778,7 +3787,7 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     Science dir, weights.csv sci_dir); ``_own`` = (RESTFRQ, axis Hz, source path) already read by epoch_publish_stamp.
     Returns the name.
     EpochHeaderRefusal (a RuntimeError), with the file unchanged, when the time block or the own-source RESTFRQ is missing."""
-    from exopipe.phase3.core.products import build_name, write_standard_header
+    from exopipe.phase3.core.products import OwnFrequencyRefused, build_name, own_band, write_standard_header
     h = fits.getheader(src)
     taper = 'Taper'; robust = -0.75 if st == 'I' else 0.0
     if not h.get('DATE-OBS'):
@@ -3792,6 +3801,10 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     # RuntimeError): the archive publish refuses the cell as before; D-ADMIT refuses the night by name.
     own_f, own_ax, own_path = (_own if _own is not None
                                else _own_source_freq(src, h, st, lst, fl, sci_dir=sci_dir, own_src=own_src))
+    try:                                            # where that image has data, when it says so
+        band = own_band(fits.getheader(own_path, memmap=False), os.path.basename(str(own_path)))
+    except OwnFrequencyRefused as e:
+        raise EpochHeaderRefusal(f"{lst} {fl}: epoch product {os.path.basename(src)}: {e}") from None
     _eproc = (['dewarped', 'aligned'] + (['shflux'] if (sh or h.get('SHSCALE') is not None) else [])
               + (['mdewarp'] if (md or h.get('MDWARP') is not None) else []))
     name = build_name(fl, st, 'deep', taper, robust, proc=_eproc, lst=lst,
@@ -3800,7 +3813,7 @@ def epoch_standard_header(src, fl, st, lst, sh=None, md=None, sci_dir=None, own_
     write_standard_header(src, scope=fl, stokes=st, start=h.get('DATE-OBS'), end=h.get('DATE-END'),
                           inttime_s=h.get('INTTIME'), time_basis='epoch', beam=beam,
                           dewarped=True, aligned=True, msub=False,
-                          freq={'RESTFRQ': own_f, 'CRVAL3': own_ax, 'FREQSRC': os.path.basename(str(own_path))},
+                          freq={'RESTFRQ': own_f, 'CRVAL3': own_ax, 'FREQSRC': os.path.basename(str(own_path)), **band},
                           extra={'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)')},
                           validate=True)
     return name
@@ -4575,6 +4588,7 @@ def run_final_lst_freq(lst, freq_str, exclusions):
 
     # Also create V co-add
     v_aligned = []
+    v_states = {}                       # the Stokes V calibration of each co-added night (core/v_state.py): one, or refused
     for date, sci_dir, _i_img in dates:
         if date not in date_params:
             continue
@@ -4588,9 +4602,11 @@ def run_final_lst_freq(lst, freq_str, exclusions):
         # two-tier policy: V prep for every epoch; co-add membership QA-gated
         if ok and os.path.exists(v_out) and date in good_dates_deep:
             v_aligned.append((date, v_out, params['weight']))
+            v_states[date] = _VS.of_file(v_img)
 
     final_v_path = None
     if len(v_aligned) >= MIN_DATES_FOR_V:
+        v_state = _VS.of_all(v_states, f'{lst} {fl}: the nights of the V co-add')
         final_v_path = f'{final_dir}/V_deep_Taper_R0_{fl}.fits'
         coadd_inverse_variance(
             [p for _, p, _ in v_aligned],
@@ -4598,6 +4614,7 @@ def run_final_lst_freq(lst, freq_str, exclusions):
             final_v_path, tmpl_hdr, dates=[d for d, _, _ in v_aligned],
             sigclip=False, curve=V_XY_CURVE)
         stamp_master_span(final_v_path, lst, fl, [d for d, _, _ in v_aligned], sources=_span_sources)
+        _VS.stamp(final_v_path, v_state)
         print(f"  Final V co-add: {len(v_aligned)} dates → {final_v_path}")
 
     # ── weights + third-stage QA record (R-THIRD-STAGE-QA-FLUXALIGN) and

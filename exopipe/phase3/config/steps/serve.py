@@ -158,9 +158,11 @@ class serve(_Section):
                                             # clone (cp --reflink=always; /fast is XFS with reflink); on a file system without
                                             # clones a run up to this size is copied in full and a larger one is REFUSED (Run_P3S5
                                             # 2026-11-24: 188.6 GB in 1,511,521 files on a /fast 96% full - never duplicated)
-    WRITER_LOCK_WAIT_S = 3600.0             # s: the longest a run's writer step waits for its writer lock (a snapshot or a
+    WRITER_LOCK_WAIT_S = 10800.0            # s: the longest a run's writer step waits for its writer lock (a snapshot or a
                                             # conversion holds it: minutes), and a snapshot or a conversion for the writer steps
-                                            # to finish (lib/serve/versions.py WORK); then gate G32 refuses, nothing written
+                                            # to finish (lib/serve/versions.py WORK); then gate G32 refuses, nothing written.
+                                            # Longer than catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S: pages and serve outlast the
+                                            # per-hour deep items that wait for each other
     # GATE G33 (lib/serve/versions.py seal, served_read): WHAT THE SERVED PAGES AND THE TWO-PORT SERVER READ from a run, by
     # class - (fnmatch on the path relative to the run; '*' matches '/' too). A version in which a file of these classes names
     # the run's work directory, or any link resolves into it, is refused; every other file (logs, summaries, scripts, caches)
@@ -187,7 +189,11 @@ class serve(_Section):
                                             # filters' tables (review_filters.py:92,101,236,269,301-326,389)
         'html': ('*.html', '*.htm'),
     }
-    SERVED_READS_NEVER = ('*.log', '*.log.*')   # (fnmatch on the file name) never a served read, whatever SERVED_READS says
+    # (fnmatch on the file name) never a served read, whatever SERVED_READS says: logs, and the catalog builder's records beside its
+    # tables (lib/catalog/wraps/builder_grouping.py), which name the grouping table and the inputs where the pass wrote them, in the
+    # work directory. The catalog and pages steps read them there; no page and no server does
+    SERVED_READS_NEVER = ('*.log', '*.log.*', 'builder_frozen.json', 'builder_delta.json', 'grouping_table.json',
+                          'builder_view.json', 'catalog_view.json')
     COALESCE_SLOT_DIR = '.coalesce'         # the coalescing builder's slot inside a run's versions root (lib/serve/coalesce.py)
     SUBLST_PAGE_CONTEXT_WORKERS = 16        # page_context_tenmin.py --workers on the placed version (sublst_cumulative.sh:298; the
                                             # 10-minute panels' run context as page text, Gregg 2026-10-22)

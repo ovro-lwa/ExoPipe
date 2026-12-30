@@ -252,6 +252,28 @@ def test_the_content_test_of_the_sections():
         assert look(B, 'JC', one=False)[0], 'production\'s sections by the count stay valid'
 
 
+def test_the_queue_that_the_build_writes_passes_its_protocol():
+    """Every '#' line of the queue that section_tier_queue writes under the one multiples rule is known to the content test, judged as
+    in production, where the lines of p3s3_stokes_queue.py can be read (without them the test lets any MULTI- line pass, which
+    hid on GitHub's machine that this line was missing; the scratch serve of 2026-12-29 found it). A changed line refuses."""
+    was = dict(T._SEC_CACHE)
+    T._SEC_CACHE['v'] = {'# selection: a line of p3s3_stokes_queue.py'}
+    try:
+        with tree() as B:
+            SB.recount(B, Unit())
+            queues.section_tier_queue(B, 'V_sb', 'sublst', lsts_text='01h', multiples=queues.sublst_multiples(B, 'V_sb'))
+            q = queues.tier_queue_path(B, 'V_sb')
+            with open(q) as f:
+                text = f.read()
+            assert CFG.serve.QUEUE_HEADERS['sublst_multiples'] in text and T.protocol(q)[0], T.protocol(q)
+            with open(q, 'w') as f:
+                f.write(text.replace('two different 10-minute windows', 'a 10-minute window'))
+            assert not T.protocol(q)[0] and 'unknown section line' in T.protocol(q)[2], T.protocol(q)
+    finally:
+        T._SEC_CACHE.clear()
+        T._SEC_CACHE.update(was)
+
+
 def test_the_content_test_of_the_counts():
     with tree() as B:
         write(f'{B}/master_catalog.csv', ['cand_id', 'pos_kind'], [dict(cand_id=CAT['JB'][0], pos_kind='x')])

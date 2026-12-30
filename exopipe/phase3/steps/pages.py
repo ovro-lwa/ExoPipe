@@ -2,7 +2,8 @@
 review_dir merge, the snapshot filter catalogue. Per hour (add one epoch's candidates: incremental) or full.
 
     exopipe3 pages --tier deep --run P3S5 --deep-parent-dir /fast/gh/main/phase3/p3s5_parents_union_<UTC> --out /fast/gh/p
-    exopipe3 pages --tier deep --run P3S5 --epochs 04h_2025-10-14 ...      # per hour: unchanged pages kept (fingerprint skip)
+    exopipe3 pages --run P3S5 --deep-parent-dir pass --epochs 04h_2025-10-14      # per hour: an added night's pages, beside
+                                                                           # the all-nights pages (`newest`: every added night)
     exopipe3 pages --tier deep --run P3S5 --sets V_wb,V_sb --full ...      # re-render every page of the Stokes V sets
     exopipe3 pages --tier deep --run P3S5 --cells 04h_Full --stages build  # re-render the pages with a panel in 04h_Full
     exopipe3 pages --tier sublst --lsts 14h --legacy-root ops=<frozen>/exopipe_ops --legacy-root clv15=<frozen>/clv15 ...
@@ -11,7 +12,8 @@ review_dir merge, the snapshot filter catalogue. Per hour (add one epoch's candi
 Unit of work (one run record each, <out>/_records/pages/<unit>.json):
   deep      <label>:tess, <label>:input:<K>, <label>:build:<K>, <label>:merge (+ <label>:strat on request; <label>:stagein with
             --from-run); K = page set V_wb V_sb I_wb I_sb V_fwb V_fsb I_fwb I_fsb. Item for `run`: the run label (a run-wide
-            step after catalog in the chains 'deep-publish' and 'epoch').
+            step after catalog in the chain 'deep-publish'). With --epochs (the chain 'epoch'): the units of
+            lib/pages/overlay_deep.py, under <work directory>/_per_hour/pages.
   sublst    <LST>:prep, <LST>:input, <LST>:build, <LST>:index:<K>, <LST>:place; item kind lst (--lsts), or the LSTs of --epochs.
   snapshot  <run>:build, <run>:filtercat (+ <run>:stagein with --from-run); item: the chain run (--run Run_SNAP...).
 
@@ -45,10 +47,12 @@ Failure modes (exit 2 = refused, the gate named in the record): P1 no --run; P2 
   test, before anything is written; P24 the per-tier views rewrite or its test failed, views restored, or the hook's backup
   directory a symbolic link; P25 the Card 2 back-fill failed); a content test failing. Exit 3 = every unit had
   nothing to do (e.g. a set with no pages-input row). TESS never refuses (recorded NO-INPUT: 'coverage not computed').
-Per-hour vs intermittent: per hour (DESIGN 12.1, chain 'epoch'): --epochs <LST>_<date> after catalog --incremental; the deep
-  build is incremental by construction (build_i14 keeps every page whose fingerprint is unchanged and renders new/changed pages),
-  unchanged units are kept by the record (deep build units in the shared layout: all together or none, one pass start for every
-  set rendered; a changed --deep-parent-dir / roots map, or a partial record, is never kept). Intermittent: the full pass over a
+Per-hour vs intermittent: per hour (DESIGN 12.1, chain 'epoch'): --epochs <LST>_<date> after catalog --incremental and forced. Of
+  the deep tier only the pages that the added nights change are rendered, into an overlay beside the all-nights pass's pages, which
+  stay as they are (lib/pages/overlay_deep.py: its gates and refusals; serve places it in the version it publishes).
+  A whole deep build is incremental by construction (build_i14 keeps every page whose fingerprint is unchanged and renders
+  new/changed pages), under --resume unchanged units are kept by the record (deep build units in the shared layout: all together or
+  none, one pass start for every set rendered; a changed --deep-parent-dir / roots map, or a partial record, is never kept). Intermittent: the full pass over a
   rebuilt catalogue (--full forces every page).
 Production code runs IN PLACE during the refactor window through core.legacy.run (build_i14_pages_std7.py, std7_panel.py,
   p3s3_tier_pages_input.py, p3s3_merge_review_dir.py, tess_coverage.py, deep_stratified_queue.py, sublst_pages_prep.py,
@@ -99,6 +103,9 @@ def default_out(args):
     from exopipe.phase3.config import CFG
     tier = getattr(args, 'tier', None) or TIERS[0]
     if tier == 'deep':
+        if getattr(args, 'epochs', None):
+            from exopipe.phase3.lib.pages import overlay_deep
+            return overlay_deep.default_out(args)
         return CFG.paths.TRANSIENTS_ROOT
     out = CFG.pages.PRODUCTION_OUT[tier]
     return out.format(run=getattr(args, 'run_label', None) or 'RUN') if '{run}' in out else out

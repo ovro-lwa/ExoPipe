@@ -71,7 +71,9 @@ stage, deep_omission.floor_list): the detections of the catalog directories the 
 elevation is below the floor. Omission.omitted drops a listed detection as it drops one of an OMIT cell - by its cand_id, so
 from the same places: the grouping, the builds, the merge (builder_outcome FLOOR_OUTCOME). The coverage record names the list's
 sha256 on every row (column floor_sha256): a list that is missing, changed, or not named REFUSES. A coverage record without the
-column has no list.
+column has no list. The same list holds the detections of the windows that lie outside the Sun limits as a whole (Gregg
+2026-12-27, R-GREGG-20261227-MINUS-12-MINUS-18-ALSO-REMOVES-RESULTS-ALREADY-FOUND-IN-TWILIGHT; one partly outside stays), with
+the words of exopipe/common/sun_limits.py in the column 'sun' (builder_outcome SUN_OUTCOME); that column is empty for the others.
 
 FROZEN STATISTICS (EXOPIPE3_FROZEN_MODE; the per-hour 10-minute catalog build: Gregg 2026-11-13, fix ledger
 R-GREGG-20261113-SPEEDUP-CHECKIN-TEN-ANSWERS answer 3, "the builder runs only on the sources the new night touches, with its
@@ -98,7 +100,10 @@ R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2)). Design B only.
                builder_removed), stays out of a TOUCHED identity's members (F12): it keeps its identity link and still counts
                toward the identity's multiples-level group (the grouping runs before the builder: a source seen again becomes a
                repeat, design ROW64 5.2), and the delta record names it (held: band, date, the gate, where it was removed); an
-               untouched identity is judged exactly as before. A held detection a delta build would serve REFUSES. The
+               untouched identity is judged exactly as before. An identity that is what the newest earlier per-hour delta
+               built (the same detections in the same multiples-level groups: no later night saw it) is judged as that delta
+               judged it, on the detections that delta read, so its rows stand. A held detection a delta build would serve
+               REFUSES. The
                builder's gate inputs are pinned (the record's `pins`: the sigma-stack threshold, the floor, the 7-8 sigma gate,
                the elevation floor, the size rule and its envelope md5, the sha1 of the builder's gate modules); a delta build
                under other ones REFUSES. The footprint areas and the sample densities, which no detection enters, are the record's and are not
@@ -193,7 +198,8 @@ FROZEN_MODES = ('', 'record', 'delta', 'passthrough')
 FROZEN_RECORD = 'builder_frozen.json'       # written by the all-nights build (record), read by a delta build
 DELTA_RECORD = 'builder_delta.json'         # written by a delta build
 HELD_ENV = 'EXOPIPE3_FROZEN_HELD'           # a delta build: JSON {"version": 1, "held": {cand_id: [outcome, where]}} of the earlier
-                                            # per-hour deltas' unserved detections (F12; the all-nights build's are in its record)
+                                            # per-hour deltas' unserved detections (F12; the all-nights build's are in its record),
+                                            # with "newest": the newest of those deltas' record {"path", "sha1"}, or null
 SIZE_RULE_ENV = 'EXOPIPE3_FROZEN_SIZE_RULE'  # the size / axis rule the build's attempts were searched under (JSON: rule, md5, ...)
 SSTACK_SOURCE_ENV = 'EXOPIPE3_SSTACK_SOURCE'  # the file whose CONFIG['SIGMA_THRESHOLD'] is the sigma-stack threshold (config
                                               # catalog.SSTACK_SOURCE): a record or delta build refuses another threshold
@@ -244,6 +250,8 @@ OMISSION_COLS = ('lst', 'band', 'night', 'stokes', 'verdict')
 OMISSION_INPUTS = 'builder_inputs'          # beside the build's input: the rows the omission keeps, one file per output directory
 OMIT_OUTCOME = 'deep omission: OMIT cell, dropped before the builder'
 FLOOR_OUTCOME = 'below the exact elevation floor, dropped before the builder'
+SUN_OUTCOME = 'outside the Sun limits, dropped before the builder'
+SUN_WORDS = 'twilight: Sun '                # how the words of sun_limits.refusals begin
 # production's cand_id pattern (sublst_deep_omission_drop.py:43): Stokes letter, LST, night, band
 OMISSION_CID = re.compile(r'^([IV])\w*?_(\d\dh)_(\d{4}-\d\d-\d\d)T\d\d_([^_]+)_\d+$')
 
@@ -252,9 +260,10 @@ OMISSION_CELLS_SUFFIX = '_cells.csv'        # the coverage record beside the tab
 OMISSION_CELLS_COLS = ('lst', 'band', 'night', 'stokes', 'verdict', 'detections', 'table_sha256')
 FLOOR_SUFFIX = '_floor.csv'                 # the below-floor list beside the table: deep_omission_floor.csv (module text)
 FLOOR_SHA_COL = 'floor_sha256'              # the coverage record's column that names it; no such column: no list
-# a listed detection: its two judged positions, their exact elevations (deg), the limit, the window's start and end, its catalog
+# a listed detection: its two judged positions, their exact elevations (deg), the limit, the window's start and end, its catalog,
+# and why its window lies outside the Sun limits ('' within them)
 FLOOR_COLS = ('cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'peak_ra', 'peak_dec', 'elevation_deg',
-              'elevation_peak_deg', 'floor_deg', 'date_obs', 'date_end', 'directory')
+              'elevation_peak_deg', 'floor_deg', 'date_obs', 'date_end', 'directory', 'sun')
 # the builder's per-detection record columns (build_source_catalogs_v3.py:1195-1198, the builder of catalog_grouping.BUILDER_SHA1):
 # the part of a key whose every selected row is in an OMIT cell, written here because no builder runs for it
 DETREC_COLS = ('cand_id', 'lst', 'band', 'stokes', 'date', 'snr', 'builder_outdir', 'leakveto', 'band_built', 'sstack_gate',
@@ -328,10 +337,18 @@ _PARSED = collections.OrderedDict()     # Omission: {(path, sha256, cells_sha256
 _PARSED_MAX = 8
 
 
+def below(row):
+    """Is the listed detection below its elevation limit, at its position or at its peak? (nan is below nothing) If not, it is listed
+    for the Sun."""
+    lim = float(row['floor_deg'])
+    return float(row['elevation_deg']) < lim or float(row['elevation_peak_deg']) < lim
+
+
 def _floor_rows(data, p, cells):
     """{cand_id: row} of the below-floor list ``data`` (the bytes of ``p``). REFUSES: other columns than FLOOR_COLS, a cand_id
     listed twice, one that does not name its cell or whose cell is not in ``cells`` (the coverage record's), and a row whose two
-    elevations are not both numbers with one below its limit (nothing at or above the floor is ever dropped by a list)."""
+    elevations are not both numbers with one below its limit, without the words of the Sun limits (nothing else is ever dropped by a
+    list)."""
     try:
         rd = csv.DictReader(io.StringIO(data.decode('utf-8'), newline=''))
         rows, hdr = list(rd), tuple(rd.fieldnames or ())
@@ -344,13 +361,12 @@ def _floor_rows(data, p, cells):
     for r in rows:
         c = r['cand_id']
         try:
-            e, k, lim = float(r['elevation_deg']), float(r['elevation_peak_deg']), float(r['floor_deg'])
-            low = e < lim or k < lim            # nan is below nothing
+            low = below(r) or (r['sun'] or '').startswith(SUN_WORDS)
         except (TypeError, ValueError):
             low = False
         cell = cell_of(c, r['stokes'])
         if c in out or not low or cell is None or cell not in cells or cell[0] != r['lst'] or cell[1] != r['band']:
-            bad.append(c + (' twice' if c in out else ' not below its limit' if not low else ' in no cell of the coverage record'))
+            bad.append(c + (' twice' if c in out else ' not below its limit, nor outside the Sun limits' if not low else ' in no cell of the coverage record'))
         out[c] = r
     if bad:
         raise Refused(f'{len(bad)} row(s) of the below-floor list {p} cannot be used: ' + '; '.join(bad[:8])
@@ -520,8 +536,11 @@ class Omission:
         return k if k in self.keys or cand_id in self.floor else None
 
     def outcome(self, cand_id, stokes=None):
-        """The builder_outcome of a dropped detection (omitted): its OMIT cell first, else the below-floor list."""
-        return OMIT_OUTCOME if cell_of(cand_id, stokes) in self.keys else FLOOR_OUTCOME
+        """The builder_outcome of a dropped detection (omitted): its OMIT cell first, else the below-floor list: the elevation, else the
+        Sun."""
+        if cell_of(cand_id, stokes) in self.keys:
+            return OMIT_OUTCOME
+        return FLOOR_OUTCOME if below(self.floor[cand_id]) else SUN_OUTCOME
 
     def uncovered(self, cells, what):
         """The refusal of detections in cells the table does not decide, naming the cells and their nights."""
@@ -1026,6 +1045,7 @@ class Frozen:
         self.touch_all = touch == 'all'
         self.rec, self.rec_path, self.rec_sha1 = None, None, ''
         self.held_from, self.held_seen, self.held_file = {}, {}, None
+        self.newest = None
         self._ready = False
         self._fp_checked = False
         if mode and not g.active:
@@ -1068,6 +1088,20 @@ class Frozen:
             for c, v in held.items():
                 self.held_from.setdefault(c, v)
             self.held_file = dict(path=os.path.abspath(hp), sha1=hashlib.sha1(raw).hexdigest(), detections=len(held))
+            q = doc.get('newest')
+            if q:
+                try:
+                    with open(q['path'], 'rb') as f:
+                        raw = f.read()
+                    if hashlib.sha1(raw).hexdigest() != q['sha1']:
+                        raise ValueError('its sha1 is not the one named')
+                    doc = json.loads(raw.decode())
+                    rows = collections.defaultdict(dict)
+                    for c, (x, dg) in doc['rows'].items():
+                        rows[x][c] = dg
+                    self.newest = dict(rows=dict(rows), held=set(doc['held']))
+                except (OSError, ValueError, KeyError, TypeError) as e:
+                    raise Refused(f'{hp}: the newest earlier delta record {q!r} does not read ({type(e).__name__}: {e}) - REFUSING')
         want = self.rec.get('omission') or {}
         why = (g.omission.extends(want) if g.omission is not None else ('' if not want else 'no table'))
         if why:
@@ -1102,6 +1136,9 @@ class Frozen:
             raise Refused(f'{len(miss)} input detection(s) are not in the grouping table (e.g. {miss[:3]}) - a stale grouping: '
                           f'group again - REFUSING')
         self.ident = {c: T[c]['identity_id'] for c in ids}
+        self.of_ident = collections.defaultdict(list)
+        for c in ids:
+            self.of_ident[self.ident[c]].append(c)
         touched, changed = {}, set()
         for c in ids:
             e = T[c]
@@ -1337,18 +1374,22 @@ class Frozen:
     # ---- F12: an earlier build's unserved detections stay out of a touched identity (ruling (1)) ------------------------------
     def held(self, mem):
         """a delta build: ``mem`` without the detections an earlier build did not serve (held_from), when the identity is
-        touched (an untouched identity is judged exactly as the build that removed them); each held one is recorded
-        (held_seen: band, date, outcome, where, identity). Otherwise ``mem`` itself."""
+        touched (an untouched identity is judged exactly as the build that removed them; one that stands as the newest earlier
+        delta built it, on what that delta held); each held one is recorded (held_seen: band, date, outcome, where, identity).
+        Otherwise ``mem`` itself."""
         if not self.active or not self.held_from or not any(m['cand_id'] in self.held_from for m in mem):
             return mem
         self._prepare()
         x = self._x(mem)
         if x not in self.changed:
             return mem
+        hold = self.held_from.keys()
+        if self.newest and self.newest['rows'].get(x) == {c: self.g.group_digest(self.g.T[c]['multiples_id']) for c in self.of_ident[x]}:
+            hold = self.newest['held']
         out = []
         for m in mem:
             c = m['cand_id']
-            if c in self.held_from:
+            if c in hold:
                 self.held_seen[c] = [m.get('band', ''), m.get('date', '')] + list(self.held_from[c]) + [x]
             else:
                 out.append(m)
@@ -1657,7 +1698,7 @@ def run(builder, args, mode, table=None, tier=None, rungs='multiples-level', acc
         n_out = omission_outcomes(os.environ.get('P3_DETREC_BUILDER_OUT') or '', hook.omission_gone, out_dir, hook.omission)
         if n_out:
             print(f'DETREC-BUILDER deep omission: {n_out} dropped detection(s) recorded with outcome {OMIT_OUTCOME!r}'
-                  + (f' or {FLOOR_OUTCOME!r}' if hook.omission.floor else ''), flush=True)
+                  + (f' or {FLOOR_OUTCOME!r} or {SUN_OUTCOME!r}' if hook.omission.floor else ''), flush=True)
     rec_sha256 = ''
     if frozen_mode == 'record':
         p, n_rows, n_src = frozen.write_record(out_dir, sha1, norm)

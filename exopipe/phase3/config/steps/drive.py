@@ -12,7 +12,7 @@ class driver(_Section):
     (runner.CHAINS[CHAIN]) as Slurm jobs linked by afterok, reads progress from the runner's chain record of the hour (the
     stage records), resubmits a stage that ended without done, no-input or refused, books disk space before a chain is
     submitted, and submits the periodic jobs."""
-    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED', 'PARTITIONS')
+    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED', 'PARTITIONS', 'CUBES_LIST', 'NEW_COADDS_READY')
     # Driver state: hours/<epoch>.json (one per hour in flight or waiting; it holds the hour's Slurm submissions and its
     # space booking), finished/<epoch>.json, periodic.json, requests/ (drive add / retry), LOCK (one driver at a time).
     # None = <runner.JOBS_ROOT>/_driver, beside the runner's job records (the runner lists only jobs, never '_' entries).
@@ -60,6 +60,19 @@ class driver(_Section):
     # Destination bookings on shared storage: {path: (B per hour, B floor)}, checked with statvfs on the driver's host.
     # Empty until the per-hour product volume is measured (design plan step 2: one hour of Phase 2-3 as Slurm jobs).
     SHARED_BOOK = {}
+    # The 10-second cubes of new hours, made by the Snapshot fleet (core/cubes.py). CUBES_LIST: the file from which the fleet takes them
+    # first, one line "<LST> <date>" each (/lustre/gh/main/exopipe_ops/snapshot_batch/new_hours_v2.txt); None = the driver asks for none and
+    # no hour waits. The fleet needed 5.5 h for LST 05h of 2026-11-07 (one GPU, from its claim to the manifest), and its three nodes do
+    # 13 to 15 hours of data per day (2026-12-28 and 29). So a night of 11 hours takes it most of a day. The wait allows for the 10 to 20
+    # hours of every LST that go on together when its new co-adds are there (NEW_COADDS_READY): 11 LSTs are 110 to 220 hours, beside the
+    # new nights. An hour that waits holds no booking, no place and no license.
+    CUBES_LIST = None
+    CUBES_ALARM_H = 24.0         # h after the hour was asked for: one ALARM line
+    CUBES_WAIT_H = 720.0         # h after it: the chain goes on, and its 10-minute steps refuse an hour without cubes
+    # The hours made by v2's Phase 1 stop after Phase 2 until their LST has new co-adds, made from 10 to 20 of them (Gregg 2026-12-30;
+    # core/new_coadds.py). The folder with one file <LST>.json per LST whose new co-adds are installed; while a file is missing, the
+    # hours of its LST wait. None: no hour waits (a trial that is to run the chain).
+    NEW_COADDS_READY = '/lustre/gh/main/phase3/new_coadds_ready'
     # Slurm resources of a stage job by the chain step's name (its first word: search, frames, ...); 'default' for the rest.
     # Every job gives --time and --mem (DefaultTime unset, DefMemPerNode UNLIMITED). Not measured: plan step 2 reads each
     # stage's peak memory and time from sacct, which the driver records per submission. The time holds the longest step of 28 hours
@@ -256,11 +269,13 @@ class front(_Section):
         'HOT_BASELINE_PARAMS': {'run_uv_analysis': True, 'run_heatmap_analysis': True, 'uv_sigma': 7.0, 'heatmap_sigma': 5.0,
                                 'bad_antenna_threshold': 0.25, 'uv_cut_lambda': 4.0, 'uv_window_size': 100,
                                 'apply_flags': True}}
-    # Phase 2's working directory on node-local /fast (production's phase2_config.PHASE2_WORKING_DIR, its line 45; Phase 2
-    # writes nothing on Lustre, as production's): PHASE2_WORK_ROOT after the cutover, PHASE2_WORK_TEST_ROOT in the window
-    # (core/front.roots). The copy-out stage then copies the run to the Phase 2 root, checks every file's size and sha1
-    # against the /fast source, and only then removes the /fast copy.
-    PHASE2_WORK_ROOT = '/fast/gh/main/phase2'
+    # Phase 2's working directory on node-local /fast (Phase 2 writes nothing on Lustre, as production's): PHASE2_WORK_ROOT after the
+    # cutover, PHASE2_WORK_TEST_ROOT in the window (core/front.roots). The first lies in the folder of user pipeline, which runs v2
+    # (Gregg 2026-12-30) and cannot write in PHASE2_WORK_BEFORE, the folder of production's Phase 2 until then
+    # (phase2_config.PHASE2_WORKING_DIR), which no test may touch. The copy-out stage then copies the run to the Phase 2 root,
+    # checks every file's size and sha1 against the /fast source, and only then removes the /fast copy.
+    PHASE2_WORK_ROOT = '/fast/pipeline/exopipe_phase2'
+    PHASE2_WORK_BEFORE = '/fast/gh/main/phase2'
     PHASE2_WORK_TEST_ROOT = '/fast/gh/main/exopipe_v2_test/phase2'
     # Phase 1's copies of the Jupiter-flagged integrations (jupiter_flag_qa.JOVIAN_ROOT, production's
     # /lustre/gh/main/phase3/jupiter/phase1_flagged, a PRODUCTION_ROOTS path): in the window they go under the Phase 1 test
@@ -292,10 +307,11 @@ class front(_Section):
     PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
     # The GPU route. PLAN_FLAGS: night_plan.py's besides the hour's own. ENGINE_FLAGS:
     # the engine's checkouts, ('--gsi', <path>, '--ttcalx', <path>), at the commits that engine_settings.py pins; empty until Gregg
-    # has signed off the versions, and the hour is refused until then. ENGINE_WORK_ROOT: on the node's own disk.
+    # has signed off the versions, and the hour is refused until then. ENGINE_WORK_ROOT: on the node's own disk, in the folder of user
+    # pipeline.
     PLAN_FLAGS = ()
     ENGINE_FLAGS = ()
-    ENGINE_WORK_ROOT = '/fast/gh/main/exopipe_engine'
+    ENGINE_WORK_ROOT = '/fast/pipeline/exopipe_engine'
     # An hour starts on the GPU route only when the file system of the Phase 1 root has room for it above the floors of the section
     # space (the run user's quota and the free space): this many bytes per subband, and as many for each subband of the other GPU
     # hours that has not ended. Images: 2.4-4.7 GB per subband (LST 07h 2026-12-26, 10 subbands); peeling solutions: about 0.8 GB.

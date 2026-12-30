@@ -928,7 +928,7 @@ def test_deep_elevation_limit():
     got = {}
     with patched(K, engine=lambda key, real=K.engine: eng if key == 'measure_deep' else real(key)):
         for partly in ('refuse', 'admit'):
-            with patched(CFG.catalog_conform, SUN_HOUR_PARTLY_OUTSIDE=partly):
+            with patched(CFG.catalog_conform, SUN_PARTLY_OUTSIDE=partly):
                 key, args = KD.measure_call([fl, 0, 1, os.path.join(d, 'sun_' + partly)])
             r = subprocess.run([sys.executable, K.engine(key)] + [str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if r.returncode == 0:
@@ -937,7 +937,7 @@ def test_deep_elevation_limit():
     whole, part = (('0', 'twilight: Sun %s above the limits of -12 deg rising and -18 deg setting (Gregg 2026-12-27)' % x)
                    for x in ('-10.3 to 0.6 deg, the whole image', '-18.8 to -7.5 deg, a part of the hour'))
     check('an hour outside the Sun limits is refused in a band that no solar audit marks, with a reason the admission test knows; one '
-          'partly outside by the key catalog_conform.SUN_HOUR_PARTLY_OUTSIDE',
+          'partly outside by the key catalog_conform.SUN_PARTLY_OUTSIDE',
           got == {'refuse': [('1', ''), part, whole], 'admit': [('1', ''), ('1', ''), whole]}
           and any(re.match(x, whole[1]) for x in m.ADMISSION_REASONS['deep']), (got, r.stdout[-1500:]))
 

@@ -74,6 +74,8 @@ RUN_V3 = {'zest_persistent': False, 'prefetch': False, 'retry_on_checkpoint_node
 SWITCHED_OFF = {'peel': {'ground_term_store': ''}, 'v3': {'hour_v_own_mean': False}}     # the engine's names of SWITCHES
 TIMEOUT_S = 6600                 # the engine is stopped after this long: three times a subband's 1,870-2,180 s (2026-12-29, two jobs
                                  # side by side), because the imager may repeat a diverged CLEAN
+HOUR_TIMEOUT_S = 4500            # of this, the most for the images of the hour: the engine refuses a configuration in which TIMEOUT_S is
+                                 # shorter than this, 1,800 s for the 10 s sets and its own margin of 300 s together
 # Loading raw data costs a node's recorders far more packets than the GPU work does. Slow visibilities lost on a node: 0.001 % without
 # GPU jobs; with both GPUs busy 0.026 % with no job loading, 0.146 % with one, 0.310 % with two (production's run of 2026-12-27). So
 # one v2 job of a node loads at a time, and on a node with recorders it starts only with this much memory free in every bank

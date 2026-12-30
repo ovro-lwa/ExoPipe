@@ -848,15 +848,15 @@ def test_evidence():
     for mode, r_ in ((None, None), ('passthrough', None), ('record', os.path.join(ds, CN.FILE))):
         rc, out = child(m, ds, mode, r_)
         v = psr(ds)[0] if rc == 0 else {}
-        n = '5' if mode is None else '3'
+        n = '5' if mode is None else '4'
         check(f'sun limits: {mode or "unpatched"} - ' + ('the module admits twilight (the defect)' if mode is None else
-              'the windows entirely and partly outside leave the groups, the one inside stays, the daytime one keeps its words'),
+              'the window outside leaves the groups, the one partly outside and the one inside stay, the daytime one keeps its words'),
               rc == 0 and [x.split(',')[1] for x in v.get('n1', '').split(';')] == [n] * 2
-              and (mode is None or 'CONFORM-SUN-LIMITS: 2 of 6 window image(s)' in out), f'{rc} {v.get("n1")} {out[-300:]}')
+              and (mode is None or 'CONFORM-SUN-LIMITS: 1 of 6 window image(s)' in out), f'{rc} {v.get("n1")} {out[-300:]}')
     ev = {r['cand_id']: r['day'] for r in CN.read_evidence(erec)[0]} if os.path.isfile(erec) else {}
     check('sun limits: the record holds the words, for the per-hour pass', ev.get('d1') == 'daytime: stand-in' and ev.get('a3') == ''
           and ev.get('a1', '').startswith('twilight: Sun ') and ', the whole image above the limits' in ev['a1']
-          and ', a part of the window above the limits' in ev.get('a2', ''), ev)
+          and ev.get('a2') == '', ev)
     # refusals
     two = night + [erow('n2', NIGHT + 'T01', 50.0, -5.01, 9, 'PSR J0003+03', '1')]
     d3, _ = rundir('ev_night_untied', two)

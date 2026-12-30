@@ -265,7 +265,10 @@ def _synthetic_inputs(d, lst, night, sbs):
         for S in ('I', 'V'):
             p = os.path.join(croot, cell, f'{cell}_{sb}_{S}_flowcube.fits')
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            open(p, 'wb').write(b'cube')
+            frame = fits.Header([('BUNIT', 'Jy/beam')]).tostring(sep='\n')       # (the stack unit reads the V frames' calibration)
+            t = fits.BinTableHDU.from_columns([fits.Column('source_file', '20A', array=['a.fits']),
+                                               fits.Column('header', '900A', array=[frame])], name='FRAME_TABLE')
+            fits.HDUList([fits.PrimaryHDU(), t]).writeto(p, overwrite=True)
     mp = os.path.join(d, 'master_I_deep_Taper_R0.fits')
     h = fits.Header()
     h['SHSCALE'], h['FLUXCORR'], h['FLUXBAKE'] = 0.98, 0.94, True
@@ -413,6 +416,7 @@ print('SUBLST-LOO %s %s %s windows=0 residuals=0 refused_night=0' % (a.lst, a.su
 def test_loo_gates():
     """G-S05 admission count refuses BEFORE the engine runs (nocat:210-211); a loo engine refusal of one Stokes refuses the
     unit (nocat:232-233: the LST stops unless all 30 SUBLST-LOO lines), the other Stokes still runs."""
+    from astropy.io import fits
     d = os.path.join(scratch(), 'loo_gates')
     os.makedirs(d, exist_ok=True)
     fake = os.path.join(d, 'fake_loo.py')
@@ -424,7 +428,7 @@ def test_loo_gates():
     sdir = os.path.join(run.out_root, lst, cell, sb)
     for S in ('I', 'V'):
         os.makedirs(os.path.join(sdir, S), exist_ok=True)
-        open(os.path.join(sdir, S, f'sublst_{cell}_{sb}_{S}_w0.fits'), 'wb').write(b'x')
+        fits.PrimaryHDU().writeto(os.path.join(sdir, S, f'sublst_{cell}_{sb}_{S}_w0.fits'), overwrite=True)
     open(os.path.join(sdir, 'I', f'admission_{cell}_{sb}_I.csv'), 'w').write('ts\n')
     record.atomic_write_json(record.record_path(run.out_root, 'masters', f'stack_{lst}_2030-01-01_{sb}'), {'status': 'done'})
     jobs = [(cell, sb, ['I', 'V'], '/x')]

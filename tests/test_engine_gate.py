@@ -211,10 +211,11 @@ def refuse_products(bench, products, remove=True):
             os.remove(f)
 
 
-@pytest.mark.parametrize('products', [EG.DIFFUSE, EG.OF_THE_RECIPE, ['I-Deep-Taper2-Robust-0']])
+@pytest.mark.parametrize('products', [EG.DIFFUSE, EG.OF_THE_RECIPE, ['I-Deep-Taper2-Robust-0'],
+                                      ['I-Deep-NoTaper-Robust-0', 'I-Deep-Diffuse-Robust-0']])
 def test_products_that_the_recipe_refused_may_be_missing(bench, products):
     refuse_products(bench, products)
-    if 'I-Deep-Diffuse-Robust-0' in products:                                    # the compact model is made for the diffuse images only
+    if set(EG.DIFFUSE) <= set(products):                                         # the compact model is made for the diffuse images only
         assert bench.gate() == REFUSED and f'1 files {EG.COMPACT_MODEL} in I/deep, not none' in bench.archive('REFUSED.json')['reason']
         os.remove(bench.there(f'I/deep/*{EG.COMPACT_MODEL}*'))
     assert bench.gate() == 0

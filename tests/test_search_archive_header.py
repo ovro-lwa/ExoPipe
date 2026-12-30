@@ -519,9 +519,9 @@ if clash:
                      f"(own_frequency / carried_frequency), so it is recorded with its source")''',
     '''\
 if freq is not None:
-    if set(freq) != {'RESTFRQ', 'CRVAL3', 'FREQSRC'}:
+    if set(freq) not in ({'RESTFRQ', 'CRVAL3', 'FREQSRC'}, {'RESTFRQ', 'CRVAL3', 'FREQSRC', *BAND_CARDS}):
         raise ValueError(f"write_standard_header: freq must be own_frequency()'s or carried_frequency()'s "
-                         f"(RESTFRQ, CRVAL3, FREQSRC), not {sorted(freq)}")
+                         f"(RESTFRQ, CRVAL3, FREQSRC, and all of {', '.join(BAND_CARDS)} or none), not {sorted(freq)}")
     refuse_out_of_band(freq, scope)''',
     '''\
 if freq is not None:              # validated above, before the file was opened
@@ -531,6 +531,8 @@ if freq is not None:              # validated above, before the file was opened
 elif 'FREQSRC' in hdr:
     del hdr['FREQSRC']            # a template's: this product carries cfg's band center''',
     '''\
+_write_band(hdr, freq or {})      # and of its data, or nothing: a template's go''',
+    '''\
 if 'FREQAXIS' in hdr:
     del hdr['FREQAXIS']           # an intermediate's (carry_frequency): the product's axis is CRVAL3''',
 ]
@@ -538,7 +540,7 @@ if 'FREQAXIS' in hdr:
 
 def _less_own_frequency(fn):
     """v2's write_standard_header less its single-night own-frequency additions (2026-12-11: the freq= argument, the block
-    validating it, the block writing RESTFRQ / CRVAL3 / FREQSRC from it or dropping a template's FREQSRC, the FREQAXIS drop, and
+    validating it, the block writing RESTFRQ / CRVAL3 / FREQSRC from it or dropping a template's FREQSRC, the band cards, the FREQAXIS drop, and
     the guard refusing those cards in extra=). Returns (the function less them, the ast.dump of every statement removed): the
     removed statements must be _OWN_FREQUENCY_ADDITIONS exactly, and everything else production's, statement for statement."""
     import ast
@@ -552,6 +554,12 @@ def _less_own_frequency(fn):
                 removed.append(ast.dump(node))
                 return None
             self.generic_visit(node)
+            return node
+
+        def visit_Expr(self, node):
+            if isinstance(node.value, ast.Call) and getattr(node.value.func, 'id', '') == '_write_band':
+                removed.append(ast.dump(node))
+                return None
             return node
 
         def visit_Assign(self, node):
@@ -577,7 +585,7 @@ def test_own_frequency_additions_pinned():
     kw = {a.arg: d for a, d in zip(vf.args.kwonlyargs, vf.args.kw_defaults)}
     _, removed = _less_own_frequency(vf)
     want = [ast.dump(ast.parse(sn).body[0]) for sn in _OWN_FREQUENCY_ADDITIONS]
-    check('the parity check removes exactly the pinned own-frequency statements of v2\'s write_standard_header (5), and freq '
+    check('the parity check removes exactly the pinned own-frequency statements of v2\'s write_standard_header (6), and freq '
           'is keyword-only with default None',
           removed == want and 'freq' in kw and isinstance(kw['freq'], ast.Constant) and kw['freq'].value is None,
           (len(removed), len(want), [i for i, (x, y) in enumerate(zip(removed, want)) if x != y]))

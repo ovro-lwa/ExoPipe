@@ -81,8 +81,9 @@ the next pass. One that is pending on a node that Slurm reports down or drained 
 another. Waiting is not failing: a job that finds a recording node busy (front.RECORDER_IDLE_CMD, asked before anything is
 read), or no free GPU, no turn to load raw data or raw data that the file system does not give (exit 75; the plan also: the last), ends
 'waiting', is submitted again uncounted, and its node is left alone for front.GPU_PAUSE_S. After every front.WAITS_ALARM waits of one stage in a row the driver writes an ALARM with the reason.
-Refused at the first start besides the gates above: no pool, a pool's node without its GPUs in the site file (GPU_PCI_BUS), no
-engine named (front.ENGINE_FLAGS). `drive retry` with a subband not done plans the hour again.
+Refused at the first start besides the gates above: no pool; a node of it, or of the calibrations' (front.CAL_POOL), without its GPUs
+(GPU_PCI_BUS) or their locks (GPU_LOCKS) in the site file, or with more jobs at a time than GPUs; no engine named (front.ENGINE_FLAGS).
+`drive retry` with a subband not done plans the hour again.
 
 EACH PASS (advance, an hour in state 'front'): a stage with no record (or requeued) and no live job is submitted when its
 turn has come. A stage whose job ended without done or refused (error, interrupted, or a 'running' record with no live job:
@@ -243,10 +244,10 @@ WRITE_ROOTS = ('phase1', 'phase2', 'phase2_work', 'jupiter')
 
 
 def production_roots():
-    """The roots no write of the refactor window may touch: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT and every
-    paths.PRODUCTION_ROOTS entry."""
-    p = _cfg().paths
-    return [p.PHASE1_ROOT, p.PHASE2_ROOT, _cfg().front.PHASE2_WORK_ROOT] + list(p.PRODUCTION_ROOTS)
+    """The roots no write of the refactor window may touch: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT, the working
+    folder of the Phase 2 that runs until the cutover (front.PHASE2_WORK_BEFORE) and every paths.PRODUCTION_ROOTS entry."""
+    p, f = _cfg().paths, _cfg().front
+    return [p.PHASE1_ROOT, p.PHASE2_ROOT, f.PHASE2_WORK_ROOT, f.PHASE2_WORK_BEFORE] + list(p.PRODUCTION_ROOTS)
 
 
 def root_refusal(rts):
@@ -390,13 +391,21 @@ def no_room(hours):
 
 def gpu_refusal():
     """Why no hour can run on GPUs with this configuration and site file, or None."""
+    from exopipe.phase3.lib.flow import steps_common as flow
     fr, site = _cfg().front, _cfg().site
     pool = gpu_pool()
     if not pool:
         return f'front.PHASE1_ROUTE is gpu, but the site file names no node for it (NODE_POOLS[{fr.GPU_POOL!r}])'
-    bare = [host for host, _ in pool if not (getattr(site, 'GPU_PCI_BUS', None) or {}).get(host)]
-    if bare:
-        return f'the site file names no GPU (GPU_PCI_BUS) of {", ".join(bare)}, in its pool {fr.GPU_POOL}'
+    for name in (fr.GPU_POOL, fr.CAL_POOL):                          # no pool at all for the calibrations: calibrations.submit says so
+        for host, most in gpu_pool(name):
+            cards = (getattr(site, 'GPU_PCI_BUS', None) or {}).get(host) or {}
+            if not cards:
+                return f'the site file names no GPU (GPU_PCI_BUS) of {host}, in its pool {name}'
+            if most > len(cards):
+                return f'the site file has {most} jobs at a time on {host} in its pool {name}, but names {len(cards)} GPU(s) of it (GPU_PCI_BUS)'
+            bare = [str(g) for g in sorted(cards) if not flow.site_gpu_locks(g, host)]
+            if bare:
+                return f'the site file names no lock (GPU_LOCKS) of GPU {", ".join(bare)} of {host}, in its pool {name}'
     if not fr.ENGINE_FLAGS:
         return 'front.ENGINE_FLAGS names no engine (--gsi <checkout> --ttcalx <checkout>)'
     return None
@@ -890,7 +899,8 @@ def done(ps, h, rec):
     if h.get('source') == 'raw' and f.get('refused'):
         until = f' (until {h["raw_until"]})' if h.get('raw_until') else ''
         ps.out(f'ALARM new hour {h["epoch"]} goes on without {len(f["refused"])} of its {len(f["subbands"])} subbands; `drive retry` runs them '
-               f'again once the hour has finished, while their raw data are there{until}: '
+               f'again while their raw data are there{until}: now, if the hour waits for its LST\'s new co-adds or its 10-second cubes, '
+               f'else once it has finished: '
                + '; '.join(f'{sb}: {why}' for sb, why in sorted(f['refused'].items())))
     f.update(outcome='done', finished=_now())
     h.update(state='waiting', phase2_run=rec.get('run_dir'), booking={}, waiting_reason=None,
@@ -931,7 +941,8 @@ def stay_refused(ps, epoch, spec):
 
 
 def lost_subbands(ps, h):
-    """The refused subbands of a new hour that has finished, which `drive retry` runs again: none once their raw data are gone."""
+    """The refused subbands of a new hour whose chain has ended or stands still, which `drive retry` runs again: none once their
+    raw data are gone."""
     spec = _rjson(spec_path(h['epoch'])) if h.get('source') == 'raw' else None
     if not spec or stay_refused(ps, h['epoch'], spec):
         return []
@@ -1001,7 +1012,7 @@ def retry(ps, hours, h, bp_table=None):
         ps.out(f'{epoch}: --bp-table {bp_table} does not apply: it enters at the wideband step (--phase1-root)')
     elif bp_table:
         h['bp_table'] = bp_table
-    ps.act(f'RETRY {epoch}: ended {h.get("outcome")}{"" if h.get("jobs_previous") else " before its Phase 3 chain"}; '
+    ps.act(f'RETRY {epoch}: {"ended " + h["outcome"] if h.get("outcome") else "not ended"}{"" if h.get("jobs_previous") else " before its Phase 3 chain"}; '
            + (f'front stages {", ".join(again)} run again' if again else
               ('its front end starts afresh' + (f' with the bandpass table {h["bp_table"]}' if h.get('bp_table') else '')
                if f and f.get('outcome') != 'done' else 'its Phase 3 chain starts')))
@@ -1029,7 +1040,8 @@ def retry(ps, hours, h, bp_table=None):
     drv._note(h, 'retry requested')
     hours[epoch] = h
     drv._wjson(drv.hour_path(epoch), h)
-    os.unlink(drv.hour_path(epoch, finished=True))
+    if os.path.exists(drv.hour_path(epoch, finished=True)):      # not there for an hour that waited for its 10-second cubes
+        os.unlink(drv.hour_path(epoch, finished=True))
 
 
 def status_text(h, live=None):
