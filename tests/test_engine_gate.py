@@ -275,8 +275,8 @@ def test_no_record_of_the_imager(bench):
 
 def test_an_hour_imaged_with_a_recipe_that_was_not_planned(bench):
     bench.change_plan(lambda p: p.update(sky_prior=None))
-    without_closest_pairs(bench, [])                             # their cards are other problems: not counted here
     assert bench.run() == 0
+    without_closest_pairs(bench, [])                             # their cards are other problems: not counted here
     assert bench.gate() == REFUSED                                               # the source's images are those of a recipe
     assert '1 files I-Deep-Taper2-Robust-0-image in I/deep, not none' in bench.archive('REFUSED.json')['reason']
     for f in glob.glob(os.path.join(bench.made(), 'I/deep/*')):
