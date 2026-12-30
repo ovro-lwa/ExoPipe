@@ -51,16 +51,18 @@ V_EXCLUDE_APPLIED = False
 # plan holds the checksums that the folders' lists (SHA256SUMS) give. 13 MHz has no map and is imaged without the recipe.
 SKY_MAPS = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'
 SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
-# {subband: meters}: antenna pairs closer than this stay out of the recipe's untapered and diffuse Stokes I images (weight 0): each of
+# {subband: meters}: baselines shorter than this stay out of the recipe's untapered and diffuse Stokes I images (weight 0): each of
 # them carries a constant signal of its own that is not the sky, and above 55 MHz they alone measure the largest scales. A subband
-# that is not named uses every pair. Tapered images and Stokes V always have all pairs.
+# that is not named uses every baseline. Tapered images and Stokes V always have all baselines.
 # Ruling R-GREGG-20261230-SEVEN-METER-PAIR-LIMIT-46-TO-82-MHZ-APPROVED.
 RECIPE_MIN_BASELINE_M = {'46MHz': 7, '50MHz': 7, '55MHz': 7, '59MHz': 7, '64MHz': 7, '69MHz': 7, '73MHz': 7, '78MHz': 7, '82MHz': 7}
 # {subband: degrees}: the size (full width at half maximum) of a smooth structure of which one hour's own data measure 80 percent in the
 # recipe's untapered and diffuse images; of a larger one more comes from the starting map. 30 is the largest size tested. Injected into
 # the visibilities of LST 04h 2026-12-30 at 23, 46, 64 and 73 MHz, calculated for all (exopipe_ops/imaging_paper_20261230/
 # review_answers/measured_scale/measured_scale_by_subband.csv), untapered Robust -0.75, with the limit of RECIPE_MIN_BASELINE_M; measure
-# again if that changes. The gate writes it on these images (card MEASSCL, common/measured_scale.py). None: no card.
+# again if that changes. At 46 and 73 MHz untapered Robust 0 and the diffuse images of Robust -0.75 and 0 were measured too, with a
+# structure of 10 degrees: the measured share is the same within 4 points. For diffuse Robust +0.75 the size is assumed. The gate writes it on
+# these images (card MEASSCL, common/measured_scale.py). None: no card.
 MEASURED_SCALE_DEG = {'18MHz': 30, '23MHz': 30, '27MHz': 30, '32MHz': 23, '36MHz': 20, '41MHz': 26, '46MHz': 11, '50MHz': 10, '55MHz': 9,
                       '59MHz': 10, '64MHz': 14, '69MHz': 10, '73MHz': 7, '78MHz': 7, '82MHz': 6}
 
