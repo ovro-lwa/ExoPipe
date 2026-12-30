@@ -622,8 +622,8 @@ def code_identity():
     this package - the GITTAG this process stamps (phase2_config.PIPELINE_GITTAG; its static fallback 'clv15' when `git
     rev-parse` fails) and its tree's own checkout - and each site LEGACY_CODE_ROOTS tree that exists (production modules run
     in place stamp GITTAG from their own tree). Causes: not a git checkout (an export, or a copy inside another repository),
-    or git refuses the tree for this user - 'detected dubious ownership' when user pipeline runs a tree owned by gh (git >=
-    2.35.2): a safe.directory entry in that user's git config, or the tree owned by that user. tags: {real path: tag} of
+    or git refuses the tree for this user - 'detected dubious ownership' when user pipeline runs a package tree owned by gh (git
+    >= 2.35.2; the legacy trees are named to git by core/env.trust_code_roots): use a checkout of that user. tags: {real path: tag} of
     each of these trees that names its commit (tree_tag; the trees resolved together, _tree_tags)."""
     import re
     from exopipe.common import phase2_config

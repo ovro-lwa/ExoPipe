@@ -46,16 +46,35 @@ def cores_text(cpus):
     return ','.join(f'{a}-{b}' if b > a else f'{a}' for a, b in runs)
 
 
+def trust_code_roots(roots):
+    """git refuses a repository that another user owns ('detected dubious ownership'): user pipeline runs the code trees of gh, and
+    without their commits no product could name its version (core/record.check_code_identity). Each tree of ``roots`` with another
+    owner is named to git as a safe.directory, in the environment (GIT_CONFIG_COUNT), so for this process and the programs it
+    starts and no other. A tree that is not in ``roots`` is refused as before; nothing changes for a user who owns them all."""
+    n = int(os.environ.get('GIT_CONFIG_COUNT') or 0)
+    have = {os.environ.get(f'GIT_CONFIG_VALUE_{i}') for i in range(n) if os.environ.get(f'GIT_CONFIG_KEY_{i}') == 'safe.directory'}
+    for root in roots:
+        try:
+            owners = {os.stat(p).st_uid for p in (root, os.path.join(root, '.git'))}
+        except OSError:
+            continue                    # not there, or no checkout: the check of the code trees names it
+        for p in (root.rstrip('/'), os.path.realpath(root)):
+            if owners != {os.geteuid()} and p not in have:
+                os.environ.update({f'GIT_CONFIG_KEY_{n}': 'safe.directory', f'GIT_CONFIG_VALUE_{n}': p, 'GIT_CONFIG_COUNT': str(n + 1)})
+                have.add(p); n += 1
+
+
 def legacy():
     """Refactor window (DESIGN 11.1): let clv15 / exopipe_ops modules be called in place. Appends the site file's
     LEGACY_CODE_ROOTS to sys.path (after the package, so nothing in them shadows it) and installs the import finder that
     maps pre-refactor dotted names (exopipe.phase3.coadd_full_pipeline, ...) to their new modules without any file at
     the old paths (core/_shim.py), and the guard that refuses to import a Run_P3S4 -> Run_P3S5 patch module (B-01 b,
     core/legacy.PATCH_NAME: a plain import or importlib.import_module of p3s5_patch_cell, p3s5_repatch_epochgate, ...).
-    Idempotent."""
+    git answers in these trees for a user who does not own them (trust_code_roots). Idempotent."""
     import sys
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import _shim, legacy as _legacy
+    trust_code_roots(CFG.site.LEGACY_CODE_ROOTS)
     for root in CFG.site.LEGACY_CODE_ROOTS:
         if root not in sys.path:
             sys.path.append(root)
