@@ -180,14 +180,16 @@ def test_the_stand_in_s_plan_names_no_version_of_the_engine(site, monkeypatch):
 
 
 @pytest.mark.parametrize('rows,numbers', [(TURNED, [22, 349]), (TURNED[:1], [349]), ([], []), ([dict(TURNED[0], index=n) for n in (0, 351)], [0, 351])])
-def test_the_antennas_that_the_night_s_calibration_found_turned_stay_out_of_stokes_v(site, rows, numbers):
-    """Gregg 2026-12-29: "that night's calibration determines if there are turned antennas"; of a new night and an archived one"""
+def test_the_antennas_that_the_night_s_calibration_found_turned_stay_out_of_stokes_v_and_i(site, rows, numbers):
+    """Gregg 2026-12-29: "that night's calibration determines if there are turned antennas"; of a new night and an archived one. Stokes I
+    since 2026-12-30: they are among the hour's bad antennas, which the engine flags in all four products"""
     site.sets('41MHz', 358)
     site.sets('50MHz', 358, channels=48)
     assert all(r['status'] == 'planned' for r in site.plan(cal_record=site.record(_set(turned_antennas=rows))).values())
     for sb in ('41MHz', '50MHz'):
-        assert NP.load_plan(site.night(), sb)['stokes_v_without'] == {
-            'correlator_numbers': numbers, 'antennas': rows, 'runs': ['calibration_2026-10-28_21h.B']}
+        plan = NP.load_plan(site.night(), sb)
+        assert plan['stokes_v_without'] == {'correlator_numbers': numbers, 'antennas': rows, 'runs': ['calibration_2026-10-28_21h.B']}
+        assert plan['antennas']['bad_correlator_numbers'] == sorted({10, 33, 40, *numbers}) and plan['antennas']['turned'] == numbers
 
 
 @pytest.mark.parametrize('change,said', [

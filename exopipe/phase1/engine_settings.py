@@ -39,8 +39,9 @@ SWITCHES = {'located_sources': False, 'ground_term': False, 'own_hour_v_mean': F
 # commits. The step refuses to start the engine for a plan with a flag that it would ignore.
 FLAGS_APPLIED = {'line_channels': False, 'known_bad_baselines': False, 'realtime_flags': False}
 
-# Antennas turned about the vertical (wind) stay out of Stokes V, on new and archived nights alike; Stokes I keeps them. Which ones,
-# each night's own calibration says; no list is kept (Gregg 2026-12-29). Whether the pinned engine can leave antennas out of
+# Antennas turned about the vertical (wind) stay out of Stokes V, on new and archived nights alike, and out of Stokes I (Gregg
+# 2026-12-30): night_plan.py adds them to the hour's bad antennas. Which ones, each night's own calibration says; no list is kept
+# (Gregg 2026-12-29). They are named to the engine as well, for the card on Stokes V. Whether the pinned engine can leave antennas out of
 # Stokes V (its setting imaging.v_exclude_antennas, card VANTOUT on every Stokes V image). Set together with the commits; until
 # then the step refuses to start the engine for a plan that names some.
 V_EXCLUDE_APPLIED = False

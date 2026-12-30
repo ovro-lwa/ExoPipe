@@ -35,8 +35,8 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   the hour, and the front end shows a missing pair with the hour's plan, since that night's Stokes V fits no other night's.
   The table's own content is tested here: one spectral window for the subband, finite solutions, not everything flagged, and
   the time convention of its keyword ModelTime ('start' when absent) equal to the engine's.
-- Stokes V: the antennas that the record names as turned stay out of it (turned_antennas). A record of a night in which no run
-  measured them refuses the hour.
+- Turned antennas: those that the record names as turned stay out of all images, Stokes I and V (turned_antennas): they join the
+  hour's bad antennas. A record of a night in which no run measured them refuses the hour.
 - Starting map: the files of the sky map from which the imager's recipe starts (sky_prior.py), with checksums; 13 MHz has none.
 
 check_inputs(plan) repeats every checksum and reads the calibration record that counts for the hour again; the engine step calls it
@@ -495,8 +495,9 @@ def engine_record(engine):
 
 
 def turned_antennas(cal):
-    """The plan's note of the antennas that stay out of the hour's Stokes V images: those that the night's own calibration found turned
-    about the vertical (Gregg 2026-12-29). The engine cannot make Stokes I alone, so a night in which no run measured them is refused."""
+    """The plan's note of the antennas that the night's own calibration found turned about the vertical: they stay out of Stokes V (Gregg
+    2026-12-29) and of Stokes I (Gregg 2026-12-30: the interference from the horizon cannot be subtracted on their baselines, "I'd rather
+    flag them"). A night in which no run measured them is refused."""
     rec = cal['record']
     rows = rec.get('turned_antennas')
     if rows is None:
@@ -551,7 +552,9 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
         shared = {'engine': engine_record(engine), 'stokes_v_without': turned_antennas(cal)}
         raw_folders(start, end, subbands)
         with reading_raw_data():
-            shared['antennas'] = antenna_check.hour_antennas(start, end, f'{lst} {date}', logger, scratch=work_root)
+            bad = antenna_check.hour_antennas(start, end, f'{lst} {date}', logger, scratch=work_root)
+        turned = shared['stokes_v_without']['correlator_numbers']
+        shared['antennas'] = dict(bad, turned=turned, bad_correlator_numbers=sorted({*bad['bad_correlator_numbers'], *turned}))
         bp, choice = open_recorded_table(cal, engine), xy_choice(cal, use_pair)
         xy = open_xy_tables(choice, xy_table)
         record['xy_calibration'] = {'curve': choice['curve'], 'reason': choice.get('reason'),
