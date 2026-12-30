@@ -1647,6 +1647,70 @@ def seed_attempt(src, dst):
     return done
 
 
+def _own_rows(path, windows):
+    """(the lines of the refusal record ``path`` that are of other windows, those of the ``windows``), as they are written."""
+    with open(path, newline='') as f:
+        lines = f.read().splitlines(True)
+    rows = list(csv.reader(lines))
+    if len(rows) != len(lines):
+        raise refusal(f'{path}: a row over more than one line')
+    own = [len(r) > 2 and r[2] in windows for r in rows]
+    return [x for x, o in zip(lines, own) if not o], [x for x, o in zip(lines, own) if o]
+
+
+def drop_own_refusals(run_dir, cell, windows, left_out):
+    """Take the ``windows`` that this append judges itself out of the refusal records in the attempt's copy ``run_dir``
+    (refusals/<cell>_<kind>_excluded.csv); a record without another row is removed. Returns {kind: rows taken out}. A search
+    of the whole cell writes a night's windows down as refused while the night has no record beside the window Masters yet
+    ("stale_input"); once it has, the append searches them, and a reader that found the old rows would hold them for refused
+    (23h 2026-12-11: 36 of 36 searches refused at their content test). What the append refuses it writes down itself. The
+    rows of every other window stay as they are, and so do the records of what data_decisions.csv excluded
+    (tests.RECORD_ONLY_KINDS). Refuses when an older search's rows would become the newest and the engine would carry one of
+    them on as a present refusal (gate_population.newest_search_tag, CARRIED_GATES; a window of a night in
+    ``left_out``, those data_decisions.csv excludes or Phase 2 refused, is not carried)."""
+    from exopipe.phase3.core import placement
+    from exopipe.phase3.lib.search import gate_population as GP
+    from exopipe.phase3.lib.search import tests as ST
+    refdir, windows, taken = os.path.join(run_dir, 'refusals'), set(windows), {}
+    before = GP.newest_search_tag(refdir, cell)
+    for p in sorted(glob.glob(os.path.join(refdir, f'{cell}_*_excluded.csv'))):
+        kind = os.path.basename(p)[len(cell) + 1:-len('_excluded.csv')]
+        others, own = _own_rows(p, windows) if kind not in ST.RECORD_ONLY_KINDS else ([], [])
+        if not own:
+            continue
+        taken[kind] = len(own)
+        if not others:
+            os.remove(p)
+            continue
+        with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
+            f.writelines(others)
+    after = GP.newest_search_tag(refdir, cell)
+    old = []
+    if taken and after not in (None, before):
+        old = [r[2] for k in GP.CARRIED_GATES for r in GP.carried_refusals(
+            refdir, cell, k, lambda w: w not in windows and w[:10] not in left_out, '~', base_tag=after)]
+    if old:
+        raise refusal(f'per-hour seed: the refusals of the search {before} in {refdir} are of {sorted(windows)} only, those of '
+                      f'{sorted(set(old))[:6]} of an older search {after} - search the cell whole again (--fresh)')
+    return taken
+
+
+def emptied_refusals(plan, attempt):
+    """The published refusal records that a per-hour publish removes: those the attempt, seeded with all of them, no longer
+    has (drop_own_refusals). Refuses one that holds a row of another window."""
+    if not plan.get('date'):
+        return []
+    pub, new = (os.path.join(_run_root(d, plan['label']), 'refusals') for d in (plan['publish'], attempt))
+    gone = [p for p in sorted(glob.glob(os.path.join(pub, f'{plan["cell"]}_*_excluded.csv')))
+            if not os.path.exists(os.path.join(new, os.path.basename(p)))]
+    for p in gone:
+        others, _own = _own_rows(p, set(plan['included_dates']))
+        if others:
+            raise refusal(f'publish: {p} holds {len(others)} refusal(s) of other windows and is missing in the attempt '
+                          f'{attempt} - nothing is published')
+    return gone
+
+
 def seed_state(run_dir):
     """{name: md5, or None when absent} of the cumulative FILES of per_hour_seed_names() in a run directory (the two
     directories, sigstack/ and refusals/, are not compared: every publish that changes them also appends to the image
@@ -1864,6 +1928,12 @@ def detect(run, u, plan, attempt):
         seeded_cat = ''
         if s.SEED_PARENT_CATALOG and os.path.isdir(cat_src) and not os.path.exists(cat_dst):
             seeded_cat = seed_parent_catalog(cat_src, cat_dst)
+        taken = drop_own_refusals(dst, plan['cell'], plan['included_dates'],       # AFTER seed_state, in the copy only
+                                  {*plan['excluded_nights'], *plan['phase2_refused']})
+        if taken:
+            u.meta['own_refusals_dropped'] = taken
+            u.note('per-hour seed: refusals an earlier search recorded for the windows searched now, taken out of the attempt: '
+                   + ', '.join(f'{k} {n}' for k, n in sorted(taken.items())))
         absent = [n for n in per_hour_seed_names() if n not in seeded]
         u.note(f'per-hour mode: attempt seeded from {src}: ' + (', '.join(seeded) or 'nothing')
                + (f' (not in the published cell: {", ".join(absent)})' if absent else '')
@@ -2334,12 +2404,13 @@ def products_digest(prods, root):
     return hashlib.sha256(json.dumps(items).encode()).hexdigest()
 
 
-def window_changes(pre, post, written):
+def window_changes(pre, post, written, removed=()):
     """What changed in a published cell between ``pre`` and ``post`` (its cell_manifest right before and right after a
     publish) that the publish of ``written`` (paths relative to the cell) does not explain: [text], empty when nothing.
     The publish writes only the files of ``written``, each copied to a temporary name beside it and renamed over it
     (copy_tree -> core/placement.copy), makes the directories they need, and sweeps its own files' stale temporary names
-    (placement.sweep). Every written file must be a file afterwards; every other entry must be exactly as it was. An
+    (placement.sweep), and removes the files of ``removed`` (emptied_refusals). Every written file must be a file
+    afterwards, every removed one gone; every other entry must be exactly as it was. An
     entry that cannot be listed or stat'ed, before or after, is a change (nothing proves it unchanged): so a manifest
     that holds one is never recorded as verified."""
     from exopipe.phase3.core import tempnames
@@ -2358,6 +2429,10 @@ def window_changes(pre, post, written):
         if rel in written:
             if not b or b[0] not in ('f', 'lock'):
                 bad.append(f'{rel}: written by the publish but not a file after it ({b})')
+            continue
+        if rel in removed:
+            if b:
+                bad.append(f'{rel}: to be removed by the publish but there after it')
             continue
         if a == b:
             continue
@@ -2524,6 +2599,7 @@ def append_window(run, plan, attempt):
     pub, t0 = plan['publish'], time.time()
     rows, rows_why = _catalog_rows(pub, plan['label'])
     w = dict(pub=pub, written={os.path.relpath(dst, pub) for _src, dst in _publish_files(plan, attempt)}, rows=rows,
+             removed={os.path.relpath(p, pub) for p in emptied_refusals(plan, attempt)},
              link=None, link_code=({}, {}), reread_every=every, reread_slice=0)
     w['pre'] = cell_manifest(pub, s.VERIFY_STAT_THREADS)
     w['context'], _parts = verify_context(plan)
@@ -2624,8 +2700,9 @@ def verify_append(u, plan, w):
     s = cfg().search_sublst
     pub, threads, t0 = w['pub'], s.VERIFY_STAT_THREADS, time.time()
     post = cell_manifest(pub, threads)
-    bad = window_changes(w['pre'], post, w['written'])
-    older = sum(1 for r in w['pre'] if r not in w['written'])
+    removed = w.get('removed') or set()
+    bad = window_changes(w['pre'], post, w['written'], removed)
+    older = sum(1 for r in w['pre'] if r not in w['written'] and r not in removed)
     u.check('verify:older_files_unchanged', not bad, value=len(bad) if bad else older,
             detail=(f'{len(bad)} change(s) the publish does not explain: ' + '; '.join(bad[:5]) +
                     (' ...' if len(bad) > 5 else '')) if bad else
@@ -2713,7 +2790,7 @@ def publish(u, run, plan, attempt):
     kill) rolls it back too, is noted in the record with what the rollback did, and is raised."""
     from exopipe.phase3.core import placement
     pub = plan['publish']
-    pairs = _publish_files(plan, attempt)
+    pairs, gone = _publish_files(plan, attempt), emptied_refusals(plan, attempt)
     backup = os.path.join(run.out_root, '_superseded', f'{plan["unit"]}_{utc_stamp()}')
     saved, created, made, seen = [], [], [], set()
 
@@ -2746,6 +2823,12 @@ def publish(u, run, plan, attempt):
                     d = os.path.dirname(d)
                 seen.add(d)
             copy_tree(src, dst)
+        for dst in gone:                        # a refusal record without a row left (drop_own_refusals): kept, then removed
+            b = os.path.join(backup, os.path.relpath(dst, pub))
+            os.makedirs(os.path.dirname(b), exist_ok=True)
+            placement.copy(dst, b, times=True)
+            saved.append((b, dst))
+            os.remove(dst)
     except BaseException as e:                  # a file not placed, an OSError, a kill: the publish is undone
         refused = isinstance(e, placement.PlacementRefusal)
         if refused and saved and saved[-1][1] == dst:   # the refused file itself is as it was: not restored or removed
