@@ -1288,8 +1288,8 @@ def build_template_header(fits_path):
 
 
 def regrid_image(input_path, template_header, output_path):
-    """Reproject input to match template WCS/shape."""
-    if os.path.exists(output_path):
+    """Reproject input to match template WCS/shape. An output that is there is kept, unless the input was made again since."""
+    if os.path.exists(output_path) and os.path.getmtime(output_path) >= os.path.getmtime(input_path):
         return output_path
 
     data, hdr = load_image(input_path)
@@ -1311,6 +1311,8 @@ def regrid_image(input_path, template_header, output_path):
         if key in hdr:
             out_hdr[key] = hdr[key]
     out_hdr['REGRID'] = (True, 'Regridded from pre-cutover resolution')
+    hourly_resample.image_card(out_hdr, input_path, hdr)
+    baseline_limit.stamp(out_hdr, baseline_limit.of(hdr))
 
     save_image(output_path, reprojected, out_hdr)
     return output_path
@@ -1523,7 +1525,7 @@ def process_variant_image(src_path, flow_offsets, scale_map, template_header,
                 'DATE-OBS', 'DATE-BEG', 'MJD-OBS', 'RESTFRQ', 'CRVAL3']:
         if key in hdr:
             out_hdr[key] = hdr[key]
-    hourly_resample.night_card(out_hdr, src_path, hdr)
+    hourly_resample.image_card(out_hdr, src_path, hdr)
     baseline_limit.stamp(out_hdr, baseline_limit.of(hdr))
     save_image(out_path, data, out_hdr)
     return True
@@ -2712,9 +2714,10 @@ def run_provisional_lst_freq(lst, freq_str, exclusions):
     ref_rms = get_uniform_rms(ref_data, horizon_mask)
     ref_weight = 1.0 / ref_rms**2 if ref_rms > 0 else 1.0
 
+    for p in glob.glob(f'{prep_dir}/*_aligned_[IV].fits'):       # of a build that was refused: its nights can be made again since
+        os.remove(p)
     ref_i_path = f'{prep_dir}/{ref_date}_aligned_I.fits'
-    if not os.path.exists(ref_i_path):
-        save_image(ref_i_path, ref_data, tmpl_hdr)
+    process_variant_image(ref_img_path, None, np.ones(target_shape), tmpl_hdr, target_shape, ref_i_path)     # its own cards
 
     # ── Reference V ──
     ref_v_src = find_stokes_v_deep_image(ref_date_entry[1], freq_str) if ref_date_entry[1] else None

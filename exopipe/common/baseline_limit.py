@@ -21,7 +21,7 @@ class LimitRefused(RuntimeError):
 
 def of(header):
     """(BLMIN or None, BLMINSB or None) of an image."""
-    return header.get(CARD) or None, header.get(MEMBERS) or None
+    return float(header.get(CARD) or 0) or None, header.get(MEMBERS) or None
 
 
 def stamp(header, limit):
@@ -54,5 +54,6 @@ def common(nights):
     if len(kinds) > 1:
         raise LimitRefused('the images of these nights were not made with the same shortest baseline (' + '; '.join(
             f'{f"{k[0]:g} m" if k[0] else k[1] or "every baseline"}: {len(v)}, e.g. {", ".join(v[:3])}' for k, v in kinds.items())
-            + ') - no co-add made, REFUSING')
+            + (', a subband named in one band image and not in another was imaged with every baseline or is missing from that image'
+               if any(k[1] for k in kinds) else '') + ') - no co-add made, REFUSING')
     return next(iter(kinds), (None, None))

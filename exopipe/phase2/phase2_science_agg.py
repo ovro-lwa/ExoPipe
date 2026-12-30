@@ -47,7 +47,7 @@ from email import encoders
 
 from exopipe.common import baseline_limit, phase2_config as cfg, xy_curve
 from exopipe.common.image_names import of_kind
-from exopipe.phase2.hourly_resample import stack_card
+from exopipe.phase2.hourly_resample import image_card, stack_card
 from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
                                        CARVEOUT_REASON, CARVEOUT_HISTORY, slots_of_paths, slot_record_rows,
                                        write_tenmin_slots,
@@ -234,6 +234,7 @@ def _stack_images(img_list, weights, out_path, history_str,
                 logger.warning(f"  DIVERGENT input excluded from stack "
                                f"(max={mx:.2e}): {os.path.basename(img)}")
                 continue
+            image_card(h, img, h)
             all_data.append(d)
             all_hdrs.append(h)
             kept_weights.append(w)

@@ -101,5 +101,25 @@ def test_nights_that_differ_are_refused(tmp_path, cards, named):
     assert not os.path.exists(out)
 
 
+def test_a_missing_subband_is_named_as_a_possible_cause(tmp_path):
+    CO, nights, head = _nights(tmp_path, [WIDE, {'BLMINSB': '7 m: 46 50 59'}, WIDE], {})
+    with pytest.raises(BL.LimitRefused, match='or is missing from that image'):
+        CO.coadd_inverse_variance([p for _, p, _ in nights], [1., 1., 1.], str(tmp_path / 'coadd.fits'), head, sigclip=False)
+
+
+def test_a_regridded_image_keeps_it(tmp_path):
+    from exopipe.phase3.lib.masters import coadd as CO
+    wcs = {'CTYPE1': 'RA---SIN', 'CTYPE2': 'DEC--SIN', 'CRPIX1': 8., 'CRPIX2': 8., 'CDELT1': -.04, 'CDELT2': .04, 'CRVAL1': 10., 'CRVAL2': 40.}
+    paths = [str(tmp_path / n) for n in ('n-image_dewarped.fits', 't-image_dewarped.fits')]
+    for p, n, card in zip(paths, (20, 16), (dict(SEVEN, BLMINN=26), {'BLMIN': 5.0})):
+        fits.writeto(p, np.ones((n, n), 'f4'), fits.Header({**wcs, 'BMAJ': .1, 'BMIN': .1, 'BPA': 0., **card}))
+    head, _ = CO.build_template_header(paths[1])
+    assert _cards(CO.regrid_image(paths[0], head, str(tmp_path / 'r.fits'))) == (7.0, None, None)
+
+
+def test_a_limit_written_as_text_is_the_number():
+    assert BL.common({'a.fits': fits.Header({'BLMIN': '7.0'}), 'b.fits': fits.Header({'BLMIN': 7})}) == (7.0, None)
+
+
 if __name__ == '__main__':
     sys.exit(pytest.main([os.path.abspath(__file__), '-q', '-p', 'no:cacheprovider']))

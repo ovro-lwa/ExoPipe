@@ -25,7 +25,7 @@ from scipy.ndimage import map_coordinates
 CARD = 'DWINTERP'
 METHOD = 'cubic-spline'
 MIXED = 'mixed'         # of a band stack whose members were not all made in one way
-NOT_RESAMPLED = 'none'  # a night in the multi-night co-add whose image was not dewarped in Phase 2 (lib/masters/coadd.py)
+NOT_RESAMPLED = 'none'  # of a night in a multi-night co-add, or of a band stack, whose images were not dewarped in Phase 2
 SAME_IMAGE = 1e-3       # largest rms difference, over the image's rms, between the cascade's image and the one remade from the
                         # saved shift field with the cascade's own linear interpolation
 
@@ -128,8 +128,11 @@ def resample_hour(work_dir, subbands, logger, max_workers=8):
 
 
 def stack_card(header, members):
-    """The card of a band stack (header) from the headers of its members: theirs when they agree, MIXED when they do not."""
+    """The card of a band stack (header) from the headers of its members: theirs when they agree, MIXED when they do not. A member
+    that was not dewarped lost nothing to interpolation and goes with either."""
     kinds = {h.get(CARD) for h in members}
+    if len(kinds) > 1:
+        kinds.discard(NOT_RESAMPLED)
     if len(kinds) > 1:
         header[CARD] = (MIXED, 'members resampled in different ways in the hourly dewarp')
     elif kinds == {None}:
@@ -138,15 +141,18 @@ def stack_card(header, members):
         header[CARD] = (kinds.pop(), header.comments[CARD] if CARD in header else 'hourly dewarp')
 
 
-def night_card(header, path, image_header):
-    """The card of a night's aligned image (header) from the Phase 2 image it is made of: that image's own card; NOT_RESAMPLED
-    for an image that was not dewarped (the finders of lib/masters/coadd.py take it as "...-image.fits"); no card for one
-    dewarped with linear interpolation. Never the card of the template that the header was copied from."""
+def image_card(header, path, image_header):
+    """The card of what is made of one Phase 2 image (header: a member of a band stack, a night's regridded or aligned image): that
+    image's own card; NOT_RESAMPLED for a subband image that was not dewarped ("...-image.fits"); no card for one dewarped with
+    linear interpolation. A band stack without a card is of the time before it: some of its members can be linear whatever its
+    name says, so it counts as linear. Never the card of the template that the header was copied from."""
+    name = os.path.basename(str(path))
+    own = (image_header[CARD], image_header.comments[CARD]) if CARD in image_header else None
+    if own is None and '-image' in name and 'dewarped' not in name:
+        own = (NOT_RESAMPLED, 'not dewarped in Phase 2')
     header.remove(CARD, ignore_missing=True)
-    if CARD in image_header:
-        header[CARD] = (image_header[CARD], image_header.comments[CARD])
-    elif str(path).endswith('-image.fits'):
-        header[CARD] = (NOT_RESAMPLED, 'not dewarped in Phase 2')
+    if own:
+        header[CARD] = own
 
 
 def coadd_card(header, nights):
@@ -165,9 +171,15 @@ def coadd_card(header, nights):
         header[CARD] = (next(iter(kinds)), 'hourly dewarp of all nights')
 
 
+def _kind(header):
+    """The card of an image in a difference: a band stack that was not dewarped is no other kind than a linear one, as before it
+    had a card."""
+    return None if header.get(CARD) == NOT_RESAMPLED else header.get(CARD)
+
+
 def difference_refusal(hour_path, hour_header, tenmin_header):
     """Why the difference of these two images cannot be taken, or None. Reads no image."""
-    hour, tenmin = hour_header.get(CARD), tenmin_header.get(CARD)
+    hour, tenmin = _kind(hour_header), _kind(tenmin_header)
     if hour == tenmin != MIXED:
         return None
     folder = os.path.normpath(hour_path).split(os.sep)[-4:-3]
@@ -188,7 +200,7 @@ def hour_image_for_difference(hour_path, hour_data, hour_header, tenmin_header):
     why = difference_refusal(hour_path, hour_header, tenmin_header)
     if why:
         raise DifferenceRefused(why)
-    if hour_header.get(CARD) == tenmin_header.get(CARD):
+    if _kind(hour_header) == _kind(tenmin_header):
         return hour_data, hour_header
     name, plain = os.path.basename(hour_path), hour_path.replace('_dewarped.fits', '.fits')
     parts = os.path.abspath(hour_path).split(os.sep)
