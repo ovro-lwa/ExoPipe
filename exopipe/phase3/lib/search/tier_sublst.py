@@ -1667,6 +1667,7 @@ def drop_own_refusals(run_dir, cell, windows):
     rows of every other window stay as they are, and so do the records of what data_decisions.csv excluded
     (tests.RECORD_ONLY_KINDS). Refuses when only an older search's rows would be left: the engine would carry them on as the
     present ones (gate_population.newest_search_tag)."""
+    from exopipe.phase3.core import placement
     from exopipe.phase3.lib.search import gate_population as GP
     from exopipe.phase3.lib.search import tests as ST
     refdir, windows, taken = os.path.join(run_dir, 'refusals'), set(windows), {}
@@ -1680,9 +1681,8 @@ def drop_own_refusals(run_dir, cell, windows):
         if not others:
             os.remove(p)
             continue
-        with open(p + '.tmp', 'w', newline='') as f:
+        with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
             f.writelines(others)
-        os.replace(p + '.tmp', p)
     after = GP.newest_search_tag(refdir, cell)
     if taken and after not in (None, before):
         raise refusal(f'per-hour seed: the refusals of the search {before} in {refdir} are of {sorted(windows)} only, the others '
@@ -1693,7 +1693,7 @@ def drop_own_refusals(run_dir, cell, windows):
 def emptied_refusals(plan, attempt):
     """The published refusal records that a per-hour publish removes: those the attempt, seeded with all of them, no longer
     has (drop_own_refusals). Refuses one that holds a row of another window."""
-    if not plan['date']:
+    if not plan.get('date'):
         return []
     pub, new = (os.path.join(_run_root(d, plan['label']), 'refusals') for d in (plan['publish'], attempt))
     gone = [p for p in sorted(glob.glob(os.path.join(pub, f'{plan["cell"]}_*_excluded.csv')))
