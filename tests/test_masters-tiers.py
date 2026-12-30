@@ -765,54 +765,43 @@ def test_real_content():
 
 def test_fluxdc_rewritten_cube():
     """sublst_fluxdc_record.fluxdc_current on a Stokes I cube rewritten after the stack (2026-11-16, the 09h 2024-12-29
-    18 MHz case): the record holds for the md5-checked frame-unit original named by the rewrite RESULTS row; no row, a
-    wrong md5 or an original of another size refuses."""
-    import sublst_cube_units as CU
-    import numpy as np
-    from astropy.io import fits
+    18 MHz case): the record holds when the frame-units manifest names the cube as it is now and the record's original; no
+    row, another present cube, another original or another flux factor refuses."""
     real = f'{PROD_SL}/09h/09h_2024-12-29/18MHz/I/fluxdc_09h_2024-12-29_18MHz.json'
     if not os.path.exists(real):
         print('  (production 09h record not reachable: skipped)')
         return
+    import sublst_cube_units as CU
+    import numpy as np
+    from astropy.io import fits
     d = os.path.join(scratch(), 'fluxdc_rewritten')
-    os.makedirs(os.path.join(d, 'resc'), exist_ok=True)
-    orig, cube = os.path.join(d, 'orig_flowcube.fits'), os.path.join(d, 'cube_flowcube.fits')
-    fits.writeto(orig, np.zeros((4, 4), np.float32), overwrite=True)
+    os.makedirs(d, exist_ok=True)
+    cube = os.path.join(d, 'cube_flowcube.fits')
     h = fits.Header()
     h['FSAPPLD'] = 0.888974
     fits.writeto(cube, np.zeros((40, 40), np.float32), h, overwrite=True)
+    st = os.stat(cube)
     rec = json.load(open(real))
-    rec.update(cube_I=cube, cube_I_size=os.path.getsize(orig), cube_I_mtime=int(os.stat(orig).st_mtime))
+    rec.update(cube_I=cube, cube_I_size=5760, cube_I_mtime=1790000000)
     rp = os.path.join(d, os.path.basename(real))
     json.dump(rec, open(rp, 'w'))
-    good = hashlib.md5(open(orig, 'rb').read()).hexdigest()
+    row = dict(cube=cube, stokes='I', fsappld='0.888974', orig_size='5760', orig_mtime='1790000000',
+               new_size=str(st.st_size), new_mtime=str(int(st.st_mtime)))
 
-    def results(md5):
-        with open(os.path.join(d, 'resc', 'RESULTS_test.csv'), 'w') as f:
-            f.write('utc,cube,quarantine,md5_frame_units\n')
-            if md5:
-                f.write(f'2026-11-16T04:22:29Z,{cube},{orig},{md5}\n')
-
-    def verdict():
-        CU._MD5.clear()
-        r = validate.run('sublst_fluxdc_record', rp)
+    def verdict(**change):
+        with Patch((CU, '_MAN', {'another cube': row} if change.pop('no_row', False) else {cube: dict(row, **change)})):
+            r = validate.run('sublst_fluxdc_record', rp)
         return all(t['passed'] for t in r), '; '.join(str(t['detail']) for t in r)
-    with Patch((CU, 'RESC', os.path.join(d, 'resc'))):
-        results(good)
-        ok, det = verdict()
-        assert ok, det
-        results(None)
-        ok, det = verdict()
-        assert not ok and 'no rewrite RESULTS row' in det, det
-        results('0' * 32)
-        ok, det = verdict()
-        assert not ok and 'frame-unit md5' in det, det
-        results(good)
-        rec['cube_I_size'] += 2880
-        json.dump(rec, open(rp, 'w'))
-        ok, det = verdict()
-        assert not ok and 'bytes' in det, det
-    print('  PASS fluxdc_current: rewritten cube accepted through its md5-checked original; no row / wrong md5 / other size refused')
+    ok, det = verdict()
+    assert ok, det
+    for change, words in ((dict(no_row=True), 'manifest does not name it'),
+                          (dict(new_size=str(st.st_size + 2880)), 'is not the rewritten cube the manifest records'),
+                          (dict(orig_size='8640'), 'is not the frame-unit original the manifest records'),
+                          (dict(fsappld='0.9'), 'carries FSAPPLD=')):
+        ok, det = verdict(**change)
+        assert not ok and words in det, (change, det)
+    print('  PASS fluxdc_current: rewritten cube accepted through its manifest row; no row / other cube / other original / other '
+          'factor refused')
 
 
 def test_real_snapshot_parents():
@@ -1106,6 +1095,9 @@ def test_stack_budget():
         with lock:
             seen['started'].append(b)
         if b == '64MHz':
+            t_end = time.time() + GUARD_S         # raised while the second unit runs: before it, one unit alone had started
+            while '69MHz' not in seen['started'] and time.time() < t_end:
+                time.sleep(0.001)
             raise KeyboardInterrupt('synthetic interrupt in 64MHz')
         time.sleep(0.05)
         with lock:
