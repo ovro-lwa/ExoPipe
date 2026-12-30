@@ -6,6 +6,7 @@ Data free, on stub programs and a stub list:
     not the one started: a wrapper of it, a module that only a forked worker imports; with the listed versions they run;
   - a unit that used outside code is refused at its end when a listed file changed, and when it ran a version that was put back
     meanwhile; a unit without outside code is not held up; a refused unit keeps its own reason; a no-input one is judged too;
+  - a process that ran two listed versions of one file goes on; no program outside core/legacy.run is recorded before it is checked;
   - both search steps ask before they publish, before the first file is moved or copied;
   - a program in the listed directories that no part of the list names does not start, nor one that is only named (not_started);
   - a refused start leaves no trace in the process; a file that cannot be read once is tried again; the refusal of a changed
@@ -259,6 +260,50 @@ def test_a_version_put_back():
               f'another version ran and was put back: refused {st}')
 
 
+def test_two_accepted_versions_in_one_process():
+    """A process that ran the version before an accepted installation and the one after it goes on; an unknown one stops it."""
+    with Stub() as s:
+        old = sha1(s.neighbor)
+        s.write('neighbor.py', 'X = 2\n')
+        new = sha1(s.neighbor)
+        s.write('neighbor.py', 'X = 1\n')
+
+        def body(u, o):
+            for x in (1, 2, 1):
+                s.write('neighbor.py', f'X = {x}\n')
+                legacy.run(s.main, [o], unit=u)
+        for listed, want in (([old, new], 'done'), ([old], 'refused')):
+            with open(s.list, 'w') as f:
+                json.dump({'roots': {s.ops: {'main.py': sha1(s.main), 'neighbor.py': listed}}}, f)
+            outside_code.pins.cache_clear()
+            s.write('neighbor.py', 'X = 1\n')
+            try:
+                st = s.unit(body, f'n{len(listed)}')
+            except record.Refusal as e:
+                st = ('refused', str(e))
+            check(st[0] == want, f'versions listed {len(listed)}: {st}')
+        got = record.ran_hash(['mixed:' + old[:12] + ',' + new[:12], new[:12]])
+        check(got == f'mixed:{old[:12]},{new[:12]}', f'each version is named once: {got}')
+
+
+def test_a_refused_start_leaves_no_trace():
+    """Every start outside core/legacy.run goes through outside_code.started: checked first, recorded after."""
+    from exopipe.phase3.lib.serve import scripts
+    with Stub() as s:
+        runner_file = s.write('runner.py', 'import runpy, sys\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name="__main__")\n')
+        s.pin(s.main, s.neighbor, runner_file)
+        with mock.patch.object(scripts, 'path', lambda name: s.main):
+            s.write('main.py', 'print("another version")\n')
+            for what, f in (('run_through', lambda: scripts.run_through(runner_file, 'x', [os.path.join(s.d, 'o')], cwd=s.ops)),
+                            ('run_shell', lambda: scripts.run_shell('x', [])), ('started', lambda: outside_code.started(s.main))):
+                why = refused(f)
+                check(why and outside_code.NAME in why and s.main not in record._CODE_RAN, f'{what}: refused and not recorded: {why}')
+    lib = os.path.join(REPO, 'exopipe', 'phase3', 'lib')
+    direct = [os.path.relpath(os.path.join(d, n), lib) for d, _, fs in os.walk(lib) for n in fs if n.endswith('.py')
+              for t in [open(os.path.join(d, n), encoding='utf-8').read()] if 'inplace_script(' in t]
+    check(direct == ['search/deep_search.py'], f'only the engine, a checked child, records a program by itself: {direct}')
+
+
 def test_before_a_search_publishes():
     """Read from the code: the call stands in the function that publishes, before anything is moved, copied or registered."""
     for rel, fn, after in (('lib/search/deep_step.py', 'after_detect', ('stage_publish', 'register_row')),
@@ -329,12 +374,14 @@ def test_the_list():
         repo = os.path.join(s.d, 'repo')
         os.makedirs(os.path.join(repo, 'exopipe', 'phase3'))
         with open(os.path.join(repo, 'exopipe', 'phase3', 'conf.py'), 'w') as f:
-            f.write(f'"""main.py"""\nA, B, C = "tool.py", "{s.ops}/tool2.py", "see tool3.py"\n')
-        for n in ('tool.py', 'tool2.py', 'tool3.py'):
+            f.write(f'"""main.py"""\nA, B, C = "tool.py", "{s.ops}/tool2.py", "see tool3.py"\n'
+                    f'D, E = "{{ops}}/tool4.py", "bash {s.ops}/tool5.sh"\n')
+        for n in ('tool.py', 'tool2.py', 'tool3.py', 'tool4.py', 'tool5.sh'):
             s.write(n, '')
         with mock.patch.object(outside_code, '_repo', lambda: repo + '/'):
             out = tool()[1]
-        check('tool.py is not listed; exopipe/phase3/conf.py names it' in out and 'tool2.py is' in out and 'tool3.py' not in out,
+        check('tool.py is not listed; exopipe/phase3/conf.py names it' in out and 'tool2.py is' in out and 'tool3.py' not in out
+              and 'tool4.py is' in out and 'tool5.sh is' in out,
               f'a program that the settings name is reported: {out.strip()}')
         s.write('neighbor.py', '"""see tool.py"""\ndef f():\n    """tool.py"""\n    import late\n')
         check('tool.py' not in tool()[1], 'a program named in a docstring is not named')
@@ -375,6 +422,7 @@ def test_the_real_list():
 def main():
     for t in (test_before_the_start, test_a_program_in_no_part_of_the_list, test_read_errors, test_no_cell_is_left_out_for_it,
               test_at_the_units_end, test_a_unit_without_outside_code, test_what_counts_as_outside, test_a_version_put_back,
+              test_two_accepted_versions_in_one_process, test_a_refused_start_leaves_no_trace,
               test_before_a_search_publishes, test_the_list, test_the_real_list):
         t()
     print(f'{"FAILED" if FAILED else "all checks passed"}: {len(FAILED)} check(s) failed')

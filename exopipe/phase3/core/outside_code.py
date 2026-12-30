@@ -17,7 +17,8 @@ Such a refusal stops the step (runner.cell_refusals): a changed file is no prope
 list or a program that cannot be read is tried again for some seconds first.
 
 A program that lies in the listed directories and that neither the list nor its second part, ``not_checked``, names is not
-started. ``not_checked`` names, with the reason, the programs v2 may start in any version: page builders, servers and status tools
+started (seen are the program itself and the arguments that are absolute paths; not ``--option=/path``, the environment, the text
+of ``-c`` or a linked folder). ``not_checked`` names, with the reason, the programs v2 may start in any version: page builders, servers and status tools
 (they show results, they do not decide what enters them) and what has a check of its own. The third part, ``not_started``, names
 programs that only appear in a text or a guard.
 
@@ -155,6 +156,14 @@ def refuse_changed(what, loaded=None, starts=()):
         raise Refusal(f'{why} - {what}')
 
 
+def started(script, what='REFUSED, nothing started'):
+    """``script``, about to be started: refused as refuse_changed does, and only then hashed into this process's code fingerprint
+    (record.inplace_script), so that a refused start leaves no trace."""
+    from exopipe.phase3.core.record import inplace_script
+    refuse_changed(what, starts=[script])
+    return inplace_script(script)
+
+
 def _read_names(path):
     """(modules it imports, programs its strings name) of a source file. A docstring names nothing; in a shell script every
     word counts."""
@@ -179,6 +188,7 @@ def _read_names(path):
 
 
 PROGRAM = re.compile(r'[\w./-]+\.(?:py|sh)\b')
+SETTING = re.compile(r'(?:bash )?(?:\{ops\})?(' + PROGRAM.pattern + ')')        # 'x.py', '{ops}/x.py', 'bash /.../x.sh'
 IMPORTS = re.compile(r'(?:^|[;\n]) *(?:import (\w+)|from (\w+) import)')
 
 
@@ -199,7 +209,7 @@ def unlisted(new=None):
         for p in (os.path.join(d, n) for n in files if n.endswith('.py')):
             with open(p, encoding='utf-8') as f:
                 strings = {str(getattr(n, 's', '')).strip() for n in ast.walk(ast.parse(f.read()))}
-            for s in (s for s in strings if PROGRAM.fullmatch(s)):
+            for s in (m.group(1) for m in map(SETTING.fullmatch, strings) if m):
                 for c in unknown(places(s, roots)):
                     if os.path.isfile(c) and c not in never:
                         out.setdefault(c, f'{os.path.relpath(p, _repo())} names it')

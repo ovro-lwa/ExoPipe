@@ -129,9 +129,7 @@ def run_shell(name, args, env=None, cwd=None, timeout=None, log=None, unit=None)
     import tempfile
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import fallback, legacy, outside_code
-    from exopipe.phase3.core.record import inplace_script
-    outside_code.refuse_changed('REFUSED, nothing started', starts=[path(name)])
-    argv = ['bash', inplace_script(path(name))] + [str(a) for a in args]     # its hash at launch: the run's records name it
+    argv = ['bash', outside_code.started(path(name))] + [str(a) for a in args]     # its hash at launch: the run's records name it
     to = timeout or CFG.serve.LEGACY_TIMEOUT_S
     t0 = time.time()
     child = _base_env(env)
@@ -186,11 +184,10 @@ def run_through(runner, name, args=(), python='default', env=None, cwd=None, log
     """core.legacy.run on the branch RUNNER ``runner`` - a self-contained file of lib/*/wraps/ that runs the named production
     script as its own __main__ with one stated change (e.g. lib/catalog/wraps/sublst_rejudge_per_lst.py) - with argv
     [runner, <the script's path>, *args], cwd and timeout as run(). The production script is hashed into this process's
-    code fingerprint (core.record.inplace_script), since the child's main script is the runner. Returns the LegacyResult."""
+    code fingerprint (core.outside_code.started), since the child's main script is the runner. Returns the LegacyResult."""
     from exopipe.phase3.config import CFG
-    from exopipe.phase3.core import legacy
-    from exopipe.phase3.core.record import inplace_script
-    script = inplace_script(path(name))
+    from exopipe.phase3.core import legacy, outside_code
+    script = outside_code.started(path(name))
     clean = {k: v for k, v in (env or {}).items() if v not in (None, '')}
     return legacy.run(runner, [script] + list(args), python=python, env=clean, cwd=cwd or ops_root(), log=log, unit=unit,
                       timeout=timeout or CFG.serve.LEGACY_TIMEOUT_S, **kw)

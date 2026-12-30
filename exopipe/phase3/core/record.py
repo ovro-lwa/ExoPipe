@@ -280,7 +280,7 @@ def ran_hash(hashes):
     """The one hash a record names for a file this process executed: its hash, or 'mixed:h1,h2' when it executed more
     than one version (a reload after an edit, a re-import) - a value no file matches, so --resume re-runs the unit
     (2026-10-15 second review: the last version used to win)."""
-    hs = list(dict.fromkeys(hashes))
+    hs = list(dict.fromkeys(x for h in hashes for x in (h[6:].split(',') if h.startswith('mixed:') else [h])))
     return hs[0] if len(hs) == 1 else 'mixed:' + ','.join(hs)
 
 
