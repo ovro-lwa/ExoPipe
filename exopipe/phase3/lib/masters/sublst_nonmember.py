@@ -20,6 +20,10 @@ Per window k and Stokes S of the night:
     NaN where the stack or the Master has no data. No other night's stack is read; no leave-one-out is needed, because the
     night is not in the Master. The Jupiter mask of the Masters (per member night, applied when the Master was built) is in
     the installed pixels already; the night's own residual keeps Jupiter, as in production.
+Stokes V of a night whose V stacks have another calibration state than an installed V window Master (core/v_state.py): with
+masters_admit.V_OTHER_STATE 'none' (Gregg 2026-12-30) NOTHING is subtracted from the night's Stokes V, in every window and
+subband alike: residual = window stack, with VCOADD 'none', SUBTRACT 'none', LOOMSTR 'none', LOONCOAD 0, JUPMASK 0 (v_plan);
+with 'wait' its Stokes V waits (V_WAITING.json) for window Masters of its own state.
 
 Inputs (read only; fingerprinted in the unit record):
   the night's job plan: the done admit record admit_<LST>_<night> of this run root (step frames or masters) and its plan
@@ -288,16 +292,36 @@ def wideband_window_epoch(stack_dir, lst, night, members, S, k):
     return min(t, key=lambda x: Time(x, format='isot', scale='utc').mjd)
 
 
+def bare_cards(rh):
+    """The cards of a Stokes V window residual from which nothing was subtracted (core/v_state.py), arm A and x2 alike."""
+    rh[VS.VCOADD] = VS.BARE_CARD
+    rh['SUBTRACT'] = (VS.NONE, 'nothing subtracted from this Stokes V window')
+    rh['LOONCOAD'] = (0, 'nights in the subtracted Master (none)')
+    rh['LOOMSTR'] = (VS.NONE, 'no window Master subtracted')
+    rh['JUPMASK'] = (0.0, 'arcmin, no Master subtracted: no mask')
+
+
+def bare_card_problems(h):
+    """What is wrong in the cards of a residual that says VCOADD 'none' (bare_cards), []."""
+    want = {'SUBTRACT': VS.NONE, 'LOONCOAD': 0, 'LOOMSTR': VS.NONE, 'JUPMASK': 0.0}
+    return [f'VCOADD none, but {k} {h.get(k)!r} (not {v!r})' for k, v in want.items() if h.get(k) != v]
+
+
 def residual_header(stack_header, master_header, master_path, k, n_weighted, code):
     """The residual's header: the stack's own header (its own time block) plus the cards of clv15/phase3_sublst_loo.py
     :169-184, same keywords, values, comments and order. n_weighted = the Master's weighted nights (LOONCOAD: the nights in
-    the Master this night was subtracted against; for a non-member none is left out). code = this code's commit (CODE)."""
+    the Master this night was subtracted against; for a non-member none is left out). code = this code's commit (CODE).
+    master_header None: a Stokes V window from which nothing was subtracted (bare_cards)."""
     rh = stack_header.copy()
-    rh['SUBTRACT'] = ('leave-one-out window Master', 'sub-LST arm A1: cube-data Master, this night left out')
-    rh['LOONCOAD'] = (int(n_weighted), 'nights in the leave-one-out Master')
-    rh['LOOMSTR'] = (os.path.basename(master_path)[:68], 'central window Master (all nights)')
-    rh['CODE'] = (str(code)[:68], CODE_COMMENT)
-    rh['JUPMASK'] = (master_header['JUPMASK'], 'arcmin, Jupiter masked per night in the leave-one-out Master')
+    if master_header is None:
+        bare_cards(rh)
+        rh['CODE'] = (str(code)[:68], CODE_COMMENT)
+    else:
+        rh['SUBTRACT'] = ('leave-one-out window Master', 'sub-LST arm A1: cube-data Master, this night left out')
+        rh['LOONCOAD'] = (int(n_weighted), 'nights in the leave-one-out Master')
+        rh['LOOMSTR'] = (os.path.basename(master_path)[:68], 'central window Master (all nights)')
+        rh['CODE'] = (str(code)[:68], CODE_COMMENT)
+        rh['JUPMASK'] = (master_header['JUPMASK'], 'arcmin, Jupiter masked per night in the leave-one-out Master')
     # cards the 10-minute search reads: LSTBIN selects the window PB and names the product; BINMSTR must not be present
     rh['LSTBIN'] = (int(k), 'sidereal window index (sub-LST)')
     rh['DURATION'] = (duration_s(rh), 's, first frame start to last frame end')
@@ -314,9 +338,12 @@ def write_residual(item, code):
     with fits.open(item['stack'], memmap=False) as h:
         d = np.asarray(h[0].data, dtype=np.float64)
         hh = h[0].header.copy()
-    with fits.open(item['master'], memmap=False) as h:
-        m = np.asarray(h[0].data, dtype=np.float64)
-        mh = h[0].header.copy()
+    if item['bare']:                              # nothing is subtracted: the Master is not opened
+        m, mh = np.zeros_like(d), None
+    else:
+        with fits.open(item['master'], memmap=False) as h:
+            m = np.asarray(h[0].data, dtype=np.float64)
+            mh = h[0].header.copy()
     r = subtract(d, m)
     rh = residual_header(hh, mh, item['master'], item['k'], item['n_weighted'], code)
     return fitsio.write_fits(item['resid'], r, rh, overwrite=False)
@@ -362,22 +389,43 @@ def night_owed(run, opts, lst, night):
     return owed
 
 
+def v_made_bare(root, lst, night, subbands):
+    """How the night's arm-A V residuals on disk in ``subbands`` were made: True nothing subtracted (card VCOADD), False a window
+    Master subtracted, None no such residual. Both kinds REFUSE: one night is made one way."""
+    cell = f'{lst}_{night}'
+    ways = {VS.bare_file(p) for sb in subbands for p in _earlier(root, lst, cell, sb, ['V'])}
+    if len(ways) > 1:
+        raise Refusal(f'{VS.GATE}: {cell}: nothing was subtracted from some of its V residuals on disk, a window Master from '
+                      f'others: one night is made one way (--fresh --supersede TAG makes them again)')
+    return ways.pop() if ways else None
+
+
 def v_night(root, lst, night, jobs):
-    """(state, {subband or one-hour cell: why it waits}): whether the night's 10-minute Stokes V waits for window Masters of its
-    own calibration (core/v_state.py). ONE answer for the night, since a band averages several subbands and the deep-omission rule
-    asks the one-hour search of the same night: 'waiting' while the V stacks of any subband have another state than the installed
-    window Masters, or the one-hour Stokes V of any cell of the LST waits; 'released' for a night that waited and no longer does;
-    None for a night that never waited. A state that cannot be read, or stacks of another calibration than the night's
-    one-hour V image, REFUSE."""
+    """(state, {subband or one-hour cell: why it waits}) of v_plan."""
+    return v_plan(root, lst, night, jobs)[:2]
+
+
+def v_plan(root, lst, night, jobs, redo=False):
+    """(state, {subband or one-hour cell: why it waits}, why nothing is subtracted or None): what the night's 10-minute Stokes V
+    does when its calibration is not that of the installed window Masters (core/v_state.py). ONE answer for the night, since a band
+    averages several subbands and the deep-omission rule asks the one-hour search of the same night. When the V stacks of any subband
+    have another state than the installed window Masters, nothing is subtracted from any V window of the night
+    (masters_admit.V_OTHER_STATE 'none'), or the night's V waits for Masters of its state ('wait'). It waits under either while the
+    one-hour Stokes V of any cell of the LST waits. State: 'waiting'; 'released' for a night that waited and no longer does; None
+    for a night that never waited. A night with V residuals on disk keeps their way (their VCOADD card) unless ``redo`` (--fresh
+    --supersede: they are moved aside). A state that cannot be read, or stacks of another calibration than the night's one-hour V
+    image, REFUSE."""
     from exopipe.phase3.lib.masters import admit as A, admit_stages as AS
     cell = f'{lst}_{night}'
     owed = sorted({sb for c, sb, st, _cr in jobs or [] if c == cell and 'V' in st})
     old = VS.night_state(root, lst, night)
     if not owed:
-        return old, {}
-    if any(_earlier(root, lst, cell, sb, ['V']) for sb in owed):
-        return old and VS.RELEASED, {}                                       # its V residuals are made
-    why, hour = {}, {}
+        return old, {}, None
+    made = any(_earlier(root, lst, cell, sb, ['V']) for sb in owed)
+    if made and not (redo and VS.takes_none()):                              # its V residuals are made
+        return old and VS.RELEASED, {}, ('nothing was subtracted from the V residuals of the night already made'
+                                         if v_made_bare(root, lst, night, owed) else None)
+    why, hour, other = {}, {}, {}
     for p in sorted(glob.glob(os.path.join(TS.cfg().paths.COADD_SB_ROOT, f'{lst}_*', 'coadd_final', A.ADMISSIONS))):
         cd = os.path.dirname(os.path.dirname(p))
         hour.update({os.path.basename(cd): r['v_image'] for r in A._rows(p) if r.get('date') == night and r.get('v_image')})
@@ -393,14 +441,22 @@ def v_night(root, lst, night, jobs):
         for w in stacks:
             mp, _wp = master_products(root, lst, sb, 'V', int(w[:-5].rsplit('_w', 1)[1]))
             if os.path.isfile(mp) and VS.of_file(mp) != mine:                # no Master: N-6 / N-7 decide
-                why[sb] = VS.reason(lst, sb, night, mine, VS.of_file(mp), 'the window Master ' + mp)
+                other[sb] = (mine, VS.of_file(mp), 'the window Master ' + mp)
         img = hour.get(f'{lst}_{sb}')
         if img and os.path.isfile(img):
             b = VS.of_file(img)
             if mine[:2] != b[:2]:                   # (the leakage map may be taken out of the one-hour images only)
                 raise Refusal(f'{VS.GATE}: {cell} {sb}: the 10-minute V stacks have {VS.text(mine)}, the one-hour V image {img} '
                               f'has {VS.text(b)}: one night has one calibration')
-    return (VS.WAITING if why else old and VS.RELEASED), why
+    bare = None
+    if other and VS.takes_none():
+        sb, x = sorted(other.items())[0]
+        bare = f'{VS.bare_reason(lst, sb, night, *x)}; subbands of another state: {", ".join(sorted(other))}'
+    else:
+        why.update({sb: VS.reason(lst, sb, night, *x) for sb, x in other.items()})
+    if made:                                                                 # made again: not held by the one-hour V
+        return old and VS.RELEASED, {}, bare
+    return (VS.WAITING if why else old and VS.RELEASED), why, bare
 
 
 def _completion(log, cell, sb, S):
@@ -532,10 +588,12 @@ def phase2_curve(lst, sb, night):
         return None
 
 
-def assess(run, root, lst, cell, sb, stokes, how, ex):
+def assess(run, root, lst, cell, sb, stokes, how, ex, bare=False):
     """Everything one unit needs to know before it writes, without writing: {'refuse': the unit's refusal or None,
     'items': [{'S', 'k', 'stack', 'master', 'weights', 'resid', 'n_weighted', 'refuse', 'gate'}] one per window stack of the
-    night (refuse/gate set for an item refusal, N-7), 'inputs': [path], 'notes': [str]}. ``ex``: the core Exclusions."""
+    night (refuse/gate set for an item refusal, N-7), 'inputs': [path], 'notes': [str]}. ``ex``: the core Exclusions. ``bare``:
+    nothing is subtracted from the night's Stokes V (v_plan): its Masters are neither judged nor inputs of the unit, only which
+    windows have one (as Stokes I) and that the night is not a member of it."""
     from astropy.io import fits
     from exopipe.phase3.lib.masters import loo_link
     night = cell.split('_', 1)[1]
@@ -557,10 +615,11 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                              f'`{BATCH_STAGE}` writes them (unit loo_{lst}_{sb}); a night is never subtracted without '
                              f'its installed Master')
             return out
+        none = bare and S == 'V'
         for k, w in windows[S]:
             mp, wp = master_products(root, lst, sb, S, k)
             item = {'S': S, 'k': k, 'stack': w, 'master': mp, 'weights': wp, 'resid': residual_path(w), 'n_weighted': None,
-                    'refuse': None, 'gate': None}
+                    'refuse': None, 'gate': None, 'bare': none}
             out['items'].append(item)
             if not os.path.isfile(mp):
                 item['gate'] = 'N-7 no window Master'
@@ -568,7 +627,7 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                                   f'writes it; it writes none for a window with fewer than '
                                   f'{TS._sec().LOO_MIN_WEIGHTED_NIGHTS} weighted nights): no residual for this window')
                 continue
-            out['inputs'] += [mp, wp]
+            out['inputs'] += [] if none else [mp, wp]
             if not os.path.isfile(wp):
                 bad_master.append(f'{os.path.basename(mp)}: no weights record {os.path.basename(wp)}')
                 continue
@@ -580,9 +639,9 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                 continue
             if wn is not None:
                 out['notes'].append(f'w{k} Stokes {S}: the Master\'s record lists {night} with weight 0 (not a constituent)')
-            bad = master_problems(mh, rows, k, ex, lst, sb)
+            bad = [] if none else master_problems(mh, rows, k, ex, lst, sb)
             sh = fits.getheader(w, 0)
-            if (sh.get('NAXIS1'), sh.get('NAXIS2')) != (mh.get('NAXIS1'), mh.get('NAXIS2')):
+            if not none and (sh.get('NAXIS1'), sh.get('NAXIS2')) != (mh.get('NAXIS1'), mh.get('NAXIS2')):
                 bad.append(f'image {mh.get("NAXIS1")} x {mh.get("NAXIS2")} px, the stack {sh.get("NAXIS1")} x {sh.get("NAXIS2")}')
             if bad:
                 bad_master.append(f'{os.path.basename(mp)}: ' + '; '.join(bad))
@@ -592,18 +651,19 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                 if p2 not in (None, own):
                     bad_curve.append(f'{os.path.basename(w)} {own!r}, the one-hour image {p2!r}')
                     continue
-                if own != of_master:
+                if own != of_master and not none:
                     item['gate'] = OTHER_CURVE
                     item['refuse'] = (f'N-14: w{k} Stokes V was made with X-Y calibration {own!r}, the installed window Master with '
                                       f'{of_master!r} (their leakage of Stokes I differs): no residual until the window has a Master '
                                       f'of {own!r}')
                     continue
             try:
-                fs, fm = flux_scale(sh), flux_scale(mh)
+                fs = flux_scale(sh)
+                fm = fs if none else flux_scale(mh)
             except RuntimeError as e:                         # FLUXBAKE without FLUXCORR (flux_correction.pixel_factor)
                 bad_scale.append(f'w{k} Stokes {S}: {e}')
                 continue
-            mix = loo_link.scale_mix(mp, mh, [(w, sh)])       # the same number may belong to two versions
+            mix = None if none else loo_link.scale_mix(mp, mh, [(w, sh)])       # the same number may belong to two versions
             if mix:
                 bad_scale.append(f'w{k} Stokes {S}: {mix}')
                 continue
@@ -619,7 +679,7 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
             except Refusal as e:
                 bad_time.append(f'{os.path.basename(w)}: {e}')
                 continue
-            if S == 'V':                                      # one V calibration on both sides (a night that waits: v_night)
+            if S == 'V' and not none:                         # one V calibration on both sides (another state: v_plan)
                 try:
                     mine, theirs = VS.of_cards(sh, w), VS.of_cards(mh, mp)
                 except Refusal as e:
@@ -628,7 +688,7 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                 if mine != theirs:
                     bad_state.append(VS.reason(lst, sb, night, mine, theirs, 'the window Master ' + mp))
                     continue
-            item['n_weighted'] = sum(1 for _n, x in rows if x > 0)
+            item['n_weighted'] = 0 if none else sum(1 for _n, x in rows if x > 0)
     if member:
         out['refuse'] = (f'N-5: {cell} {sb}: the night IS a member of the installed window Master(s) - ' + ', '.join(member[:12])
                          + f': its residual needs the leave-one-out path (the Master without this night), which the batch '
@@ -681,7 +741,7 @@ def _inputs(a, plan_files):
     return sorted(p for p in set(a['inputs']) | set(plan_files) | {TS.cfg().paths.DATA_DECISIONS} if os.path.exists(p))
 
 
-def stand_gates(run, root, lst, cell, sb, stokes, how, plan_files):
+def stand_gates(run, root, lst, cell, sb, stokes, how, plan_files, bare=False):
     """The unit's own gates before it writes, in its order (N-1 the night excluded, the night a Master member, assess:
     N-3 .. N-8 including an excluded weighted constituent of an installed window Master, N-7 no window to subtract), for
     tier_sublst.perhour_done: (refusal or None, the input paths the unit would record). A window Master installed since the
@@ -693,7 +753,7 @@ def stand_gates(run, root, lst, cell, sb, stokes, how, plan_files):
     member = master_member(root, lst, sb, night)
     if member:
         return member_why(lst, night, sb, member), []
-    a = assess(run, root, lst, cell, sb, stokes, how, ex)
+    a = assess(run, root, lst, cell, sb, stokes, how, ex, bare)
     if a['refuse']:
         return a['refuse'], []
     if not any(it['refuse'] is None for it in a['items']):
@@ -701,7 +761,7 @@ def stand_gates(run, root, lst, cell, sb, stokes, how, plan_files):
     return None, _inputs(a, plan_files)
 
 
-def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how, part='', waits=None):
+def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how, part='', waits=None, bare=None):
     night = cell.split('_', 1)[1]
     name = unit_name(lst, night, sb) + part
     if waits:                                                       # the night's Stokes V: recorded as waiting, nothing read
@@ -711,7 +771,7 @@ def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how, part='', wait
         # changed exclusion list all change the set or a fingerprint); a unit that would refuse now is never skipped
         try:
             ex, excluded = _exclusion_gate(lst, sb, night)
-            now = None if excluded else assess(run, root, lst, cell, sb, stokes, how, ex)
+            now = None if excluded else assess(run, root, lst, cell, sb, stokes, how, ex, bool(bare))
         except Refusal:
             now = None
         if now is not None and not now['refuse'] and TS.resume_skip(run, opts, name, _inputs(now, plan_files),
@@ -720,7 +780,7 @@ def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how, part='', wait
     if run.upstream_refused(name, lst=lst, cell=cell, subband=sb):   # refused upstream (core/record.py)
         return
     if TS.perhour_stand(run, opts, name, lambda: _earlier(root, lst, cell, sb, stokes), [f'{night}/{sb}'],
-                        lambda: stand_gates(run, root, lst, cell, sb, stokes, how, plan_files),
+                        lambda: stand_gates(run, root, lst, cell, sb, stokes, how, plan_files, bool(bare)),
                         lst=lst, cell=cell, subband=sb, stokes=list(stokes), stage=STAGE, stack_evidence=how):
         return                                                      # the hour's own run made them (a chain retry)
     with run.unit(name, lst=lst, cell=cell, subband=sb, stokes=list(stokes), stage=STAGE, stack_evidence=how) as u:
@@ -732,9 +792,12 @@ def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how, part='', wait
             u.meta['master_member'] = [list(x) for x in member]
             raise NoInput(member_why(lst, night, sb, member))
         u.set_admitted([f'{night}/{sb}'])
-        a = assess(run, root, lst, cell, sb, stokes, how, ex)
+        a = assess(run, root, lst, cell, sb, stokes, how, ex, bool(bare))
         for p in _inputs(a, plan_files):
             u.add_input(p)
+        if bare and 'V' in stokes:
+            u.meta['vcoadd'] = VS.NONE
+            u.note(bare)
         for n in a['notes']:
             u.note(n)
         if a['refuse']:
@@ -783,7 +846,8 @@ def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how, part='', wait
         n_written = len(written)
         u.meta.update(residuals=n_written, windows_refused=len(u.refused_items))
         TS.say(f'  {name}: {n_written} residual(s) against the installed window Masters'
-               + (f', {len(u.refused_items)} window(s) refused (no installed Master)' if u.refused_items else ''))
+               + (f', {len(u.refused_items)} window(s) refused (no installed Master)' if u.refused_items else '')
+               + (', nothing subtracted in Stokes V' if bare and 'V' in stokes else ''))
 
 
 def stage_nonmember(run, opts, sel, root, planned_now=False):
@@ -815,7 +879,8 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                             raise NoInput(member_why(lst, night, sb, m))
                     continue
                 jobs, files, plan_how = night_plan(run, opts, lst, night, planned_now)
-                v_now, v_why = v_night(root, lst, night, jobs) if 'V' in sel.stokes else (None, {})
+                v_now, v_why, v_bare = (v_plan(root, lst, night, jobs, redo=bool(opts.fresh and opts.supersede))
+                                        if 'V' in sel.stokes else (None, {}, None))
             except Refusal as e:
                 if run.dry_run:
                     TS.say(f'[sublst {STAGE} {key}] WOULD REFUSE: {e}')
@@ -845,7 +910,8 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                 continue
             if run.dry_run:
                 TS.say(f'[sublst {STAGE} {key}] {len(units)} unit(s) (plan: {plan_how}; stack evidence: {how}); installed '
-                       f'window Masters under {os.path.join(root, lst + "_masters")}')
+                       f'window Masters under {os.path.join(root, lst + "_masters")}'
+                       + (f'; Stokes V: {v_bare}' if v_bare else ''))
                 for c, sb, st, part in units:
                     if part and v_now == VS.WAITING:
                         TS.say(f'    {unit_name(lst, night, sb)}{part}: WOULD WAIT: {v_why.get(sb) or next(iter(v_why.values()))}')
@@ -856,7 +922,7 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                         if member:
                             TS.say(f'    {unit_name(lst, night, sb)}: NO-INPUT: {member_why(lst, night, sb, member)}')
                             continue
-                        a = None if why else assess(run, root, lst, c, sb, st, how, ex)
+                        a = None if why else assess(run, root, lst, c, sb, st, how, ex, bool(v_bare))
                         why = why or a['refuse']
                         old = _earlier(root, lst, c, sb, st)
                         if (not why and old and opts.resume and not opts.fresh
@@ -867,7 +933,7 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                         try:                                 # what the real run does (tier_sublst.perhour_stand)
                             stands = bool(not why and old and TS.perhour_done(
                                 run, opts, unit_name(lst, night, sb) + part, old, [f'{night}/{sb}'],
-                                lambda: stand_gates(run, root, lst, c, sb, st, how, files)))
+                                lambda: stand_gates(run, root, lst, c, sb, st, how, files, bool(v_bare))))
                         except Exception:                    # noqa: BLE001 - a failed read: the real run runs the unit too
                             stands = False
                         if stands:
@@ -889,7 +955,8 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                 VS.write_note(root, lst, night, v_now, run.run_id, v_why or None, keep=[os.path.join(root, lst, cell)])
             waits = {sb: v_why.get(sb) or next(iter(v_why.values())) for _c, sb, _st, part in units
                      if part and v_now == VS.WAITING}
-            TS.pool_map(lambda x: _unit(run, opts, root, lst, x[0], x[1], x[2], files, how, x[3], waits.get(x[1]) if x[3] else None),
+            TS.pool_map(lambda x: _unit(run, opts, root, lst, x[0], x[1], x[2], files, how, x[3], waits.get(x[1]) if x[3] else None,
+                                          v_bare),
                         units, opts.workers or TS._sec().PARALLEL[STAGE], run, lambda x: unit_name(lst, night, x[1]) + x[3])
     return bad
 

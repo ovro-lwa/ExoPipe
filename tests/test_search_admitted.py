@@ -555,9 +555,10 @@ def test_engine_source():
         'E15 accepts an admitted night': "and _kd(d) not in _cur and _kd(d) not in _adm   # WAVE2 D-ADMIT: admitted accepted",
         'E15 accepts a 10-minute night with its tree-entry record': "and _kd(d) not in _nm10):",
         'the beam gate median: the cell\'s nights': "_fin = sorted(v for d, v in _areas.items() if d not in _adm)",
-        'the V sanity median: the cell\'s nights': "and _d not in _adm)",
+        'outside the V populations: the admitted nights and those with nothing subtracted (core/v_state.py)': "_vown = set(_adm) | _vbare",
+        'the V sanity median: the cell\'s nights': "and _d not in _vown)",
         'the members\' I stack: the cell\'s nights': "_sigma_stack(_ADS.only(resid_I, _ADS.without(dates, _adm))",
-        'the members\' V stack: the cell\'s nights': "_sigma_stack(_ADS.only(resid_V, _ADS.without(dates, _adm))",
+        'the members\' V stack: the cell\'s nights': "_sigma_stack(_ADS.only(resid_V, _ADS.without(dates, _vown))",
         # 2026-11-11: the call is made through the look-ahead (deep_search._IdentAhead.take -> _ident_call); the loop still passes
         # the admitted night's own stack, and a look-ahead result is used only when it was computed from that very stack (digest)
         'an admitted night\'s I gate uses its own stack': "_ahead_id.take('I', d, rI, hdr, _ssA_I.get(d, sstack_I), None)",

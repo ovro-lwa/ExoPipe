@@ -32,7 +32,8 @@
   "PRODNAME",
   "RUNLABEL",
   "STRIWIN",
-  "TELESCOP"
+  "TELESCOP",
+  "VCOADD"
  ],
  "products": [
   {
@@ -555,7 +556,8 @@
   "RUNLABEL",
   "SSUB",
   "STRIWIN",
-  "TELESCOP"
+  "TELESCOP",
+  "VCOADD"
  ],
  "sources": [
   {
