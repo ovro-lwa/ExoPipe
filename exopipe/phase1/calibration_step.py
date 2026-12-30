@@ -49,7 +49,7 @@ from exopipe.phase1.engine_step import AttemptFailed, NodeBusy                  
 # 2026-12-29), flags channels that neither the night nor its template measured, and reads a store of earlier runs of format 5 only (CAL_ROOT).
 # The template's phases of the outer antennas were wrong in polarization Y near 39, 80 and 85 MHz before this commit (image of 12-30 at 78 MHz
 # 0.08 pixel off; with it 0.02).
-FASTCAL_COMMIT = 'a6e85fe7cb344069d0d61e1e618dc1c7fb82fbe9'
+FASTCAL_COMMIT = '5446438603459953cc5db82e2e4b9bc8ed931b70'
 SOURCE = os.path.join('fast-calibration', 'src')         # the program's package within its repository
 GPU_PYTHON = '/opt/devel/pipeline/gsi-v5/venv/bin/python'
 AOFLAG_GPU = '/opt/devel/pipeline/fastcal-v1.1/ttcalx/python/ttcalx_imager/src'       # AOFlagger on the GPU, as the daily calibration's;

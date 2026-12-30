@@ -71,9 +71,9 @@ MEASURED_SCALE_DEG = {'18MHz': 30, '23MHz': 30, '27MHz': 30, '32MHz': 23, '36MHz
 # takes the fixed X-Y table, whatever the record names. Every image says which it was (header card XYCURVE): Stokes V images of
 # different curves do not belong in one co-add, nor a night of one on a co-add of another.
 XY_CURVE_TABLES = False
-XY_CURVES = {'array-frame-2': (  # usable curves: name, sha256 of its files. The calibration uses each file for its own nights only
-    '970f4e4151b6448825a04a39d387654784917db1ee7967fcec3c5cbdb513418f',          # from 2026-11-28 on
-    '70803ae5c44d0e5a9184d361aae3ae6acf6202b5effac647d4f0c78289b08d2b')}         # 2023-11-21 to 2026-11-18
+XY_CURVES = {  # usable curves: name, sha256 of its files. The calibration uses each file for its own nights only
+    'array-frame-3': ('69c717c5a13779555d6a4bc62c7bbfd9cd3640b7ec567f2b93e1d169f1a8d047',),   # from 2026-11-28 on; leakage only where it helps
+    'array-frame-2': ('70803ae5c44d0e5a9184d361aae3ae6acf6202b5effac647d4f0c78289b08d2b',)}   # 2023-11-21 to 2026-11-18; X-Y phase only
 XY_CURVE_FILE = None             # the file, for the program that makes the pairs; needed when the switch is on
 FIXED_XY = 'fixed'               # XYCURVE of images made with the fixed X-Y table; an image without the card counts as this, too
 
