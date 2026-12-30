@@ -267,11 +267,13 @@ class front(_Section):
         'HOT_BASELINE_PARAMS': {'run_uv_analysis': True, 'run_heatmap_analysis': True, 'uv_sigma': 7.0, 'heatmap_sigma': 5.0,
                                 'bad_antenna_threshold': 0.25, 'uv_cut_lambda': 4.0, 'uv_window_size': 100,
                                 'apply_flags': True}}
-    # Phase 2's working directory on node-local /fast (production's phase2_config.PHASE2_WORKING_DIR, its line 45; Phase 2
-    # writes nothing on Lustre, as production's): PHASE2_WORK_ROOT after the cutover, PHASE2_WORK_TEST_ROOT in the window
-    # (core/front.roots). The copy-out stage then copies the run to the Phase 2 root, checks every file's size and sha1
-    # against the /fast source, and only then removes the /fast copy.
-    PHASE2_WORK_ROOT = '/fast/gh/main/phase2'
+    # Phase 2's working directory on node-local /fast (Phase 2 writes nothing on Lustre, as production's): PHASE2_WORK_ROOT after the
+    # cutover, PHASE2_WORK_TEST_ROOT in the window (core/front.roots). The first lies in the folder of user pipeline, which runs v2
+    # (Gregg 2026-12-30) and cannot write in PHASE2_WORK_BEFORE, the folder of production's Phase 2 until then
+    # (phase2_config.PHASE2_WORKING_DIR), which no test may touch. The copy-out stage then copies the run to the Phase 2 root,
+    # checks every file's size and sha1 against the /fast source, and only then removes the /fast copy.
+    PHASE2_WORK_ROOT = '/fast/pipeline/exopipe_phase2'
+    PHASE2_WORK_BEFORE = '/fast/gh/main/phase2'
     PHASE2_WORK_TEST_ROOT = '/fast/gh/main/exopipe_v2_test/phase2'
     # Phase 1's copies of the Jupiter-flagged integrations (jupiter_flag_qa.JOVIAN_ROOT, production's
     # /lustre/gh/main/phase3/jupiter/phase1_flagged, a PRODUCTION_ROOTS path): in the window they go under the Phase 1 test
@@ -303,10 +305,11 @@ class front(_Section):
     PHASE2_PROGRAM = ('exopipe/phase2/phase2_controller.py',)
     # The GPU route. PLAN_FLAGS: night_plan.py's besides the hour's own. ENGINE_FLAGS:
     # the engine's checkouts, ('--gsi', <path>, '--ttcalx', <path>), at the commits that engine_settings.py pins; empty until Gregg
-    # has signed off the versions, and the hour is refused until then. ENGINE_WORK_ROOT: on the node's own disk.
+    # has signed off the versions, and the hour is refused until then. ENGINE_WORK_ROOT: on the node's own disk, in the folder of user
+    # pipeline.
     PLAN_FLAGS = ()
     ENGINE_FLAGS = ()
-    ENGINE_WORK_ROOT = '/fast/gh/main/exopipe_engine'
+    ENGINE_WORK_ROOT = '/fast/pipeline/exopipe_engine'
     # An hour starts on the GPU route only when the file system of the Phase 1 root has room for it above the floors of the section
     # space (the run user's quota and the free space): this many bytes per subband, and as many for each subband of the other GPU
     # hours that has not ended. Images: 2.4-4.7 GB per subband (LST 07h 2026-12-26, 10 subbands); peeling solutions: about 0.8 GB.
