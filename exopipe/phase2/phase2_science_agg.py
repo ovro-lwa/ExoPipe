@@ -369,6 +369,7 @@ def _stack_images(img_list, weights, out_path, history_str,
         stack_card(ref_header, all_hdrs)
         baseline_limit.stack_card(ref_header, _named_by_band(all_hdrs))
         measured_scale.carry(ref_header, all_hdrs)
+        xy_curve.carry_leakage(ref_header, all_hdrs)
         ref_header['GITTAG'] = (cfg.PIPELINE_GITTAG,
                                 'Pipeline code version')
         for line in ([history_str] if isinstance(history_str, str) else history_str):
@@ -1389,6 +1390,7 @@ def _create_one_full_product(task):
     stack_card(ref_header, list(band_hdrs.values()))
     baseline_limit.stack_card(ref_header, list(band_hdrs.items()))
     measured_scale.carry(ref_header, band_hdrs.values())
+    xy_curve.carry_leakage(ref_header, band_hdrs.values())
     ref_header['GITTAG'] = (cfg.PIPELINE_GITTAG, 'Pipeline code version')
     ref_header['HISTORY'] = (
         f"Full band: inverse-variance weighted stack of "

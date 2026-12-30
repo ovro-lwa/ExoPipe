@@ -26,3 +26,12 @@ def of(header):
 
 def of_file(path):
     return of(fits.getheader(path, memmap=False))
+
+
+def carry_leakage(header, members):
+    """LEAKCOR of an image stacked from subbands with the headers ``members``, in place of its template's: T when the leakage was taken out
+    of the visibilities of every one of them. The calibration corrects it only in the subbands where that improves it."""
+    header.remove('LEAKCOR', ignore_missing=True)
+    has = [h.get('LEAKCOR') for h in members]
+    if any(v is not None for v in has):
+        header['LEAKCOR'] = (all(v is True for v in has), 'leakage into XY and YX corrected in every member')

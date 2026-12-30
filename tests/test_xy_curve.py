@@ -213,6 +213,25 @@ def test_a_band_of_different_calibrations_is_not_formed(monkeypatch, tmp_path):
     assert [(b, p) for b, p, _ in rows] == [('Green', 'every product'), ('Full', 'every product')] and NEW in rows[0][2], rows
 
 
+@pytest.mark.parametrize('members, want', [((True, True, True), True), ((True, False, True), False), ((False, True, True), False),
+                                           ((True, None, True), False), ((None, None, None), None)])
+def test_a_band_has_the_leakage_corrected_when_every_member_has(tmp_path, members, want):
+    """whichever member gives the header: LEAKCOR through the band stack and the Full image"""
+    from exopipe.common import phase2_config
+    from exopipe.phase2 import phase2_science_agg as SA
+    sky, paths = {'CTYPE1': 'RA---SIN', 'CTYPE2': 'DEC--SIN', 'CTYPE3': 'FREQ', 'CRPIX1': 8., 'CRPIX2': 8., 'CDELT1': -.04, 'CDELT2': .04, 'CRVAL1': 10.,
+                  'CRVAL2': 40., 'BMAJ': .1, 'BMIN': .1, 'BPA': 0., 'BUNIT': 'Jy/beam'}, []
+    for mhz, v in zip((64, 69, 73), members):
+        paths.append(str(tmp_path / f'{mhz}.fits'))
+        fits.writeto(paths[-1], np.ones((16, 16), 'f4'), fits.Header({**sky, 'CRVAL3': phase2_config.SUBBAND_FREQ_HZ[f'{mhz}MHz']['center'],
+                                                                     **({} if v is None else {'LEAKCOR': v})}))
+    assert SA._stack_images(paths, [1.] * 3, str(tmp_path / 'band.fits'), 'test')
+    bands = dict(zip(('Red', 'Green', 'Blue'), paths))
+    assert SA._create_one_full_product(('V/deep/f.fits', bands, dict.fromkeys(bands, 1.), dict.fromkeys(bands, 5), 50e6, 18e6, 85e6, 15, str(tmp_path), ())) is not None
+    for p in (tmp_path / 'band.fits', next((tmp_path / 'Full').rglob('*.fits'))):
+        assert fits.getheader(str(p)).get('LEAKCOR') is want
+
+
 def test_bands_of_different_calibrations_give_no_full(monkeypatch, tmp_path):
     import test_wideband_every_member as W
     blue = tuple(f'/{sb}/' for sb in W.BANDS['Blue'])
