@@ -899,7 +899,8 @@ def done(ps, h, rec):
     if h.get('source') == 'raw' and f.get('refused'):
         until = f' (until {h["raw_until"]})' if h.get('raw_until') else ''
         ps.out(f'ALARM new hour {h["epoch"]} goes on without {len(f["refused"])} of its {len(f["subbands"])} subbands; `drive retry` runs them '
-               f'again once the hour has finished, while their raw data are there{until}: '
+               f'again while their raw data are there{until}: now, if the hour waits for its LST\'s new co-adds or its 10-second cubes, '
+               f'else once it has finished: '
                + '; '.join(f'{sb}: {why}' for sb, why in sorted(f['refused'].items())))
     f.update(outcome='done', finished=_now())
     h.update(state='waiting', phase2_run=rec.get('run_dir'), booking={}, waiting_reason=None,

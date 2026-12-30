@@ -10,9 +10,14 @@ when it goes on. `drive retry` runs its refused subbands again, as long as their
 another program's Phase 1 images (`drive add --phase1-root`, the CPU route) does not wait: the installed co-adds are of its kind.
 
 READY. <driver.NEW_COADDS_READY>/<LST>.json is written last, by whoever installs the LST's co-adds, after the test of their content:
-{"lst": "04h", "cells": {"04h_82MHz": {"version": ..., "files": {path: sha256}}, ...}}. The hours of the LST go on in the pass that finds
-it. No file: they wait. A file that is not of this form: they wait, and an ALARM line names it. The driver looks at the form alone: the
-co-adds are on another node's disk. driver.NEW_COADDS_READY None: no hour waits (a trial that is to run the chain)."""
+{"lst": "04h", "cells": {"04h_82MHz": {"version": ..., "files": {path: sha256}}, ...}, "without": {"04h_18MHz": "why it has none"}}.
+Every cell of the LST that Phase 3 has (hybrid.SCOPES: 15 subbands, Red, Green, Blue, Full) is in "cells", or in "without" with the
+reason why it gets no new co-add ("without" may be left out when there is none). So one band's co-add does not let the whole LST go on.
+The hours of the LST go on in the pass that finds the file. No file: they wait. A file that is not of this form, or no folder: they
+wait, and one ALARM line per LST says so. The driver looks at the form alone: the co-adds are on another node's disk.
+driver.NEW_COADDS_READY None: no hour waits (a trial that is to run the chain).
+
+THE CUBES. The time an hour waits for its 10-second cubes (driver.CUBES_WAIT_H, CUBES_ALARM_H) counts from the end of this wait."""
 import collections
 import json
 import os
@@ -30,12 +35,13 @@ def ready_file(lst):
 
 
 def problem(lst):
-    """'' when the LST's new co-adds are installed; else 'none yet', or what is wrong with the file that says so."""
+    """'' when the LST's new co-adds are installed; else 'none yet', or what is wrong with the file that says so, or with its folder."""
     try:
         with open(ready_file(lst)) as f:
             d = json.load(f)
     except FileNotFoundError:
-        return 'none yet'
+        folder = os.path.dirname(ready_file(lst))
+        return 'none yet' if os.path.isdir(folder) else f'there is no folder {folder} (driver.NEW_COADDS_READY)'
     except (OSError, ValueError) as e:
         return f'{ready_file(lst)} cannot be read: {type(e).__name__}: {e}'
     cells = d.get('cells') if isinstance(d, dict) else None
@@ -43,7 +49,18 @@ def problem(lst):
         return f'{ready_file(lst)} does not name the co-adds of {lst}'
     bad = sorted(c for c, v in cells.items() if not (c.startswith(f'{lst}_') and isinstance(v, dict) and v.get('version')
                                                      and isinstance(v.get('files'), dict) and v['files'] and all(v['files'].values())))
-    return f'{ready_file(lst)} names no version or files for {", ".join(bad)}' if bad else ''
+    if bad:
+        return f'{ready_file(lst)} names no version or files for {", ".join(bad)}'
+    without = d.get('without', {})
+    if not isinstance(without, dict) or not all(isinstance(why, str) and why.strip() for why in without.values()):
+        return f'{ready_file(lst)} gives no reason for a cell without a new co-add'
+    want = {f'{lst}_{s}' for s in _drv()._cfg().hybrid.SCOPES}
+    named = set(cells) | set(without)
+    if named != want or set(cells) & set(without):
+        lost, more, both = (', '.join(sorted(x)) for x in (want - named, named - want, set(cells) & set(without)))
+        return (f'{ready_file(lst)} does not name each cell of {lst} once: ' +
+                '; '.join(w for w, x in ((f'missing {lost}', lost), (f'unknown {more}', more), (f'with and without a co-add {both}', both)) if x))
+    return ''
 
 
 def _concerned(h):
@@ -62,14 +79,21 @@ def still(ps, h):
     if not _concerned(h):
         return False
     lst = h['epoch'].split('_')[0]
-    if lst not in ps.new_coadds:                            # one look per LST and pass
+    first = lst not in ps.new_coadds                        # one look, and at most one ALARM, per LST and pass
+    if first:
         ps.new_coadds[lst] = problem(lst)
     why = ps.new_coadds[lst]
     if not why:
+        if (h.get('waiting_reason') or '').startswith(WAITS) and not ps.dry:
+            h['waiting_reason'] = None
+            if h.get('cubes'):
+                h['cubes'] = {**{k: v for k, v in h['cubes'].items() if k != 'late'}, 'since': _drv()._now()}
+            _drv()._note(h, f'the new co-adds of LST {lst} are installed')
+            ps.changed.add(h['epoch'])
         return False
     reason = f'{WAITS} {lst}: {why}'
     if h.get('waiting_reason') != reason:
-        if why != 'none yet':
+        if why != 'none yet' and first:
             ps.out(f'ALARM {h["epoch"]}: {reason}')
         _drv()._note(h, reason)
         h['waiting_reason'] = reason
