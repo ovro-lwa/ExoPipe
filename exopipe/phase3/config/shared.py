@@ -311,8 +311,9 @@ class paths(_Section):
         # written) and its records, with production's merge log as its one OPS file (below); and its way back, `serve --tier
         # sublst --switch-to <version>`, which the configuration demands beside it (check_way_back). Entered on the refactor
         # chat's word (docs/specs/tenmin_switch.md step 12). Its check: the serve on the switched catalogs in the counts'
-        # scratch view, every production root read-only: CHECK PENDING (not part of /fast/gh/claude_tmp/tenmin_switch_20261229/
-        # count_1f3b6091/logs/chain.log, whose merge is made by the counts' own script; a run of its own after the chain)
+        # scratch view, every production root read-only (/fast/gh/claude_tmp/switch_serve_20261229_counts/logs, 2026-12-29/30):
+        # build, views and content test exit 0; the switch's dry form passes the served removals gate: 8,416 detections leave
+        # over the four pages and the catalog, each under a recorded rule, and no page row labeled real leaves
         'serve:sublst:replace': _SERVE_SUBLST_ROOTS,
         'serve:sublst:switch-to': _SERVE_SUBLST_BACK_ROOTS,
         # the launch file of the v2 deep search (lib/archive/quarantine.ALLOW_KEY; `archive quarantine --begin-launch`):
