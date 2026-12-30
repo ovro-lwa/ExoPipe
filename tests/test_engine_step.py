@@ -222,10 +222,22 @@ def test_the_starting_map_is_made_and_handed_over(bench):
     out, rec = bench.attempt()
     with open(f'{out}/config/pipeline.yaml') as f:
         args = yaml.safe_load(f)['hour_imaging']['extra_args']
-    assert args == ['--recipe-prior', os.path.join(bench.work, rec['attempt_id'], 'prior.npz')] and not os.path.exists(args[1])
+    assert args[:2] == ['--recipe-prior', os.path.join(bench.work, rec['attempt_id'], 'prior.npz')] and not os.path.exists(args[1])
 
 
-def test_a_subband_without_a_sky_map_is_imaged_without_the_recipe(bench):
+@pytest.mark.parametrize('meters, args', [({}, []), ({'46MHz': 7}, []), ({SB: 7, '46MHz': 6}, ['--recipe-min-baseline', '7']), ({SB: 7.5}, ['--recipe-min-baseline', '7.5'])], ids=str)
+def test_the_closest_antenna_pairs_are_left_out_only_when_the_setting_says_so(bench, monkeypatch, meters, args):
+    monkeypatch.setattr(ES, 'RECIPE_MIN_BASELINE_M', meters)
+    bench.sets(SB, 300)
+    bench.plan((SB,))
+    assert bench.run() == 0
+    with open(f'{bench.attempt()[0]}/config/pipeline.yaml') as f:
+        assert yaml.safe_load(f)['hour_imaging']['extra_args'][2:] == args
+
+
+@pytest.mark.parametrize('meters', [{}, {SB: 7}], ids=str)
+def test_a_subband_without_a_sky_map_is_imaged_without_the_recipe(bench, monkeypatch, meters):
+    monkeypatch.setattr(ES, 'RECIPE_MIN_BASELINE_M', meters)
     bench.sets(SB, 300)
     bench.plan((SB,))
     bench.change_plan(lambda p: p.update(sky_prior=None))

@@ -44,11 +44,13 @@ BAND = xy_curve.BAND_CARDS
 COMMITS = {'GSIVER': 'standin', 'TTCXVER': 'standin', 'XYCURVE': 'fixed', 'LEAKCOR': False}
 
 
-def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE):
+def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE, closest=0):
     data = np.random.default_rng(len(path)).normal(size=(side, side)).astype('f4') if value is None else np.full((side, side), value, 'f4')
     header = fits.Header({'CDELT2': scale, 'BMAJ': 2 * scale, 'DATE-OBS': date_obs})
     if n is not None:
         header['NSNAP'] = n
+    if closest:
+        header['BLMIN'] = float(closest)                                         # as the pinned imager with the setting in use
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if path.endswith('.fz'):
         whole = fits.PrimaryHDU(data, header).header                              # as fpack: the table of what was a primary image
@@ -106,7 +108,8 @@ class GateBench(Bench):
         for kind in EG.KINDS + ('model',):
             value = 0.0 if kind == 'model' else None                             # a CLEAN that found nothing
             for p in EG.DEEP + EG.SECOND_PASS + EG.DIFFUSE:
-                write_image(f'{self.source}/I/deep/{SB}-{p}-{kind}-{middle}.fits', first, N, value)
+                write_image(f'{self.source}/I/deep/{SB}-{p}-{kind}-{middle}.fits', first, N, value,
+                            closest=ES.RECIPE_MIN_BASELINE_M.get(SB, 0) if kind == 'image' and p in EG.UNTAPERED + EG.DIFFUSE else 0)
             for s in self.stamps[::2]:
                 write_image(f'{self.source}/I/10min/{SB}-I-Taper-10min-{s}-{kind}.fits', first, 2, value)
         write_image(f'{self.source}/I/deep/{SB}-{EG.COMPACT_MODEL}-{middle}.fits', first, N)
@@ -273,6 +276,7 @@ def test_no_record_of_the_imager(bench):
 def test_an_hour_imaged_with_a_recipe_that_was_not_planned(bench):
     bench.change_plan(lambda p: p.update(sky_prior=None))
     assert bench.run() == 0
+    without_closest_pairs(bench, [])                             # their cards are other problems: not counted here
     assert bench.gate() == REFUSED                                               # the source's images are those of a recipe
     assert '1 files I-Deep-Taper2-Robust-0-image in I/deep, not none' in bench.archive('REFUSED.json')['reason']
     for f in glob.glob(os.path.join(bench.made(), 'I/deep/*')):
@@ -330,6 +334,39 @@ def test_an_image_without_the_step_says_so_on_its_card(bench):
     assert bench.gate() == REFUSED
     r = bench.archive('REFUSED.json')['reason']
     assert 'I-Deep-Diffuse-Robust+0.75: made without its large-scale step, and no card LSUSED = F says so' in r and 'Robust-0:' not in r
+
+
+def test_the_limit_of_the_closest_antenna_pairs_names_subbands():
+    assert set(ES.RECIPE_MIN_BASELINE_M) <= set(EG.GRID)
+
+
+def without_closest_pairs(bench, names, meters=7.0):
+    """The card on the images of these names, and on no other image of the hour"""
+    for name in EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0']:
+        path = bench.there(f'I/deep/{SB}-{glob.escape(name)}-image*')
+        if name in names:
+            fits.setval(path, 'BLMIN', value=meters)
+        elif 'BLMIN' in fits.getheader(path):
+            fits.delval(path, 'BLMIN')
+
+
+def test_images_without_the_closest_antenna_pairs_pass_when_the_setting_says_so(bench, monkeypatch):
+    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', {SB: 7})
+    without_closest_pairs(bench, EG.UNTAPERED + EG.DIFFUSE)
+    assert bench.gate() == 0
+
+
+@pytest.mark.parametrize('setting, cards, says', [
+    ({SB: 7}, ['I-Deep-NoTaper-Robust-0', 'I-Deep-NoTaper-Robust-0.75', 'I-Deep-Diffuse-Robust-0', 'I-Deep-Diffuse-Robust-0.75'],
+     'I-Deep-Diffuse-Robust+0.75: antenna pairs closer than None m were left out (card BLMIN), not closer than 7 m'),
+    ({SB: 7}, 'all and I-Deep-Taper-Robust-0', 'I-Deep-Taper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
+    ({}, ['I-Deep-NoTaper-Robust-0'], 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
+    ({'46MHz': 7}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
+    ({SB: 6}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than 6 m')])
+def test_the_card_of_the_closest_antenna_pairs_must_agree_with_the_setting(bench, monkeypatch, setting, cards, says):
+    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', setting)
+    without_closest_pairs(bench, cards if isinstance(cards, list) else EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0'])
+    assert bench.gate() == REFUSED and says in bench.archive('REFUSED.json')['reason']
 
 
 @pytest.mark.parametrize('name', ['I/deep/*NoTaper-Robust-0.75-model*', 'I/10min/*-residual.fits', 'I/deep/*Diffuse-Robust-0-image*'])
