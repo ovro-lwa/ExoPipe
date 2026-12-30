@@ -867,10 +867,14 @@ def test_the_order_of_two_nights_does_not_matter():
             x, y = want.get(k, []), got.get(k, [])
             assert x == y, (k, [i for i in x if i not in y][:2], [i for i in y if i not in x][:2])
     NUMBER = re.compile(r'[GM]D[VI]-\d+')
+
+    def frames(run):
+        """The tables with one row per frame, byte by byte (the TESS table without its first line, the time it was made)."""
+        return {n: b''.join(x for x in open(f'{run}/{n}', 'rb') if not x.startswith(b'#')) for n in FRAMES}
     w = world('XY')
     # a source whose page keeps its name (its best detection is the earlier one) shows the added night too
     assert shown(w.U)[f'J1040+4500_{H}_{D1}_50MHz'] == {(H, n): frame(w, 'V', H, '50MHz', n) for n in (D1, Y)}, shown(w.U)
-    want = same(w.U)
+    want, bytes_ = same(w.U), frames(w.U)
     assert {k[2] for k in survivors(w.U)} >= {'J1001+4000', 'J1200+5500', 'J1240+6000'}, sorted(survivors(w.U))
     w = world('pass')
     for n in (Y, X):
@@ -879,12 +883,33 @@ def test_the_order_of_two_nights_does_not_matter():
         ended(w.pages(n), overlay='done')
         ended(w.serve(n), deep_Run_P3S5_added_nights='done')
     equal(same(w.U))
+    assert frames(w.U) == bytes_, differ(frames(w.U), bytes_)
     w = world('cXY')
     ended(w.pages(X), overlay='done')
     ended(w.serve(X), deep_Run_P3S5_added_nights='done')
     ended(w.pages(Y), overlay='skipped-valid')
     ended(w.serve(Y), deep_Run_P3S5_snapshot='skipped-valid')
     equal(same(w.U))
+    assert frames(w.U) == bytes_
+
+
+FRAMES = ('frame_times.csv', 'frame_beam_bmaj.csv', 'frame_beam_ratio.csv', 'tess_coverage.csv')
+
+
+def test_a_frame_has_one_row():
+    d = tempfile.mkdtemp(prefix='frames', dir=TMP)
+    row = lambda n, v, L=H: dict(stokes='V', lst=L, band='46MHz', date=n, v=v)                               # noqa: E731
+    cols, out = ('stokes', 'lst', 'band', 'date', 'v'), f'{d}/out.csv'
+    for n, rows in dict(base=[row(D2, 1), row(D1, 1), row(D1, 1)], y=[row(Y, 1), row(D1, 1)], x=[row(X, 1), row(X, 1, H2)],
+                        other=[row(Y, 2)], old=[row(D1, 2)]).items():
+        wcsv(f'{d}/{n}.csv', cols, rows)
+    got = []
+    for order in ('yx', 'xy'):
+        assert OD.merge_frames(f'{d}/base.csv', [f'{d}/{n}.csv' for n in order], out) == 3
+        got.append(open(out, 'rb').read())
+    assert got[0] == got[1] and [(r['date'], r['lst']) for r in rows_of(out)] == [(D2, H), (D1, H), (D1, H), (X, H2), (X, H), (Y, H)]
+    for nights in (['y', 'other'], ['old']):                                 # against a night's row, against the all-nights pass's
+        refused(lambda: OD.merge_frames(f'{d}/base.csv', [f'{d}/{n}.csv' for n in nights], out), 'with other values')
 
 
 def test_an_excluded_added_night_leaves_the_served_tables():
@@ -1375,6 +1400,24 @@ def test_an_item_that_waits_holds_up_no_other_step():
     assert rc == [0, 0], rc
     ended(w.forced(Y), catflux='done')
     assert CFG.serve.WRITER_LOCK_WAIT_S > CFG.catalog_incremental.DEEP_NIGHT_LOCK_WAIT_S
+
+
+def test_the_pages_are_made_whole_and_a_publish_names_the_nights_they_lack():
+    w = world('pX')
+    code, text, _u = w.pages(X, '--fresh', patches=[(CFG.paths, 'PRODUCTION_WRITES_ALLOWED', {'pages': (w.T,)})])
+    assert code == 2 and 'do not give --fresh' in text, text[-800:]
+    assert 'on no page yet' not in w.serve(X, '--dry-run')[1]
+    ended(w.catalog(Y), record='done')
+    ended(w.forced(Y), catflux='done')
+    said = f'added since and on no page yet: {H}_{Y}'
+    assert said in w.cli('serve', '--tier', 'deep', '--run', LABEL, '--dry-run')[1]
+    text = ended(w.cli('serve', '--tier', 'deep', '--run', LABEL), deep_Run_P3S5_switch='done')
+    assert said in text, text[-1500:]
+    # an earlier detection of a source seen again that a gate removed is named, with the gate
+    line = f'J1320+4000 (Stokes I, Blue): its detection of {D1} (ID_{H}_{D1}_Blue_0002) is on no page: removed by the all-nights build: '
+    assert line + 'sigma-stack singleton' in text, text[-1500:]
+    ended(w.pages(Y), overlay='done')
+    assert said not in ended(w.serve(Y), deep_Run_P3S5_added_nights='done')
 
 
 def main(names):

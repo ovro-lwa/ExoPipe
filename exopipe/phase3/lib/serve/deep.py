@@ -440,6 +440,10 @@ def snapshot_stage(run, plan, state):
         try:
             placed, words = overlay_deep.apply(v.run, added)
             u.note(f'the nights added to the all-nights pass: {words}')
+            if placed:
+                u.meta['removed_before'] = before = overlay_deep.held_words(v.run)
+                print('\n  '.join([f'serve: {plan.run_name}: {words}'] + before[:10] + (
+                    [f'... {len(before)} such detections, all in the record of this unit'] if before[10:] else [])), flush=True)
             u.meta['added_nights'] = placed
             state['added_nights'] = placed
             cur = versions.served(U)

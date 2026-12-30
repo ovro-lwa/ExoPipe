@@ -75,7 +75,7 @@ JUDGED = 'conform_judged_again.csv'            # conform_check.JUDGE_AGAIN_REPOR
 SECTIONS = ('pages', 'pages_deep', 'catalog', 'catalog_identity', 'catalog_localize', 'photometry_frames', 'forced_catflux')
 NARROWING = (('stages', '--stages'), ('sets', '--sets'), ('cells', '--cells'), ('only_pages', '--only-pages'),
              ('from_run', '--from-run'), ('full', '--full'), ('stokes', '--stokes'), ('from_stage', '--from'),
-             ('until_stage', '--until'))
+             ('until_stage', '--until'), ('fresh', '--fresh'))
 INDEX_SHARDS = 10 ** 9                         # one shard of so many renders the first frame's pages only (dropped again)
 
 
@@ -613,12 +613,15 @@ def side_catalogs(F, K, delta, side):
 
 
 def merge_frames(base, nights, out):
-    """A table with one row per frame: ``base`` followed by the rows of ``nights`` for the frames it does not hold (by
-    FRAME_KEY; a frame's times and beam are its file's, whoever read them). REFUSES another header. Returns rows added."""
+    """A table with one row per frame: ``base`` followed by the rows of ``nights`` for the frames it does not hold, in the order of
+    FRAME_KEY, so that the nights' order of arrival leaves no trace. A frame's times and beam are its file's, whoever read them:
+    REFUSES a frame given twice with other values, and another header. Returns rows added."""
     DB = _DB()
     head, rows, term = DB._read(base)
     ix = [head.index(x) for x in FRAME_KEY]
-    seen, n = {tuple(r[i] for i in ix) for r in rows}, 0
+    seen, new = collections.defaultdict(list), {}
+    for r in rows:
+        seen[tuple(r[i] for i in ix)].append(r)
     for p in nights:
         h, rr, _t = DB._read(p)
         if h != head:
@@ -626,11 +629,12 @@ def merge_frames(base, nights, out):
         for r in rr:
             k = tuple(r[i] for i in ix)
             if k not in seen:
-                seen.add(k)
-                rows.append(r)
-                n += 1
-    DB._put(out, DB._text(head, rows, term))
-    return n
+                seen[k].append(r)
+                new[k] = r
+            elif r not in seen[k]:
+                raise common.Refusal(f'{p}: the frame {" ".join(k)} is there with other values than before ({r} / {seen[k][0]})')
+    DB._put(out, DB._text(head, rows + [new[k] for k in sorted(new)], term))
+    return len(new)
 
 
 def link_partners(old, new, touched):
@@ -1126,7 +1130,8 @@ def registered(F, label, item):
 
 def words(r):
     return (f'{len(r["nights"])} added night(s), the newest {r["nights"][-1]["lst"]}_{r["nights"][-1]["night"]}: {len(r["pages"])} '
-            f'page folder(s), {len(r["gone"])} removed, {len(r["files"])} table(s)')
+            f'page folder(s), {len(r["gone"])} removed, {len(r["files"])} table(s)'
+            + (f'; added since and on no page yet: {", ".join(r["later"])}' if r.get('later') else ''))
 
 
 def describe_publish(W, label):
@@ -1144,7 +1149,7 @@ def check(run_dir, label):
     """The overlay of ``run_dir`` (the work directory, or a version's clone of it) as the next publish would place it:
     (O, its record), or (None, why nothing is placed) when no night was added to this all-nights pass. Refusal in words when nights
     were added and the overlay is missing, unfinished, made on other tables than run_dir's, or holds a cell-night that is
-    excluded now. Read only."""
+    excluded now. The record names the nights registered after it was made (``later``). Read only."""
     ID, rec = _ID(), _record()
     from exopipe.phase3.core import exclusions
     p = os.path.join(run_dir, ID.PER_HOUR, ID.NIGHTS)
@@ -1176,7 +1181,7 @@ def check(run_dir, label):
     if bad:
         raise rec.Refusal(f'{len(bad)} cell-night(s) of the added nights are excluded now (data_decisions.csv), e.g. {bad[:3]}: '
                           f'{owed_text(label)}')
-    return O, r
+    return O, dict(r, later=[f'{L}_{n}' for L, n, _d in regd[len(r['nights']):]])
 
 
 def applied(run_dir):
@@ -1250,6 +1255,16 @@ def held(run_dir):
         return d['held']
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise common.Refusal(f'{HELD} of a run with added nights is not readable ({type(e).__name__}: {e})')
+
+
+def held_words(run_dir):
+    """A line for each detection of held(): the source it belongs to, the detection, and the gate that keeps it off the source's page
+    (Gregg's per-hour ruling (1): a source seen again becomes a repeat, and the text says when it was seen before)."""
+    h = held(run_dir)
+    name = {r['cand_id']: r['identity_name'] for S in ('I', 'V') if h for r in _ID()._rows(
+        os.path.join(run_dir, f'grouping_{S}', 'detections.csv'))}
+    return [f'{name.get(c, "?")} (Stokes {K[0]}, {band}): its detection of {date} ({c}) is on no page: removed by the {by}: {why}'
+            for c, (K, band, date, why, by) in sorted(h.items(), key=lambda x: (name.get(x[0], '?'), x[0]))]
 
 
 def apply(run_dir, r):
