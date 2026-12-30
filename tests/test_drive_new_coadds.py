@@ -123,19 +123,112 @@ def test_one_alarm_per_lst_and_pass_and_one_for_a_missing_folder():
         assert len(wait) == 3 and len(lines) == 1 and 'missing 07h_18MHz' in lines[0], lines
 
 
-def test_the_wait_for_the_cubes_counts_from_the_end_of_this_one():
+def test_the_cubes_are_asked_for_when_the_co_adds_are_there():
+    """The fleet aligns every 10-second image to the co-add (Snapshot chat 2026-12-30): cubes asked for before are made for nothing"""
+    from exopipe.phase3.core import cubes
     with Gpu('coadds_cubes') as S:
         wait_for(S)
-        h = driver.new_hour(E, 'night', 'discovered')
-        long_ago = '2026-01-01T00:00:00Z'
-        h['cubes'] = {'since': long_ago, 'asked': long_ago, 'late': True}
-        assert looked(S, [h]) == ([E], []) and h['cubes']['since'] == long_ago                       # not while it waits
+        with open(S.cfg, 'a') as f:
+            f.write(f'driver.CUBES_LIST = {os.path.join(S.d, "list.txt")!r}\npaths.SNAPSHOT_CUBES_ROOT = {os.path.join(S.d, "cubes")!r}\n')
+        CFG.apply_override_file(S.cfg)
+        hours = {e: driver.new_hour(e, 'night', 'discovered') for e in (E, '07h_2026-01-02', E2)}
+
+        def ask():
+            lines = []
+            cubes.ask(driver.Pass(out=lines.append), hours)
+            return [l for l in lines if 'CUBES asked' in l]
+        say(S, good('08h'), '08h')
+        assert ask() == [f'CUBES asked for: 08h {DATE} ({CFG.driver.CUBES_LIST})'] and not hours[E].get('cubes'), hours[E]
+        assert ask() == []
         say(S, GOOD)
-        assert looked(S, [h]) == ([], [])
-        since = h['cubes']['since']
-        assert since > long_ago and h['cubes'] == {'since': since, 'asked': long_ago} and h['waiting_reason'] is None, h
-        h['cubes']['since'] = long_ago                                                               # and once only
-        assert looked(S, [h]) == ([], []) and h['cubes']['since'] == long_ago
+        assert ask() == [f'CUBES asked for: 07h 2026-01-02, 07h {DATE} ({CFG.driver.CUBES_LIST})'], hours
+        assert open(CFG.driver.CUBES_LIST).read() == f'08h {DATE}\n07h 2026-01-02\n07h {DATE}\n'
+        assert hours[E]['cubes']['since'] >= hours[E2]['cubes']['since'] and hours[E]['waiting_reason'] is None, hours[E]
+
+
+def test_the_late_cubes_of_one_pass_are_one_alarm():
+    from exopipe.phase3.core import cubes
+    with Gpu('coadds_late') as S:
+        CFG.set('driver.CUBES_LIST', os.path.join(S.d, 'list.txt'))
+        CFG.set('paths.SNAPSHOT_CUBES_ROOT', os.path.join(S.d, 'cubes'))
+        hours = {e: driver.new_hour(e, 'night', 'discovered') for e in (E, '07h_2026-01-02')}
+        for h in hours.values():
+            h['cubes'] = {'since': '2026-01-01T00:00:00Z', 'asked': '2026-01-01T00:00:00Z'}
+        lines = []
+        cubes.ask(driver.Pass(out=lines.append), hours)
+        assert len(lines) == 1 and lines[0].startswith(f'ALARM 07h_2026-01-02, {E}: no 10-second cubes 24 h after'), lines
+        cubes.ask(driver.Pass(out=lines.append), hours)
+        assert len(lines) == 1, lines
+
+
+def reports(S, epoch=E):
+    """The commands of the hour's report jobs, in the order of their submission"""
+    jobs = [(int(i), j) for i, j in S.jobs().items() if j['name'] == f'exo3_{epoch}.report']
+    assert all(j['opts'].get('dependency') == 'singleton' for _, j in jobs), jobs
+    return [j['cmd'].split('drive_fake_step.py ')[1] for _, j in sorted(jobs)]
+
+
+def test_a_waiting_hour_has_its_phase_2_report_once():
+    with Gpu('coadds_report') as S:
+        wait_for(S)
+        S.tick([E])
+        S.through(8)
+        h = S.hour(E)
+        own = f' --set paths.PHASE1_ROOT={S.p1} --set paths.PHASE2_ROOT={S.p2}'
+        assert reports(S) == [f'notify --epochs {E} --before-phase3 --config {S.cfg}{own}'], reports(S)   # a test tree: no peel step
+        assert h['state'] == 'waiting' and len(h['phase2_report']['jobs']) == 1, h
+        assert [x['kind'] for x in h['submissions']].count('report') == 1 and not h['phase2_report'].get('failed'), h['submissions']
+        say(S, GOOD)
+        S.through(8)
+        assert chain_jobs(S, E) and len(reports(S)) == 1, S.jobs()
+
+
+def test_the_report_of_a_production_hour_measures_the_peel_first():
+    with Gpu('coadds_report_peel') as S:
+        wait_for(S)
+        hours, lines = {E: driver.new_hour(E, 'night', 'discovered')}, []
+
+        def look(dry=False):
+            ps = driver.Pass(dry=dry, forward=['--set', 'driver.RETRY=1', '--set', 'notify.TOP_N=3'], out=lines.append)
+            assert new_coadds.still(ps, hours[E])
+            new_coadds.report(ps, hours)
+        look(dry=True)
+        assert not reports(S) and not hours[E].get('phase2_report') and sum('--job-name' in l for l in lines) == 2, lines
+        look()
+        look()
+        assert reports(S) == [f'peelqa --epochs {E} --set notify.TOP_N=3', f'notify --epochs {E} --before-phase3 --set notify.TOP_N=3'], reports(S)
+        jobs = hours[E]['phase2_report']['jobs']
+        assert [x['jobid'] for x in hours[E]['submissions']] == jobs and len(jobs) == 2, hours[E]
+        del lines[:]
+        hours[E]['submissions'][0]['acct'] = {'state': 'COMPLETED', 'exit': '0:0'}
+        hours[E]['submissions'][1]['acct'] = {'state': 'FAILED', 'exit': '1:0'}
+        look()
+        look()
+        assert len(lines) == 1 and lines[0].startswith(f'ALARM {E}: its Phase 2 report: Slurm job {jobs[1]} ended FAILED exit 1:0'), lines
+        assert len(reports(S)) == 2 and hours[E]['state'] == 'waiting'
+
+
+def test_a_refused_submission_of_the_report_is_repeated():
+    from exopipe.phase3.core import slurm
+    with Gpu('coadds_report_refused') as S:
+        wait_for(S)
+        hours, lines, real, n = {E: driver.new_hour(E, 'night', 'discovered')}, [], slurm.submit, []
+
+        def second_refused(cmd, **kw):
+            n.append(1)
+            if len(n) == 2:
+                raise slurm.SlurmError('no answer')
+            return real(cmd, **kw)
+        slurm.submit = second_refused
+        try:
+            for made in (False, True):
+                ps = driver.Pass(out=lines.append)
+                assert new_coadds.still(ps, hours[E])
+                new_coadds.report(ps, hours)
+                assert bool(hours[E].get('phase2_report')) is made, (hours[E], lines)
+        finally:
+            slurm.submit = real
+        assert [r.split()[0] for r in reports(S)] == ['peelqa', 'peelqa', 'notify'] and any('refused: no answer' in l for l in lines), lines
 
 
 def test_hours_of_the_cpu_route_and_a_trial_do_not_wait():
@@ -170,6 +263,7 @@ def test_its_refused_subbands_run_again_while_it_waits():
         h = S.hour(E)
         assert S.stage('p1.18MHz')['status'] == 'done' and len(S.calls('p1.23MHz')) == before and len(S.calls('p2')) == 2, (out, h)
         assert h['waiting_reason'] == NONE and not chain_jobs(S, E), h                               # and it waits again
+        assert len(reports(S)) == 2 and len(h['phase2_report']['jobs']) == 1, reports(S)             # its new Phase 2 run has its own report
 
 
 if __name__ == '__main__':
