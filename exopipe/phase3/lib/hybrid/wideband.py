@@ -63,12 +63,14 @@ def combine_wideband(lst, scope, v, run_dir):
     WIDEBANDS = CFG.hybrid.WIDEBAND_MEMBERS
     if scope == 'Full':
         raise ReconRefusal(f'{lst} Full {v}: the Full band is made by hybrid_full (three subband grids), not combine_wideband - REFUSING')
+    for b in WIDEBANDS[scope]:
+        jf = f'{run_dir}/{lst}_{b}/{v}_lsrecon.json'
+        if not os.path.exists(jf):
+            raise ReconRefusal(f'{lst} {scope} {v}: {b} holds no passed reconstruction ({jf}) - REFUSING')
     weights, coadd = coadd_weights(lst, scope, v, WIDEBANDS[scope])
     out = f'{run_dir}/{lst}_{scope}'; os.makedirs(out, exist_ok=True); rob = VARIANT[v][2]; subs = []
     for b in WIDEBANDS[scope]:
         wd = f'{run_dir}/{lst}_{b}'; jf = f'{wd}/{v}_lsrecon.json'
-        if not os.path.exists(jf):
-            raise ReconRefusal(f'{lst} {scope} {v}: {b} holds no passed reconstruction ({jf}) - REFUSING')
         r = json.load(open(jf)); s = json.load(open(f'{wd}/{v}_stack.json')); h = fits.getheader(r['product']['path'])
         tn, tsrc = h.get('THERMNOI'), 'reconstruction (installed NoTaper master)'
         ow = 'R0' if v == 'R075' else 'R075'       # THERMNOI is one value per cell, identical in its four masters (NoTaper / Taper 1.0000 in

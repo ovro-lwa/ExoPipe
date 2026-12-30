@@ -17,9 +17,15 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 
 import numpy as np
 from astropy.io import fits
+
+try:
+    import bdsf  # noqa: F401
+except ImportError:                    # GitHub's machines: the dewarp module imports it, the resampling tested here does not use it
+    sys.modules['bdsf'] = types.ModuleType('bdsf')
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exopipe.phase3.lib.hybrid import rescale as R           # noqa: E402
