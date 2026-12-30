@@ -2497,7 +2497,7 @@ def after_detect(u, item, ctx, f, stages):
                 from exopipe.phase3.core.record import Refusal
                 raise Refusal(why)
         from exopipe.phase3.core import outside_code
-        outside_code.refuse_changed(f'nothing is published; attempt kept: {f["attempt"]}')
+        outside_code.refuse_changed(f'nothing is published; attempt kept: {f["attempt"]}', u._loaded_code())
         t_pub = time.time()
         dest = stage_publish(u, item, ctx, f, sides=copies)
         u.meta['published_s'] = round(time.time() - t_pub, 1)

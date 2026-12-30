@@ -128,8 +128,9 @@ def run_shell(name, args, env=None, cwd=None, timeout=None, log=None, unit=None)
     in any of its children is recorded as a sticky refusal (core/fallback.py): the running unit refuses."""
     import tempfile
     from exopipe.phase3.config import CFG
-    from exopipe.phase3.core import fallback, legacy
+    from exopipe.phase3.core import fallback, legacy, outside_code
     from exopipe.phase3.core.record import inplace_script
+    outside_code.refuse_changed('REFUSED, nothing started', starts=[path(name)])
     argv = ['bash', inplace_script(path(name))] + [str(a) for a in args]     # its hash at launch: the run's records name it
     to = timeout or CFG.serve.LEGACY_TIMEOUT_S
     t0 = time.time()

@@ -1182,12 +1182,6 @@ class UnitRecord:
             return etype is not None
         if etype is None:
             self.status, self.reason = self._final_status()
-            if self.status in ('done', 'no-input'):     # with outside programs of the reviewed versions only
-                from exopipe.phase3.core import outside_code
-                loaded = self._loaded_code()
-                why = outside_code.refusal(loaded) if outside_code.used(loaded) else None
-                if why:
-                    self.status, self.reason = 'refused', why
         elif issubclass(etype, Refusal):
             self.status, self.reason = 'refused', str(exc)
             self.untouched = issubclass(etype, RefusedUntouched)
@@ -1200,6 +1194,12 @@ class UnitRecord:
         else:
             self.status, self.reason = 'error', ''.join(traceback.format_exception_only(etype, exc)).strip()
             self.notes.append(''.join(traceback.format_exception(etype, exc, tb))[-4000:])
+        if self.status in ('done', 'no-input'):         # with outside programs of the reviewed versions only
+            from exopipe.phase3.core import outside_code
+            loaded = self._loaded_code()
+            why = outside_code.refusal(loaded) if outside_code.used(loaded) else None
+            if why:
+                self.status, self.reason = 'refused', why
         try:
             self._write_outcome()   # an unwritable record: status error, no record left, the exception propagates
         except BaseException:
