@@ -275,6 +275,8 @@ jobs:
         run: python tests/test_drive_keep.py
       - name: per-hour driver, the 10-second cubes of new hours (fake Slurm; the Snapshot fleet is asked once, the chain waits before its 10-minute steps without a window place, alarm and end of the wait)
         run: python tests/test_drive_cubes.py
+      - name: per-hour driver, the wait for an LST's new co-adds (fake Slurm; an hour of the GPU route stops after Phase 2, goes on with its LST's file, a file of another form, retry of refused subbands meanwhile)
+        run: python tests/test_drive_new_coadds.py
       - name: Phase 1 one-job subband-hour mode (process_subband --mode hour; peel 4 at a time, image after, refusals, the hour from its LST label)
         run: python tests/test_phase1_hour_mode.py
       - name: starting map of the hourly image's large-scale step (Gregg 2026-12-27) - position and orientation against astropy, brightness units, the band rule (36 MHz map, scaled per pixel by the sky model, below 36 MHz), peeled sources, refusals, the file the imager reads
@@ -393,3 +395,5 @@ jobs:
         run: python tests/test_beam_response.py
       - name: the peel measurements of an hour (a closing step of the per-hour chain before the email; both tools from one read of each solution file, the Phase 1 run of the hour's images, missing, truncated and changed files, two runs of one subband, a retry that measures nothing again, excluded hours, the content tests, the allowance key) and their section of the email (every outcome in words, a refit labeled, an hour with only a lower limit neither ranked nor counted, its confidence said of the hour's own scale alone, percentiles)
         run: python tests/test_peelqa.py
+      - name: a new night on the pages of the one-hour tier (forced, pages and serve of the per-hour chain after its catalog) - a made-up run of two hours with the real grouping, builds, links, page plans, seal, switch and removals gate; the night's detections in the served tables and panels, earlier rows and pages unchanged, a label follows its source under a new name, a second run changes nothing, two nights in either order, two items at once, an excluded night leaves, a kill in each step, and refusals in words before the all-nights pass
+        run: python tests/test_deep_added_nights.py

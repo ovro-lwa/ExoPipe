@@ -193,20 +193,32 @@ def index_rows(path, **ctx):
     return not bad, len(rows), '; '.join(bad[:3]) or f'{len(rows)} rows, tag {m["tag"]}'
 
 
+def _page_roots(path, ctx):
+    """The directories a table's page folders lie in: the run directory that holds the table, or ctx page_roots (the added
+    nights' overlay and the all-nights pass beside which it is made, lib/pages/overlay_deep.py)."""
+    return ctx.get('page_roots') or (os.path.dirname(os.path.dirname(os.path.abspath(path))),)
+
+
+def _has_panel(png_re, roots, review_dir):
+    for run in roots:
+        try:
+            if any(png_re.match(fn) for fn in os.listdir(os.path.join(run, review_dir))):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 @content_test('page_index')
 def dirs_have_panels(path, **ctx):
-    """Every review_dir exists under the run directory and holds at least one panel the server reads (PNG_RE)."""
+    """Every review_dir exists under the run directory (ctx page_roots: under one of these directories) and holds at least one
+    panel the server reads (PNG_RE)."""
     png_re = _png_re(ctx)
-    run = os.path.dirname(os.path.dirname(os.path.abspath(path)))
+    roots = _page_roots(path, ctx)
     _, rows = common.read_csv(path)
     empty = []
     for r in rows:
-        d = os.path.join(run, r.get('review_dir') or '')
-        try:
-            ok = any(png_re.match(fn) for fn in os.listdir(d))
-        except OSError:
-            ok = False
-        if not ok:
+        if not _has_panel(png_re, roots, r.get('review_dir') or ''):
             empty.append(r.get('review_dir'))
     return not empty, len(empty), (f'{len(empty)} of {len(rows)} page directories without a panel, e.g. {empty[:2]}'
                                    if empty else f'{len(rows)} page directories hold panels')
@@ -513,7 +525,7 @@ def review_dir_links(path, **ctx):
     pre = ctx.get('pre_digest')
     if pre and common.digest_without(path, 'review_dir') != pre:
         return False, None, 'columns other than review_dir changed in the merge'
-    run = os.path.dirname(os.path.dirname(os.path.abspath(path)))
+    roots = _page_roots(path, ctx)
     layout = ctx.get('layout') or 'shared'
     bad, none, cache = [], 0, {}
     for r in rows:
@@ -523,10 +535,7 @@ def review_dir_links(path, **ctx):
             continue
         page = os.path.basename(rd.rstrip('/'))
         if rd not in cache:
-            try:
-                cache[rd] = any(png_re.match(fn) for fn in os.listdir(os.path.join(run, rd)))
-            except OSError:
-                cache[rd] = False
+            cache[rd] = _has_panel(png_re, roots, rd)
         if not cache[rd]:
             bad.append(f'{rd} holds no panel')
         elif not (page.startswith(r['source_id'] + '_') and page.endswith('_' + r.get('band', ''))):

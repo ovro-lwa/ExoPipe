@@ -50,6 +50,7 @@ EACH PASS (tick, once a minute under `drive loop`):
      against the disk's real free space minus every other booking minus the floor; an hour that does not fit waits;
      An hour whose 10-second cubes the Snapshot fleet still has to make (driver.CUBES_LIST set; core/cubes.py) is submitted up to its
      10-minute steps, then waits for the cubes without a booking, a window place or a license, and goes on on its own node;
+     an hour made by v2's Phase 1 stops after Phase 2 until its LST has its new co-adds (core/new_coadds.py);
   6. periodic jobs (driver.PERIODIC: the daily TESS orbit table refresh and the served-version retention, `serve --stages
      retire --retire-apply`) are submitted when due.
 Each hour record is written as soon as a submission, cancellation or runner job is made, not only at the end of the pass.
@@ -725,6 +726,7 @@ class Pass:
         self.hours = {}             # the hours in flight and waiting, as this pass has them (tick)
         self.submitted = set()      # the front end's jobs of this pass (squeue was read before them)
         self.gpu_jobs = None        # {host: live GPU jobs of the front ends}, counted at first need (front.gpu_node)
+        self.new_coadds = {}        # LST -> what its new co-adds are missing, '' = installed; one look per pass (new_coadds.still)
         self.actions = []
         self.say = out or (lambda s: print(s, flush=True))
         self.changed = set()
@@ -1568,13 +1570,13 @@ def start_hour(ps, hours, h):
 
 def submit_waiting(ps, hours):
     """Catch-up windows: per tier (night first), the waiting hours in the order of _order_key up to driver.WINDOW_HOURS in flight."""
-    from exopipe.phase3.core import cubes, front, new_hours
+    from exopipe.phase3.core import cubes, front, new_coadds, new_hours
     cfg = _cfg()
     for tier in TIERS:
         cap = int((cfg.driver.WINDOW_HOURS or {}).get(tier, 0))
         inflight = sum(1 for h in hours.values() if h['tier'] == tier and h['state'] in IN_FLIGHT)
-        waiting = sorted((h for h in hours.values() if h['tier'] == tier and h['state'] == 'waiting' and not cubes.still(ps, h)),
-                         key=_order_key)
+        waiting = sorted((h for h in hours.values() if h['tier'] == tier and h['state'] == 'waiting' and not cubes.still(ps, h)
+                          and not new_coadds.still(ps, h)), key=_order_key)
         behind = {}                                # an hour that waits holds the later ones back, front ends and chains separately
         for i, h in enumerate(waiting):
             if inflight >= cap:
@@ -1717,9 +1719,9 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
     ended not-allowed needs the commit whose allowance lets its steps write. ``bp_table`` (`drive retry --bp-table`): another
     bandpass table for its Phase 1, while that has made nothing (front.retry), else the hour is not retried; an hour still
     waiting for its first start only takes the table. A new hour that finished without some subbands, or waits for its 10-second
-    cubes without them (cubes.still), runs those again (front.lost_subbands), and then a new chain, whose --resume skips the
-    units whose inputs are the same."""
-    from exopipe.phase3.core import cubes, front
+    cubes (cubes.still) or its LST's new co-adds (new_coadds.still) without them, runs those again (front.lost_subbands), and then a
+    new chain, whose --resume skips the units whose inputs are the same."""
+    from exopipe.phase3.core import cubes, front, new_coadds
     w = hours.get(epoch)
     if (w and bp_table and w['state'] == 'waiting' and w.get('source') != 'discovered'
             and not (w.get('front') or w.get('job') or w.get('phase1_root'))):
@@ -1727,7 +1729,7 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
         w['bp_table'] = bp_table
         ps.changed.add(epoch)
         return
-    held = bool(w) and cubes.still(ps, w)          # no job of it is live: its refused subbands may run again before the cubes come
+    held = bool(w) and (cubes.still(ps, w) or new_coadds.still(ps, w))         # no job of it is live: its refused subbands may run again
     if w and not held:
         ps.out(f'{epoch}: still {w["state"]}; retry applies to finished hours')
         return
@@ -1735,20 +1737,21 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
     if not h:
         ps.out(f'{epoch}: no finished hour of the driver; nothing to retry')
         return
-    lost = front.lost_subbands(ps, h) if h.get('job') and not bp_table else []
+    lost = front.lost_subbands(ps, h) if (h.get('job') or held) and not bp_table else []
     if held and not lost:
         ps.out(f'{epoch}: {h["waiting_reason"]}; no refused subband of it can run again: nothing to retry')
         return
     if lost:
-        ps.act(f'{epoch}: {"waits" if held else "finished"} without {", ".join(lost)}: they run again, then a new Phase 3 chain '
-               f'(the last one: runner job {h["job"]})')
-        if held and not ps.dry:                    # the chain it leaves ends here: no open item stays behind
+        ps.act(f'{epoch}: {"waits" if held else "finished"} without {", ".join(lost)}: they run again, then a new Phase 3 chain'
+               + (f' (the last one: runner job {h["job"]})' if h.get('job') else ''))
+        if held and h.get('job') and not ps.dry:                    # the chain it leaves ends here: no open item stays behind
             old = _runner().item_state(h['job'], epoch)
             close_record(_runner().load_job(h['job']), old, 'refused')
             old.update(finished=_now(), failed_reason=f'{", ".join(lost)} run again: a new chain follows')
             _write_item(h['job'], epoch, old)
-        h.setdefault('jobs_previous', []).append(h['job'])
-        h.update(job=None, node=None, counted={})
+        if h.get('job'):
+            h.setdefault('jobs_previous', []).append(h['job'])
+        h.update(job=None, node=None, counted={}, phase2_report=None)
         for x in h.get('submissions') or []:
             if x.get('kind') != 'front':
                 x['superseded'] = True
@@ -1906,7 +1909,7 @@ def periodic(ps):
 
 def tick(ps, explicit=(), explicit_tier='backlog'):
     """One pass (module docstring). Returns the pass (its actions)."""
-    from exopipe.phase3.core import calibrations, cubes, new_hours
+    from exopipe.phase3.core import calibrations, cubes, new_coadds, new_hours
     hours = load_hours()
     lost = unreadable(hours)
     for epoch in lost:
@@ -1932,6 +1935,7 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
     new_hours.watch(ps, hours)
     cubes.ask(ps, hours)                           # after front.done of this pass, before a chain starts or goes on
     submit_waiting(ps, hours)
+    new_coadds.report(ps, hours)
     periodic(ps)
     calibrations.remember(ps)
     _save(ps, hours, applied)
@@ -1994,8 +1998,8 @@ def status_lines(live=None, epochs=None, finished=False):
     lp = _rjson(os.path.join(root(), 'last_pass.json'))
     if lp:
         out.append(f'last pass {lp["time"]} on {lp["host"]} pid {lp["pid"]}')
-    from exopipe.phase3.core import calibrations
-    out += calibrations.status_lines()
+    from exopipe.phase3.core import calibrations, new_coadds
+    out += calibrations.status_lines() + new_coadds.status_lines(hours)
     ps = Pass()
     ps.live = live or {}
     for e in sorted(hours, key=lambda x: hour_utc_range(x)[0], reverse=True):

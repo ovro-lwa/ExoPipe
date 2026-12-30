@@ -92,7 +92,6 @@ class pages(_Section):
     REQUIRE_CATALOG_RECORD = False   # P2 across steps: refuse when an input catalogue is not the output of a done `catalog` record; False in the window (production catalogues carry no record yet)
     REQUIRE_STAGE_RECORDS = True     # P2 within the step: a stage reads only what a done record of its previous stage lists (this invocation or an earlier one, outputs unchanged)
     LEASE_WAIT_S = 0             # s; P9 one exopipe3-pages writer per run directory: wait this long for the lease, then refuse
-    EPOCH_IMPLIES_RESUME = True  # --epochs (per-hour use): units whose inputs, code and config are unchanged are kept (record resume); build_i14's fingerprint skip keeps unchanged pages
     MIRROR_CHECK = True          # gate P3; False only for tests on stub code roots (an override needs a non-production --out or a ruling ID)
     # --from-run (deep parity/scratch): small files the stages rewrite are COPIED into <out>/Run_<label>, read-only trees LINKED
     # (spec section 2; as deep_forced_panels.py:338-346 builds its isolated run)

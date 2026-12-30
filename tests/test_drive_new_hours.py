@@ -490,7 +490,8 @@ def test_the_refused_subbands_of_a_finished_new_hour_run_again():
         out = S.tick() + S.through(12)
         said = [l for l in out if l.startswith('ALARM')]
         assert len(said) == 1 and said[0].startswith(f'ALARM new hour {E} goes on without 1 of its 3 subbands; `drive retry`'), said
-        assert f'(until {at(GONE)}): 23MHz: ' in said[0] and 'antenna lookup failed' in said[0], said
+        assert "now, if the hour waits for its LST's new co-adds" in said[0], said
+        assert f'(until {at(GONE)}): now, ' in said[0] and ' finished: 23MHz: ' in said[0] and 'antenna lookup failed' in said[0], said
         h = S.hour(E)
         assert (h['state'], h['outcome']) == ('finished', 'done') and len(S.calls('p1.23MHz')) == 1
         before = json.dumps(h), len(S.jobs())
@@ -576,6 +577,7 @@ def test_the_key_of_the_front_end():
     p, fr = CFG.paths, CFG.front
     assert front.ALLOW_KEY == 'front:epoch' and p.PRODUCTION_WRITES_ALLOWED[front.ALLOW_KEY] == _FRONT_ROOTS and not p.PRODUCTION_WRITES
     assert _FRONT_ROOTS == (p.PHASE1_ROOT, p.PHASE2_ROOT, fr.PHASE2_WORK_ROOT, fr.JUPITER_ROOT) == tuple(front.roots().values())
+    assert fr.PHASE2_WORK_ROOT.startswith('/fast/pipeline/') and fr.ENGINE_WORK_ROOT.startswith('/fast/pipeline/')   # its own user's
     with open(os.path.join(REPO, 'exopipe', 'phase1', 'jupiter_flag_qa.py')) as f:
         assert f'\nJOVIAN_ROOT = "{fr.JUPITER_ROOT}"' in f.read()
     assert front.root_refusal(front.roots()) is None

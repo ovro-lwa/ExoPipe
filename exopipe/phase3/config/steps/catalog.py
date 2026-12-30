@@ -127,8 +127,7 @@ class catalog_conform(_Section):
     PROTECTED_KEYS = ('SIZE_REMOVE_BEAMS', 'SIZE_FLAG_BEAMS', 'SIZE_SNR', 'NOMINAL_BEAM_ARCSEC', 'AXIS_REMOVE', 'AXIS_FLAG',
                       'SANITY_X', 'ROWLINE_MIN', 'DEEP_ELEV_FLOOR_DEG', 'JUPITER_TRACK_RADIUS_DEG',   # window-bound
                       'DEEP_TABLE_CLAMP_MIN_DEG',   # read by the search's engine child and by the check: one value
-                      'TWILIGHT_RISING_DEG', 'TWILIGHT_SETTING_DEG', 'SUN_HOUR_PARTLY_OUTSIDE',   # the same, and by the Masters
-                                                                                                  # and the photometry
+                      'TWILIGHT_RISING_DEG', 'TWILIGHT_SETTING_DEG', 'SUN_PARTLY_OUTSIDE',   # the same, and by the photometry
                       'APPROVED_SERVED_REMOVALS', 'APPROVED_SERVED_REMOVALS_FILES')   # Gregg's go per entry: only by a commit
     SIZE_STEP = {'deep': False, 'sublst': False, 'fork': False}   # module default True (ops/p3s2_conform.py:23); the pass passes 0: ops/p3s3_pass.sh:42, sublst_catalogs.sh:186, multiples_fork.py:133 [env:P3_CONFORM_SIZE=0]
     SIZE_REMOVE_BEAMS = 2.5                               # beams (nominal band beam), above SIZE_SNR; ops/p3s2_conform.py:22 [lit] (Gregg 2026-09-04 ~20:00 UT)
@@ -264,10 +263,10 @@ class catalog_conform(_Section):
                                                           # outside them earlier leaves the catalog). Until then twilight was refused
                                                           # only in a band the solar audit quarantines (ops/p3s2_conform.py:346, and
                                                           # still its words); exopipe/common/sun_limits.py for every phase and tier
-    SUN_HOUR_PARTLY_OUTSIDE = 'refuse'                    # a one-hour image of which only a part lies outside these limits: 'refuse' or
-                                                          # 'admit'. OPEN with Gregg; 'refuse' is the recommendation. RULED gets his
-                                                          # ruling: until then no switch of the served run lets a detection go for this
-                                                          # reason (served_removals.RULES)
+    SUN_PARTLY_OUTSIDE = 'admit'                          # an image of which only a part lies outside these limits, 'refuse' or 'admit': it
+                                                          # stays (Gregg 2026-12-30: "If they are already there,  then don't bother.").
+                                                          # Only images that exist can be so: Phase 1 and the 10-minute stacks take no
+                                                          # 10-second image outside. No co-add takes such a night (admit.sun_refusal)
     PULSAR_ASSOC_K = 3.034                                # deep pulsar groups (sub-LST: k_pair at 99 per cent); ops/p3s2_conform.py:437 (R-ASSOCIATION-RADIUS-QUADRATURE)
     PULSAR_PRECUT_DEG = 1.5                               # deg pre-selection around each pulsar; ops/p3s2_conform.py:400
     PULSAR_STAT_COEFF = 0.42                              # x beam / max(|SNR|, PULSAR_SNR_FLOOR); ops/p3s2_conform.py:373 (Gregg 2026-09-28)
@@ -327,6 +326,7 @@ class catalog_conform(_Section):
              'DEEP_ELEV_FLOOR_DEG': 'R-DEEP-SERVE-ELEVGATE-FLOOR25-INSEARCH-ELEV',
              'JUPITER_TRACK_RADIUS_DEG': 'R-JUPITER-TRACK-VETO-IMPLEMENTED-IN-THE-CONFORMANCE-STAGE-BOTH-TIERS',
              'TWILIGHT_RISING_DEG': _SUN_LIMITS_20261227, 'TWILIGHT_SETTING_DEG': _SUN_LIMITS_20261227,
+             'SUN_PARTLY_OUTSIDE': 'R-GREGG-20261230-EXISTING-IMAGES-PARTLY-OUTSIDE-THE-SUN-LIMITS-STAY',
              'DAYTIME_SAMPLES': 'R-DAYTIME-GATE-DEEP-CONFORM', 'READMIT_V110_MARGINAL': 'R-V110-MARGINAL-RETAIN-AND-LABEL',
              'PULSAR_ASSOC_K': 'R-ASSOCIATION-RADIUS-QUADRATURE', 'TABLE_XM_EXEMPT': 'R-TABLE-EXEMPTION-PULSARS-ONLY',
              'DEEP_ELEV_EPOCH': ('R-GREGG-20261013-REFACTOR-SHEET-DADMIT-B01-B02-B03-B05-B30-B32',   # B-02 (a); the convention

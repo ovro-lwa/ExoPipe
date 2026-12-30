@@ -24,7 +24,7 @@ class instrument(_Section):
 
 
 # the roots the front end of the per-hour driver writes (the key 'front:epoch' below)
-_FRONT_ROOTS = ('/lustre/pipeline/exopipe/phase1', '/lustre/pipeline/exopipe/phase2', '/fast/gh/main/phase2',
+_FRONT_ROOTS = ('/lustre/pipeline/exopipe/phase1', '/lustre/pipeline/exopipe/phase2', '/fast/pipeline/exopipe_phase2',
                 '/lustre/gh/main/phase3/jupiter/phase1_flagged')
 # the roots the sub-LST pages write (paths.PRODUCTION_WRITES_ALLOWED 'pages:sublst:replace' and the per-hour key
 # 'pages:sublst:epoch': the same stages and place, so the same roots)

@@ -59,8 +59,10 @@ def run(u, U, tier, roots, mode=None, log=None, dry_run=False):
     return out
 
 
-def add_outputs(u, merged):
-    """Register every rewritten survivors file with its pre-merge digest (only review_dir may change)."""
+def add_outputs(u, merged, page_roots=None):
+    """Register every rewritten survivors file with its pre-merge digest (only review_dir may change). ``page_roots``: the
+    directories that hold its page folders, when not the run directory itself (tests._page_roots)."""
     layout = common.CFG().pages.PANEL_DIR_LAYOUT
     for p in merged['files']:
-        u.add_output(p, 'survivors_review_dir', pre_digest=merged['pre_digest'].get(os.path.abspath(p)), layout=layout)
+        u.add_output(p, 'survivors_review_dir', pre_digest=merged['pre_digest'].get(os.path.abspath(p)), layout=layout,
+                     page_roots=page_roots)

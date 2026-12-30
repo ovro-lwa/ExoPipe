@@ -64,7 +64,7 @@ A row removed so leaves its 'unbacked' finding too (production's backing test co
 finding stays one and refuses: direction (b) (a lifted exclusion among them), 'record', the size / axis rule's and
 production's fixed steps (the adopted nights' search applied the rule itself), 'frame', 'unbacked', 'unpublished',
 and any finding on an appended night or of an attempt searched under 'once-in-search'.
-The Sun limits (rules 'sun limits' and 'sun limits (part of the hour)'; Gregg 2026-12-27: results already found in twilight go,
+The Sun limits (rules 'sun limits' and 'sun limits (part of the image)'; Gregg 2026-12-27: results already found in twilight go,
 R-GREGG-20261227-MINUS-12-MINUS-18-ALSO-REMOVES-RESULTS-ALREADY-FOUND-IN-TWILIGHT): a searched frame outside them is no
 finding, on any night and of any attempt - its catalog rows are REMOVED the same way, and nothing is searched again for it.
 The Stokes V size limits judged again (rule 'size', the last of JUDGE_AGAIN_ORDER; Gregg 2026-12-25, answer 6:
@@ -631,7 +631,7 @@ def _final_reason(rule, words, pos, band, track):
 # the first one's words; its backing test comes after them all (a row a rule removes never reaches it)
 # ('size', last: the Stokes V size limits, no rule of production's - judged on the rows every other rule keeps; the two cases of
 # the Sun limits stand with the daytime gate, whose function finds them)
-JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', sun_limits.RULE, sun_limits.RULE_HOUR, 'jupiter-track',
+JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', sun_limits.RULE, sun_limits.RULE_PART, 'jupiter-track',
                      'table', 'noise', 'row-line', 'size')
 
 
