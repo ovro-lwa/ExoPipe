@@ -409,11 +409,11 @@ def test_masters_to_rebuild():
         and len(lines) == 6, lines
 
     # the residuals: A is excluded at 64 MHz and in none of the installed Stokes I Masters; an earlier one may have held it
-    def residual(sb, night, k, S, n):
+    def residual(sb, night, k, S, n, *more):
         d = f'{tree}/01h_{sb}/subtracted'
         os.makedirs(d, exist_ok=True)
         cards = ['SIMPLE  =                    T', 'BITPIX  =                    8', 'NAXIS   =                    0']
-        cards += [f'LOONCOAD= {n:20d}'] if n is not None else []
+        cards += ([f'LOONCOAD= {n:20d}'] if n is not None else []) + list(more)
         with open(f'{d}/{night}T0{k}_{S}_sub_{sb}.fits', 'w') as f:
             f.write(''.join(c.ljust(80) for c in cards + ['END']).ljust(2880))
     N1, N2, N3 = '2025-02-01', '2025-02-02', '2025-02-03'
@@ -443,6 +443,11 @@ def test_masters_to_rebuild():
         residual('64MHz', N3, 0, 'I', None)                  # no number: named, not passed over
         got, bad, _ = again()
         assert got[0][2] == [r64] and len(bad) == 1 and f'{N3}T00_I_sub_64MHz.fits' in bad[0], (got, bad)
+        residual('64MHz', N3, 0, 'I', 2)                     # Stokes V made with nothing subtracted (core/v_state.py): no Master in it
+        assert ('64MHz', 0) in {(r['subband'], k) for x in ES.masters_to_rebuild(root, tree, [('01h_64MHz', 'V')], ex)[0]
+                                for r in x['residuals'] for k in r['windows']}
+        residual('64MHz', N3, 0, 'V', 0, "VCOADD  = 'none    '")
+        assert not any(x['residuals'] for x in ES.masters_to_rebuild(root, tree, [('01h_64MHz', 'V')], ex)[0])
         os.rename(f'{root}/01h/01h_{A}/64MHz', f'{root}/01h/01h_{A}/none')       # the night has no stack at 64 MHz: it was in
         assert again()[:2] == ([], [])                       # no Master of it, and no residual is read
 

@@ -493,8 +493,10 @@ def _tenmin_tree(record):
 def mask_evidence(tier, lst, band, stokes, date, record, ctx, cache):
     """(state 'masked' | 'unmasked', the file read) of the product's own recorded Jupiter-mask state for one row (T3), or
     (None, why none could be read): the 10-minute row's searched frame (JUPMASK), the deep row's master (JUPMASK or a
-    '-jupmask' COADDOP). A file newer than the record is not the product's own."""
+    '-jupmask' COADDOP). A frame from which nothing was subtracted (card VCOADD, core/v_state.py) holds no other night's Jupiter:
+    'masked'. A file newer than the record is not the product's own."""
     from astropy.io import fits
+    from exopipe.phase3.core import v_state
     if tier == 'deep':
         roots_csv = ctx.get('deep_roots_csv') or _cfg().catalog.DEEP_ROOTS_CSV
         if ('roots', roots_csv) not in cache:
@@ -530,14 +532,16 @@ def mask_evidence(tier, lst, band, stokes, date, record, ctx, cache):
     if ('hdr', path) not in cache:
         try:
             h = fits.getheader(path)
-            cache[('hdr', path)] = (os.path.getmtime(path), h.get('JUPMASK'), str(h.get('COADDOP', '') or ''))
+            cache[('hdr', path)] = (os.path.getmtime(path), h.get('JUPMASK'), str(h.get('COADDOP', '') or ''), v_state.bare(h, path))
         except (OSError, ValueError) as e:
-            cache[('hdr', path)] = (None, f'{type(e).__name__}', '')
-    mt, jm, op = cache[('hdr', path)]
+            cache[('hdr', path)] = (None, f'{type(e).__name__}', '', False)
+    mt, jm, op, bare = cache[('hdr', path)]
     if mt is None:
         return None, f'{path} unreadable ({jm})'
     if record and mt > os.path.getmtime(record) + 1.0:
         return None, f'{os.path.basename(path)} is newer than the record (not the product\'s own state)'
+    if bare:
+        return 'masked', f'{os.path.basename(path)} (VCOADD none: nothing subtracted)'
     try:
         masked = (jm is not None and float(jm) > 0) or 'jupmask' in op.lower()
     except (TypeError, ValueError):

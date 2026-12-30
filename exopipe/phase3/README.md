@@ -38,6 +38,7 @@ exopipe3 config --step <step>       # every section the step declares (CONFIG), 
 | see what is done / stale / missing | `exopipe3 status` | `steps/status.py` | - |
 | run a step over many cells on many nodes | `exopipe3 run submit --nodes ... -- <step> ...` | `steps/run.py` -> `core/runner.py` | `runner`, site file |
 | run several steps per cell in order (a chain), or from a pinned commit | `exopipe3 run submit --chain NAME --items ...`; `--code COMMIT` | `core/runner.py` | `runner.CHAINS`, `runner.CODE_WORKTREES_ROOT` |
+| search the Stokes V of a night whose calibration is not that of the installed V co-adds: nothing is subtracted (config `masters_admit.V_OTHER_STATE` 'none'; its products carry VCOADD = 'none'), or it waits for new ones ('wait') | the hour's own chain | `core/v_state.py` | `masters_admit.V_OTHER_STATE` |
 | run the Stokes V searches of an hour that waited for a co-add of their own calibration (V-WAIT) | `exopipe3 run waiting` lists the nights; `exopipe3 run submit --chain epoch-v --items waiting:<LST> --nodes ...` | `core/v_state.py`, `lib/masters/v_waiting.py` | `runner.CHAINS` |
 
 `core/` holds what every step shares and nothing else: `exclusions` (the only reader of data_decisions.csv),

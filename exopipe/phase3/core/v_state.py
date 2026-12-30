@@ -1,10 +1,14 @@
-"""The Stokes V calibration state of an image, and whether a night's Stokes V search waits for a new co-add.
+"""The Stokes V calibration state of an image, and whether a night's Stokes V is searched without a co-add or waits for one.
 
 A night calibrated with a new X-Y phase curve, or with leakage tables, has another Stokes V than the nights before it. A search that
 subtracts a multi-night Stokes V co-add of the earlier state would find the difference of the tables. The one-hour search subtracts
-the V Master (and judges a night by its residual against the provisional one) and the 10-minute search the window's V Master: for such
-a night the two wait until co-adds of the night's own state are installed (Gregg 2026-12-28, R-GREGG-20261228-NEW-STOKES-V-COADDS-FROM-10-NIGHTS-20-BETTER). The 10-second and 1-minute searches
-subtract their own hour's median, and Stokes I has no such state: they never wait.
+the V Master (and judges a night by its residual against the provisional one) and the 10-minute search the window's V Master: until
+co-adds of the night's own state are installed, both search such a night with NOTHING subtracted (config masters_admit.V_OTHER_STATE
+'none'; RULE-20261230-GREGG-NO-SUBTRACTION-OF-THE-EXISTING-STOKES-V-COADDS-FROM-V2-NIGHTS), or wait for them ('wait', the rule of
+2026-12-28). The 10-second and 1-minute searches subtract their own hour's median, and Stokes I has no such state: neither changes.
+
+NOTHING SUBTRACTED: the night's V residuals are its own images, and say so: card VCOADD = 'none' (bare; every later reader asks
+the product, not the co-adds installed by then) and, one-hour, the admissions.csv v_products entry 'admitted, nothing subtracted (...)'.
 
 STATE = (curve, tables, leakage), from three header cards:
   XYCURVE   name of the X-Y phase curve; no card = 'fixed', the one old table
@@ -27,6 +31,10 @@ CARDS = ('XYCURVE', 'LEAKCOR', 'LEAKVER')
 CODE = 'V-WAIT'
 GATE = 'V-STATE'
 WAITING = 'waiting'                 # the unit status, and the first word of an admissions.csv v_products entry that waits
+VCOADD, NONE = 'VCOADD', 'none'     # the card of a V residual made without a co-add, and its one value
+BARE_CARD = (NONE, 'no Stokes V co-add subtracted')
+BARE = 'admitted, nothing subtracted'                # how the admissions.csv v_products entry of such a night begins
+POLICIES = (NONE, 'wait')           # masters_admit.V_OTHER_STATE
 
 
 def of_cards(cards, name):
@@ -99,6 +107,35 @@ def stamp(path, state):
                 h[0].header[key] = (value, comment)
 
 
+def takes_none(value=None):
+    """True when a night of another state than the installed V co-adds is taken with nothing subtracted, False when it waits: config
+    masters_admit.V_OTHER_STATE (or ``value``); an unknown value REFUSES."""
+    if value is None:
+        from exopipe.phase3.config import CFG
+        value = CFG.masters_admit.V_OTHER_STATE
+    if value not in POLICIES:
+        raise Refusal(f'{GATE}: masters_admit.V_OTHER_STATE = {value!r} is not one of {POLICIES}')
+    return value == NONE
+
+
+def bare(cards, name):
+    """True for a V residual (its header ``cards``) from which nothing was subtracted: card VCOADD = 'none'. No card: a co-add was.
+    Another value REFUSES."""
+    v = cards.get(VCOADD)
+    if v is not None and v != NONE:
+        raise Refusal(f'{GATE}: {name}: card {VCOADD} = {v!r} is not {NONE!r}')
+    return v is not None
+
+
+def bare_file(path):
+    """bare() of the FITS image ``path``; a header that cannot be read REFUSES."""
+    from astropy.io import fits
+    try:
+        return bare(fits.getheader(path, memmap=False), path)
+    except (OSError, fits.VerifyError) as e:
+        raise Refusal(f'{GATE}: {path}: its header cannot be read ({e}), so what was subtracted from it is not known')
+
+
 def text(state):
     """'X-Y curve a, leakage tables b, leakage map c'."""
     return f'X-Y curve {state.curve}, leakage tables {state.tables}, leakage map {state.leakage}'
@@ -157,6 +194,22 @@ def write_note(root, lst, night, state, run_id, reasons=None, keep=None):
 def is_waiting(v_products):
     """True for an admissions.csv v_products entry of a night whose Stokes V waits."""
     return str(v_products or '').startswith(f'{WAITING} ({CODE}: ')
+
+
+def is_bare(v_products):
+    """True for an admissions.csv v_products entry of a night whose Stokes V was taken with nothing subtracted."""
+    return str(v_products or '').startswith(BARE + ' (')
+
+
+def is_admitted(v_products):
+    """True for an admissions.csv v_products entry of a night with V products: a co-add subtracted, or nothing."""
+    return v_products == 'admitted' or is_bare(v_products)
+
+
+def bare_reason(lst, band, date, night, coadd, what):
+    """Why nothing is subtracted from the Stokes V of one night: the same words in every record."""
+    return (f'LST {lst}, {band}, {date}: Stokes V is searched with nothing subtracted: the night has {text(night)}, {what} has '
+            f'{text(coadd)}')
 
 
 def reason(lst, band, date, night, coadd, what):

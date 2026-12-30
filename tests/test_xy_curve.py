@@ -124,7 +124,7 @@ def test_an_admitted_night_has_stokes_v_when_the_co_add_is_of_its_calibration(ce
     other = ({OLD_NIGHT, NEW_NIGHT} - {admitted}).pop()
     assert got == {d: (os.path.join(sd[d], V), 'admitted') for d in sd}
     waits = {d: AS.v_wait(got[d][0], os.path.join(cd, 'coadd_final', 'V_deep_Taper_R0_23MHz.fits'), '05h_23MHz', d) for d in sd}
-    assert waits[admitted] is None and waits[other].startswith('waiting (V-WAIT: ')          # core/v_state.py
+    assert waits[admitted] is None and waits[other].startswith('admitted, nothing subtracted (')     # core/v_state.py
     assert I.v_master_curve(cd, 'Blue') is None and not IR.read_refusals(cd)
     assert takes(sd) == [OLD_NIGHT]                                            # afterwards a build's own rule holds again
 

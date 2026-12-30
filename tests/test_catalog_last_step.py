@@ -278,7 +278,7 @@ def test_append(tier, det, off, on):
     with last(0.5):
         r.append(refusal(lambda: grouped(det, state=e1.state)))
     check(f'{tier}: a state or partition made without the step, with it, or with another limit REFUSES where the key says otherwise',
-          all('regroup' in x and 'SAME_WINDOW_LAST_BEAMS' in x for x in r), r)
+          all(SW.ANEW[tier] in x and 'SAME_WINDOW_LAST_BEAMS' in x for x in r), r)
     check(f'{tier}: a regroup changes the setting both ways and gives the all-nights groups', G.same_partition(re1.multiples, on.multiples)
           and G.same_partition(re0.multiples, off.multiples) and re0.state.same_window is None)
 

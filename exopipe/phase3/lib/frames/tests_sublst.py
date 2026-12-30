@@ -96,6 +96,12 @@ def _sublst_root_of(path):
 # per-file checks of a sub-LST residual (arm A, arm B, wideband sets), used by sublst_residual_set
 # ---------------------------------------------------------------------------------------------------------------------
 
+def _bare(h, path):
+    """True for a residual from which nothing was subtracted (card VCOADD, core/v_state.py)."""
+    from exopipe.phase3.core import v_state
+    return v_state.bare(h, path)
+
+
 def resid_card_problems(path, h, m, master_root=None):
     """The per-file checks of a sub-LST residual (shared with sublst_residual_set)."""
     msgs = []
@@ -111,7 +117,10 @@ def resid_card_problems(path, h, m, master_root=None):
     if 'JUPMASK' not in h:
         msgs.append('no JUPMASK card (DEFECT-SUBLST-ARM-B-LOO-WITHOUT-JUPITER-MASK)')
     lm = str(h.get('LOOMSTR', ''))
-    if m['band'] in _GROUPS:
+    if _bare(h, path):                             # Stokes V, nothing subtracted (core/v_state.py): the cards name no master
+        from exopipe.phase3.lib.masters import sublst_nonmember as NM
+        msgs += NM.bare_card_problems(h) + ([] if m['S'] == 'V' else [f"VCOADD none on Stokes {m['S']}"])
+    elif m['band'] in _GROUPS:
         mm = re.match(r'^sublst_master_%s_(\d+MHz)_%s_w%d\.fits$' % (m['lst'], m['S'], k), lm)
         memb = str(h.get('WBMEMB', '')).split(',')
         if not mm or mm.group(1) not in memb:
@@ -246,6 +255,10 @@ def wideband_content(path, **ctx):
         if not (np.isfinite(got) and abs(got - beff) <= 1e-3 * abs(beff)):
             msgs.append(f'pixel factor SHSCALE x FLUXCORR {got:.6g} != weighted member mean {beff:.6g}')
     msgs += _wideband_frequency_problems(h, G, S, k, lst, night, kind, memb, w, [prod(sb, built[0], 'stack') for sb in memb])
+    if kind in ('rA', 'rB') and S == 'V':          # nothing subtracted: in the group and every member of it, or in none
+        way = {sb: _bare(_hdr(p), p) for sb in memb for p in [prod(sb, S, kind)]}
+        if set(way.values()) != {_bare(h, path)}:
+            msgs.append(f'VCOADD none in the members {sorted(sb for sb in way if way[sb])} of {memb}, in the group: {_bare(h, path)}')
     if kind == 'rB' and 'PRODNAME' not in h:
         msgs.append('no PRODNAME on the set-B residual (the group\'s own name is required, 9b)')
     if 'PRODNAME' in h:      # only the set-B residual may carry a name, and only the group's own (9b; tier_sublst.name_wideband_residual)
@@ -476,7 +489,8 @@ def residual_set_report(stack_root, x2_root=None, lst=None, weights_tmpl=None, s
     for arm, res in (('A', resA), ('x2', resB)):
         sub = {k: p for k, p in res.items() if k[0] not in WB}
         r1 = [(k, nloo.get(k)) for k in sub if k not in allowed]
-        r1h = [k for k, p in sub.items() if k in allowed and int(hdr(p).get('LOONCOAD', -1)) != nloo[k]]
+        r1h = [k for k, p in sub.items() if k in allowed
+               and int(hdr(p).get('LOONCOAD', -1)) != (0 if _bare(hdr(p), p) else nloo[k])]
 
         def x2_expected(k):
             sb, S, kk, n = k

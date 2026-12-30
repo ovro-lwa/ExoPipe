@@ -3,7 +3,8 @@
 
 Gregg 2026-12-28 (R-GREGG-20261228-NEW-STOKES-V-COADDS-FROM-10-NIGHTS-20-BETTER): new nights carry another X-Y phase curve, later
 leakage tables too; their one-hour and 10-minute Stokes V searches subtract multi-night co-adds and wait until ones of the same
-calibration are installed. Everything else of the hour runs.
+calibration are installed. Everything else of the hour runs. Since 2026-12-30 this is masters_admit.V_OTHER_STATE = 'wait'
+(waiting_rule); the ruled value 'none' subtracts nothing instead: tests/test_stokes_v_no_coadd.py.
 
   1. the state of an image: no cards = the old fixed table; the curve, the tables and the leakage map each make another state; an
      unreadable header or a card of another type refuses; two states in one co-add refuse; a fixed product is not touched by stamp
@@ -22,6 +23,7 @@ calibration are installed. Everything else of the hour runs.
 Run standalone:  python tests/test_stokes_v_waits.py [test name ...]
 """
 import contextlib
+import functools
 import io
 import json
 import os
@@ -51,6 +53,15 @@ from exopipe.phase3.lib.masters import sublst_nonmember as NM, tier_sublst as TS
 CURVE = 'xy_20261215'
 NEW = VS.State(CURVE, 'fixed', 'none')
 LST, NIGHT = NB.LST, NB.NEW
+
+
+def waiting_rule(test):
+    """The test under the rule of 2026-12-28, masters_admit.V_OTHER_STATE = 'wait' (the ruled 'none': tests/test_stokes_v_no_coadd.py)."""
+    @functools.wraps(test)
+    def run():
+        with NB.Patch((CFG.masters_admit, 'V_OTHER_STATE', 'wait')):
+            test()
+    return run
 
 
 def refuses(fn, *words):
@@ -270,6 +281,7 @@ def test_a_night_of_the_old_state_is_made_as_before():
         assert NM.night_owed(r, TS.Opts(), LST, NIGHT) == {SB1: ['I', 'V'], SB2: ['I', 'V']}
 
 
+@waiting_rule
 def test_a_new_curve_waits_and_stokes_i_runs():
     with night_tree(XYCURVE=CURVE) as t:
         r, _ = t.run()
@@ -296,6 +308,7 @@ def test_a_new_curve_waits_and_stokes_i_runs():
         assert tree_bytes(t.root) == before
 
 
+@waiting_rule
 def test_leakage_states_wait_too():
     for cards in ({'LEAKCOR': True}, {'LEAKVER': 'v3'}):
         with night_tree(**cards) as t:
@@ -314,6 +327,7 @@ def test_an_unreadable_state_refuses():
         assert [u.status for u in r.units] == ['refused'] and 'images of different Stokes V calibration' in r.units[0].reason, r.units[0].reason
 
 
+@waiting_rule
 def test_the_later_run_makes_stokes_v_alone():
     with night_tree(XYCURVE=CURVE) as t:
         t.run()
@@ -335,6 +349,7 @@ def test_the_later_run_makes_stokes_v_alone():
         assert NM.night_owed(r, TS.Opts(), LST, NIGHT) == {SB1: ['I', 'V'], SB2: ['I', 'V']}
 
 
+@waiting_rule
 def test_the_later_run_under_the_hours_key_leaves_stokes_i_standing():
     """The chain 'epoch-v' gives no --stokes to this step: under the hour's key the Stokes I units stand, a second run changes nothing."""
     old = CFG.allow_key
@@ -590,6 +605,7 @@ def test_the_later_chain_holds_the_hours_own_keys():
 # 5. the listing
 # =====================================================================================================================
 
+@waiting_rule
 def test_the_listing_and_its_item_list():
     from exopipe.phase3.core import cells
     from exopipe.phase3.lib.masters import v_waiting as W

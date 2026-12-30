@@ -348,8 +348,8 @@ def admission_matches_windows(path, **ctx):
 def fluxdc_current(path, master=None, **ctx):
     """flux_dc finite > 0 with its source count; B = the master's pixel factor now; master and Stokes I cube unchanged
     (size, integer mtime) since the record (phase3_sublst_stack.fluxdc_identity: a record of other inputs is never used) -
-    or, for a Stokes I cube rewritten into Master units after the stack, its md5-checked frame-unit original
-    (sublst_cube_units.stack_cube, in place)."""
+    or, for a Stokes I cube rewritten into Master units after the stack, the rewrite's row in the frame-units manifest
+    (sublst_cube_units.stack_frames, in place)."""
     rec = json.load(open(path))
     problems = []
     for k in ('cube_I', 'cube_I_size', 'cube_I_mtime', 'master', 'master_size', 'master_mtime', 'cell', 'subband', 'flux_dc',
@@ -372,15 +372,15 @@ def fluxdc_current(path, master=None, **ctx):
         st = os.stat(p)
         if st.st_size != rec[f'{kind}_size'] or int(st.st_mtime) != rec[f'{kind}_mtime']:
             if kind == 'cube_I':
-                # a cube the rewrite (snapshot_cube_rescale.py) put in Master units after the stack: the record holds for
-                # the md5-checked frame-unit original in the rewrite quarantine, of the record's size (production's
-                # sublst_cube_units.stack_cube, in place - AMEND-20261115-TENMIN-FRAME-UNITS-GATE-READ-THE-STACKS-OWN-CUBE);
+                # a cube the rewrite (snapshot_cube_rescale.py) put in Master units after the stack: the record holds when the
+                # frame-units manifest names this cube (its present size, mtime and FSAPPLD) and the record's original (production's
+                # sublst_cube_units.stack_frames, in place - AMEND-20261115-TENMIN-FRAME-UNITS-GATE-READ-THE-STACKS-OWN-CUBE);
                 # anything else refuses
                 try:
                     from exopipe.phase3.core import env
                     env.legacy()
                     import sublst_cube_units as CU
-                    CU.stack_cube(p, path)
+                    CU.stack_frames(p, path)
                     continue
                 except RuntimeError as e:
                     problems.append(f'cube_I {os.path.basename(p)} changed since the record (size/mtime): {e}')
@@ -775,8 +775,11 @@ def nonmember_residual_identity(path, master_root=None, **ctx):
     FLUXBAKE carried, JUPMASK = the Master's, DURATION = DATE-END - DATE-OBS; the night is not excluded in
     data_decisions.csv now; and the pixel identity, EXACT: residual = float32(stack - Master) formed in float64 from the
     two float32 images, bit for bit, NaN exactly where the stack or the Master has no data (a non-member's residual does
-    not depend on the Jupiter mask or on the night weights, so there is no tolerance)."""
-    from exopipe.phase3.core import exclusions
+    not depend on the Jupiter mask or on the night weights, so there is no tolerance).
+    A Stokes V residual with VCOADD 'none' (core/v_state.py): nothing was subtracted, so residual = the stack, bit for bit, and its
+    cards name no Master (sublst_nonmember.bare_card_problems); the rest as above."""
+    from exopipe.phase3.core import exclusions, v_state
+    from exopipe.phase3.lib.masters import sublst_nonmember as N
     s = _sec()
     d = _parse_window(path)
     if d['sfx'] != '_resid_loo':
@@ -790,19 +793,22 @@ def nonmember_residual_identity(path, master_root=None, **ctx):
         if not os.path.isfile(p):
             return False, None, f'{p} missing'
     h, hm = _hdr(path), _hdr(mp)
+    bare = v_state.bare(h, path)
     rows = dict(_weights_csv(mp[:-5] + '_weights.csv'))
-    problems = _mix(mp, hm, (path, h), (stack, _hdr(stack)))
+    problems = [] if bare else _mix(mp, hm, (path, h), (stack, _hdr(stack)))
     wn = rows.get(d['night'], 0.0)
     if wn > 0:
         problems.append(f'night {d["night"]} is a constituent of the window Master (weight {wn:g}): not a non-member residual')
     nw = sum(1 for w in rows.values() if w > 0)
-    if int(h.get('LOONCOAD', -1)) != nw or nw < s.PER_NIGHT_MIN:
+    if bare:
+        problems += N.bare_card_problems(h) + ([] if d['S'] == 'V' else [f'VCOADD none on Stokes {d["S"]}'])
+    elif int(h.get('LOONCOAD', -1)) != nw or nw < s.PER_NIGHT_MIN:
         problems.append(f'LOONCOAD {h.get("LOONCOAD")} != {nw} weighted nights of the Master (>= {s.PER_NIGHT_MIN} required)')
-    if h.get('LOOMSTR') != os.path.basename(mp)[:68] or h.get('LSTBIN') != d['k'] or 'BINMSTR' in h:
+    if h.get('LOOMSTR') != (v_state.NONE if bare else os.path.basename(mp)[:68]) or h.get('LSTBIN') != d['k'] or 'BINMSTR' in h:
         problems.append(f'LOOMSTR {h.get("LOOMSTR")} / LSTBIN {h.get("LSTBIN")} / BINMSTR {"BINMSTR" in h}')
-    if str(h.get('SUBTRACT', '')) != 'leave-one-out window Master' or h.get('FLUXBAKE') is not True:
+    if str(h.get('SUBTRACT', '')) != (v_state.NONE if bare else 'leave-one-out window Master') or h.get('FLUXBAKE') is not True:
         problems.append(f'SUBTRACT {h.get("SUBTRACT")!r} FLUXBAKE {h.get("FLUXBAKE")}')
-    if 'JUPMASK' not in h or h.get('JUPMASK') != hm.get('JUPMASK'):
+    if not bare and ('JUPMASK' not in h or h.get('JUPMASK') != hm.get('JUPMASK')):
         problems.append(f'JUPMASK {h.get("JUPMASK")} != master {hm.get("JUPMASK")}')
     try:
         from astropy.time import Time
@@ -814,7 +820,7 @@ def nonmember_residual_identity(path, master_root=None, **ctx):
     if exclusions.for_tier('sublst').is_excluded(d['lst'], d['band'], d['night']):
         problems.append(f'{d["lst"]} {d["band"]} {d["night"]} is excluded in data_decisions.csv: no residual of it may exist')
     a = np.asarray(_data(stack), dtype=np.float64)
-    M = np.asarray(_data(mp), dtype=np.float64)
+    M = np.zeros_like(a) if bare else np.asarray(_data(mp), dtype=np.float64)
     r = np.asarray(_data(path), dtype=np.float32)
     n_off = None
     if not (a.shape == M.shape == r.shape):
@@ -828,7 +834,8 @@ def nonmember_residual_identity(path, master_root=None, **ctx):
             problems.append(f'{n_off} pixel(s) differ from float32(stack - Master), {nan_off} NaN position(s) differ')
         if not v.any():
             problems.append('no pixel with data in both the stack and the Master')
-    return _verdict(problems, n_off, f'LOONCOAD {nw}; residual = float32(stack - installed Master) on every pixel')
+    return _verdict(problems, n_off, 'VCOADD none: residual = the stack on every pixel' if bare else
+                    f'LOONCOAD {nw}; residual = float32(stack - installed Master) on every pixel')
 
 
 # =====================================================================================================================

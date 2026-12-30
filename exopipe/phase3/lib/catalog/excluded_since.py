@@ -74,7 +74,7 @@ def masters_to_rebuild(root, tree, attempts, ex):
     has a 10-minute stack (it may have been in an earlier Master; ``nights``), the residuals whose number is not the
     installed Master's are listed. An equal number proves nothing: a rebuild that dropped one night and took in another
     keeps it."""
-    from exopipe.phase3.core import cells
+    from exopipe.phase3.core import cells, v_state
     from exopipe.phase3.core.record import Refusal, fits_primary_cards
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
     held, others, unread = {}, {}, []       # (LST, subband, Stokes) -> {night: [window]}; -> the residuals entry or None
@@ -89,7 +89,10 @@ def masters_to_rebuild(root, tree, attempts, ex):
             if w is None:                                   # no window in the name, or its Master is in ``unread``
                 continue
             try:
-                n = int(fits_primary_cards(p)['LOONCOAD'])
+                cards = fits_primary_cards(p)
+                if v_state.bare(cards, p):                  # nothing was subtracted: no Master in it
+                    continue
+                n = int(cards['LOONCOAD'])
             except (OSError, KeyError, ValueError) as e:
                 unread.append(f'{p}: LOONCOAD: {type(e).__name__}: {e}')
                 continue
