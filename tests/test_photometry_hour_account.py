@@ -67,7 +67,7 @@ CASES = {
     'Red': (NR, NR, 'search', 'search'),                # both in the search's epochgate ledger
     '41MHz': (NR, MI, 'search', 'F-MISSING'),           # searchtier ledger: Stokes I only
     '55MHz': (NR, NR, 'data_decisions', 'data_decisions'),
-    '64MHz': (NF, NF, 'search', 'search'),              # the search had no input
+    '64MHz': (NF, HA.WAITING, 'search', 'V-WAIT'),      # the search had no input in I; Stokes V waits for a new co-add
     'Blue': (CR, CR, 'F-UPSTREAM', 'F-UPSTREAM'),       # the search refused the cell
     '69MHz': (CR, CR, 'F-UPSTREAM', 'F-UPSTREAM'),      # the co-add refused the night, no search record
     '73MHz': (CR, CR, 'UPSTREAM-REFUSED', 'UPSTREAM-REFUSED'),     # an earlier step of the chain item
@@ -160,7 +160,7 @@ def make_upstream():
         ledger('Red', S, 'epochgate', [LST, 'Red', DATE, 'Red_a'])
         search_record('one', '41MHz', S, 'done')
         ledger('41MHz', S, 'searchtier', [LST, '41MHz', DATE, 'I', '9.0', '5.0', 'ratio2xmedian', '41_a'])
-        search_record('two', '64MHz', S, 'no-input', 'no frame of the night')
+        search_record('two', '64MHz', S, *(('no-input', 'no frame of the night') if S == 'I' else ('waiting', 'V-WAIT: LST 10h')))
         # an older `done` record on one node, the newest one on another refused
         search_record('one', 'Blue', S, 'done', finished='2099-01-09T00:00:00Z')
         search_record('two', 'Blue', S, 'refused', WHY_BLUE)
@@ -265,7 +265,8 @@ def test_states():
           sorted(x.replace(':', '', 1).split()[1:5] for x in lines) == sorted(['10h_' + b, S, DATE, want[(b, S)][0]] for b, S in want)
           and 'ACCOUNT of 10h_%s: %d (cell, Stokes): ' % (DATE, len(want)) in txt, txt)
     quoted = {('Blue', 'I'): (WHY_BLUE, '/two/_records/search/10h_Blue_I_%s.json' % DATE),
-              ('64MHz', 'V'): ('no frame of the night', '/two/_records/search/10h_64MHz_V_%s.json' % DATE),
+              ('64MHz', 'I'): ('no frame of the night', '/two/_records/search/10h_64MHz_I_%s.json' % DATE),
+              ('64MHz', 'V'): ('V-WAIT: LST 10h', '/two/_records/search/10h_64MHz_V_%s.json' % DATE),
               ('Red', 'V'): ('epochgate: 10h,Red,%s,Red_a' % DATE, '/refusals/10h_Red_epochgate_excluded.csv'),
               ('69MHz', 'I'): ('A-RMS: the night is over the limit', '/10h_69MHz/coadd_final/admissions.csv'),
               ('73MHz', 'V'): ('masters --tier deep --stages admit [A-X]', record.UPSTREAM_ENV),

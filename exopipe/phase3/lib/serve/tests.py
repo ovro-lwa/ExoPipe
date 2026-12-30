@@ -138,7 +138,7 @@ def _stokes_queue_sections():
 def _known_selection_lines():
     S = _S()
     H = S.QUEUE_HEADERS
-    known = set(H['deep_tier'][1:4]) | set(H['sublst_tier'][1:3])
+    known = set(H['deep_tier'][1:4]) | set(H['sublst_tier'][1:3]) | {H['sublst_multiples']}
     for ft in S.DEEP_FORK_TIERS:
         T = ft[1:].upper()
         known |= {H['deep_multi'][1].format(T=T), H['deep_multi'][2].format(T=T)}
@@ -304,11 +304,14 @@ def fork_equal(path, **ctx):
 def chain_equal(path, **ctx):
     """A main deep page's multiples chain names exactly the ids of the page's queue, in its order, whose (J-name, band) is a
     multiple in the grouping's own table grouping_<S>/detections.csv (lib/catalog/grouping_stage), and every multiple of the
-    table is among them. The table, not the catalog the chain was written from (retired.chain_queue): a flag lost between the
-    two fails here. Under the one multiples rule a deep queue_p3s3_<S>_multi.txt of a run without the fork is such a chain,
-    and fails without its header line; a table that is missing or empty, or a flag that cannot be read, fails too."""
+    table is among them. The one exception, in a version with added nights: a multiple none of whose detections of that band is
+    served because an earlier verdict removed each of them (overlay_deep.held). The table, not the catalog the chain was written
+    from (retired.chain_queue): a flag lost between the two fails here. Under the one multiples rule a deep
+    queue_p3s3_<S>_multi.txt of a run without the fork is such a chain, and fails without its header line; a table that is
+    missing or empty, or a flag that cannot be read, fails too."""
     from exopipe.phase3.core.record import Refusal
     from exopipe.phase3.lib.catalog import grouping_stage
+    from exopipe.phase3.lib.pages import overlay_deep
     from exopipe.phase3.lib.serve import common, retired
     U, kind, S_, K = _queue_kind(path)
     lines = _parse(path)
@@ -317,7 +320,7 @@ def chain_equal(path, **ctx):
             return False, None, (f'the multiples chain of the deep Stokes {S_} page without its header line '
                                  f'{_S().QUEUE_HEADERS["deep_chain"]!r}: not written by the one multiples rule')
         return True, None, 'n/a: not the multiples chain of a main deep page'
-    table, flag, mixed = f'{U}/grouping_{S_}/{grouping_stage.DETECTIONS}', {}, set()
+    table, flag, mixed, dets = f'{U}/grouping_{S_}/{grouping_stage.DETECTIONS}', {}, set(), {}
     rel = os.path.relpath(table, U)
     if not os.path.isfile(table):
         return False, None, f'no grouping table {rel}: the chain cannot be checked'
@@ -328,6 +331,8 @@ def chain_equal(path, **ctx):
             k, m = (r['identity_name'], r['band']), retired.is_multiple(r, rel)
             if flag.setdefault(k, m) != m:
                 mixed.add(k)
+            dets.setdefault(k, set()).add(r.get('cand_id'))
+        before = set(overlay_deep.held(U))
     except Refusal as e:
         return False, None, str(e)
     if not flag:
@@ -344,8 +349,12 @@ def chain_equal(path, **ctx):
         return False, len(page), f'{len(out)} ids of the page\'s queue are not in {rel}, e.g. {out[:3]}'
     got, want = [l for k, l in lines if k == 'id'], [i for i in page if flag[key(i)]]
     short = {k for k, m in flag.items() if m} - {key(i) for i in want}
+    waits = {k for k in short if dets[k] <= before}
+    short -= waits
     if got == want and not short:
-        return True, len(got), f'{len(got)} ids = the multiples of {rel}, in queue order'
+        return True, len(got), (f'{len(got)} ids = the multiples of {rel}, in queue order' + (
+            f'; {len(waits)} more, e.g. {sorted(waits)[:3]}, on no page: every detection removed by an earlier verdict, which '
+            f'stands until the next all-nights pass ({overlay_deep.HELD})' if waits else ''))
     g, w = set(got), set(want)
     return False, len(got), (f'chain {len(got)} ids, multiples on the page by {rel} {len(want)}: only in the chain {len(g - w)}, '
                              f'missing {len(w - g)}' + (', the same ids in another order or twice' if g == w and got != want else '')

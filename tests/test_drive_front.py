@@ -100,6 +100,7 @@ class Front(Scenario):
         pa = dict(PHASE1_TEST_ROOT=self.p1, PHASE2_TEST_ROOT=self.p2, RAW_ROOT=self.raw)
         pa.update(self.paths)
         lines = [f'front.{k} = {v!r}' for k, v in fr.items()] + [f'paths.{k} = {v!r}' for k, v in pa.items()]
+        lines.append('driver.NEW_COADDS_READY = None')                  # no wait for new co-adds: tests/test_drive_new_coadds.py
         with open(self.cfg, 'a') as f:
             f.write('\n'.join(lines) + '\n')
         CFG.apply_override_file(self.cfg)
@@ -396,7 +397,9 @@ def test_gates_refuse_at_first_start():
               '/lustre/pipeline/exopipe/phase1'),
              ('holds', {}, {'PHASE2_TEST_ROOT': '/lustre/gh/main'}, {},
               'overlaps the production root /lustre/gh/main/phase3'),
-             ('prodwork', {'PHASE2_WORK_TEST_ROOT': '/fast/gh/main/phase2/v2test'}, {}, {},
+             ('prodwork', {'PHASE2_WORK_TEST_ROOT': '/fast/pipeline/exopipe_phase2/v2test'}, {}, {},
+              'the phase2_work root /fast/pipeline/exopipe_phase2/v2test is or overlaps the production root /fast/pipeline/exopipe_phase2'),
+             ('oldwork', {'PHASE2_WORK_TEST_ROOT': '/fast/gh/main/phase2/v2test'}, {}, {},
               'the phase2_work root /fast/gh/main/phase2/v2test is or overlaps the production root /fast/gh/main/phase2'),
              ('badsb', {'SUBBANDS': ('13MHz', '18MHz')}, {}, {}, "front.SUBBANDS: ['13MHz'] not among"),
              ('subset', {}, {}, dict(allow=False), 'front.SUBBANDS is 3 of the 15 subbands'),

@@ -51,6 +51,10 @@ jobs:
         run: python tests/test_masters_provisional_identity.py
       - name: 10-minute residual of a night that is not in the window Masters
         run: python tests/test_sublst_nonmember.py
+      - name: a night whose Stokes V waits for a co-add of its own calibration (state, record, chain, 10-minute residuals, the later run)
+        run: python tests/test_stokes_v_waits.py
+      - name: the same night in the x2 refine, the wideband groups, the tree, the searches, the admission and the catalog
+        run: python tests/test_stokes_v_waits_tiers.py
       - name: exclusion read scopes (default, snapshot tiers per night)
         run: python tests/test_exclusion_scope.py
       - name: exclusion test on the window dates of the 10-minute tables ('YYYY-MM-DDTkk' judged by its night, any other form refused; a night excluded after its search loses its rows, the attempt stays)
@@ -75,6 +79,10 @@ jobs:
         run: python tests/test_catalog_harvest_rules.py
       - name: the same-window step of the grouping's multiples level (ruled 2026-12-25, on for Stokes I of both tiers) - key off leaves labels, summary and state as they were; key on breaks no approved group, holds no image at two places, does not depend on the input's order, and an appended night keeps every earlier group whole
         run: python tests/test_catalog_same_window.py
+      - name: the last step of the grouping's multiples level (not ruled; Gregg has been asked) - each of its two conditions and the image rule decide by themselves; no approved group is broken; the input's order does not matter; an appended night keeps every earlier group whole; the state's format, its refusals and its damage; on the real detections of J1810+1744 the known-source test refuses without the step and passes with it
+        run: python tests/test_catalog_last_step.py
+      - name: the known sources as a content test of the grouping (16 listed sources; both tiers and Stokes) - a window whose detections of a listed source are in two groups refuses the all-nights run, the regroup and the append that adds it, and saves nothing; without the same-window step the same sky refuses (positive control); a run of all 24 LST hours that tests no window refuses
+        run: python tests/test_known_source_windows.py
       - name: deep catalog takes each published attempt from the omission's shared resolver, through its own state (never production's register; cutover row 64)
         run: python tests/test_catalog_deep_resolver.py
       - name: deep catalog of one night in the per-hour chain under design B (the frozen-state gate and its refusals naming the re-search and the first all-nights pass, the night view, the frozen pulsar evidence, order of nights; cutover row 64)
@@ -271,6 +279,10 @@ jobs:
         run: python tests/test_drive_slurm.py
       - name: per-hour driver, alarms and the crontab launcher (alarms.log, driver.ALARM_CMD; started once, again after a crash, not after a refusal; a driver that hangs)
         run: python tests/test_drive_keep.py
+      - name: per-hour driver, the 10-second cubes of new hours (fake Slurm; the Snapshot fleet is asked once, the chain waits before its 10-minute steps without a window place, alarm and end of the wait)
+        run: python tests/test_drive_cubes.py
+      - name: per-hour driver, the wait for an LST's new co-adds (fake Slurm; an hour of the GPU route stops after Phase 2, goes on with its LST's file, a file of another form, retry of refused subbands meanwhile)
+        run: python tests/test_drive_new_coadds.py
       - name: Phase 1 one-job subband-hour mode (process_subband --mode hour; peel 4 at a time, image after, refusals, the hour from its LST label)
         run: python tests/test_phase1_hour_mode.py
       - name: starting map of the hourly image's large-scale step (Gregg 2026-12-27) - position and orientation against astropy, brightness units, the band rule (36 MHz map, scaled per pixel by the sky model, below 36 MHz), peeled sources, refusals, the file the imager reads
@@ -341,8 +353,12 @@ jobs:
         run: python tests/test_elevation_exact.py
       - name: the empirical primary beam (off without its table) - model x fitted error per member, smearing apart and for peaks only, Stokes V from its own map, refusals, the maps of a cell
         run: python tests/test_pb_empirical.py
+      - name: Stokes I to V leakage of a night's own images (off without its table) - the table's or the night's constant, nothing taken out twice, the record alone gives the whole correction, refusals
+        run: python tests/test_v_leakage.py
       - name: dewarp MDWSTAT on the leave-one-out masters (the header repair's rule; gate G-R5 refuses a leave-one-out master that is not its parent's or whose MDWARP disagrees, before any write; data bytes unchanged)
         run: python tests/test_dewarp_loo_mdwstat.py
+      - name: one flux scale - a night's residual, epoch image, noise map or 10-minute window and a Master of two HRSCVER versions (no card = installed) are refused with both versions and the files named, by the search engine (deep, 10 minutes, append, wideband members), the admission, the epoch gate, the install and the content tests; the same inputs of one version pass
+        run: python tests/test_coadd_scale_guard.py
       - name: dewarp gate G-D0b CI pins (each content-test child module's production-equivalent text hashes to its pin; on a change re-run G-D0b on a node and update the pin)
         run: python tests/test_dewarp_child_pins.py
       - name: the sample catalogs a snapshot chain run read (cutover row 70) - copies and md5s recorded in the run, the re-judging reads only them and refuses a missing record, a missing copy or another md5; the chain's --samples-dir
@@ -363,6 +379,8 @@ jobs:
         run: python tests/test_known_bad_flag.py
       - name: the 82 MHz subband keeps its channels at and above 85 MHz (Gregg 2026-12-23) - the calibration flags nothing by frequency, no Phase 1 or 2 code cuts there
         run: python tests/test_full_82mhz_band.py
+      - name: data beyond an antenna's first or last bandpass solution are flagged after the calibration (CPU route) - the channels per antenna and feed, a hole between solutions kept, also one that all antennas share
+        run: python tests/test_unknown_gains.py
       - name: hour Stokes V without each baseline's own-hour mean (peel-port item 9) - the mean of XY and YX is zero where subtracted, XX, YY, flags and the source column unchanged, the study's number, only the hour V step reads the column, step 5b before imaging, an interrupted image run still removes the column, more than one spectral window refused, the record counts the entries left unsubtracted
         run: python tests/test_hour_v_item9.py
       - name: the Jupiter check of flagged integrations runs tested code only (gate J30) - production's QA module and this package's own, which differs only in when the output root is read, both accepted by name, a third version refused by the gate and by the content test, this package's own files equal to their pins
@@ -385,3 +403,5 @@ jobs:
         run: python tests/test_beam_response.py
       - name: the peel measurements of an hour (a closing step of the per-hour chain before the email; both tools from one read of each solution file, the Phase 1 run of the hour's images, missing, truncated and changed files, two runs of one subband, a retry that measures nothing again, excluded hours, the content tests, the allowance key) and their section of the email (every outcome in words, a refit labeled, an hour with only a lower limit neither ranked nor counted, its confidence said of the hour's own scale alone, percentiles)
         run: python tests/test_peelqa.py
+      - name: a new night on the pages of the one-hour tier (forced, pages and serve of the per-hour chain after its catalog) - a made-up run of two hours with the real grouping, builds, links, page plans, seal, switch and removals gate; the night's detections in the served tables and panels, earlier rows and pages unchanged, a label follows its source under a new name, a second run changes nothing, two nights in either order, two items at once, an excluded night leaves, a kill in each step, and refusals in words before the all-nights pass
+        run: python tests/test_deep_added_nights.py

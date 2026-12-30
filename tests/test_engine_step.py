@@ -195,6 +195,8 @@ def test_the_configuration_is_the_plan_s(bench):
     assert p['peel_overrides'][18]['flag_zero'] is True
     assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
     assert json.load(open(f'{folder}/plan.json')) == plan
+    total, hour = p['batch_timeout_seconds'], p['hour_imaging'].pop('timeout_seconds')
+    assert total == ES.TIMEOUT_S and 3600 <= hour <= total - 1800 - 300         # the engine refuses a longer hour (config.py: v3.hour_source=memory)
     assert p['hour_imaging'] == {'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache',            # no starting map: no recipe
                                                              'PYTHONPATH': f'{EN.HERE}/engine_sitecustomize:/ttcalx/python/ttcalx_imager/src'}}
     s = yaml.safe_load(open(f'{folder}/subbands.yaml'))                # v2's grid for every subband, not the template's (it had 13 MHz at 0.037 deg)
@@ -528,8 +530,12 @@ def test_one_gpu(tmp_path, monkeypatch):
     shown(first)
     with pytest.raises(EN.AttemptFailed, match='00000000:21:00.0 of the site file is missing'):
         pick()
+    shown(first, second)
+    monkeypatch.setattr(CFG.site, 'GPU_LOCKS', {}, raising=False)
+    with pytest.raises(EN.AttemptFailed, match='names no GPU lock'):                 # a wait would never end
+        pick()
     monkeypatch.setattr(CFG.site, 'GPU_PCI_BUS', {}, raising=False)
-    with pytest.raises(EN.AttemptFailed, match='names no GPU'):
+    with pytest.raises(EN.AttemptFailed, match='names no GPU for'):
         pick()
 
 

@@ -638,7 +638,8 @@ def test_review_fixes():
     check('flow step: coadd_module installs the resolver and sets OFF_GRID_SURVEY under the ruled values, with a note', flow_ok, notes)
     # the dry run's upper bound on 23h Green (read only): V keeps 3 admitted nights, exactly the minimum before any check
     exr = __import__('exopipe.phase3.core.exclusions', fromlist=['load']).load()
-    adm = [x for x in quiet(co.discover_dates, '23h', 'Green')[0] if not exr.is_excluded('23h', 'Green', x[0])]
+    adm = [x for x in quiet(co.discover_dates, '23h', 'Green')[0]
+           if x[0] < '2026-10-01' and not exr.is_excluded('23h', 'Green', x[0])]          # the archive grows: later nights do not count
     left = IR.nights_left('23h', 'Green', adm)
     check('dry-run counts on 23h Green: each product keeps 3 of 5 admitted nights (the V master then needs all 3 in the master)',
           len(adm) == 5 and left == {'V': 3, 'I_Taper_R0': 3, 'I_NoTaper_R0': 3, 'I_NoTaper_R075': 3}, (len(adm), left))

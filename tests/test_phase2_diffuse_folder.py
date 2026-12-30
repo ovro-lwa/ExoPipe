@@ -90,6 +90,8 @@ def _write(path, level, seed, start, sb):
                  ('BUNIT', 'JY/BEAM'), ('BMAJ', 5.0), ('BMIN', 4.0), ('BPA', 10.0), ('EQUINOX', 2000.0),
                  ('DATE-OBS', start.isot), *_data_cards(sb, path)):
         h[k] = v
+    if '/V/' in path:                              # as exopipe/phase2/v_leakage.py leaves them
+        h.update(LEAKVER='night-v5', LEAKC=-0.004, LEAKCERR=0.0002, LEAKN=2000)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     noise = np.random.default_rng(seed).normal(0, 0.01, (1, N, N))
     fits.writeto(path, (level + noise).astype(np.float32), h)
@@ -248,7 +250,9 @@ def test_the_frequencies_with_data_stay_with_their_image(nights):
             seen[path.split('/')[-2], path.endswith('_dewarped.fits')] += 1
     assert seen == {(k, d): n * 2 * len(SUBBANDS) for k, n in (('deep', 5), ('10min', 12), ('diffuse', 3)) for d in (True, False)}
     stacks = [p for band in ('Red', 'Green', 'Blue', 'Full') for p in glob.glob(f'{w}/{band}/**/*.fits', recursive=True)]
-    assert len(stacks) > 30 and not [p for p in stacks if set(xy_curve.BAND_CARDS) & set(fits.getheader(p))]
+    assert len(stacks) > 30 and not [p for p in stacks if set(xy_curve.BAND_CARDS + xy_curve.LEAK_CARDS) & set(fits.getheader(p))]
+    v = [p for p in stacks if '/V/' in p]            # the constant of one subband goes, the map's version stays
+    assert v and all(fits.getheader(p)['LEAKVER'] == 'night-v5' for p in v)
 
 
 def test_wideband_and_full_stacks(nights):

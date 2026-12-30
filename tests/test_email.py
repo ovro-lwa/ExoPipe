@@ -1396,6 +1396,62 @@ def test_notify_holds_the_email_until_every_chain_step_is_allowed():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_report_of_an_hour_whose_phase_3_waits():
+    """--before-phase3 (core/new_coadds.py; Gregg 2026-12-30: new hours stop after Phase 2 until their LST has new co-adds): Phase 2's own
+    report with its transient detections, a sentence that Phase 3 has not run, the peel section and the wideband step's report. It is
+    written and not sent until notify.SEND_BEFORE_PHASE3 is True, whatever notify.SEND says; the hour's later email is another file."""
+    from exopipe.phase2 import phase2_science_agg as agg
+    from exopipe.phase3 import cli
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.config.steps.notify import notify as committed
+    from exopipe.phase3.lib.notify import peelqa, qa, wideband
+    assert committed.SEND_BEFORE_PHASE3 is False
+    item, d, calls = '04h_2024-12-19', tempfile.mkdtemp(prefix='test_email_before_', dir=os.environ.get('TMPDIR')), []
+    real = agg.send_email_report
+
+    def mailer(rd, **k):
+        calls.append(k)
+        return real(rd, **k) if k['write_to'] else calls[0] is not None and 'fail' not in k['qa_extra_html']
+    limit = ['no ionosphere population (stub)']
+    stubs = [(agg, 'send_email_report', mailer), (qa, 'ionosphere_rank', lambda rd, it, C, out: ({}, limit)),
+             (peelqa, 'report', lambda it, C, rec, out: f'<h4>PEEL {it} {rec}</h4>'),
+             (wideband, 'report', lambda rd, l, dt, C: ('<hr><h3>WIDEBAND</h3>', [], ['one band missing (stub)'], None))]
+    old, cfg_old = [(m, k, getattr(m, k)) for m, k, _ in stubs], (CFG.notify.SEND, CFG.notify.SEND_BEFORE_PHASE3)
+    try:
+        for m, k, v in stubs:
+            setattr(m, k, v)
+        rd, out = _run_dir(os.path.join(d, 'phase2')), os.path.join(d, 'out')
+        argv = ['notify', '--epochs', item, '--phase2-run', rd, '--cores', 'none', '--before-phase3', '--out', out]
+        files = lambda: sorted(os.listdir(os.path.join(out, 'notify')))                              # noqa: E731
+        CFG.notify.SEND, CFG.notify.SEND_BEFORE_PHASE3 = True, False
+        assert cli.main(argv + ['--dry-run']) == 0 and not calls and not os.path.exists(os.path.join(out, 'notify'))
+        assert cli.main(argv) == 0 and files() == [f'{item}_before_phase3{x}' for x in ('.eml', '.html', '_section.html')], files()
+        subject, body, names = _parts(os.path.join(out, 'notify', f'{item}_before_phase3.eml'))
+        assert subject.startswith('OVRO-LWA Phase 2: 04h 2024-12-19'), subject
+        order = [body.index(x) for x in ('Thermal Noise', 'Phase 3 of this hour has not run', limit[0], 'one band missing (stub)',
+                                         f'PEEL {item} None', '<h4>Transient Detections</h4>', 'WIDEBAND')]
+        assert order == sorted(order) and 'waits for the new co-adds of LST 04h' in body and 'highlights' not in body, body
+        assert 'subband_detections.csv' in names and len(calls) == 1, names
+        # sent only when both settings are True
+        CFG.notify.SEND, CFG.notify.SEND_BEFORE_PHASE3 = False, True
+        assert cli.main(argv) == 0 and calls[-1]['write_to'], calls[-1]
+        CFG.notify.SEND = True
+        assert cli.main(argv) == 0 and calls[-1]['write_to'] is None and len(calls) == 3
+        limit[0] = 'fail'
+        try:                                                                                         # the mailer said no: an error, never silent
+            assert cli.main(argv) == 1
+        except RuntimeError as e:
+            assert str(e).startswith('N3: the mailer did not send the Phase 2 report'), e
+        assert len(calls) == 4, calls
+        assert cli.main(argv + ['--chain-record', os.path.join(d, 'x.json')]) == 2 and len(calls) == 4
+        assert cli.main([a for a in argv if a not in ('--phase2-run', rd)] + ['--set', f'paths.PHASE2_ROOT={d}/none']) == 3
+    finally:
+        for m, k, v in old:
+            setattr(m, k, v)
+        CFG.notify.SEND, CFG.notify.SEND_BEFORE_PHASE3 = cfg_old
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def _all_tests():
     return sorted((n, f) for n, f in globals().items() if n.startswith('test_') and callable(f))
 

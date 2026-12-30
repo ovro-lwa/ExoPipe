@@ -148,6 +148,33 @@ def _assert_kept(ep, scope, own_hz, axis_hz=None):
     assert 'FREQAXIS' not in h, 'an intermediate card (FREQAXIS) left on the stamped product'
 
 
+def test_the_nights_band_is_stamped():
+    """FREQLO, FREQHI, FREQEFF, NCHANUSE of the own source stand on the stamped epoch; three of them are refused, the file kept."""
+    band = {'FREQLO': 50.3e6, 'FREQHI': 54.9e6, 'FREQEFF': 52.5e6, 'NCHANUSE': 180}
+    tmp = tempfile.mkdtemp(prefix='epochfreq_')
+    try:
+        ep, src = _cell(tmp, '50MHz', SB50_OLD_CFG_HZ, SB50_WSCLEAN_HZ)
+        for k, v in band.items():
+            fits.setval(src, k, value=v)
+        cfp.epoch_standard_header(ep, '50MHz', 'I', LST, sci_dir=_sci(src))
+        _assert_kept(ep, '50MHz', SB50_OLD_CFG_HZ, SB50_WSCLEAN_HZ)
+        h = fits.getheader(ep)
+        assert {k: h.get(k) for k in band} == band, {k: h.get(k) for k in band}
+        fits.delval(src, 'FREQHI')
+        with open(ep, 'rb') as f:
+            before = f.read()
+        try:
+            cfp.epoch_standard_header(ep, '50MHz', 'I', LST, sci_dir=_sci(src))
+        except cfp.EpochHeaderRefusal as e:
+            assert 'are not the band of an image' in str(e), e
+        else:
+            raise AssertionError('stamped with three of the four cards')
+        with open(ep, 'rb') as f:
+            assert f.read() == before
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_wideband_keeps_own_restfrq():
     """(i) Green: RESTFRQ and CRVAL3 from the own source; band edges are cfg's; header_own_beam and admitted_header pass."""
     tmp = tempfile.mkdtemp(prefix='epochfreq_')
@@ -466,7 +493,7 @@ def test_publish_refusal_leaves_the_archive_untouched():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-TESTS = [test_wideband_keeps_own_restfrq, test_subband_keeps_own_restfrq, test_refusals,
+TESTS = [test_the_nights_band_is_stamped, test_wideband_keeps_own_restfrq, test_subband_keeps_own_restfrq, test_refusals,
          test_publish_stamp_restamps_a_prefix_stamp, test_last_history_line_and_own_src,
          test_archive_frequency_rewrite_refused, test_dadmit_refuses_the_night_not_the_stage,
          test_publish_refusal_leaves_the_archive_untouched]

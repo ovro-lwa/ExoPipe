@@ -181,6 +181,10 @@ def admitted_cards(path, **ctx):
     mp = os.path.join(loc['final'], f'I_deep_Taper_R075{loc["token"]}_{loc["scope"]}.fits')
     mh = _hdr(mp) if os.path.exists(mp) else {}
     want = str(mh.get('CONSTDIG') or '')[:32] if os.path.exists(mp) else None
+    from exopipe.phase3.lib.masters import loo_link
+    mix = loo_link.scale_mix(mp, mh, [(path, h)])           # CONSTDIG names the master's nights, not its flux scale
+    if mix:
+        return False, h.get('ADMITREF'), mix
     ok = h.get('ADMITTED') is True and want is not None and h.get('ADMITREF') == want
     if mh.get('MDWARP'):
         bad = [k for k in A.SCREEN_CARDS if k in mh and h.get(k) != mh.get(k)] + ([] if h.get('ADMWARP') == 'flow' else ['ADMWARP'])
@@ -546,6 +550,10 @@ def identity_and_ratio(path, **ctx):
         return same and nan_ok, None, f'clean vs residual: beam/time cards equal {same}; no finite pixel where the residual is NaN {nan_ok}'
     if not (os.path.exists(e) and os.path.exists(mp)):
         return False, None, f'missing {os.path.basename(e) if not os.path.exists(e) else os.path.basename(mp)}'
+    from exopipe.phase3.lib.masters import loo_link
+    mix = loo_link.scale_mix(mp, None, [x for x in (e, s_) if os.path.exists(x)])
+    if mix:
+        return False, None, mix
     W = _weights_rows(_weights_dir_for(loc)) or {}
     member = W.get(g['date'], {}).get('in_master') == '1'
 

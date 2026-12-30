@@ -561,13 +561,15 @@ def placed_abandoned(U, B):
 
 
 # ---- the manifest and the completion record ---------------------------------------------------------------------------
-def walk(run, mutable=()):
+def walk(run, mutable=(), without=()):
     """[(kind, relative path, size, mtime_ns, link target)] of every file ('f') and link ('l') under ``run`` (links not
-    followed) whose relative path matches no pattern of ``mutable`` (fnmatch), sorted by path. Refuses a path holding a tab or a
-    newline (the manifest is tab-separated)."""
+    followed) whose relative path matches no pattern of ``mutable`` (fnmatch), sorted by path; ``without``: names directly under
+    ``run`` that are not entered at all. Refuses a path holding a tab or a newline (the manifest is tab-separated)."""
     out = []
     for d, dirs, files in os.walk(run):
         dirs.sort()
+        if d == run:
+            dirs[:], files = ([n for n in x if n not in without] for x in (dirs, files))
         for n in list(dirs):
             p = os.path.join(d, n)
             if os.path.islink(p):                       # a link to a directory: an entry, never walked into
@@ -692,13 +694,13 @@ def links_into(run, entries, roots):
     return out
 
 
-def _manifest(run, mutable, rules, what, scan=()):
+def _manifest(run, mutable, rules, what, scan=(), without=()):
     """(entries with their sha256, statistics, found): the walk of ``run`` and the sha256 of every file the rules hash (CONTENT).
     Refusal when a hashed file changed (size or mtime) or vanished while it was read. ``scan`` (byte strings, _needles): found
     = the relative paths of the files of the served reads (served_read; each is a text type, read whole) holding one of them -
-    the same reads, nothing read twice; every other file is not searched."""
+    the same reads, nothing read twice; every other file is not searched. ``without``: walk's."""
     t0 = time.time()
-    entries = walk(run, mutable)
+    entries = walk(run, mutable, without)
     walk_s = time.time() - t0
     files = [e for e in entries if e[0] == 'f']
     large = [e[1] for e in files if not is_small(e[1], e[2], rules)]
@@ -1444,25 +1446,29 @@ def _probe_reflink(d):
                 os.unlink(p)
 
 
-def clone(src, dst):
+def clone(src, dst, without=()):
     """Copy the run directory ``src`` into the empty directory ``dst``: a COPY-ON-WRITE CLONE (cp -a --reflink=always: each
     file its own inode sharing src's data blocks until one of them is written, so a later write to either never reaches the
     other; no data is copied) where the file system makes them; elsewhere a full copy (cp -a) only of a run of at most
     serve.RUN_VERSIONS_COPY_MAX_BYTES, else Refusal (nothing copied: a large run is never duplicated in full). Modes,
-    modification times and hard links within the run are kept. Returns {'method', 'seconds', 'bytes' (a full copy)}."""
+    modification times and hard links within the run are kept. ``without``: names directly under ``src`` that are left out.
+    Returns {'method', 'seconds', 'bytes' (a full copy)}."""
     if not os.path.isdir(src) or os.listdir(dst):
         raise Refusal(f'clone {src} -> {dst}: no source directory, or the destination is not empty')
     t0, out = time.time(), {}
+    what = [src.rstrip('/') + '/.']
+    if set(without) & set(os.listdir(src)):
+        what = ['--'] + [os.path.join(src, n) for n in sorted(os.listdir(src)) if n not in without]
     if _probe_reflink(dst):
-        cmd = ['cp', '-a', '--reflink=always', src.rstrip('/') + '/.', dst.rstrip('/') + '/']
+        cmd = ['cp', '-a', '--reflink=always'] + what + [dst.rstrip('/') + '/']
         out['method'] = 'reflink'
     else:
         cap = int(_S().RUN_VERSIONS_COPY_MAX_BYTES)
-        n = sum(e[2] for e in walk(src) if e[0] == 'f')
+        n = sum(e[2] for e in walk(src, without=without) if e[0] == 'f')
         if n > cap:
             raise Refusal(f'{dst} is on a file system without copy-on-write clones and {src} holds {n} bytes, over '
                           f'serve.RUN_VERSIONS_COPY_MAX_BYTES ({cap} bytes): it is not copied in full - nothing cloned')
-        cmd = ['cp', '-a', src.rstrip('/') + '/.', dst.rstrip('/') + '/']
+        cmd = ['cp', '-a'] + what + [dst.rstrip('/') + '/']
         out.update(method='copy', bytes=n)
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     if r.returncode != 0:
@@ -1517,14 +1523,15 @@ def add_failure(e, text):
         e.args = (f'{e}{text}',)
 
 
-def snapshot(U, src, note=''):
+def snapshot(U, src, note='', without=()):
     """A new unsealed version of U whose run is a clone of ``src`` (U's work directory, or the legacy run being converted).
     Under U's writer lock EXCLUSIVE (writer_lock: no writer step writes ``src`` meanwhile): ONE read of ``src`` - its manifest
     (CONTENT: the walk and the sha256 of every file the rules hash) - and the clone; then the lock is released. That manifest
     is the version's SOURCE_MANIFEST.tsv, and the version's seal tests the clone against it (seal(): the clone is its source),
     so ``src`` is read once, under the lock, and the clone once, by the seal. The clone is never rewritten: a log or another
     file nothing serves keeps what its writer wrote (the work directory's path included; the coordinator, PR 170), and the
-    seal's G33 refuses a version in which what the pages read names it (SERVED_READS).
+    seal's G33 refuses a version in which what the pages read names it (SERVED_READS). ``without``: names directly under ``src``
+    that are neither read nor cloned (the per-hour nights' own directories: work no page reads, more of it every night).
     Returns (Version, {'clone', 'source': the read's statistics, 'lock_wait_s', 'lock_s'}). Any failure discards the version;
     a discard that fails too is added to the failure's text (add_failure), never in its place."""
     v = begin(U, note)
@@ -1532,8 +1539,8 @@ def snapshot(U, src, note=''):
         t0 = time.time()
         with writer_lock(U):
             t1 = time.time()
-            entries, st, _ = _manifest(src, list(_S().RUN_VERSIONS_MUTABLE), hash_rules(), 'the snapshot')
-            info = {'clone': clone(src, v.run)}
+            entries, st, _ = _manifest(src, list(_S().RUN_VERSIONS_MUTABLE), hash_rules(), 'the snapshot', without=without)
+            info = {'clone': clone(src, v.run, without)}
             t2 = time.time()
         info.update(source=st, lock_wait_s=round(t1 - t0, 1), lock_s=round(t2 - t1, 1))
         _write_manifest(v, entries, SOURCE_MANIFEST)

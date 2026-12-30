@@ -8,6 +8,8 @@
     exopipe3 run hold JOB | release JOB | drain JOB --host lwacalim09 | retry JOB [--which failed,refused]
     exopipe3 run reorder JOB --first 09h_Full,09h_Red
     exopipe3 run submit --no-start ...; exopipe3 run start JOB      # create the job record now, start it later
+    exopipe3 run waiting [--items 04h,05h]                        # nights whose Stokes V waits for a new co-add; which can run
+    exopipe3 run submit --chain epoch-v --items waiting:04h --nodes HOST:1    # the Stokes V searches of those that can
     exopipe3 run update --trigger 13h_Green,13h_Full,15h_Green --hybrid-out H --v3-out M3 --v5-out M5 --plan DIR
                                        # a partial update as one plan (lib/update/plan.py; runner.UPDATE_ORDER): --plan
                                        # writes plan.json / plan.csv only; without it the jobs are submitted in order
@@ -47,7 +49,7 @@ CONFIG = ('runner',)      # config sections this step reads (plus config.SHARED_
 
 def add_arguments(p):
     p.add_argument('action', choices=['submit', 'start', 'status', 'hold', 'release', 'drain', 'retry', 'reorder',
-                                      'list', 'supervise', 'worker', 'update'])
+                                      'list', 'supervise', 'worker', 'update', 'waiting'])
     p.add_argument('job', nargs='?', help='job id (start/status/hold/release/drain/retry/reorder)')
     p.add_argument('--name', help='job name (submit)')
     p.add_argument('--nodes', help='host:lanes[,host:lanes] or a site pool name (submit)')
@@ -134,7 +136,7 @@ def _status_line(j, it, s):
         last = steps[-1] if steps else None
         if last and last.get('status') not in ('done', 'cells-refused', 'not-allowed'):
             line += f" at step {last.get('step', 0) + 1} {last.get('name', '')} ({last.get('status')})"
-        if s.get('refused_cells') or s.get('status') == 'not-allowed' or any(x.get('status') == 'not-allowed'
+        if s.get('refused_cells') or s.get('status') == 'not-allowed' or any(x.get('status') == 'not-allowed' or x.get('waiting')
                                                                              for x in steps):
             line += f"  {s.get('summary') or str(len(s.get('refused_cells') or [])) + ' cell refusals'}"
     return line
@@ -196,6 +198,32 @@ def update(args):
     return 0
 
 
+def waiting(args):
+    """`run waiting`: one line per night whose Stokes V waits (lib/masters/v_waiting.py), and the command for those that can run."""
+    from exopipe.phase3.core import cells
+    from exopipe.phase3.core.record import Refusal
+    from exopipe.phase3.lib.masters import v_waiting as W
+    lsts = [cells.parse_lst(x) for x in cells.expand(args.items, universe=cells.LSTS, kind='LST')] or cells.LSTS
+    ready, n, bad = {}, 0, 0
+    for lst in lsts:
+        try:
+            rows = W.nights(lst)
+        except Refusal as e:
+            print(f'{lst}: refused: {e}')
+            bad += 1
+            continue
+        for r in rows:
+            n += 1
+            print(f"{r['item']}  {r['state']}  {len(r['waits'])} waiting: {', '.join(sorted(r['waits']))}\n    {r['why']}"
+                  + ''.join(f'\n    keep {p}' for p in r['keep']))
+            if r['state'] == W.READY:
+                ready[lst] = ready.get(lst, 0) + 1
+    print(f'{n} night(s) whose Stokes V waits; {sum(ready.values())} can run'
+          + ''.join(f'\n  exopipe3 run submit --chain epoch-v --items waiting:{x} --nodes <host>:1    # {k} night(s)'
+                    for x, k in sorted(ready.items())))
+    return 2 if bad else 0
+
+
 def _clean_head(runner):
     """The commit of the package tree run update submits from, refused when the tree has uncommitted changes (the jobs run
     from a read-only worktree of that commit, so a later checkout or merge never changes their code mid-plan)."""
@@ -234,6 +262,8 @@ def run(args, run):
         return 0
     if a == 'update':
         return update(args)
+    if a == 'waiting':
+        return waiting(args)
     if a == 'list' or (a == 'status' and not args.job):
         for jb in runner.list_jobs():
             st, by = runner.job_state(jb)

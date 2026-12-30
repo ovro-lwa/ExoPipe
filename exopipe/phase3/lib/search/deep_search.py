@@ -1155,8 +1155,9 @@ def _v110_cell_verdicts(lst, scope, base, cell_work, master_I, hdr0, em, cd,
 
 
 # the residual's provenance a deep search frame carries (2026-10-16, conformant names): the flux scale (SH*), the flux
-# correction (FLUX*) and the final master dewarp (MDW*) - the cards bake / the dewarp write on the residual
-_PROV_CARD = re.compile(r'^(SH(SCALE|ERR|NSRC|SRCS|METHOD|FREQ|DATE)|FLUX(BND|ABS|CORR|VER|BAKE)|MDW[A-Z0-9]*)$')
+# correction (FLUX*), the number per LST hour and band (HRSC*) and the final master dewarp (MDW*) - the cards bake / the dewarp
+# write on the residual
+_PROV_CARD = re.compile(r'^(SH(SCALE|ERR|NSRC|SRCS|METHOD|FREQ|DATE)|FLUX(BND|ABS|CORR|VER|BAKE)|HRSC(ALE|ERR|VER)|MDW[A-Z0-9]*)$')
 
 
 _WSCI = {}          # weights.csv path -> {night: Science dir} (one read per cell)
@@ -1221,7 +1222,8 @@ def _residual_frequency(sp, hs, base, d, scope, stokes, cadence, what):
     except _CO.EpochHeaderRefusal as e:
         raise prod.OwnFrequencyRefused(str(e)) from None
     _RFREQ[(sp, cadence)] = prod.refuse_out_of_band(
-        {'RESTFRQ': float(f), 'CRVAL3': float(ax), 'FREQSRC': os.path.basename(src)}, scope)
+        {'RESTFRQ': float(f), 'CRVAL3': float(ax), 'FREQSRC': os.path.basename(src),
+         **prod.own_band(fits.getheader(src, memmap=False), what)}, scope)
     return _RFREQ[(sp, cadence)]
 
 
@@ -1469,7 +1471,7 @@ def _write_sigstack(sstack, hdr0, run_root, lst, scope, stokes, night=None):   #
     p = f'{d}/{lst}_{scope}_{stokes}_sigstack' + (f'_{night}' if night else '') + '.fits'   # WAVE2 D-ADMIT: an admitted night's own
     h = WCS(hdr0).celestial.to_header()
     for k in ('DATE-OBS', 'DATE-END', 'MJD-OBS', 'MJD-MID', 'DURATION', 'INTTIME', 'TIMEFIX',
-              'BMAJ', 'BMIN', 'BPA', 'RESTFRQ', 'NSTACK', 'NCOADD', 'COADDOP'):
+              'BMAJ', 'BMIN', 'BPA', 'RESTFRQ', 'NSTACK', 'NCOADD', 'COADDOP', 'HRSCVER'):   # HRSCVER: an append checks it
         if k in hdr0:
             h[k] = hdr0[k]
     h['BUNIT'] = ('ratio', 'across-epoch MAD noise / thermal, floored at 1')
@@ -1596,9 +1598,10 @@ def _archive_predecessor(dst):
 def merged_archive_header(new, old, old_name):
     """The superseded frame's header ``old`` updated with the search's own cards ``new`` (each card of ``new`` with its value
     and comment; COMMENT and HISTORY lines of ``new`` the old header lacks appended), the cards carried from ``old`` named in
-    a HISTORY line. A search-owned card of ``old`` (SEARCH_OWNED_CARDS) the search's frame does not write is dropped, each
-    named in a HISTORY line (dropped_history): its value is the earlier search's. Returns (header, carried keywords, dropped
-    keywords). Refuses (RuntimeError, naming every one) the cards of ``old`` in _WCS_CARD the search's frame lacks - the world
+    a HISTORY line. A search-owned card of ``old`` (SEARCH_OWNED_CARDS, and the HRSC* cards of the flux scale) the search's frame
+    does not write is dropped, each named in a HISTORY line (dropped_history): its value is the earlier search's. Returns
+    (header, carried keywords, dropped keywords).
+    Refuses (RuntimeError, naming every one) the cards of ``old`` in _WCS_CARD the search's frame lacks - the world
     coordinate cards, RADECSYS, the observer's place (OBSGEO-*) and the time family (DATE-OBS, MJD-OBS, MJDREF, TIMESYS, ...):
     never carried and never silently dropped, the merged header would mix two coordinate systems or two time blocks."""
     out = fits.Header()
@@ -1612,7 +1615,7 @@ def merged_archive_header(new, old, old_name):
             if _WCS_CARD.match(k):
                 wcs.append(k)
                 continue
-            if k in SEARCH_OWNED_CARDS:
+            if k in SEARCH_OWNED_CARDS or k.startswith('HRSC'):      # the flux scale of the earlier search's Master
                 dropped.append(k)
                 continue
             carried.append(k)
@@ -1908,6 +1911,20 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
     if _adm:                                                               # WAVE2 D-ADMIT
         print(f'  {lst} {scope}: {len(_adm)} admitted night(s) {sorted(_adm)}, judged against the cell\'s own nights',   # WAVE2 D-ADMIT
               flush=True)
+    # ONE FLUX SCALE PER CELL (lib/masters/loo_link.refuse_mix): every night's residual, the V Master, the 10-minute bin Masters and,
+    # for an append, the base attempt's stored noise maps carry the flux-scale version of the I Master, or the cell is refused. The
+    # maps state the version of the medians recorded with them; medians without a map are of no known version.
+    from exopipe.phase3.lib.masters import loo_link as _LK
+    _smaps = [f'{run_root}/sigstack/{lst}_{scope}_{_S}_sigstack.fits' for _S in ('I', 'V')] if included_dates else []
+    _LK.refuse_mix(f'{lst} {scope}', mI, hdr0, [_p for _p in (
+        [f'{ebase}/subtracted/{_d}_{_S}_sub_{scope}.fits' for _d in dates for _S in ('I', 'V')] + [mVp]
+        + sorted(glob.glob(f'{ebase}/bin_masters/*.fits')) + _smaps) if os.path.exists(_p)])
+    if _smaps and _LK.scale_version(hdr0) and not any(os.path.exists(_p) for _p in _smaps):
+        _fmed = _GP.flux_medians(run_root, lst, scope)
+        if _fmed:
+            raise RuntimeError(f'{lst} {scope}: two flux scales: the Master is of version {_LK.scale_version(hdr0)!r} ({mI}), the '
+                               f'medians recorded in {run_root} ({", ".join(_fmed)}) of no stated version (no noise map in '
+                               f'sigstack/) - REFUSING')
 
     mup = f'{cell_work}/master_up2.fits'
     # FLOW-CACHE GENERATION GATE (constituent-generation ruling 2026-08-12, approved
@@ -2277,6 +2294,8 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         _recs = {_m: _WBA.member_record(f'{coadd_root()}/{lst}_{_m}', _m, lst, _wbp, _wbrd, perhour=_wbph,   # its tables miss refuses
                                         admitted=_ADS.nights(f'{coadd_root()}/{lst}_{_m}', _m, cadence))   # WAVE2 D-ADMIT: as the member's own search
                  for _m in _WBA.members(scope, _SBB)}
+        _wbm = [f'{coadd_root()}/{lst}_{_m}/coadd_final/I_deep_Taper_R075_{_m}.fits' for _m in _recs]
+        _LK.refuse_mix(f'{lst} {scope}: wideband members', mI, hdr0, [_p for _p in _wbm if os.path.exists(_p)])   # one flux scale
         _sci = {}
         try:
             _sci = {r['date']: r.get('sci_dir') or '' for r in csv.DictReader(open(f'{base}/coadd_final/weights.csv'))}
@@ -2334,6 +2353,10 @@ def run_deep_cell(lst, scope, label='PROD', included_dates=None, stokes='IV',
         _stale = []
         _vref = _same_state_refused_v(base)       # WAVE2 B-03: nights whose V input the masters build refused (same-state)
         _vref = _vref | _ADS.same_state_v(_adm)   # WAVE2 D-ADMIT: an admitted night's same-state V refusal (admissions.csv)
+        if cadence == '10min':                    # a night whose 10-minute Stokes V waits, or waited (core/v_state.py): its
+            from exopipe.phase3.config import CFG as _CFG        # Stokes I is searched without a V residual
+            from exopipe.phase3.core import v_state as _VS
+            _vref = _vref | _VS.noted_nights(_CFG.paths.SUBLST_ROOT, lst, waiting_only='V' in stokes)
         # PER-HOUR (R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (1): a new night does not change earlier verdicts): an append
         # (deep, 10-minute) judges its own nights here; an earlier night keeps its base attempt's verdict - the base's rows of
         # this gate for the nights still listed are written again under this append's tag and those nights leave the list

@@ -105,21 +105,15 @@ class Plan:
         return [(v[1], v[3], v[2]) for v in self.panels.values()]
 
     def identities(self):
-        """identity id of every page (the astrometry figure key, build_i14:955)."""
+        """identity id of every planned page (the astrometry figure key, build_i14:955): of a partial plan, of its pages only."""
         out = set()
         for r in self.rows:
+            if r['_pid'] not in self.pages:
+                continue
             ident = (r.get('identity_id') or '').strip() or (r.get('_sid') or '').split('_')[0]
             if ident:
                 out.add(ident)
         return out
-
-    def epoch_panels(self, epochs):
-        """Panels whose (LST, night) is one of the epoch items <LST>_<date>."""
-        want = set()
-        for e in epochs or ():
-            lst, _, d = e.partition('_')
-            want.add((lst, d[:10]))
-        return {p: v for p, v in self.panels.items() if (v[1], (v[2] or '')[:10]) in want}
 
     def pages_in_cells(self, cells):
         """Page ids with a panel in one of the cells <LST>_<band> (the --cells re-render)."""

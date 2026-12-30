@@ -2733,10 +2733,20 @@ def _unit_meta(it):
     return dict(tier=TIER, cell=it.cell, stokes=it.stokes, mode=it.mode)
 
 
+def stokes_v_waits(it, ctx):
+    """Why the per-hour Stokes V unit ``it`` waits (its nights' admissions.csv rows: core/v_state.py), or None."""
+    from exopipe.phase3.lib.search import admitted as ADS
+    root = (ctx.get('roots') or {}).get(it.cell)                 # none: the unit's preflight says so
+    if it.mode != 'incremental' or it.stokes != 'V' or root is None:
+        return None
+    return ADS.waiting_v(os.path.join(root, it.cell), it.dates)
+
+
 def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
     """The units of one cell in run order (V before I), each under the cell lock, then the cell's hygiene: the serial
     loop's body. ``report`` (a cell worker's, _cell_worker): report() before each unit, report(u) as unit ``u`` opens, stands
     or is skipped by --resume. Returns the number of units refused."""
+    from exopipe.phase3.core.record import Waiting
     c = _cfg()
     out = ctx['out']
     refused = 0
@@ -2789,6 +2799,10 @@ def run_cell(run, ctx, cell_items, stages, roots_mode, report=None):
                 continue
         with run.unit(it.name, **_unit_meta(it)) as u:
             report(u)
+            _wait = stokes_v_waits(it, ctx)
+            if _wait:
+                print(f'WAITING {it.name}: {_wait}', flush=True)
+                raise Waiting(_wait)
             with cell_lock(ctx, it):
                 run_unit(u, it, stages, ctx)
         if (run.dry_run or stages == ['preflight']) and u.status == 'no-input' and u.reason.startswith('no output written'):

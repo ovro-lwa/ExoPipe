@@ -545,7 +545,7 @@ J2 = 'J0720+2000'                        # the page row of LOST
 VETO = {                                 # the conformance's words
     'table': 'per-band per-Stokes table: [el25-35] table: parent S=4 at 0.89 bw (image-pixel) < 1.00 (bin 3-5) (Gregg 2026-09-05/06)',
     'daytime': 'daytime: Sun 1.5 to 6.1 deg over the frame (solar gate 2026-09-26/27)',
-    'sun limits': 'twilight: Sun -12.1 to -10.3 deg, a part of the window above the limits of -12 deg rising and -18 deg setting (Gregg 2026-12-27)',
+    'sun limits': 'twilight: Sun -11.1 to -9.3 deg, the whole image above the limits of -12 deg rising and -18 deg setting (Gregg 2026-12-27)',
     'jupiter-track': 'jupiter-track: within 5.0 deg of Jupiter on co-added night 2024-12-18 (Gregg 2026-09-18)'}
 
 
@@ -659,7 +659,7 @@ def test_each_cause():
     """Each rule of this tier passes a detection that its record names, and refuses it while the rule stands without its ruling."""
     done = set()
     cases = [(c, S, {}) for c in ('deep_search', 'flux_scale', 'ghost_track', 'elevation', 'deep_omission', *VETO, 'search_tier', 'envelope', 'row_line', 'measurement/reject_local_snr',
-                                  'measurement/mstruct', 'measurement/mstruct_I', 'exclusion') for S in 'VI']
+                                  'measurement/mstruct', 'measurement/mstruct_I', 'exclusion', 'sun limits') for S in 'VI']
     cases += [(c, S, dict(back=f'{S}1_13h_2025-04-01T02_23MHz_0009')) for c in SR.SINGLE_TESTS for S in 'VI']
     for cause, S, kw in cases:
         d, N, C = lost_world('cause', S, cand=f'{S}1_13h_2024-12-28T02_23MHz_0000' if cause == 'ghost_track' else None, **kw)
@@ -668,6 +668,8 @@ def test_each_cause():
             at = dict(zip(SR.SINGLE_TESTS, (dict(stack=[(kw['back'], 7.2, 1.2)]), dict(size=[(kw['back'], 7.5, 'size 1.9 beams')]),
                                             dict(below=[(kw['back'], 6.2)]))))[cause]
             builder(N, S=S, **at)
+        elif cause == 'sun limits':
+            write_csv(f'{N}/deep_omission_floor.csv', BF_COLS, [bf_row(C, 110.0, 20.0, 40.0, 40.1, DARK)])
         elif cause != 'exclusion':
             left_behind(cause, d, N, C)
         key = TR.RULES[cause]
@@ -898,12 +900,15 @@ def test_reasons():
 
 
 BF_COLS = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'peak_ra', 'peak_dec', 'elevation_deg',
-           'elevation_peak_deg']
+           'elevation_peak_deg', 'floor_deg', 'sun']
 
 
-def bf_row(cid, ra, dec, el=24.9, peak=24.8):
-    """A row of the below-floor list: a master_catalog row with its two exact elevations."""
-    return dict(mc_row(cid, ra, dec), elevation_deg=f'{el:.4f}', elevation_peak_deg=f'{peak:.4f}')
+DARK = 'twilight: Sun -9.6 to -8.0 deg, the whole image above the limits of -12 deg rising and -18 deg setting (Gregg 2026-12-27)'
+
+
+def bf_row(cid, ra, dec, el=24.9, peak=24.8, sun=''):
+    """A row of the below-floor list: a master_catalog row with its two exact elevations, and why its window is outside the Sun limits."""
+    return dict(mc_row(cid, ra, dec), elevation_deg=f'{el:.4f}', elevation_peak_deg=f'{peak:.4f}', floor_deg='25.0', sun=sun)
 
 
 def test_below_floor_list():
@@ -918,6 +923,12 @@ def test_below_floor_list():
     why = TR.removal_reasons([W(k) for k in (4, 5, 9, 12)], TR.catalog_rows(S), N, RAD, ev, served_run=S)
     assert {k: why[W(k)][0] for k in (4, 5, 9, 12)} == {4: 'elevation', 5: 'table', 9: 'elevation', 12: 'not_redetected'}, why
     assert 'deep_omission_floor.csv ' + W(9)[:-4] + '0031 24.9000 deg (at its peak 24.8000 deg)' in why[W(9)][1], why
+    # listed for the Sun alone: that cause and its words; below the floor too: the elevation
+    write_csv(f'{N}/deep_omission_floor.csv', BF_COLS, [bf_row(W(9)[:-4] + '0031', 109.01, 30.0, 40.0, 40.1, DARK),
+                                                        bf_row(W(4), 104.0, 30.0, sun=DARK)])
+    why = TR.removal_reasons([W(k) for k in (4, 5, 9, 12)], TR.catalog_rows(S), N, RAD, ev, served_run=S)
+    assert {k: why[W(k)][0] for k in (4, 5, 9, 12)} == {4: 'elevation', 5: 'table', 9: 'sun limits', 12: 'not_redetected'}, why
+    assert f'deep_omission_floor.csv {W(9)[:-4]}0031: {DARK} at ' in why[W(9)][1] and 'sun limits' in TR.RULES, why
     # the nights the switch left out: named as absent, the served ones counted
     write_csv(f'{N}/nights_left_out.csv', ['lst', 'night', 'directory', 'cand_id', 'band', 'stokes'],
               [dict(lst=x.split('_')[1], night=x.split('_')[2][:10], directory='/n', cand_id=x, band='23MHz', stokes='V')
@@ -925,10 +936,11 @@ def test_below_floor_list():
     out, _ = run_gate(d, (), N)
     assert 'absent: the night 23h 2026-12-08, left out of the grouping by the 10-minute switch until the first audit: 1 detection(s) (V1_23h' \
         in out and f'({W(3)}), 1 served now' in out, out
-    # a list without its elevation columns refuses
-    write_csv(f'{N}/deep_omission_floor.csv', BF_COLS[:-1], listed)
-    why, _ = run_gate(d, (), N)
-    assert isinstance(why, str) and 'elevation_peak_deg' in why, why
+    # a list without one of its columns refuses
+    for col in BF_COLS[-4:]:
+        write_csv(f'{N}/deep_omission_floor.csv', [c for c in BF_COLS if c != col], [{k: v for k, v in r.items() if k != col} for r in listed])
+        why, _ = run_gate(d, (), N)
+        assert isinstance(why, str) and col in why, why
 
 
 def test_ledger_tie_refuses():
@@ -962,7 +974,7 @@ def test_neighbor_hides_no_loss():
     def why(ledger, new=(), floor=(), rej=(), drop=(), listed=(), lst=None, excluded=False):
         N = make_run(f'{d}/new', list(new), {})
         write_csv(f'{d}/lst_13h/master_catalog.csv', MC_COLS, drop or listed if lst is None else lst)
-        write_csv(f'{N}/deep_omission_floor.csv', BF_COLS, [dict(r, elevation_deg='24.9', elevation_peak_deg='24.8') for r in listed])
+        write_csv(f'{N}/deep_omission_floor.csv', BF_COLS, [dict(r, elevation_deg='24.9', elevation_peak_deg='24.8', floor_deg='25.0', sun='') for r in listed])
         write_csv(f'{N}/deep_omission_dropped.csv', ['kind', 'lst', 'stokes', 'band', 'cand_id', 'why'], [
             dict(kind='member', lst='13h', stokes='V', band='55MHz', cand_id=r['cand_id'], why='omitted') for r in drop])
         write_csv(f'{d}/jobs/13h_55MHz_V/v_deep_ledger.csv', LED_COLS, ledger)

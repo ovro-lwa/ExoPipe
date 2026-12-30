@@ -16,8 +16,8 @@ position error of a radio position (deep_forced_radio) stays the formula's, whic
 
 THE SUN LIMITS (Gregg 2026-12-27): the engine refuses an image in daytime, and one in twilight only in a band the solar audit
 marks QUARANTINE. An image it admits is refused also when exopipe/common/sun_limits.py puts it outside the limits, in every
-band; the argument refuse|admit (config catalog_conform.SUN_HOUR_PARTLY_OUTSIDE) says what becomes of an hour of which only a
-part lies outside.
+band; the argument refuse|admit (config catalog_conform.SUN_PARTLY_OUTSIDE) says what becomes of an image of which only
+a part lies outside.
 
 REFUSES (exit 2, 'DEEP-PHOT-ELEVATION REFUSING: ...'): a replaced line does not occur exactly once, or `elev(` or `MIN_EL` is
 named anywhere else in the engine's code (comments left out).

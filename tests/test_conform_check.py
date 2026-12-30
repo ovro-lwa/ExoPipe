@@ -1479,7 +1479,7 @@ def test_judge_again():
     report. The rule order is production's, written out (PROD_ORDER)."""
     from exopipe.phase3.lib.catalog import tests as CT, tests_per_instant as TPI
     import source_localization as LOC
-    sun = ('sun limits', 'sun limits (part of the hour)')     # the Sun limits, with the daytime gate; the Stokes V size limits last
+    sun = ('sun limits', 'sun limits (part of the image)')     # the Sun limits, with the daytime gate; the Stokes V size limits last
     check("judge-again: the rule order is production's conformance's (p3s2_conform.py:570-616), but for v2's own rules",
           tuple(x for x in CC.JUDGE_AGAIN_ORDER if x not in sun) == PROD_ORDER + ('size',)
           and CC.JUDGE_AGAIN_ORDER[4:6] == sun, CC.JUDGE_AGAIN_ORDER)
@@ -2053,6 +2053,18 @@ def test_served_state():
         why = _refusal(lambda: CC.served_state(bad, ['A']))
         check(f"served state: a served run with {name} is refused, naming it", why is not None and word in why, why)
 
+    # a band without a served source of the Stokes: its view holds no survivors file, the union no row of the Stokes
+    _served_dir(bad, ['A', 'B', 'D'], rem, sel, src, drop=['source_catalogs_V/23MHz_sources_survivors.csv'])
+    os.makedirs(os.path.join(bad, 'source_catalogs'))
+    union = os.path.join(bad, 'source_catalogs', '23MHz_sources_survivors.csv')
+    got = []
+    for of in ('I', 'V'):
+        wcsv(union, ['source_id', 'identity_id', 'stokes'], [dict(source_id='S2', identity_id='ID2', stokes=of)])
+        got.append(_refusal(lambda: got.append(CC.served_state(bad, ['A'])['A']['served_sources'])))
+    check("served state: a view without the survivors file of a band whose union has no row of the Stokes - read, no "
+          "survivor; with a row of the Stokes there - refused",
+          got[:2] == [want['A']['served_sources'], None] and '23MHz_sources_survivors.csv' in (got[2] or ''), got)
+
     # served_run: the version the deep run's pointer serves, for its work directory only
     tr = os.path.join(T, 'served', 'transients')
     R = os.path.join(tr, f'Run_{LABEL}' + V._suffix())
@@ -2067,6 +2079,12 @@ def test_served_state():
     check("served_run: the pointer's work directory -> the served version's run; the pointer itself, the version, "
           "another directory -> none, naming the work directory",
           got[0] == (V.served(ptr).run, None) and os.path.realpath(got[0][0]) == os.path.realpath(vrun)
+          and all(g[0] is None and 'is not the work directory' in g[1] for g in got[1:]), got)
+    night = os.path.join(work, '_nights', '10h', '2030-12-12')
+    os.makedirs(night)
+    got = [CC.served_run(u, LABEL, cfg) for u in (night, os.path.dirname(night), os.path.join(vrun, '_nights', '10h', '2030-12-12'))]
+    check("served_run: the directory of a night appended to the work directory -> the served version's run; not another "
+          "directory there or a night under a version", got[0] == (V.served(ptr).run, None)
           and all(g[0] is None and 'is not the work directory' in g[1] for g in got[1:]), got)
     legacy_dir = os.path.join(T, 'served', 'legacy_real', f'Run_{LABEL}')
     os.makedirs(legacy_dir)
@@ -2523,6 +2541,23 @@ def left_run(name, edit, night, excluded=(), qa3=None, cli=False, st='I'):
                 sorted((x['stokes'], x['date']) for x in rows))
 
 
+def test_night_beams():
+    """A night pass links whole attempts, whose frames of other nights are in the frozen pass's beam tables already: with
+    --night= the check writes the beams of that night's frames alone; without it, of every frame."""
+    got = {}
+    for night in (None, NIGHTS[4]):
+        r = fresh('night_beams')
+        r.write()
+        CC._deps = deps(r)
+        CC.cell_base = lambda cell, roots_csv=None: r.base
+        stage_record(r)
+        CC.main(['check', r.U, r.man, LABEL, r.merged, os.path.join(r.U, CC.PULSAR_RECORD),
+                 os.path.join(r.U, CC.PULSAR_REMOVED)] + ([f'--night={night}'] if night else []))
+        got[night] = [{x['date'] for x in CC._rows(os.path.join(r.U, n))} for n in ('frame_beam_bmaj.csv', 'frame_beam_ratio.csv')]
+    check('a night pass (--night=): the frame beam tables hold the frames of its night alone; without it every frame',
+          got[NIGHTS[4]] == [{NIGHTS[4]}] * 2 and got[None][0] == got[None][1] and len(got[None][0]) > 1, got)
+
+
 def test_left_out():
     night = NIGHTS[4]
     left = '2024-12-24'                     # a night of the cell no attempt searched (left out as excluded)
@@ -2690,6 +2725,7 @@ def main():
         test_pulsar_stage()
         test_pulsar_stage_per_epoch()
         test_adopted()
+        test_night_beams()
         test_left_out()
         test_judge_again()
         test_v_size_limits()

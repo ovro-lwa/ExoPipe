@@ -15,9 +15,10 @@ Rules (CLAUDE.md 3, 4b; architecture 11.1; DESIGN 11.5):
   by a named gate while the unit completes). A planned output neither written nor refused is an error (exit 1); a unit
   whose every planned item was refused is refused (exit 2).
 - "wrote 0" is never done: a unit with nothing to do ends ``no-input`` with a reason (exit 3).
+- A unit whose work a later run does, once something it needs is installed, ends ``waiting`` with a reason (``Waiting``).
 - A gate refuses (``Refusal``, exit 2); it never warns and continues.
-- Exit code of a run: 1 if any unit errored, else 2 if any unit was refused, else 3 only when EVERY unit had no input,
-  else 0 (every unit done, skipped as valid, or recorded no-input).
+- Exit code of a run: 1 if any unit errored, else 2 if any unit was refused, else 3 only when EVERY unit had no input or
+  waits, else 0 (every unit done, skipped as valid, waiting, or recorded no-input).
 - ``--resume`` skips a unit only when its record says done AND its inputs, admitted nights, code and config are
   unchanged AND every output still passes its content test now (``resume_check``). There are no marker files.
 - Input identity: a FITS input is identified by its data digest (DATASUM) and processing cards (COADDOP, FLUXBAKE,
@@ -53,6 +54,11 @@ class RefusedUntouched(Refusal):
 
 class NoInput(Exception):
     """Nothing to do for this unit (explicit, recorded). Exit code 3. Never a done state."""
+
+
+class Waiting(Exception):
+    """The unit's work can be done later, once something it needs is installed (core/v_state.py: a Stokes V co-add of the night's
+    calibration). Status 'waiting': not done, not refused, not an error. Exit code 0 beside done units, else 3."""
 
 
 EXIT_DONE, EXIT_ERROR, EXIT_REFUSED, EXIT_NO_INPUT = 0, 1, 2, 3
@@ -616,8 +622,8 @@ def code_identity():
     this package - the GITTAG this process stamps (phase2_config.PIPELINE_GITTAG; its static fallback 'clv15' when `git
     rev-parse` fails) and its tree's own checkout - and each site LEGACY_CODE_ROOTS tree that exists (production modules run
     in place stamp GITTAG from their own tree). Causes: not a git checkout (an export, or a copy inside another repository),
-    or git refuses the tree for this user - 'detected dubious ownership' when user pipeline runs a tree owned by gh (git >=
-    2.35.2): a safe.directory entry in that user's git config, or the tree owned by that user. tags: {real path: tag} of
+    or git refuses the tree for this user - 'detected dubious ownership' when user pipeline runs a package tree owned by gh (git
+    >= 2.35.2; the legacy trees are named to git by core/env.trust_code_roots): use a checkout of that user. tags: {real path: tag} of
     each of these trees that names its commit (tree_tag; the trees resolved together, _tree_tags)."""
     import re
     from exopipe.common import phase2_config
@@ -893,6 +899,12 @@ class Run:
         print(f'REFUSED {name}: {u.reason}', flush=True)
         return True
 
+    def waits(self, name, why, **meta):
+        """Record the unit ``name`` as waiting (Waiting: ``why``); one of a cell refused upstream is recorded so instead."""
+        if not self.upstream_refused(name, **meta):
+            with self.unit(name, **meta):
+                raise Waiting(why)
+
     def unit(self, name, **meta):
         u = UnitRecord(self, name, meta)
         gate = getattr(self, 'space_gate', None)       # core/space.Gate (cli.main, writer steps)
@@ -953,9 +965,9 @@ class Run:
             return EXIT_REFUSED
         if not st:
             return EXIT_NO_INPUT
-        if all(s == 'no-input' for s in st):
+        if all(s in ('no-input', 'waiting') for s in st):
             return EXIT_NO_INPUT
-        if all(s in ('done', 'skipped-valid', 'no-input') for s in st):
+        if all(s in ('done', 'skipped-valid', 'no-input', 'waiting') for s in st):
             return EXIT_DONE
         return EXIT_ERROR
 
@@ -1165,6 +1177,8 @@ class UnitRecord:
             self.untouched = issubclass(etype, RefusedUntouched)
         elif issubclass(etype, NoInput):
             self.status, self.reason = 'no-input', str(exc)
+        elif issubclass(etype, Waiting):
+            self.status, self.reason, self.untouched = 'waiting', str(exc), True
         elif issubclass(etype, KeyboardInterrupt):
             self.status, self.reason = 'error', 'interrupted'
         else:
@@ -1176,7 +1190,7 @@ class UnitRecord:
             if etype is not None and not issubclass(etype, Exception):
                 return False        # KeyboardInterrupt / SystemExit keep propagating (the unit is error, no record left)
             raise
-        return etype is not None and issubclass(etype, (Refusal, NoInput))   # swallow gate outcomes, not errors
+        return etype is not None and issubclass(etype, (Refusal, NoInput, Waiting))   # swallow gate outcomes, not errors
 
     def to_dict(self):
         changed, files = {}, {}
@@ -1218,7 +1232,7 @@ class UnitRecord:
         exception propagates."""
         from exopipe.phase3.core.fitsio import fsync_path
         if self.untouched and self.run.done_record_stays(self.name):
-            print(f'[{self.name}] refused; its earlier done record stays '
+            print(f'[{self.name}] {self.status}; its earlier done record stays '
                   f'({record_path(self.run.out_root, self.run.step, self.name)})', flush=True)
             return
         try:

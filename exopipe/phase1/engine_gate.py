@@ -128,7 +128,7 @@ def find_images(folder, sb, refused, problems):
 
     hour, none = {}, set(OF_THE_RECIPE) - set(DEEP) if refused is None else set(refused)
     made = {f'{p}-{k}': p not in none for p in DEEP + SECOND_PASS + DIFFUSE for k in KINDS}
-    made[COMPACT_MODEL] = not none & set(DIFFUSE)
+    made[COMPACT_MODEL] = not none >= set(DIFFUSE)                                # made when any of them is: Robust 0 can be refused alone
     for name, is_made in list(made.items()) + [('V-Taper-Deep-image', True)]:
         where = f'{name[0]}/deep'
         got = named(where, f'{sb}-{re.escape(name)}-{STAMP}\\.fits')

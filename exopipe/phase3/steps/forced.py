@@ -32,8 +32,10 @@ Families and stages
 
 Unit of work / item kinds: deep catflux = the run directory (all its catalogues); deep panels = one page run; snapshot = one
 (Stokes, cadence) run NAME (units C_<stage>_<NAME>). Per hour (DESIGN 12.1, chain 'epoch'): --epochs <LST>_<date>
-  deep      catflux over the run's catalogues as `catalog --incremental` left them (every row re-measured on the frame of its
-            best detection; needs --run LABEL - the 'epoch' chain passes --run {deep_run}, runner.CHAIN_VARS);
+  deep      catflux on the delta catalogs of the added night (`catalog --tier deep --incremental` made them in the night's own
+            directory; its frames are the published search attempts', by the shared resolver; the all-nights catalogs are
+            not opened for writing); needs --run LABEL - the 'epoch' chain passes --run {deep_run}, runner.CHAIN_VARS;
+            lib/forced/tier_deep.night_catflux;
   snapshot  one run per Stokes and cadence (default I,V x 10s,1min) named forced_snapshot.EPOCH_NAME, built from that hour's
             rows of the evaluations - partial, not servable; a combination without an event ends no-input. Families W and N
             have no per-hour form (refused with --epochs).

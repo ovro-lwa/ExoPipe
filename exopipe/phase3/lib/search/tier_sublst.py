@@ -1112,6 +1112,13 @@ def preflight(args, run, cell, lst, band, stokes, date):
         if not gate('epoch.windows', bool(inc), f'{len(inc)} windows of {date}'):
             plan['noinput'] = f'no window of {date} in {tree}/subtracted (per-hour item {lst}_{date})'
             return plan
+        from exopipe.phase3.core import v_state as VS
+        if stokes == 'V' and VS.night_state(c.paths.SUBLST_ROOT, lst, date):     # its Stokes V waited: made after its Stokes I
+            left = [k for k in inc if not os.path.exists(os.path.join(tree, 'subtracted', f'{k}_V_sub_{band}.fits'))]
+            if not gate('epoch.stokes_v_made', not left, f'windows without a Stokes V residual: {left}'):
+                plan['refuse'] = (f'windows {left} of {date} have no Stokes V residual in {tree}: the night\'s Stokes V waited '
+                                  f'for a co-add and has not been made since (chain epoch-v)')
+                return plan
         if not gate('epoch.published_attempt', os.path.exists(prev_led), prev_led):
             plan['refuse'] = (f'per-hour mode appends to the published attempt of {cell} {stokes}; none at {pub} - run the '
                               f'full search of the cell first')
@@ -2845,11 +2852,24 @@ def attempt_dir(work_root, arm, cell, stokes, date):
     return f'{p}_p{os.getpid()}' if os.path.exists(p) else p
 
 
+def stokes_v_waits(lst, band, night):
+    """Why the Stokes V search of the night's windows waits in ``band`` (its note, core/v_state.py), or None."""
+    from exopipe.phase3.core import v_state as VS
+    d = VS.read_note(cfg().paths.SUBLST_ROOT, lst, night) or {}
+    if d.get('state') != VS.WAITING:
+        return None
+    why = d.get('reasons') or {}
+    return why.get(band) or why.get(f'{lst}_{band}') or next(iter(why.values()), f'{VS.CODE}: {VS.note_path("", lst, night)}')
+
+
 def run_unit(args, run, cell, lst, band, stokes, date, stages, work_root):
     s = cfg().search_sublst
     arm = _arm(args)
     unit = _unit_name(arm, cell, stokes, date)
     replay = getattr(args, 'replay_attempt', None)
+    wait = stokes_v_waits(lst, band, date) if stokes == 'V' and date else None
+    if wait:                              # before any gate or lease: nothing of the published cell is read or written
+        return run.waits(unit, wait, tier=TIER, cell=cell, stokes=stokes, arm=arm, date=date)
 
     def planned():
         plan = preflight(args, run, cell, lst, band, stokes, date)

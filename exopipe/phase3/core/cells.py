@@ -9,6 +9,7 @@ Item specs (``--cells``, ``--lsts``, ``--nights``, ...): comma-separated tokens,
 - ``@FILE``: one item per line (``#`` comments and blank lines ignored; the first comma-separated field is the item);
 - ``RECORD:STATUS:STEP[@OUT]``: the units of STEP whose record status is STATUS under OUT (e.g. ``record:refused:search``)
 - ``JOB:STATUS``: items of an `exopipe3 run` job with that status (``failed:20261013T0100_search``).
+- ``waiting:<LST>``: the hours of an LST whose waiting Stokes V can run now (lib/masters/v_waiting.py; ``waiting:04h``).
 """
 import fnmatch
 import glob
@@ -104,6 +105,9 @@ def expand(spec, universe=None, kind='item'):
             out.extend(_read_list(tok[1:]))
         elif tok.startswith('record:'):
             out.extend(_record_query(tok))
+        elif tok.startswith('waiting:'):
+            from exopipe.phase3.lib.masters import v_waiting
+            out.extend(v_waiting.ready_items(parse_lst(tok[len('waiting:'):])))
         elif re.match(r'^[A-Za-z0-9_.-]+:(failed|refused|done|queued|running|no-input|error|held)$', tok):
             out.extend(_job_query(tok))
         elif any(c in tok for c in '*?['):

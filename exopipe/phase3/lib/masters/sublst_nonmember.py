@@ -90,6 +90,7 @@ import re
 
 from exopipe.common import xy_curve
 from exopipe.phase3.core import record
+from exopipe.phase3.core import v_state as VS
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.masters import tier_sublst as TS
 
@@ -110,6 +111,9 @@ MEMBER_NO_INPUT = ("its 10-minute products are the batch chain 'sublst-lst''s, s
 # =====================================================================================================================
 # names
 # =====================================================================================================================
+
+V_PART = '_V'       # ends the name of the unit of a night's Stokes V alone: it waits, or came after its Stokes I (v_night)
+
 
 def unit_name(lst, night, sb):
     return f'nonmember_{lst}_{night}_{sb}'
@@ -345,7 +349,7 @@ def night_owed(run, opts, lst, night):
     that owe the night an arm-A residual. Empty when the plan holds no job of the night (a job of another night's cell
     does not count). Raises Refusal (N-2) when this root holds no usable plan of the night. The ONE reading of "the
     subbands of the night's plan" for the stages after this one (the wideband stage's arm-A gate, the tree entry's
-    choice of bands)."""
+    choice of bands). A night whose Stokes V waits (v_night) owes none for it."""
     jobs, _files, _how = night_plan(run, opts, lst, night)
     cell = f'{lst}_{night}'
     owed = {}
@@ -353,7 +357,50 @@ def night_owed(run, opts, lst, night):
         if c == cell:
             owed.setdefault(sb, [])
             owed[sb] += [S for S in st if S not in owed[sb]]
+    if owed and VS.night_state(run.out_root, lst, night) == VS.WAITING:
+        owed = {sb: [S for S in st if S != 'V'] for sb, st in owed.items()}
     return owed
+
+
+def v_night(root, lst, night, jobs):
+    """(state, {subband or one-hour cell: why it waits}): whether the night's 10-minute Stokes V waits for window Masters of its
+    own calibration (core/v_state.py). ONE answer for the night, since a band averages several subbands and the deep-omission rule
+    asks the one-hour search of the same night: 'waiting' while the V stacks of any subband have another state than the installed
+    window Masters, or the one-hour Stokes V of any cell of the LST waits; 'released' for a night that waited and no longer does;
+    None for a night that never waited. A state that cannot be read, or stacks of another calibration than the night's
+    one-hour V image, REFUSE."""
+    from exopipe.phase3.lib.masters import admit as A, admit_stages as AS
+    cell = f'{lst}_{night}'
+    owed = sorted({sb for c, sb, st, _cr in jobs or [] if c == cell and 'V' in st})
+    old = VS.night_state(root, lst, night)
+    if not owed:
+        return old, {}
+    if any(_earlier(root, lst, cell, sb, ['V']) for sb in owed):
+        return old and VS.RELEASED, {}                                       # its V residuals are made
+    why, hour = {}, {}
+    for p in sorted(glob.glob(os.path.join(TS.cfg().paths.COADD_SB_ROOT, f'{lst}_*', 'coadd_final', A.ADMISSIONS))):
+        cd = os.path.dirname(os.path.dirname(p))
+        hour.update({os.path.basename(cd): r['v_image'] for r in A._rows(p) if r.get('date') == night and r.get('v_image')})
+        row = AS.v_waiting(cd).get(night)
+        if row:
+            why[os.path.basename(cd)] = row['v_products']
+    for sb in owed:
+        stacks = {w: VS.of_file(w) for w in sorted(glob.glob(os.path.join(TS.stack_products(root, lst, cell, sb, 'V')['dir'],
+                                                                          f'sublst_{cell}_{sb}_V_w[0-9].fits')))}
+        if not stacks:
+            continue
+        mine = VS.of_all(stacks, f'the 10-minute V stacks of {cell} {sb}')
+        for w in stacks:
+            mp, _wp = master_products(root, lst, sb, 'V', int(w[:-5].rsplit('_w', 1)[1]))
+            if os.path.isfile(mp) and VS.of_file(mp) != mine:                # no Master: N-6 / N-7 decide
+                why[sb] = VS.reason(lst, sb, night, mine, VS.of_file(mp), 'the window Master ' + mp)
+        img = hour.get(f'{lst}_{sb}')
+        if img and os.path.isfile(img):
+            b = VS.of_file(img)
+            if mine[:2] != b[:2]:                   # (the leakage map may be taken out of the one-hour images only)
+                raise Refusal(f'{VS.GATE}: {cell} {sb}: the 10-minute V stacks have {VS.text(mine)}, the one-hour V image {img} '
+                              f'has {VS.text(b)}: one night has one calibration')
+    return (VS.WAITING if why else old and VS.RELEASED), why
 
 
 def _completion(log, cell, sb, S):
@@ -474,11 +521,15 @@ def flux_scale(header):
 # =====================================================================================================================
 
 def phase2_curve(lst, sb, night):
-    """The X-Y calibration named by the night's one-hour Stokes V image of Phase 2; None without such an image."""
+    """The X-Y calibration named by the night's one-hour Stokes V image of Phase 2; None without such an image, or one whose header
+    cannot be read (the one-hour tier refuses its Stokes V: admit_stages.v_status)."""
     from exopipe.phase3.core import inputs as I
     sci = I.latest_science_dir(lst, night)
     p = I.stokes_v_image(sci, sb[:-3]) if sci else None
-    return xy_curve.of_file(p) if p else None
+    try:
+        return xy_curve.of_file(p) if p else None
+    except OSError:
+        return None
 
 
 def assess(run, root, lst, cell, sb, stokes, how, ex):
@@ -486,6 +537,7 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
     'items': [{'S', 'k', 'stack', 'master', 'weights', 'resid', 'n_weighted', 'refuse', 'gate'}] one per window stack of the
     night (refuse/gate set for an item refusal, N-7), 'inputs': [path], 'notes': [str]}. ``ex``: the core Exclusions."""
     from astropy.io import fits
+    from exopipe.phase3.lib.masters import loo_link
     night = cell.split('_', 1)[1]
     out = {'refuse': None, 'items': [], 'inputs': [], 'notes': []}
     problems, windows, inputs, notes = stack_state(run, root, lst, cell, sb, stokes, how)
@@ -496,7 +548,7 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                          + f' - run `{STACK_STAGE} --epochs {cell}` first (with --fresh --supersede TAG over earlier '
                            f'products); no residual is written from a partial stack')
         return out
-    member, bad_master, bad_scale, bad_time, bad_curve = [], [], [], [], []
+    member, bad_master, bad_scale, bad_time, bad_curve, bad_state = [], [], [], [], [], []
     p2 = phase2_curve(lst, sb, night) if 'V' in windows else None
     for S in sorted(windows):
         mdir = os.path.join(root, f'{lst}_masters', sb, S)
@@ -551,6 +603,10 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
             except RuntimeError as e:                         # FLUXBAKE without FLUXCORR (flux_correction.pixel_factor)
                 bad_scale.append(f'w{k} Stokes {S}: {e}')
                 continue
+            mix = loo_link.scale_mix(mp, mh, [(w, sh)])       # the same number may belong to two versions
+            if mix:
+                bad_scale.append(f'w{k} Stokes {S}: {mix}')
+                continue
             if fs != fm:
                 bad_scale.append(f'w{k} Stokes {S}: stack (baked, pixel factor) {fs} != Master {fm}')
                 continue
@@ -563,6 +619,15 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
             except Refusal as e:
                 bad_time.append(f'{os.path.basename(w)}: {e}')
                 continue
+            if S == 'V':                                      # one V calibration on both sides (a night that waits: v_night)
+                try:
+                    mine, theirs = VS.of_cards(sh, w), VS.of_cards(mh, mp)
+                except Refusal as e:
+                    bad_state.append(str(e))
+                    continue
+                if mine != theirs:
+                    bad_state.append(VS.reason(lst, sb, night, mine, theirs, 'the window Master ' + mp))
+                    continue
             item['n_weighted'] = sum(1 for _n, x in rows if x > 0)
     if member:
         out['refuse'] = (f'N-5: {cell} {sb}: the night IS a member of the installed window Master(s) - ' + ', '.join(member[:12])
@@ -582,6 +647,8 @@ def assess(run, root, lst, cell, sb, stokes, how, ex):
                          + '; '.join(bad_curve[:4]))
     elif bad_time:
         out['refuse'] = '; '.join(bad_time[:4])
+    elif bad_state:
+        out['refuse'] = f'{VS.GATE}: {cell} {sb}: ' + '; '.join(bad_state[:4])
     return out
 
 
@@ -634,9 +701,11 @@ def stand_gates(run, root, lst, cell, sb, stokes, how, plan_files):
     return None, _inputs(a, plan_files)
 
 
-def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how):
+def _unit(run, opts, root, lst, cell, sb, stokes, plan_files, how, part='', waits=None):
     night = cell.split('_', 1)[1]
-    name = unit_name(lst, night, sb)
+    name = unit_name(lst, night, sb) + part
+    if waits:                                                       # the night's Stokes V: recorded as waiting, nothing read
+        return run.waits(name, waits, lst=lst, cell=cell, subband=sb, stokes=list(stokes), stage=STAGE)
     if opts.resume and not opts.fresh:
         # --resume: the unit's inputs are what an assessment NOW names (a new window stack, a Master installed since, a
         # changed exclusion list all change the set or a fingerprint); a unit that would refuse now is never skipped
@@ -746,6 +815,7 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                             raise NoInput(member_why(lst, night, sb, m))
                     continue
                 jobs, files, plan_how = night_plan(run, opts, lst, night, planned_now)
+                v_now, v_why = v_night(root, lst, night, jobs) if 'V' in sel.stokes else (None, {})
             except Refusal as e:
                 if run.dry_run:
                     TS.say(f'[sublst {STAGE} {key}] WOULD REFUSE: {e}')
@@ -761,7 +831,9 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                 continue
             units = [(c, sb, [S for S in st if S in sel.stokes]) for c, sb, st, _cr in jobs
                      if c == cell and sb in sel.subbands and sel.scope_ok(c, sb)]
-            units = [x for x in units if x[2]]
+            units = [(c, sb, st, '') for c, sb, st in units if st]
+            if v_now:                          # its Stokes V has units of its own: they wait, or follow the Stokes I made earlier
+                units = [(c, sb, [S], V_PART if S == 'V' else '') for c, sb, st, _p in units for S in st]
             if not units:
                 if run.dry_run:
                     TS.say(f'[sublst {STAGE} {key}] NO-INPUT: no job of the night\'s plan in this selection ({plan_how})')
@@ -774,7 +846,10 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
             if run.dry_run:
                 TS.say(f'[sublst {STAGE} {key}] {len(units)} unit(s) (plan: {plan_how}; stack evidence: {how}); installed '
                        f'window Masters under {os.path.join(root, lst + "_masters")}')
-                for c, sb, st in units:
+                for c, sb, st, part in units:
+                    if part and v_now == VS.WAITING:
+                        TS.say(f'    {unit_name(lst, night, sb)}{part}: WOULD WAIT: {v_why.get(sb) or next(iter(v_why.values()))}')
+                        continue
                     try:
                         ex, why = _exclusion_gate(lst, sb, night)
                         member = None if why else master_member(root, lst, sb, night)     # N-1 checked just above
@@ -785,13 +860,13 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                         why = why or a['refuse']
                         old = _earlier(root, lst, c, sb, st)
                         if (not why and old and opts.resume and not opts.fresh
-                                and run.resume_check(unit_name(lst, night, sb), inputs=_inputs(a, files),
+                                and run.resume_check(unit_name(lst, night, sb) + part, inputs=_inputs(a, files),
                                                      admitted=[f'{night}/{sb}'])[0]):
                             TS.say(f'    {unit_name(lst, night, sb)}: valid by its record, WOULD BE SKIPPED (--resume)')
                             continue                         # what the real run does (tier_sublst.resume_skip)
                         try:                                 # what the real run does (tier_sublst.perhour_stand)
                             stands = bool(not why and old and TS.perhour_done(
-                                run, opts, unit_name(lst, night, sb), old, [f'{night}/{sb}'],
+                                run, opts, unit_name(lst, night, sb) + part, old, [f'{night}/{sb}'],
                                 lambda: stand_gates(run, root, lst, c, sb, st, how, files)))
                         except Exception:                    # noqa: BLE001 - a failed read: the real run runs the unit too
                             stands = False
@@ -810,8 +885,12 @@ def stage_nonmember(run, opts, sel, root, planned_now=False):
                         TS.say(f'    {unit_name(lst, night, sb)} Stokes {",".join(st)}: {len(a["items"]) - n_ref} residual(s) '
                                f'to write' + (f', {n_ref} window(s) WOULD BE REFUSED (no installed Master)' if n_ref else ''))
                 continue
-            TS.pool_map(lambda x: _unit(run, opts, root, lst, x[0], x[1], x[2], files, how), units,
-                        opts.workers or TS._sec().PARALLEL[STAGE], run, lambda x: unit_name(lst, night, x[1]))
+            if v_now:
+                VS.write_note(root, lst, night, v_now, run.run_id, v_why or None, keep=[os.path.join(root, lst, cell)])
+            waits = {sb: v_why.get(sb) or next(iter(v_why.values())) for _c, sb, _st, part in units
+                     if part and v_now == VS.WAITING}
+            TS.pool_map(lambda x: _unit(run, opts, root, lst, x[0], x[1], x[2], files, how, x[3], waits.get(x[1]) if x[3] else None),
+                        units, opts.workers or TS._sec().PARALLEL[STAGE], run, lambda x: unit_name(lst, night, x[1]) + x[3])
     return bad
 
 

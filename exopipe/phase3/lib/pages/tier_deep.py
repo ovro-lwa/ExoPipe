@@ -82,7 +82,6 @@ def context(args, run):
         raise common.Refusal('pages.PANEL_DIR_LAYOUT per-set needs pages.DEEP_MERGE keyed (M14 items 1 and 2 go together)')
     c.shards = args.shards or C.DEEP_PAGE_SHARDS
     c.full = bool(args.full) or not C.PAGE_FINGERPRINT_SKIP
-    c.epochs = common.epochs_of(args)
     c.cells = None
     if getattr(args, 'cells', None):
         from exopipe.phase3.core import cells as _cells
@@ -161,7 +160,7 @@ def sample_paths():
 
 
 def build_resume(c, run_, K):
-    """(ok, why): may the build unit of set K be kept under --resume / --epochs? common.resume_skip (record done; recorded
+    """(ok, why): may the build unit of set K be kept under --resume? common.resume_skip (record done; recorded
     inputs, step code, in-place code, config unchanged; outputs pass now) AND what the record's file list cannot show:
     the same build environment (build_env_key: a new --deep-parent-dir or roots map re-renders, as every production pass
     does) and a FULL render on both sides (a --cells / --only-pages record never stands for the set; --full never resumes)."""
@@ -191,7 +190,7 @@ def shared_resume_guard(c, run_):
     build_i14 deletes each same-(LST, night, band) panel older than P3S3_PASS_T0 (build_i14:978-987), so ONE pass start must
     cover every set that is rendered: a set kept by --resume while another is rebuilt would lose its shadowed panels and,
     when the rebuilt set comes EARLIER in the build order, the server would show the rebuilt set's panel where a full
-    production pass shows the later set's (classify_transients.py:595-616, newest wins). So under --resume / --epochs the
+    production pass shows the later set's (classify_transients.py:595-616, newest wins). So under --resume the
     build units are kept all together or not at all: when any set would render, every selected set is rebuilt
     (unchanged pages are kept by build_i14's fingerprint skip and touched, as every production pass does)."""
     c.build_resume, c.resume_withheld = None, ''
@@ -452,10 +451,6 @@ def stage_build(c, run, done, K):
         queue = os.path.join(c.U, 'judgements', (C.QUEUE_NAMES['fork'] if is_fork else C.QUEUE_NAMES['singles']).format(K=K))
         if sel is None:
             u.plan(queue, 'review_queue')
-        if c.epochs:
-            ep = plan.epoch_panels([f'{l}_{d}' for l, d in c.epochs])
-            u.meta['epoch_panels'] = len(ep)
-            u.meta['epoch_new_pages'] = len({v[0] for p, v in ep.items() if not os.path.isdir(os.path.dirname(p))})
         if c.full:
             n = 0
             for png, (pid, lst, date, band, _cid) in plan.panels.items():
@@ -605,7 +600,7 @@ def stage_merge(c, run, done):
                 prov[K] = common.prerequisite(run, done, unit_name(c, 'build', K))
         u.meta['build_provenance'] = prov
         merged = merge.run(u, c.U, TIER, c.roots, log=os.path.join(c.U, 'pages_merge.log'))
-        merge.add_outputs(u, merged)
+        merge.add_outputs(u, merged, getattr(c, 'page_roots', None))
         u.meta['merge_line'] = merged['tail']
         done[name] = 'done'
 
@@ -639,12 +634,13 @@ def stage_strat(c, run, done, stokes_list, per, seed):
 # ---------------------------------------------------------------------------------------------------------------------
 
 def run(args, run_):
+    if getattr(args, 'epochs', None):          # an added night: its pages beside the all-nights pages, never over them
+        from exopipe.phase3.lib.pages import overlay_deep
+        return overlay_deep.run(args, run_)
     c = context(args, run_)
     if args.dry_run:
         return dry_run(c, args, run_)
     C, D = common.CFG().pages, common.CFG().pages_deep
-    if c.epochs and C.EPOCH_IMPLIES_RESUME:
-        run_.resume = True
     done = {}
     os.makedirs(c.U, exist_ok=True)
     with common.Lease(run_.out_root, c.U, C.LEASE_WAIT_S):
@@ -696,9 +692,6 @@ def dry_run(c, args, run_):
         + (f'  (overridden: {sorted(common.overridden(c.roots))})' if common.overridden(c.roots) else ''))
     say(f'  stages {",".join(c.stages)}; sets {",".join(c.sets)}; {c.shards} shards per set; layout {c.layout}; merge '
         f'{C.DEEP_MERGE}; fingerprint skip {"OFF (full render)" if c.full else "on (incremental)"}; P3S3_PASS_T0 {c.t0}')
-    if c.epochs:
-        say(f'  per-hour epochs {", ".join(f"{l}_{d}" for l, d in c.epochs)} (units unchanged are kept: '
-            f'pages.EPOCH_IMPLIES_RESUME {C.EPOCH_IMPLIES_RESUME})')
     for st in c.stages:
         say(f'  stage {st}')
         if st == 'stagein':
@@ -747,14 +740,10 @@ def dry_run(c, args, run_):
                 pl = pf if sel is None else panels.Plan(R, K, C.PAGE_SORT_KEY, c.layout, only=sel)
                 have = sum(1 for p in pl.panels if os.path.exists(p))
                 rec = _rec_status(run_, unit_name(c, 'input', K))
-                extra = ''
-                if c.epochs:
-                    ep = pl.epoch_panels([f'{l}_{d}' for l, d in c.epochs])
-                    extra = f'; {len(ep)} panels in the epochs ({sum(1 for p in ep if not os.path.exists(p))} not on disk)'
                 say(f'    {K}: {len(pl.rows)} rows, {len(pl.pages)} pages, {len(pl.panels)} planned panels '
                     f'({have} on disk) under candidates/{pl.subdir}/; {len(pl.index)} index files; queue '
                     f'{"(none: partial)" if sel is not None else (C.QUEUE_NAMES["fork"] if K in C.FORK_SETS else C.QUEUE_NAMES["singles"]).format(K=K)}'
-                    f'; P2 input record: {rec}{extra}')
+                    f'; P2 input record: {rec}')
             say(f'    command per shard: build_i14_pages_std7.py source_catalogs/pages_input_<K>.csv {c.U} <shard> {c.shards}')
         elif st == 'stale':
             t0s = {K: (_rec(run_, unit_name(c, 'build', K)).get('meta') or {}).get('pass_t0') for K in C.PAGE_SETS[TIER]

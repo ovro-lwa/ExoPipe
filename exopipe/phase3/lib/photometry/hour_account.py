@@ -9,12 +9,13 @@ Until 2026-12-22 the per-hour run named a cell only when it had a frame or when 
   NIGHT-REFUSED  a verdict on this night: data_decisions.csv, a refusal ledger of the deep search, M-NOISE, or an
                  admission reason of the measuring engine
   NO-FRAME       the deep search's own unit record says there was no input for it
+  WAITING        the deep search's own unit record says it waits for a Stokes V co-add of the night's calibration (V-WAIT)
   CELL-REFUSED   a step refused the cell: an earlier step of the chain item, the deep search, the deep co-add's
                  admission, or this step's own gates (F-PARENTS, F-PB)
   MISSING        anything else: nothing on record explains why it was not measured
 Every state but MISSING quotes its evidence (column evidence) and names the file it is from (column source).
 
-The first three are complete outcomes: the deep search, too, ends `done` for a night a gate refused and `no-input` for one
+The first four are complete outcomes: the deep search, too, ends `done` for a night a gate refused and `no-input` for one
 it had nothing to search in. A cell with a CELL-REFUSED or MISSING row becomes a refused unit `hour.<cell>` that names its
 cell, so the step ends exit 2 and the chain records it as `cells-refused` (core/runner.cell_refusals), the state it gives
 the deep search when that refuses a cell: the item goes on with its other cells, and never ends `done`. An hour without a
@@ -28,14 +29,14 @@ import os
 import re
 import zlib
 
-from exopipe.phase3.core import record
+from exopipe.phase3.core import record, v_state
 from exopipe.phase3.core.record import NoInput, Refusal
 from exopipe.phase3.lib.photometry import steps_common as K
 
 FILE = 'hour_account.csv'
 COLUMNS = ('lst', 'band', 'date', 'stokes', 'state', 'n_targets', 'n_controls', 'gate', 'evidence', 'source')
-MEASURED, NIGHT_REFUSED, NO_FRAME, CELL_REFUSED, MISSING = ('MEASURED', 'NIGHT-REFUSED', 'NO-FRAME', 'CELL-REFUSED',
-                                                            'MISSING')
+MEASURED, NIGHT_REFUSED, NO_FRAME, WAITING, CELL_REFUSED, MISSING = ('MEASURED', 'NIGHT-REFUSED', 'NO-FRAME', 'WAITING',
+                                                                     'CELL-REFUSED', 'MISSING')
 INCOMPLETE = (CELL_REFUSED, MISSING)        # the states that keep the step from ending `done`
 SHARD_FILES = ('forced_%03d.csv.gz', 'blank_%03d.csv', 'frames_%03d.csv')
 
@@ -189,6 +190,8 @@ class Facts(object):
                 return CELL_REFUSED, 'F-UPSTREAM', said, p
             if st == 'no-input':
                 return NO_FRAME, 'search', said, p
+            if st == v_state.WAITING:
+                return WAITING, v_state.CODE, said, p
             if st == 'done':
                 a = self.atts.get((cell, S))
                 q, row = ledger_verdict(a['dir'], self.label, cell, S, date) if a else (None, None)

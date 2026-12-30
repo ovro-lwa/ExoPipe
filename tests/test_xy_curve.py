@@ -119,12 +119,12 @@ def test_an_unreadable_image_is_refused(cell):
 def test_an_admitted_night_has_stokes_v_when_the_co_add_is_of_its_calibration(cell, master, admitted):
     sd, cd = cell
     image(os.path.join(cd, 'coadd_final', 'V_deep_Taper_R0_23MHz.fits'), master)
-    curve = I.v_master_curve(cd, '23MHz')
     with IR.read_only():
-        got = {d: AS.v_status(co, sd[d], '23', curve) for d in sd}
+        got = {d: AS.v_status(co, sd[d], '23') for d in sd}
     other = ({OLD_NIGHT, NEW_NIGHT} - {admitted}).pop()
-    assert got[admitted] == (os.path.join(sd[admitted], V), 'admitted')
-    assert got[other][0] is None and got[other][1].startswith('refused (B-03 same-state): V made with X-Y calibration')
+    assert got == {d: (os.path.join(sd[d], V), 'admitted') for d in sd}
+    waits = {d: AS.v_wait(got[d][0], os.path.join(cd, 'coadd_final', 'V_deep_Taper_R0_23MHz.fits'), '05h_23MHz', d) for d in sd}
+    assert waits[admitted] is None and waits[other].startswith('waiting (V-WAIT: ')          # core/v_state.py
     assert I.v_master_curve(cd, 'Blue') is None and not IR.read_refusals(cd)
     assert takes(sd) == [OLD_NIGHT]                                            # afterwards a build's own rule holds again
 
@@ -132,11 +132,13 @@ def test_an_admitted_night_has_stokes_v_when_the_co_add_is_of_its_calibration(ce
 @pytest.mark.parametrize('curve, card', [(None, None), ('fixed', None), (NEW, NEW)])
 def test_the_co_add_names_the_calibration_and_not_its_template_night(tmp_path, curve, card):
     ims = [image(str(tmp_path / f'{k}.fits'), value=k, BMAJ=0.2, BMIN=0.2, BPA=0.0) for k in (1, 2, 3)]
-    template = fits.Header({XY.CARD: 'of-the-template', 'LEAKCOR': True, 'VANTOUT': '1,22', 'BUNIT': 'Jy/beam'})
+    template = fits.Header({XY.CARD: 'of-the-template', 'LEAKCOR': True, 'VANTOUT': '1,22', 'BUNIT': 'Jy/beam',
+                            'LEAKVER': 'night-v5', 'LEAKC': -0.004, 'LEAKCERR': 0.0002, 'LEAKN': 2000})
     out = str(tmp_path / 'master.fits')
     co.coadd_inverse_variance(ims, [1, 1, 1], out, template, **({} if curve is None else {'curve': curve}))
     h = fits.getheader(out)
     assert (h.get(XY.CARD), h.get('LEAKCOR'), h.get('VANTOUT'), h['BUNIT']) == (card, None, None, 'Jy/beam')
+    assert not set(XY.LEAK_CARDS) & set(h) and h['LEAKVER'] == 'night-v5'
     assert template[XY.CARD] == 'of-the-template'
 
 
@@ -159,7 +161,7 @@ def test_ten_minute_stokes_v_is_subtracted_within_one_calibration(of_stack, of_m
         u = NMT.unit(run, sb)
         assert u.status == 'done', u.reason
         assert t.residuals() == sorted(t.resid(sb, S, k) for S in ('I' if left else 'IV') for k in t.windows)
-        assert [r['gate'] for r in u.refused_items] == [NM.OTHER_CURVE] * (2 if left else 0), u.refused_items
+        assert not u.refused_items and [x.status for x in run.units if x.name == u.name + '_V'] == (['waiting'] if left else [])
         a = NM.assess(run, t.root, NMT.LST, NMT.CELL, sb, ('I', 'V'), NM.stack_evidence_kind(), NM._exclusion_gate(NMT.LST, sb, NMT.NEW)[0])
         assert set(NR.windows_to_align(a)[2].items()) == ({(('V', k), 'other-curve') for k in t.windows} if left else set())
 

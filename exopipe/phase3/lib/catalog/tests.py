@@ -967,7 +967,7 @@ def identity_columns(path, **ctx):
     (identity_n >= 1); and every row's identity_id equals the single-linkage grouping recomputed over the run's tier survivors (union rows by (source_id, band), as written)."""
     cols, rows = _rows(path)
     miss = [c for c in IDENTITY_COLS if c not in cols]
-    if miss:
+    if miss and rows:                        # the writeback leaves a table without a row as the build made it
         return False, len(rows), f'missing identity columns {miss}'
     msgs = []
     for r in rows:

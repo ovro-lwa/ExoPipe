@@ -64,7 +64,7 @@ A row removed so leaves its 'unbacked' finding too (production's backing test co
 finding stays one and refuses: direction (b) (a lifted exclusion among them), 'record', the size / axis rule's and
 production's fixed steps (the adopted nights' search applied the rule itself), 'frame', 'unbacked', 'unpublished',
 and any finding on an appended night or of an attempt searched under 'once-in-search'.
-The Sun limits (rules 'sun limits' and 'sun limits (part of the hour)'; Gregg 2026-12-27: results already found in twilight go,
+The Sun limits (rules 'sun limits' and 'sun limits (part of the image)'; Gregg 2026-12-27: results already found in twilight go,
 R-GREGG-20261227-MINUS-12-MINUS-18-ALSO-REMOVES-RESULTS-ALREADY-FOUND-IN-TWILIGHT): a searched frame outside them is no
 finding, on any night and of any attempt - its catalog rows are REMOVED the same way, and nothing is searched again for it.
 The Stokes V size limits judged again (rule 'size', the last of JUDGE_AGAIN_ORDER; Gregg 2026-12-25, answer 6:
@@ -276,7 +276,8 @@ def served_state(served, cand_ids):
     """{cand_id: the SERVED_COLS values but served_run} of ``cand_ids`` in the served run directory ``served``
     (SERVED_COLS' comment). REFUSES a served run without master_catalog.csv, master_catalog_removed.csv or
     selected_all.csv, without a <band>_source_members.csv in a required SERVED_SOURCE_DIRS directory, or with a members
-    file whose survivors file is missing; an optional directory absent is no source of it."""
+    file whose survivors file is missing - but for a band of which the view of one Stokes serves no source: that view
+    then holds no survivors file (lib/serve/views.deep_stokes_view), and the union's file has no row of the Stokes. An optional directory absent is no source of it."""
     import glob
     want = set(cand_ids)
     for name in ('master_catalog.csv', 'master_catalog_removed.csv', 'selected_all.csv'):
@@ -302,10 +303,14 @@ def served_state(served, cand_ids):
         for m in members:
             band = os.path.basename(m)[:-len('_source_members.csv')]
             sp = os.path.join(served, sub, f'{band}_sources_survivors.csv')
-            if not os.path.isfile(sp):
-                raise Refused(f'served state: {m} has no survivors file {sp}')
+            y = dict(source_id=[], identity_id=[])
+            if os.path.isfile(sp):
+                y = _column(sp, ['source_id', 'identity_id'])
+            else:
+                union = os.path.join(served, 'source_catalogs', f'{band}_sources_survivors.csv')
+                if not required or not os.path.isfile(union) or cat in _column(union, ['stokes'])['stokes']:
+                    raise Refused(f'served state: {m} has no survivors file {sp}')
             x = _column(m, ['source_id', 'cand_id'])
-            y = _column(sp, ['source_id', 'identity_id'])
             ident = dict(zip(y['source_id'], y['identity_id']))
             for sid, c in zip(x['source_id'], x['cand_id']):
                 if c in want:
@@ -345,14 +350,16 @@ def served_mismatch(report, served):
 def served_run(U, label, cfg=None):
     """(the served run directory, None) or (None, why) of the deep run a chain at ``U`` writes: the version the deep
     run's pointer paths.TRANSIENTS_ROOT/Run_<label> names (versions.served) when U is that pointer's work directory (the
-    pass writes the work directory, its served version stays sealed; the chain reads it under versions.hold); None
+    pass writes the work directory, its served version stays sealed; the chain reads it under versions.hold) or the
+    directory of a night appended to it (<work directory>/_nights/<LST>/<date>: `catalog --tier deep --incremental`); None
     otherwise - a run written in place (its served state is the run the pass rewrites) or any other directory (a
     scratch pass)."""
     from exopipe.phase3.lib.serve import versions as V
     cfg = cfg or CFG
     P = os.path.join(cfg.paths.TRANSIENTS_ROOT, f'Run_{label}')
     if V.is_pointer(P):
-        if os.path.realpath(V.work_path(P)) == os.path.realpath(U):
+        W, real = os.path.realpath(V.work_path(P)), os.path.realpath(U)
+        if real == W or os.path.dirname(os.path.dirname(real)) == os.path.join(W, '_nights'):
             return V.served(P).run, None
         return None, f'{U} is not the work directory {V.work_path(P)} of the served run {P}'
     if os.path.lexists(P) and os.path.realpath(P) == os.path.realpath(U):
@@ -624,7 +631,7 @@ def _final_reason(rule, words, pos, band, track):
 # the first one's words; its backing test comes after them all (a row a rule removes never reaches it)
 # ('size', last: the Stokes V size limits, no rule of production's - judged on the rows every other rule keeps; the two cases of
 # the Sun limits stand with the daytime gate, whose function finds them)
-JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', sun_limits.RULE, sun_limits.RULE_HOUR, 'jupiter-track',
+JUDGE_AGAIN_ORDER = ('duplicate', 'excluded', 'elevation', 'daytime', sun_limits.RULE, sun_limits.RULE_PART, 'jupiter-track',
                      'table', 'noise', 'row-line', 'size')
 
 
@@ -1152,13 +1159,14 @@ def pulsars(U, manifest, label, catalog_dir=None, out=print, evidence=None, nigh
 # ---------------------------------------------------------------------------------------------------------------------
 
 def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_record=None, pulsar_removed=None,
-          left_out=None, served=None, served_why='no served run given'):
+          left_out=None, served=None, served_why='no served run given', night=None):
     """The check (module docstring). Returns its counts; REFUSES (exit 2) on any finding. ``pulsar_record`` /
     ``pulsar_removed``: the pulsar stage's recorded copies (the chain passes them; default <catalog dir>/PULSAR_*).
     ``left_out``: a night pass's LEFT_OUT_ATTEMPTS (read_left_out) - every published attempt of the hour is judged,
     viewed or left out: a left-out attempt's refusal rows of the night as a viewed attempt's (judge_refusals; its rules
     record as every attempt's). ``served``: the served run directory whose state JUDGE_AGAIN_REPORT gives each removal
-    (with_served; the chain's served_run), or None with ``served_why``."""
+    (with_served; the chain's served_run), or None with ``served_why``. ``night``: the date of a night pass, whose frame beam
+    tables hold that night's frames alone (the grouping refuses a frame that the frozen pass's tables hold)."""
     D = _deps()
     G, PCT, excluded = D['G'], D['PCT'], D['excluded']
     c, sd = CFG.catalog_conform, CFG.search_detect
@@ -1529,7 +1537,7 @@ def check(U, manifest, label, merged=None, catalog_dir=None, out=print, pulsar_r
                                              lambda led, pos: restored_row(cols, led, dict(led, ra=pos[0], dec=pos[1]), MT.TAG))
     fkeys |= {(r['stokes'], r['lst'], r['band'], r['date']) for r in back}
     RR.frame_times(U, fkeys)
-    BR, BM = RR.frame_beam_ratios(U), RR.frame_bmaj(U)
+    BR, BM = RR.frame_beam_ratios(U, night), RR.frame_bmaj(U, night)
     kept, second, judged = [], [], []
     for i, r in enumerate(raw):
         if i in removal:                        # the judge-again's: production's words for its first rule in its order
@@ -1643,13 +1651,14 @@ def served_arg(sv):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     opt = [a for a in argv if a.startswith('--left-out=')]
-    argv = [a for a in argv if not a.startswith('--left-out=')]
-    if not ((len(argv) in (4, 6) and argv[0] == 'pulsars' and not opt)
-            or (len(argv) in (5, 7, 8) and argv[0] == 'check' and len(opt) <= 1)):
+    of = [a[len('--night='):] for a in argv if a.startswith('--night=')]
+    argv = [a for a in argv if not a.startswith(('--left-out=', '--night='))]
+    if not ((len(argv) in (4, 6) and argv[0] == 'pulsars' and not opt + of)
+            or (len(argv) in (5, 7, 8) and argv[0] == 'check' and len(opt) <= 1 and len(of) <= 1)):
         raise SystemExit('usage: conform_check pulsars <run dir> <merged attempts> <label> [<frozen evidence> <night>] | '
                          'check <run dir> <merged attempts> <label> <merged catalogue> [<pulsar record> '
                          '<pulsar removed> [<served run directory> | "none: <why>"]] '
-                         '[--left-out=<a night pass\'s LEFT_OUT_ATTEMPTS>]')
+                         '[--left-out=<a night pass\'s LEFT_OUT_ATTEMPTS>] [--night=<its date>]')
     from exopipe.phase3.core import env
     env.legacy()
     n = apply_forwarded(os.environ.get(OVERRIDES_ENV, ''))
@@ -1661,7 +1670,8 @@ def main(argv=None):
         served, why = served_arg(argv[7] if len(argv) == 8 else 'none: not given')
         check(argv[1], argv[2], argv[3], merged=argv[4], pulsar_record=argv[5] if len(argv) >= 7 else None,
               pulsar_removed=argv[6] if len(argv) >= 7 else None,
-              left_out=opt[0][len('--left-out='):] if opt else None, served=served, served_why=why)
+              left_out=opt[0][len('--left-out='):] if opt else None, served=served, served_why=why,
+              night=of[0] if of else None)
 
 
 if __name__ == '__main__':
