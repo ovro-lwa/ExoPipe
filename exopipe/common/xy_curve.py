@@ -13,7 +13,8 @@ from astropy.io import fits
 CARD = 'XYCURVE'
 FIXED = 'fixed'
 BAND_CARDS = ('FREQLO', 'FREQHI', 'FREQEFF', 'NCHANUSE')     # the frequencies that one image has data at (Phase 1's gate writes them)
-NIGHT_CARDS = (CARD, 'LEAKCOR', 'VANTOUT') + BAND_CARDS       # cards of one night's images: a co-add does not take them from its template
+LEAK_CARDS = ('LEAKC', 'LEAKCERR', 'LEAKN')     # the leakage constant of one subband of one night (exopipe/phase2/v_leakage.py)
+NIGHT_CARDS = (CARD, 'LEAKCOR', 'VANTOUT') + BAND_CARDS + LEAK_CARDS       # cards of one night's images: a co-add does not take them from its template
 
 
 def of(header):
