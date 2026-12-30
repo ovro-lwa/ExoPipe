@@ -71,7 +71,9 @@ stage, deep_omission.floor_list): the detections of the catalog directories the 
 elevation is below the floor. Omission.omitted drops a listed detection as it drops one of an OMIT cell - by its cand_id, so
 from the same places: the grouping, the builds, the merge (builder_outcome FLOOR_OUTCOME). The coverage record names the list's
 sha256 on every row (column floor_sha256): a list that is missing, changed, or not named REFUSES. A coverage record without the
-column has no list.
+column has no list. The same list holds the detections of the windows that lie outside the Sun limits as a whole (Gregg
+2026-12-27, R-GREGG-20261227-MINUS-12-MINUS-18-ALSO-REMOVES-RESULTS-ALREADY-FOUND-IN-TWILIGHT; one partly outside stays), with
+the words of exopipe/common/sun_limits.py in the column 'sun' (builder_outcome SUN_OUTCOME); that column is empty for the others.
 
 FROZEN STATISTICS (EXOPIPE3_FROZEN_MODE; the per-hour 10-minute catalog build: Gregg 2026-11-13, fix ledger
 R-GREGG-20261113-SPEEDUP-CHECKIN-TEN-ANSWERS answer 3, "the builder runs only on the sources the new night touches, with its
@@ -248,6 +250,8 @@ OMISSION_COLS = ('lst', 'band', 'night', 'stokes', 'verdict')
 OMISSION_INPUTS = 'builder_inputs'          # beside the build's input: the rows the omission keeps, one file per output directory
 OMIT_OUTCOME = 'deep omission: OMIT cell, dropped before the builder'
 FLOOR_OUTCOME = 'below the exact elevation floor, dropped before the builder'
+SUN_OUTCOME = 'outside the Sun limits, dropped before the builder'
+SUN_WORDS = 'twilight: Sun '                # how the words of sun_limits.refusals begin
 # production's cand_id pattern (sublst_deep_omission_drop.py:43): Stokes letter, LST, night, band
 OMISSION_CID = re.compile(r'^([IV])\w*?_(\d\dh)_(\d{4}-\d\d-\d\d)T\d\d_([^_]+)_\d+$')
 
@@ -256,9 +260,10 @@ OMISSION_CELLS_SUFFIX = '_cells.csv'        # the coverage record beside the tab
 OMISSION_CELLS_COLS = ('lst', 'band', 'night', 'stokes', 'verdict', 'detections', 'table_sha256')
 FLOOR_SUFFIX = '_floor.csv'                 # the below-floor list beside the table: deep_omission_floor.csv (module text)
 FLOOR_SHA_COL = 'floor_sha256'              # the coverage record's column that names it; no such column: no list
-# a listed detection: its two judged positions, their exact elevations (deg), the limit, the window's start and end, its catalog
+# a listed detection: its two judged positions, their exact elevations (deg), the limit, the window's start and end, its catalog,
+# and why its window lies outside the Sun limits ('' within them)
 FLOOR_COLS = ('cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'peak_ra', 'peak_dec', 'elevation_deg',
-              'elevation_peak_deg', 'floor_deg', 'date_obs', 'date_end', 'directory')
+              'elevation_peak_deg', 'floor_deg', 'date_obs', 'date_end', 'directory', 'sun')
 # the builder's per-detection record columns (build_source_catalogs_v3.py:1195-1198, the builder of catalog_grouping.BUILDER_SHA1):
 # the part of a key whose every selected row is in an OMIT cell, written here because no builder runs for it
 DETREC_COLS = ('cand_id', 'lst', 'band', 'stokes', 'date', 'snr', 'builder_outdir', 'leakveto', 'band_built', 'sstack_gate',
@@ -332,10 +337,18 @@ _PARSED = collections.OrderedDict()     # Omission: {(path, sha256, cells_sha256
 _PARSED_MAX = 8
 
 
+def below(row):
+    """Is the listed detection below its elevation limit, at its position or at its peak? (nan is below nothing) If not, it is listed
+    for the Sun."""
+    lim = float(row['floor_deg'])
+    return float(row['elevation_deg']) < lim or float(row['elevation_peak_deg']) < lim
+
+
 def _floor_rows(data, p, cells):
     """{cand_id: row} of the below-floor list ``data`` (the bytes of ``p``). REFUSES: other columns than FLOOR_COLS, a cand_id
     listed twice, one that does not name its cell or whose cell is not in ``cells`` (the coverage record's), and a row whose two
-    elevations are not both numbers with one below its limit (nothing at or above the floor is ever dropped by a list)."""
+    elevations are not both numbers with one below its limit, without the words of the Sun limits (nothing else is ever dropped by a
+    list)."""
     try:
         rd = csv.DictReader(io.StringIO(data.decode('utf-8'), newline=''))
         rows, hdr = list(rd), tuple(rd.fieldnames or ())
@@ -348,13 +361,12 @@ def _floor_rows(data, p, cells):
     for r in rows:
         c = r['cand_id']
         try:
-            e, k, lim = float(r['elevation_deg']), float(r['elevation_peak_deg']), float(r['floor_deg'])
-            low = e < lim or k < lim            # nan is below nothing
+            low = below(r) or (r['sun'] or '').startswith(SUN_WORDS)
         except (TypeError, ValueError):
             low = False
         cell = cell_of(c, r['stokes'])
         if c in out or not low or cell is None or cell not in cells or cell[0] != r['lst'] or cell[1] != r['band']:
-            bad.append(c + (' twice' if c in out else ' not below its limit' if not low else ' in no cell of the coverage record'))
+            bad.append(c + (' twice' if c in out else ' not below its limit, nor outside the Sun limits' if not low else ' in no cell of the coverage record'))
         out[c] = r
     if bad:
         raise Refused(f'{len(bad)} row(s) of the below-floor list {p} cannot be used: ' + '; '.join(bad[:8])
@@ -524,8 +536,11 @@ class Omission:
         return k if k in self.keys or cand_id in self.floor else None
 
     def outcome(self, cand_id, stokes=None):
-        """The builder_outcome of a dropped detection (omitted): its OMIT cell first, else the below-floor list."""
-        return OMIT_OUTCOME if cell_of(cand_id, stokes) in self.keys else FLOOR_OUTCOME
+        """The builder_outcome of a dropped detection (omitted): its OMIT cell first, else the below-floor list: the elevation, else the
+        Sun."""
+        if cell_of(cand_id, stokes) in self.keys:
+            return OMIT_OUTCOME
+        return FLOOR_OUTCOME if below(self.floor[cand_id]) else SUN_OUTCOME
 
     def uncovered(self, cells, what):
         """The refusal of detections in cells the table does not decide, naming the cells and their nights."""
@@ -1683,7 +1698,7 @@ def run(builder, args, mode, table=None, tier=None, rungs='multiples-level', acc
         n_out = omission_outcomes(os.environ.get('P3_DETREC_BUILDER_OUT') or '', hook.omission_gone, out_dir, hook.omission)
         if n_out:
             print(f'DETREC-BUILDER deep omission: {n_out} dropped detection(s) recorded with outcome {OMIT_OUTCOME!r}'
-                  + (f' or {FLOOR_OUTCOME!r}' if hook.omission.floor else ''), flush=True)
+                  + (f' or {FLOOR_OUTCOME!r} or {SUN_OUTCOME!r}' if hook.omission.floor else ''), flush=True)
     rec_sha256 = ''
     if frozen_mode == 'record':
         p, n_rows, n_src = frozen.write_record(out_dir, sha1, norm)

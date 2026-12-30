@@ -662,10 +662,10 @@ def check_merge_omission(B, om, u):
             u.refuse(f'G6c the below-floor list {p} has sha256 {sha[:12]}, the grouping recorded {om.floor_sha256[:12]}')
     left = listed_left(B, om.floor)
     if left:
-        u.refuse(f'G6c detections below the elevation floor are left in the merged build: '
+        u.refuse(f'G6c detections below the elevation floor or outside the Sun limits are left in the merged build: '
                  + '; '.join(f'{p} {len(c)} ({", ".join(c[:3])})' for p, c in sorted(left.items())[:6]))
     u.meta['merge_omission']['floor_list'] = dict(path=om.floor_path, sha256=om.floor_sha256, copy=mine, rows=len(om.floor))
-    u.note(f'elevation floor: {len(om.floor)} detection(s) of the grouping\'s below-floor list, none in a table of the build')
+    u.note(f'elevation floor and Sun limits: {len(om.floor)} detection(s) of the grouping\'s below-floor list, none in a table of the build')
 
 
 def recount(B, u):
@@ -773,9 +773,10 @@ def elevation_floor_check(B, u):
     """G34 THE ELEVATION FLOOR OF WHAT IS SERVED, judged again at the end of the build (Gregg 2026-12-19, R-GREGG-20261219-
     ELEVATION-EXACT-ON-SERVED-AND-DOC-UPDATE-APPROVED: the exact elevation holds for served rows in every tier): when the build
     has a below-floor list, every row of its master_catalog.csv is at or above catalog_sublst.ELEV_FLOOR_DEG at its position and
-    at its peak, at its window's own mid-time by the build's frame_times.csv (deep_omission.floor_list, the function that made
-    the list; it REFUSES a row below or one it cannot judge), and every detection of the source tables is such a row. A build
-    without a list - the grouping before the 10-minute switch - is not judged. Returns the record, or None."""
+    at its peak, at its window's own mid-time by the build's frame_times.csv, and no window lies outside the Sun limits as a whole
+    (deep_omission.floor_list, the function that made the list; it REFUSES a row below, one outside them, or one it cannot judge),
+    and every detection of the source tables is such a row. A build without a list - the grouping before the 10-minute switch - is
+    not judged. Returns the record, or None."""
     if not os.path.isfile(os.path.join(B, FLOOR_COPY)):
         return None
     from exopipe.phase3.lib.catalog import deep_omission
@@ -790,7 +791,7 @@ def elevation_floor_check(B, u):
                      f'(e.g. {", ".join(out[:3])}): their elevation was not judged')
     u.meta['elevation_floor'] = dict(limit_deg=rec['limit_deg'], rows=rec['directories'][0]['rows'], below=0)
     u.note(f'elevation floor: {rec["directories"][0]["rows"]} rows judged at their window\'s mid-time, none below '
-           f'{rec["limit_deg"]:g} deg')
+           f'{rec["limit_deg"]:g} deg, none in a window outside the Sun limits')
     return rec
 
 
