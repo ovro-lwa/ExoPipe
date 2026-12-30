@@ -1268,6 +1268,9 @@ class GroupingState:
       runs = the summary of every run
       approved = None, or (a state made with the same-window step) {cand_id: number of its group at the approved multiples level,
                  before the step}: what the approved level of an incremental run starts from
+      again = None, or (a state from which appended nights are grouped once more, without the rows of an excluded cell-night:
+                 lib/pages/overlay_deep.replay) {cand_id: [identity ID, multiples ID] it had}: a group that needs a new ID takes
+                 the one its detections had, and next_seq starts behind the grouping replaced, so no ID names another group
     Persisted in ONE file, grouping_<tier>_<S>_state.json, replaced atomically (temporary file, fsync, rename): save(dir).
     load(dir, tier, stokes) refuses a directory without that file unless new=True (the first run), and new=True where one
     exists: IDs never restart at 1 silently."""
@@ -1280,11 +1283,15 @@ class GroupingState:
         self.assign = dict(assign or {})
         self.next_seq = dict(next_seq or {lv: 1 for lv in LEVELS})
         self.runs = list(runs or [])
-        self.approved = None
+        self.approved = self.again = None
 
-    def issue(self, level, run_label):
-        i = format_id(level, self.tier, self.stokes, self.next_seq[level])
-        self.next_seq[level] += 1
+    def issue(self, level, run_label, members=()):
+        """a new ID for a group of ``members`` (cand_ids, the brightest first; read only with ``again``)"""
+        had = [self.again[c][LEVELS.index(level)] for c in members if c in self.again] if self.again else []
+        i = next((x for x in had if x not in self.ids), None)
+        if i is None:
+            i = format_id(level, self.tier, self.stokes, self.next_seq[level])
+            self.next_seq[level] += 1
         if i in self.ids:
             raise GroupingRefused(f'grouping: ID {i} was issued before (state next_seq damaged) - REFUSING')
         self.ids[i] = dict(level=level, created=run_label, status='live', into='', last_run=run_label, n_det=0)
@@ -1311,6 +1318,8 @@ class GroupingState:
                    assign={c: [i, m] + list(fp) + [e, w] for c, (i, m, fp, e, w) in self.assign.items()})
         if self.approved is not None:
             doc.update(format=STATE_FORMAT_SAME_WINDOW, same_window_rule=SAME_WINDOW_RULE, approved=self.approved)
+        if self.again:
+            doc.update(again=self.again)
         tmp = f'{p}.tmp.{os.getpid()}'
         with open(tmp, 'w') as f:
             json.dump(doc, f, sort_keys=True, separators=(',', ':'), default=str)
@@ -1347,6 +1356,7 @@ class GroupingState:
                 raise GroupingRefused(f'grouping: {p}: the assignment of {c} is malformed ({v!r}) - REFUSING')
             assign[c] = (v[0], v[1], tuple(v[2:2 + nf]), v[2 + nf], v[3 + nf])
         st = cls(tier, stokes, ids=d['ids'], assign=assign, next_seq=d['next_seq'], runs=d.get('runs', []))
+        st.again = d.get('again')
         for c, (i, m, *_) in assign.items():
             for x, lv in ((i, 'identity'), (m, 'multiples')):
                 e = st.ids.get(x)
@@ -1542,7 +1552,7 @@ def _carry(level, labels, prev_ids, cand_id, snr, state, run_label, allow_split)
                                    n_det=len(comps[c]), n_det_previous={q: int(pieces[q][c]) for q in ps},
                                    n_det_new=int(sum(1 for j in comps[c] if not prev_ids[j]))))
         else:
-            out[c] = state.issue(level, run_label)
+            out[c] = state.issue(level, run_label, [cand_id[j] for j in sorted(comps[c], key=lambda j: (-abs(snr[j]), cand_id[j]))])
             issued.add(out[c])
     for p in split:
         events.append(dict(run=run_label, level=level, event='split', id=p, home_id=out[home[p]],
@@ -1626,6 +1636,7 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
         raise GroupingRefused(f'grouping: state of {old.tier} {old.stokes} given for {tier} {stokes} - REFUSING')
     st = GroupingState(tier, stokes, ids=json.loads(json.dumps(old.ids)), assign={}, next_seq=dict(old.next_seq),
                        runs=list(old.runs))
+    st.again = old.again
     if mode is None:
         mode = 'incremental' if old.assign else 'batch'
     if mode not in ('batch', 'incremental', 'regroup', 'audit'):

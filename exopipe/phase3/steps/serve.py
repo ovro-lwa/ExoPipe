@@ -160,9 +160,10 @@ Failure modes (exit 2 = refused, the gate named in the record; a refused page ke
   --resume is not used: a served page is live state - every selected page is re-registered and the verify stage re-tests it.
 Per-hour and intermittent use: serve is in the per-hour chain (runner.CHAINS['epoch'], after pages): a page loads its
   catalogues when it is built (classify_transients.py:2493-2510), so adding an hour's sources = re-serving the tier's pages
-  from the updated catalogues - one registration, every page rebuilt (--epochs is accepted and recorded; the work is the
-  same re-serve; the sub-LST build first ends no-input when the item's night pass index is superseded by a later
-  grouping, lib/serve/sublst_build.item_supersession).
+  from the updated catalogues - one registration, every page rebuilt (the sub-LST build first ends no-input when the
+  item's night pass index is superseded by a later grouping, lib/serve/sublst_build.item_supersession). Deep: every publish
+  places the pages of the nights added to the all-nights pass (lib/pages/overlay_deep.py) in the version it makes; with
+  --epochs <item> (or `newest`) it publishes only when the served version does not show them yet (lib/serve/deep.added_night).
   Survey use: after a full publish pass (deep), a cumulative rebuild (sub-LST), a chain batch (snapshot).
 """
 import os
@@ -421,7 +422,7 @@ def run(args, run):
     if getattr(args, 'retire_apply', False) and ('retire' not in stages or getattr(args, 'retire_plan', None)):
         raise Refusal('--retire-apply is the retire stage\'s and applies its own dry run: give --stages retire, without '
                       '--retire-plan')
-    if getattr(args, 'epochs', None):
+    if getattr(args, 'epochs', None) and not (args.tier == 'deep' and args.epochs.strip() == 'newest'):
         from exopipe.phase3.core import cells
         plan.notes.append(f'epochs {cells.expand_epochs(args.epochs)}: a re-serve of the tier pages (the servers load '
                           f'their catalogues at start)')
