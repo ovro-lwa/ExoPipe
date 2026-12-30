@@ -44,11 +44,13 @@ BAND = xy_curve.BAND_CARDS
 COMMITS = {'GSIVER': 'standin', 'TTCXVER': 'standin', 'XYCURVE': 'fixed', 'LEAKCOR': False}
 
 
-def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE):
+def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE, closest=0):
     data = np.random.default_rng(len(path)).normal(size=(side, side)).astype('f4') if value is None else np.full((side, side), value, 'f4')
     header = fits.Header({'CDELT2': scale, 'BMAJ': 2 * scale, 'DATE-OBS': date_obs})
     if n is not None:
         header['NSNAP'] = n
+    if closest:
+        header['BLMIN'] = float(closest)                                         # as the pinned imager with the setting in use
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if path.endswith('.fz'):
         whole = fits.PrimaryHDU(data, header).header                              # as fpack: the table of what was a primary image
@@ -106,7 +108,8 @@ class GateBench(Bench):
         for kind in EG.KINDS + ('model',):
             value = 0.0 if kind == 'model' else None                             # a CLEAN that found nothing
             for p in EG.DEEP + EG.SECOND_PASS + EG.DIFFUSE:
-                write_image(f'{self.source}/I/deep/{SB}-{p}-{kind}-{middle}.fits', first, N, value)
+                write_image(f'{self.source}/I/deep/{SB}-{p}-{kind}-{middle}.fits', first, N, value,
+                            closest=ES.RECIPE_MIN_BASELINE_M if kind == 'image' and p in EG.UNTAPERED + EG.DIFFUSE else 0)
             for s in self.stamps[::2]:
                 write_image(f'{self.source}/I/10min/{SB}-I-Taper-10min-{s}-{kind}.fits', first, 2, value)
         write_image(f'{self.source}/I/deep/{SB}-{EG.COMPACT_MODEL}-{middle}.fits', first, N)
@@ -272,6 +275,7 @@ def test_no_record_of_the_imager(bench):
 
 def test_an_hour_imaged_with_a_recipe_that_was_not_planned(bench):
     bench.change_plan(lambda p: p.update(sky_prior=None))
+    without_closest_pairs(bench, [])                             # their cards are other problems: not counted here
     assert bench.run() == 0
     assert bench.gate() == REFUSED                                               # the source's images are those of a recipe
     assert '1 files I-Deep-Taper2-Robust-0-image in I/deep, not none' in bench.archive('REFUSED.json')['reason']
@@ -333,8 +337,13 @@ def test_an_image_without_the_step_says_so_on_its_card(bench):
 
 
 def without_closest_pairs(bench, names, meters=7.0):
-    for name in names:
-        fits.setval(bench.there(f'I/deep/{SB}-{glob.escape(name)}-image*'), 'BLMIN', value=meters)
+    """The card on the images of these names, and on no other image of the hour"""
+    for name in EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0']:
+        path = bench.there(f'I/deep/{SB}-{glob.escape(name)}-image*')
+        if name in names:
+            fits.setval(path, 'BLMIN', value=meters)
+        elif 'BLMIN' in fits.getheader(path):
+            fits.delval(path, 'BLMIN')
 
 
 def test_images_without_the_closest_antenna_pairs_pass_when_the_setting_says_so(bench, monkeypatch):

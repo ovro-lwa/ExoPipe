@@ -222,7 +222,7 @@ def test_the_starting_map_is_made_and_handed_over(bench):
     out, rec = bench.attempt()
     with open(f'{out}/config/pipeline.yaml') as f:
         args = yaml.safe_load(f)['hour_imaging']['extra_args']
-    assert args == ['--recipe-prior', os.path.join(bench.work, rec['attempt_id'], 'prior.npz')] and not os.path.exists(args[1])
+    assert args[:2] == ['--recipe-prior', os.path.join(bench.work, rec['attempt_id'], 'prior.npz')] and not os.path.exists(args[1])
 
 
 @pytest.mark.parametrize('meters, args', [(0, []), (7, ['--recipe-min-baseline', '7']), (7.5, ['--recipe-min-baseline', '7.5'])])
