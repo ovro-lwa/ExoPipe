@@ -185,6 +185,14 @@ def _weighted_center_freq_hz(freqs_mhz, weights):
 STOKES_CODE = {'I': 1, 'Q': 2, 'U': 3, 'V': 4}
 
 
+def _named_by_band(headers):
+    """[(name of the subband in MHz, header)] of subband images, by frequency. A name is a label (46MHz has its center at 47.84 MHz):
+    the subband whose center is nearest to the image's own frequency."""
+    center = {name[:-3]: b['center'] for name, b in cfg.SUBBAND_FREQ_HZ.items()}
+    by_freq = sorted(((h.get('CRVAL3', 0), i, h) for i, h in enumerate(headers)), key=lambda x: x[:2])
+    return [(min(center, key=lambda n: abs(center[n] - f)), h) for f, _, h in by_freq]
+
+
 def _stack_images(img_list, weights, out_path, history_str,
                   center_freq_hz=None, freq_min_hz=None, freq_max_hz=None,
                   regrid_cache=None, stokes=None):
@@ -358,7 +366,7 @@ def _stack_images(img_list, weights, out_path, history_str,
 
         ref_header['BTYPE'] = 'Intensity'
         stack_card(ref_header, all_hdrs)
-        baseline_limit.stack_card(ref_header, [(f'{f / 1e6:.0f}', h) for f, _, h in sorted((h.get('CRVAL3', 0), i, h) for i, h in enumerate(all_hdrs))])
+        baseline_limit.stack_card(ref_header, _named_by_band(all_hdrs))
         ref_header['GITTAG'] = (cfg.PIPELINE_GITTAG,
                                 'Pipeline code version')
         for line in ([history_str] if isinstance(history_str, str) else history_str):

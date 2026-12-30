@@ -29,20 +29,21 @@ def _cards(path):
 
 
 def _band(tmp_path, name, members):
-    """The band stack of ``members`` ([(MHz, has the limit)]) as Phase 2 makes it."""
+    """The band stack of ``members`` ([(subband, has the limit)]) as Phase 2 makes it, the images at the subbands' true centers."""
+    from exopipe.common import phase2_config as cfg
     from exopipe.phase2 import phase2_science_agg as SA
     paths = []
     for mhz, limit in members:
         paths.append(str(tmp_path / f'{name}_{mhz}.fits'))
-        fits.writeto(paths[-1], np.ones((16, 16), 'f4'), fits.Header({**SKY, 'CRVAL3': mhz * 1e6, **(SEVEN if limit else {})}))
+        fits.writeto(paths[-1], np.ones((16, 16), 'f4'), fits.Header({**SKY, 'CRVAL3': cfg.SUBBAND_FREQ_HZ[f'{mhz}MHz']['center'] + 2e4 * (len(paths) - 2), **(SEVEN if limit else {})}))
     out = str(tmp_path / f'{name}.fits')
     assert SA._stack_images(paths, [1.] * len(paths), out, 'test')
     return out
 
 
-GREEN = [(50.02, True), (41.0, False), (45.99, True), (59.0, True), (55.0, True)]
-BLUE = [(64., True), (69., True), (73., True)]
-RED = [(18., False), (23., False)]
+GREEN = [(50, True), (41, False), (46, True), (59, True), (55, True)]
+BLUE = [(64, True), (69, True), (73, True)]
+RED = [(18, False), (23, False)]
 
 
 @pytest.mark.parametrize('members, want', [(GREEN, (None, '7 m: 46 50 55 59', None)), (BLUE, (7.0, None, None)), (RED, (None, None, None)),
