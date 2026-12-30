@@ -250,12 +250,12 @@ def fake_engine(target, args=(), **kw):
     return LegacyResult(0, kw['log'], '', {}, False, '', 0.0, [])
 
 
-def detect(base, night, ov=None, name='u'):
+def detect(base, night, ov=None, name='u', **more):
     """stage_detect of an append of ``night`` onto ``base`` with what preflight resolved (its overlay ``ov``)."""
     time.sleep(1.1)                              # attempt directories are named by the second
     u = S['run'].unit(f'{name}_{len(S["units"])}')
     S['units'].append(u)
-    f = dict(base=os.path.join(S['W'], 'coadd', CELL), base_attempt=base, adopt_overlay=ov)
+    f = dict(base=os.path.join(S['W'], 'coadd', CELL), base_attempt=base, adopt_overlay=ov, **more)
     DS.stage_detect(u, DS.Item(CELL, 'I', 'incremental', dates=[night]), S['ctx'], f)
     return u, f
 
@@ -908,6 +908,53 @@ def test_the_published_deep_ledger_header_is_upgraded_in_the_staged_copy():
           flush=True)
 
 
+def test_the_nights_own_old_refusals_leave_the_staged_copy():
+    """A base whose earlier search wrote the appended night down as refused: its rows are gone before the engine starts, every
+    other row stays, the base and its overlay are not touched. Rows of an older search that the engine would then carry on
+    refuse, those of a night left out (excluded, or refused by Phase 2) do not."""
+    a = archived(f'{CELL}_I_20261112T024330')
+    ref = os.path.join('transients', f'Run_{LABEL}', 'refusals')
+    tag = GP.newest_search_tag(os.path.join(a, ref), CELL)
+    beam, own = os.path.join(a, ref, f'{CELL}_beam_excluded.csv'), os.path.join(a, ref, f'{CELL}_stale_input_excluded.csv')
+    lst, band = CELL.split('_')
+    with open(own, 'w') as fh:
+        fh.write(f'{lst},{band},{D3},not a constituent,{tag}\n')
+    with open(beam, 'a') as fh:
+        fh.write(f'{lst},{band},{D3},1.90,1.5,{tag}\n')
+    ov = overlay(a)
+    before = (tree_sha1(a), tree_sha1(ov))
+    lines = open(beam).read().splitlines(True)
+    seen, real = {}, legacy.run
+
+    def engine(target, args=(), **kw):                     # what the engine finds when it starts
+        d = os.path.join(kw['cwd'], ref)
+        seen.update({n: open(os.path.join(d, n)).read() for n in os.listdir(d)})
+        return real(target, args, **kw)
+    legacy.run = engine
+    try:
+        u, f = detect(a, D3, ov, 'ownref')
+    finally:
+        legacy.run = real
+    assert u.meta['own_refusals_dropped'] == {'stale_input': 1, 'beam': 1}, u.meta.get('own_refusals_dropped')
+    assert f'{CELL}_stale_input_excluded.csv' not in seen
+    assert seen[f'{CELL}_beam_excluded.csv'] == ''.join(lines[:-1]) and D3 in lines[-1]
+    assert f'{CELL}_datadecisions_excluded.csv' in seen and f'{CELL}_searchtier_excluded.csv' in seen
+    assert (tree_sha1(a), tree_sha1(ov)) == before, 'the archived attempt or its overlay changed'
+    b = archived(f'{CELL}_I_20261112T024340')
+    for n in os.listdir(os.path.join(b, ref)):
+        os.remove(os.path.join(b, ref, n))
+    with open(os.path.join(b, ref, f'{CELL}_stale_input_excluded.csv'), 'w') as fh:
+        fh.write(f'{lst},{band},{D1},not a constituent,20260101T000000\n{lst},{band},{D3},not a constituent,{tag}\n')
+    calls = S['calls']
+    try:
+        detect(b, D3, None, 'older', dates_i=[D1, D2, D3], admitted=[D1, D2, D3])
+        raise AssertionError('an older search left as the newest was accepted')
+    except Refusal as e:
+        assert D1 in str(e) and '20260101T000000' in str(e) and S['calls'] == calls, str(e)[:200]
+    u, _f = detect(b, D3, None, 'leftout', dates_i=[D1, D2, D3], admitted=[D2, D3])
+    assert u.meta['own_refusals_dropped'] == {'stale_input': 1}
+
+
 def test_a_real_published_base_upgraded_passes_the_ledger_test():
     """stage_verify's 'gate_ledger' test on the upgraded copy of a REAL published deep base (10h 18 MHz V, the base of the
     scratch first-hour check): the records copied with plain reads to the test scratch, upgraded, every archived value kept
@@ -959,6 +1006,7 @@ TESTS = [test_a_real_published_base_upgraded_passes_the_ledger_test, test_attemp
          test_lay_overlay_reads_the_adoption_again, test_an_overlay_file_outside_the_design_list_refuses,
          test_the_archive_is_checked_before_the_copy, test_the_copy_is_checked_before_the_overlay_is_laid,
          test_lay_overlay_refuses_a_changed_overlay_a_linked_directory_or_a_laid_link,
+         test_the_nights_own_old_refusals_leave_the_staged_copy,
          test_the_published_deep_ledger_header_is_upgraded_in_the_staged_copy]
 
 
