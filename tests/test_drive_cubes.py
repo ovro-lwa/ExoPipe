@@ -174,6 +174,7 @@ def test_the_list():
 
 
 def test_a_list_that_cannot_be_written():
+    from exopipe.phase3.config import CFG
     from exopipe.phase3.core import cubes
     with Cubes('cubes_err') as S:
         with mock.patch.object(cubes, '_append', side_effect=OSError(28, 'No space left on device')):
@@ -182,18 +183,19 @@ def test_a_list_that_cannot_be_written():
             S.run_ready()
             out = S.tick()                                         # it waits, and the alarm does not come again
             assert S.hour(A)['state'] == 'waiting' and not any('ALARM' in l or 'CUBES asked' in l for l in out), out
-            older(S, A, 71.9)
+            older(S, A, CFG.driver.CUBES_WAIT_H - 0.1)
             assert any(l.startswith(f'ALARM {A}: no 10-second cubes') and 'not written' in l for l in S.tick())
             assert stages(S, A) == ['s0'] and not S.hour(A)['cubes']['asked'], S.hour(A)
             assert str(S.hour(A)).count('could not be asked for') == 1, S.hour(A)          # noted once, not every pass
         S.tick()
         assert asked(S) == '05h 2026-01-01\n' and S.hour(A)['cubes']['asked'], S.hour(A)
         older(S, A, 0.2)
-        S.tick()                                                   # the 72 h count from the first pass that wanted them
+        S.tick()                                                   # CUBES_WAIT_H counts from the first pass that wanted them
         assert stages(S, A) == ['s0', 's1', 's2'], stages(S, A)
 
 
 def test_cubes_that_do_not_come():
+    from exopipe.phase3.config import CFG
     refusing = [CHAIN[0], CHAIN[1] + ' --rc 2', CHAIN[2]]
     with Cubes('cubes_late', chain=refusing) as S:
         S.tick([A])
@@ -205,10 +207,10 @@ def test_cubes_that_do_not_come():
         out = S.tick()
         assert [l for l in out if l.startswith(f'ALARM {A}: no 10-second cubes 24 h after')] and S.hour(A)['state'] == 'waiting', out
         assert not any('ALARM' in l for l in S.tick())             # once
-        older(S, A, 47.8)
+        older(S, A, CFG.driver.CUBES_WAIT_H - 24.2)
         assert S.tick() == []
         older(S, A, 0.2)
-        for _ in range(3):                                         # after 72 h: the step runs and refuses, and the hour ends
+        for _ in range(3):                                         # after CUBES_WAIT_H: the step runs and refuses, and the hour ends
             S.tick()
             S.run_ready()
         S.tick()

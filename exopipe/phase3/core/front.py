@@ -244,10 +244,10 @@ WRITE_ROOTS = ('phase1', 'phase2', 'phase2_work', 'jupiter')
 
 
 def production_roots():
-    """The roots no write of the refactor window may touch: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT and every
-    paths.PRODUCTION_ROOTS entry."""
-    p = _cfg().paths
-    return [p.PHASE1_ROOT, p.PHASE2_ROOT, _cfg().front.PHASE2_WORK_ROOT] + list(p.PRODUCTION_ROOTS)
+    """The roots no write of the refactor window may touch: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT, the working
+    folder of the Phase 2 that runs until the cutover (front.PHASE2_WORK_BEFORE) and every paths.PRODUCTION_ROOTS entry."""
+    p, f = _cfg().paths, _cfg().front
+    return [p.PHASE1_ROOT, p.PHASE2_ROOT, f.PHASE2_WORK_ROOT, f.PHASE2_WORK_BEFORE] + list(p.PRODUCTION_ROOTS)
 
 
 def root_refusal(rts):
@@ -899,7 +899,8 @@ def done(ps, h, rec):
     if h.get('source') == 'raw' and f.get('refused'):
         until = f' (until {h["raw_until"]})' if h.get('raw_until') else ''
         ps.out(f'ALARM new hour {h["epoch"]} goes on without {len(f["refused"])} of its {len(f["subbands"])} subbands; `drive retry` runs them '
-               f'again once the hour has finished, while their raw data are there{until}: '
+               f'again while their raw data are there{until}: now, if the hour waits for its LST\'s new co-adds or its 10-second cubes, '
+               f'else once it has finished: '
                + '; '.join(f'{sb}: {why}' for sb, why in sorted(f['refused'].items())))
     f.update(outcome='done', finished=_now())
     h.update(state='waiting', phase2_run=rec.get('run_dir'), booking={}, waiting_reason=None,

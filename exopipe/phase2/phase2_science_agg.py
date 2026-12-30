@@ -2142,7 +2142,7 @@ def send_email_report(run_dir, run_command=None, run_duration=None, lst=None, da
     highlights_html: the Phase 3 highlights of the hour (the step at the end of Phase 3 passes it with
     phases="Phases 2-3"). Gregg 2026-11-14: the QA sections (Thermal Noise, Ionosphere Quality, then qa_extra_html, the
     Phase 3 QA percentiles) stand ABOVE it, and the "Transient Detections" section of Phase 2 is not in that email (the
-    highlights list the transients). Without highlights_html the report is Phase 2's, unchanged.
+    highlights list the transients). Without highlights_html the report is Phase 2's, with qa_extra_html, if any, after its QA.
     ionosphere_rank: {'disturbance': words, 'variability': words} shown in place of the fixed-threshold quality words of
     the two ionosphere numbers (their percentiles among the processed hours).
     write_to: a path prefix; the message is written to <write_to>.eml and its body to <write_to>.html and NOTHING is
@@ -2285,7 +2285,7 @@ def send_email_report(run_dir, run_command=None, run_duration=None, lst=None, da
         # attachments are Phase 2's, unchanged
         body += (qa_extra_html or "") + highlights_html
     else:
-        body += "<h4>Transient Detections</h4>"
+        body += (qa_extra_html or "") + "<h4>Transient Detections</h4>"
         if transient_summary:
             body += transient_summary
         elif EMAIL_REPORT_LINES:

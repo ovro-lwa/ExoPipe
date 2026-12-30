@@ -3105,20 +3105,24 @@ def refusal_digest(rdir, lsts, as_root=None):
 FLOOR_KINDS = ('rebuilt', 'taken in', 'night', 'build')
 FLOOR_NONE_BELOW = {'rebuilt': ('was rebuilt for the switch and holds', 'the rebuild\'s own floor removes them'),
                     'build': ('holds', 'nothing below the elevation floor is served')}      # the kinds that may hold none
+FLOOR_NO_SUN = {'build': 'nothing found outside the Sun limits is served'}      # the kind that may hold no window outside them (the nine
+                                                                                # were rebuilt before the limits applied to them)
 
 
 def floor_list(dirs, reader=None, times=None):
     """(bytes of the below-floor list, its record) of the catalog directories ``dirs`` [(lst, directory, kind of FLOOR_KINDS)]:
     every row of each master_catalog.csv (the grouping's detections; pertie_detections.csv adds none) whose exact elevation at
     its window's own mid-time is below catalog_sublst.ELEV_FLOOR_DEG at its position (ra, dec) or at its peak (peak_ra,
-    peak_dec), as a rebuild judges both (tier_sublst.elevation_floor before the fit, elevation_floor_fitted after it) - sorted by
+    peak_dec), as a rebuild judges both (tier_sublst.elevation_floor before the fit, elevation_floor_fitted after it), and every row
+    of a window that lies outside the Sun limits as a whole (exopipe/common/sun_limits.py; Gregg 2026-12-27) - sorted by
     cand_id, columns wraps/builder_grouping.FLOOR_COLS. A window's times are the directory's own frame_times.csv, else its stack
-    header (tier_sublst.window_times; ``times`` replaces it in the tests). The record: the limit, the number of rows, and for
-    each directory its kind, its rows, those listed, and the sha256 of the two tables judged (what a later run checks:
-    floor_refusal). REFUSES: a table without the columns judged, a row without a window time or a finite elevation at either
-    position (never "above"), and a row below the floor in a 'rebuilt' directory (the rebuild removes them itself) or in a
-    'build' (serve/sublst_build.elevation_floor_check: the cumulative the merge left them out of)."""
+    header (tier_sublst.window_times; ``times`` replaces it in the tests). The record: the limits, the number of rows, and for
+    each directory its kind, its rows, those below the floor, the others outside the Sun limits, and the sha256 of the two tables
+    judged (what a later run checks: floor_refusal). REFUSES: a table without the columns judged, a row without a window time or a
+    finite elevation at either position (never "above"), a row below the floor in a 'rebuilt' directory (the rebuild removes them
+    itself), and either kind in a 'build' (serve/sublst_build.elevation_floor_check: the cumulative the merge left them out of)."""
     import numpy as np
+    from exopipe.common import sun_limits
     from exopipe.phase3.lib.catalog import tests_sublst as CT
     from exopipe.phase3.lib.catalog import tier_sublst as TS
     from exopipe.phase3.lib.catalog.wraps import builder_grouping as BG
@@ -3159,22 +3163,35 @@ def floor_list(dirs, reader=None, times=None):
         if bad:
             refuse(f'G19 the elevation floor of {L}: no window time or no elevation for {len(bad)} row(s) of {D}/'
                    f'master_catalog.csv, e.g. {", ".join(bad[:5])} - a row that cannot be judged is never taken as above it')
-        low = [(r, e, p) for r, e, p in zip(rows, *el) if e < limit or p < limit]
+        keys = [TS._WINDOW_KEY.fullmatch(r['date']) for r in rows]
+        win = [tuple(at(r['lst'], m.group(1), r['band'], r['stokes'], int(m.group(2)))[:2]) for r, m in zip(rows, keys)]  # (start, end)
+        uniq = sorted(set(win))
+        sun = dict(zip(uniq, sun_limits.refusals(*zip(*uniq), _cfg().catalog_conform.SUN_PARTLY_OUTSIDE) if uniq else []))
+        low = [i for i in range(len(rows)) if el[0][i] < limit or el[1][i] < limit]
+        twilight = [i for i in sorted(set(range(len(rows))) - set(low)) if sun[win[i]]]
         if low and kind in FLOOR_NONE_BELOW:
             how, why = FLOOR_NONE_BELOW[kind]
             refuse(f'G19 {D} {how} {len(low)} row(s) below {limit:g} deg (exact, at the position or at the peak): '
-                   + ', '.join(f'{r["cand_id"]} {e:.4f}/{p:.4f}' for r, e, p in low[:5]) + f' - {why}')
-        for r, e, p in low:
-            m = TS._WINDOW_KEY.fullmatch(r['date'])
-            w = at(r['lst'], m.group(1), r['band'], r['stokes'], int(m.group(2)))
-            out.append(dict({c: r[c] for c in need}, elevation_deg=f'{e:.9f}', elevation_peak_deg=f'{p:.9f}',
-                            floor_deg=f'{limit!r}', date_obs=w[0], date_end=w[1], directory=D))
-        recs.append(dict(lst=L, directory=D, kind=kind, rows=len(rows), below=len(low), master_catalog=msha, frame_times=fsha))
+                   + ', '.join(f'{rows[i]["cand_id"]} {el[0][i]:.4f}/{el[1][i]:.4f}' for i in low[:5]) + f' - {why}')
+        if twilight and kind in FLOOR_NO_SUN:
+            refuse(f'G19 {D} holds {len(twilight)} row(s) outside the Sun limits: '
+                   + ', '.join(f'{rows[i]["cand_id"]} ({sun[win[i]]})' for i in twilight[:3]) + f' - {FLOOR_NO_SUN[kind]}')
+        for i in low + twilight:
+            out.append(dict({c: rows[i][c] for c in need}, elevation_deg=f'{el[0][i]:.9f}', elevation_peak_deg=f'{el[1][i]:.9f}',
+                            floor_deg=f'{limit!r}', date_obs=win[i][0], date_end=win[i][1], directory=D, sun=sun[win[i]]))
+        recs.append(dict(lst=L, directory=D, kind=kind, rows=len(rows), below=len(low), twilight=len(twilight), master_catalog=msha,
+                         frame_times=fsha))
     buf = io.StringIO(newline='')
     w = csv.DictWriter(buf, fieldnames=BG.FLOOR_COLS)
     w.writeheader()
     w.writerows(sorted(out, key=lambda r: r['cand_id']))
-    return buf.getvalue().encode('utf-8'), dict(limit_deg=limit, rows=len(out), directories=recs)
+    return buf.getvalue().encode('utf-8'), dict(limit_deg=limit, sun_limits=_sun_limits(), rows=len(out), directories=recs)
+
+
+def _sun_limits():
+    """The Sun limits a list is judged by, as its record holds them."""
+    from exopipe.common import sun_limits
+    return [sun_limits.RISING_MAX_DEG, sun_limits.SETTING_MAX_DEG, _cfg().catalog_conform.SUN_PARTLY_OUTSIDE]
 
 
 def floor_refusal(rec, lst_dirs, night_dirs):
@@ -3187,6 +3204,8 @@ def floor_refusal(rec, lst_dirs, night_dirs):
     limit = float(_cfg().catalog_sublst.ELEV_FLOOR_DEG)
     if fl.get('limit_deg') != limit:
         return f'the below-floor list was judged at {fl.get("limit_deg")} deg, the floor is {limit:g} deg'
+    if fl.get('sun_limits') != _sun_limits():
+        return f'the below-floor list was judged by the Sun limits {fl.get("sun_limits")}, they are {_sun_limits()}'
     want = sorted(lst_dirs.items()) + list(night_dirs)
     have = [(d['lst'], d['directory']) for d in fl['directories']]
     if sorted(have) != sorted(want):
@@ -3469,9 +3488,10 @@ def splice_check(path):
                     f'{V.floor_sha256[:12] or "none"}')
     elif fl:
         n, dirs = collections.Counter(r['directory'] for r in V.floor.values()), fl['directories']
-        if n != collections.Counter({d['directory']: d['below'] for d in dirs if d['below']}) or fl['rows'] != len(V.floor):
+        if n != collections.Counter({d['directory']: d['below'] + d['twilight'] for d in dirs if d['below'] + d['twilight']}) \
+                or fl['rows'] != len(V.floor):
             msgs.append(f'the below-floor list holds {len(V.floor)} row(s) of {len(n)} directories, the record counts '
-                        f'{fl["rows"]} of {sum(1 for d in dirs if d["below"])}')
+                        f'{fl["rows"]} of {sum(1 for d in dirs if d["below"] + d["twilight"])}')
         if any(float(r['floor_deg']) != fl['limit_deg'] for r in V.floor.values()):
             msgs.append(f'a row of the below-floor list was judged at another limit than the record\'s {fl["limit_deg"]} deg')
         if [d['lst'] for d in dirs if d['kind'] == 'rebuilt'] != R or any(d['below'] for d in dirs if d['kind'] == 'rebuilt'):
