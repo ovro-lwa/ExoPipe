@@ -587,9 +587,10 @@ def grouping_run(run, u, gdir, runs, nd, om, mode='incremental', partition=None,
     gu = [x for x in grun.units if x.name.endswith('.' + STAGE_GROUP)]
     if not gu or gu[-1].status != 'done':
         moved = _keep_last_done(gdir, gu[-1] if gu else None, saved)
-        u.refuse(f'the {mode} 10-minute grouping run {what} ({summ}; its unit record moved to {moved}) ended '
-                 f'{gu[-1].status if gu else "without a unit"}: {(gu[-1].reason if gu else "")[:600]}. The grouping stands on '
-                 f'its last done run ({saved[0] if saved else "none"})')
+        # the reason stands before the paths: the one line an audit prints on the screen then shows it
+        u.refuse(f'the {mode} 10-minute grouping run ended {gu[-1].status if gu else "without a unit"}: '
+                 f'{(gu[-1].reason if gu else "")[:600]}. The run: {what} ({summ}; its unit record moved to {moved}). The '
+                 f'grouping stands on its last done run ({saved[0] if saved else "none"})')
     return summ, gu[-1]
 
 

@@ -702,7 +702,7 @@ class serve(_Section):
                                             # before the swap: the tool re-validates every entry by size and mtime and measures
                                             # only the rest (production starts each build without it and measures every frame:
                                             # 61,926 frames in 2,451 of the step's 2,554 s on 2026-11-02). None = as production
-    SUBLST_FIG_THREADS = 4                  # figures drawn at once; sublst_cumulative.sh:57
+    SUBLST_FIG_THREADS = 16                 # figures drawn at once (production 4, sublst_cumulative.sh:57: 0.5 figures/s; 16: 1.7/s, measured 2026-12-29)
     SUBLST_FIG_TIMEOUT_S = 600              # s per figure; sublst_cumulative.sh:54
     SUBLST_INDEX_TIERS = ('V_sb', 'I_sb', 'V_wb', 'I_wb')   # p3t_pages_index.py per tier; sublst_cumulative.sh:62-64 (wb optional)
     SUBLST_JOURNALS = ('judgements_V', 'judgements_I', 'judgements_V_multi', 'judgements_I_multi')   # sublst_cumulative.sh:98, 111
