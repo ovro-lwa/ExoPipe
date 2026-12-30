@@ -730,3 +730,11 @@ def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch, tmp_path):
 
 if __name__ == '__main__':
     sys.exit(pytest.main([__file__, '-q', '-p', 'no:cacheprovider']))
+
+
+def test_without_casacore_the_step_with_the_gate_does_not_start(bench, monkeypatch, caplog):
+    """The gate opens the kept hour with it: found out before the card has worked, and not as a refusal of the hour"""
+    find = EN.importlib.util.find_spec
+    monkeypatch.setattr(EN.importlib.util, 'find_spec', lambda name, *a: None if name == 'casacore' else find(name, *a))
+    assert bench.run('--gate') == 1 and 'has no casacore' in caplog.text
+    assert not os.path.exists(os.path.join(bench.images, LST, DATE, RUN, SB))

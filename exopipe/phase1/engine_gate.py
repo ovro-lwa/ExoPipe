@@ -12,6 +12,8 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
 - CLEANs: one that diverged refuses the band-hour, in the imager's record, on a header card (CLDIVERG) or measured here: a residual more
   than CLEAN_EXCESS times what the dirty image had at that place (untapered images: above 15 deg elevation). The imager has then tried three times. A CLEAN that stopped above
   its threshold or reached a limit is accepted; COMPLETED.json holds the record of every CLEAN, with the peak it left over the noise.
+- An untapered or diffuse image whose large-scale step diverged is the one from before the step: accepted when the imager's measure of it
+  is below CLEAN_EXCESS and its card LSUSED = F keeps it out of the co-adds.
 - Counts: the plan's sets = imaged + skipped + failed, each set in one of the three, and the engine's own counts agree. The rule
   for missing sets of the night plan is applied again, to the sets that were imaged.
 - Records: provenance.json is the plan's: versions, tables, antennas, peel settings, parts that are off, AOFlagger's strategy and
@@ -60,7 +62,7 @@ if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 
 from exopipe._safe_copy import checked_copy                                                        # noqa: E402
-from exopipe.common import exclusions                                                              # noqa: E402
+from exopipe.common import exclusions, large_scale_step                                            # noqa: E402
 from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal                            # noqa: E402
 from exopipe.phase1 import aoflagger_step, engine_settings, engine_step, jupiter_flag_qa, night_plan   # noqa: E402
 from exopipe.phase1.engine_step import AttemptFailed                                               # noqa: E402
@@ -255,6 +257,25 @@ def clean_excess(dirty, residual, lowest=LOWEST):
     return float((left[high] / np.maximum(top[high], least)).max())
 
 
+def check_large_scale(recipe, hour, problems):
+    """The images whose large-scale step diverged: {the image with the step: [largest residual / dirty image after the step, before it]}.
+    The imager then keeps the image from before the step. It is accepted when that one is sound, and only with the card that keeps it and
+    the images of its kind out of the co-adds (common/large_scale_step.py)."""
+    left_out = {}
+    for tag, r in (recipe.get('large_scale') or {}).items():
+        if r.get('used') is True:
+            continue
+        after, before = left_out[tag] = [r.get('local_excess'), r.get('local_excess_before')]
+        if not (isinstance(before, (int, float)) and before < CLEAN_EXCESS):
+            problems.records.append(f'{tag}: its large-scale step diverged ({after}), and the image from before it has {before} times what the '
+                                    f'dirty image had at one place (limit {CLEAN_EXCESS:g})')
+        for name in UNTAPERED if tag in UNTAPERED else DIFFUSE:                           # they share the model
+            path = hour.get(f'{name}-image')
+            if path and not large_scale_step.without(path):
+                problems.records.append(f'{name}: made without its large-scale step, and no card {large_scale_step.CARD} = F says so')
+    return left_out
+
+
 def check_cleans(plan, summary, hour, ten, problems):
     """Refuses a CLEAN that diverged; returns the record of every CLEAN for COMPLETED.json. The diffuse images are not measured: their
     dirty image holds no compact sources, so what the subtraction of one left can be above it in a sound image."""
@@ -277,6 +298,7 @@ def check_cleans(plan, summary, hour, ten, problems):
         problems.records.append(f"the imager's record of a CLEAN cannot be used: {type(e).__name__}: {e}")
         return {}
     problems.records += [f'the CLEAN of {tag} diverged ({len(r.get("repeats", []))} tries)' for tag, r in cleans.items() if r['diverged']]
+    left_out = check_large_scale(recipe, hour, problems)
     pairs = {p: (hour.get(f'{p}-dirty'), hour.get(f'{p}-residual')) for p in TAPERED + UNTAPERED + SECOND_PASS}
     pairs.update({f'I-Taper-10min at {t}': (p, ten['I', 'residual'].get(t)) for t, p in ten['I', 'dirty'].items()})
     pairs = {k: p for k, p in pairs.items() if all(p)}
@@ -295,7 +317,7 @@ def check_cleans(plan, summary, hour, ten, problems):
             problems.files.append(f'{name}: dirty image and residual cannot be compared ({type(x).__name__}: {str(x)[:80]})')
         elif not x <= CLEAN_EXCESS:
             problems.records.append(f'{name}: the CLEAN left {x:.1f} times what the dirty image had at one place (limit {CLEAN_EXCESS:g}): it diverged')
-    return {'images': cleans, 'recipe': steps, 'excess_measured_here': {k: round(x, 3) for k, x in excess.items() if not isinstance(x, Exception)}}
+    return {'images': cleans, 'recipe': steps, 'large_scale_step_left_out': left_out, 'excess_measured_here': {k: round(x, 3) for k, x in excess.items() if not isinstance(x, Exception)}}
 
 
 # ---- counts --------------------------------------------------------------------------------------------------------------

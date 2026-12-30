@@ -301,6 +301,37 @@ def test_cleans_that_stopped_or_reached_a_limit_are_accepted_and_recorded(bench)
     assert [(s['ok'], s['diverged'], s['peak_left_over_noise']) for s in cleans['recipe']] == [(False, True, 3.0), (True, False, 3.0)]
 
 
+def left_out(bench, tag, card=False, **record):
+    """The large-scale step of tag diverged: the imager's record of it, and the card on the images that share its model"""
+    summary(bench, lambda d: d['recipe'].update(large_scale={tag: dict({'local_excess': 6.5, 'used': False}, **record), 'I-Deep-NoTaper-Robust-0.75-x': {'used': True}}))
+    for name in EG.DIFFUSE if 'Diffuse' in tag else EG.UNTAPERED:
+        fits.setval(bench.there(f'I/deep/{SB}-{glob.escape(name)}-image*'), 'LSUSED', value=card)
+
+
+@pytest.mark.parametrize('tag', ['I-Deep-NoTaper-Robust-0.75', 'I-Deep-Diffuse-Robust-0.75'])
+def test_an_image_from_before_a_large_scale_step_that_diverged_is_accepted_and_recorded(bench, tag):
+    left_out(bench, tag, local_excess_before=0.4)
+    assert bench.gate() == 0
+    assert bench.archive('COMPLETED.json')['cleans']['large_scale_step_left_out'] == {tag: [6.5, 0.4]}
+
+
+@pytest.mark.parametrize('tag', ['I-Deep-NoTaper-Robust-0.75', 'I-Deep-Diffuse-Robust-0.75'])
+@pytest.mark.parametrize('before', [3.0, 4.2, float('nan'), None])
+def test_an_image_from_before_the_step_must_itself_be_sound(bench, tag, before):
+    left_out(bench, tag, local_excess_before=before)
+    assert bench.gate() == REFUSED
+    r = bench.archive('REFUSED.json')
+    assert f'{tag}: its large-scale step diverged (6.5), and the image from before it has {before} times' in r['reason'] and r['kind'] == 'gate'
+
+
+def test_an_image_without_the_step_says_so_on_its_card(bench):
+    left_out(bench, 'I-Deep-Diffuse-Robust-0.75', local_excess_before=0.4)
+    fits.setval(bench.there(f'I/deep/{SB}-I-Deep-Diffuse-Robust+0.75-image*'), 'LSUSED', value=True)
+    assert bench.gate() == REFUSED
+    r = bench.archive('REFUSED.json')['reason']
+    assert 'I-Deep-Diffuse-Robust+0.75: made without its large-scale step, and no card LSUSED = F says so' in r and 'Robust-0:' not in r
+
+
 @pytest.mark.parametrize('name', ['I/deep/*NoTaper-Robust-0.75-model*', 'I/10min/*-residual.fits', 'I/deep/*Diffuse-Robust-0-image*'])
 def test_the_card_of_a_diverged_clean_refuses(bench, name):
     fits.setval(bench.there(name), 'CLDIVERG', value=True)

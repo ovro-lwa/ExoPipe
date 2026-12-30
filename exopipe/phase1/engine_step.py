@@ -38,6 +38,7 @@ import ctypes
 import datetime
 import fcntl
 import glob
+import importlib.util
 import json
 import logging
 import os
@@ -649,6 +650,9 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))                  # scancel: the folders are removed on the way out
     if a.standin_source and production_root(a.out):
         logger.error(f'the stand-in engine never writes into the production archive {production_root(a.out)}')
+        return 1
+    if a.gate and importlib.util.find_spec('casacore') is None:                 # before the card works half an hour for nothing
+        logger.error(f'no attempt: {sys.executable} has no casacore, with which the gate opens the kept hour')
         return 1
     try:
         lst, date, run_label = night_labels(a.night)
