@@ -202,7 +202,7 @@ def test_the_configuration_is_the_plan_s(bench):
     assert json.load(open(f'{folder}/plan.json')) == plan
     total, hour = p['batch_timeout_seconds'], p['hour_imaging'].pop('timeout_seconds')
     assert total == ES.TIMEOUT_S and 3600 <= hour <= total - 1800 - 300         # the engine refuses a longer hour (config.py: v3.hour_source=memory)
-    assert p['hour_imaging'] == {'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache',            # no starting map: no recipe
+    assert p['hour_imaging'] == {'qa_max_over_median': 1.25, 'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache',            # no starting map: no recipe
                                                              'PYTHONPATH': f'{EN.HERE}/engine_sitecustomize:/ttcalx/python/ttcalx_imager/src'}}
     s = yaml.safe_load(open(f'{folder}/subbands.yaml'))                # v2's grid for every subband, not the template's (it had 13 MHz at 0.037 deg)
     assert {f'{b}MHz': (s['tiers'][t]['pixels'], s['tiers'][t]['scale']) for b, t in s['bands'].items()} == EN.GRID

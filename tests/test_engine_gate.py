@@ -719,7 +719,7 @@ COUNTS = {
     'n_snapshots_clean': (lambda b: b.provenance(lambda p: p.update(n_snapshots_clean=13)), 'counts 13 (n_snapshots_clean)'),
     'n_skipped_inputs': (lambda b: b.provenance(lambda p: p['hour'].update(n_skipped_inputs=1)), 'counts 1 (hour.n_skipped_inputs)'),
     'sets in the hour image': (lambda b: fits.setval(b.there('V/deep/*'), 'NSNAP', value=11), 'counts 11 (NSNAP of V-Taper-Deep-image)'),
-    'no count of rejected sets': (lambda b: b.provenance(lambda p: p['hour'].pop('qa')), 'no count of the sets left out'),
+    'no count of rejected sets': (lambda b: b.provenance(lambda p: p['hour']['qa'].pop('excluded_from_hour')), 'no count of the sets left out'),
     'too few sets': (lambda b: [(lose(b, k), skip(b, k)) for k in range(5)], '7 sets imaged of 12 expected'),
 }
 
@@ -748,6 +748,7 @@ RECORDS = [(('subband',), '50MHz'), (('obs_date',), '2026-10-27'), (('lst_label'
            (('peel', 'guard_uvmask'), None), (('peel', 'flag_zero'), False), (('peel', 'flag_zero'), None),
            (('peel', 'peel_fast'), True), (('peel', 'save_solutions'), 'sky,rfi'), (('peel', 'rfi'), True),
            (('peel', 'ground_term_store'), '/store'), (('hour_v_own_mean', 'state'), 'applied'), (('hour_v_own_mean',), None),
+           (('hour', 'qa', 'max_over_median'), None), (('hour', 'qa', 'max_over_median'), 1.5),
            (('aoflagger_flags',), None), (('aoflagger_flags', 'strategy_sha256'), 'a' * 64), (('aoflagger_flags', 'data_column'), 'DATA'),
            (('flags_before_peel',), None), (('flags_before_peel', 'line_channels'), None), (('flags_before_peel', 'known_bad_baselines'), None),
            (('flags_before_peel', 'line_channels', 'list_sha256'), 'b' * 64), (('flags_before_peel', 'known_bad_baselines', 'sets'), N - 1),
@@ -760,7 +761,7 @@ def test_a_record_that_is_not_the_plan_s_is_refused(bench, path, value):
     assert bench.gate() == REFUSED
     r = bench.archive('REFUSED.json')
     named = {'aoflagger_flags': 'AOFlagger', 'peeled_sources': 'peeled sources', 'bad_antennas': 'bad antennas',
-             'flags_before_peel': 'flags before the peel'}.get(path[0], '.'.join(path) if path[0] == 'peel' else path[0])
+             'flags_before_peel': 'flags before the peel', 'hour': 'highest noise of a set'}.get(path[0], '.'.join(path) if path[0] == 'peel' else path[0])
     assert r['kind'] == 'gate' and named in r['reason'], r['reason']
 
 

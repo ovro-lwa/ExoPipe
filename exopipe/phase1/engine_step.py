@@ -265,7 +265,7 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
     # replaces its own PYTHONPATH with this one, so that the safe copies (engine_env) are named here again.
     p['hour_imaging'].setdefault('env', {}).update(CUPY_CACHE_DIR=os.path.join(os.path.dirname(work), 'cupy_cache'),        # stays
                                                    PYTHONPATH=os.pathsep.join([SAFE_COPIES, os.path.join(ttcalx, IMAGER_SRC)]))
-    p['hour_imaging']['timeout_seconds'] = es.HOUR_TIMEOUT_S
+    p['hour_imaging'].update(timeout_seconds=es.HOUR_TIMEOUT_S, qa_max_over_median=es.MAX_NOISE_OVER_MEDIAN)
     p['hour_imaging']['extra_args'] = ['--recipe-prior', prior] if prior else []       # without it the imager makes no recipe
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
     p['peel'].update(fixed)
