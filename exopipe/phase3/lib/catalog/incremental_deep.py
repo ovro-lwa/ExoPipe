@@ -890,6 +890,7 @@ def _group(run, st, out, label, ins, state, stage=STAGE_GROUP):
     (st['left_out']). Returns {S: (table, sha1)} or None (a unit did not end done)."""
     from exopipe.phase3.lib.catalog import delta_build as DB
     from exopipe.phase3.lib.catalog import grouping_stage as GS
+    from exopipe.phase3.lib.catalog import known_source_windows as KW
     from exopipe.phase3.lib.catalog import multiples_tables as MT
     from exopipe.phase3.lib.catalog import tests_grouping as TG
     side = os.path.join(out, '_side', 'group_input')
@@ -919,7 +920,7 @@ def _group(run, st, out, label, ins, state, stage=STAGE_GROUP):
                     reserved_names=reserved.get(S))
             except GS.StageRefusal as e:
                 u.refuse(f'incremental grouping {S}: {e}')
-            u.meta['counts'] = summ['counts']
+            u.meta['counts'] = summ['counts']; u.note(KW.words(summ['known_sources']))
             u.meta['left_out'] = st.get('left_out') or {}
             u.meta['grouping_table'] = paths['detections']
             u.meta['grouping_table_sha1'] = paths['detections_sha1']
