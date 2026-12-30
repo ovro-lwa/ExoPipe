@@ -62,7 +62,7 @@ SAME_PLACE_ARCMIN = 0.1         # two search peaks of one image this near are on
 SINGLES_RULES = dict(zip(SINGLE_TESTS, ('catalog_grouping.MULTIPLES_RULE', 'catalog_associate.SIZE_GATE_7_8',
                                         'catalog_associate.E_PROMOTE')))
 RULES = {'elevation': 'catalog_conform.DEEP_ELEV_FLOOR_DEG', 'daytime': 'catalog_conform.DAYTIME_SAMPLES',
-         sun_limits.RULE: 'catalog_conform.TWILIGHT_RISING_DEG', sun_limits.RULE_HOUR: 'catalog_conform.SUN_HOUR_PARTLY_OUTSIDE',
+         sun_limits.RULE: 'catalog_conform.TWILIGHT_RISING_DEG',      # not RULE_PART: such an image stays (Gregg 2026-12-30)
          'jupiter-track': 'catalog_conform.JUPITER_TRACK_RADIUS_DEG', 'table': 'catalog_conform.TABLE_XM_EXEMPT',
          'noise': 'search_detect.SANITY_X', 'row-line': 'search_detect.SANITY_X',
          'size': {'I': 'search_detect.SIZE_RULE', 'V': 'search_detect.SIZE_ENVELOPE_V'}, 'excluded': 'serve.EXCLUSION_GATE_TIERS',
@@ -72,7 +72,7 @@ APPROVALS_COLS = (['run', 'key', 'ruling'], ['run', 'key', 'ruling', 'cause'], [
 RULING_ID = 'R-'                # how the ledger's IDs of Gregg's rulings begin
 # tests_per_instant.reason_kind of a catalog step's recorded reason -> the cause
 KINDS = {'table': 'table', 'pulsar-group': 'table', 'daytime': 'daytime', 'twilight': 'daytime', 'elevation floor': 'elevation',
-         sun_limits.RULE: sun_limits.RULE, sun_limits.RULE_HOUR: sun_limits.RULE_HOUR,
+         sun_limits.RULE: sun_limits.RULE, sun_limits.RULE_PART: sun_limits.RULE_PART,
          'jupiter-track': 'jupiter-track', 'excluded epoch': 'excluded', 'size': 'size', 'axis ratio': 'size', 'size limit': 'size'}
 # (catalog, directory in the run, Stokes of its page index): the main catalogs, the multiples fork's, its pages' views
 SOURCE_DIRS = (('V', 'source_catalogs_V', 'V'), ('I', 'source_catalogs_I', 'I'),

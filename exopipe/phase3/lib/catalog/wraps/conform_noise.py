@@ -103,7 +103,8 @@ read, so such a night stays in the statistic (R-GREGG-20261214-FROZEN-STATISTICS
 
 THE SUN LIMITS (P8; R-GREGG-20261227-PHASE-3-SUN-LIMITS-BACK-TO-MINUS-12-MINUS-18): the module refuses a window in daytime, and
 one in twilight only in a band the solar audit marks QUARANTINE. In every mode, at the 10-minute cadence, a window it admits is
-refused also when any of its 10-second images lies outside the limits of exopipe/common/sun_limits.py, whatever the band; the
+refused also when it lies outside the limits of exopipe/common/sun_limits.py, whatever the band (one partly outside stays:
+PARTLY_OUTSIDE, the value of catalog_conform.SUN_PARTLY_OUTSIDE, which this child does not read); the
 module's own row loop removes its rows with those words, and the pulsar step leaves them out of every group. A pulsar-evidence
 record written before 2026-12-27 holds the verdicts of its own run until an LST-wide run writes it again.
 Machine lines (stdout): 'CONFORM-NOISE start ...', 'CONFORM-NOISE done ...', 'CONFORM-NOISE REFUSING: ...' (exit 2).
@@ -192,6 +193,7 @@ CENSUS = {'_RMS': {7}, '_RMS = ': {2}, '_RMS.get(': {3}, '_psr_rows': {5}, '_PSR
           '_DAY[_k] = ': {3}}
 
 NIGHT_RE = re.compile('([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T[0-9]{2})?')   # P7: a night, or a 10-minute window of it
+PARTLY_OUTSIDE = 'admit'                    # P8 (Gregg 2026-12-30: "If they are already there,  then don't bother.")
 LIVE_ROOT = '/lustre/gh/main'               # the live code root a frozen tree's rewrites point away from
 
 
@@ -522,7 +524,7 @@ class Hook:
         if os.environ.get('P3_CADENCE', 'deep') != CADENCE:
             return
         keys = [k for k, v in day.items() if not v]
-        words = _sun_limits().refusals([times[k][0] for k in keys], [times[k][1] for k in keys], 'refuse') if keys else []
+        words = _sun_limits().refusals([times[k][0] for k in keys], [times[k][1] for k in keys], PARTLY_OUTSIDE) if keys else []
         day.update({k: w for k, w in zip(keys, words) if w})
         print(f'CONFORM-SUN-LIMITS: {sum(map(bool, words))} of {len(keys)} window image(s) the daytime gate admits lie outside the '
               f'Sun limits - refused', flush=True)

@@ -490,8 +490,8 @@ def daytime_verdicts(frame_times, quar):
     """{frame key (stokes, lst, band, date): '' admitted, else the refusal} for every key of `frame_times`
     ({key: (DATE-OBS, DATE-END)}). The Sun's elevation at the frame's start, 1/4, mid, 3/4 and end: above the horizon at
     any sample refuses in every band; twilight (to -12 deg rising, -18 deg setting) refuses in a quarantined band/night, in
-    production's words, and since 2026-12-27 in every other band too (Gregg; sun_limits.refusals). A one-hour frame of which
-    only a part lies in twilight: catalog_conform.SUN_HOUR_PARTLY_OUTSIDE."""
+    production's words, and since 2026-12-27 in every other band too (Gregg; sun_limits.refusals). A frame of which only a
+    part lies in twilight: catalog_conform.SUN_PARTLY_OUTSIDE."""
     from astropy.coordinates import get_sun, AltAz
     from astropy.time import Time
     c = _cc()
@@ -504,7 +504,7 @@ def daytime_verdicts(frame_times, quar):
     fr = np.array(c.DAYTIME_SAMPLES)
     ts = t0[:, None] + (t1 - t0)[:, None] * fr[None, :]
     el = get_sun(ts).transform_to(AltAz(obstime=ts, location=ovro)).alt.deg
-    limits = sun_limits.refusals([frame_times[k][0] for k in fk], [frame_times[k][1] for k in fk], c.SUN_HOUR_PARTLY_OUTSIDE)
+    limits = sun_limits.refusals([frame_times[k][0] for k in fk], [frame_times[k][1] for k in fk], c.SUN_PARTLY_OUTSIDE)
     for k, e, twilight in zip(fk, el, limits):
         thr = c.TWILIGHT_RISING_DEG if e[-1] > e[0] else c.TWILIGHT_SETTING_DEG
         if e.max() > 0:

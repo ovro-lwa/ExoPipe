@@ -504,15 +504,15 @@ def sun_refusal(image):
     """THE SUN LIMITS (Gregg 2026-12-27, "Absolutely.  The only reason I would have approved any deviation from that is to avoid a
     rebuild of the Masters."): '' when the night's one-hour image ``image`` lies within -12 deg (Sun rising) / -18 deg (setting;
     exopipe/common/sun_limits.py), else the words of its refusal: such a night enters no co-add and no installed cell, in any band,
-    whether or not the solar audit has a row for it. A Master already built keeps its nights: no member is a violation for this.
+    whether or not the solar audit has a row for it, nor one of which only a part lies within them (that such images stay, Gregg
+    2026-12-30, is said of what exists). A Master already built keeps its nights: no member is a violation for this.
     Raises when the header has no readable times: a gate never admits what it cannot judge."""
     from exopipe.common import sun_limits
-    from exopipe.phase3.config import CFG
     from exopipe.phase3.lib.search.removal_rules import product_times
     t = product_times(image)
     if t is None:
         raise RuntimeError(f'{image}: no readable DATE-OBS / DATE-END - the Sun limits cannot be applied, REFUSING')
-    return sun_limits.refusals([t[0]], [t[1]], CFG.catalog_conform.SUN_HOUR_PARTLY_OUTSIDE)[0]
+    return sun_limits.refusals([t[0]], [t[1]], 'refuse')[0]
 
 
 def left_out_for_sun(cell_dir, violations):
