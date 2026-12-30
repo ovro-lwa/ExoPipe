@@ -266,7 +266,8 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
     p['hour_imaging'].setdefault('env', {}).update(CUPY_CACHE_DIR=os.path.join(os.path.dirname(work), 'cupy_cache'),        # stays
                                                    PYTHONPATH=os.pathsep.join([SAFE_COPIES, os.path.join(ttcalx, IMAGER_SRC)]))
     p['hour_imaging']['timeout_seconds'] = es.HOUR_TIMEOUT_S
-    p['hour_imaging']['extra_args'] = ['--recipe-prior', prior] if prior else []       # without it the imager makes no recipe
+    closest = ['--recipe-min-baseline', f'{es.RECIPE_MIN_BASELINE_M:g}'] if es.RECIPE_MIN_BASELINE_M else []
+    p['hour_imaging']['extra_args'] = ['--recipe-prior', prior, *closest] if prior else []       # without it the imager makes no recipe
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
     p['peel'].update(fixed)
     p.pop('peel_overrides', None)                                # settings of one subband come from its plan only, never from the template
