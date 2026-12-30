@@ -49,10 +49,11 @@ V_EXCLUDE_APPLIED = False
 # plan holds the checksums that the folders' lists (SHA256SUMS) give. 13 MHz has no map and is imaged without the recipe.
 SKY_MAPS = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'
 SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
-# Antenna pairs closer than this [m] stay out of the recipe's untapered and diffuse Stokes I images (weight 0): each of them carries a
-# constant signal of its own that is not the sky, and above 55 MHz they alone measure the largest scales. 0: every pair is used.
-# Tapered images and Stokes V always have all pairs. Needs an imager with --recipe-min-baseline, and Gregg's go.
-RECIPE_MIN_BASELINE_M = 0
+# {subband: meters}: antenna pairs closer than this stay out of the recipe's untapered and diffuse Stokes I images (weight 0): each of
+# them carries a constant signal of its own that is not the sky, and above 55 MHz they alone measure the largest scales. A subband
+# that is not named uses every pair. Proposed 2026-12-30: 7 m from 46 MHz up, none below. Tapered images and Stokes V always have all
+# pairs. Needs an imager with --recipe-min-baseline, and Gregg's go.
+RECIPE_MIN_BASELINE_M = {}
 
 # The X-Y phase and leakage tables that a calibration record of format 2 names (one pair per bandpass table, from a measured
 # curve). True only when the pinned engine applies cal.leakage and Gregg has signed off the calibration; until then every plan

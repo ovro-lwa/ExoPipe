@@ -109,7 +109,7 @@ class GateBench(Bench):
             value = 0.0 if kind == 'model' else None                             # a CLEAN that found nothing
             for p in EG.DEEP + EG.SECOND_PASS + EG.DIFFUSE:
                 write_image(f'{self.source}/I/deep/{SB}-{p}-{kind}-{middle}.fits', first, N, value,
-                            closest=ES.RECIPE_MIN_BASELINE_M if kind == 'image' and p in EG.UNTAPERED + EG.DIFFUSE else 0)
+                            closest=ES.RECIPE_MIN_BASELINE_M.get(SB, 0) if kind == 'image' and p in EG.UNTAPERED + EG.DIFFUSE else 0)
             for s in self.stamps[::2]:
                 write_image(f'{self.source}/I/10min/{SB}-I-Taper-10min-{s}-{kind}.fits', first, 2, value)
         write_image(f'{self.source}/I/deep/{SB}-{EG.COMPACT_MODEL}-{middle}.fits', first, N)
@@ -336,6 +336,10 @@ def test_an_image_without_the_step_says_so_on_its_card(bench):
     assert 'I-Deep-Diffuse-Robust+0.75: made without its large-scale step, and no card LSUSED = F says so' in r and 'Robust-0:' not in r
 
 
+def test_the_limit_of_the_closest_antenna_pairs_names_subbands():
+    assert set(ES.RECIPE_MIN_BASELINE_M) <= set(EG.GRID)
+
+
 def without_closest_pairs(bench, names, meters=7.0):
     """The card on the images of these names, and on no other image of the hour"""
     for name in EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0']:
@@ -347,17 +351,18 @@ def without_closest_pairs(bench, names, meters=7.0):
 
 
 def test_images_without_the_closest_antenna_pairs_pass_when_the_setting_says_so(bench, monkeypatch):
-    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', 7)
+    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', {SB: 7})
     without_closest_pairs(bench, EG.UNTAPERED + EG.DIFFUSE)
     assert bench.gate() == 0
 
 
 @pytest.mark.parametrize('setting, cards, says', [
-    (7, ['I-Deep-NoTaper-Robust-0', 'I-Deep-NoTaper-Robust-0.75', 'I-Deep-Diffuse-Robust-0', 'I-Deep-Diffuse-Robust-0.75'],
+    ({SB: 7}, ['I-Deep-NoTaper-Robust-0', 'I-Deep-NoTaper-Robust-0.75', 'I-Deep-Diffuse-Robust-0', 'I-Deep-Diffuse-Robust-0.75'],
      'I-Deep-Diffuse-Robust+0.75: antenna pairs closer than None m were left out (card BLMIN), not closer than 7 m'),
-    (7, 'all and I-Deep-Taper-Robust-0', 'I-Deep-Taper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
-    (0, ['I-Deep-NoTaper-Robust-0'], 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
-    (6, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than 6 m')])
+    ({SB: 7}, 'all and I-Deep-Taper-Robust-0', 'I-Deep-Taper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
+    ({}, ['I-Deep-NoTaper-Robust-0'], 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
+    ({'46MHz': 7}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
+    ({SB: 6}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than 6 m')])
 def test_the_card_of_the_closest_antenna_pairs_must_agree_with_the_setting(bench, monkeypatch, setting, cards, says):
     monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', setting)
     without_closest_pairs(bench, cards if isinstance(cards, list) else EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0'])

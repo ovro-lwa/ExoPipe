@@ -276,14 +276,14 @@ def check_large_scale(recipe, hour, problems):
     return left_out
 
 
-def check_closest_pairs(recipe, hour, problems):
+def check_closest_pairs(subband, recipe, hour, problems):
     """The recipe's untapered and diffuse images say on their card BLMIN that the closest antenna pairs were left out, as the setting
-    has it; no other image of the hour has that card."""
+    has it for this subband; no other image of the hour has that card."""
     from astropy.io import fits
     broken = ' '.join(problems.files)                                            # files that do not open are named there already
     for key, path in sorted(hour.items()):
         if path and key.endswith('-image') and os.path.basename(path) not in broken:
-            want = (engine_settings.RECIPE_MIN_BASELINE_M or None) if recipe and key[:-6] in UNTAPERED + DIFFUSE else None
+            want = engine_settings.RECIPE_MIN_BASELINE_M.get(subband) if recipe and key[:-6] in UNTAPERED + DIFFUSE else None
             got = fits.getheader(path, memmap=False).get('BLMIN')
             if got != want:
                 problems.records.append(f'{key[:-6]}: antenna pairs closer than {got} m were left out (card BLMIN), not closer than {want} m')
@@ -312,7 +312,7 @@ def check_cleans(plan, summary, hour, ten, problems):
         return {}
     problems.records += [f'the CLEAN of {tag} diverged ({len(r.get("repeats", []))} tries)' for tag, r in cleans.items() if r['diverged']]
     left_out = check_large_scale(recipe, hour, problems)
-    check_closest_pairs(recipe, hour, problems)
+    check_closest_pairs(plan['subband'], recipe, hour, problems)
     pairs = {p: (hour.get(f'{p}-dirty'), hour.get(f'{p}-residual')) for p in TAPERED + UNTAPERED + SECOND_PASS}
     pairs.update({f'I-Taper-10min at {t}': (p, ten['I', 'residual'].get(t)) for t, p in ten['I', 'dirty'].items()})
     pairs = {k: p for k, p in pairs.items() if all(p)}
