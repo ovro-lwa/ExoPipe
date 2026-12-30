@@ -149,9 +149,13 @@ def stamp(path, curve):
         h[0].header[XY.CARD] = curve
 
 
+@pytest.mark.parametrize('rule', ['wait', 'none'])
 @pytest.mark.parametrize('of_stack, of_master, left', [(NEW, None, True), (None, NEW, True), (NEW, NEW, False)])
-def test_ten_minute_stokes_v_is_subtracted_within_one_calibration(of_stack, of_master, left):
+def test_ten_minute_stokes_v_is_subtracted_within_one_calibration(of_stack, of_master, left, rule, monkeypatch):
+    """left: Stokes V of another calibration than the co-add's: not made ('wait'), or made with nothing subtracted ('none')"""
     sb = '18MHz'
+    monkeypatch.setattr(CFG.masters_admit, 'V_OTHER_STATE', rule)
+    waits = left and rule == 'wait'
     with NMT.Tree(sbs=(sb,), windows=(0, 1)) as t:
         for k in t.windows:
             if of_stack:
@@ -161,10 +165,13 @@ def test_ten_minute_stokes_v_is_subtracted_within_one_calibration(of_stack, of_m
         run, _ = t.run()
         u = NMT.unit(run, sb)
         assert u.status == 'done', u.reason
-        assert t.residuals() == sorted(t.resid(sb, S, k) for S in ('I' if left else 'IV') for k in t.windows)
-        assert not u.refused_items and [x.status for x in run.units if x.name == u.name + '_V'] == (['waiting'] if left else [])
-        a = NM.assess(run, t.root, NMT.LST, NMT.CELL, sb, ('I', 'V'), NM.stack_evidence_kind(), NM._exclusion_gate(NMT.LST, sb, NMT.NEW)[0])
-        assert set(NR.windows_to_align(a)[2].items()) == ({(('V', k), 'other-curve') for k in t.windows} if left else set())
+        assert t.residuals() == sorted(t.resid(sb, S, k) for S in ('I' if waits else 'IV') for k in t.windows)
+        assert not u.refused_items and [x.status for x in run.units if x.name == u.name + '_V'] == (['waiting'] if waits else [])
+        assert waits or {fits.getheader(t.resid(sb, 'V', k)).get('VCOADD') for k in t.windows} == {'none' if left else None}
+        assert {fits.getheader(t.resid(sb, 'I', k)).get('VCOADD') for k in t.windows} == {None}
+        a = NM.assess(run, t.root, NMT.LST, NMT.CELL, sb, ('I', 'V'), NM.stack_evidence_kind(), NM._exclusion_gate(NMT.LST, sb, NMT.NEW)[0],
+                      bare=left and not waits)
+        assert set(NR.windows_to_align(a)[2].items()) == ({(('V', k), 'other-curve') for k in t.windows} if waits else set())
 
 
 def test_a_stack_that_does_not_name_its_calibration_is_refused(monkeypatch, tmp_path):
