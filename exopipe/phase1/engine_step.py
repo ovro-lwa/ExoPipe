@@ -267,8 +267,8 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
     p['hour_imaging']['timeout_seconds'] = es.HOUR_TIMEOUT_S
     p['hour_imaging']['extra_args'] = ['--recipe-prior', prior] if prior else []       # without it the imager makes no recipe
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
-    for peel in [p['peel']] + list((p.get('peel_overrides') or {}).values()):
-        peel.update(fixed)
+    p['peel'].update(fixed)
+    p.pop('peel_overrides', None)                                # settings of one subband come from its plan only, never from the template
     p['v3'].update(es.RUN_V3, **es.SWITCHED_OFF['v3'])
     p['v3'].update(untar_to=os.path.join(shm, 'untar'), spill_dirs=[os.path.join(work, 'spill')])
     c['control'] = {'state_dir': os.path.join(out, '_state')}

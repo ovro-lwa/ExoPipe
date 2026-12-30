@@ -195,8 +195,7 @@ def test_the_configuration_is_the_plan_s(bench):
         'known_bad_baselines': {'list_sha256': known['list_sha256']}, 'realtime_flags': False} and len(known['list_sha256']) == 64
     want = {'maxiter': 5, 'residual_guard': True, 'guard_uvmask': True, 'flag_zero': True, 'peel_fast': False,
             'rfi': False, 'save_solutions': 'sky', 'ground_term_store': ''}
-    assert p['peel'] == want and p['peel_overrides'][18]['guard_uvmask'] is True and p['peel_overrides'][18]['maxiter'] == 5
-    assert p['peel_overrides'][18]['flag_zero'] is True
+    assert p['peel'] == want and 'peel_overrides' not in p       # the template has some for 18 MHz
     assert p['v3']['hour_v_own_mean'] is False and p['v3']['spill_dirs'] == ['/w/a/spill'] and p['v3']['untar_to'] == '/s/a/untar'
     assert json.load(open(f'{folder}/plan.json')) == plan
     total, hour = p['batch_timeout_seconds'], p['hour_imaging'].pop('timeout_seconds')
