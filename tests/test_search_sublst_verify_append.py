@@ -1600,6 +1600,26 @@ def test_only_lock_files_are_kept_by_inode():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_only_the_files_the_publish_removes_may_be_gone():
+    """A refusal record without a row left is removed by the publish (tier_sublst.emptied_refusals): its absence is explained,
+    its presence afterwards is not, and no other file may be missing."""
+    root = _tmp()
+    try:
+        a, b = os.path.join(root, 'a.csv'), os.path.join(root, 'b.csv')
+        _put(a, _blob('A'))
+        _put(b, _blob('B'))
+        pre = TS.cell_manifest(root)
+        assert TS.window_changes(pre, pre, set(), {'a.csv'}) == ['a.csv: to be removed by the publish but there after it']
+        os.remove(a)
+        post = TS.cell_manifest(root)
+        assert TS.window_changes(pre, post, set(), {'a.csv'}) == [], TS.window_changes(pre, post, set(), {'a.csv'})
+        assert TS.window_changes(pre, post, set()) == ['a.csv: missing']
+        os.remove(b)
+        assert TS.window_changes(pre, TS.cell_manifest(root), set(), {'a.csv'}) == ['b.csv: missing']
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_an_older_stamp_file_other_than_the_residual_the_append_rewrites_is_read():
     root = _tmp()
     try:
