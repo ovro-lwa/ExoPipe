@@ -13,8 +13,8 @@ time and weighting:
 - c, one constant of the subband: with NIGHT_CONSTANT the night's own, the robust mean of V/I - L over the bright sources of the
   night's one-hour image, else the table's. It comes mostly from the subtraction of the bright sources and changes from night to
   night. With fewer than MIN_SOURCES sources (noisy hours at 18 and 23 MHz) the table's is taken, and 0 when the row has none:
-  c x I stays in, under the noise of V at all but these few sources: below 1% of I, or about 1.5% where the calibration left the
-  leakage in (18 and 23 MHz). Card LEAKN tells.
+  c x I stays in, under the noise of V at all but these few sources: below 1% of I, or about 1.5% at 18 and 23 MHz
+  should the calibration have left the leakage in there (LEAKCOR = F). Card LEAKN tells.
 Valid for the light of sources, not for the far sidelobes of a source whose V was not CLEANed.
 
 What was taken out is on the images (cards LEAKVER, LEAKC, LEAKCERR, LEAKN) and in <subband>/V/<subband>-V-leakage.json, whose
