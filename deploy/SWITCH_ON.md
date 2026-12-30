@@ -56,6 +56,14 @@ driver.CUBES_LIST = '/lustre/gh/main/exopipe_ops/snapshot_batch/new_hours_v2.txt
 `driver.PARTITIONS` names Slurm's partitions of today for the two tiers; without that line the driver submits nothing, the daily jobs
 (`driver.PERIODIC`) neither. `driver.FIRST_NIGHT` (hours whose Phase 2 another program made) stays None.
 
+## Where an hour stops until its LST has new co-adds
+
+An hour made by v2's Phase 1 stops after Phase 2 (Gregg 2026-12-30: 10 to 20 hours of each LST first, then its new co-adds, then the rest
+of Phase 3, and from then on every hour end to end). It waits without a node, and `exopipe3 drive status` says per LST how many hours
+wait and of which nights. It goes on when `driver.NEW_COADDS_READY` (`/lustre/gh/main/phase3/new_coadds_ready`) holds `<LST>.json`, which
+the installation of the co-adds writes last (`exopipe/phase3/core/new_coadds.py` has its form). A trial that is to run the chain on the
+installed co-adds sets `driver.NEW_COADDS_READY = None`. The hour's email comes at the end of Phase 3, so later, too.
+
 ## What an hour then does not get
 
 The 10-minute steps need the hour's 10-second cubes, which the Snapshot fleet makes outside v2, about 5.5 h after it has taken the hour.
@@ -77,7 +85,7 @@ so 20 min are left for the jobs that are reading.
   `/lustre/pipeline/night-time/averaged`, if its averaged sets are there; else it is lost to v2.
 - An hour under way loses the subbands that are not read by then: each is refused, and the hour goes on with the others. One alarm comes when
   the rest cannot be read in time or 2 h are left, another when the hour goes on without some of its subbands, whatever the reason.
-- `drive retry` of a new hour that has finished, or that waits for its 10-second cubes, runs its refused subbands again, then the wideband
+- `drive retry` of a new hour that has finished, or that waits for its 10-second cubes or its LST's new co-adds, runs its refused subbands again, then the wideband
   step, Phase 2 and the Phase 3 chain, as long as their raw data are there. It does so also when only a step of the chain had failed.
   Nothing is retried by itself.
 - The limit: once one subband is done, the hour keeps the folder from which it was read. When that was the recorders' folder, the refused
