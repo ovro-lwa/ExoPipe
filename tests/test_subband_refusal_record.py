@@ -748,6 +748,8 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
             raise _StopAtImaging('beam step')
     monkeypatch.setattr(pb_correct, 'check_beam_times', beam_step)
     monkeypatch.setattr(pb_correct, 'correct_hour_at_middle', beam_step)
+    from exopipe.phase2 import v_leakage
+    monkeypatch.setattr(v_leakage, 'correct_hour', lambda wd, sbs, *a, **k: got.update(leakage=(wd, sorted(sbs))))
     monkeypatch.setattr(PC, 'discover_subbands', discover)
     monkeypatch.setattr(EX, 'excluded_subbands_for_night', lambda lst, date, sbs: {sb for sb in sbs if sb in dd})
     if dirty != 'real':
@@ -777,6 +779,9 @@ def _run_phase2(monkeypatch, tmp_path, make, late=None, dd=(), dirty=None, argv=
                 hh.close()
     if 'copied' in got:
         assert got['beam'] == got['copied'] and got['beam'][1], (got.get('beam'), got['copied'])
+        # the Stokes I to V leakage step before it: the same subbands without those that are only imaged; not with --skip_dewarp
+        want = None if formation not in ('dewarp', 'cascade') else (got['beam'][0], [sb for sb in got['beam'][1] if sb not in argv])
+        assert got.get('leakage') == want, (got.get('leakage'), want)
     return status, buf.getvalue(), str(tmp_path / 'phase2' / '05h' / '2025-11-01' / 'Science_test')
 
 
@@ -963,7 +968,7 @@ def test_phase2_holds_a_subband_whose_latest_attempt_did_not_complete(tmp_path, 
 
 
 def test_the_beam_step_gets_exactly_the_admitted_subbands(tmp_path, monkeypatch):
-    """The dewarping route: the primary-beam step before it is given the subbands copied (46 MHz refused: not among them).
+    """The dewarping route: the leakage and primary-beam steps before it are given the subbands copied (46 MHz refused: not among them).
     The route with --skip_dewarp is compared by _run_phase2 in every test that goes on after the copy."""
     status, log, work = _run_phase2(
         monkeypatch, tmp_path, lambda sb, p: _sb_dir(sb, p, None if sb == '46MHz' else 1000, 2000 if sb == '46MHz' else None),

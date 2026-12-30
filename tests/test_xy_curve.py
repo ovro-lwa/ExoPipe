@@ -132,11 +132,13 @@ def test_an_admitted_night_has_stokes_v_when_the_co_add_is_of_its_calibration(ce
 @pytest.mark.parametrize('curve, card', [(None, None), ('fixed', None), (NEW, NEW)])
 def test_the_co_add_names_the_calibration_and_not_its_template_night(tmp_path, curve, card):
     ims = [image(str(tmp_path / f'{k}.fits'), value=k, BMAJ=0.2, BMIN=0.2, BPA=0.0) for k in (1, 2, 3)]
-    template = fits.Header({XY.CARD: 'of-the-template', 'LEAKCOR': True, 'VANTOUT': '1,22', 'BUNIT': 'Jy/beam'})
+    template = fits.Header({XY.CARD: 'of-the-template', 'LEAKCOR': True, 'VANTOUT': '1,22', 'BUNIT': 'Jy/beam',
+                            'LEAKVER': 'night-v5', 'LEAKC': -0.004, 'LEAKCERR': 0.0002, 'LEAKN': 2000})
     out = str(tmp_path / 'master.fits')
     co.coadd_inverse_variance(ims, [1, 1, 1], out, template, **({} if curve is None else {'curve': curve}))
     h = fits.getheader(out)
     assert (h.get(XY.CARD), h.get('LEAKCOR'), h.get('VANTOUT'), h['BUNIT']) == (card, None, None, 'Jy/beam')
+    assert not set(XY.LEAK_CARDS) & set(h) and h['LEAKVER'] == 'night-v5'
     assert template[XY.CARD] == 'of-the-template'
 
 
