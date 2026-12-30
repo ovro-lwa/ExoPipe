@@ -485,10 +485,11 @@ I has 8,242 and 8,237.
   from, a state made without it, and names the mode 'regroup'; code from before the step refuses the new state. This step 7 makes the
   10-minute state, the all-nights deep pass the deep one. From this step on no per-hour item may run code from before the step; the
   feeder's pinned commit moves with step 13. The Stokes V states keep their format.
-- A night that the per-hour chain appends after the all-nights builds leaves every earlier group whole, and two groups join only
-  through a new detection. So the groups can differ from those that one grouping of all nights would give, as they can without the
-  step. The audit pass does not remove the difference: it appends the audited night and the later ones again, one after another. A
-  regroup does.
+- A night that the per-hour chain appends after the all-nights builds changes earlier groups only through its own detections: two
+  groups join only through a new one, and a multiples group splits only when two of its identities gain detections in one new window
+  (the record names each split). So the groups can differ from those that one grouping of all nights would give, as they can without
+  the step. The audit pass does not remove the difference: it appends the audited night and the later ones again, one after another.
+  A regroup does.
 
 **The last step** (`catalog_grouping.SAME_WINDOW_LAST_BEAMS`; `lib/catalog/grouping.py`, THE LAST STEP). Accepted by
 Gregg on 2026-12-30. The same-window step asks that every window of the

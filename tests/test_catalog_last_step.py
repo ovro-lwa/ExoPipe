@@ -184,6 +184,71 @@ def refusal(fn):
         return str(e)
 
 
+def test_grouped_again(tier, det, d):
+    """the state from which appended nights are grouped once more (GroupingState.again) goes through its file with the fields of the last
+    step, and every group that is what it was keeps its ID"""
+    night, dr = np.asarray(det['night']), os.path.join(d, tier, 'again')
+    e = grouped(SW.take(det, np.nonzero(night != SW.NIGHTS[-1])[0])); full = grouped(det, state=e.state); st = e.state
+    st.again, st.next_seq = {c: list(x[:2]) for c, x in full.state.assign.items()}, dict(full.state.next_seq)
+    doc = json.load(open(st.save(dr))); back = G.GroupingState.load(dr, tier, 'I')
+    check(f'{tier}: a state that is grouped again keeps the earlier IDs and the fields of the last step in its file', doc['format'] ==
+          'exopipe3-grouping-state-4' and back.again == st.again and len(back.again) == len(det['ra']) and
+          (back.approved, back.same_window, back.last_beams) == (st.approved, st.same_window, 1.0))
+    w = sorted(set(np.asarray(det['key'])[night == SW.NIGHTS[-1]].tolist()))[0]                      # one window of the night left out
+    r = grouped(SW.take(det, np.nonzero(np.asarray(det['key']) != w)[0]), state=back, mode='incremental')
+    of = [collections.defaultdict(set), collections.defaultdict(set)]
+    for g, x in zip(of, (full, r)):
+        for c, i in zip(x.cand_id.tolist(), x.multiples_id.tolist()):
+            g[i].add(c)
+    id_of = {frozenset(m): i for i, m in of[0].items()}; kept = [(i, id_of[frozenset(m)]) for i, m in of[1].items() if frozenset(m) in id_of]
+    new = [i for i, _ in kept if i not in e.state.ids]
+    check(f'{tier}: grouped again without one window - the {len(kept)} groups that are what they were keep their IDs ({len(new)} of them began with '
+          f'the night), no ID names other detections', new and all(i == j for i, j in kept) and
+          not [i for i, m in of[1].items() if i in of[0] and not m & of[0][i]], [x for x in kept if x[0] != x[1]][:3])
+
+
+class Few:
+    """components for _last_pass alone: {component: {window: unit}}, and u of a unit for a component (99: not admitted)"""
+
+    def __init__(self, comps, u):
+        self.n, self.u = len(comps), u; self.slots = [{w: [j] for w, j in c.items()} for c in comps]
+        self.mem = [set(c.values()) for c in comps]; self.cnt = np.array([len(m) for m in self.mem])
+        self.lab = np.array([k for _, k in sorted((j, k) for k, m in enumerate(self.mem) for j in m)])
+
+    def evaluate(self, j, ks, prof, rho):
+        return np.array([1e9]), np.array([self.u.get((j, int(ks[0])), 99.0)])
+
+    def remove(self, j):
+        self.mem[self.lab[j]].discard(j)
+
+    def add(self, j, k):
+        self.lab[j] = k; self.mem[k].add(j)
+
+
+def few(comps, u, inv):
+    M, real = Few(comps, u), G._positions; ra = 100.0 + np.arange(M.n) / 3600.0
+    G._positions = lambda *a: (ra, np.full(M.n, 40.0), np.full(M.n, 10.0))                          # all within a beam of each other
+    try:
+        n = G._last_pass(M, None, np.asarray(inv), None, 0.5, 4.0, None, 1.0, lambda M, k, l: True)
+    finally:
+        G._positions = real
+    return n, [set(np.nonzero(M.lab == k)[0].tolist()) for k in range(M.n)]
+
+
+def test_order():
+    """which of two components joins the other, and which pair goes first"""
+    two = [{'w0': 0, 'w1': 1}, {'w0': 2, 'w2': 3}]                         # equal in window-sources; only one of the two fits the other
+    a, b = few(two, {(0, 1): 1.0}, [0, 1, 2, 3, 3]), few(two, {(2, 0): 1.0}, [0, 1, 2, 3, 3])
+    check('order: of two groups with equally many window-sources the one with fewer detections joins the other', a == (1, [set(), {0, 1, 2, 3}])
+          and b == (0, [{0, 1}, {2, 3}]), (a, b))
+    a, b = few(two, {(2, 0): 1.0}, [0, 1, 2, 3]), few(two, {(0, 1): 1.0}, [0, 1, 2, 3])
+    check('order: with equally many detections, too, the one whose first detection comes later', a == (1, [{0, 1, 2, 3}, set()]) and b[0] == 0, (a, b))
+    three = [{'w0': 0, 'w3': 1, 'w4': 2}, {'w0': 3, 'w1': 4}, {'w1': 5, 'w5': 6, 'w6': 7}]   # the middle one fits both outer ones
+    a, b = (few(three, {(3, 0): x, (4, 2): 4.0 - x}, range(8)) for x in (1.0, 3.0))
+    check('order: a group that fits two joins the one it fits best', a == (1, [{0, 1, 2, 3, 4}, set(), {5, 6, 7}])
+          and b == (1, [{0, 1, 2}, set(), {3, 4, 5, 6, 7}]), (a, b))
+
+
 def test_append(tier, det, off, on):
     late = det['night'] == SW.NIGHTS[-1]; early = SW.take(det, np.nonzero(~late)[0]); new = set(det['cand_id'][late].tolist())
     with last(None):
@@ -281,11 +346,13 @@ def main():
     d = tempfile.mkdtemp(prefix='exopipe3_last_step_')
     try:
         test_key()
+        test_order()
         for tier in ('10min', 'deep'):
             test_conditions(tier)
             test_new_unit(tier)
             det, off, on, path = test_sky(tier, d)
             test_append(tier, det, off, on)
+            test_grouped_again(tier, det, d)
             test_stage(tier, det, d)
         test_damaged_state(tier, d, path)
         test_j1810()

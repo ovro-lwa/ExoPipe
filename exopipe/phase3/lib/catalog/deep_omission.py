@@ -3164,7 +3164,7 @@ def floor_list(dirs, reader=None, times=None):
             refuse(f'G19 the elevation floor of {L}: no window time or no elevation for {len(bad)} row(s) of {D}/'
                    f'master_catalog.csv, e.g. {", ".join(bad[:5])} - a row that cannot be judged is never taken as above it')
         keys = [TS._WINDOW_KEY.fullmatch(r['date']) for r in rows]
-        win = [tuple(at(r['lst'], m.group(1), r['band'], r['stokes'], int(m.group(2)))) for r, m in zip(rows, keys)]
+        win = [tuple(at(r['lst'], m.group(1), r['band'], r['stokes'], int(m.group(2)))[:2]) for r, m in zip(rows, keys)]  # (start, end)
         uniq = sorted(set(win))
         sun = dict(zip(uniq, sun_limits.refusals(*zip(*uniq), _cfg().catalog_conform.SUN_PARTLY_OUTSIDE) if uniq else []))
         low = [i for i in range(len(rows)) if el[0][i] < limit or el[1][i] < limit]

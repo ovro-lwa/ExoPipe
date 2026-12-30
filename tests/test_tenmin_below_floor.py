@@ -150,7 +150,7 @@ def test_floor_list():
     N_ = catalog(f'{d}/night', [other], times=False)
     asked = []
     data, rec = DO.floor_list([('05h', N_, 'night'), ('04h', A_, 'taken in')],
-                              times=lambda *k: asked.append(k) or TIMES[k[4]])
+                              times=lambda *k: asked.append(k) or TIMES[k[4]] + ('/x/stack.fits',))     # as tier_sublst.window_times
     # the night directory has no frame_times.csv: its window's stack header is asked for, and only that one
     assert asked == [('05h', NIGHT, '41MHz', 'V', 3)], asked
     p = f'{d}/list.csv'
