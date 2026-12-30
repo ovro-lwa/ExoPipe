@@ -251,12 +251,14 @@ def fake_engine(target, args=(), **kw):
 
 
 def detect(base, night, ov=None, name='u', **more):
-    """stage_detect of an append of ``night`` onto ``base`` with what preflight resolved (its overlay ``ov``)."""
+    """stage_detect of an append of ``night`` (or a list of nights) onto ``base`` with what preflight resolved (its overlay ``ov``;
+    without ``admitted`` every night is admitted)."""
+    nights = [night] if isinstance(night, str) else list(night)
     time.sleep(1.1)                              # attempt directories are named by the second
     u = S['run'].unit(f'{name}_{len(S["units"])}')
     S['units'].append(u)
-    f = dict(base=os.path.join(S['W'], 'coadd', CELL), base_attempt=base, adopt_overlay=ov, **more)
-    DS.stage_detect(u, DS.Item(CELL, 'I', 'incremental', dates=[night]), S['ctx'], f)
+    f = dict(dict(admitted=nights), base=os.path.join(S['W'], 'coadd', CELL), base_attempt=base, adopt_overlay=ov, **more)
+    DS.stage_detect(u, DS.Item(CELL, 'I', 'incremental', dates=nights), S['ctx'], f)
     return u, f
 
 
@@ -953,6 +955,17 @@ def test_the_nights_own_old_refusals_leave_the_staged_copy():
         assert D1 in str(e) and '20260101T000000' in str(e) and S['calls'] == calls, str(e)[:200]
     u, _f = detect(b, D3, None, 'leftout', dates_i=[D1, D2, D3], admitted=[D2, D3])
     assert u.meta['own_refusals_dropped'] == {'stale_input': 1}
+    # two nights listed, one of them not admitted (no product, or refused by Phase 2): that one keeps its refusal
+    c = archived(f'{CELL}_I_20261112T024350')
+    ph2 = os.path.join(c, ref, f'{CELL}_phase2_excluded.csv')
+    with open(os.path.join(c, ref, f'{CELL}_stale_input_excluded.csv'), 'w') as fh:
+        fh.write(f'{lst},{band},{D1},not a constituent,{tag}\n{lst},{band},{D3},not a constituent,{tag}\n')
+    with open(ph2, 'w') as fh:
+        fh.write(f'{lst},{band},{D1},refused by Phase 2,{tag}\n')
+    u, f = detect(c, [D1, D3], None, 'mixed', dates_i=[D1, D2, D3], admitted=[D2, D3])
+    assert u.meta['own_refusals_dropped'] == {'stale_input': 1}, u.meta.get('own_refusals_dropped')
+    left = [open(os.path.join(f['attempt'], ref, os.path.basename(p))).read() for p in (own, ph2)]
+    assert left == [f'{lst},{band},{D1},not a constituent,{tag}\n', open(ph2).read()], left
 
 
 def test_a_real_published_base_upgraded_passes_the_ledger_test():

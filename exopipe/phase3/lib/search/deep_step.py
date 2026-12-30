@@ -1883,8 +1883,9 @@ def stage_detect(u, item, ctx, f):
         from exopipe.phase3.lib.search import tier_sublst as _TSu
         rd = os.path.join(attempt, 'transients', f'Run_{label}')
         u.meta['header_upgrade'] = _TSu.upgrade_seeded_headers(rd)
-        # what an earlier search wrote down as refused for the nights searched now, in the staged copy only
-        taken = _TSu.drop_own_refusals(rd, item.cell, item.dates, set(f.get('dates_i', ())) - set(f.get('admitted', ())))
+        # what an earlier search wrote down as refused for the nights searched now (supersedes: of the listed nights those admitted;
+        # a night without a product, or one that Phase 2 refused, keeps its refusal), in the staged copy only
+        taken = _TSu.drop_own_refusals(rd, item.cell, supersedes(item, f), set(f.get('dates_i', ())) - set(f.get('admitted', ())))
         if taken:
             u.meta['own_refusals_dropped'] = taken
             u.note('refusals an earlier search recorded for the nights searched now, taken out of the attempt: '
