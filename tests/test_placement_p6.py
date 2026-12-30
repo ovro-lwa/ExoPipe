@@ -913,7 +913,7 @@ def test_deep_publish():
         _write(os.path.join(att, n), n.encode())
     item = types.SimpleNamespace(cell='c1', lst='09h', scope='Red', stokes='I', rebase=None)   # rebase: not a --rebase-adopted step
     ctx, f = {'out': os.path.join(d, 'out')}, {'attempt': att, 'label': 'L', 'att_tag': 'A1'}
-    u = types.SimpleNamespace(notes=[], note=lambda m: u.notes.append(m))
+    u = types.SimpleNamespace(notes=[], _loaded_code=dict, note=lambda m: u.notes.append(m))
     dest = os.path.join(ctx['out'], 'attempts', 'A1')
     with _differs_for('A1/fit_positions_summary.json'):
         try:
@@ -1068,7 +1068,7 @@ def test_search_sublst():
             calls.clear()
             ST.copy_tree = ct_fail(2, rollback_fails)
             try:
-                ST.publish(types.SimpleNamespace(meta={}), run, plan, att)
+                ST.publish(types.SimpleNamespace(meta={}, _loaded_code=dict), run, plan, att)
                 raise AssertionError('a publish with a copy refused was not refused')
             except PL.PlacementRefusal as e:
                 msg = str(e)

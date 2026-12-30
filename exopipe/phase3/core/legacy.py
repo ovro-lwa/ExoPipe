@@ -160,7 +160,11 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
     copy_of = None
     if record_as is not None:
         copy_of = _same_file_or_refuse(target, record_as, module, cwd)
-    if not module and target != '-c':
+    from exopipe.phase3.core import outside_code
+    prog = [] if module or target == '-c' else [os.path.join(cwd or os.getcwd(), copy_of or target)]
+    outside_code.refuse_changed('REFUSED, no child started',        # the outside programs are the reviewed versions
+                                starts=prog + [str(a) for a in args if str(a).startswith('/')])
+    if prog:
         from exopipe.phase3.core.record import inplace_script
         inplace_script(copy_of or target, cwd=cwd)   # the script's hash at launch, in this process's fingerprint
     clear = tuple(getattr(cfg.runner, 'CHILD_ENV_CLEAR_PREFIXES', ('P3_',)))

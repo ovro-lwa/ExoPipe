@@ -399,10 +399,10 @@ def run_inplace_gate(run_dir, host=None, unit=None):
     if host:
         import subprocess
         from exopipe.phase3.config import CFG
-        from exopipe.phase3.core.record import inplace_script
+        from exopipe.phase3.core import outside_code
         # the gate's hash at launch, in this process's records: the file is on the shared Lustre, so the local hash is the
         # one the chain host runs
-        cmd = f'{scripts.interpreter("py36")} {inplace_script(scripts.path("snapshot_gate"))} {run_dir}'
+        cmd = f'{scripts.interpreter("py36")} {outside_code.started(scripts.path("snapshot_gate"))} {run_dir}'
         env = dict(os.environ, **CFG.runner.SSH_PREFIX_ENV)
         p = subprocess.run(['ssh', '-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', host, cmd], env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=CFG.serve.LEGACY_TIMEOUT_S)
