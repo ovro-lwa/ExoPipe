@@ -916,7 +916,7 @@ def test_code_roots_of_another_user():
             "os.geteuid = (lambda: me) if own == 'own' else (lambda: me + 1); before = record.tree_tag(a); env.legacy(); env.legacy(); "
             "child = subprocess.run(['git', '-C', a, 'rev-parse', '--short', 'HEAD'], stdout=subprocess.PIPE, universal_newlines=True); "
             "print(json.dumps([before, record.tree_tag(a), child.stdout.strip(), record.tree_tag(b)[1], "
-            "{k: v for k, v in os.environ.items() if k.startswith('GIT_CONFIG_')}]))")
+            "{k: v for k, v in os.environ.items() if k.startswith(('GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))}]))")
     with tempfile.TemporaryDirectory(prefix='exopipe3_trust_') as d:
         d = os.path.realpath(d); tag = {}
         for name in ('code', 'other'):
@@ -927,7 +927,8 @@ def test_code_roots_of_another_user():
                                        check=True).stdout.strip()
         os.symlink(os.path.join(d, 'code'), os.path.join(d, 'link'))
         base = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-        base.update(PYTHONPATH=REPO, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.abbrev', GIT_CONFIG_VALUE_0='7')
+        base.update(PYTHONPATH=REPO, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.abbrev', GIT_CONFIG_VALUE_0='7',
+                    GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)  # GitHub's machines name every folder safe in /etc/gitconfig
 
         def run(root, own):
             e = dict(base) if own == 'own' else dict(base, GIT_TEST_ASSUME_DIFFERENT_OWNER='1')
