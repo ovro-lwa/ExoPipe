@@ -351,6 +351,17 @@ def test_clone_content():
         info = versions.clone(src, dst3)
     check('no copy-on-write, a small run: a full copy, its bytes recorded', info['method'] == 'copy' and info['bytes'] > 3000
           and versions.same_content(src, dst3)[0], info)
+    # a directory of the work directory that no version holds: neither walked nor cloned, by both ways of copying
+    write(f'{src}/_nights/10h/n.csv', 'n')
+    for way, name in ((versions._probe_reflink, 'dst4'), (lambda dd: False, 'dst5')):
+        os.makedirs(f'{d}/{name}')
+        with patch((versions, '_probe_reflink', way)):
+            versions.clone(src, f'{d}/{name}', without=('_nights', 'absent'))
+        a, b = versions.walk(src, without=('_nights',)), versions.walk(f'{d}/{name}')
+        check('clone without a directory: everything else, the same entries, links and hard links',
+              a == b and not os.path.exists(f'{d}/{name}/_nights') and len(versions.walk(src)) == len(a) + 1
+              and os.stat(f'{d}/{name}/a.txt').st_ino == os.stat(f'{d}/{name}/a_hardlink.txt').st_ino, (len(a), len(b)))
+    shutil.rmtree(f'{src}/_nights')
     why = refuses(versions.clone, src, dst3)
     check('clone into a directory that is not empty refuses', why and 'not empty' in why, why)
 
@@ -459,7 +470,7 @@ def test_snapshot():
           and log[-1]['discarded'], log[-1])
     n = len(versions.all_versions(U))
 
-    def bad_clone(a, b):
+    def bad_clone(a, b, without=()):
         raise Refusal('stand-in clone failure')
     with patch((versions, 'clone', bad_clone)):
         why = refuses(versions.snapshot, U, U, note='test')

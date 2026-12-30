@@ -155,6 +155,9 @@ NIGHT2 = [(P('D2', '46MHz', NT2), '46MHz', NT2, 83.0003, 33.0, 7.2, '0.5', ''), 
 # Q: new on the first appended night, seen once and failing the sigma-stack test (2.0 x 7 > 8.0), seen again the next night
 QN1 = [(P('Q1', '46MHz', NT1), '46MHz', NT1, 81.5, 39.5, 8.0, '2.0', '')]
 QN2 = [(P('Q2', '46MHz', NT2), '46MHz', NT2, 81.5003, 39.5, 7.5, '0.5', '')]
+# V: new on the first appended night, seen once and below the floor there; in VN2 seen again the next night
+VN1 = [(P('V1', '50MHz', NT1), '50MHz', NT1, 90.0, 39.8, 6.4, '', '')]
+VN2 = [(P('V2', '50MHz', NT2), '50MHz', NT2, 90.0003, 39.8, 8.8, '', '')]
 MULT = {'R': 'G'}
 XSEP_ARCMIN = 600.0
 
@@ -265,15 +268,17 @@ def sources(d, kind='master'):
 FLOOR = 'source below 7 sigma, unpromoted (the floor)'
 
 
-def held_file(d, name, *deltas):
+def held_file(d, name, *deltas, newest=True):
     """the earlier per-hour deltas' unserved detections (EXOPIPE3_FROZEN_HELD; incremental_deep.held_before's form) from the
-    builder_delta.json of each delta build directory given, in arrival order (the first that removed one names it)"""
+    builder_delta.json of each delta build directory given, in arrival order (the first that removed one names it), and the
+    newest of them"""
     held = {}
     for dd in deltas:
         for c, why in json.load(open(f'{d}/{dd}/builder_delta.json'))['builder_removed'].items():
             held.setdefault(c, [why, f'per-hour delta {dd}'])
-    p = f'{d}/{name}'
-    json.dump(dict(version=1, held=held), open(p, 'w'))
+    p, q = f'{d}/{name}', f'{d}/{deltas[-1]}/builder_delta.json'
+    json.dump(dict(version=1, held=held, newest=dict(path=q, sha1=hashlib.sha1(open(q, 'rb').read()).hexdigest()) if newest
+                   else None), open(p, 'w'))
     return p
 
 
@@ -590,6 +595,52 @@ def test_held_sequence():
           'same served set and, for every source but Q, the same members and the same row; Q differs only by Q1 - held in '
           'order A, served in order B: the order effect on verdicts that ruling (1) accepts until the periodic audit pass',
           not bad and set(a2[4]) == set(b2[4]) and a2[3].get(Q) ^ b2[3].get(Q, set()) == {ID['Q1']}, bad)
+
+
+def test_held_sequence_unseen():
+    """an identity that no night saw since the newest earlier delta stands as that delta built it: the row of a source the first
+    night's build removed (V: a master row, no survivor), the members and the held detections of one it extended (H, K). One seen
+    again is held as before."""
+    d = f'{T}/unseen'
+    b, sha, sel, tab, img, rc_r, txt_r = base_builds(d)
+    rec = f'{d}/out_r/builder_frozen.json'
+
+    def delta(tag, spec, held=None):
+        s_, t_, _i = write_world(d, tag, spec)
+        rc, txt = run(d, b, sha, s_, f'out_{tag}', t_, img, frozen='delta', record=rec,
+                      extra=dict(EXOPIPE3_FROZEN_HELD=held) if held else None)
+        o = f'{d}/out_{tag}'
+        return (rc, txt[-400:]) if rc else (0, '', sources(o), sources(o, 'survivors'), members(o),
+                                            json.load(open(f'{o}/builder_delta.json')))
+    n1, V = BASE + NIGHT1 + VN1, ('50MHz', name('V'))
+    a = delta('u1', n1)
+    c = delta('u2', n1 + NIGHT2, held_file(d, 'h2.json', 'out_u1'))
+    e = delta('u3', n1 + NIGHT2 + QN1, held_file(d, 'h3.json', 'out_u1', 'out_u2'))
+    f = delta('u4', n1 + NIGHT2 + VN2, held_file(d, 'h4.json', 'out_u1', 'out_u2'))
+    g = delta('u5', n1 + NIGHT2, held_file(d, 'h5.json', 'out_u1', newest=False))
+    if not check('unseen: the all-nights and the five delta builds ran', rc_r == 0 and not any(x[0] for x in (a, c, e, f, g)),
+                 [x[:2] for x in (a, c, e, f, g) if x[0]]):
+        return
+    check('unseen: the first night removes V1 (seen once below 7 sigma): V has a master row and no survivor',
+          V in a[2] and V not in a[3] and a[5]['builder_removed'].get(ID['V1']) == FLOOR, (a[5]['builder_removed'], a[2].get(V)))
+    keep = [k for k in a[2] if k[1] in {name(x) for x in 'VHKAN'}]
+    for what, x in (('a second night', c), ('a third night', e)):
+        bad = [(k, a[2][k], x[2].get(k)) for k in keep if a[2][k] != x[2].get(k) or a[4][k] != x[4].get(k) or (k in a[3]) != (k in x[3])]
+        check(f'unseen: {what} that saw none of V, H, K, A, N leaves the rows, members and verdicts of all five as they were',
+              len(keep) >= 5 and not bad, bad)
+        check(f'unseen: ... V1 is named removed again, H1 and K1 held, by the all-nights build ({what})',
+              x[5]['builder_removed'].get(ID['V1']) == FLOOR and ID['V1'] not in x[5]['held']
+              and [x[5]['held'].get(ID[k], [''] * 4)[3] for k in ('H1', 'K1')] == ['all-nights build'] * 2, x[5]['held'])
+    check('unseen: V seen again: V1 is held, by the first night\'s delta, and the source holds V2 alone',
+          f[4].get(V) == {ID['V2']} and V in f[3] and f[5]['held'].get(ID['V1'], [''] * 4)[3] == 'per-hour delta out_u1',
+          (f[4].get(V), f[5]['held']))
+    check('unseen: without the newest earlier delta named, V1 is held and its row gone (what naming it prevents)',
+          V not in g[2] and ID['V1'] in g[5]['held'], g[2].get(V))
+    q = json.load(open(f'{d}/h2.json'))
+    q['newest']['sha1'] = '0' * 40
+    json.dump(q, open(f'{d}/h6.json', 'w'))
+    x = delta('u6', n1 + NIGHT2, f'{d}/h6.json')
+    check('unseen: a newest earlier delta record of another content REFUSES', x[0] == 2 and 'does not read' in x[1], x[:2])
 
 
 def test_refusals():
@@ -1003,7 +1054,7 @@ def test_omission():
           (rc, txt[-300:]))
 
 
-ORDER = ['test_patches', 'test_modes', 'test_removed_before_builder', 'test_night', 'test_order', 'test_held_sequence',
+ORDER = ['test_patches', 'test_modes', 'test_removed_before_builder', 'test_night', 'test_order', 'test_held_sequence', 'test_held_sequence_unseen',
          'test_refusals', 'test_unloaded_gate_modules', 'test_night_dirs', 'test_omission']
 
 

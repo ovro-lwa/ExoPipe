@@ -100,7 +100,10 @@ R-GREGG-20261112-PER-HOUR-STEPS-SIX-RULINGS (2)). Design B only.
                builder_removed), stays out of a TOUCHED identity's members (F12): it keeps its identity link and still counts
                toward the identity's multiples-level group (the grouping runs before the builder: a source seen again becomes a
                repeat, design ROW64 5.2), and the delta record names it (held: band, date, the gate, where it was removed); an
-               untouched identity is judged exactly as before. A held detection a delta build would serve REFUSES. The
+               untouched identity is judged exactly as before. An identity that is what the newest earlier per-hour delta
+               built (the same detections in the same multiples-level groups: no later night saw it) is judged as that delta
+               judged it, on the detections that delta read, so its rows stand. A held detection a delta build would serve
+               REFUSES. The
                builder's gate inputs are pinned (the record's `pins`: the sigma-stack threshold, the floor, the 7-8 sigma gate,
                the elevation floor, the size rule and its envelope md5, the sha1 of the builder's gate modules); a delta build
                under other ones REFUSES. The footprint areas and the sample densities, which no detection enters, are the record's and are not
@@ -195,7 +198,8 @@ FROZEN_MODES = ('', 'record', 'delta', 'passthrough')
 FROZEN_RECORD = 'builder_frozen.json'       # written by the all-nights build (record), read by a delta build
 DELTA_RECORD = 'builder_delta.json'         # written by a delta build
 HELD_ENV = 'EXOPIPE3_FROZEN_HELD'           # a delta build: JSON {"version": 1, "held": {cand_id: [outcome, where]}} of the earlier
-                                            # per-hour deltas' unserved detections (F12; the all-nights build's are in its record)
+                                            # per-hour deltas' unserved detections (F12; the all-nights build's are in its record),
+                                            # with "newest": the newest of those deltas' record {"path", "sha1"}, or null
 SIZE_RULE_ENV = 'EXOPIPE3_FROZEN_SIZE_RULE'  # the size / axis rule the build's attempts were searched under (JSON: rule, md5, ...)
 SSTACK_SOURCE_ENV = 'EXOPIPE3_SSTACK_SOURCE'  # the file whose CONFIG['SIGMA_THRESHOLD'] is the sigma-stack threshold (config
                                               # catalog.SSTACK_SOURCE): a record or delta build refuses another threshold
@@ -1041,6 +1045,7 @@ class Frozen:
         self.touch_all = touch == 'all'
         self.rec, self.rec_path, self.rec_sha1 = None, None, ''
         self.held_from, self.held_seen, self.held_file = {}, {}, None
+        self.newest = None
         self._ready = False
         self._fp_checked = False
         if mode and not g.active:
@@ -1083,6 +1088,20 @@ class Frozen:
             for c, v in held.items():
                 self.held_from.setdefault(c, v)
             self.held_file = dict(path=os.path.abspath(hp), sha1=hashlib.sha1(raw).hexdigest(), detections=len(held))
+            q = doc.get('newest')
+            if q:
+                try:
+                    with open(q['path'], 'rb') as f:
+                        raw = f.read()
+                    if hashlib.sha1(raw).hexdigest() != q['sha1']:
+                        raise ValueError('its sha1 is not the one named')
+                    doc = json.loads(raw.decode())
+                    rows = collections.defaultdict(dict)
+                    for c, (x, dg) in doc['rows'].items():
+                        rows[x][c] = dg
+                    self.newest = dict(rows=dict(rows), held=set(doc['held']))
+                except (OSError, ValueError, KeyError, TypeError) as e:
+                    raise Refused(f'{hp}: the newest earlier delta record {q!r} does not read ({type(e).__name__}: {e}) - REFUSING')
         want = self.rec.get('omission') or {}
         why = (g.omission.extends(want) if g.omission is not None else ('' if not want else 'no table'))
         if why:
@@ -1117,6 +1136,9 @@ class Frozen:
             raise Refused(f'{len(miss)} input detection(s) are not in the grouping table (e.g. {miss[:3]}) - a stale grouping: '
                           f'group again - REFUSING')
         self.ident = {c: T[c]['identity_id'] for c in ids}
+        self.of_ident = collections.defaultdict(list)
+        for c in ids:
+            self.of_ident[self.ident[c]].append(c)
         touched, changed = {}, set()
         for c in ids:
             e = T[c]
@@ -1352,18 +1374,22 @@ class Frozen:
     # ---- F12: an earlier build's unserved detections stay out of a touched identity (ruling (1)) ------------------------------
     def held(self, mem):
         """a delta build: ``mem`` without the detections an earlier build did not serve (held_from), when the identity is
-        touched (an untouched identity is judged exactly as the build that removed them); each held one is recorded
-        (held_seen: band, date, outcome, where, identity). Otherwise ``mem`` itself."""
+        touched (an untouched identity is judged exactly as the build that removed them; one that stands as the newest earlier
+        delta built it, on what that delta held); each held one is recorded (held_seen: band, date, outcome, where, identity).
+        Otherwise ``mem`` itself."""
         if not self.active or not self.held_from or not any(m['cand_id'] in self.held_from for m in mem):
             return mem
         self._prepare()
         x = self._x(mem)
         if x not in self.changed:
             return mem
+        hold = self.held_from.keys()
+        if self.newest and self.newest['rows'].get(x) == {c: self.g.group_digest(self.g.T[c]['multiples_id']) for c in self.of_ident[x]}:
+            hold = self.newest['held']
         out = []
         for m in mem:
             c = m['cand_id']
-            if c in self.held_from:
+            if c in hold:
                 self.held_seen[c] = [m.get('band', ''), m.get('date', '')] + list(self.held_from[c]) + [x]
             else:
                 out.append(m)

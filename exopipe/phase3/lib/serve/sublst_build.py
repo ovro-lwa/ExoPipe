@@ -1442,6 +1442,7 @@ def catchup_stage(run, plan):
             versions.catchup_done(plan.U, rec)
         u.meta.update(owed=rec, caught_up=app)
         u.note(f'the owed catch-up of {rec.get("from_version") or P} into {cur.vid} completed: {app}; record removed')
+        u.add_output(cur.path('VERSION.json'), 'served_version', test=False)      # (a run without a label has no journal below)
         for jd in J:
             j = os.path.join(plan.U, jd, 'judgements.jsonl')
             if os.path.exists(j):
