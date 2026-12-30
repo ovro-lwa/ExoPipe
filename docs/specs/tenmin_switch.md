@@ -118,7 +118,7 @@ Nothing below has run in production, and no key of this procedure is entered. "S
 | 9 | Key commit `search:sublst:promote` with its sandbox run; step 4 | there | not measured (183 GB of copies, 72 min of reading again) | there |
 | 10 | Key commit `catalog:sublst:place`; step 5 for each of the nine. `catalog:sublst:allnights` only if the fallback is needed | there | 3 min to 2 h per LST (scratch, 2026-12-23: 6.8 h for the nine); each dry form 264 to 429 s | there |
 | 11 | Key commit `catalog:sublst:omit-splice`; step 6 | there | 5 min (scratch) | there |
-| 11b | Only if Gregg approves the last step of the grouping (put to him on 2026-12-26, no answer yet; "The last step" under step 7): the commit that adds it, branch rf/tenmin-switch-grouping-last-step. It changes lib/catalog/grouping.py and config/steps/catalog.py, which step 5 counts, so it enters only when the nine placing records and the record of step 6 are done. From then on the placing refuses every build made before it. If row 6 was run without it, its part `rest` runs again with it, because the pages counted there come from another grouping | the commit, on the switch tree | minutes; `rest` 3 h 40 min | tests/test_catalog_last_step.py, test_catalog_same_window.py; after step 7 the Stokes I summary.json names `last_step_rule` and the state has format 4 |
+| 11b | The last step of the grouping (accepted by Gregg on 2026-12-30; "The last step" under step 7) and the Sun limits in the below-floor list (step 6): the commits that add them, branch rf/tenmin-switch-line-last-rules. They change files that step 5 counts, so they enter only when the nine placing records are done, and before step 6, which makes the list. From then on the placing refuses every build made before it. If row 6 was run without them, its part `rest` runs again with them, because the pages counted there come from another grouping | the commit, on the switch tree | minutes; `rest` 3 h 40 min | tests/test_catalog_last_step.py, test_catalog_same_window.py; after step 7 the Stokes I summary.json names `last_step_rule` and the state has format 4 |
 | 12 | Key commit `catalog:sublst:regroup`; step 7 | there | 7 min (scratch) | there |
 | 13 | Steps 8, 9, 10 and 11 (keys entered) | there | 2.9 h, 31 min, 14.4 h, 128 min | there |
 | 14 | Key commit `serve:sublst:replace` with `serve:sublst:switch-to`; step 12: build, dry run, switch | there | not measured in v2 (old script 5.4 h to 18.6 h) | there |
@@ -495,8 +495,8 @@ I has 8,242 and 8,237.
   step. The audit pass does not remove the difference: it appends the audited night and the later ones again, one after another. A
   regroup does.
 
-**The last step** (`catalog_grouping.SAME_WINDOW_LAST_BEAMS`; `lib/catalog/grouping.py`, THE LAST STEP). **Not approved: put to Gregg on
-2026-12-26, no answer yet. The branch that holds it is merged only after a yes.** The same-window step asks that every window of the
+**The last step** (`catalog_grouping.SAME_WINDOW_LAST_BEAMS`; `lib/catalog/grouping.py`, THE LAST STEP). Accepted by
+Gregg on 2026-12-30. The same-window step asks that every window of the
 smaller group fits the larger one, so two groups of several windows stay apart although their detections of one shared window agree.
 With the last step, which runs after it for the same tiers and Stokes, two groups that share a window (same LST hour, night and window,
 any bands) also join when

@@ -99,8 +99,8 @@ groups of the approved level. Identities never change. Incremental: the state ke
 is joined again first, and a further join needs a new unit (INCREMENTAL_RULE). Measured: grouping_20261026/same_window_rule_20261225.*
 and same_window_append_20261225.* under /lustre/gh/main/phase3/refactor_analysis.
 
-THE LAST STEP (config catalog_grouping.SAME_WINDOW_LAST_BEAMS; NOT RULED: put to Gregg on 2026-12-26, no answer yet, so the branch
-that holds it is not merged. With the key at None every label, state and summary is byte for byte what it was). The same-window step
+THE LAST STEP (config catalog_grouping.SAME_WINDOW_LAST_BEAMS; put to Gregg on 2026-12-26, accepted by him on 2026-12-30. With the
+key at None every label, state and summary is byte for byte what it was without the step). The same-window step
 asks that EVERY window of the smaller group fits the larger one, so two groups of several windows stay apart although their
 detections of one shared window agree (J1810+1744, 21h 2025-08-17, sixth 10-minute window: Green in one group, 23, 27, 32 MHz and
 Red in the other). After the same-window step has ended, and wherever it runs, two groups that share a window (one LST hour, night
