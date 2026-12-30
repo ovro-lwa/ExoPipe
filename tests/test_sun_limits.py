@@ -2,7 +2,7 @@
 
   1. the two numbers stand in one place, exopipe/common/sun_limits.py: every other place takes them from there;
   2. its function: a 10-second image at the middle of its integration, a longer one over its interval; entirely and partly outside;
-     the open question (an hour of which only a part lies outside) in one configuration value;
+     an image of which only a part lies outside, by one configuration value;
   3. every gate refuses a twilight image of a band without a row in the solar audit: the search's daytime gate, a co-add's
      members, a night admitted into an installed cell, the 10-minute stacks, the 10-second and 1-minute searches, the 10-minute
      conformance and the forced photometry; the audit's own refusals and the daytime refusals keep their words;
@@ -136,17 +136,17 @@ def test_function():
     check('an altitude that is no number is never taken for one inside', list(SL.outside([float('nan')] * 2, [True, False])) == [True] * 2)
     check('an hour inside the limits: no words', words(DARK) == '' == words(DARK, 'admit'))
     w = words(LATE)
-    check('an hour entirely outside: refused whatever the open question\'s answer, in words that name the limits', w == words(LATE, 'admit')
+    check('an hour entirely outside: refused under both values of the key, in words that name the limits', w == words(LATE, 'admit')
           and w.startswith('twilight: Sun -') and ', the whole image above the limits of -12 deg rising and -18 deg setting' in w
           and SL.rule(w) == SL.RULE, w)
     w = words(EDGE)
     check("an hour partly outside: 'refuse' refuses it under the rule's own name, 'admit' admits it", ', a part of the hour above' in w
-          and SL.rule(w) == SL.RULE_HOUR != SL.RULE and words(EDGE, 'admit') == '', w)
+          and SL.rule(w) == SL.RULE_PART != SL.RULE and words(EDGE, 'admit') == '', w)
     w = words(('02:25:00', '03:24:20'))
-    check('... also when only its first three minutes are outside, in the evening', ', a part of the hour above' in w and SL.rule(w) == SL.RULE_HOUR, w)
+    check('... also when only its first three minutes are outside, in the evening', ', a part of the hour above' in w and SL.rule(w) == SL.RULE_PART, w)
     w = words(('14:00:00', '14:10:00'))
-    check('a 10-minute window partly outside: refused under both answers (it is stacked again without those images)',
-          ', a part of the window above' in w and words(('14:00:00', '14:10:00'), 'admit') == w and SL.rule(w) == SL.RULE, w)
+    check('a 10-minute window partly outside: the same; one entirely outside is refused under both values', ', a part of the window above' in w
+          and words(('14:00:00', '14:10:00'), 'admit') == '' and SL.rule(w) == SL.RULE_PART and words(('14:10:00', '14:20:00'), 'admit') != '', w)
     # Phase 1 judges a set at its start: the last integration of a night's last hour may end after the limit
     cut = Time(MORNING_CUT, scale='utc').unix
     t = np.arange(cut - 120, cut + 120, 1.0)
@@ -166,10 +166,10 @@ def test_function():
           and SL.rule('') is None)
 
 
-def test_open_question():
+def test_ruling():
     c = CFG.catalog_conform
-    check("the open question's value: 'refuse', one key, changed only by a commit, no ruling entered before Gregg gives it",
-          c.SUN_HOUR_PARTLY_OUTSIDE == 'refuse' and 'SUN_HOUR_PARTLY_OUTSIDE' in c.PROTECTED_KEYS and not CFG.ruled('catalog_conform.SUN_HOUR_PARTLY_OUTSIDE'))
+    check('images partly outside stay (Gregg 2026-12-30): one key, changed only by a commit', c.SUN_PARTLY_OUTSIDE == 'admit'
+          and 'SUN_PARTLY_OUTSIDE' in c.PROTECTED_KEYS and CFG.ruled('catalog_conform.SUN_PARTLY_OUTSIDE')[0].startswith('R-GREGG-20261230-'))
 
 
 def test_phase1():
@@ -185,14 +185,14 @@ def test_search_gate():
     t = {('I', '14h', '55MHz', 'dark'): at(DARK), ('I', '14h', '55MHz', 'edge'): at(EDGE), ('V', '14h', '82MHz', 'late'): at(LATE),
          ('I', '14h', '23MHz', 'late'): at(LATE), ('I', '14h', 'Red', 'late'): at(LATE), ('I', '14h', '55MHz', 'day'): at(('14:30:00', '15:29:20'))}
     quar = {('14h', 'late'): {'23'}}
-    got = {(k[2], k[3]): v for k, v in R.daytime_verdicts(t, quar).items()}
+    with setting(CFG.catalog_conform, SUN_PARTLY_OUTSIDE='refuse'):
+        got = {(k[2], k[3]): v for k, v in R.daytime_verdicts(t, quar).items()}
     check('search and catalogs: twilight refused in a band the audit has no row for; dark admitted', got['55MHz', 'dark'] == ''
           and got['55MHz', 'edge'] == words(EDGE) and got['82MHz', 'late'] == words(LATE) != '', got)
     check('... the audit\'s refusals and the Sun above the horizon keep their words', all(got[b, 'late'].startswith(
         'twilight in a solar-audit QUARANTINE band: ') for b in ('23MHz', 'Red')) and got['55MHz', 'day'].startswith('daytime: '), got)
-    with setting(CFG.catalog_conform, SUN_HOUR_PARTLY_OUTSIDE='admit'):
-        got = {(k[2], k[3]): v for k, v in R.daytime_verdicts(t, quar).items()}
-    check("... the open question's 'admit' admits the hour partly outside, and nothing else", got['55MHz', 'edge'] == ''
+    got = {(k[2], k[3]): v for k, v in R.daytime_verdicts(t, quar).items()}
+    check("... the key's value admits the hour partly outside, and nothing else", got['55MHz', 'edge'] == ''
           and got['82MHz', 'late'] == words(LATE) and got['23MHz', 'late'], got)
 
 
@@ -335,12 +335,13 @@ def test_conformance_hook():
     w = {'dark': ('08:00:00', '08:10:00'), 'edge': ('14:00:00', '14:10:00'), 'late': ('14:15:00', '14:25:00'), 'day': ('16:00:00', '16:10:00')}
     old = os.environ.get('P3_CADENCE')
     try:
-        for cadence, want in (('10min', ['', words(w['edge']), words(w['late']), 'daytime: x']), ('deep', ['', '', '', 'daytime: x'])):
+        for cadence, want in (('10min', ['', '', words(w['late']), 'daytime: x']), ('deep', ['', '', '', 'daytime: x'])):
             os.environ['P3_CADENCE'] = cadence
             day = dict(dark='', edge='', late='', day='daytime: x')
             with contextlib.redirect_stdout(io.StringIO()):
                 CN.Hook.sun_limits(None, day, {k: at(t) for k, t in w.items()})
-            check(f'10-minute conformance: the windows outside are refused, a refused one keeps its words ({cadence} cadence)', list(day.values()) == want, day)
+            check(f'10-minute conformance: a window outside is refused, one partly outside stays, a refused one keeps its words ({cadence} cadence)',
+                  list(day.values()) == want and CN.PARTLY_OUTSIDE == CFG.catalog_conform.SUN_PARTLY_OUTSIDE, day)
     finally:
         os.environ.pop('P3_CADENCE')
         if old is not None:
@@ -362,7 +363,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sunlim_') as tmp:
         test_one_place()
         test_function()
-        test_open_question()
+        test_ruling()
         test_phase1()
         test_search_gate()
         test_masters(tmp)

@@ -220,7 +220,8 @@ def make_run(U, main=MAIN, fork=True):
     for m in main:
         write(f'{U}/candidates/{PAGE_ID[m[3]]}/page.png', 'x')
     for name in SR.ROW_FILES:
-        write(f'{U}/{name}', 'cand_id\n' + ''.join(f'{c}\n' for m in main for c, _ in m[4]))
+        write(f'{U}/{name}', ','.join(SR.PLACE_COLS) + '\n' + ''.join(
+            f'{c},05h,2025-01-01,{m[2]},{m[0]},{c.split("_")[1]},10\n' for m in main for c, _ in m[4]))
     if fork:
         got = {}
         for d, band, sid, mem in FORK:

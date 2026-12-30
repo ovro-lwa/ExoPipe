@@ -182,6 +182,16 @@ def read(path):
         return f.read()
 
 
+def cat_text(*ids):
+    """The text of a catalog of the cand_ids <any>_<number>: one cell, each at the place its number gives."""
+    return ','.join(SR.PLACE_COLS) + '\n' + ''.join(f'{c},05h,2025-01-01,23MHz,V,{c.split("_")[-1]},10\n' for c in ids)
+
+
+def cat_ids(path):
+    """The cand_ids of a catalog."""
+    return [x.split(',')[0] for x in read(path).split()[1:]]
+
+
 def release_writers():
     """Drop the writer locks this process holds (a writer step holds its lock until it ends; the tests run many steps)."""
     for fd in versions._WRITER.values():
@@ -909,7 +919,7 @@ def test_deep():
     write(f'{real}/judgements_V/judgements.jsonl', '{"line": 0}\n')
     # what the served-removals gate compares (a served version without a catalog or a source refuses): a row, a source
     for name in ('master_catalog.csv', 'selected_all.csv'):
-        write(f'{real}/{name}', 'cand_id\nVD_0\n')
+        write(f'{real}/{name}', cat_text('VD_0'))
     write(f'{real}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\nJ1\n')
     write(f'{real}/source_catalogs_I/README.txt', 'no Stokes I source in this stand-in\n')   # a served run holds both
     U = f'{d}/served/Run_P3SX'
@@ -1100,8 +1110,8 @@ def test_deep():
         # refuses at the seal, naming it, the snapshot discarded, U unchanged, and the dry form says so; once the judge-again's report
         # names the rule it switches, its unit with the counts
         hooks.pop('views', None)
-        write(f'{W}/master_catalog.csv', 'cand_id\nVD_0\nVD_1\nVD_2\n')
-        write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\nVD_2\n')
+        write(f'{W}/master_catalog.csv', cat_text('VD_0', 'VD_1', 'VD_2'))
+        write(f'{W}/selected_all.csv', cat_text('VD_0', 'VD_1', 'VD_2'))
         # the pass's union and singles tier of J1, from which the dry form derives the view the stub writes
         gin = [f'{W}/source_catalogs/23MHz_sources_survivors.csv',
                f'{W}/source_catalogs_V_wb/23MHz_sources_survivors.csv', f'{W}/judgements/queue_p3s3_V_wb.txt']
@@ -1110,11 +1120,11 @@ def test_deep():
         write(gin[2], 'J1_05h_2025-01-01_23MHz\n')        # its tier queue, from which the dry form derives the queue
         run = serve(default)
         gcur = versions.served(U)
-        check('the served-removals gate: rows added pass, three rows served', read(f'{U}/master_catalog.csv').split()
-              == ['cand_id', 'VD_0', 'VD_1', 'VD_2'] and gcur.vid != cur, [(x.name, x.status, (x.reason or '')[:200])
+        check('the served-removals gate: rows added pass, three rows served', cat_ids(f'{U}/master_catalog.csv')
+              == ['VD_0', 'VD_1', 'VD_2'] and gcur.vid != cur, [(x.name, x.status, (x.reason or '')[:200])
                                                                    for x in run.units])
-        write(f'{W}/master_catalog.csv', 'cand_id\nVD_0\nVD_1\n')
-        write(f'{W}/selected_all.csv', 'cand_id\nVD_0\nVD_1\n')
+        write(f'{W}/master_catalog.csv', cat_text('VD_0', 'VD_1'))
+        write(f'{W}/selected_all.csv', cat_text('VD_0', 'VD_1'))
         write(f'{W}/{SR.REASON_REPORT}', 'rule,cand_id\n')
         gn, dry = len(versions.all_versions(U)), deep.removals_describe(U, plan.label)
         buf = io.StringIO()
@@ -1140,7 +1150,7 @@ def test_deep():
         count = f'  table: 1 detections ({SR.RULES["table"]}: {", ".join(CFG.ruled(SR.RULES["table"]))})'
         check('its rule named by the judge-again: the dry form says that the switch passes; it switches, its unit with the counts',
               'the switch passes this check' in dry[0] and f'  {count}' in dry and sw.status == 'done'
-              and versions.served(U).vid != gcur.vid and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_1']
+              and versions.served(U).vid != gcur.vid and cat_ids(f'{U}/master_catalog.csv') == ['VD_0', 'VD_1']
               and count in '\n'.join(sw.notes) and os.path.isfile(f'{os.path.dirname(versions.served(U).run)}/{SR.LIST_FILE}')
               and sw.meta.get('served_removals')['pages']['catalog, Stokes V']['causes'] == {'table': [1, 0]},
               (dry, sw.status, sw.reason, sw.notes[-1:], sw.meta.get('served_removals')))
@@ -1159,7 +1169,7 @@ def test_deep():
             if not os.listdir(os.path.dirname(p)):
                 os.rmdir(os.path.dirname(p))
         for name in ('master_catalog.csv', 'selected_all.csv'):
-            write(f'{W}/{name}', 'cand_id\nVD_0\n')
+            write(f'{W}/{name}', cat_text('VD_0'))
         versions.switch(U, v2, note='back')
         n, cur = len(versions.all_versions(U)), versions.served(U).vid
         # G32 in a publish: a writer step holds the lock past the wait; the snapshot refuses, the coalescing slot is free
@@ -1190,7 +1200,7 @@ def test_deep():
         other = versions.begin(U, note='another serve')
         write(os.path.join(other.run, 'a.txt'), 'other')
         for name in ('master_catalog.csv', 'selected_all.csv'):          # what the served-removals gate compares
-            write(os.path.join(other.run, name), 'cand_id\nVD_0\n')
+            write(os.path.join(other.run, name), cat_text('VD_0'))
         write(os.path.join(other.run, 'source_catalogs_V/23MHz_sources_survivors.csv'), 'source_id\nJ1\n')
         write(os.path.join(other.run, 'source_catalogs_I/README.txt'), 'no Stokes I source\n')
         orec = versions.seal(other, note='another serve')
@@ -1218,7 +1228,7 @@ def test_deep():
         # of it served"
         noI = versions.begin(U, note='a version without source_catalogs_I')
         for name in ('master_catalog.csv', 'selected_all.csv'):
-            write(os.path.join(noI.run, name), 'cand_id\nVD_0\n')
+            write(os.path.join(noI.run, name), cat_text('VD_0'))
         write(os.path.join(noI.run, 'source_catalogs_V/23MHz_sources_survivors.csv'), 'source_id\nJ1\n')
         versions.switch(U, noI, note='noI', record=versions.seal(noI, note='noI'))
         nb = len(versions.all_versions(U))
@@ -1296,7 +1306,7 @@ def test_switch_to():
 
     def catalogs(R, rows, sources):
         for name in ('master_catalog.csv', 'selected_all.csv'):
-            write(f'{R}/{name}', 'cand_id\n' + ''.join(f'{x}\n' for x in rows))
+            write(f'{R}/{name}', cat_text(*rows))
         write(f'{R}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\n' + ''.join(f'{x}\n' for x in sources))
         write(f'{R}/judgements/queue_p3s3_V.txt', ''.join(f'{x}_05h_2025-01-01_23MHz\n' for x in sources))
     catalogs(real, ('VD_0', 'VD_1'), ('J1', 'J2'))
@@ -1361,7 +1371,7 @@ def test_switch_to():
         pub = publish()
         v2 = versions.served(U)
         check('the fixture: a second version is served, without J2 and VD_1', v2.vid != v1.vid
-              and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_2'],
+              and cat_ids(f'{U}/master_catalog.csv') == ['VD_0', 'VD_2'],
               [(x.name, x.status, (x.reason or '')[:300]) for x in pub.units])
         write(f'{U}/{J}', '{"line": "on v2"}\n', mode='a')
         write(f'{U}/judgements_I/judgements.jsonl', '{"first": "page I, on v2"}\n')
@@ -1491,7 +1501,7 @@ def test_switch_to():
         u = run.units[-1]
         check('--switch-to: U names the earlier version again, its content as sealed', [x.name for x in run.units] == [
               'deep_Run_P3SX_switch_to'] and u.status == 'done' and versions.served(U).vid == v1.vid
-              and versions.verify(v1)[0] and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_1'],
+              and versions.verify(v1)[0] and cat_ids(f'{U}/master_catalog.csv') == ['VD_0', 'VD_1'],
               (u.status, u.reason))
         check('every label of the version left is served: posted on it since the publish, during the switch, on pages first '
               'labelled on it', read(f'{U}/{J}').splitlines() == ['{"line": 0}', '{"line": "on v2"}',
@@ -1525,7 +1535,7 @@ def test_switch_to():
         pub = publish()
         v3 = versions.served(U)
         check('the next publish serves the work directory\'s newer state again, the labels with it', v3.vid not in (
-              v1.vid, v2.vid) and read(f'{U}/master_catalog.csv').split() == ['cand_id', 'VD_0', 'VD_2']
+              v1.vid, v2.vid) and cat_ids(f'{U}/master_catalog.csv') == ['VD_0', 'VD_2']
               and read(f'{U}/{J}').splitlines()[-1] == '{"line": "during the switch"}'
               and os.path.isfile(f'{U}/judgements_Q/judgements.jsonl'), [(x.name, x.status, x.reason) for x in pub.units])
 
@@ -1657,7 +1667,7 @@ def test_killed_switch():
         real, U = legacy_run(f'{d}/real/Run_P3SX'), f'{d}/served/Run_P3SX'
         write(f'{real}/{page_j}', '{"line": 0}\n')
         for f in ('master_catalog.csv', 'selected_all.csv'):
-            write(f'{real}/{f}', 'cand_id\nVD_0\n')
+            write(f'{real}/{f}', cat_text('VD_0'))
         write(f'{real}/source_catalogs_V/23MHz_sources_survivors.csv', 'source_id\nJ1\n')
         write(f'{real}/source_catalogs_I/README.txt', 'no Stokes I source in this stand-in\n')
         write(f'{real}/{rels["queue"]}', 'J1_05h_2025-01-01_23MHz\n')
@@ -1826,9 +1836,9 @@ def test_labels_on_their_rows():
     dets = {S: [f'{S}D_05h_2025-01-0{k}_23MHz_000{k}' for k in range(1, 5)] for S in 'VI'}
 
     def catalogs(R, names):                                # {Stokes: {page row: the index of its detection}}
-        cands = [dets[S][k] for S in names for k in names[S].values()]
         for f in ('master_catalog.csv', 'selected_all.csv'):
-            write(f'{R}/{f}', 'cand_id\n' + ''.join(f'{c}\n' for c in cands))
+            write(f'{R}/{f}', ','.join(SR.PLACE_COLS) + '\n' + ''.join(
+                f'{dets[S][k]},05h,{dets[S][k].split("_")[2]},23MHz,{S},{15 * k},10\n' for S in names for k in names[S].values()))
         for S, rows in names.items():
             write(f'{R}/source_catalogs_{S}/23MHz_sources_survivors.csv', 'source_id,identity_id,band,ra,dec,pos_err_arcsec,best_snr,'
                   'best_cand_id\n' + ''.join(f'{n},{n},23MHz,{15 * k}.0,10.0,60.0,8.0,{dets[S][k]}\n' for n, k in rows.items()))

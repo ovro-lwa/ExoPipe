@@ -6,6 +6,7 @@ data-free, plain checks, runnable with python in seconds. Scratch under $TMPDIR.
 
 A small served run, with the main pages of both Stokes and the former multiples catalogs, against new versions of it:
 1. nothing lost, a detection under another name or on another source of its page: passed (test_nothing_lost, test_followed);
+   the detections of a cell searched again are followed by their places, never by their names (test_renumbered);
 2. each cause passes by its rule, and refuses once that rule stands in the configuration without its ruling (test_each_cause); a loss
    without a cause refuses, as does a record that contradicts itself, a missing record, a rule nobody approved (test_no_cause);
 3. a page row labeled exactly "real" that would disappear refuses until its entry names it, under any name, with a label of another
@@ -87,7 +88,6 @@ def setting(section, **new):
             setattr(sec, k, v)
 
 
-OPEN = 'catalog_conform.SUN_HOUR_PARTLY_OUTSIDE'
 
 
 def without_ruling(key):
@@ -105,17 +105,29 @@ def position(sid):
     return f'{15 * int(h[:2]) + int(h[2:4]) / 4},{int(h[4:6]) + int(h[6:8]) / 60}' if len(h) == 8 and h.isdigit() else '0.0,0.0'
 
 
-def served_run(d, rows=(), sources=(), queues=None, removed=None, snr=None):
+PLACED = ','.join((*SR.PLACE_COLS, 'peak_ra', 'peak_dec'))
+
+
+def placed(c, at=None):
+    """The row (PLACED) of the cand_id ``c``: its search peak ``at`` (RA, deg; default: that of its number), its fitted position elsewhere."""
+    kind, lst, date, band, k = c.split('_') if c.count('_') == 4 else (c[0], '05h', '2030-01-01', '23MHz', c.split('_')[-1])
+    ra = float(k) if at is None else at
+    return f'{c},{lst},{date},{band},{kind.strip("D5F")},{ra + 0.05},10.05,{ra},10.0'
+
+
+def served_run(d, rows=(), sources=(), queues=None, removed=None, snr=None, at=None):
     """A run directory: ``rows`` in both row files; ``sources`` [(catalog directory, band, source_id, identity_id, [cand_id])], the main
     catalogs' directories always; ``queues`` {name: [page ids]} under judgements/ (default: each main page's names every source of its
-    catalog); ``removed`` {cand_id: reason}, the run's own removal record; ``snr`` {cand_id: S/N} of the member files."""
+    catalog); ``removed`` {cand_id: reason}, the run's own removal record; ``snr`` {cand_id: S/N} of the member files; ``at`` {cand_id:
+    RA of its search peak} (placed)."""
     for name in SR.ROW_FILES:
-        write(f'{d}/{name}', 'cand_id\n' + ''.join(f'{c}\n' for c in rows))
+        write(f'{d}/{name}', PLACED + '\n' + ''.join(f'{placed(c, (at or {}).get(c))}\n' for c in rows))
     for sub in SR.REQUIRED_DIRS:
         os.makedirs(f'{d}/{sub}', exist_ok=True)
     if removed is not None:
         with open(f'{d}/{SR.REMOVED_FILE}', 'w', newline='') as f:
-            csv.writer(f).writerows([('cand_id', 'removal_reason'), *removed.items()])
+            csv.writer(f).writerows([(*PLACED.split(',')[:7], 'removal_reason'), *(         # (removed before the fit: no peak_ra)
+                (*placed(c, (at or {}).get(c)).split(',')[:5], (at or {}).get(c, float(c[-4:])), 10.0, why) for c, why in removed.items())])
     if queues is None:
         queues = {f'queue_p3s3_{S}.txt': [f'{s[2]}_05h_2030-01-01_{s[1]}' for s in sources if s[0] == f'source_catalogs_{S}'] for S in 'VI'}
     for name, ids in queues.items():
@@ -319,15 +331,10 @@ def test_each_cause():
         check(f'{cause} ({c}): refused while its rule has no ruling, nothing asked of Gregg', ok is None and why
               and f': {c} (' in why and f' - {key} stands in the configuration without a ruling' in why
               and 'for us to repair, not a question to Gregg' in why and "needs Gregg's word" not in why, why)
-    # OPEN with Gregg (2026-12-27): the hour of which only a part lies outside the Sun limits. Its key has no ruling, so the switch waits
-    # for one; the answer is entered in catalog_conform.RULED, and nothing else changes
-    key, W = OPEN, version(**dict(GONE, lose=[B1], judged=[(B1, 'sun limits (part of the hour)')]))
-    ok, why, _ = gate(S, W)
-    with setting('catalog_conform', RULED=dict(CFG.catalog_conform.RULED, SUN_HOUR_PARTLY_OUTSIDE='R-GREGG-HIS-ANSWER')):
-        ok2, why2, g = gate(S, W)
-    check('an hour partly outside the Sun limits: refused until its key stands with a ruling, passed by it then', ok is None
-          and f'{key} stands in the configuration without a ruling' in (why or '') and ok2 and why2 is None
-          and losses(W)[B1]['ruling'] == 'R-GREGG-HIS-ANSWER', (ok, why, ok2, why2))
+    # Gregg 2026-12-30: an image only partly outside the Sun limits stays. A version judged before, or with the other value, does not pass
+    ok, why, _ = gate(S, version(**dict(GONE, lose=[B1], judged=[(B1, 'sun limits (part of the image)')])))
+    check('an image partly outside the Sun limits stays: a version without its detection is refused, the ruling of its key approves none',
+          ok is None and CFG.ruled('catalog_conform.SUN_PARTLY_OUTSIDE') and 'sun limits (part of the image)' in (why or ''), (ok, why))
     W = version(**GONE)
     for c, key in ((F1, 'serve.DEEP_RETIRED_SNR_FLOOR'), (F3, 'catalog_conform.TABLE_XM_EXEMPT')):
         with without_ruling(key):
@@ -344,6 +351,58 @@ def test_each_cause():
     ok, why, g = gate(S, version(lose=[C2], judged=[(C2, 'table'), (C2, 'elevation'), (C2, 'size')], **GONE))
     check('several rules judged one row: the first in production\'s order counts', ok and why is None and 'V: 1, 0 rows disappear' in ok
           and g.record['pages']['V']['causes'] == {'elevation': [1, 1]}, (why, g.lines))
+
+
+def test_renumbered():
+    """A cell searched again numbers its detections anew: each served one is followed by the place of its search peak, never by its name."""
+    S = served()
+    n1, n2, n3 = vd(41), vd(42), vd(43)                     # new names in the cell of A1, B1 and C1 (Stokes V, 2030-01-01, 23 MHz)
+    rows = [c for c in ROWS if c not in (A1, B1, C1)]
+    rest = [src('C', (C2,), band='27MHz'), src('E', (E1, E2), I)]
+    now = dict(rows=rows + [n1, n2, n3], sources=rest + [src('A', (n1, A2)), src('B', (n2,)), src('C', (n3,))])
+    at = {n1: 1.0, n2: 3.0, n3: 4.0}
+    ok, why, g = gate(S, version(**dict(GONE, at=at, **now)))
+    check('every detection of the cell has another name at its place: nothing of it is lost', ok and why is None
+          and 'V' not in g.record['pages'], (why, g.lines))
+    # the names go round: A1 is now what B1 was, B1 what A1 was; A's page row keeps its detection under the name B1
+    turned = dict(rows=ROWS, sources=rest + [src('A', (B1, A2)), src('B', (A1,)), src('C', (C1,))], at={A1: 3.0, B1: 1.0})
+    ok, why, g = gate(S, version(**dict(GONE, **turned)))
+    check('two detections exchange their names: nothing is lost', ok and why is None and 'V' not in g.record['pages'], (why, g.lines))
+    # the served name A1 stands on A's page, but for another detection; no new one is at A1's place
+    ok, why, g = gate(S, version(**dict(GONE, at={A1: 50.0})))
+    check('a served name that another detection has now is no proof: refused as unexplained', ok is None and why
+          and f': {A1} (23MHz): {SR.UNEXPLAINED} - no record of the version names it' in why and '1 losses without' in why, why)
+    # the judge-again removed the detection under its new name, which the list gives; the served name in the report is another detection
+    gone = dict(now, rows=rows + [n1, n3], sources=rest + [src('A', (n1, A2)), src('C', (n3,))])
+    W = version(**dict(GONE, at=at, removed={n2: TABLE}, judged=[(n2, 'table')], **gone))
+    ok, why, g = gate(S, W)
+    got = losses(W).get(B1, {}) if ok else {}
+    check('removed under its new name: passed by the rule, the list gives both names', ok and why is None and got['cause'] == 'table'
+          and n2 in got['why'] and got['page_row'] == NAME['B'], (why, g.lines, got))
+    ok, why, _ = gate(S, version(**dict(GONE, at={**at, B1: 60.0}, removed={B1: TABLE}, judged=[(B1, 'table')], **gone)))
+    check('the report names the served name, now of another detection: unexplained', ok is None and f': {B1} (' in (why or '')
+          and SR.UNEXPLAINED in why, why)
+    # the builder's test of the new name
+    W = version(**dict(gone, rows=rows + [n1, n2, n3], at=at, tests={n2: (STACK, (8.1, 8.4)), **GONE['tests']}))
+    ok, why, _ = gate(S, W)
+    got = losses(W).get(B1, {}) if ok else {}
+    check('left off the page under its new name: passed by the test', ok and why is None and got['cause'] == STACK and n2 in got['why'],
+          (why, got))
+    # what is near is not the same; two at one place are none; another night's detection at the place is none
+    for what, more, places_ in (('0.2 arcmin away', [n2], {n2: 3.0 + 0.2 / 60}), ('two at its place', [n2, vd(44)], {n2: 3.0, vd(44): 3.0}),
+                                ('at its place on another night', [vd(45, night='2030-01-03')], {vd(45, night='2030-01-03'): 3.0})):
+        ok, why, _ = gate(S, version(**dict(GONE, at={**at, **places_}, rows=rows + [n1, n3, *more],
+                                            sources=rest + [src('A', (n1, A2)), src('C', (n3,)), src('B', more)])))
+        check(f'a new detection {what}: the served one is not found, refused', ok is None and f': {B1} (' in (why or ''), why)
+    ok, why, g = gate(S, version(**dict(GONE, at={**at, vd(44): 3.0}, removed={vd(44): TABLE}, **now)))
+    check('a removed one at the same place beside the one in the catalog: the catalog\'s counts', ok and why is None
+          and 'V' not in g.record['pages'], (why, g.lines))
+    W = version(**GONE)
+    write(f'{W}/master_catalog.csv', open(f'{W}/master_catalog.csv').read().replace(',1.05,10.05,1.0,', ',,10.05,,'))
+    ok, why, _ = gate(S, W)
+    check('a detection without a position: refused', ok is None and f'{A1} has no position' in (why or ''), why)
+    st = SR.read_state(served())
+    check('no cell searched again: the state itself, no names', SR.followed(st, st) == (st, {}))
 
 
 def test_no_cause():
@@ -1113,11 +1172,12 @@ def test_config():
     c = CFG.catalog_conform
     keys = {k for rules in (SR.RULES, TR.RULES) for v in rules.values() for k in (v.values() if isinstance(v, dict) else [v])}
     bad = [k for k in sorted(keys) if not CFG.ruled(k) or not hasattr(getattr(CFG, k.split('.')[0]), k.split('.')[1])]
-    check('every rule is in the configuration, with its ruling, but the one that is open with Gregg', bad == [OPEN] and len(keys) > 15, bad)
+    check('every rule is in the configuration, with its ruling', bad == [] and len(keys) > 15, bad)
     check('... in a section that the serve step declares (its record holds the rule)', {k.split('.')[0] for k in keys} <= set(serve.CONFIG),
           sorted({k.split('.')[0] for k in keys} - set(serve.CONFIG)))
-    check('the deep causes: every rule of the judge-again but the two that remove no served row, the three tests for single detections, the '
-          'former chain', set(SR.RULES) == {*CC.JUDGE_AGAIN_ORDER, *SR.SINGLE_TESTS, SR.FORMER_CHAIN} - {'duplicate'}, sorted(SR.RULES))
+    check('the deep causes: every rule of the judge-again but the two that remove no served row (a repeated row; an image partly outside the '
+          'Sun limits, which stays), the three tests for single detections, the former chain', set(SR.RULES) == {
+              *CC.JUDGE_AGAIN_ORDER, *SR.SINGLE_TESTS, SR.FORMER_CHAIN} - {'duplicate', 'sun limits (part of the image)'}, sorted(SR.RULES))
     check('the size limits: of each Stokes its own', SR.RULES['size'] == dict(I='search_detect.SIZE_RULE', V='search_detect.SIZE_ENVELOPE_V')
           and TR.RULES['envelope'] == dict(I='search_sublst.SIZE_RULE_BY_LST', V='search_sublst.SIZE_ENVELOPE_V'), (SR.RULES['size'], TR.RULES['envelope']))
     every = SR.entries()
@@ -1153,7 +1213,7 @@ def test_config():
         and not [f for f in os.listdir(d) if 'AWAITING' in open(os.path.join(d, f)).read()], sorted(set(os.listdir(d)) - pinned))
 
 
-TESTS = [test_nothing_lost, test_followed, test_each_cause, test_no_cause, test_real_labels, test_entries, test_samples, test_files, test_compare,
+TESTS = [test_nothing_lost, test_followed, test_renumbered, test_each_cause, test_no_cause, test_real_labels, test_entries, test_samples, test_files, test_compare,
          test_dry_form, test_derived_views, test_views_round3, test_views_stage_prunes_in_a_snapshot, test_views_stage_without_a_fork,
          test_labels_on_deep_rows, test_config]
 

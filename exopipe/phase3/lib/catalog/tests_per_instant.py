@@ -99,7 +99,7 @@ PULSAR_GROUP_RE = re.compile(r'multi-detection source inconsistent with (?P<psr>
 PULSAR_GROUP_N_RE = re.compile(r'outside the 99% radius \d+ arcsec \(n=(?P<n>\d+)\)')
 JUPITER_NIGHT_RE = re.compile(r'co-added night (\d{4}-\d\d-\d\d)')
 # rows the pulsar step leaves out of every group (p3s2_conform; the Sun limits: removal_rules.daytime_verdicts, conform_noise's P8)
-NEVER_GROUPED = ('daytime', 'twilight', sun_limits.RULE, sun_limits.RULE_HOUR, 'excluded epoch')
+NEVER_GROUPED = ('daytime', 'twilight', sun_limits.RULE, sun_limits.RULE_PART, 'excluded epoch')
 # T3: the masters the deep conformance's track stands for (ops/p3s2_frames.master_path: I the Robust -0.75 master, V the
 # Robust 0 master, under <co-add root>/<lst>_<band>/coadd_final; drift-tested) and the tier rule where no record is readable
 DEEP_MASTERS = {'I': 'I_deep_Taper_R075_{band}.fits', 'V': 'V_deep_Taper_R0_{band}.fits'}
@@ -399,8 +399,8 @@ def reason_templates():
         ('elevation floor', 'own', ALL_TIERS, one('elevation_reason', 'elevation ', 'the elevation floor')),
         ('daytime', 'own', ALL_TIERS, one('daytime_verdicts', 'daytime: ', 'the daytime gate')),   # its own frame's times
         ('twilight', 'own', ALL_TIERS, one('daytime_verdicts', 'twilight in ', 'the twilight gate')),
-        (sun_limits.RULE, 'own', ALL_TIERS, limits(whole, window)),
-        (sun_limits.RULE_HOUR, 'own', ('deep',), limits(hour)),
+        (sun_limits.RULE, 'own', ALL_TIERS, limits(whole)),
+        (sun_limits.RULE_PART, 'own', ALL_TIERS, limits(window, hour)),
         ('daytime unreadable', 'own', ALL_TIERS, _lit(_const(RR, 'DAYTIME_UNREADABLE'))),
         ('jupiter-track', 'master-night', ALL_TIERS, one('jupiter_track_reason', 'jupiter-track: ', 'the Jupiter track')),
         # keyed by NIGHT (weights.csv dates): the deep instant; at 10 minutes it would remove every window of the night
