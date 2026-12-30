@@ -1182,9 +1182,10 @@ class UnitRecord:
             return etype is not None
         if etype is None:
             self.status, self.reason = self._final_status()
-            if self.status == 'done':       # an outside program it ran is not the reviewed version (core/outside_code.py)
+            if self.status in ('done', 'no-input'):     # with outside programs of the reviewed versions only
                 from exopipe.phase3.core import outside_code
-                why = outside_code.refusal(self._loaded_code())
+                loaded = self._loaded_code()
+                why = outside_code.refusal(loaded) if outside_code.used(loaded) else None
                 if why:
                     self.status, self.reason = 'refused', why
         elif issubclass(etype, Refusal):

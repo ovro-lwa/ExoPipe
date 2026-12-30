@@ -2,15 +2,17 @@
 """The outside programs v2 runs are the reviewed versions (core/outside_code.py, config/outside_code_pins.json).
 
 Data free, on stub programs and a stub list:
-  - a listed program that differs on disk is refused before its child starts (core/legacy.run); the same version runs; a
-    program that the list does not name runs whatever its content, and so does a copy of a listed one at another path;
-  - a unit that wrote a good output is refused at its end when a child loaded a listed neighbor in another version, when the
-    process itself executed one, and when a listed file ran in two versions; with the listed versions it is done;
-  - a unit refused or without output for its own reason keeps that reason;
-  - a malformed or unreadable list raises; --write renews exactly the hashes that differ and refuses with a missing program;
+  - when a listed file on disk is another version, no outside program starts (core/legacy.run), also when the changed file is
+    not the one started: a wrapper of it, a module that only a forked worker imports; with the listed versions they run;
+  - a unit that used outside code is refused at its end when a listed file changed, and when it ran a version that was put back
+    meanwhile; a unit without outside code is not held up; a refused unit keeps its own reason; a no-input one is judged too;
+  - both search steps ask before they publish, before the first file is moved or copied;
+  - a malformed or unreadable list refuses; --accept adds a version, --write renews and completes the list and refuses with a
+    missing program; a module that a listed program imports is named when the list lacks it;
   - the list names every stage program of the one-hour catalog (config catalog.*.STAGE_SCRIPTS) and the Stokes V wrapper.
-Where the listed files exist (the cluster): each is on disk in the listed version.
+Where the listed files exist (the cluster): each is on disk in a listed version, and no module they import is missing.
 Run: python tests/test_outside_code.py"""
+import ast
 import contextlib
 import hashlib
 import importlib.util
@@ -106,36 +108,66 @@ def refused(f, *a, **k):
 def test_before_the_start():
     with Stub() as s:
         o = os.path.join(s.d, 'o')
-        res = legacy.run(s.main, [o])
-        check(res.ok and os.path.exists(o), 'the listed version runs')
+        wrap = os.path.join(s.d, 'wrap.py')                 # as lib/catalog/wraps: a program of this repository runs the listed one
+        with open(wrap, 'w') as f:
+            f.write(f'import runpy, sys\nrunpy.run_path({s.main!r}, run_name="__main__")\n')
+        check(legacy.run(s.main, [o]).ok and legacy.run(wrap, [o]).ok, 'the listed versions run, also behind a wrapper')
         os.remove(o)
-        s.write('main.py', 'import sys\nopen(sys.argv[1], "w").write("other")\n')
-        why = refused(legacy.run, s.main, [o])
-        check(why and 'main.py' in why and 'reviewed version' in why, f'a changed listed program is refused, named: {why}')
-        check(not os.path.exists(o), 'and its child never started')
-        check(legacy.run(s.loose, [o]).ok, 'a program that the list does not name runs')
-        copy = os.path.join(s.d, 'main.py')
-        shutil.copy(s.main, copy)
-        check(legacy.run(copy, [o]).ok, 'a changed copy at another path is not judged')
-        why = refused(legacy.run, 'main.py', [o], cwd=s.ops)
-        check(why, 'a relative path is judged from the child\'s folder')
+        s.write('neighbor.py', 'X = 2\n')
+        for what, prog, kw in (('the program that imports it', s.main, {}), ('a wrapper', wrap, {}), ('a program not listed', s.loose, {}),
+                               ('a relative path', 'main.py', {'cwd': s.ops}), ('python -c', '-c', {})):
+            why = refused(legacy.run, prog, ['pass'] if prog == '-c' else [o], **kw)
+            check(why and 'neighbor.py' in why and 'reviewed' in why and 'no child started' in why, f'a changed listed file: {what} does not start: {why}')
+        check(not os.path.exists(o), 'and no child ran')
+        s.write('neighbor.py', 'X = 1\n')
+        check(legacy.run(s.main, [o]).ok, 'put back: it runs again')
 
 
 def test_at_the_units_end():
     with Stub() as s:
         def child(u, o):
             legacy.run(s.main, [o], unit=u)
-        st = s.unit(child, 'same')
-        check(st == ('done', ''), f'listed versions: the unit is done {st}')
+        check(s.unit(child, 'same') == ('done', ''), 'listed versions: the unit is done')
+
+        def changed(u, o):                                  # edited while the child runs, by nobody it knows
+            child(u, o)
+            s.write('neighbor.py', 'X = 2\n')
+        st = s.unit(changed, 'during')
+        check(st[0] == 'refused' and 'neighbor.py is' in st[1], f'changed during the unit: {st}')
+        st = s.unit(lambda u, o: None, 'none')
+        check(st[0] == 'refused' and 'neighbor.py' in st[1], f'no output in a process that used outside code: {st}')
+
+        def refuses(u, o):
+            u.refuse('its own reason')
+        check(s.unit(refuses, 'ref') == ('refused', 'its own reason'), 'a refused unit keeps its own reason')
+        s.write('neighbor.py', 'X = 1\n')
+        check(s.unit(child, 'back') == ('done', ''), 'put back, and never run in the other version: done')
+
+
+def test_a_unit_without_outside_code():
+    with Stub() as s:
         s.write('neighbor.py', 'X = 2\n')
-        st = s.unit(child, 'neighbor')
-        check(st[0] == 'refused' and 'neighbor.py' in st[1], f'a changed neighbor of the child refuses the unit: {st}')
-        s.pin(s.main)
-        st = s.unit(child, 'unlisted')
-        check(st == ('done', ''), f'a changed file that the list does not name: done {st}')
+
+        def plain(u, o):
+            with open(o, 'w') as f:
+                f.write('a report')
+        with mock.patch.dict(record._CODE_RAN, clear=True):
+            record._CODE_RAN[os.path.abspath(__file__)] = [sha1(__file__)[:12]]
+            check(s.unit(plain, 'report') == ('done', ''), 'a unit that used no outside code is done, whatever changed')
+            check(s.unit(lambda u, o: None, 'none')[0] == 'no-input', 'and one without output keeps its outcome')
 
 
-def test_in_this_process():
+def test_what_counts_as_outside():
+    """The jobs run copies of this repository that lie in a listed directory (exopipe_ops/jobs/_code)."""
+    above = os.path.dirname(REPO)
+    with Stub() as s:
+        with open(s.list, 'w') as f:
+            json.dump({'roots': {above: {'x.py': '0' * 40}}}, f)
+        check(not outside_code.used([os.path.join(REPO, 'exopipe', 'a.py'), '/usr/lib/b.py', None]), 'this repository is not outside')
+        check(outside_code.used([os.path.join(above, 'other', 'a.py')]), 'a neighbor of it in the listed directory is')
+
+
+def test_a_version_put_back():
     with Stub() as s:
         def own(u, o):
             spec = importlib.util.spec_from_file_location('outside_neighbor', s.neighbor)
@@ -143,48 +175,83 @@ def test_in_this_process():
             with open(o, 'w') as f:
                 f.write('x')
         check(s.unit(own, 'own')[0] == 'done', 'a listed module executed by the process itself: done')
-        s.write('neighbor.py', 'X = 3  # other\n')
-        shutil.rmtree(os.path.join(s.ops, '__pycache__'), ignore_errors=True)
-        st = s.unit(own, 'own2')
-        check(st[0] == 'refused' and 'mixed:' in st[1], f'two versions in one process: refused {st}')
 
-        def nothing(u, o):
-            pass
-        check(s.unit(nothing, 'none')[0] == 'no-input', 'a unit without output keeps its own outcome')
+        def back(u, o):
+            for text in ('X = 3  # other\n', 'X = 1\n'):
+                s.write('neighbor.py', text)
+                shutil.rmtree(os.path.join(s.ops, '__pycache__'), ignore_errors=True)
+                own(u, o)
+        st = s.unit(back, 'back')
+        check(st[0] == 'refused' and 'neighbor.py ran as' in st[1] and 'neighbor.py is' not in st[1],
+              f'another version ran and was put back: refused {st}')
 
-        def refuses(u, o):
-            u.refuse('its own reason')
-        check(s.unit(refuses, 'ref') == ('refused', 'its own reason'), 'a refused unit keeps its own reason')
+
+def test_before_a_search_publishes():
+    """Read from the code: the call stands in the function that publishes, before anything is moved, copied or registered."""
+    for rel, fn, after in (('lib/search/deep_step.py', 'after_detect', ('stage_publish', 'register_row')),
+                           ('lib/search/tier_sublst.py', None, ('publish',))):
+        with open(os.path.join(REPO, 'exopipe', 'phase3', rel)) as f:
+            tree = ast.parse(f.read())
+        funcs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+        name = lambda c: getattr(c.func, 'attr', getattr(c.func, 'id', ''))                            # noqa: E731
+        lines = lambda n, what: [c.lineno for c in ast.walk(n) if isinstance(c, ast.Call) and name(c) in what]   # noqa: E731
+        home = [n for n in funcs if (n.name == fn if fn else lines(n, after)) and lines(n, ('refuse_changed',))]
+        check(len(home) == 1, f'{rel}: one function publishes and asks: {[n.name for n in home]}')
+        at = lines(home[0], ('refuse_changed',))
+        moves = lines(home[0], after + (('rename',) if fn is None else ()))
+        check(len(at) == 1 and moves and at[0] < min(moves), f'{rel}: asked at line {at}, published at {moves}')
+        others = [n.name for n in funcs if n is not home[0] and n.name not in after and lines(n, after)]
+        # a rebase's earlier steps go to its own private folder (out=inter); its last one through after_detect
+        check(others == (['_rebase_steps'] if fn else []), f'{rel}: nobody else publishes: {others}')
 
 
 def test_the_list():
     with Stub() as s:
         for text, what in (('{"roots": {"%s": {"main.py": "123"}}}' % s.ops, 'a short hash'), ('{"roots": {}}', 'an empty list'),
-                           ('not json', 'an unreadable list')):
+                           ('{"roots": {"%s": {"main.py": []}}}' % s.ops, 'no version'), ('not json', 'an unreadable list')):
             with open(s.list, 'w') as f:
                 f.write(text)
             outside_code.pins.cache_clear()
-            try:
-                legacy.run(s.main, [os.path.join(s.d, 'x')])
-                ok = False
-            except ValueError:
-                ok = True
-            check(ok, f'{what} raises')
+            why = refused(legacy.run, s.main, [os.path.join(s.d, 'x')])
+            check(why and 'cannot be checked' in why, f'{what} refuses: {why}')
         s.pin(s.main, s.neighbor)
+
         def tool(*argv):
-            with contextlib.redirect_stdout(io.StringIO()):
-                return outside_code.main(list(argv))
-        check(tool() == 0, 'nothing differs: 0')
-        old = sha1(s.main)
-        s.write('neighbor.py', 'X = 4\n')
-        check(tool() == 1, 'a difference: 1')
+            out = io.StringIO()
+            outside_code.pins.cache_clear()
+            with contextlib.redirect_stdout(out):
+                rc = outside_code.main(list(argv))
+            outside_code.pins.cache_clear()
+            return rc, out.getvalue()
+
+        def listed():
+            with open(s.list) as f:
+                return json.load(f)['roots'][s.ops]
+        main1, old, new = sha1(s.main), sha1(s.neighbor), os.path.join(s.d, 'new.py')
+        check(tool()[0] == 0, 'nothing differs: 0')
+        with open(new, 'w') as f:
+            f.write('X = 4\n')
+        check(tool('--accept', f'{s.neighbor}={new}')[0] == 0 and listed() == {'main.py': main1, 'neighbor.py': sorted([old, sha1(new)])},
+              '--accept adds the new version beside the present one')
+        ran = []
+        for src in (None, new):                             # before and after the installation nothing stops
+            if src:
+                shutil.copy(src, s.neighbor)
+            ran.append(legacy.run(s.main, [os.path.join(s.d, 'y')]).ok)
+        check(ran == [True, True], 'both versions run')
         tool('--write')
-        with open(s.list) as f:
-            new = json.load(f)['roots'][s.ops]
-        check(new == {'main.py': old, 'neighbor.py': sha1(s.neighbor)}, '--write renews the hash that differs, no other')
+        check(listed() == {'main.py': main1, 'neighbor.py': sha1(new)}, '--write leaves the version on disk')
+        s.write('neighbor.py', 'X = 5\n')
+        check(tool()[0] == 1, 'a difference: 1')
+        s.write('late.py', 'Y = 1\n')
+        s.write('neighbor.py', 'def f():\n    import late\n')
+        rc, out = tool()
+        check(rc == 1 and 'late.py is not listed' in out, f'an imported module that the list lacks is named: {out.strip()}')
+        tool('--write')
+        check(set(listed()) == {'main.py', 'neighbor.py', 'late.py'} and tool()[0] == 0, '--write completes the list')
         os.remove(s.neighbor)
-        outside_code.pins.cache_clear()
-        check(tool('--write') == 2, '--write refuses with a missing program')
+        before = listed()
+        check(tool('--write')[0] == 2 and listed() == before, '--write refuses with a missing program and writes nothing')
 
 
 def test_the_real_list():
@@ -197,13 +264,16 @@ def test_the_real_list():
     if not here:
         print('note: the listed files are not on this machine')
         return
-    d = outside_code.differing({p: sha1(p) for p in outside_code.pins() if os.path.isfile(p)})
+    d = outside_code.differing({p: sha1(p) for p in here})
     check(len(here) == len(outside_code.pins()) and not d, f'{len(here)} of {len(outside_code.pins())} listed programs are here, '
-                                                           f'in the listed version: {d}')
+                                                           f'in a listed version: {d}')
+    more = outside_code.unlisted()
+    check(not more, f'every module that they import is listed: {sorted(more)}')
 
 
 def main():
-    for t in (test_before_the_start, test_at_the_units_end, test_in_this_process, test_the_list, test_the_real_list):
+    for t in (test_before_the_start, test_at_the_units_end, test_a_unit_without_outside_code, test_what_counts_as_outside, test_a_version_put_back,
+              test_before_a_search_publishes, test_the_list, test_the_real_list):
         t()
     print(f'{"FAILED" if FAILED else "all checks passed"}: {len(FAILED)} check(s) failed')
     return 1 if FAILED else 0
