@@ -4,14 +4,17 @@ Every one-hour and 10-minute Stokes V image of the working folder becomes V - (L
 time and weighting:
 - L, the map of the table (l, m = direction cosines from the field center). A subband has one row for images made with the one old
   X-Y table (tables 'fixed') and one for images made with tables from a measured curve (header card XYCURVE; tables 'corrected':
-  only what the calibration cannot take out, the beam's own leakage). So nothing is taken out twice. The second row holds whether
-  or not the calibration took out the leakage of the antennas (LEAKCOR, only in subbands where that improves Stokes V): that
-  leakage is the same in every direction, so it goes into c. Tested at 36 MHz on LST 04h 2026-12-30 without that correction:
-  scatter of V/I at bright sources 0.84% with this row, 1.01% with the row 'fixed', 0.85% with a constant alone.
+  only what the calibration cannot take out, the beam's own leakage). So nothing is taken out twice. The second row also serves a
+  subband whose antenna leakage the calibration left in (LEAKCOR = F with a measured curve): most of that leakage is the same in
+  every direction and goes into c. The rest, t (l^2 - m^2) / (2 - l^2 - m^2), stays in: above 30 deg elevation at most 0.16% of I at
+  18 MHz, 0.26% at 23, 0.02% at 36 and 41 MHz (row 'fixed' minus row 'corrected'). LIMIT: it is 0.4% at 59 MHz, 1.0% at 69 and 2.4%
+  at 82 MHz, so from about 59 MHz up a constant is not enough: such a subband left uncorrected needs a row of its own.
+  Tested at 36 MHz on LST 04h 2026-12-30, leakage left in: scatter of V/I at bright sources 0.84% with this row, 1.01% with 'fixed'.
 - c, one constant of the subband: with NIGHT_CONSTANT the night's own, the robust mean of V/I - L over the bright sources of the
   night's one-hour image, else the table's. It comes mostly from the subtraction of the bright sources and changes from night to
   night. With fewer than MIN_SOURCES sources (noisy hours at 18 and 23 MHz) the table's is taken, and 0 when the row has none:
-  c x I, below 1% of I, is then under the noise of V at all but these few sources. Card LEAKN tells.
+  c x I stays in, under the noise of V at all but these few sources: below 1% of I, or about 1.5% where the calibration left the
+  leakage in (18 and 23 MHz). Card LEAKN tells.
 Valid for the light of sources, not for the far sidelobes of a source whose V was not CLEANed.
 
 What was taken out is on the images (cards LEAKVER, LEAKC, LEAKCERR, LEAKN) and in <subband>/V/<subband>-V-leakage.json, whose
