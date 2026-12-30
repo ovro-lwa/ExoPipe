@@ -21,6 +21,7 @@ LOG = logging.getLogger('test_v_leakage')
 SB, N, VERSION = '50MHz', 700, 'test-v1'
 MAP = [0.001, 0.02, -0.03]                 # L = 0.001 + 0.02 m - 0.03 l
 BEAM_ONLY = [0.0, 0.0, 0.01]
+NO_PHASE_ERROR = [0.001, 0.005, 0.02]
 
 
 def header(**cards):
@@ -32,13 +33,13 @@ def header(**cards):
     return h
 
 
-def table(folder, version=VERSION, c='0.002', rows=(('fixed', MAP), ('corrected', BEAM_ONLY))):
+def table(folder, version=VERSION, c='0.002', rows=(('fixed', MAP), ('new-phase', NO_PHASE_ERROR), ('corrected', BEAM_ONLY))):
     p = os.path.join(folder, 'table.csv')
     with open(p, 'w', newline='') as f:
         w = csv.writer(f)
         w.writerow('band tables degree rmax coefficients version c c_err'.split())
         for tables, coef in rows:
-            w.writerow([SB, tables, 1, 0.94, ' '.join(map(repr, coef)), version, c if tables == 'fixed' else '', '0.0001' if tables == 'fixed' and c else ''])
+            w.writerow([SB, tables, 1, 0.94, ' '.join(map(repr, coef)), version, c if tables != 'corrected' else '', '0.0001' if tables != 'corrected' and c else ''])
     return p
 
 
@@ -107,9 +108,23 @@ def test_off_touches_nothing():
 def test_on_in_production_with_the_final_table():
     from exopipe.phase2 import phase2_controller as P
     rows, version = V.read_table(V.TABLE)
-    assert V.NIGHT_CONSTANT is True and version == 'night-v5-20261230', version
+    assert V.NIGHT_CONSTANT is True and version == 'night-v6-20261230', version
     bands = [b for b in P.SUBBANDS if b != '13MHz'] if hasattr(P, 'SUBBANDS') else [f'{b}MHz' for b in (18, 23, 27, 32, 36, 41, 46, 50, 55, 59, 64, 69, 73, 78, 82)]
-    assert set(rows) == {(b, t) for b in bands for t in ('fixed', 'corrected')}, sorted(rows)
+    assert set(rows) == {(b, t) for b in bands for t in V.KINDS}, sorted(rows)
+    n = 401                                                             # above 30 degrees elevation, l and m from -1 to 1
+    h = dict(CRPIX1=n // 2 + 1.0, CRPIX2=n // 2 + 1.0, CDELT1=-np.degrees(2 / (n - 1)), CDELT2=np.degrees(2 / (n - 1)))
+    m, ell = np.mgrid[-1:1:n * 1j, 1:-1:n * 1j]
+    up = np.hypot(ell, m) < np.cos(np.radians(30))
+    ell, m = ell[up], m[up]
+    u, q = -2 * ell * m / (2 - ell ** 2 - m ** 2), (ell ** 2 - m ** 2) / (2 - ell ** 2 - m ** 2)     # I to U and I to Q of crossed dipoles
+    a = np.stack([np.ones(len(u)), u, q], -1)
+    for b in bands:
+        f, p, k = (leakage_map(h, (n, n), rows[b, t]['degree'], rows[b, t]['rmax'], rows[b, t]['coefficients'])[up] for t in V.KINDS)
+        s_f, s_p = (np.linalg.lstsq(a, z - k, rcond=None)[0][1] for z in (f, p))
+        assert b != '23MHz' or s_f > 0.03, 'the old row must show the phase error that the new one has not'
+        assert abs(s_p) < 2e-4, f'{b}: the new-phase row still has {s_p:+.4f} x the I to U leakage'
+        assert np.abs(f - p - s_f * u).max() < 2e-4, f'{b}: the two rows differ by more than the phase error'
+        assert rows[b, 'new-phase']['c'] == rows[b, 'fixed']['c'] is not None and rows[b, 'corrected']['c'] is None
 
 
 def test_constant_of_the_table():
@@ -157,6 +172,23 @@ def test_nothing_is_taken_out_twice():
         again = run(d, table(d), night_constant=True)[SB]               # a rerun of the same folder leaves the images
         assert again == r and left(d, place) < 0.0025
         refused('corrected before', run, d, table(d, version='test-v2'), True)
+
+
+def test_new_phase_without_leakage_correction():
+    for cards in (dict(LEAKCOR=False, XYCURVE='curve-3'), dict(XYCURVE='curve-3')):
+        with tempfile.TemporaryDirectory() as d:
+            place = night(d, coef=NO_PHASE_ERROR, c=-0.004, **cards)
+            r = run(d, table(d), night_constant=True)[SB]
+            assert r['tables'] == 'new-phase' and r['xycurve'] == 'curve-3' and abs(r['c'] + 0.004) < 0.0005 and left(d, place) < 0.0025, r
+            assert left(d, place, '10min') < 0.0025
+    with tempfile.TemporaryDirectory() as d:                            # the card may name the old table
+        night(d, LEAKCOR=False, XYCURVE='fixed')
+        assert run(d, table(d), night_constant=True)[SB]['tables'] == 'fixed'
+    with tempfile.TemporaryDirectory() as d:                            # a table without such a row does not lend another one
+        night(d, XYCURVE='curve-3')
+        refused("no row for images with tables 'new-phase'", run, d, table(d, rows=(('fixed', MAP), ('corrected', BEAM_ONLY))))
+    for curve in (' ', 3):
+        refused('is not a name', V.tables_of, {'XYCURVE': curve})
 
 
 def test_refusals():

@@ -2,9 +2,12 @@
 
 Every one-hour and 10-minute Stokes V image of the working folder becomes V - (L + c) x I, with I the Stokes I image of the same
 time and weighting:
-- L, the map of the table (l, m = direction cosines from the field center). A subband has one row for images whose calibration
-  took out no leakage (tables 'fixed') and one for images whose visibilities were corrected (header card LEAKCOR = T, tables
-  'corrected': only what the calibration cannot take out, the beam's own leakage). So nothing is taken out twice.
+- L, the map of the table (l, m = direction cosines from the field center). A subband has three rows, chosen by the header cards
+  LEAKCOR and XYCURVE of the images, so that nothing is taken out twice:
+    'corrected'  the calibration took the leakage out of the visibilities (LEAKCOR = T): only the beam's own leakage is left;
+    'new-phase'  it did not, but used a measured X-Y phase curve (XYCURVE other than 'fixed'): the leakage without the part that the
+                 error of the old X-Y table makes of Stokes U;
+    'fixed'      the one old X-Y table and no leakage correction, as in all archived nights.
 - c, one constant of the subband: with NIGHT_CONSTANT the night's own, the robust mean of V/I - L over the bright sources of the
   night's one-hour image, else the table's. It comes mostly from the subtraction of the bright sources and changes from night to
   night. With fewer than MIN_SOURCES sources (noisy hours at 18 and 23 MHz) the table's is taken, and 0 when the row has none:
@@ -23,7 +26,8 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from astropy.io import fits
 
-TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'leakage', 'v_leakage_night_v5_20261230.csv')    # None: the step is off
+TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'leakage', 'v_leakage_night_v6_20261230.csv')    # None: the step is off
+KINDS = ('fixed', 'new-phase', 'corrected')
 NIGHT_CONSTANT = True                   # each night its own constant (Gregg 2026-12-30)
 MIN_SOURCES = 30
 MAX_ERROR = 0.02                        # a source counts when the noise of V is below this fraction of its Stokes I
@@ -40,14 +44,14 @@ class LeakageRefused(RuntimeError):
 
 
 def read_table(path):
-    """{(subband, tables): dict(degree, rmax, coefficients, c or None, c_err)}, version. tables: 'fixed' or 'corrected'."""
+    """{(subband, tables): dict(degree, rmax, coefficients, c or None, c_err)}, version. tables: one of KINDS."""
     out, versions = {}, set()
     with open(path, newline='') as f:
         for r in csv.DictReader(f):
             key, coef = (r['band'], r['tables']), [float(x) for x in r['coefficients'].split()]
             d, rmax, c, e = int(r['degree']), float(r['rmax']), r['c'].strip(), r['c_err'].strip()
             row = dict(degree=d, rmax=rmax, coefficients=coef, c=float(c) if c else None, c_err=float(e) if e else None)
-            if (key in out or key[1] not in ('fixed', 'corrected') or len(coef) != (d + 1) * (d + 2) // 2 or not 0 < rmax <= 1
+            if (key in out or key[1] not in KINDS or len(coef) != (d + 1) * (d + 2) // 2 or not 0 < rmax <= 1
                     or not np.all(np.isfinite(coef)) or not all(np.isfinite(x) for x in (row['c'], row['c_err']) if x is not None)):
                 raise LeakageRefused(f'{path}: the row {key} is repeated or not usable')
             out[key] = row
@@ -77,11 +81,13 @@ def _read(path):
 
 
 def tables_of(header):
-    """'corrected' when the calibration took the leakage out of the visibilities (LEAKCOR), else 'fixed'."""
-    v = header.get('LEAKCOR', False)
+    """The kind of row for an image: by LEAKCOR (no card = F), then by XYCURVE (no card = 'fixed', the old table)."""
+    v, curve = header.get('LEAKCOR', False), header.get('XYCURVE', 'fixed')
     if not isinstance(v, bool):
         raise LeakageRefused(f'card LEAKCOR = {v!r}, not T or F')
-    return 'corrected' if v else 'fixed'
+    if not isinstance(curve, str) or not curve.strip():
+        raise LeakageRefused(f'card XYCURVE = {curve!r} is not a name')
+    return 'corrected' if v else 'fixed' if curve.strip() == 'fixed' else 'new-phase'
 
 
 def sources(v, i, header):
