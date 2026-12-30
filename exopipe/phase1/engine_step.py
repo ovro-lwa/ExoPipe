@@ -289,9 +289,10 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
 
 
 def engine_env(out, *checkouts):
-    """The engine's environment: safe copies, this process's own cores, Lustre writes in the attempt's folder only, and git's answers
+    """The engine's environment: safe copies, this process's own cores, Lustre writes in the attempt's folder only, no switch of the
+    imager (TTCALX_*) from the shell: they come from the engine's settings, where the gate finds them; and git's answers
     about the engine's checkouts, which another user may own (git refuses such a folder; the engine would write no commit)."""
-    env = {k: v for k, v in os.environ.items() if k != 'PYTHONHOME'}
+    env = {k: v for k, v in os.environ.items() if k != 'PYTHONHOME' and not k.startswith('TTCALX_')}
     env.update(PYTHONPATH=SAFE_COPIES, NUMPY_MADVISE_HUGEPAGE='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
                CASARCFILES=engine_settings.CASARCFILES, GSI_ALLOWED_LUSTRE_WRITE_ROOT=out, GSI_NICE='10',
                GSI_TASKSET_CPUS=','.join(map(str, sorted(os.sched_getaffinity(0)))), GIT_CONFIG_COUNT=str(len(checkouts)))

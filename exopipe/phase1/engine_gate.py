@@ -9,11 +9,15 @@ test passes makes it the archive's. Design: STEP5B_GPU_PHASE1_DESIGN_20261130.md
   10-minute images of each Stokes, and every imaged set in Stokes I and V, with one DATE-OBS, within its own 10 s.
 - The imager's recipe (plan: sky_prior): the second tapered pass, the untapered and the diffuse images and the compact model are there
   like the other hour images, except those that the recipe itself refused and names; the map it started from is the plan's.
-- CLEANs: one that diverged refuses the band-hour, in the imager's record, on a header card (CLDIVERG) or measured here: a residual more
-  than CLEAN_EXCESS times what the dirty image had at that place (untapered images: above 15 deg elevation). The imager has then tried three times. A CLEAN that stopped above
-  its threshold or reached a limit is accepted; COMPLETED.json holds the record of every CLEAN, with the peak it left over the noise.
+- CLEANs: one that diverged, in the imager's record, on a header card (CLDIVERG) or measured here: a residual more than CLEAN_EXCESS
+  times what the dirty image had at that place (untapered images: above 15 deg elevation). The imager has then tried three times. A CLEAN
+  that stopped above its threshold or reached a limit is accepted; COMPLETED.json holds the record of every CLEAN, with the peak it left
+  over the noise.
 - An untapered or diffuse image whose large-scale step diverged is the one from before the step: accepted when the imager's measure of it
   is below CLEAN_EXCESS and its card LSUSED = F keeps it out of the co-adds.
+- What a diverged CLEAN or large-scale step costs: of a first tapered pass, a 10-minute image or a set, the band-hour. Of a product of the
+  recipe, that product and those made from its model (MADE_FROM): their files are removed, and COMPLETED.json names them with the reason,
+  like those that the recipe itself refused (recipe_refused; gate_refused lists the gate's own). The searched images do not depend on them.
 - Counts: the plan's sets = imaged + skipped + failed, each set in one of the three, and the engine's own counts agree. The rule
   for missing sets of the night plan is applied again, to the sets that were imaged.
 - Records: provenance.json is the plan's: versions, tables, antennas, peel settings, parts that are off, AOFlagger's strategy and
@@ -83,6 +87,9 @@ SECOND_PASS = [f'I-Deep-Taper2-Robust-{robust}' for robust in ('0', '0.75')]
 DIFFUSE = [f'I-Deep-Diffuse-Robust{robust}' for robust in ('-0', '-0.75', '+0.75')]
 COMPACT_MODEL = 'I-Deep-Diffuse-compact-model'
 OF_THE_RECIPE = UNTAPERED + SECOND_PASS + DIFFUSE       # with the recipe the imager makes the untapered images with it, or not at all
+# The products made from the model of another (the imager's recipe.py): without a sound model they are not sound either.
+MADE_FROM = {'I-Deep-Taper2-Robust-0.75': UNTAPERED + DIFFUSE, 'I-Deep-NoTaper-Robust-0.75': UNTAPERED, 'I-Deep-Diffuse-Robust-0.75': DIFFUSE}
+DIVERGED = 'its CLEAN diverged (card CLDIVERG)'
 IN_DIFFUSE = re.compile(r'\d+MHz-I-Deep-(Taper2|Diffuse)-')
 KINDS = ('dirty', 'image', 'psf', 'residual')
 TEN_MINUTE_IMAGES = 6
@@ -103,9 +110,18 @@ logger = logging.getLogger('engine_gate')
 
 
 class Problems:
-    """What the tests found: files that are missing or broken, and records that contradict the plan or one another."""
+    """What the tests found: files that are missing or broken, records that contradict the plan or one another, and the products of the
+    recipe that are refused alone ({product: why}). recipe: was the hour imaged with it?"""
     def __init__(self):
-        self.files, self.records = [], []
+        self.files, self.records, self.products, self.recipe = [], [], {}, False
+
+    def diverged(self, product, why, kind=None):
+        """Refuses a product of the recipe with those made from its model; for any other image a problem of the band-hour, of this kind"""
+        if not (self.recipe and product in OF_THE_RECIPE):
+            (self.records if kind is None else kind).append(why)
+            return
+        for p in [product] + MADE_FROM.get(product, []):
+            self.products.setdefault(p, why if p == product else f'made from the model of {product}: {why}')
 
     def refuse(self):
         """The refusal of all of them together, and its kind; None when there is none."""
@@ -123,9 +139,16 @@ def some(things, n=3):
 
 
 # ---- images --------------------------------------------------------------------------------------------------------------
+def product_of(path):
+    """The product that the file of an hour image belongs to; the compact model is one itself"""
+    m = re.fullmatch(rf'\d+MHz-(?P<name>.+)-{STAMP}\.fits', os.path.basename(path))
+    return m and (m['name'] if m['name'] == COMPACT_MODEL else m['name'].rpartition('-')[0])
+
+
 def find_images(folder, sb, refused, problems):
     """The band-hour's images by name: (every FITS file, {name: path} of the hour images, {(Stokes, kind): {stamp: path}} of the 10-minute
-    images, {Stokes: {stamp: path}} of the sets). refused: the products that the recipe refused; None: imaged without the recipe."""
+    images, {Stokes: {stamp: path}} of the sets). refused: the products that the recipe refused; None: imaged without the recipe. Those
+    that a gate before this one refused (problems.products) may be there or not: it was interrupted while it removed them."""
     every = sorted(os.path.join(d, n) for d, _, names in os.walk(folder) for n in names if re.search(r'\.fits(\.f[zs])?$', n))
 
     def named(where, pattern):
@@ -141,6 +164,8 @@ def find_images(folder, sb, refused, problems):
         got = named(where, f'{sb}-{re.escape(name)}-{STAMP}\\.fits')
         if IN_DIFFUSE.match(f'{sb}-{name}'):                                     # filed there already by a gate that was interrupted
             got.update(named('I/diffuse', f'{sb}-{re.escape(name)}-{STAMP}\\.fits'))
+        if name.rpartition('-')[0] in problems.products or name == COMPACT_MODEL and without_diffuse(none, problems.products):
+            continue
         if len(got) != is_made:
             problems.files.append(f'{len(got)} files {name} in {where}, not {"one" if is_made else "none"}')
         elif got:
@@ -156,6 +181,11 @@ def find_images(folder, sb, refused, problems):
     if set(sets['I']) != set(sets['V']):
         problems.files.append(f"sets imaged in one Stokes only: {some(set(sets['I']) ^ set(sets['V']))}")
     return every, hour, ten, sets
+
+
+def without_diffuse(refused, by_gate):
+    """Does the gate leave the hour without any diffuse image, and so without the compact model? (The recipe itself then makes none.)"""
+    return not set(refused) >= set(DIFFUSE) and set(refused) | set(by_gate) >= set(DIFFUSE)
 
 
 def check_image(path, sb):
@@ -176,7 +206,7 @@ def check_image(path, sb):
     elif not np.nan_to_num(data).any() and '-model' not in os.path.basename(path):
         why = 'all zero'
     elif header.get('CLDIVERG'):
-        why = 'its CLEAN diverged (card CLDIVERG)'
+        why = DIVERGED
     return why, header.get('DATE-OBS'), header.get('NSNAP'), header.get('VANTOUT', '')
 
 
@@ -187,7 +217,11 @@ def check_images(folder, plan, refused, problems):
     every, hour, ten, sets = find_images(folder, sb, refused, problems)
     with concurrent.futures.ThreadPoolExecutor(THREADS) as pool:
         got = dict(zip(every, pool.map(lambda p: check_image(p, sb), every)))
-    problems.files += [f'{os.path.relpath(p, folder)}: {why}' for p, (why, *_) in got.items() if why]
+    for p, (why, *_) in got.items():
+        if why == DIVERGED:
+            problems.diverged(product_of(p), f'{os.path.relpath(p, folder)}: {why}', problems.files)
+        elif why:
+            problems.files.append(f'{os.path.relpath(p, folder)}: {why}')
     without = ','.join(map(str, plan['stokes_v_without']['correlator_numbers']))
     wrong = [p for p, (why, _, _, cards) in got.items()
              if not why and cards != (without if os.path.relpath(p, folder).split(os.sep)[0] in ('V', 'snapshots') else '')]
@@ -267,8 +301,8 @@ def check_large_scale(recipe, hour, problems):
             continue
         after, before = left_out[tag] = [r.get('local_excess'), r.get('local_excess_before')]
         if not (isinstance(before, (int, float)) and before < CLEAN_EXCESS):
-            problems.records.append(f'{tag}: its large-scale step diverged ({after}), and the image from before it has {before} times what the '
-                                    f'dirty image had at one place (limit {CLEAN_EXCESS:g})')
+            problems.diverged(tag, f'{tag}: its large-scale step diverged ({after}), and the image from before it has {before} times what the '
+                                   f'dirty image had at one place (limit {CLEAN_EXCESS:g})')
         for name in UNTAPERED if tag in UNTAPERED else DIFFUSE:                           # they share the model
             path = hour.get(f'{name}-image')
             if path and not large_scale_step.without(path):
@@ -277,8 +311,8 @@ def check_large_scale(recipe, hour, problems):
 
 
 def check_closest_pairs(subband, recipe, hour, problems):
-    """The recipe's untapered and diffuse images say on their card BLMIN that the closest antenna pairs were left out, as the setting
-    has it for this subband; no other image of the hour has that card."""
+    """The recipe's untapered and diffuse images say on their card BLMIN that the shortest baselines were left out, as the setting has it
+    for this subband; no other image of the hour has that card."""
     from astropy.io import fits
     broken = ' '.join(problems.files)                                            # files that do not open are named there already
     for key, path in sorted(hour.items()):
@@ -286,11 +320,34 @@ def check_closest_pairs(subband, recipe, hour, problems):
             want = engine_settings.RECIPE_MIN_BASELINE_M.get(subband) if recipe and key[:-6] in UNTAPERED + DIFFUSE else None
             got = fits.getheader(path, memmap=False).get('BLMIN')
             if got != want:
-                problems.records.append(f'{key[:-6]}: antenna pairs closer than {got} m were left out (card BLMIN), not closer than {want} m')
+                problems.records.append(f'{key[:-6]}: baselines shorter than {got} m were left out (card BLMIN), not shorter than {want} m')
+
+
+def check_starting_map(recipe, problems):
+    """The fit of the recipe's starting map to the hour: its scale times the map plus a constant sky. A constant larger than the scaled
+    map's own mean brightness is a broken fit: the hour gets no untapered or diffuse image. (The 40 fits recorded until 2026-12-30, LST
+    04h, lie between -50 and +34 %; the images' zero level is not measured, so the constant itself is no fault.)"""
+    made = [p for p in UNTAPERED + DIFFUSE if p in (recipe.get('products') or {})]
+    if not made:
+        return
+    fit = recipe.get('prior_fit') or {}
+    constant, scale, mean = numbers = fit.get('constant_K'), fit.get('scale'), (recipe.get('prior') or {}).get('mean_K')
+    if not all(isinstance(x, (int, float)) for x in numbers):
+        problems.records.append(f'the fit of the starting map is not recorded: constant {constant} K, scale {scale}, mean of the map {mean} K')
+    elif not abs(constant) <= scale * mean:
+        for p in made:
+            problems.diverged(p, f'the fit of the starting map added a constant sky of {constant:.0f} K, more than the scaled map itself has ({scale * mean:.0f} K)')
+
+
+def large_scale_record(recipe):
+    """For COMPLETED.json: the fit of the recipe's starting map to the hour (its scale, the constant, what the fit left) and the noise
+    that each large-scale step was given; they decide how much of the large scales is measured and how much comes from the map."""
+    return {'fit_of_the_starting_map': dict(recipe['prior_fit'], mean_K_of_the_map=(recipe.get('prior') or {}).get('mean_K')) if recipe.get('prior_fit') else None,
+            'noise_of_the_step': {tag: r.get('sigma') for tag, r in (recipe.get('large_scale') or {}).items()}}
 
 
 def check_cleans(plan, summary, hour, ten, problems):
-    """Refuses a CLEAN that diverged; returns the record of every CLEAN for COMPLETED.json. The diffuse images are not measured: their
+    """Finds the CLEANs that diverged; returns the record of every CLEAN for COMPLETED.json. The diffuse images are not measured: their
     dirty image holds no compact sources, so what the subtraction of one left can be above it in a sound image."""
     def record(r):
         out = {k: r[k] for k in CLEAN_RECORD}
@@ -311,6 +368,7 @@ def check_cleans(plan, summary, hour, ten, problems):
         problems.records.append(f"the imager's record of a CLEAN cannot be used: {type(e).__name__}: {e}")
         return {}
     problems.records += [f'the CLEAN of {tag} diverged ({len(r.get("repeats", []))} tries)' for tag, r in cleans.items() if r['diverged']]
+    check_starting_map(recipe, problems)
     left_out = check_large_scale(recipe, hour, problems)
     check_closest_pairs(plan['subband'], recipe, hour, problems)
     pairs = {p: (hour.get(f'{p}-dirty'), hour.get(f'{p}-residual')) for p in TAPERED + UNTAPERED + SECOND_PASS}
@@ -330,8 +388,8 @@ def check_cleans(plan, summary, hour, ten, problems):
                 continue                                 # the file is broken, and named
             problems.files.append(f'{name}: dirty image and residual cannot be compared ({type(x).__name__}: {str(x)[:80]})')
         elif not x <= CLEAN_EXCESS:
-            problems.records.append(f'{name}: the CLEAN left {x:.1f} times what the dirty image had at one place (limit {CLEAN_EXCESS:g}): it diverged')
-    return {'images': cleans, 'recipe': steps, 'large_scale_step_left_out': left_out, 'excess_measured_here': {k: round(x, 3) for k, x in excess.items() if not isinstance(x, Exception)}}
+            problems.diverged(name, f'{name}: the CLEAN left {x:.1f} times what the dirty image had at one place (limit {CLEAN_EXCESS:g}): it diverged')
+    return {'images': cleans, 'recipe': steps, 'large_scale_step_left_out': left_out, **large_scale_record(recipe), 'excess_measured_here': {k: round(x, 3) for k, x in excess.items() if not isinstance(x, Exception)}}
 
 
 # ---- counts --------------------------------------------------------------------------------------------------------------
@@ -390,6 +448,10 @@ def check_records(plan, prov, folder, run_record, imaged, problems):
         same(f'peel.{key}', peel.get(key) or False, want or False)               # the engine leaves out what is off
     same('highest noise of a set in the hour images, times the median', ((prov.get('hour') or {}).get('qa') or {}).get('max_over_median'),
          engine_settings.MAX_NOISE_OVER_MEDIAN)
+    # Two options of the engine and the imager that were tested and stay off: a weight by the number of raw channels in each averaged one,
+    # and gridding that repeats bit for bit (a quarter more imaging time).
+    same('sample_weights', prov.get('sample_weights') or 'row', 'row')
+    same('TTCALX_NUFFT_EXACT', ((prov.get('imaging') or {}).get('gpu_env') or {}).get('TTCALX_NUFFT_EXACT'), None)
     same('hour_v_own_mean', (prov.get('hour_v_own_mean') or {}).get('state'), 'off')
     before = prov.get('flags_before_peel') or {}
     for key, want in plan['flags_before_peel'].items():
@@ -645,6 +707,15 @@ def ended_attempt(folder):
         yield record
 
 
+def refused_before(made):
+    """The products that a gate refused which was interrupted before it published the attempt: its COMPLETED.json is there already"""
+    try:
+        with open(os.path.join(made, exclusions.COMPLETED_RECORD)) as f:
+            return dict(json.load(f).get('gate_refused') or {})
+    except FileNotFoundError:
+        return {}
+
+
 def judge(plan, out_root, archive, record, dry_run=False):
     """Tests the attempt that ATTEMPT.json names and, unless dry_run, publishes it. Returns (None, None) or a refusal and its kind."""
     labels = [plan[k] for k in ('lst', 'date', 'run_label', 'subband')]
@@ -658,6 +729,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
         with open(os.path.join(made, 'provenance.json')) as f:
             prov = json.load(f)
         summary, refused = imager_record(made, plan, problems)
+        problems.recipe, problems.products = refused is not None, refused_before(made)
         every, hour, ten, imaged, in_header = check_images(made, plan, refused, problems)
         counts = check_counts(plan, prov, made, imaged, in_header, problems)
         flagger, peeled = check_records(plan, prov, made, run_record, imaged, problems)
@@ -667,10 +739,14 @@ def judge(plan, out_root, archive, record, dry_run=False):
         kept = check_kept(plan, prov, made, imaged, problems)
         if problems.refuse():
             return problems.refuse()
+        out = set(problems.products) | ({COMPACT_MODEL} if without_diffuse(refused or {}, problems.products) else set())
+        leave = [p for p in every if product_of(p) in out]
+        every, hour = [p for p in every if p not in leave], {k: p for k, p in hour.items() if p not in leave}
         logger.info(f"{plan['subband']}: passed: {len(every)} images, {counts['imaged']} of {counts['planned']} planned sets imaged, "
                     f"{len(counts['skipped'])} skipped, {len(counts['failed'])} failed")
-        for p, why in (refused or {}).items():
-            logger.warning(f"{plan['subband']}: the imager's recipe refused {p}: {why}")
+        for who, those in (("the imager's recipe", refused or {}), ('the gate', problems.products)):
+            for p, why in those.items():
+                logger.warning(f"{plan['subband']}: {who} refused {p}: {why}")
         if dry_run and holds_products(archive):
             logger.info(f'the products that are in {archive} would go into a quarantine Run')
         if not dry_run:
@@ -685,13 +761,16 @@ def judge(plan, out_root, archive, record, dry_run=False):
                           time_utc=engine_step._now(), engine=plan['engine'], xy_calibration=plan['xy_calibration'], sets=counts,
                           aoflagger_flags=flagger, peeled_sources=peeled,
                           images={'files': len(every), 'bytes': sum(map(os.path.getsize, every))}, cleans=cleans,
-                          recipe_refused=refused, kept_hour=kept,
+                          recipe_refused=dict(problems.products, **refused) if problems.recipe else None,
+                          gate_refused=problems.products, kept_hour=kept,
                           hour_images=checksums(p for k, p in hour.items() if k.endswith(('-dirty', '-psf'))),
                           peeling_solutions=checksums(solutions))
             for which, r in ((exclusions.ATTEMPT_RECORD, record), (exclusions.COMPLETED_RECORD, passed)):
                 _, failed = exclusions.write_refusal_record([made], r, name=which)
                 if failed:
                     raise AttemptFailed(f'{which} not written: {failed}')
+            for p in leave:                                  # after the record that names them: an interrupted gate can be run again
+                os.remove(moved.get(p, p))
             publish(attempt, made, archive)
     with engine_step.folder_gate(attempts):
         gone = engine_step.clear_folders(attempts, dry_run)

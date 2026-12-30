@@ -323,9 +323,97 @@ def test_an_image_from_before_a_large_scale_step_that_diverged_is_accepted_and_r
 @pytest.mark.parametrize('before', [3.0, 4.2, float('nan'), None])
 def test_an_image_from_before_the_step_must_itself_be_sound(bench, tag, before):
     left_out(bench, tag, local_excess_before=before)
-    assert bench.gate() == REFUSED
-    r = bench.archive('REFUSED.json')
-    assert f'{tag}: its large-scale step diverged (6.5), and the image from before it has {before} times' in r['reason'] and r['kind'] == 'gate'
+    family = EG.DIFFUSE if 'Diffuse' in tag else EG.UNTAPERED
+    assert bench.gate() == 0 and gone(bench, family)
+    why = bench.archive('COMPLETED.json')['recipe_refused']
+    assert f'{tag}: its large-scale step diverged (6.5), and the image from before it has {before} times' in why[tag]
+    assert all(why[p].startswith(f'made from the model of {tag}: ') for p in family if p != tag)
+
+
+def gone(bench, products):
+    """The archive holds every product of the recipe but these, which its record names; the compact model goes with the last diffuse image"""
+    folder, done = os.path.join(bench.images, LST, DATE, RUN, SB), bench.archive('COMPLETED.json')
+    there = {EG.product_of(p) for p in glob.glob(f'{folder}/I/d*/*.fits')}
+    want = set(EG.TAPERED + EG.OF_THE_RECIPE) - set(products) | (set() if set(products) >= set(EG.DIFFUSE) else {EG.COMPACT_MODEL})
+    files = sum(len(f) for d, _, f in os.walk(folder) if not d.endswith('peeling_solutions') for f in [[n for n in f if '.fits' in n]])
+    return there == want and set(done['recipe_refused']) == set(done['gate_refused']) == set(products) and done['images']['files'] == files
+
+
+@pytest.mark.parametrize('case, products', [
+    ('I-Deep-Taper2-Robust-0.75', ['I-Deep-Taper2-Robust-0.75'] + EG.UNTAPERED + EG.DIFFUSE), ('I-Deep-Taper2-Robust-0', ['I-Deep-Taper2-Robust-0']),
+    ('I-Deep-NoTaper-Robust-0.75', EG.UNTAPERED), ('I-Deep-NoTaper-Robust-0', ['I-Deep-NoTaper-Robust-0'])])
+def test_a_diverged_product_of_the_recipe_goes_alone_with_those_made_from_its_model(bench, monkeypatch, case, products):
+    """The searched images do not depend on them: the band-hour stays"""
+    monkeypatch.setattr(EG, 'clean_excess', lambda d, r, lowest: 3.1 if f'-{case}-dirty' in d else 2.9)
+    assert bench.gate('--dry_run') == 0 and len(glob.glob(os.path.join(bench.made(), f'I/deep/{SB}-{case}-*'))) == 5
+    assert bench.gate() == 0 and gone(bench, products)
+    assert f'{case}: the CLEAN left 3.1 times' in bench.archive('COMPLETED.json')['recipe_refused'][case]
+
+
+@pytest.mark.parametrize('name', ['I-Deep-Taper-Robust-0', 'I-Deep-Taper-Robust-0.75'])
+def test_a_diverged_first_pass_refuses_the_band_hour(bench, monkeypatch, name):
+    monkeypatch.setattr(EG, 'clean_excess', lambda d, r, lowest: 3.1 if f'-{name}-dirty' in d else 2.9)
+    assert bench.gate() == REFUSED and f'{name}: the CLEAN left 3.1 times' in bench.archive('REFUSED.json')['reason']
+
+
+def test_without_the_recipe_a_diverged_untapered_image_refuses_the_band_hour(bench, monkeypatch):
+    p = EG.Problems()
+    p.diverged('I-Deep-NoTaper-Robust-0', 'x')
+    assert p.records == ['x'] and not p.products
+
+
+@pytest.mark.parametrize('cut_at', [0, 7])
+def test_a_gate_interrupted_while_it_removed_a_product_can_be_run_again(bench, monkeypatch, cut_at):
+    remove, n, left = os.remove, [], []
+
+    def broken(path, *a, **k):
+        if '-I-Deep-' in str(path):
+            n.append(path)
+            if len(n) > cut_at:
+                raise OSError('no space')
+        return remove(path, *a, **k)
+    monkeypatch.setattr(EG, 'clean_excess', lambda d, r, lowest: 2.9)
+    left_out(bench, 'I-Deep-Diffuse-Robust-0.75', local_excess_before=4.2)
+    with monkeypatch.context() as m:
+        m.setattr(os, 'remove', broken)
+        assert bench.gate() == 1
+    assert bench.gate() == 0 and gone(bench, EG.DIFFUSE) and len(n) == cut_at + 1
+
+
+@pytest.mark.parametrize('constant, refused', [(-4499.0, []), (4501.0, EG.UNTAPERED + EG.DIFFUSE), (-4501.0, EG.UNTAPERED + EG.DIFFUSE), (float('nan'), EG.UNTAPERED + EG.DIFFUSE)])
+def test_a_constant_sky_above_the_starting_map_takes_out_the_images_with_large_scales(bench, constant, refused):
+    """The stand-in's map has 5000 K on average, its scale is 0.9"""
+    summary(bench, lambda d: d['recipe']['prior_fit'].update(constant_K=constant))
+    assert bench.gate() == 0 and gone(bench, refused)
+    assert all('added a constant sky of' in why for why in bench.archive('COMPLETED.json')['recipe_refused'].values())
+
+
+@pytest.mark.parametrize('change', [lambda r: r.pop('prior_fit'), lambda r: r['prior'].pop('mean_K')])
+def test_a_fit_that_is_not_recorded_refuses_the_band_hour(bench, change):
+    summary(bench, lambda d: change(d['recipe']))
+    assert bench.gate() == REFUSED and 'the fit of the starting map is not recorded' in bench.archive('REFUSED.json')['reason']
+
+
+def test_without_an_image_with_large_scales_no_fit_is_expected(bench):
+    refuse_products(bench, EG.UNTAPERED + EG.DIFFUSE)
+    os.remove(bench.there(f'I/deep/{SB}-{EG.COMPACT_MODEL}-*'))
+    summary(bench, lambda d: d['recipe'].pop('prior_fit'))
+    assert bench.gate() == 0
+
+
+@pytest.mark.parametrize('change, says', [(lambda d: d.update(sample_weights='count'), 'sample_weights'),
+                                          (lambda d: d.setdefault('imaging', {}).setdefault('gpu_env', {}).update(TTCALX_NUFFT_EXACT='1'), 'TTCALX_NUFFT_EXACT')])
+def test_an_option_that_stays_off_refuses_when_it_was_on(bench, change, says):
+    bench.provenance(change)
+    assert bench.gate() == REFUSED and says in bench.archive('REFUSED.json')['reason']
+
+
+def test_the_record_holds_the_fit_of_the_starting_map_and_the_noise_of_the_step(bench):
+    fit = {'scale': 0.88, 'constant_K': -1508.0}
+    summary(bench, lambda d: d['recipe'].update(prior_fit=fit, large_scale={'I-Deep-NoTaper-Robust-0.75': {'used': True, 'sigma': 0.0287}}))
+    assert bench.gate() == 0
+    cleans = bench.archive('COMPLETED.json')['cleans']
+    assert cleans['fit_of_the_starting_map'] == dict(fit, mean_K_of_the_map=5000.0) and cleans['noise_of_the_step'] == {'I-Deep-NoTaper-Robust-0.75': 0.0287}
 
 
 def test_an_image_without_the_step_says_so_on_its_card(bench):
@@ -350,7 +438,7 @@ def without_closest_pairs(bench, names, meters=7.0):
             fits.delval(path, 'BLMIN')
 
 
-def test_images_without_the_closest_antenna_pairs_pass_when_the_setting_says_so(bench, monkeypatch):
+def test_images_without_the_shortest_baselines_pass_when_the_setting_says_so(bench, monkeypatch):
     monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', {SB: 7})
     without_closest_pairs(bench, EG.UNTAPERED + EG.DIFFUSE)
     assert bench.gate() == 0
@@ -358,18 +446,24 @@ def test_images_without_the_closest_antenna_pairs_pass_when_the_setting_says_so(
 
 @pytest.mark.parametrize('setting, cards, says', [
     ({SB: 7}, ['I-Deep-NoTaper-Robust-0', 'I-Deep-NoTaper-Robust-0.75', 'I-Deep-Diffuse-Robust-0', 'I-Deep-Diffuse-Robust-0.75'],
-     'I-Deep-Diffuse-Robust+0.75: antenna pairs closer than None m were left out (card BLMIN), not closer than 7 m'),
-    ({SB: 7}, 'all and I-Deep-Taper-Robust-0', 'I-Deep-Taper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
-    ({}, ['I-Deep-NoTaper-Robust-0'], 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
-    ({'46MHz': 7}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than None m'),
-    ({SB: 6}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: antenna pairs closer than 7.0 m were left out (card BLMIN), not closer than 6 m')])
-def test_the_card_of_the_closest_antenna_pairs_must_agree_with_the_setting(bench, monkeypatch, setting, cards, says):
+     'I-Deep-Diffuse-Robust+0.75: baselines shorter than None m were left out (card BLMIN), not shorter than 7 m'),
+    ({SB: 7}, 'all and I-Deep-Taper-Robust-0', 'I-Deep-Taper-Robust-0: baselines shorter than 7.0 m were left out (card BLMIN), not shorter than None m'),
+    ({}, ['I-Deep-NoTaper-Robust-0'], 'I-Deep-NoTaper-Robust-0: baselines shorter than 7.0 m were left out (card BLMIN), not shorter than None m'),
+    ({'46MHz': 7}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: baselines shorter than 7.0 m were left out (card BLMIN), not shorter than None m'),
+    ({SB: 6}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: baselines shorter than 7.0 m were left out (card BLMIN), not shorter than 6 m')])
+def test_the_card_of_the_shortest_baselines_must_agree_with_the_setting(bench, monkeypatch, setting, cards, says):
     monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', setting)
     without_closest_pairs(bench, cards if isinstance(cards, list) else EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0'])
     assert bench.gate() == REFUSED and says in bench.archive('REFUSED.json')['reason']
 
 
-@pytest.mark.parametrize('name', ['I/deep/*NoTaper-Robust-0.75-model*', 'I/10min/*-residual.fits', 'I/deep/*Diffuse-Robust-0-image*'])
+@pytest.mark.parametrize('name, products', [('NoTaper-Robust-0.75-model', EG.UNTAPERED), ('Diffuse-Robust-0-image', ['I-Deep-Diffuse-Robust-0'])])
+def test_the_card_of_a_diverged_clean_of_the_recipe_refuses_its_product(bench, name, products):
+    fits.setval(bench.there(f'I/deep/*{name}*'), 'CLDIVERG', value=True)
+    assert bench.gate() == 0 and gone(bench, products)
+
+
+@pytest.mark.parametrize('name', ['I/deep/*-Taper-Robust-0.75-model*', 'I/10min/*-residual.fits'])
 def test_the_card_of_a_diverged_clean_refuses(bench, name):
     fits.setval(bench.there(name), 'CLDIVERG', value=True)
     assert bench.gate() == REFUSED and 'its CLEAN diverged (card CLDIVERG)' in bench.archive('REFUSED.json')['reason']

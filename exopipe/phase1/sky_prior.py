@@ -226,8 +226,9 @@ def build(band, size, scale_deg, ra_deg, dec_deg, freq_hz, start, end, map_dir=M
                 frequency_model='Low Frequency Sky Model, 3.0 deg', frequency_factor_median=float(np.median(k[sky])),
                 frequency_factor_range=[float(k[sky].min()), float(k[sky].max())],
                 peeled_sources_replaced_by_plane=peeled, beam=str(getattr(beam, 'path', type(beam).__name__)), beam_times_utc=times, beam_min=BEAM_MIN,
-                total_Jy=float((K * unit)[sky].sum()), sky_pixels=int(sky.sum()), made_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
-    say(f'total {meta["total_Jy"]:.0f} Jy as the array sees it, {meta["sky_pixels"]} pixels')
+                total_Jy=float((K * unit)[sky].sum()), mean_K=float((K * unit)[sky].sum() / unit[sky].sum()), sky_pixels=int(sky.sum()),
+                made_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
+    say(f'total {meta["total_Jy"]:.0f} Jy and on average {meta["mean_K"]:.0f} K as the array sees it, {meta["sky_pixels"]} pixels')
     return dict(map=(K * unit).astype(np.float32), unit_K=unit.astype(np.float32), sky=sky, meta=meta)
 
 

@@ -89,7 +89,8 @@ def imager_record(out, subband, prior, plan, rejected):
     if prior:
         made = [p for p in RECIPE if there('deep', p) or there('diffuse', p)]
         record['recipe'] = {'products': {p: {} for p in made}, 'refused': {p: 'the source of the stand-in has none' for p in RECIPE if p not in made},
-                            'gates': [], 'prior': {'inputs': plan['sky_prior']['files']}}
+                            'gates': [], 'prior': {'inputs': plan['sky_prior']['files'], 'mean_K': 5000.0},
+                            'prior_fit': {'scale': 0.9, 'constant_K': -1500.0}}
     return record
 
 

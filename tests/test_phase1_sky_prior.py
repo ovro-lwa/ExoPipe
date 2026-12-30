@@ -93,6 +93,7 @@ def test_units_and_hour_beam():
         assert b.calls == 7 and abs(p['unit_K'][c, c] / want - 1) < 1e-5
         n = np.sqrt(1 - (100 * np.radians(SCALE)) ** 2); assert abs(p['unit_K'][c, c + 100] * n / want - 1) < 1e-4
         assert np.allclose(p['map'][p['sky']], 1000 * p['unit_K'][p['sky']], rtol=1e-4) and not p['map'][~p['sky']].any() and not p['sky'][0, 0]
+        assert abs(p['meta']['mean_K'] / 1000 - 1) < 1e-4
         assert p['meta']['beam_times_utc'][0].startswith(T0) and p['meta']['beam_times_utc'][-1].startswith(T1)
 
 

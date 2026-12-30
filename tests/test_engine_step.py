@@ -740,13 +740,21 @@ def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch, tmp_path):
     assert bench.run(*both, source=False) == REFUSED and 'not the planned' in bench.archive('REFUSED.json')['reason']
 
 
-if __name__ == '__main__':
-    sys.exit(pytest.main([__file__, '-q', '-p', 'no:cacheprovider']))
-
-
 def test_without_casacore_the_step_with_the_gate_does_not_start(bench, monkeypatch, caplog):
     """The gate opens the kept hour with it: found out before the card has worked, and not as a refusal of the hour"""
     find = EN.importlib.util.find_spec
     monkeypatch.setattr(EN.importlib.util, 'find_spec', lambda name, *a: None if name == 'casacore' else find(name, *a))
     assert bench.run('--gate') == 1 and 'has no casacore' in caplog.text
     assert not os.path.exists(os.path.join(bench.images, LST, DATE, RUN, SB))
+
+
+def test_no_switch_of_the_imager_comes_from_the_shell(monkeypatch):
+    """The engine's settings hold them, and the gate looks for them there"""
+    monkeypatch.setenv('TTCALX_NUFFT_EXACT', '1')
+    monkeypatch.setenv('TTCALX_V5', '0')
+    env = EN.engine_env('/o')
+    assert not [k for k in env if k.startswith('TTCALX_')] and env['PATH'] == os.environ['PATH']
+
+
+if __name__ == '__main__':
+    sys.exit(pytest.main([__file__, '-q', '-p', 'no:cacheprovider']))
