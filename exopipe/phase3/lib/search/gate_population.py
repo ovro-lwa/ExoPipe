@@ -501,6 +501,11 @@ def newest_search_tag(refdir, cell):
     return max(tags) if tags else None
 
 
+# the refusal records whose rows an append writes again (deep_search.run_deep_cell; a test holds the two together): rows of any
+# other kind ('phase2', 'sanity', 'beam', ...) stay in the file under their own tag and are never carried
+CARRIED_GATES = ('searchtier', 'stale_input', 'sanity_V', 'daytime', 'extraction_I', 'extraction_V', 'wbmember')
+
+
 def carried_refusals(refdir, cell, gate, keep, tag, base_tag=None):
     """The rows of ``refdir``/<cell>_<gate>_excluded.csv under the attempt's newest search tag whose frame ``keep(key)``
     accepts, each with ``tag`` as its attempt tag and every other field unchanged: the earlier frames' verdicts an append

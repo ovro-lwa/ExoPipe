@@ -407,3 +407,5 @@ jobs:
         run: python tests/test_peelqa.py
       - name: a new night on the pages of the one-hour tier (forced, pages and serve of the per-hour chain after its catalog) - a made-up run of two hours with the real grouping, builds, links, page plans, seal, switch and removals gate; the night's detections in the served tables and panels, earlier rows and pages unchanged, a label follows its source under a new name, a second run changes nothing, two nights in either order, two items at once, an excluded night leaves, a kill in each step, and refusals in words before the all-nights pass
         run: python tests/test_deep_added_nights.py
+      - name: the shortest baseline of an image (7 m at 46-82 MHz in the untapered and diffuse Stokes I images) in the headers of band stacks and co-adds - a stack names its members that have it, a co-add says what its nights have in common, nights that differ are refused
+        run: python -m pytest -q tests/test_baseline_limit.py
