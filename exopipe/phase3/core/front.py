@@ -244,10 +244,10 @@ WRITE_ROOTS = ('phase1', 'phase2', 'phase2_work', 'jupiter')
 
 
 def production_roots():
-    """The roots no write of the refactor window may touch: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT and every
-    paths.PRODUCTION_ROOTS entry."""
-    p = _cfg().paths
-    return [p.PHASE1_ROOT, p.PHASE2_ROOT, _cfg().front.PHASE2_WORK_ROOT] + list(p.PRODUCTION_ROOTS)
+    """The roots no write of the refactor window may touch: paths.PHASE1_ROOT, PHASE2_ROOT, front.PHASE2_WORK_ROOT, the working
+    folder of the Phase 2 that runs until the cutover (front.PHASE2_WORK_BEFORE) and every paths.PRODUCTION_ROOTS entry."""
+    p, f = _cfg().paths, _cfg().front
+    return [p.PHASE1_ROOT, p.PHASE2_ROOT, f.PHASE2_WORK_ROOT, f.PHASE2_WORK_BEFORE] + list(p.PRODUCTION_ROOTS)
 
 
 def root_refusal(rts):
