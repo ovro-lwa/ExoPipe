@@ -41,7 +41,8 @@ same LST, window, band and Stokes:
                    else 'ghost_track/<night>', which is no rule. A row of any of the four without its reason: '<cause>/no <column>', no rule;
   'elevation'      a row of the LST's master_catalog_elevation_floor(_fitted).csv (also of the catalog step; the exact-elevation floors,
                    tier_sublst.elevation_floor / elevation_floor_fitted) or of the version's own deep_omission_floor.csv (the
-                   below-floor list: the detections of an LST catalog taken in as it was, deep_omission.floor_list); else
+                   below-floor list: the detections of an LST catalog taken in as it was, deep_omission.floor_list; a row that this list
+                   holds for its window alone has the cause 'sun limits'); else
                    - a row the new search did not find - the new search's own horizon mask at the served search position:
                    search_v.zenith_elevation_deg (the mask's function) at the center of the pixel of the frame's own WCS that
                    holds the position (the mask is judged per pixel), at search_v.frame_mid_time (MJD-MID) of the frame the served frame_times.csv names,
@@ -96,6 +97,7 @@ import re
 
 from exopipe.phase3.core import astrometry as AST
 from exopipe.phase3.core.record import Refusal
+from exopipe.common import sun_limits
 from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
 from exopipe.phase3.lib.serve import served_removals as SR
 
@@ -135,7 +137,8 @@ RULES = {'exclusion': 'serve.EXCLUSION_GATE_TIERS', 'elevation': 'catalog_sublst
          'deep_omission': 'catalog_omission.PROPAGATE', 'deep_search': 'catalog_omission.PROPAGATE',
          'flux_scale': 'catalog_sublst.TIER_RULE4_RANGE', 'ghost_track': 'serve.SUBLST_GHOST_NIGHTS',
          'table': 'catalog_sublst.TABLES_REQUIRED_METRIC',
-         'daytime': 'catalog_conform.DAYTIME_SAMPLES', 'jupiter-track': 'catalog_conform.JUPITER_TRACK_RADIUS_DEG',
+         'daytime': 'catalog_conform.DAYTIME_SAMPLES', sun_limits.RULE: 'catalog_conform.TWILIGHT_RISING_DEG',
+         'jupiter-track': 'catalog_conform.JUPITER_TRACK_RADIUS_DEG',
          'search_tier': 'search_sublst.SEARCH_TIER_RATIO',
          'envelope': {'I': 'search_sublst.SIZE_RULE_BY_LST', 'V': 'search_sublst.SIZE_ENVELOPE_V'}, 'row_line': 'search_sublst.SANITY_I_X',
          'measurement/reject_local_snr': 'search_detect.DETECTION_FLOOR_SIGMA', 'measurement/mstruct': 'search_detect.MSTRUCT_K',
@@ -531,8 +534,16 @@ def _window(cand_id):
     return parts[2] if len(parts) >= 5 else ''
 
 
+def _low(r):
+    """Is the row of the below-floor list there for its elevation? Else for its window's Sun."""
+    lim = _float(r['floor_deg'], BELOW_FLOOR)
+    return _float(r['elevation_deg'], BELOW_FLOOR) < lim or _float(r['elevation_peak_deg'], BELOW_FLOOR) < lim
+
+
 def _below(r):
-    """The words of a below-floor list row: its exact elevations at its position and at its peak."""
+    """The words of a below-floor list row: its exact elevations at its position and at its peak, or the Sun's."""
+    if not _low(r):
+        return f'{BELOW_FLOOR} {r["cand_id"]}: {r["sun"]}'
     return (f'{BELOW_FLOOR} {r["cand_id"]} {_float(r["elevation_deg"], BELOW_FLOOR):.4f} deg (at its peak '
             f'{_float(r["elevation_peak_deg"], BELOW_FLOOR):.4f} deg)')
 
@@ -613,7 +624,7 @@ class _Records:
     def below_floor(self):
         """The rows of the version's below-floor list; [] without one."""
         p = os.path.join(self.run, BELOW_FLOOR)
-        return self._memo('below_floor', lambda: list(SR._rows(p, KEY_COLS + ('elevation_deg', 'elevation_peak_deg')))
+        return self._memo('below_floor', lambda: list(SR._rows(p, KEY_COLS + ('elevation_deg', 'elevation_peak_deg', 'floor_deg', 'sun')))
                           if os.path.isfile(p) else [])
 
     def step_dir(self, lst):
@@ -835,7 +846,7 @@ def removal_reasons(lost, served, run, radius, evidence=None, dropped=None, serv
             continue
         hit = _nearest(row, rec.floor_records(L).get(row[:4], ()), h, pix, pixels)
         if hit:
-            out[c] = ('elevation', f'{hit[1]} at {hit[0]:.2f} arcmin')
+            out[c] = (sun_limits.RULE if ': twilight: Sun ' in hit[1] else 'elevation', f'{hit[1]} at {hit[0]:.2f} arcmin')
             continue
         el, image, (xi, yi) = rec.mask_elevation(row)
         sf, where = rec.search_floor(L, band, S)

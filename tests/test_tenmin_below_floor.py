@@ -16,7 +16,9 @@ them beside its table and every reader of the table drops them. No production da
   6. the serve build (serve/sublst_build): the list copied into the build, no table of it names a listed detection, and the floor
      judged again on every row of the finished build;
   7. the content test of the list;
-  8. a night of a later hour, and one the audit pass carries, take the list on unchanged; the audit names such a removal "elevation".
+  8. a night of a later hour, and one the audit pass carries, take the list on unchanged; the audit names such a removal "elevation";
+  9. the same list holds the detections of the windows outside the Sun limits (Gregg 2026-12-27; one partly outside stays, 2026-12-30):
+     in the maker, the reader, the content test, the check of the build and the audit.
 
 Usage: python tests/test_tenmin_below_floor.py [test names]
 """
@@ -36,7 +38,9 @@ T = tempfile.mkdtemp(prefix='exopipe3_below_floor_')
 NIGHT = '2025-01-02'
 # the windows 04h 2025-01-02 T02 (05:26 to 05:36 UTC, LST 4.4 h) and T03; at OVRO a source at RA 66 deg is on the meridian then, at
 # elevation 90 - 37.24 + Dec: Dec -20 deg is at 32.8 deg, Dec -28 deg at 24.8 deg, Dec -27 deg at 25.7 deg
-TIMES = {2: (f'{NIGHT}T05:26:00', f'{NIGHT}T05:36:00'), 3: (f'{NIGHT}T05:36:00', f'{NIGHT}T05:46:00')}
+TIMES = {2: (f'{NIGHT}T05:26:00', f'{NIGHT}T05:36:00'), 3: (f'{NIGHT}T05:36:00', f'{NIGHT}T05:46:00'),
+         # the evening of the same date: the Sun sets through -18 deg at about 02:21 UTC, within T07; RA 7 / 18 deg is on the meridian
+         6: (f'{NIGHT}T01:30:00', f'{NIGHT}T01:40:00'), 7: (f'{NIGHT}T02:15:00', f'{NIGHT}T02:25:00')}
 MC = ['cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'peak_ra', 'peak_dec', 'snr']
 FT = ['stokes', 'lst', 'band', 'date', 'date_obs', 'date_end']
 
@@ -162,10 +166,10 @@ def test_floor_list():
             float(r['elevation_peak_deg']) - exact(x, 'peak_ra', 'peak_dec')) < 1e-8, r
         assert (r['date_obs'], r['date_end']) == TIMES[int(x['date'][-2:])] and r['directory'] == D and \
             float(r['floor_deg']) == limit and all(r[c] == str(x[c]) for c in ('lst', 'date', 'band', 'stokes', 'ra', 'peak_dec')), r
-    assert rec == dict(limit_deg=limit, rows=4, directories=[
-        dict(lst='05h', directory=N_, kind='night', rows=1, below=1, master_catalog=sha(f'{N_}/master_catalog.csv'),
+    assert rec == dict(limit_deg=limit, sun_limits=[-12.0, -18.0, 'admit'], rows=4, directories=[
+        dict(lst='05h', directory=N_, kind='night', rows=1, below=1, twilight=0, master_catalog=sha(f'{N_}/master_catalog.csv'),
              frame_times=None),
-        dict(lst='04h', directory=A_, kind='taken in', rows=4, below=3, master_catalog=sha(f'{A_}/master_catalog.csv'),
+        dict(lst='04h', directory=A_, kind='taken in', rows=4, below=3, twilight=0, master_catalog=sha(f'{A_}/master_catalog.csv'),
              frame_times=sha(f'{A_}/frame_times.csv'))]), rec
     # the limit itself is not below it; the next number above is
     e = exact(fit)
@@ -198,6 +202,61 @@ def test_floor_list():
     assert "has no column ['peak_dec']" in raises(Refusal, DO.floor_list, [('04h', f'{d}/nocol', 'taken in')])
     os.makedirs(f'{d}/empty')
     assert 'master_catalog.csv' in raises(Refusal, DO.floor_list, [('04h', f'{d}/empty', 'taken in')])
+
+
+def test_windows_outside_the_sun_limits():
+    """A window that lies outside the Sun limits as a whole: its detections are listed, at any elevation; one partly outside stays, and
+    one within them. The finished build may hold none; a rebuilt LST may (it was built before the limits), and none below the floor."""
+    from exopipe.common import sun_limits
+    from exopipe.phase3.core import validate
+    from exopipe.phase3.lib.serve import sublst_build as SB
+    CFG, Refusal, DO, _TS, BG = mods()
+    d = fresh('sun')
+    ok, dark, both, part = det(1), det(2, k=6, ra=7.0), det(3, -28.0, k=6, ra=7.0), det(4, k=7, ra=18.0)
+    assert min(map(exact, (ok, dark, part))) > 30 and exact(both) < 25
+    w = sun_limits.refusals(*zip(*(TIMES[k] for k in (2, 6, 7))), 'refuse')
+    assert w[0] == '' and [sun_limits.rule(x) for x in w[1:]] == [sun_limits.RULE, sun_limits.RULE_PART], w
+    A_ = catalog(f'{d}/a', [part, dark, ok, both])
+    for kind in ('taken in', 'night'):
+        data, rec = DO.floor_list([('04h', A_, kind)])
+        p = f'{d}/list.csv'
+        with open(p, 'wb') as f:
+            f.write(data)
+        got = {r['cand_id']: r for r in read_csv(p)}
+        assert set(got) == {dark['cand_id'], both['cand_id']} and {r['sun'] for r in got.values()} == {w[1]}, got
+        assert [(r['below'], r['twilight'], r['rows']) for r in rec['directories']] == [(1, 1, 4)] and rec['rows'] == 2, rec
+        assert abs(float(got[dark['cand_id']]['elevation_deg']) - exact(dark)) < 1e-8
+    om = BG.Omission(table(f'{d}/t', data=data, cover=[('04h', '41MHz', NIGHT, 'I')]))
+    assert [om.outcome(x['cand_id'], 'I') for x in (dark, both)] == [BG.SUN_OUTCOME, BG.FLOOR_OUTCOME] and \
+        [om.omitted(x['cand_id'], 'I') for x in (ok, part)] == [None, None]
+    # by the kind of directory
+    assert DO.floor_list([('04h', catalog(f'{d}/rebuilt', [ok, dark, part]), 'rebuilt')])[1]['directories'][0]['twilight'] == 1
+    assert both['cand_id'] in raises(Refusal, DO.floor_list, [('04h', A_, 'rebuilt')])
+    B = catalog(f'{d}/build', [ok, dark, part])
+    m = raises(Refusal, DO.floor_list, [('x', B, 'build')])
+    assert m.startswith('G19') and 'holds 1 row(s) outside the Sun limits' in m and f'{dark["cand_id"]} ({w[1]})' in m and \
+        'nothing found outside the Sun limits is served' in m, m
+    shutil.copy(om.floor_path, f'{B}/{SB.FLOOR_COPY}')
+    assert 'outside the Sun limits' in raises(Refusal, SB.elevation_floor_check, B, Unit())
+    catalog(B, [ok, part])
+    u = Unit()
+    assert SB.elevation_floor_check(B, u)['rows'] == 0 and 'none in a window outside the Sun limits' in u.notes[-1], u.notes
+    # judged again: by the content test, and before the regroup at other limits
+    res = list(validate.run('omission_floor', om.floor_path, tier='sublst'))
+    assert res and all(r['passed'] for r in res) and '1 detection(s) below 25 deg and 1 outside the Sun limits' in json.dumps(res), res
+    for name, old, new in (('a window within the limits', TIMES[6], TIMES[2]), ('other words', ('Sun -', ''), ('Sun -1', ''))):
+        t = data.decode().replace(old[0], new[0])
+        t = t.replace(old[1], new[1]) if old[1] else t
+        assert t != data.decode(), name
+        res = list(validate.run('omission_floor', BG.floor_path(table(f'{d}/{name.replace(" ", "_")}', data=t.encode())), tier='sublst'))
+        assert res and not any(r['passed'] for r in res) and dark['cand_id'] in json.dumps(res), (name, res)
+    ask = lambda: DO.floor_refusal(dict(floor=dict(rec, sha256='x')), {}, [('04h', A_)])                   # noqa: E731
+    assert ask() is None
+    with patch((CFG.catalog_conform, 'SUN_PARTLY_OUTSIDE', 'refuse')):
+        assert 'was judged by the Sun limits' in ask()
+        assert DO.floor_list([('04h', A_, 'taken in')])[1]['directories'][0]['twilight'] == 2
+    assert 'was judged by the Sun limits None' in DO.floor_refusal(
+        dict(floor={k: v for k, v in dict(rec, sha256='x').items() if k != 'sun_limits'}), {}, [('04h', A_)])
 
 
 def test_floor_refusal():
@@ -253,6 +312,18 @@ def table(d, listed=(), omit=(), cover=(), data=None, name='deep_omission.csv'):
     return p
 
 
+DARK = 'twilight: Sun -9.6 to -8.0 deg, the whole image above the limits of -12 deg rising and -18 deg setting (Gregg 2026-12-27)'
+
+
+def listed_bytes(d, rows):
+    with open(write_csv(f'{d}/rows', _bg().FLOOR_COLS, rows), 'rb') as f:
+        return f.read()
+
+
+def _bg():
+    return mods()[4]
+
+
 def low_row(r, el=24.5, peak=24.6, **more):
     return dict({c: r[c] for c in ('cand_id', 'lst', 'date', 'band', 'stokes', 'ra', 'dec', 'peak_ra', 'peak_dec')},
                 elevation_deg=el, elevation_peak_deg=peak, floor_deg='25.0', date_obs='a', date_end='b', directory='D', **more)
@@ -277,6 +348,10 @@ def test_reader():
     s = om.summary(gone)
     assert s['floor_sha256'] == om.floor_sha256 and s['below_floor'] == 2 and s['dropped'] == 2 and s['omit_keys'] == 0, s
     assert BG.Omission(om.path, om.sha256, om.cells_sha256).floor == om.floor                       # as recorded, from the parse
+    # listed for the Sun alone, for its elevation, for both
+    x = BG.Omission(table(f'{d}/sun', data=listed_bytes(d, [low_row(a, 30.0, 31.0, sun=DARK), low_row(b, sun=DARK), low_row(c)])))
+    assert [x.outcome(r['cand_id'], r['stokes']) for r in (a, b, c)] == [BG.SUN_OUTCOME, BG.FLOOR_OUTCOME, BG.FLOOR_OUTCOME] and \
+        BG.SUN_OUTCOME != BG.FLOOR_OUTCOME and x.split([a, b, c])[0] == []
     # a detection both listed and in an OMIT cell: the OMIT cell's outcome
     o2 = BG.Omission(table(f'{d}/both', [a, c], omit=[I]))
     assert o2.outcome(a['cand_id'], 'I') == o2.outcome(b['cand_id'], 'I') == BG.OMIT_OUTCOME and \
@@ -324,6 +399,7 @@ def test_reader():
             ('at the limit', [low_row(a, 25.0, 25.0)], 'not below its limit'),
             ('above', [low_row(b), low_row(a, 25.1, 26)], a['cand_id'] + ' not below its limit'),
             ('no number', [low_row(a, 'nan', 'nan')], 'not below its limit'),
+            ('other words of the Sun', [low_row(a, 30.0, 30.0, sun='daytime')], 'not below its limit, nor outside the Sun limits'),
             ('an empty elevation', [low_row(a, '', 24.0)], 'not below its limit'),
             ('an uncovered cell', [low_row(far)], 'in no cell of the coverage record'),
             ('another LST', [dict(low_row(a), lst='05h')], 'in no cell of the coverage record'),
@@ -655,6 +731,9 @@ def test_a_night_carries_the_list():
         if listed:
             assert v[a['cand_id']]['verdict'] == 'removed' and v[a['cand_id']]['row']['cand_id'] == a['cand_id'] and \
                 v[a['cand_id']]['reason'] == 'elevation 24.5 deg, at its peak 24.6 deg (below-floor list)', v[a['cand_id']]
+            q = BG.Omission(table(f'{d}/sun_{name}', data=listed_bytes(d, [low_row(a, 30.0, 30.0, sun=DARK)])))
+            v = AU.night_verdicts(D, '04h', {b['cand_id']: b}, q)[a['cand_id']]
+            assert (v['verdict'], v['rule'], v['reason']) == ('removed', 'conformance', DARK), v
 
 
 def main():

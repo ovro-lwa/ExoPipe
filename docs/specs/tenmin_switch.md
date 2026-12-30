@@ -426,8 +426,18 @@ refuses. A rebuilt LST must hold no such row; one that does refuses. No LST is n
 one of the 15 is rebuilt first. On 2026-12-23, before the switch: 237 of 63,655 rows at the 15 LSTs, 28 of 7,650 rows in the
 35 night directories, and 105 of 33,450 rows at the nine, which their rebuild removes.
 
+The same list takes out what was found in twilight. Since 2026-12-27 the Sun limits of Phase 1 hold in Phase 3 too, also for
+results already in a catalog: no image in which the Sun stood higher than -12 deg while rising or -18 deg while setting. A row is
+listed when its whole 10-minute window lies outside the limits; one of which only a part does stays (Gregg, 2026-12-30:
+"If they are already there,  then don't bother."). The column `sun` of the list says why, and is empty for a row listed for its
+elevation alone. The nine rebuilt LSTs may hold such rows, because they were built before the limits, and the list takes them out as at the
+other 15. On 2026-12-30, by the rebuilt catalogs of the nine and the present ones of the others, 2,940 of 63,721 rows of Stokes I and
+1,510 of 34,198 of Stokes V lie in such windows, at nine LSTs: 06h, 07h, 09h, 10h, 16h, 17h, 18h, 19h and 20h; 18h (1,863 and 618) and
+19h (716 and 547) hold most of them. The verdicts of the re-rate are made before the list is applied, so its rates per night still
+count these detections.
+
 Every reader of the table drops a listed detection as it drops one of a cell the table omits: the regroup, the builds of step
-8 (their per-detection record says "below the exact elevation floor"), the per-hour nights and the merge of step 12. The
+8 (their per-detection record says "below the exact elevation floor" or "outside the Sun limits"), the per-hour nights and the merge of step 12. The
 coverage record names the list's sha256, so a list that is missing or changed refuses. An appended night, and one the audit
 pass carries on, keeps its parent's list unchanged, and a grouping refuses a table without a list once the present one has it.
 
@@ -462,7 +472,7 @@ other step needs them.
 
 Content test: the classes `grouping_table`, `grouping_state` and `stokes_link`, run by the stage, and the seven checks of
 `grouping_stage.regroup_key_refusal`. The seventh is the below-floor list's: it must have been made for exactly the
-directories named here, at the present limit, and their master_catalog.csv and frame_times.csv must have the sha256 they had
+directories named here, at the present elevation limit and Sun limits, and their master_catalog.csv and frame_times.csv must have the sha256 they had
 then. If one changed, run step 6 again. The replaced record is kept in _records/catalog/replaced/. The new record's
 `meta.omission.sha256` must equal the sha256 of the splice table. The per-hour chain takes its table from that record, so
 nothing else has to be pointed at the new table.
@@ -599,8 +609,8 @@ say "the switch passes this check", and its counts of rows and sources removed b
 The merge leaves out the detections of the below-floor list (step 6). The LST runs' detection tables still hold them, while
 no source does; an LST run where a source does was built before step 7, and the merge refuses it. After the merge, no table
 of the build may name one, and the build keeps the list as deep_omission_floor.csv. The last act of the build is to compute
-the exact elevation of every row of its master_catalog.csv again. One row below 25.0 deg, or one that cannot be judged,
-refuses, and nothing is placed. On the 96,263 rows served on 2026-12-23 that takes 48 s and finds 340 below; the new version
+the exact elevation of every row of its master_catalog.csv again, and the Sun's altitude in its window. One row below 25.0 deg, one
+in a window outside the Sun limits, or one that cannot be judged, refuses, and nothing is placed. On the 96,263 rows served on 2026-12-23 that takes 48 s and finds 340 below; the new version
 must have none. Every hour's serve after the switch makes the same check. A build whose grouping has no list, as all before
 the switch, is not checked.
 
@@ -795,7 +805,7 @@ The switch is complete when all of these hold, each quoted in the ledger:
 - the audit passes;
 - the nine placing records are done (or, for an LST built by the fallback, its `staged_rebuild` comparison passed);
 - the splice check and the new grouping record name the same table sha256, and the served version holds that table's
-  below-floor list; its finished build had 0 rows below 25.0 deg;
+  below-floor list; its finished build had 0 rows below 25.0 deg and 0 in a window outside the Sun limits;
 - the grouping record names 23h 2026-12-08 and 2026-12-10 as left out, and the gate's report names them as absent;
 - all 24 LSTs' frozen records name that table;
 - the removals gate passed, and SERVED_REMOVALS.csv beside the served version names a rule and a ruling for each loss;

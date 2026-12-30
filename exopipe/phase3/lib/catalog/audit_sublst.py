@@ -351,10 +351,12 @@ def night_verdicts(d, lst, grouped, omission):
             if both != 'selection':
                 out[c] = dict(verdict='kept', rule='', reason='', row=r, both=both)
         elif omission.omitted(c, r['stokes'], lst):
-            low = omission.floor.get(c) if omission.outcome(c, r['stokes']) == _mods()[1]._bg().FLOOR_OUTCOME else None
+            BG = _mods()[1]._bg()
+            how, low = omission.outcome(c, r['stokes']), omission.floor.get(c)
             out[c] = dict(verdict='removed', row=r, **(
                 dict(rule='elevation', reason=f'elevation {low["elevation_deg"]} deg, at its peak {low["elevation_peak_deg"]} deg '
-                                              f'(below-floor list)') if low else
+                                              f'(below-floor list)') if how == BG.FLOOR_OUTCOME else
+                dict(rule='conformance', reason=low['sun']) if how == BG.SUN_OUTCOME else
                 dict(rule='deep_omission', reason='its cell is omitted (deep-omission table)')))
         elif c not in out:
             out[c] = dict(verdict='removed', rule='unexplained', reason='in master_catalog.csv, not in the grouping', row=r)
