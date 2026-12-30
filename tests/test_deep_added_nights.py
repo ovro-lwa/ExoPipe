@@ -932,6 +932,94 @@ def test_an_excluded_added_night_leaves_the_served_tables():
     assert was != tree(w.T)
 
 
+def names(d, cands, cell):
+    """The files under ``d`` that name a detection of ``cands`` or hold a row of ``cell`` ((lst, band, night)); without the records
+    of the attempts and the list that says why a detection left the pages."""
+    L, b, n = cell
+    out = []
+    for base, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if x not in ('_records', '_side', '_per_hour', '_nights', '_copies') and not x.startswith('night_view')]
+        for f in files:
+            p = os.path.join(base, f)
+            if f == OD.JUDGED or f.endswith(('.log', '.lock')) or not os.path.isfile(p):
+                continue
+            t = open(p, 'rb').read().decode('latin-1')
+            if any(c in t for c in cands) or (f.endswith('.csv') and any(
+                    r.get('lst') == L and r.get('date') == n and b in (r.get('band'), r.get('scope')) for r in rows_of(p))):
+                out.append(os.path.relpath(p, d))
+    return out
+
+
+def test_after_a_later_exclusion_the_next_nights_go_on_without_the_cell():
+    """A cell-night of an added night excluded after its publish: the catalog item of the next night starts from a grouping without
+    it, and no table, state or page of that night and of the one after holds it; withdrawn, it is there again."""
+    cell = (H, '46MHz', X)
+    out, cands = excluded_now(cell), {r['cand_id'] for r in NIGHT[X] if r['band'] == '46MHz'}
+    plain = lambda run: {k: {c: v for c, v in r.items() if not re.match('[GM]D[VI]-', v or '')}               # noqa: E731
+                         for k, r in survivors(run).items()}
+    w = world('XY')
+    ended(w.pages('newest', patches=[out]), overlay='done')
+    ended(w.serve('newest', patches=[out]), deep_Run_P3S5_added_nights='done')
+    want = plain(w.U)                                                        # what the pages step makes of both nights without the cell
+
+    def clean(n):
+        W = work(w)
+        for d in (f'{W}/_grouping_state', ID.night_dir(W, H, n), OD.overlay_dir(W, LABEL), os.path.realpath(w.U)):
+            assert not names(d, cands, cell), (n, d, names(d, cands, cell))
+        with open(f'{ID.night_dir(W, H, n)}/{ID.DELTA}') as f:
+            assert json.load(f)['left_out'] == {ID.night_dir(W, H, X): [list(cell)]}
+    w = world('X')
+    assert names(f'{work(w)}/_grouping_state', cands, cell) and names(w.U, cands, cell)
+    for n, again in ((Y, 'done'), (Z, 'absent')):
+        code, text, us = w.catalog(n, patches=[out])
+        have = {u[0]: u[1] for u in us}
+        assert code == 0 and have.get(f'{LABEL}.night.regroup') == 'done' and have.get(f'{LABEL}.night.record') == 'done', (us, text[-1500:])
+        assert have.get(f'{LABEL}.night.regroup.V', 'absent') == again, us   # Z: the state of Y holds no such row
+        ended(w.forced(n, patches=[out]), catflux='done')
+        ended(w.pages(n, patches=[out]), overlay='done')
+        ended(w.serve(n, patches=[out]), deep_Run_P3S5_added_nights='done')
+        clean(n)
+        if n == Y:
+            got = plain(w.U)
+            assert got == want, [(k, want.get(k), got.get(k)) for k in differ(want, got)][:2]
+    s = survivors(w.U)
+    assert (s[('V', '46MHz', 'J1001+4000')]['n_det'], s[('V', '46MHz', 'J1200+5500')]['n_det']) == ('2', '1'), s.keys()     # A: D1, Z
+    # the items again: nothing is made anew, and none brings the cell back
+    ended(w.catalog(Z, patches=[out]), record='skipped-valid')
+    p = f'{ID.night_dir(work(w), H, X)}/{ID.DELTA}'
+    was = tree(work(w))
+    for n in (X, Y):
+        w.catalog(n, patches=[out])
+        clean(Y)
+    assert not [k for k in differ(was, tree(work(w))) if not k.endswith('.log')] and os.path.isfile(p)
+    # withdrawn: the pages, and the next item's grouping, hold it again
+    ended(w.pages('newest'), overlay='done')
+    ended(w.serve('newest'), deep_Run_P3S5_added_nights='done')
+    assert survivors(w.U)[('V', '46MHz', 'J1001+4000')]['n_det'] == '3' and names(w.U, cands, cell)
+    w = world('X')
+    ended(w.catalog(Y, patches=[out]), record='done')
+    ended(w.catalog(Z), record='done')
+    state = open(GS.state_path(f'{work(w)}/_grouping_state', 'deep', 'V')).read()
+    assert all(c in state for c in cands if c[0] == 'V')
+
+
+def test_a_night_grouped_with_a_cell_excluded_since_builds_no_catalog():
+    """The item of Y died after its grouping, then a cell of X was excluded: the rerun refuses, the next night goes on."""
+    w = world('X')
+    out, cell = excluded_now((H, '46MHz', X)), (H, '46MHz', X)
+    killed(lambda **k: w.catalog(Y, **k), ID, '_delta')
+    code, text, us = w.catalog(Y, patches=[out])
+    assert code == 2 and us[-1][:2] == (f'{LABEL}.night.group.before', 'refused') and 'grouped with other cell-nights' in us[-1][2], us
+    assert not glob.glob(f'{ID.night_dir(work(w), H, Y)}/source_catalogs*')
+    ended(w.catalog(Z, patches=[out]), record='done')
+    ended(w.forced(Z, patches=[out]), catflux='done')
+    ended(w.pages('newest', patches=[out]), overlay='done')
+    cands = {r['cand_id'] for r in NIGHT[X] if r['band'] == '46MHz'}
+    for d in (f'{work(w)}/_grouping_state', ID.night_dir(work(w), H, Z), OD.overlay_dir(work(w), LABEL)):
+        assert not names(d, cands, cell), names(d, cands, cell)
+    assert ('V', 'Blue', 'J1240+6000') in survivors(OD.overlay_dir(work(w), LABEL)), 'Y is in the grouping and the deltas of Z'
+
+
 def test_a_night_excluded_whole_leaves_the_all_nights_pass():
     """Every cell-night of the only added night excluded: the served run shows the all-nights pass again."""
     w = world('X')

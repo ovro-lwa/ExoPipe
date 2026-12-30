@@ -406,8 +406,10 @@ def test_the_gate_checks_each_part_of_the_frozen_state():
     INC.register_night(F, LST, '2025-10-15', nd, INC.frozen_tie(F, LABEL))
     with excluded():
         assert gate(F, out)['nights_before'] == [[LST, '2025-10-15', os.path.realpath(nd)]]
-    with excluded((LST, '50MHz', '2025-10-15')):
-        assert raises(record.Refusal, gate, F, out).startswith('D-I8')
+        assert (gate(F, out)['left_out'], gate(F, out)['regroup_from']) == ({}, 1)
+    with excluded((LST, '50MHz', '2025-10-15')):                 # another registered night: its cell is left out, from its own grouping on
+        st = gate(F, out)
+        assert (st['left_out'], st['regroup_from']) == ({os.path.realpath(nd): [[LST, '50MHz', '2025-10-15']]}, 0), st
     # ... this night itself: its own directory before it is registered, and a rerun after (an exclusion added since)
     F = fresh('g8c')
     nd = INC.night_dir(F, LST, NIGHT)

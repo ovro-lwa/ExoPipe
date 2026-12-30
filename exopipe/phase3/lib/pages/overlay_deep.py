@@ -14,8 +14,9 @@ again becomes a repeat, and its page shows each detection with its night) and ne
 delta builds' (delta_build.view_catalog: every row of an untouched source is the all-nights row).
 Exclusion is absolute: an added night excluded since in data_decisions.csv leaves at the next run of this step. The nights are
 then grouped and built again without its rows (replay: the same incremental grouping and delta builds, from the state before the
-first night that changes), and its detections are listed in O's conform_judged_again.csv under the rule `excluded`, the cause
-that the served-removals gate reads. Excluded rows of the all-nights pass itself REFUSE (a new all-nights pass is owed, D-I8).
+first night that changes; the catalog item of the next night starts from such a state too, regrouped), and its detections are
+listed in O's conform_judged_again.csv under the rule `excluded`, the cause that the served-removals gate reads. Excluded
+rows of the all-nights pass itself REFUSE (a new all-nights pass is owed, D-I8).
 
 Units, in order (the first that does not end done stops the step):
   <label>:added-nights   what stands, and the gates: F converted and its pages built and merged; the item registered (else
@@ -206,16 +207,6 @@ def frozen_files(F):
     return {os.path.relpath(p, F): _sha1(p) for p in ps}
 
 
-def night_tables(d, label):
-    """The files of a night directory with the rows it added: what D-I8 tests, and its image table."""
-    ID, DB = _ID(), _DB()
-    from exopipe.phase3.lib.catalog import multiples_tables as MT
-    cp = (ID._load(d, f'{label}.conform').get('meta') or {}).get('copies') or {}
-    return [p for p in [ID.stage_catalog(d, label), cp.get(MT.POOL), os.path.join(d, 'master_catalog.csv'),
-                        os.path.join(d, DB.IMAGES)]
-            + [os.path.join(d, DB.SELECTED.format(key=K)) for K in common.CFG().catalog.DEEP_ASSOC_KEYS] if p]
-
-
 def night_cells(paths):
     return sorted({(r.get('lst') or '', r.get('band') or r.get('scope') or '', (r.get('date') or '')[:10])
                    for p in dict.fromkeys(paths) for r in _ID()._rows(p)})
@@ -249,7 +240,7 @@ def state(label, item, F, args):
     i = got['nights'].index(got['newest'])
     nights = [dict(lst=L, night=n, dir=d) for L, n, d in got['nights'][:i + 1]]
     for x in nights:
-        files = night_tables(x['dir'], label)
+        files = ID.night_tables(x['dir'], label)
         x.update(cells=[list(k) for k in night_cells(files)], excluded=[list(k) for k in sorted(ID.excluded_rows(files))])
     par, how, why = deep_records.resolve_parent_arg(getattr(args, 'deep_parent_dir', None) or common.CFG().pages_deep.PARENT_DIR,
                                                     F, label)
@@ -388,13 +379,20 @@ Current = collections.namedtuple('Current', 'tables keys nights dropped')
 
 
 def current(run_, st, F, side, c):
-    """What the overlay is made of: the newest deltas as they stand, or, when an added night has excluded rows, the replay
-    without them. None when a unit of the replay did not end done."""
-    doc = st['doc']
-    if not any(x['excluded'] for x in st['nights']):
-        return Current({S: (g['path'], g['sha1']) for S, g in doc['grouping'].items()},
-                       {K: k['catalog'] for K, k in doc['keys'].items()}, [x['dir'] for x in st['nights']], [])
-    return replay(run_, st, F, os.path.join(side, 'replay'), c)
+    """What the overlay is made of: the newest deltas as they stand when they were made without exactly the rows excluded now, or
+    the replay of the added nights. None when a unit did not end done."""
+    doc, nights, R = st['doc'], st['nights'], os.path.join(side, 'replay')
+    now = {x['dir']: x['excluded'] for x in nights if x['excluded']}
+    if now != (doc.get('left_out') or {}):
+        return replay(run_, st, F, R, c)
+    dirs, rows = [x['dir'] for x in nights], []
+    if now:                                # the night directories still hold the rows: their stand-ins
+        got = regrouped(run_, st['label'], F, nights, None, R, None, f'{st["label"]}:replay', None)
+        if got is None:
+            return None
+        dirs, rows = [d for d, cat in got.src if _ID()._has_rows(cat)], _left_out(got)
+    return Current({S: (g['path'], g['sha1']) for S, g in doc['grouping'].items()},
+                   {K: k['catalog'] for K, k in doc['keys'].items()}, dirs, rows)
 
 
 def _filtered(src, dst, gone):
@@ -451,33 +449,37 @@ def without_excluded(x, dst, label):
     return cat, dropped
 
 
-def _same_numbers(start, newest):
-    """The state file ``start`` of a replay told the IDs of the newest night's grouping (grouping.GroupingState.again): an
-    identity that is what it was keeps its ID, so that it is also judged as it was (builder_grouping held()), and no ID of the
-    served tables comes to name another source."""
+def _same_numbers(start, newest, dropped):
+    """The state file ``start`` of a replay told the IDs of the newest night's grouping (grouping.GroupingState.again), but for the
+    detections ``dropped``: an identity that is what it was keeps its ID, so that it is also judged as it was (builder_grouping
+    held()), and no ID of the served tables comes to name another source."""
     if not os.path.isfile(newest):
         return
     with open(newest) as f:
         n = json.load(f)
     with open(start) as f:
         s = json.load(f)
-    s.update(again={c: v[:2] for c, v in n['assign'].items()}, next_seq=n['next_seq'])
+    s.update(again={c: v[:2] for c, v in n['assign'].items() if c not in dropped}, next_seq=n['next_seq'])
     _dump(start, s)
 
 
-def replay(run_, st, F, R, c):
-    """The added nights grouped and built again without their excluded rows. The grouping starts from the state before the
-    first night that loses rows (that night's predecessor's own copy of the state, else the state the all-nights pass saved
-    beside its tables) and takes the nights one by one in the registry's order, as the per-hour items did; then the delta
-    builds of all of them, with the removals of the earlier nights held (ruling (1)), and their forced flux. An earlier
-    night's selection (its multiples' verdicts) stands as it was made: no earlier verdict is changed before the next all-
-    nights pass, which D-I8 owes after such an exclusion."""
-    ID, DB, FD = _ID(), _DB(), _FD()
+# The added nights without their excluded rows. src [(directory, catalog)] of every night, a night with excluded rows by its stand-in;
+# ins: the all-nights pass and those of src that hold rows, [(directory, catalog, beams)]; tables {S: (grouping table, sha1)} and state
+# (directory) of the grouping after the last night, both None when none was grouped again; dropped {cand_id: row} of the rows left out
+Regrouped = collections.namedtuple('Regrouped', 'src ins tables state dropped')
+
+
+def regrouped(run_, label, F, nights, first, R, newest, name, stage):
+    """The added ``nights`` [{lst, night, dir, excluded}] without their excluded rows, under ``R``, those from the index ``first`` on
+    grouped again (incremental_deep.regroup_from; None: none of them): Regrouped, or None when a unit did not end done. The
+    grouping starts from the state before that night (its predecessor's own copy of the state, else the state the all-nights
+    pass saved beside its tables), takes the nights one by one in the registry's order, as the per-hour items did, and keeps the
+    IDs of the present state, in the directory ``newest``. Units ``name`` and <label>.<stage>.<S>. An earlier night's selection
+    (its multiples' verdicts) stands as it was made: no earlier verdict is changed before the next all-nights pass."""
+    ID = _ID()
     from exopipe.phase3.lib.catalog import grouping_stage as GS
-    label, nights = st['label'], st['nights']
-    first = next(i for i, x in enumerate(nights) if x['excluded'])
     dropped, src = {}, []
-    with run_.unit(f'{label}:replay', tier='deep', stage='replay') as u:
+    with run_.unit(name, tier='deep', stage='replay') as u:
         os.makedirs(R)
         for x in nights:
             if not x['excluded']:
@@ -487,9 +489,10 @@ def replay(run_, st, F, R, c):
             cat, gone = without_excluded(x, d, label)
             dropped.update(gone)
             src.append((d, cat))
-        state_ = os.path.join(R, 'state')
-        os.makedirs(state_)
-        for S in ('I', 'V'):
+        state_ = os.path.join(R, 'state') if first is not None else None
+        if state_:
+            os.makedirs(state_)
+        for S in ('I', 'V') if state_ else ():
             for fn in (GS.state_path, GS.history_path):
                 n = os.path.basename(fn('', 'deep', S))
                 p = (os.path.join(nights[first - 1]['dir'], ID.STATE_COPY, n) if first else
@@ -499,20 +502,21 @@ def replay(run_, st, F, R, c):
                 elif fn is GS.state_path:
                     u.refuse(f'the grouping state before {nights[first]["lst"]}_{nights[first]["night"]} is gone ({p}): the nights '
                              f'cannot be grouped again without the excluded rows - a new all-nights pass is owed')
-            _same_numbers(GS.state_path(state_, 'deep', S), GS.state_path(os.path.join(nights[-1]['dir'], ID.STATE_COPY), 'deep', S))
+            _same_numbers(GS.state_path(state_, 'deep', S), GS.state_path(newest, 'deep', S), dropped)
         u.meta.update(excluded=[k for x in nights for k in x['excluded']], detections_left_out=len(dropped), from_night=first)
-        u.note(f'{len(dropped)} detection(s) of {sum(len(x["excluded"]) for x in nights)} excluded cell-night(s) left out; the '
-               f'nights from {nights[first]["lst"]}_{nights[first]["night"]} on grouped again')
+        u.note(f'{len(dropped)} detection(s) of {sum(len(x["excluded"]) for x in nights)} excluded cell-night(s) left out; '
+               + (f'the nights from {nights[first]["lst"]}_{nights[first]["night"]} on grouped again' if state_ else
+                  'nothing is grouped again'))
         _dump(os.path.join(R, 'left_out.json'), sorted(dropped))
         u.add_output(os.path.join(R, 'left_out.json'), 'deep_nights_left_out', test=False)
     if u.status != 'done':
         return None
-    rows = [dict(cand_id=k, stokes=r.get('stokes') or k[:1], lst=r['lst'], band=r.get('band') or r.get('scope'), date=r['date'])
-            for k, r in sorted(dropped.items())]
     ins = [(F, ID.selection_catalog(F, label), os.path.join(F, 'frame_beam_bmaj.csv'))]
+    if not state_:
+        return Regrouped(src, ins + [(d, cat, os.path.join(d, 'frame_beam_bmaj.csv')) for d, cat in src if ID._has_rows(cat)],
+                         None, None, dropped)
     if first:
-        with open(os.path.join(nights[first - 1]['dir'], ID.DELTA)) as f:
-            tables = {S: (g['path'], g['sha1']) for S, g in json.load(f)['grouping'].items()}
+        tables = ID.group_tables(nights[first - 1]['dir'], label)
     else:
         tables = {S: (g['path'], g['sha1']) for S, g in ID.frozen_tables(F, label).items()}
     for j, (d, cat) in enumerate(src):
@@ -522,10 +526,28 @@ def replay(run_, st, F, R, c):
         if j < first:
             continue
         tables = ID._group(run_, dict(lst=nights[j]['lst'], night=nights[j]['night']), os.path.join(R, 'group', str(j)), label,
-                           ins, state_)
+                           ins, state_, stage)
         if tables is None:
             return None
-    dirs = [d for d, cat in src if ID._has_rows(cat)]
+    return Regrouped(src, ins, tables, state_, dropped)
+
+
+def _left_out(got):
+    return [dict(cand_id=k, stokes=r.get('stokes') or k[:1], lst=r['lst'], band=r.get('band') or r.get('scope'), date=r['date'])
+            for k, r in sorted(got.dropped.items())]
+
+
+def replay(run_, st, F, R, c):
+    """The added nights grouped and built again as data_decisions.csv has them now (regrouped); then the delta builds of all of
+    them, with the removals of the earlier nights held (ruling (1)), and their forced flux."""
+    ID, DB, FD = _ID(), _DB(), _FD()
+    label, nights = st['label'], st['nights']
+    got = regrouped(run_, label, F, nights, ID.regroup_from(nights[:-1], label), R,
+                    os.path.join(nights[-1]['dir'], ID.STATE_COPY), f'{label}:replay', ID.STAGE_GROUP)
+    if got is None:
+        return None
+    tables, rows = got.tables, _left_out(got)
+    dirs = [d for d, cat in got.src if ID._has_rows(cat)]
     if not dirs:
         return Current(tables, {}, [], rows)
     merge_meta = (ID._load(nights[-1]['dir'], f'{label}.merge').get('meta') or {})
