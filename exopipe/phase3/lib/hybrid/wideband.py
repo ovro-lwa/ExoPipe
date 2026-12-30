@@ -12,6 +12,8 @@ import os
 import numpy as np
 from astropy.io import fits
 
+from exopipe.common import baseline_limit
+from exopipe.phase2 import hourly_resample
 from exopipe.phase3.core.products import build_name, parse_name, write_standard_header
 from exopipe.phase3.lib.hybrid import recon as REC
 from exopipe.phase3.lib.hybrid.common import VARIANT, diag_header, rd
@@ -24,6 +26,13 @@ from exopipe.phase3.lib.masters import pb_apply as PBA
 SBCOMB_GEN = 'lsrecon-sbcomb-v2'                 # v2: the co-add's subband weights; v1: 1/THERMNOI^2
 WCS_KEYS = ('NAXIS1', 'NAXIS2', 'CTYPE1', 'CTYPE2', 'CRVAL1', 'CRVAL2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2')
 CARRY_KEYS = WCS_KEYS[2:] + ('CUNIT1', 'CUNIT2', 'LONPOLE', 'LATPOLE', 'RADESYS', 'EQUINOX', 'SPECSYS', 'TIMESYS', 'MJDREF', 'BUNIT', 'DEWARPED', 'ALIGNED')
+
+
+def member_cards(h, members):
+    """How the hourly dewarp resampled the members [(band, header)] and which of them leave out the shortest baselines (exopipe.common.
+    baseline_limit: 46-82 MHz of the hours imaged with v2). Members of before these cards leave h without them."""
+    hourly_resample.stack_card(h, [m for _, m in members])
+    baseline_limit.stack_card(h, [(b.replace('MHz', ''), m) for b, m in members])
 
 
 def coadd_weights(lst, scope, v, members):
@@ -104,6 +113,7 @@ def combine_wideband(lst, scope, v, run_dir):
     h['HISTORY'] = f'subband weights of the co-add {coadd}'
     h['LSWBSB'] = (','.join(s['band'] for s in subs), 'combined subbands')
     h['LSWBW'] = (','.join(f'{x:.4f}' for x in Wn), 'normalized subband weights')
+    member_cards(h, [(s['band'], s['hdr']) for s in subs])
     level = None
     if scope in CAVEAT_SCOPES:                    # Blue's large-scale level (recorded caveat, 2026-10-31): the ratio of the subbands' 4-deg model
         if any('model_mean_by_dec_band' not in s['level'] for s in subs):              # and prior means summed with the combination weights

@@ -18,6 +18,8 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from scipy import fft as sfft
 
+from exopipe.common import baseline_limit
+from exopipe.phase2 import hourly_resample
 from exopipe.phase3.core import placement
 from exopipe.phase3.core.products import build_name, parse_name, write_standard_header
 from exopipe.phase3.lib.hybrid import recon as REC
@@ -28,7 +30,7 @@ from exopipe.phase3.lib.hybrid.common import sky_interior as _sky_interior
 from exopipe.phase3.lib.hybrid.recon import (ReconRefusal, _dump, _level_verdict, beam_image, conv_kernel, installed_master,
                                              lscaveat_cards, smooth, test_compact_sources)
 from exopipe.phase3.lib.hybrid.stack import constituent_span, members_of
-from exopipe.phase3.lib.hybrid.wideband import WCS_KEYS, coadd_weights
+from exopipe.phase3.lib.hybrid.wideband import WCS_KEYS, coadd_weights, member_cards
 from exopipe.phase3.lib.install.steps_common import md5
 from exopipe.phase3.lib.masters import coadd as CFP
 from exopipe.phase3.lib.masters import pb_apply as PBA
@@ -306,6 +308,7 @@ def hybrid_unit(lst, scope, v, run_dir):
     h['NCOADD'] = (len(dates), 'distinct nights: Taper master and reconstruction'); h['LSRECON'] = (True, 'large scales from the lsrecon reconstruction')
     h['LSFILL'] = (True, 'hybrid: Taper master + G (x) (reconstruction - Taper)'); h['LSFILLU'] = (f'{HYB_U_IN:g}-{HYB_U_OUT:g}', 'G: 1 below, cosine to 0 at (wavelengths)')
     h['LSRGEN'] = (RECON_GEN, 'reconstruction: CLEAN, step and prior to the true horizon')
+    hourly_resample.stack_card(h, [th, rh]); baseline_limit.stamp(h, baseline_limit.of(rh))     # the Taper images keep every baseline
     for k, val, com in cards:
         h[k] = (val, com)
     raw = raw_night_caveats(run_dir, lst, [b for b, _ in subs], v)
@@ -420,7 +423,7 @@ def hybrid_full(lst, v, run_dir):
         hh = _getheader(sh['product']['path']); sw = WCS(hh).celestial; tn, tsrc = _subband_thermnoi(lst, b, v, rr['product']['path'])
         Hs = reproject_interp((rd(sh['product']['path']), sw), tw, shape_out=T.shape, order='bilinear')[0]
         Pd = reproject_interp((diffuse_pb_map(run_dir, lst, b)[0], sw), tw, shape_out=T.shape, order='bilinear')[0]
-        subs.append(dict(band=b, H=Hs, pbd=Pd, w=weights[b], thermnoi=tn, thermnoi_source=tsrc, name=sh['product']['prodname'],
+        subs.append(dict(band=b, hdr=hh, H=Hs, pbd=Pd, w=weights[b], thermnoi=tn, thermnoi_source=tsrc, name=sh['product']['prodname'],
                          level=rr.get('test_large_scale_level') or {}, admitted=bool(rr.get('stack_admission')), prior=rr.get('prior')))
     Wn = np.array([s['w'] for s in subs])
     A = sum(wn * s['H'] for wn, s in zip(Wn, subs)); ok = np.isfinite(A) & np.isfinite(T)
@@ -454,6 +457,7 @@ def hybrid_full(lst, v, run_dir):
     h['LSRGEN'] = (RECON_GEN, 'reconstruction: CLEAN, step and prior to the true horizon')
     REC.set_sky_map(h, f'{lst} {scope} {v}', {s['band']: s['prior'] for s in subs})
     h['LSWBSB'] = (','.join(s['band'] for s in subs), 'combined subband hybrids'); h['LSWBW'] = (','.join(f'{x:.4f}' for x in Wn), 'normalized subband weights')
+    member_cards(h, [(s['band'], s['hdr']) for s in subs])
     for k, val, com in cards:
         h[k] = (val, com)
     raw = raw_night_caveats(run_dir, lst, [s['band'] for s in subs], v)

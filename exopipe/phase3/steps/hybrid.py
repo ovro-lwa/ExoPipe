@@ -327,6 +327,8 @@ def stack_unit(u, lst, band, w, out_root, work):
     are the nights its written stacks hold (a night dropped from a stack is not admitted)."""
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import fitsio
+    from exopipe.common.baseline_limit import LimitRefused
+    from exopipe.phase2.hourly_resample import CoaddRefused
     from exopipe.phase3.lib.hybrid import stack as HST
     from exopipe.phase3.lib.hybrid.common import TAPER_OF, inputs_dir
     from exopipe.phase3.lib.hybrid.warp import ScreenLockRefusal
@@ -346,7 +348,7 @@ def stack_unit(u, lst, band, w, out_root, work):
         read = set()
         try:
             rec = HST.stack_variant(lst, band, v, workdir, prep, screens, read)
-        except (HST.StackRefusal, ScreenLockRefusal) as e:
+        except (HST.StackRefusal, ScreenLockRefusal, CoaddRefused, LimitRefused) as e:
             gate = getattr(e, 'gate', 'HG4')
             _clear(own + temps())
             for p, _c in files:
