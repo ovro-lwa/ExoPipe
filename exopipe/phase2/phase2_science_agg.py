@@ -45,7 +45,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
 
-from exopipe.common import phase2_config as cfg, xy_curve
+from exopipe.common import baseline_limit, phase2_config as cfg, xy_curve
 from exopipe.common.image_names import of_kind
 from exopipe.phase2.hourly_resample import stack_card
 from exopipe.common.exclusions import (wideband_members, wideband_gaps, wideband_left_out, write_wideband_not_formed,
@@ -358,6 +358,7 @@ def _stack_images(img_list, weights, out_path, history_str,
 
         ref_header['BTYPE'] = 'Intensity'
         stack_card(ref_header, all_hdrs)
+        baseline_limit.stack_card(ref_header, [(f'{f / 1e6:.0f}', h) for f, _, h in sorted((h.get('CRVAL3', 0), i, h) for i, h in enumerate(all_hdrs))])
         ref_header['GITTAG'] = (cfg.PIPELINE_GITTAG,
                                 'Pipeline code version')
         for line in ([history_str] if isinstance(history_str, str) else history_str):
@@ -1373,6 +1374,7 @@ def _create_one_full_product(task):
         del ref_header[key]
 
     stack_card(ref_header, list(band_hdrs.values()))
+    baseline_limit.stack_card(ref_header, list(band_hdrs.items()))
     ref_header['GITTAG'] = (cfg.PIPELINE_GITTAG, 'Pipeline code version')
     ref_header['HISTORY'] = (
         f"Full band: inverse-variance weighted stack of "

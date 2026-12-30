@@ -25,12 +25,17 @@ from scipy.ndimage import map_coordinates
 CARD = 'DWINTERP'
 METHOD = 'cubic-spline'
 MIXED = 'mixed'         # of a band stack whose members were not all made in one way
+NOT_RESAMPLED = 'none'  # a night in the multi-night co-add whose image was not dewarped in Phase 2 (lib/masters/coadd.py)
 SAME_IMAGE = 1e-3       # largest rms difference, over the image's rms, between the cascade's image and the one remade from the
                         # saved shift field with the cascade's own linear interpolation
 
 
 class ResampleRefused(RuntimeError):
     """The hour's images cannot be resampled from what the cascade left."""
+
+
+class CoaddRefused(RuntimeError):
+    """The nights of a co-add were not all resampled in the same way in their hourly dewarp."""
 
 
 class DifferenceRefused(RuntimeError):
@@ -131,6 +136,33 @@ def stack_card(header, members):
         header.remove(CARD, ignore_missing=True)
     else:
         header[CARD] = (kinds.pop(), header.comments[CARD] if CARD in header else 'hourly dewarp')
+
+
+def night_card(header, path, image_header):
+    """The card of a night's aligned image (header) from the Phase 2 image it is made of: that image's own card; NOT_RESAMPLED
+    for an image that was not dewarped (the finders of lib/masters/coadd.py take it as "...-image.fits"); no card for one
+    dewarped with linear interpolation. Never the card of the template that the header was copied from."""
+    header.remove(CARD, ignore_missing=True)
+    if CARD in image_header:
+        header[CARD] = (image_header[CARD], image_header.comments[CARD])
+    elif str(path).endswith('-image.fits'):
+        header[CARD] = (NOT_RESAMPLED, 'not dewarped in Phase 2')
+
+
+def coadd_card(header, nights):
+    """The card of a multi-night co-add (header) from its nights, {path: header}. Refuses linear nights with cubic ones, and a
+    band image whose own members differ: a night minus such a co-add leaves a part of every source that changes from night to
+    night. An image that was not dewarped lost nothing to interpolation and goes with either."""
+    kinds = {}
+    for path, h in nights.items():
+        kinds.setdefault(h.get(CARD), []).append(os.path.basename(path))
+    kinds.pop(NOT_RESAMPLED, None)
+    if len(kinds) > 1 or MIXED in kinds:
+        raise CoaddRefused('the one-hour images of these nights were not resampled in the same way (' + '; '.join(
+            f'{k or "linear"}: {len(v)}, e.g. {", ".join(v[:3])}' for k, v in kinds.items()) + ') - no co-add made, REFUSING')
+    header.remove(CARD, ignore_missing=True)
+    if kinds and None not in kinds:
+        header[CARD] = (next(iter(kinds)), 'hourly dewarp of all nights')
 
 
 def difference_refusal(hour_path, hour_header, tenmin_header):

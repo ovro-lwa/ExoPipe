@@ -18,7 +18,10 @@ Synthetic work directory; the linear images and the shift-field file are made by
          the photometry; a beam-corrected image is made again from the undewarped beam-corrected one (the primary beam of
          the test is neither 1 nor flat); the files keep their bytes;
   (ix)   a band stack of two kinds, a stack with members of two kinds and a subband without its shift field are refused, the
-         photometry of the band's 10-minute images is then left out with one error line; a stack carries its members' card."""
+         photometry of the band's 10-minute images is then left out with one error line; a stack carries its members' card;
+  (x)    a multi-night co-add names in its header how the one-hour images of its nights were resampled, whatever its template
+         says; nights resampled in different ways, and a band image with members of two kinds, are refused by name before
+         anything is written; a night that was not dewarped goes with either kind; its leave-one-out co-adds say the same."""
 import hashlib
 import logging
 import os
@@ -372,6 +375,51 @@ def test_the_photometry_leaves_out_a_band_of_two_kinds(tmp_path, monkeypatch, ca
     assert len(got['Red']['snapshots_10min'] or ()) == pairs, got
     said = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(said) == (pairs == 0) and all(re.search('2 pairs of 10-minute images are not measured.*a band stack', s) for s in said), said
+
+
+CUBIC, LINEAR, PLAIN, BAND = 'x-image_dewarped.fits', 'y-image_dewarped.fits', 'z-image.fits', 'Red_I_dewarped.fits'
+
+
+def _nights(tmp_path, kinds, template):
+    """Each night's one-hour image aligned by the co-add's own function. Returns (the co-add module, the nights, the template's header)."""
+    from exopipe.phase3.lib.masters import coadd as CO
+    card = {CUBIC: {HR.CARD: HR.METHOD}, BAND: {HR.CARD: HR.MIXED}}
+    head = fits.Header({'BUNIT': 'Jy/beam', **({HR.CARD: template} if template else {})})
+    out = []
+    for i, name in enumerate(kinds):
+        os.makedirs(str(tmp_path / f'n{i}'))
+        src, dest = str(tmp_path / f'n{i}' / name), str(tmp_path / 'aligned' / f'2027-01-0{i + 1}_Taper_R0.fits')
+        fits.writeto(src, np.full((8, 8), 1. + i, 'f4'), fits.Header({'BMAJ': .1, 'BMIN': .1, 'BPA': 0., **card.get(name, {})}))
+        assert CO.process_variant_image(src, None, np.ones((8, 8)), head, (8, 8), dest)
+        out.append((f'2027-01-0{i + 1}', dest, 1.))
+    return CO, out, head
+
+
+@pytest.mark.parametrize('template', [None, HR.METHOD, HR.MIXED])
+@pytest.mark.parametrize('kinds, card', [([CUBIC] * 3, HR.METHOD), ([LINEAR] * 3, None), ([PLAIN] * 3, None),
+                                         ([CUBIC, PLAIN, CUBIC], HR.METHOD), ([LINEAR, PLAIN, LINEAR], None)])
+def test_a_co_add_says_how_its_nights_were_resampled(tmp_path, kinds, card, template):
+    CO, nights, head = _nights(tmp_path, kinds, template)
+    assert [fits.getheader(p).get(HR.CARD) for _, p, _ in nights] == [
+        {CUBIC: HR.METHOD, LINEAR: None, PLAIN: HR.NOT_RESAMPLED}[k] for k in kinds]
+    out = str(tmp_path / 'coadd.fits')
+    CO.coadd_inverse_variance([p for _, p, _ in nights], [1., 1., 1.], out, head, sigclip=False)
+    assert fits.getheader(out).get(HR.CARD) == card and np.allclose(fits.getdata(out), 2.)
+    assert head.get(HR.CARD) == template                                       # the caller's header is not changed
+    assert CO.write_loo_masters(nights, out, str(tmp_path / 'loo'), 'I.fits') == 3
+    assert {fits.getheader(str(tmp_path / 'loo' / f)).get(HR.CARD) for f in os.listdir(str(tmp_path / 'loo'))} == {card}
+
+
+@pytest.mark.parametrize('kinds, named', [([CUBIC, LINEAR, CUBIC], 'linear: 1, e.g. 2027-01-02_Taper_R0.fits'),
+                                          ([LINEAR, LINEAR, CUBIC], f'{HR.METHOD}: 1, e.g. 2027-01-03_Taper_R0.fits'),
+                                          ([CUBIC, PLAIN, BAND], 'mixed: 1, e.g. 2027-01-03_Taper_R0.fits'),
+                                          ([BAND] * 3, 'mixed: 3')])
+def test_a_co_add_of_two_kinds_is_refused(tmp_path, kinds, named):
+    CO, nights, head = _nights(tmp_path, kinds, None)
+    out = str(tmp_path / 'coadd.fits')
+    with pytest.raises(HR.CoaddRefused, match=re.escape(named)):
+        CO.coadd_inverse_variance([p for _, p, _ in nights], [1., 1., 1.], out, head, sigclip=False)
+    assert not os.path.exists(out)
 
 
 if __name__ == '__main__':
