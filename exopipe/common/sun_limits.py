@@ -18,10 +18,10 @@ import numpy as np
 RISING_MAX_DEG = -12.0           # highest altitude of the Sun in an image, deg: while the Sun rises,
 SETTING_MAX_DEG = -18.0          # and while it sets
 INTEGRATION_S = 10.0310          # phase2_config.LWA_DT, one integration
-HOUR_IMAGE_S = 1800.0            # an image longer than this is a one-hour image; a shorter one a window of a few minutes
+HOUR_IMAGE_S = 1800.0            # an image longer than this is a one-hour image; a shorter one a window of a few minutes (the words only)
 FRACTIONS = np.linspace(0.0, 1.0, 5)
-PARTLY = ('refuse', 'admit')     # what becomes of a one-hour image of which only a part lies outside
-RULE, RULE_HOUR = 'sun limits', 'sun limits (part of the hour)'      # the names of the two cases among the removal rules
+PARTLY = ('refuse', 'admit')     # what becomes of an image of which only a part lies outside
+RULE, RULE_PART = 'sun limits', 'sun limits (part of the image)'     # the names of the two cases among the removal rules
 HOW = ('the whole image', 'a part of the window', 'a part of the hour')      # what lies outside, in the words of a refusal
 
 
@@ -53,8 +53,7 @@ def sun(when):
 
 def refusals(starts, ends, partly):
     """Per image, given the UTC times of its start and end (DATE-OBS, DATE-END): '' within the limits, else the words of its
-    refusal. ``partly``: 'refuse' or 'admit' a one-hour image of which only a part lies outside; a shorter image is outside as
-    soon as a part of it is (a 10-minute window is stacked again without the images outside)."""
+    refusal. ``partly``: 'refuse' or 'admit' an image of which only a part lies outside."""
     if partly not in PARTLY:
         raise ValueError('sun_limits: %r is not one of %s' % (partly, PARTLY))
     from astropy.time import Time, TimeDelta
@@ -72,7 +71,7 @@ def refusals(starts, ends, partly):
     for a, bad, sec in zip(alt, out, length):
         hour = sec > HOUR_IMAGE_S
         how = HOW[0] if bad.all() else HOW[2] if hour else HOW[1]
-        if not bad.any() or (hour and not bad.all() and partly == 'admit'):
+        if not bad.any() or (not bad.all() and partly == 'admit'):
             words.append('')
         else:
             words.append(f'twilight: Sun {a.min():.1f} to {a.max():.1f} deg, {how} above the limits of {RISING_MAX_DEG:g} deg '
@@ -81,7 +80,7 @@ def refusals(starts, ends, partly):
 
 
 def rule(words):
-    """RULE or RULE_HOUR for the words of refusals(); None for other words."""
+    """RULE or RULE_PART for the words of refusals(); None for other words."""
     if not words.startswith('twilight: Sun '):
         return None
-    return RULE_HOUR if HOW[2] in words else RULE
+    return RULE_PART if HOW[1] in words or HOW[2] in words else RULE

@@ -76,6 +76,9 @@ EXCEPTIONS = {
     ('lib/catalog/incremental.py', 'prune_frame_caches', 'os.replace'): (
         1, 'stays bare: an unreadable cache set aside as .unreadable (a rename of the file itself)'),
     ('lib/catalog/incremental.py', '_build_stage', 'os.rename'): (2, 'P7: the catalog directory; ' + MOVED_ASIDE),
+    ('lib/catalog/incremental_deep.py', 'register_night', 'os.rename'): (1, MOVED_ASIDE + ' - the nights registry of an earlier pass'),
+    ('lib/catalog/incremental_deep.py', 'run', 'os.rename'): (
+        1, MOVED_ASIDE + ' - the night view and the stage records of an attempt on an earlier all-nights pass'),
     ('lib/catalog/incremental_deep.py', '_delta', 'os.rename'): (
         2, 'P7: a key\'s delta catalog directory, built beside it and renamed in (cutover row 64); ' + MOVED_ASIDE
            + ' - the earlier build'),

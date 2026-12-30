@@ -1479,7 +1479,7 @@ def test_judge_again():
     report. The rule order is production's, written out (PROD_ORDER)."""
     from exopipe.phase3.lib.catalog import tests as CT, tests_per_instant as TPI
     import source_localization as LOC
-    sun = ('sun limits', 'sun limits (part of the hour)')     # the Sun limits, with the daytime gate; the Stokes V size limits last
+    sun = ('sun limits', 'sun limits (part of the image)')     # the Sun limits, with the daytime gate; the Stokes V size limits last
     check("judge-again: the rule order is production's conformance's (p3s2_conform.py:570-616), but for v2's own rules",
           tuple(x for x in CC.JUDGE_AGAIN_ORDER if x not in sun) == PROD_ORDER + ('size',)
           and CC.JUDGE_AGAIN_ORDER[4:6] == sun, CC.JUDGE_AGAIN_ORDER)

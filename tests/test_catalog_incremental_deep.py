@@ -406,8 +406,10 @@ def test_the_gate_checks_each_part_of_the_frozen_state():
     INC.register_night(F, LST, '2025-10-15', nd, INC.frozen_tie(F, LABEL))
     with excluded():
         assert gate(F, out)['nights_before'] == [[LST, '2025-10-15', os.path.realpath(nd)]]
-    with excluded((LST, '50MHz', '2025-10-15')):
-        assert raises(record.Refusal, gate, F, out).startswith('D-I8')
+        assert (gate(F, out)['left_out'], gate(F, out)['regroup_from']) == ({}, 1)
+    with excluded((LST, '50MHz', '2025-10-15')):                 # another registered night: its cell is left out, from its own grouping on
+        st = gate(F, out)
+        assert (st['left_out'], st['regroup_from']) == ({os.path.realpath(nd): [[LST, '50MHz', '2025-10-15']]}, 0), st
     # ... this night itself: its own directory before it is registered, and a rerun after (an exclusion added since)
     F = fresh('g8c')
     nd = INC.night_dir(F, LST, NIGHT)
@@ -427,6 +429,10 @@ def test_the_gate_checks_each_part_of_the_frozen_state():
         assert gate(F, tmp('g9_elsewhere'))['grouped'] is True
         F = fresh('g9b')
         INC.register_night(F, LST, OTHER, tmp('g9b_other'), 'I:0;V:0')
+        assert gate(F, out)['nights_before'] == []               # all of another pass: counts as empty
+        reg = os.path.join(F, INC.PER_HOUR, INC.NIGHTS)
+        with open(reg, 'a') as f:
+            f.write(f'{LST},2025-10-15,/x,{INC.frozen_tie(F, LABEL)}\n')
         assert 'appended to another frozen pass' in raises(record.Refusal, gate, F, out)
 
 
@@ -1060,9 +1066,23 @@ def test_a_night_is_registered_once_and_the_items_lock_waits_then_refuses():
     INC.register_night(F, LST, '2025-10-15', os.path.join(F, '_nights', LST, '2025-10-15'), tie)
     assert INC.registry_through(INC.nights_registered(F, tie), LST, NIGHT) == ([], [row[2]])    # never a later night
     assert raises(record.Refusal, INC.registry_through, [row], LST, OTHER).startswith('D-I9')
-    # the registry is the frozen pass's: a row of another pass (its grouping tables' sha1), an older layout
-    assert 'appended to another frozen pass' in raises(record.Refusal, INC.nights_registered, F, 'I:c;V:d')
+    # the registry is the frozen pass's: all rows of another pass (its grouping tables' sha1) count as none, and the first night
+    # of this one renames it aside, never over another; rows of both, or an older layout, refuse
     p = os.path.join(F, INC.PER_HOUR, INC.NIGHTS)
+    was = open(p).read()
+    for k, t in enumerate(('I:c;V:d', 'I:e;V:f')):
+        assert INC.nights_registered(F, t) == []
+        INC.register_night(F, LST, OTHER, '/x', t)
+        assert [r[1] for r in INC.nights_registered(F, t)] == [OTHER]
+        shutil.copyfile(p, f'{p}.{k}')
+        with open(p, 'w') as f:
+            f.write(was)                                     # the first pass's registry once more
+    aside = f'{p}.of_I-{"a" * 12}_V-{"b" * 12}'
+    assert open(aside).read() == open(f'{aside}.2').read() == was, sorted(os.listdir(os.path.dirname(p)))
+    with open(p, 'a') as f:
+        f.write(f'{LST},{OTHER},/x,I:c;V:d\n')
+    msg = raises(record.Refusal, INC.nights_registered, F, tie)
+    assert msg.startswith('D-I9 1 of the 3 rows') and 'I-c_V-d' in msg and f'I-{"a" * 12}_V-{"b" * 12}' in msg, msg
     wcsv(p, ['lst', 'night', 'dir'], [list(row)])
     assert 'is not the registry layout' in raises(record.Refusal, INC.nights_registered, F, tie)
     with INC.nights_lock(F, 0, 'first'):
@@ -1192,7 +1212,7 @@ class _Item:
         with run.unit(f'{label}.{INC.STAGE_DELTA}.{K}') as u:
             if K != 'V_sb':
                 raise record.NoInput('no selected row (the test)')
-            held, _read, _without = INC.held_before(K, before, label)
+            held, _read, _without, _newest = INC.held_before(K, before, label)
             self.deltas.append((st['night'], list(nights), [list(x) for x in before], sorted(held)))
             os.makedirs(cat, exist_ok=True)
             p = os.path.join(cat, DB.DELTA_RECORD)
@@ -1295,6 +1315,31 @@ def test_the_item_commits_both_stokes_with_the_registry_row_holds_earlier_remova
     assert _units(r) == [('night.frozen-state', 'refused')] and r.units[0].reason.startswith('D-I8'), _units(r)
 
 
+def test_a_night_that_died_in_its_grouping_commit_goes_on_and_a_refusal_before_the_grouping_keeps_its_records():
+    F = all_nights(os.path.join(tmp('item3'), 'Run_P3S5'))
+    it, N, o = _Item(F), NIGHT, INC.night_dir(F, LST, NIGHT)
+    rows = [[f'VD_{LST}_{N}_50MHz_0000', LST, '50MHz', 'V', N, '61', '41', '8']]
+    reg = [(LST, N, os.path.realpath(o))]
+    tie = INC.frozen_tie(F, LABEL)
+
+    def died(*a, **k):
+        raise OSError('the test: the item died before the registry row')
+    with Patch((INC, 'register_night', died)):
+        r = it.run(o, N, rows)
+    assert _units(r)[-1] == ('night.group.commit', 'refused') and not INC.nights_registered(F, tie), _units(r)
+    r = it.run(o, N, rows, resume=True)                 # rolled forward: the night is grouped, its deltas are owed
+    assert _units(r)[-1] == ('night.record', 'done') and r.exit_code() == 0, _units(r)
+    assert INC.nights_registered(F, tie) == reg and len(it.deltas) == 1, it.deltas
+    r = it.run(o, N, rows, resume=True)
+    assert _units(r)[-1] == ('night.record', 'skipped-valid'), _units(r)
+    # another hour's item holds the lock longer than this one waits: refused, and the next run goes on
+    with Patch((CFG.catalog_incremental, 'DEEP_NIGHT_LOCK_WAIT_S', 0)), INC.nights_lock(F, 0, 'another hour'):
+        r = it.run(o, N, rows, resume=True)
+    assert _units(r)[-1] == ('night.group.before', 'refused') and 'is held by another' in r.units[-1].reason, (_units(r), r.units[-1].reason)
+    r = it.run(o, N, rows, resume=True)
+    assert _units(r)[-1] == ('night.record', 'skipped-valid') and r.exit_code() == 0, _units(r)
+
+
 def test_earlier_deltas_removals_are_held_and_the_delta_record_is_valid_only_for_its_inputs():
     d = tmp('held')
 
@@ -1308,9 +1353,10 @@ def test_earlier_deltas_removals_are_held_and_the_delta_record_is_valid_only_for
             json.dump(dict(keys={'V_sb': dict(delta_record=q, delta_record_sha1=INC._sha1(q))} if keys else {}),
                       open(os.path.join(nd, INC.DELTA), 'w'))
         return (LST, n, nd), q
-    (a, qa), (b, _qb) = night('2025-10-11', {'VD_x': 'sigma-stack singleton'}), night('2025-10-12', {'VD_x': 'f', 'VD_y': 'f'})
+    (a, qa), (b, qb) = night('2025-10-11', {'VD_x': 'sigma-stack singleton'}), night('2025-10-12', {'VD_x': 'f', 'VD_y': 'f'})
     (c, _qc), (e, _qe) = night('2025-10-13', {}, keys=False), night('2025-10-16', {}, keys=None)
-    held, read, without = INC.held_before('V_sb', [a, b, c, e], LABEL)
+    held, read, without, newest = INC.held_before('V_sb', [a, b, c, e], LABEL)
+    assert newest == dict(path=qb, sha1=INC._sha1(qb)) and INC.held_before('V_sb', [c, e], LABEL)[3] is None, newest
     assert held == {'VD_x': ['sigma-stack singleton', f'per-hour delta of {LST} 2025-10-11'],
                     'VD_y': ['f', f'per-hour delta of {LST} 2025-10-12']}, held     # the first night that removed it
     assert read == [f'{LST}_2025-10-11', f'{LST}_2025-10-12'] and without == [f'{LST}_2025-10-13', f'{LST}_2025-10-16']
@@ -1408,14 +1454,13 @@ def test_a_versioned_all_nights_pass_is_read_and_written_through_its_work_direct
                 (rc, txt[-400:])                       # a dry run: the work directory, no lock taken
             sealed_out = INC.night_dir(P, LST, NIGHT)
             msg = raises(record.Refusal, _run, sealed_out, argv)
-            assert 'never written into a sealed version' in msg and work in msg, msg
-            os.close(V._WRITER.pop(R))
+            assert 'never written into a sealed version' in msg and work in msg and R not in V._WRITER, msg
             all_nights(work)
             out = INC.night_dir(work, LST, NIGHT)
             with excluded(), Patch((INC, 'hour_attempts', lambda label, lst, cfg=None: [])):
                 _a, r, rc, txt = _run(out, argv + ['--inc-parents', os.path.join(work, '_parents')])
             assert [u.status for u in r.units] == ['done', 'no-input'], [(u.name, u.status, u.reason) for u in r.units]
-            assert R in V._WRITER and _lock_taken_by_another(lockf), 'the item does not hold the writer lock'
+            assert R not in V._WRITER and not _lock_taken_by_another(lockf), 'the item holds the writer lock before the items\' lock'
             st = json.load(open(os.path.join(out, INC.GATE_RECORD)))
             assert st['frozen_from'] == os.path.realpath(work) and st['frozen_records'] == {
                 'V_sb': os.path.join(work, 'source_catalogs_V_sb', DB.FROZEN_RECORD)}, st
