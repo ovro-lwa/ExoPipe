@@ -57,7 +57,8 @@ def nights(cell, args, co, held=()):
 def v_owed(cd, sc, only=None):
     """[night] (of ``only``, None: every one) admitted into the cell's Stokes I Master whose Stokes V waited (core/v_state.py;
     admissions.csv v_products) and whose V image has the calibration of the V Master and of the provisional one (v_provisional) installed
-    now: the stage admits its Stokes V alone. With a V Master or an image that cannot be read none is owed: Stokes I and other nights go on."""
+    now, or any other under masters_admit.V_OTHER_STATE 'none' (nothing is subtracted then): the stage admits its Stokes V alone. With a
+    V Master or an image that cannot be read none is owed: Stokes I and other nights go on."""
     wait = {d: r for d, r in v_waiting(cd).items() if only is None or d in only}
     m_v = os.path.join(cd, 'coadd_final', f'V_deep_Taper_R0_{sc}.fits')
     if not wait or not os.path.exists(m_v):
@@ -69,7 +70,8 @@ def v_owed(cd, sc, only=None):
         except Refusal:
             return None
     now = {state(p) for p in (m_v, v_provisional(cd, sc)) if p}
-    return [] if None in now else sorted(d for d, r in wait.items() if {state(r['v_image'])} == now)
+    mine = {d: state(r['v_image']) for d, r in wait.items()}
+    return [] if None in now else sorted(d for d, s in mine.items() if {s} == now or (s is not None and VS.takes_none()))
 
 
 def v_provisional(cd, sc):
@@ -98,14 +100,17 @@ def v_waiting(cd):
 
 
 def v_wait(v_img, m_v, cell, date, members=(), prov=None):
-    """The v_products entry of a night whose Stokes V waits, else None: the V Master or the provisional one (``prov``: v_provisional) has
-    another calibration, or the V Master holds the night (``members``: v_alone) - its V residual then comes from the batch steps,
-    without the night itself (masters/v_waiting.py)."""
+    """The v_products entry of a night from whose Stokes V the V Master is not subtracted, else None. The V Master or the provisional one
+    (``prov``: v_provisional) has another calibration: taken with nothing subtracted (VS.is_bare), or waiting under
+    masters_admit.V_OTHER_STATE 'wait'. The V Master holds the night (``members``: v_alone): waiting - its V residual then comes from the
+    batch steps, without the night itself (masters/v_waiting.py)."""
     a, b, what = VS.of_file(v_img), VS.of_file(m_v), 'the V Master ' + m_v
     if a == b and prov:
         b, what = VS.of_file(prov), 'the provisional V Master ' + prov
     if a == b and date not in members:
         return None
+    if date not in members and VS.takes_none():
+        return f'{VS.BARE} ({VS.bare_reason(*cell.split("_", 1), date, a, b, what)})'
     why = VS.reason(*cell.split('_', 1), date, a, b, what) if a != b else (
         f'{VS.CODE}: LST {cell.replace("_", ", ", 1)}, {date}: Stokes V waits for its residual without the night itself: the night is a '
         f'member of the V Master {m_v} (not of the I Master)')
@@ -623,6 +628,7 @@ def alignment_refusal(nr):
     return reason, cols
 
 
+NO_STAGE2_V = 'not measurable (no V co-add of its calibration to subtract)'    # stage2_v of a night taken with nothing subtracted
 V_COLS = ('v_image', 'v_image_sha1', 'v_products', 'stage2_v_rms_mjy', 'stage2_v')
 
 
@@ -666,8 +672,9 @@ def admit_stage(cell, args, run, out, ran_now):
     not the one admit-prep prepared (re-imaged since); its flow not current (the build's freshness gate, newer than its
     scaled input, the flow record's own content test); refused at alignment, by the night-image check or by the epoch check
     (a 'refused' row, no product: a rebuild decides). V follows the build: no V image, or no V master, means no V product;
-    a V image the same-state rule refuses is refused by name and recorded. Stage 2 (vs the provisional masters), the
-    stage-3 window and the beam gate are recorded, never refusing. --resume identity: the nights (todo), every input
+    a V image the same-state rule refuses is refused by name and recorded; one of another calibration than the V Masters is
+    taken with nothing subtracted (v_wait; card VCOADD on its 'sub' and 'clean') and has no stage-2 value. Stage 2 (vs the
+    provisional masters), the stage-3 window and the beam gate are recorded, never refusing. --resume identity: the nights (todo), every input
     (admit_inputs) and the population gate applied now."""
     import numpy as np
     from astropy.io import fits
@@ -761,15 +768,16 @@ def admit_stage(cell, args, run, out, ran_now):
                         wait = v_wait(v_img, m_v, cell, d, v_members, prov_v) if v_img else None
                     except Refusal as e:                               # a V Master's calibration cannot be read: V alone
                         v_img, v_what, wait = None, f'refused (B-03 same-state): {e}', None
-                    if late and (wait or not v_img):
+                    bare = VS.is_bare(wait)                            # nothing is subtracted from its Stokes V
+                    if late and (wait and not bare or not v_img):
                         for k in PRODUCTS:
                             if k[0] == 'V':
                                 u.plan(dests[k], 'admitted_epoch')
                                 u.refuse_item(dests[k], f'{d}: ' + (wait or f'its Stokes V waited and has no image to admit now ({v_what})'),
                                               gate='admit.v_state')
                         continue
-                    if v_img and wait:                                 # another calibration than the V Master: Stokes V waits
-                        v_img, v_what = None, wait
+                    if v_img and wait:                                 # another calibration than the V Master, or its member
+                        v_img, v_what = v_img if bare else None, wait
                         u.note(wait)
                     want = [k for k in PRODUCTS if (k[0] == 'I' and not late) or (k[0] == 'V' and v_img)]
                     for k in want:
@@ -850,7 +858,8 @@ def admit_stage(cell, args, run, out, ran_now):
                     coeffs2, n2 = co.measure_scale2(nr['i_out'], ref['data'], final_wcs, ref['beam_pix'], coadd_mask, ref_hdr)
                     del co.THERMNOI_RECORD[:]
                     with CI.v_nights_of(VS.of_file(v_img).curve if v_img else None):      # it looks the night's V image up again
-                        co.subtract_night(d, sd, img, nr['i_out'], v_out, coeffs2, n2, med, ref['data'], fin_v, final_wcs,
+                        co.subtract_night(d, sd, img, nr['i_out'], v_out, coeffs2, n2, med, ref['data'],
+                                          np.zeros_like(fin_v) if bare else fin_v, final_wcs,
                                           coadd_mask, ref['beam_pix'], fref['tmpl_hdr'], fref['target_shape'], native, fl,
                                           freq_str, first_scale=pa['scale_map'])
                     note_thermnoi(u, co, d)                     # WAVE2 OUTPUT: a night without THERMNOI is named
@@ -863,6 +872,8 @@ def admit_stage(cell, args, run, out, ran_now):
                             dd, hd = SH.bake(h[0].data, h[0].header.copy(), sc, row, corr_t)
                         hd['ADMITTED'] = (True, 'admitted into the installed master after its build (D-ADMIT)')
                         hd['ADMITREF'] = (str(ents[0]['constdig'] or '')[:32], 'CONSTDIG of the installed master')
+                        if bare and k[0] == 'V' and k[1] != 'epoch':
+                            hd[VS.VCOADD] = VS.BARE_CARD
                         if scr:                                # the dewarped master's provenance, as its members' products
                             for kc, vc in scr['cards'].items():
                                 hd[kc] = vc
@@ -880,13 +891,14 @@ def admit_stage(cell, args, run, out, ran_now):
                     for st, margin, col in (('I', 0.15, 'stage2_i'), ('V', 0.25, 'stage2_v')):
                         ap = nr['i_out'] if st == 'I' else v_out
                         val = None
-                        if prov_d[st] is not None and os.path.exists(ap) and (st == 'I' or v_img):
+                        if prov_d[st] is not None and os.path.exists(ap) and (st == 'I' or v_img and not bare):
                             x = co.compute_residual_rms(co.load_image(ap)[0], prov_d[st], ref['horizon_mask'],
                                                         margin_frac=margin)
                             val = float(x) * 1000 if np.isfinite(x) else None
                         rowd[f'{col}_rms_mjy'] = '' if val is None else f'{val:.4f}'
                         rowd[col] = ('not measurable (no provisional master)' if prov_d[st] is None else
                                      'no V product' if st == 'V' and not v_img else
+                                     NO_STAGE2_V if st == 'V' and bare else
                                      stage2_verdict(val, bst['stage2'][st], S['OUTLIER_SIGMA'], S['LOW_OUTLIER_SIGMA']))
                     bimg = co.beam_gate_image(lst, fl, d, sci=sd)
                     area = co.beam_area(bimg) if bimg else None
@@ -1066,11 +1078,12 @@ def plan_admit(cell, args, out, planned):
             wait = v_wait(v_img, m_v, cell, d, v_members, prov_v) if v_img else None
         except _Ref as e:
             v_img, v_what, wait = None, f'refused (B-03 same-state): {e}', None
-        if d in owed and (wait or not v_img):
+        bare = VS.is_bare(wait)
+        if d in owed and (wait and not bare or not v_img):
             gates.append(f'{d}: {wait or v_what}')
             continue
         if wait:
-            v_img, v_what = None, wait
+            v_img, v_what = v_img if bare else None, wait
         lines.append(f'  {d}: subtracted/{d}_{{{"V" if d in owed else "I,V" if v_img else "I"}}}_{{epoch,sub,clean}}_{sc}.fits [admitted_epoch]'
-                     + ('' if v_img else f' (V: {v_what})') + f'; a row in coadd_final/{A.ADMISSIONS}')
+                     + ('' if v_img and not bare else f' (V: {v_what})') + f'; a row in coadd_final/{A.ADMISSIONS}')
     return lines, gates

@@ -566,7 +566,7 @@ def v_not_searched(view, lst, night):
             for p in glob.glob(os.path.join(_cfg().paths.COADD_SB_ROOT, f'{lst}_*', 'coadd_final', A.ADMISSIONS))
             if any(r.get('date') == night for r in A._rows(p))]
     said = [r.get('v_products') for r in rows]
-    return any(map(VS.is_waiting, said)) and 'admitted' not in said
+    return any(map(VS.is_waiting, said)) and not any(map(VS.is_admitted, said))
 
 
 def _view(run, u, st, out, cfg):

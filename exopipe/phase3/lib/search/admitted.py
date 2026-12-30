@@ -131,6 +131,13 @@ def same_state_v(adm):
             or VS.is_waiting(r.get('v_products'))}
 
 
+def bare_v(adm):
+    """The admitted nights whose Stokes V was taken with nothing subtracted (core/v_state.py): searched, without a stage-1 V rms - it is
+    measured against a V Master of the night's calibration, which does not exist yet -, so the V search tier does not judge them."""
+    from exopipe.phase3.core import v_state as VS
+    return {d for d, r in adm.items() if VS.is_bare(r.get('v_products'))}
+
+
 def waiting_v(base, dates):
     """Why the Stokes V search of every night of ``dates`` waits in the cell ``base`` (its admission's words, core/v_state.py), or
     None when one of them is to be searched (or to be judged by the search itself)."""

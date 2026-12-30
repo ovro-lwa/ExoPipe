@@ -24,6 +24,8 @@ of the night's job plan (the admission of the stack stage decides which subbands
     r_k(S)  = decimate2( flow_k applied to upsample2(stack S) ) - installed Master S         (float32), S = I and V
     NaN where less than flow_refine.X2_VALID_FOOTPRINT of the pixel's x2 source footprint was valid, or where the Master
     has no data. The Jupiter mask of the Masters is in the installed pixels; the night's own residual keeps Jupiter.
+    Stokes V of a night whose arm-A V residuals have nothing subtracted (card VCOADD 'none', core/v_state.py): the same
+    alignment, nothing subtracted here either, and the cards say so (sublst_nonmember.bare_cards).
 
 Inputs (read only; fingerprinted in the unit record): as the arm-A unit (sublst_nonmember.assess: the night's plan and
 stack with the evidence that the stack jobs completed, the installed window Masters and their weights records,
@@ -146,7 +148,7 @@ def fft_decimate2(a, workers):
 def x2_residual(d, up, flow, master, workers, footprint):
     """One residual (float32) on the native grid; refine.py:219-224 with the leave-one-out Master = ``master``.
     d: the window stack (float64, NaN = no data); up: fft_upsample2(d); flow: the x2 displacement field; master: the
-    installed window Master of the same Stokes (float64 of its float32 pixels)."""
+    installed window Master of the same Stokes (float64 of its float32 pixels), or zeros (nothing is subtracted)."""
     import numpy as np
     from exopipe.phase3.lib.masters.coadd import apply_flow_field
     warped = fft_decimate2(apply_flow_field(up, flow), workers)
@@ -168,7 +170,8 @@ def residual_header(stack_header, master_header, master_path, k, n_weighted, cod
     left out). JUPMASK is the Master's card (the mask radius used when the Master was built). Then PRODNAME: this x2
     residual (set B) is the window's product - the file the 10-minute search reads and the archive writer names - so it
     carries the window's name (sublst_nonmember.window_residual_name of subband ``sb``, Stokes ``S``, ``lst``, window ``k``,
-    epoch = its own DATE-OBS, the stack's); a name that cannot be built refuses. The arm-A residual (set A) carries none."""
+    epoch = its own DATE-OBS, the stack's); a name that cannot be built refuses. The arm-A residual (set A) carries none.
+    master_header None: a Stokes V window from which nothing was subtracted (sublst_nonmember.bare_cards)."""
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
     rh = stack_header.copy()
     rh['SUBTRACT'] = ('leave-one-out window Master', 'sub-LST arm B: x2-aligned to that Master first')
@@ -182,7 +185,11 @@ def residual_header(stack_header, master_header, master_path, k, n_weighted, cod
     rh['REFINE'] = ('x2 flow to the subtracted LOO window Master', 'Gregg 2026-09-25')
     rh['REFREF'] = ('LOO window Master, this night left out, Stokes I', 'flow reference')
     rh['FLOWMEDP'] = (round(fmed, 4), 'median |x2 flow|, native pixels')
-    rh['JUPMASK'] = (master_header['JUPMASK'], 'arcmin, Jupiter masked per night in the leave-one-out Master')
+    if master_header is None:
+        NM.bare_cards(rh)
+        rh['REFINE'] = ('x2 flow of Stokes I to its window Master', 'Gregg 2026-09-25')
+    else:
+        rh['JUPMASK'] = (master_header['JUPMASK'], 'arcmin, Jupiter masked per night in the leave-one-out Master')
     try:
         rh['PRODNAME'] = (NM.window_residual_name(sb, S, lst, k, rh['DATE-OBS']), NM.PRODNAME_COMMENT)
     except (KeyError, ValueError) as e:
@@ -393,13 +400,14 @@ def residuals_now(x2, lst, sb, night, stokes):
 def assess(run, base, lst, night, sb, stokes=('I', 'V')):
     """(refusal or None, arm-A assessment or None) of one unit, without writing: the exclusion gate and
     sublst_nonmember.assess on the stack root ``base``. A unit of Stokes V reads the Stokes I windows too: their flow
-    registers it."""
+    registers it. Its Stokes V has nothing subtracted when the night's arm-A V residuals have (their card)."""
     from exopipe.phase3.lib.masters import sublst_nonmember as NM
     read = ('I', 'V') if 'V' in stokes else ('I',)
     ex, excluded = NM._exclusion_gate(lst, sb, night)
     if excluded:
         return excluded, None
-    a = NM.assess(run, base, lst, f'{lst}_{night}', sb, read, NM.stack_evidence_kind(), ex)
+    bare = 'V' in stokes and bool(NM.v_made_bare(base, lst, night, [sb]))
+    a = NM.assess(run, base, lst, f'{lst}_{night}', sb, read, NM.stack_evidence_kind(), ex, bare)
     if a['refuse']:
         return a['refuse'].replace('`masters --tier sublst --stages loo` writes (unit loo_', f'`{BATCH_STAGE}` aligns (unit refine_'), a
     ks, items, left = windows_to_align(a)
@@ -600,7 +608,7 @@ def refine_unit(u, args, run, lst, sb, night, base, plan_files=(), stokes=('I', 
                 continue
             if S == 'V':
                 d, hh = _read(it['stack'])
-                m, mh = _read(it['master'])
+                m, mh = (np.zeros_like(d), None) if it['bare'] else _read(it['master'])
                 up = fft_upsample2(d, W)
             res_px = x2_residual(d, up, fl, m, W, float(fr.X2_VALID_FOOTPRINT))
             rh = residual_header(hh, mh, it['master'], k, it['n_weighted'], run.commit, fmed, lst, sb, S)
