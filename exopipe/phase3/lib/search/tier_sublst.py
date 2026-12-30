@@ -1658,15 +1658,16 @@ def _own_rows(path, windows):
     return [x for x, o in zip(lines, own) if not o], [x for x, o in zip(lines, own) if o]
 
 
-def drop_own_refusals(run_dir, cell, windows):
+def drop_own_refusals(run_dir, cell, windows, left_out):
     """Take the ``windows`` that this append judges itself out of the refusal records in the attempt's copy ``run_dir``
     (refusals/<cell>_<kind>_excluded.csv); a record without another row is removed. Returns {kind: rows taken out}. A search
     of the whole cell writes a night's windows down as refused while the night has no record beside the window Masters yet
     ("stale_input"); once it has, the append searches them, and a reader that found the old rows would hold them for refused
     (23h 2026-12-11: 36 of 36 searches refused at their content test). What the append refuses it writes down itself. The
     rows of every other window stay as they are, and so do the records of what data_decisions.csv excluded
-    (tests.RECORD_ONLY_KINDS). Refuses when only an older search's rows would be left: the engine would carry them on as the
-    present ones (gate_population.newest_search_tag)."""
+    (tests.RECORD_ONLY_KINDS). Refuses when an older search's rows would become the newest and the engine would carry one of
+    them on as a present refusal (gate_population.newest_search_tag, CARRIED_GATES; a window of a night in
+    ``left_out``, those data_decisions.csv excludes or Phase 2 refused, is not carried)."""
     from exopipe.phase3.core import placement
     from exopipe.phase3.lib.search import gate_population as GP
     from exopipe.phase3.lib.search import tests as ST
@@ -1684,9 +1685,13 @@ def drop_own_refusals(run_dir, cell, windows):
         with placement.atomic(p) as tmp, open(tmp, 'w', newline='') as f:
             f.writelines(others)
     after = GP.newest_search_tag(refdir, cell)
+    old = []
     if taken and after not in (None, before):
-        raise refusal(f'per-hour seed: the refusals of the search {before} in {refdir} are of {sorted(windows)} only, the others '
-                      f'of an older search {after} - search the cell whole again (--fresh)')
+        old = [r[2] for k in GP.CARRIED_GATES for r in GP.carried_refusals(
+            refdir, cell, k, lambda w: w not in windows and w[:10] not in left_out, '~', base_tag=after)]
+    if old:
+        raise refusal(f'per-hour seed: the refusals of the search {before} in {refdir} are of {sorted(windows)} only, those of '
+                      f'{sorted(set(old))[:6]} of an older search {after} - search the cell whole again (--fresh)')
     return taken
 
 
@@ -1923,7 +1928,8 @@ def detect(run, u, plan, attempt):
         seeded_cat = ''
         if s.SEED_PARENT_CATALOG and os.path.isdir(cat_src) and not os.path.exists(cat_dst):
             seeded_cat = seed_parent_catalog(cat_src, cat_dst)
-        taken = drop_own_refusals(dst, plan['cell'], plan['included_dates'])       # AFTER seed_state, in the copy only
+        taken = drop_own_refusals(dst, plan['cell'], plan['included_dates'],       # AFTER seed_state, in the copy only
+                                  {*plan['excluded_nights'], *plan['phase2_refused']})
         if taken:
             u.meta['own_refusals_dropped'] = taken
             u.note('per-hour seed: refusals an earlier search recorded for the windows searched now, taken out of the attempt: '

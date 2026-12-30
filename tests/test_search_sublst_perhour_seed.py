@@ -890,7 +890,7 @@ def test_an_append_takes_its_own_windows_out_of_the_copied_refusals():
         _plan, att, ref, new, files = _refusals(root)
         before, run_dir = _read(ref), os.path.dirname(new)
         assert set(OWN) <= ST.refused_dates(run_dir, 'V')[0]                                 # the case is the real one
-        assert TS.drop_own_refusals(run_dir, '03h_73MHz', OWN) == {'stale_input': 12, 'searchtier': 1, 'extraction_V': 1}
+        assert TS.drop_own_refusals(run_dir, '03h_73MHz', OWN, ()) == {'stale_input': 12, 'searchtier': 1, 'extraction_V': 1}
         assert _read(ref) == before
         want = dict(before)
         del want['03h_73MHz_searchtier_excluded.csv']
@@ -900,7 +900,7 @@ def test_an_append_takes_its_own_windows_out_of_the_copied_refusals():
         os.remove(os.path.join(new, '03h_Red_stale_input_excluded.csv'))                          # (the readers take every file)
         assert not set(OWN) & ST.refused_dates(run_dir, 'V')[0]
         assert '2026-12-10T00' in ST.refused_dates(run_dir, 'V')[0]
-        assert TS.drop_own_refusals(run_dir, '03h_73MHz', OWN) == {}
+        assert TS.drop_own_refusals(run_dir, '03h_73MHz', OWN, ()) == {}
 
 
 def test_an_append_that_would_leave_an_older_search_as_the_newest_is_refused():
@@ -908,22 +908,50 @@ def test_an_append_that_would_leave_an_older_search_as_the_newest_is_refused():
         ref = os.path.join(root, 'refusals')
         os.makedirs(ref)
         p = os.path.join(ref, '03h_73MHz_stale_input_excluded.csv')
-        for other, refuse in ((f'03h,73MHz,2026-12-10T00,x,{OLD}\n', True), (f'03h,73MHz,2026-12-10T00,x,{NEW}\n', False), ('', False)):
+        old = f'03h,73MHz,2026-12-10T00,x,{OLD}\n'
+        for other, excluded, refuse in ((old, [], True), (old, ['2026-12-09'], True), (old, ['2026-12-10'], False),   # not carried
+                                        (f'03h,73MHz,2026-12-10T00,x,{NEW}\n', [], False), ('', [], False)):
             with open(p, 'w') as f:
                 f.write(f'{other}03h,73MHz,{OWN[0]},x,{NEW}\n')
             try:
-                TS.drop_own_refusals(root, '03h_73MHz', OWN)
+                TS.drop_own_refusals(root, '03h_73MHz', OWN, excluded)
                 assert not refuse, 'an older search left as the newest was accepted'
             except Refusal as e:
                 assert refuse and OLD in str(e) and NEW in str(e), e
             assert os.path.exists(p) == bool(other)
+        for kind in sorted(ST.REFUSAL_KINDS):                     # an older row of a kind the engine never carries is no reason
+            for q in os.listdir(ref):
+                os.remove(os.path.join(ref, q))
+            q = os.path.join(ref, f'03h_73MHz_{kind}_excluded.csv')
+            with open(q, 'w') as f:
+                f.write(f'03h,73MHz,2026-12-10T00,V,x,{OLD},2026-12-19T05:00:00Z\n' if kind.startswith('extraction') else old)
+            if kind != 'stale_input':
+                with open(p, 'w') as f:
+                    f.write(f'03h,73MHz,{OWN[0]},x,{NEW}\n')
+            else:
+                with open(p, 'a') as f:
+                    f.write(f'03h,73MHz,{OWN[0]},x,{NEW}\n')
+            try:
+                TS.drop_own_refusals(root, '03h_73MHz', OWN, ())
+                assert kind not in GP.CARRIED_GATES, kind
+            except Refusal:
+                assert kind in GP.CARRIED_GATES, kind
+        with open(ENGINE) as f:                                    # the kinds are the engine's
+            tree = ast.parse(f.read())
+        named = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and getattr(n.func, 'attr', '') == 'carried_refusals':
+                named |= {n.args[2].value} if isinstance(n.args[2], ast.Constant) else {
+                    c.value for m in ast.walk(tree) if isinstance(m, ast.For) and getattr(m.target, 'id', '') == n.args[2].id
+                    for c in m.iter.elts}
+        assert named == set(GP.CARRIED_GATES), named
 
 
 def test_publish_removes_an_emptied_refusal_record_and_the_rollback_brings_it_back():
     with tempfile.TemporaryDirectory() as root:
         plan, att, ref, new, _files = _refusals(root)
         before = _read(ref)
-        TS.drop_own_refusals(os.path.dirname(new), '03h_73MHz', OWN)
+        TS.drop_own_refusals(os.path.dirname(new), '03h_73MHz', OWN, ())
         after = _read(new)
         run = types.SimpleNamespace(out_root=os.path.join(root, 'out'))
         u = types.SimpleNamespace(meta={}, note=lambda m: None)
