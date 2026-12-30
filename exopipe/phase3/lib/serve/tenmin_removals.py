@@ -98,7 +98,6 @@ import re
 from exopipe.common import sun_limits
 from exopipe.phase3.core import astrometry as AST
 from exopipe.phase3.core.record import Refusal
-from exopipe.common import sun_limits
 from exopipe.phase3.lib.catalog.wraps import omission_keep as OK
 from exopipe.phase3.lib.serve import served_removals as SR
 

@@ -490,8 +490,8 @@ I has 8,242 and 8,237.
   step. The audit pass does not remove the difference: it appends the audited night and the later ones again, one after another. A
   regroup does.
 
-**The last step** (`catalog_grouping.SAME_WINDOW_LAST_BEAMS`; `lib/catalog/grouping.py`, THE LAST STEP). **Not approved: put to Gregg on
-2026-12-26, no answer yet. The branch that holds it is merged only after a yes.** The same-window step asks that every window of the
+**The last step** (`catalog_grouping.SAME_WINDOW_LAST_BEAMS`; `lib/catalog/grouping.py`, THE LAST STEP). Accepted by
+Gregg on 2026-12-30. The same-window step asks that every window of the
 smaller group fits the larger one, so two groups of several windows stay apart although their detections of one shared window agree.
 With the last step, which runs after it for the same tiers and Stokes, two groups that share a window (same LST hour, night and window,
 any bands) also join when

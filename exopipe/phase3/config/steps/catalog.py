@@ -1122,8 +1122,7 @@ class catalog_grouping(_Section):
                                                           # image more than half a beam apart (lib/catalog/grouping.py, THE SAME-WINDOW
                                                           # STEP). A change needs a regroup: an incremental run REFUSES a state made with
                                                           # another setting
-    SAME_WINDOW_LAST_BEAMS = 1.0                          # NOT RULED: put to Gregg 2026-12-26, no answer yet; the branch that holds it is not
-                                                          # merged before one. Where the same-window step runs, two of its groups that hold
+    SAME_WINDOW_LAST_BEAMS = 1.0                          # where the same-window step runs, two of its groups that hold (Gregg 2026-12-30)
                                                           # one window also join when the smaller group's detections in the windows both
                                                           # hold fit the larger group (P_MULTIPLES, U_CAP) and the groups' average positions
                                                           # are at most this many beams (FWHM, of the smaller group) apart (lib/catalog/
@@ -1252,6 +1251,7 @@ class catalog_grouping(_Section):
                                                           # after the approved grouping, Stokes I only, both tiers"
     RULED.update({k: 'RESULT-20261226-GROUPING-MEASURED-ON-THE-KNOWN-SOURCES' for k in (     # decided by the refactor chat on
         'KNOWN_SOURCES', 'KNOWN_SOURCE_NEIGHBORS', 'KNOWN_SOURCE_ERRORS')})   # Gregg's question
+    RULED['SAME_WINDOW_LAST_BEAMS'] = 'R-GREGG-20261230-LAST-GROUPING-STEP-OF-THE-TENMIN-CATALOG-ACCEPTED-CATALOGS-SHIFT-TOO-OFTEN'
     RULED['GROUPING'] = _GROUPING_RULING
     RULED['MULTIPLES_RULE'] = ('R-GREGG-20261027-HUB-BOTH-LISTENERS-MULTIPLES-CHAIN-FORCED-EVERY-TIER', _GROUPING_RULING)
     RULED['MULTIPLES_TABLES'] = ('R-FORKED-CHAIN-V1-ON-TODAYS-DATA-CUSTOM-MULTIPLES-TABLES',
