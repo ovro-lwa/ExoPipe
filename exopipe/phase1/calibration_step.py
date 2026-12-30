@@ -46,7 +46,9 @@ from exopipe.phase1.engine_step import AttemptFailed, NodeBusy                  
 # the phases from the night, because the calibrators scintillate and a night's amplitudes with them (12-30: far antennas 15 % low at 34 MHz).
 # Commit of ovro-lwa/ovro-lwa-calibration-pipeline, branch gh/next. It has the flux densities of Cas A as measured with the array (Gregg
 # 2026-12-29), flags channels that neither the night nor its template measured, and reads a store of earlier runs of format 5 only (CAL_ROOT).
-FASTCAL_COMMIT = '7d7f0f2c7571be758d7e892cd3da8cd43d4d969d'
+# The template's phases of the outer antennas were wrong in polarization Y near 39, 80 and 85 MHz before this commit (image of 12-30 at 78 MHz
+# 0.08 pixel off; with it 0.02).
+FASTCAL_COMMIT = '88533742eb6b7ef102e9b9428d02d6164a08ef48'
 SOURCE = os.path.join('fast-calibration', 'src')         # the program's package within its repository
 GPU_PYTHON = '/opt/devel/pipeline/gsi-v5/venv/bin/python'
 AOFLAG_GPU = '/opt/devel/pipeline/fastcal-v1.1/ttcalx/python/ttcalx_imager/src'       # AOFlagger on the GPU, as the daily calibration's;
