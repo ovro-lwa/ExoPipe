@@ -1,7 +1,9 @@
 """The calibrations that the driver makes (exopipe/phase3/core/calibrations.py) and their step (exopipe/phase1/calibration_step.py):
 the fake Slurm of tests/test_drive.py, a fake checkout of the calibration's code, a clock set by hand. No GPU, no data."""
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -15,7 +17,7 @@ from test_drive import _cli                                                     
 from test_drive_front import DATE, E, KINDS, REPO                                                  # noqa: E402
 from test_drive_front_gpu import ONE, Gpu                                                          # noqa: E402
 from test_engine_step import Bench                                                                 # noqa: E402
-from exopipe.phase1 import calibration_step as STEP, engine_step as EN                             # noqa: E402
+from exopipe.phase1 import calibration_step as STEP, engine_settings as ES, engine_step as EN      # noqa: E402
 
 # The hour E, LST 07h of 2026-01-03, lasts from 08:03 to 09:03 UTC. Runs of its night in the fake schedule: 22:30, 02:15 and 02:35 UTC
 RUNS = ['2026-01-02T22:30:00Z', '2026-01-03T02:15:00Z', '2026-01-03T02:35:00Z']
@@ -146,6 +148,10 @@ class Cal(Gpu):
         self.write('outcomes', '["done"]')
         self.write('settings.log', '')
         self.write('job.py', FAKE_JOB)
+        self.write('curve.npz', 'a curve')
+        self.write('root/xy_antenna_pattern.npz', 'a pattern')
+        monkeypatch.setattr(ES, 'XY_CURVE_FILE', os.path.join(self.here, 'curve.npz'))
+        monkeypatch.setattr(ES, 'XY_CURVES', {'old': ('0' * 64,), 'of the test': (hashlib.sha256(b'a curve').hexdigest(),)})
         fr = {'CAL_ROOT': self.root if on else '', 'CAL_CODE': self.code, 'CAL_PROGRAM': (job,),
               'RESOURCES': {k: ONE for k in KINDS}}
         super().__init__(name, front=dict(fr, **(front or {})), **kw)
@@ -767,14 +773,51 @@ def test_the_driver_starts_this_step():
     assert (CFG.front.CAL_ROOT, CFG.front.CAL_CODE, CFG.front.CAL_BEAMFORMER) == ('', '', '')         # switched off
 
 
-def test_the_records_name_the_pair_of_the_curve_when_it_is_used(monkeypatch):
-    from exopipe.phase1 import engine_settings as ES
-    from exopipe.phase3.core import calibrations
-    monkeypatch.setattr(ES, 'XY_CURVE_TABLES', False)
-    monkeypatch.setattr(ES, 'XY_CURVE_FILE', '/c/curve.npz')
-    assert calibrations.xy_curve() == []
+def test_the_records_name_the_pair_of_the_curve_when_it_is_used(cal, monkeypatch):
+    with cal('cal_curve') as S:
+        monkeypatch.setattr(ES, 'XY_CURVE_TABLES', False)
+        assert S.cals.xy_curve() == []
+        monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
+        assert S.cals.xy_curve() == ['--xy-curve', S.here + '/curve.npz']
+        monkeypatch.setattr(ES, 'XY_CURVE_FILE', None)
+        with pytest.raises(ValueError, match='without an XY_CURVE_FILE'):
+            S.cals.xy_curve()
+
+
+@pytest.mark.parametrize('fault, said', [
+    ('no curve', 'FileNotFoundError: .*curve.npz'), ('no pattern', 'FileNotFoundError: .*xy_antenna_pattern.npz'),
+    ('another curve', 'ValueError: .*curve.npz .* is none of engine_settings.XY_CURVES')])
+def test_without_the_files_of_the_pair_nothing_is_chosen_and_the_hour_waits(cal, monkeypatch, fault, said):
     monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
-    assert calibrations.xy_curve() == ['--xy-curve', '/c/curve.npz']
-    monkeypatch.setattr(ES, 'XY_CURVE_FILE', None)
-    with pytest.raises(ValueError, match='without an XY_CURVE_FILE'):
-        calibrations.xy_curve()
+    with cal('cal_nofile') as S:
+        if fault == 'another curve':
+            S.write('curve.npz', 'x')
+        else:
+            os.remove(S.here + {'no curve': '/curve.npz', 'no pattern': '/root/xy_antenna_pattern.npz'}[fault])
+        S.at('2026-01-03T05:00:00Z')
+        S.health = ('2026-01-03T02:30:00Z', [3, 41])
+        out = S.tick([E])
+        for _ in range(3):
+            S.run_ready()
+            out = S.tick()
+        assert any(re.match('ALARM calibrations of 2026-01-03: ' + said, l) for l in out), out
+        assert S.lines('choices') == [] and not starts(out) and S.cals.state()['nights']['2026-01-03']['chosen'] is None
+
+
+@pytest.mark.parametrize('why, counts', [('OSError: [Errno 5] Input/output error', False), ('BadZipFile: not a zip file', False),
+                                         ('ValueError: the curve holds from 2026-11-28 to now, not for the night', True)])
+def test_a_choice_that_lost_the_pair_to_a_fault_is_made_again(cal, monkeypatch, why, counts):
+    monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
+    with cal('cal_lost') as S:
+        monkeypatch.setattr(S.cals, 'records', lambda night: [{'kind': 'night', 'xy_reason': why}])
+        S.at('2026-01-03T05:00:00Z')
+        S.health = ('2026-01-03T02:30:00Z', [3, 41])
+        out = S.tick([E])
+        for _ in range(3):
+            S.run_ready()
+            out = S.tick()
+        told = [l for l in out if l.startswith('ALARM calibrations of 2026-01-03: RuntimeError: records without X-Y phase and leakage tables: ' + why)]
+        assert len(S.lines('choices')) == 1 and bool(told) != counts and starts(out) == counts, out
+        monkeypatch.setattr(S.cals, 'records', lambda night: [{'kind': 'night', 'xy_reason': ''}])
+        out = S.tick()
+        assert len(S.lines('choices')) == (1 if counts else 2) and starts(out) != counts, out

@@ -455,6 +455,16 @@ def test_the_record_s_x_y_and_leakage_tables_replace_the_fixed_one(site):
         NP.check_inputs(plan)
 
 
+@pytest.mark.parametrize('why, on, status', [
+    ('FileNotFoundError: no antenna pattern file at /x.npz', True, 'refused'), ('OSError: [Errno 5]', True, 'refused'),
+    ('ValueError: the curve holds from 2026-11-28 to now', True, 'planned'), ('FileNotFoundError: no file', False, 'planned')])
+def test_a_record_that_lost_the_pair_to_a_fault_refuses_the_hour(site, why, on, status):
+    site.sets('41MHz', 358)
+    site.mp.setattr(NP.engine_settings, 'XY_CURVE_TABLES', on)
+    got = site.plan(subbands=['41MHz'], cal_record=site.record(_set(**dict(NO_PAIR, xy_reason=why))))['41MHz']
+    assert got['status'] == status and (status == 'planned' or f'not made: {why}' in got['reason']), got
+
+
 @pytest.mark.parametrize('on, pair, reason', [(False, True, 'not switched on'), (True, False, 'no curve for this night'),
                                               (False, False, 'no curve for this night'), (True, None, 'the record names none')])
 def test_the_fixed_x_y_table_is_named_as_such(site, on, pair, reason):

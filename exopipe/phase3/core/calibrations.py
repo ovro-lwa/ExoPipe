@@ -21,6 +21,7 @@ which loads of the array's settings need a new run, `table_choice` which bandpas
 State: <driver root>/calibrations.json; per run <driver root>/calibrations/<t0>.json (its job's record), .log and .run.json."""
 import datetime
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -222,16 +223,29 @@ def records(night):
 
 
 def xy_curve():
-    """The option of table_choice with which its records name X-Y phase and leakage tables, too; [] while they are not used."""
-    from exopipe.phase1 import engine_settings as es
-    if es.XY_CURVE_TABLES and not es.XY_CURVE_FILE:
+    """The option of table_choice with which its records name X-Y phase and leakage tables, too; [] while they are not used. Refuses
+    without the two files that they are made from, or with another curve than those of engine_settings.XY_CURVES: table_choice would
+    write records without the tables, and every night's Stokes V would be made with the fixed table."""
+    from exopipe.phase1 import calibration_step, engine_settings as es
+    if not es.XY_CURVE_TABLES:
+        return []
+    if not es.XY_CURVE_FILE:
         raise ValueError('engine_settings.XY_CURVE_TABLES is on without an XY_CURVE_FILE')
-    return ['--xy-curve', es.XY_CURVE_FILE] if es.XY_CURVE_TABLES else []
+    with open(es.XY_CURVE_FILE, 'rb') as f:
+        got = hashlib.sha256(f.read()).hexdigest()
+    if got not in [s for sums in es.XY_CURVES.values() for s in sums]:
+        raise ValueError(f'{es.XY_CURVE_FILE} (sha256 {got}) is none of engine_settings.XY_CURVES')
+    with open(calibration_step.program_env(_front().CAL_CODE, _front().CAL_ROOT)['OVRO_FASTCAL_XY_PATTERN'], 'rb') as f:
+        f.read(1)
+    return ['--xy-curve', es.XY_CURVE_FILE]
 
 
 def choose(ps, st, now):
     """The choice of the nights' tables, where it is due: after the runs by night, which come first in it; if that gives every part of
     the night the table of a run by night, no run by day can change it. Else after all runs of the schedule."""
+    from exopipe.phase1 import engine_settings as es
+    from exopipe.phase1.night_plan import xy_fault
+
     def one(night):
         e, (start, end) = st['nights'][night], bounds(night)
         after = {t for due in e['by_hand'].values() for t in due}
@@ -251,6 +265,9 @@ def choose(ps, st, now):
                            '--write', _front().CAL_RECORDS, *xy_curve())
             for line in said.splitlines():
                 ps.out('  ' + line)
+            lost = sorted({why for why in map(xy_fault, records(night)) if why}) if es.XY_CURVE_TABLES else []
+            if lost:                                 # the choice does not count: it is made again, and the hours wait
+                raise RuntimeError(f'records without X-Y phase and leakage tables: {"; ".join(lost)}')
             if not own <= ended and any(r['kind'] != 'night' for r in records(night)):
                 e['day_too'] = True
                 ps.out('  not final: the runs by day of this night may still give a better table')

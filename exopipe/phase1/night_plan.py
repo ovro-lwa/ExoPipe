@@ -28,7 +28,8 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   refuses the plan when the part has ended before the plan's last set since, or its newest record has nothing for the subband.
   A record of format 2 also names the X-Y phase and the leakage table that belong to its bandpass table, and the curve they were
   made from. They are used only with --xy_from record (engine_settings.XY_CURVE_TABLES; the front end asks for what the hour started
-  with); else, and when the record names none, --xy_table is the X-Y table and there is no leakage table. A pair that is damaged, of
+  with); else, and when the record names none (a night outside the dates of the curve), --xy_table is the X-Y table and there is no
+  leakage table. A record that names none because a file was missing or not read refuses the hour (xy_fault). A pair that is damaged, of
   another curve than those of engine_settings.XY_CURVES, or that the engine would refuse, refuses the subband: it never falls back on
   the fixed table for single subbands, whose Stokes V would not fit that of the others. The plan's xy_calibration says which, and why; night_plan.json has it for
   the hour, and the front end shows a missing pair with the hour's plan, since that night's Stokes V fits no other night's.
@@ -362,6 +363,14 @@ def open_recorded_table(cal, engine):
     return tab
 
 
+def xy_fault(rec):
+    """Why a calibration record has no X-Y phase and leakage tables, when that is a fault (a file that is missing or cannot be read) and
+    not the night's (ValueError: outside the dates of the curve, a table without a verdict); else None."""
+    why = rec.get('xy_reason') or ''
+    error = re.match(r'([A-Za-z_]\w*): ', why)
+    return why if error and error.group(1) != 'ValueError' else None
+
+
 def xy_choice(cal, use_pair):
     """The X-Y phase and leakage tables that a calibration record gives an hour, as {'curve', ...}: with use_pair the record's
     pair when it names one, else the fixed table. Refuses half a pair, one of another bandpass table and one of another curve than
@@ -373,6 +382,8 @@ def xy_choice(cal, use_pair):
         raise SubbandRefusal(f"X-Y phase and leakage table of calibration record {cal['path']}: {why}", step=STEP)
     if use_pair and rec['format'] == 2 and set(XY_KEYS) - set(rec):
         refuse(f'the record has no {sorted(set(XY_KEYS) - set(rec))}')
+    if use_pair and xy_fault(rec):
+        refuse(f'not made: {xy_fault(rec)}')
     if not (use_pair and named):
         return {'curve': engine_settings.FIXED_XY, 'reason': 'not switched on' if named else rec.get('xy_reason') or 'the record names none'}
     if len(named) != len(XY_KEYS):
