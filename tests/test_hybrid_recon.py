@@ -122,6 +122,28 @@ def test_record_content_tests():
     assert only('md5', lambda r: r['product_pbcorr'].update(path=r['product_pbcorr']['path'] + '.gone')) == ['recon_unit']
 
 
+def test_the_weights_are_those_of_the_co_add():
+    """The nights of the installed tapered wideband co-add and their weights, normalized over the members; a night without a table
+    of weights or a member without weight refuses."""
+    from unittest import mock
+    from exopipe.phase3.lib.hybrid import wideband as WB
+    from exopipe.phase3.lib.hybrid.recon import ReconRefusal
+    asked, table = [], {'41MHz': 1.0, '46MHz': 3.0, '50MHz': 0.0}
+
+    def of(members, missing=()):
+        with mock.patch.object(WB, 'installed_master', lambda *a: asked.append(a) or ('/a/co-add.fits', None)), \
+                mock.patch.object(WB.PBA, 'constituent_dates', lambda p: ['2025-01-01', '2025-01-02']), \
+                mock.patch.object(WB.PBA, 'subband_weights', lambda lst, dates: (dict(table), dates, list(missing))):
+            return WB.coadd_weights('18h', 'Green', 'R0', members)
+    assert of(['41MHz', '46MHz']) == ({'41MHz': 0.25, '46MHz': 0.75}, 'co-add.fits') and asked == [('18h', 'Green', 'R0', True)]
+    for members, missing in ((['41MHz', '50MHz'], ()), (['41MHz', '55MHz'], ()), (['41MHz', '46MHz'], ['2025-01-02'])):
+        try:
+            of(members, missing)
+        except ReconRefusal:
+            continue
+        raise AssertionError(f'{members} {missing} was not refused')
+
+
 def test_prior_scale_limits():
     from exopipe.phase3.lib.hybrid.recon import ReconRefusal
     REC.bind()
@@ -148,8 +170,15 @@ def test_prior_scale_limits():
 
 
 def test_wideband_record_tests():
+    from unittest import mock
+    from exopipe.phase3.lib.hybrid import wideband as WB
+    with mock.patch.object(WB, 'coadd_weights', lambda lst, scope, v, members: ({b: 0.2 for b in members}, 'co-add.fits')):
+        _wideband_record_tests()
+
+
+def _wideband_record_tests():
     mem = list(CFG.hybrid.WIDEBAND_MEMBERS['Green'])
-    good = dict(lst='18h', scope='Green', weighting='R075', subbands=[dict(band=b, weight=0.2) for b in mem],
+    good = dict(lst='18h', scope='Green', weighting='R075', weights_of='co-add.fits', subbands=[dict(band=b, weight=0.2) for b in mem],
                 test_wideband_identity=dict(verdict='pass', max_rel_err=1e-8, nan_masks_equal=True, prodname_ok=True),
                 test_compact_sources=dict(n=200, median=1.01), **_products())
     ctx = dict(lst='18h', scope='Green', weighting='R075', members=mem)
@@ -158,6 +187,10 @@ def test_wideband_record_tests():
     bad = json.loads(json.dumps(good))
     bad['subbands'][0]['weight'] = 0.3
     assert [k for k, v in _tests('hybrid_wideband_record', bad, **ctx).items() if not v] == ['wideband_unit']
+    bad = json.loads(json.dumps(good))                             # sum 1, but not the co-add's weights; and those of another co-add
+    bad['subbands'][0]['weight'], bad['subbands'][1]['weight'] = 0.21, 0.19
+    assert [k for k, v in _tests('hybrid_wideband_record', bad, **ctx).items() if not v] == ['wideband_unit']
+    assert [k for k, v in _tests('hybrid_wideband_record', dict(good, weights_of='another.fits'), **ctx).items() if not v] == ['wideband_unit']
     bad = json.loads(json.dumps(good))
     bad['product']['md5'] = '0' * 32
     assert [k for k, v in _tests('hybrid_wideband_record', bad, **ctx).items() if not v] == ['wideband_unit']

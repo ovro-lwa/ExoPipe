@@ -338,15 +338,15 @@ class hybrid_unit(_Section):
 
 class hybrid_full(_Section):
     """Stage `full` (spec 2.6; NL hybrid_full 1404): the Full hybrid from the cell's 15 passed subband hybrids, regridded onto the
-    Taper Full grid, weighted by 1/THERMNOI^2, through G."""
+    Taper Full grid, weighted as the Taper Full co-add weights its subbands (Gregg 2026-12-30), through G."""
     MEMBERS = ('18MHz', '23MHz', '27MHz', '32MHz', '36MHz', '41MHz', '46MHz', '50MHz', '55MHz', '59MHz',
                '64MHz', '69MHz', '73MHz', '78MHz', '82MHz')
     #   NL 947: Full = all 15 subbands; fewer than 15 passed subband hybrids refuses (gate HG11)
     REGRID = 'bilinear'
     #   NL 1409: the subband hybrids sit on three grids and are regridded bilinearly (only scales above ~2 deg are kept)
     PBDIFFUSE_WEIGHTING = 'R0'
-    #   the cell's diffuse PB map PBdiffuse_deep_Full.fits is the same for both weightings (the same subband maps and 1/THERMNOI^2
-    #   weights; 18h checked 2026-11-18: weights equal) but carries its writer's header: only this weighting's unit writes it. R0 =
+    #   the cell's diffuse PB map PBdiffuse_deep_Full.fits is the same for both weightings (the same subband maps and the weights
+    #   of the Full co-add, equal for both weightings: hybrid_full refuses otherwise) but carries its writer's header: only this weighting's unit writes it. R0 =
     #   the archived maps' writer (Run_NOTAPER_HYBRID_20261028 18h Full: BMAJ = the R0 product's; production wrote it from both)
     RULED = {'MEMBERS': 'R-GREGG-20261108-MIN-HYBRID-EVERY-CELL-BOTH-ROBUSTS'}
     PROTECTED_KEYS = ()

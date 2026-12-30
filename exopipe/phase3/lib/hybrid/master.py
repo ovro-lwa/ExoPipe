@@ -28,7 +28,7 @@ from exopipe.phase3.lib.hybrid.common import sky_interior as _sky_interior
 from exopipe.phase3.lib.hybrid.recon import (ReconRefusal, _dump, _level_verdict, beam_image, conv_kernel, installed_master,
                                              lscaveat_cards, smooth, test_compact_sources)
 from exopipe.phase3.lib.hybrid.stack import constituent_span, members_of
-from exopipe.phase3.lib.hybrid.wideband import WCS_KEYS
+from exopipe.phase3.lib.hybrid.wideband import WCS_KEYS, coadd_weights
 from exopipe.phase3.lib.install.steps_common import md5
 from exopipe.phase3.lib.masters import coadd as CFP
 from exopipe.phase3.lib.masters import pb_apply as PBA
@@ -379,7 +379,7 @@ def hybrid_unit(lst, scope, v, run_dir):
 
 
 def _subband_thermnoi(lst, b, v, rpath):
-    """THERMNOI of a subband for the wideband weight 1/THERMNOI^2 (as combine_wideband): the reconstruction's header, else the cell's
+    """THERMNOI of a subband, recorded with its weight (as combine_wideband): the reconstruction's header, else the cell's
     other installed masters (one value per cell)."""
     tn, src = _getheader(rpath).get('THERMNOI'), 'reconstruction (installed NoTaper master)'
     ow = 'R0' if v == 'R075' else 'R075'
@@ -388,7 +388,7 @@ def _subband_thermnoi(lst, b, v, rpath):
             break
         tn = _getheader(installed_master(lst, b, v_, tp_)[0]).get('THERMNOI'); src = f"installed {'Taper' if tp_ else 'NoTaper'} {v_} master of the cell"
     if tn is None or not float(tn) > 0:
-        raise ReconRefusal(f'{lst} {b} {v}: no THERMNOI for the weight - REFUSING')
+        raise ReconRefusal(f'{lst} {b} {v}: no THERMNOI - REFUSING')
     return float(tn), src
 
 
@@ -397,8 +397,8 @@ def hybrid_full(lst, v, run_dir):
     for both R0 and R-0.75"). The 15 subbands sit on three grids (Red 1508 px at 0.0767 deg, Green 2358 at 0.049, Blue / Full 3122 at 0.037),
     so the reconstructions cannot be combined on one grid as Red / Green / Blue are. Full hybrid = the installed Taper Full master (striation-
     restored where ruled) + G (x) (sum_s w_s regrid(H_s) - Taper Full): H_s = the cell's 15 passed subband hybrids (each = its Taper master +
-    G (x) (its reconstruction - Taper)), regridded bilinearly onto the Taper Full grid; w_s = 1/THERMNOI^2 normalized (the Red / Green / Blue
-    weights); G keeps only scales above ~2 deg (1 below 30 wavelengths, cosine to 0 at 60), where the bilinear regridding of the smooth sky is
+    G (x) (its reconstruction - Taper)), regridded bilinearly onto the Taper Full grid; w_s = the subband weights of the Taper
+    Full co-add (wideband.coadd_weights; Gregg 2026-12-30 "Approved"); G keeps only scales above ~2 deg (1 below 30 wavelengths, cosine to 0 at 60), where the bilinear regridding of the smooth sky is
     far below the noise - its errors at compact scales are filtered out. Beam-corrected sibling = Taper part / full PB + added large scales /
     the w_s mean of the subbands' diffuse PB maps (regridded). No CLEAN residual product (subbands on three grids; recorded). Caveats as Blue:
     the large-scale level = the subbands' (ratio of the weighted 4-deg model and prior means where every subband record keeps them, else the
@@ -408,6 +408,9 @@ def hybrid_full(lst, v, run_dir):
     from reproject import reproject_interp
     scope = 'Full'; wd = f'{run_dir}/{lst}_{scope}'; os.makedirs(wd, exist_ok=True)
     tpath, tppath, smodel = taper_base(lst, scope, v); T = rd(tpath); th = _getheader(tpath); tw = WCS(th).celestial; cd = abs(float(th['CDELT1']))
+    weights, coadd = coadd_weights(lst, scope, v, WIDEBANDS[scope])
+    if coadd_weights(lst, scope, 'R0' if v == 'R075' else 'R075', WIDEBANDS[scope])[0] != weights:       # one diffuse map for both (below)
+        raise ReconRefusal(f'{lst} {scope}: the co-adds of the two weightings give their subbands different weights - REFUSING')
     subs = []
     for b in WIDEBANDS[scope]:
         hj = f'{run_dir}/{lst}_{b}/{v}_hybrid.json'
@@ -417,9 +420,9 @@ def hybrid_full(lst, v, run_dir):
         hh = _getheader(sh['product']['path']); sw = WCS(hh).celestial; tn, tsrc = _subband_thermnoi(lst, b, v, rr['product']['path'])
         Hs = reproject_interp((rd(sh['product']['path']), sw), tw, shape_out=T.shape, order='bilinear')[0]
         Pd = reproject_interp((diffuse_pb_map(run_dir, lst, b)[0], sw), tw, shape_out=T.shape, order='bilinear')[0]
-        subs.append(dict(band=b, H=Hs, pbd=Pd, w=1.0 / tn ** 2, thermnoi=tn, thermnoi_source=tsrc, name=sh['product']['prodname'],
+        subs.append(dict(band=b, H=Hs, pbd=Pd, w=weights[b], thermnoi=tn, thermnoi_source=tsrc, name=sh['product']['prodname'],
                          level=rr.get('test_large_scale_level') or {}, admitted=bool(rr.get('stack_admission')), prior=rr.get('prior')))
-    W = np.array([s['w'] for s in subs]); Wn = W / W.sum()
+    Wn = np.array([s['w'] for s in subs])
     A = sum(wn * s['H'] for wn, s in zip(Wn, subs)); ok = np.isfinite(A) & np.isfinite(T)
     F = lowpass(np.where(ok, A - T, 0.0), cd); F[~ok] = np.nan; H = T + F
     keys = [f'{lo:+d}..{hi:+d}' for lo, hi in DEC_BANDS]
@@ -468,7 +471,7 @@ def hybrid_full(lst, v, run_dir):
     rec = dict(lst=lst, scope=scope, weighting=v, taper_master=tpath, striation_model=smodel, reconstruction=None,
                subband_hybrids=[dict(band=s['band'], product=s['name'], weight=float(wn), thermnoi=s['thermnoi'], thermnoi_source=s['thermnoi_source'])
                                 for wn, s in zip(Wn, subs)],
-               method='Taper Full + G (x) (sum_s w_s regrid(subband hybrid) - Taper Full); bilinear regrid onto the Taper Full grid; w_s = 1/THERMNOI^2',
+               method='Taper Full + G (x) (sum_s w_s regrid(subband hybrid) - Taper Full); bilinear regrid onto the Taper Full grid; w_s = the subband weights of ' + coadd,
                span=span, filter_wavelengths=[HYB_U_IN, HYB_U_OUT], stacks_admitted_at_hybrid_scales=adm_b,
                raw_night_caveat=raw)
     rec['test_hybrid'] = test_hybrid(path, A, T, F, ok, th, lst, scope, rd(nt))
@@ -558,13 +561,13 @@ def write_diffuse_pb(run_dir, lst, scope, v):
 def diffuse_pb_map(run_dir, lst, scope, v='R075'):
     """The cell's diffuse primary beam (model x residual, no bandwidth-smearing term; identical for both weightings) as used by the
     split correction: a subband's Robust -0.75 PB map / its smearing term; Red / Green / Blue the weighted mean of the subbands' maps
-    with the combination's weights (1/THERMNOI^2, the same for both weightings) - read from weighting v's combination record (Blue:
+    with the combination's weights (those of its co-add) - read from weighting v's combination record (Blue:
     a weighting's combination can be missing where a subband's stack of that weighting refused, 2026-10-31)."""
     if scope in WIDEBANDS:
         r = _json(f'{run_dir}/{lst}_{scope}/{v}_lsrecon_wb.json')
         PBA.same_beam([_getheader(f"{run_dir}/{lst}_{s['band']}/inputs/PB_deep_R075_{s['band']}.fits") for s in r['subbands']],
                       f'{lst} {scope} diffuse beam')
-        return sum(s['weight'] * diffuse_pb_map(run_dir, lst, s['band'])[0] for s in r['subbands']), f'ivw mean of {r["subbands"][0]["band"]}-{r["subbands"][-1]["band"]}'
+        return sum(s['weight'] * diffuse_pb_map(run_dir, lst, s['band'])[0] for s in r['subbands']), f'weighted mean of {r["subbands"][0]["band"]}-{r["subbands"][-1]["band"]}'
     pbf = f'{run_dir}/{lst}_{scope}/inputs/PB_deep_R075_{scope}.fits'; ph = _getheader(pbf); pb = rd(pbf)
     ch = PBA.smearing_in_map(ph, pb.shape, scope)
     return pb / ch, os.path.basename(pbf) + ' / bandwidth-smearing term'
