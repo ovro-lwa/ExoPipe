@@ -100,6 +100,7 @@ class Front(Scenario):
         pa = dict(PHASE1_TEST_ROOT=self.p1, PHASE2_TEST_ROOT=self.p2, RAW_ROOT=self.raw)
         pa.update(self.paths)
         lines = [f'front.{k} = {v!r}' for k, v in fr.items()] + [f'paths.{k} = {v!r}' for k, v in pa.items()]
+        lines.append('driver.NEW_COADDS_READY = None')                  # no wait for new co-adds: tests/test_drive_new_coadds.py
         with open(self.cfg, 'a') as f:
             f.write('\n'.join(lines) + '\n')
         CFG.apply_override_file(self.cfg)

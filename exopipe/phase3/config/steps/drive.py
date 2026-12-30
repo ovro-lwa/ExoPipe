@@ -12,7 +12,7 @@ class driver(_Section):
     (runner.CHAINS[CHAIN]) as Slurm jobs linked by afterok, reads progress from the runner's chain record of the hour (the
     stage records), resubmits a stage that ended without done, no-input or refused, books disk space before a chain is
     submitted, and submits the periodic jobs."""
-    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED', 'PARTITIONS', 'CUBES_LIST')
+    NULLABLE_KEYS = ('ROOT', 'FIRST_NIGHT', 'NODE_POOL', 'STEP_RESOURCES_MEASURED', 'PARTITIONS', 'CUBES_LIST', 'NEW_COADDS_READY')
     # Driver state: hours/<epoch>.json (one per hour in flight or waiting; it holds the hour's Slurm submissions and its
     # space booking), finished/<epoch>.json, periodic.json, requests/ (drive add / retry), LOCK (one driver at a time).
     # None = <runner.JOBS_ROOT>/_driver, beside the runner's job records (the runner lists only jobs, never '_' entries).
@@ -67,6 +67,10 @@ class driver(_Section):
     CUBES_LIST = None
     CUBES_ALARM_H = 24.0         # h after the hour was asked for: one ALARM line
     CUBES_WAIT_H = 72.0          # h after it: the chain goes on, and its 10-minute steps refuse an hour without cubes
+    # The hours made by v2's Phase 1 stop after Phase 2 until their LST has new co-adds, made from 10 to 20 of them (Gregg 2026-12-30;
+    # core/new_coadds.py). The folder with one file <LST>.json per LST whose new co-adds are installed; while a file is missing, the
+    # hours of its LST wait. None: no hour waits (a trial that is to run the chain).
+    NEW_COADDS_READY = '/lustre/gh/main/phase3/new_coadds_ready'
     # Slurm resources of a stage job by the chain step's name (its first word: search, frames, ...); 'default' for the rest.
     # Every job gives --time and --mem (DefaultTime unset, DefMemPerNode UNLIMITED). Not measured: plan step 2 reads each
     # stage's peak memory and time from sacct, which the driver records per submission. The time holds the longest step of 28 hours

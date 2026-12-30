@@ -489,7 +489,8 @@ def test_the_refused_subbands_of_a_finished_new_hour_run_again():
         out = S.tick() + S.through(12)
         said = [l for l in out if l.startswith('ALARM')]
         assert len(said) == 1 and said[0].startswith(f'ALARM new hour {E} goes on without 1 of its 3 subbands; `drive retry`'), said
-        assert f'(until {at(GONE)}): 23MHz: ' in said[0] and 'antenna lookup failed' in said[0], said
+        assert "now, if the hour waits for its LST's new co-adds" in said[0], said
+        assert f'(until {at(GONE)}): now, ' in said[0] and ' finished: 23MHz: ' in said[0] and 'antenna lookup failed' in said[0], said
         h = S.hour(E)
         assert (h['state'], h['outcome']) == ('finished', 'done') and len(S.calls('p1.23MHz')) == 1
         before = json.dumps(h), len(S.jobs())
