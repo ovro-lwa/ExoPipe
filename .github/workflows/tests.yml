@@ -405,3 +405,5 @@ jobs:
         run: python tests/test_peelqa.py
       - name: a new night on the pages of the one-hour tier (forced, pages and serve of the per-hour chain after its catalog) - a made-up run of two hours with the real grouping, builds, links, page plans, seal, switch and removals gate; the night's detections in the served tables and panels, earlier rows and pages unchanged, a label follows its source under a new name, a second run changes nothing, two nights in either order, two items at once, an excluded night leaves, a kill in each step, and refusals in words before the all-nights pass
         run: python tests/test_deep_added_nights.py
+      - name: outside programs - a program that is not in the repository is refused before it starts, and the unit that ran it at its end, when it is not the version that config/outside_code_pins.json names
+        run: python tests/test_outside_code.py

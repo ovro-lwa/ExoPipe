@@ -163,6 +163,8 @@ def run(target, args=(), python='default', module=False, env=None, cwd=None, log
     if not module and target != '-c':
         from exopipe.phase3.core.record import inplace_script
         inplace_script(copy_of or target, cwd=cwd)   # the script's hash at launch, in this process's fingerprint
+        from exopipe.phase3.core import outside_code
+        outside_code.refuse_changed(copy_of or (os.path.join(cwd, target) if cwd else target))   # pinned to the reviewed version
     clear = tuple(getattr(cfg.runner, 'CHILD_ENV_CLEAR_PREFIXES', ('P3_',)))
     child = {k: v for k, v in os.environ.items() if not k.startswith(clear)}
     child.update({k: str(v) for k, v in (env or {}).items()})
