@@ -3,10 +3,11 @@ writes it into every plan file, and by the engine step. Design: STEP5B_GPU_PHASE
 2026-12-27. The commits stay None until Gregg signs the peel and the imaging off; no plan for the real engine is written before.
 """
 # The engine's pinned versions: full git commits of the gsi and TTCalX repositories.
-# TTCalX: the imager is the one that Gregg signed off on 2026-12-29 (aeca537, with his option that leaves antennas out of Stokes V).
+# TTCalX: the imager that Gregg signed off (aeca537, 2026-12-29; its corrected large-scale step afb6866 and the option that leaves
+# out the closest antenna pairs, 2026-12-30). Its options for weights by count and for exactly repeatable gridding stay off.
 # The commit also carries peel code that he has not signed off: the final one is a merge with the signed-off peel and calibration.
 GSI_COMMIT = None
-TTCALX_COMMIT = '0f569efca738335b6ef8c0686b352f5a44e88544'
+TTCALX_COMMIT = '593db367c158b27d21fd9944f578f478d319ac5b'
 
 # The instant a measurement set's visibilities are taken to belong to, 'start' or 'middle' of each integration: one switch for
 # all programs, made at the signed-off versions (Gregg 2026-12-26). A calibration table made with the other one is refused.
@@ -51,9 +52,9 @@ SKY_MAPS = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'
 SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
 # {subband: meters}: antenna pairs closer than this stay out of the recipe's untapered and diffuse Stokes I images (weight 0): each of
 # them carries a constant signal of its own that is not the sky, and above 55 MHz they alone measure the largest scales. A subband
-# that is not named uses every pair. Proposed 2026-12-30: 7 m from 46 MHz up, none below. Tapered images and Stokes V always have all
-# pairs. Needs an imager with --recipe-min-baseline, and Gregg's go.
-RECIPE_MIN_BASELINE_M = {}
+# that is not named uses every pair. Tapered images and Stokes V always have all pairs.
+# Ruling R-GREGG-20261230-SEVEN-METER-PAIR-LIMIT-46-TO-82-MHZ-APPROVED.
+RECIPE_MIN_BASELINE_M = {'46MHz': 7, '50MHz': 7, '55MHz': 7, '59MHz': 7, '64MHz': 7, '69MHz': 7, '73MHz': 7, '78MHz': 7, '82MHz': 7}
 
 # The X-Y phase and leakage tables that a calibration record of format 2 names (one pair per bandpass table, from a measured
 # curve). True only when the pinned engine applies cal.leakage and Gregg has signed off the calibration; until then every plan
