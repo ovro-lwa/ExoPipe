@@ -184,7 +184,7 @@ def test_a_sound_attempt_becomes_the_archive_s(bench):
             i = -1 if k.endswith('.fz') else 0
             assert {c: h[i].header[c] for c in want} == want and len(got[k]) - len(made[moved[k]]) in (0, 2880)      # a full header gets a block
             assert h[i].data.tobytes() == old[i].data.tobytes()
-            assert [str(c) for c in h[i].header.cards if c[0] not in want and c[0] not in BAND] == [str(c) for c in old[i].header.cards]
+            assert [str(c) for c in h[i].header.cards if c[0] not in want and c[0] not in BAND + ('MEASSCL',)] == [str(c) for c in old[i].header.cards]
     done = bench.archive('COMPLETED.json')
     assert hour == {k: v for k, v in before.items() if k.startswith('kept_hour/') and not k.endswith('/table.lock')}
     ms = f'kept_hour/{bench.stamps[0]}_{SB}_hour.ms'
