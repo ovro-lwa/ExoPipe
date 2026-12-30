@@ -1751,7 +1751,7 @@ def retry_hour(ps, hours, epoch, code=None, bp_table=None):
             _write_item(h['job'], epoch, old)
         if h.get('job'):
             h.setdefault('jobs_previous', []).append(h['job'])
-        h.update(job=None, node=None, counted={})
+        h.update(job=None, node=None, counted={}, phase2_report=None)
         for x in h.get('submissions') or []:
             if x.get('kind') != 'front':
                 x['superseded'] = True
@@ -1909,7 +1909,7 @@ def periodic(ps):
 
 def tick(ps, explicit=(), explicit_tier='backlog'):
     """One pass (module docstring). Returns the pass (its actions)."""
-    from exopipe.phase3.core import calibrations, cubes, new_hours
+    from exopipe.phase3.core import calibrations, cubes, new_coadds, new_hours
     hours = load_hours()
     lost = unreadable(hours)
     for epoch in lost:
@@ -1935,6 +1935,7 @@ def tick(ps, explicit=(), explicit_tier='backlog'):
     new_hours.watch(ps, hours)
     cubes.ask(ps, hours)                           # after front.done of this pass, before a chain starts or goes on
     submit_waiting(ps, hours)
+    new_coadds.report(ps, hours)
     periodic(ps)
     calibrations.remember(ps)
     _save(ps, hours, applied)

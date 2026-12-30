@@ -5,7 +5,9 @@ nothing is asked for, and the 10-minute stack step refuses an hour without cubes
 ASKING (ask, each pass). An hour whose front end is done (or which entered with its Phase 2 run) and which has no cubes yet gets
 one line "<LST> <date>" at the end of driver.CUBES_LIST, the hours of one pass in the order of their time. Every worker of the
 fleet takes the first line without a claim there before it goes on with its own list. The fleet reads the production archive of
-Phase 1: an hour that reads other roots (front.chain_forward) is neither asked for nor waits.
+Phase 1: an hour that reads other roots (front.chain_forward) is neither asked for nor waits. An hour that waits for its LST's new
+co-adds (core/new_coadds.py) is asked for in the pass that finds them: the fleet aligns every 10-second image to the co-add and takes
+the flux scale from its catalog, so cubes made before would have to be made again.
 
 WAITING (hold). The chain is submitted up to the first step that reads the cubes (cube_step). When the steps before it have ended
 and the cubes are not there, the hour goes back to 'waiting': it keeps its node, where its scratch is, and holds no booking, no
@@ -14,7 +16,8 @@ md5 test of the copies. A repair of the cubes adds lines after its "COMPLETE" (4
 subbands can run again meanwhile: `drive retry` of an hour that waits here sends them through the front end, and a new chain
 follows (driver.retry_hour).
 
-WITHOUT CUBES. driver.CUBES_ALARM_H after the first pass that wanted them, an ALARM line names the hour, once. driver.CUBES_WAIT_H
+WITHOUT CUBES. driver.CUBES_ALARM_H after the first pass that wanted them, an ALARM line names the hour, once (one line for all the
+hours that a pass finds late: the hours of an LST are asked for together when its new co-adds are there). driver.CUBES_WAIT_H
 after that pass the chain goes on, whether the list could be written or not: its stack step refuses, the hour ends 'refused', and
 `drive retry` runs the steps that are left when the cubes are there."""
 import os
@@ -62,9 +65,10 @@ def _concerned(h):
 
 def ask(ps, hours):
     """Module docstring: ASKING, and the ALARM line of an hour whose cubes are late."""
+    from exopipe.phase3.core import new_coadds
     drv, cfg = _drv(), _drv()._cfg().driver
-    new = []
-    for h in sorted((h for h in hours.values() if _concerned(h)), key=lambda h: drv.hour_utc_range(h['epoch'])[0]):
+    new, late = [], []
+    for h in sorted((h for h in hours.values() if _concerned(h) and not new_coadds.still(ps, h)), key=lambda h: drv.hour_utc_range(h['epoch'])[0]):
         c = h.get('cubes') or {}
         if complete(h['epoch']):
             continue
@@ -73,9 +77,11 @@ def ask(ps, hours):
         if c and not c.get('late') and _hours_since(c['since']) >= cfg.CUBES_ALARM_H and not ps.dry:
             c['late'] = drv._now()
             ps.changed.add(h['epoch'])
-            ps.out(f'ALARM {h["epoch"]}: no 10-second cubes {cfg.CUBES_ALARM_H:g} h after they were wanted (in {cfg.CUBES_LIST}: '
-                   f'{c.get("asked") or "not written"}); its 10-minute steps wait for them until {cfg.CUBES_WAIT_H:g} h, then they '
-                   f'refuse the hour')
+            late.append(h)
+    if late:
+        asked = ', '.join(sorted({h['cubes'].get('asked') or 'not written' for h in late}))
+        ps.out(f'ALARM {", ".join(h["epoch"] for h in late)}: no 10-second cubes {cfg.CUBES_ALARM_H:g} h after they were wanted (in '
+               f'{cfg.CUBES_LIST}: {asked}); the 10-minute steps wait for them until {cfg.CUBES_WAIT_H:g} h, then they refuse the hour')
     if not new:
         return
     lines = [h['epoch'].replace('_', ' ') for h in new]

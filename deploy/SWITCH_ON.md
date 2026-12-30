@@ -64,14 +64,18 @@ wait and of which nights. It goes on when `driver.NEW_COADDS_READY` (`/lustre/gh
 the installation of the co-adds writes last. The file names every cell of the LST, with its co-add or with the reason why it has none
 (`exopipe/phase3/core/new_coadds.py` has the form); a file that leaves one out, and a missing folder, give an ALARM line, and the hours
 go on waiting. Make the folder before the switch. A trial that is to run the chain on the
-installed co-adds sets `driver.NEW_COADDS_READY = None`. The hour's email comes at the end of Phase 3, so later, too.
+installed co-adds sets `driver.NEW_COADDS_READY = None`.
+
+The hour's email comes at the end of Phase 3, so weeks later for such an hour. When its wait begins, two small jobs make its Phase 2 report
+(`exopipe3 notify --before-phase3`). It is written to `<notify.OUT_ROOT>/notify/` and sent only when `notify.SEND_BEFORE_PHASE3` is True.
 
 ## What an hour then does not get
 
 The 10-minute steps need the hour's 10-second cubes, which the Snapshot fleet makes outside v2, about 5.5 h after it has taken the hour.
-With `driver.CUBES_LIST` the driver asks the fleet for them once Phase 2 is done, runs the steps before them (the one-hour search,
+With `driver.CUBES_LIST` the driver asks the fleet for them once Phase 2 is done and the LST has its new co-adds (the cubes are aligned to
+them), runs the steps before them (the one-hour search,
 photometry, catalog and forced photometry), and goes on when the cubes are there (`exopipe/phase3/core/cubes.py`). The one-hour pages, the
-serve steps and the archive push come after the 10-minute steps in the chain, so they wait, too. An alarm comes after 24 h; after 72 h the
+serve steps and the archive push come after the 10-minute steps in the chain, so they wait, too. An alarm comes after 24 h; after 30 days the
 10-minute steps refuse the hour, and `drive retry` runs what is left later. Without that line they refuse every new hour, and they refuse an
 hour of the trial, whose folders the fleet does not read. Subbands that `drive retry` adds to an hour after its cubes were made stay without
 10-minute images: the fleet makes them once per hour.

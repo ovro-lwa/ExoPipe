@@ -16,6 +16,10 @@ class notify(_Section):
     # "I want an email for every hour. 211 emails is not a problem". The recipients are Phase 2's list.
     # --set notify.SEND=False writes the email (<out>/notify/<item>.eml, .html) instead of sending it.
     SEND = True
+    # The Phase 2 report of an hour that waits for the new co-adds of its LST (`notify --before-phase3`, core/new_coadds.py; the ruling of
+    # 2026-12-30 lets such an hour wait for weeks, and its one email comes at the end of Phase 3). False: it is written to
+    # <out>/notify/<item>_before_phase3.eml and .html and nothing is sent, until Gregg has said that he wants this second email.
+    SEND_BEFORE_PHASE3 = False
     # HELD until every step is allowed: Gregg 2026-12-17, after reading the chain section of an hour's email (17 of 25
     # steps not yet allowed to write production): "there's no point sending the emails until all of these steps are
     # ready". While a writer step of the per-hour chain may not write production in the code the email runs in

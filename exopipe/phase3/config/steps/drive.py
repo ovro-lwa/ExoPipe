@@ -63,10 +63,12 @@ class driver(_Section):
     # The 10-second cubes of new hours, made by the Snapshot fleet (core/cubes.py). CUBES_LIST: the file from which the fleet takes them
     # first, one line "<LST> <date>" each (/lustre/gh/main/exopipe_ops/snapshot_batch/new_hours_v2.txt); None = the driver asks for none and
     # no hour waits. The fleet needed 5.5 h for LST 05h of 2026-11-07 (one GPU, from its claim to the manifest), and its three nodes do
-    # about 18 hours of data per day. So a night of 11 hours takes it up to 15 h, and the wait allows for four such nights at once.
+    # 13 to 15 hours of data per day (2026-12-28 and 29). So a night of 11 hours takes it most of a day. The wait allows for the 10 to 20
+    # hours of every LST that go on together when its new co-adds are there (NEW_COADDS_READY): 11 LSTs are 110 to 220 hours, beside the
+    # new nights. An hour that waits holds no booking, no place and no license.
     CUBES_LIST = None
     CUBES_ALARM_H = 24.0         # h after the hour was asked for: one ALARM line
-    CUBES_WAIT_H = 72.0          # h after it: the chain goes on, and its 10-minute steps refuse an hour without cubes
+    CUBES_WAIT_H = 720.0         # h after it: the chain goes on, and its 10-minute steps refuse an hour without cubes
     # The hours made by v2's Phase 1 stop after Phase 2 until their LST has new co-adds, made from 10 to 20 of them (Gregg 2026-12-30;
     # core/new_coadds.py). The folder with one file <LST>.json per LST whose new co-adds are installed; while a file is missing, the
     # hours of its LST wait. None: no hour waits (a trial that is to run the chain).
