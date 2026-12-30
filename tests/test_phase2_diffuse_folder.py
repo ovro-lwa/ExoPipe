@@ -88,7 +88,7 @@ def _write(path, level, seed, start, sb):
                  ('CDELT3', cfg.SUBBAND_FREQ_HZ[sb]['bw']),
                  ('CUNIT1', 'deg'), ('CUNIT2', 'deg'), ('CUNIT3', 'Hz'),
                  ('BUNIT', 'JY/BEAM'), ('BMAJ', 5.0), ('BMIN', 4.0), ('BPA', 10.0), ('EQUINOX', 2000.0),
-                 ('DATE-OBS', start.isot), *_data_cards(sb, path)):
+                 ('DATE-OBS', start.isot), ('LSUSED', True), *_data_cards(sb, path)):
         h[k] = v
     os.makedirs(os.path.dirname(path), exist_ok=True)
     noise = np.random.default_rng(seed).normal(0, 0.01, (1, N, N))
@@ -235,7 +235,8 @@ def test_names_times_beam_warp_and_noise(nights):
 
 
 def test_the_frequencies_with_data_stay_with_their_image(nights):
-    """Beam-corrected, dewarped and resampled copies have the cards of Phase 1's image; a stack of several subbands has none"""
+    """Beam-corrected, dewarped and resampled copies have the cards of Phase 1's image, that of its large-scale step too; a stack of
+    several subbands has none"""
     w, seen = nights['with'], collections.Counter()
     phase1 = os.path.join(w.split('/phase2/')[0], 'phase1')
     for sb in SUBBANDS:
@@ -244,11 +245,11 @@ def test_the_frequencies_with_data_stay_with_their_image(nights):
             h = fits.getheader(path)
             source = cards[tuple(h[k] for k in xy_curve.BAND_CARDS)]
             assert os.path.dirname(os.path.relpath(source, phase1)) == os.path.dirname(os.path.relpath(path, w)), path
-            assert abs((Time(h['DATE-OBS']) - Time(fits.getheader(source)['DATE-OBS'])).sec) < 1, path
+            assert abs((Time(h['DATE-OBS']) - Time(fits.getheader(source)['DATE-OBS'])).sec) < 1 and h['LSUSED'] is True, path
             seen[path.split('/')[-2], path.endswith('_dewarped.fits')] += 1
     assert seen == {(k, d): n * 2 * len(SUBBANDS) for k, n in (('deep', 5), ('10min', 12), ('diffuse', 3)) for d in (True, False)}
     stacks = [p for band in ('Red', 'Green', 'Blue', 'Full') for p in glob.glob(f'{w}/{band}/**/*.fits', recursive=True)]
-    assert len(stacks) > 30 and not [p for p in stacks if set(xy_curve.BAND_CARDS) & set(fits.getheader(p))]
+    assert len(stacks) > 30 and not [p for p in stacks if {'LSUSED', *xy_curve.BAND_CARDS} & set(fits.getheader(p))]
 
 
 def test_wideband_and_full_stacks(nights):
