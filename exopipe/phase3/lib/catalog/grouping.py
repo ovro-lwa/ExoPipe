@@ -93,7 +93,8 @@ in the names of this module, a multiples-level group holds one
 window-source per window, so a source whose bands of ONE window came apart in stage A (probability below P_IDENTITY) stays apart.
 With the step, for the (tier, Stokes) pairs the key lists, the approved multiples level runs to its end first; then the same merge
 test (P_MULTIPLES, U_CAP) runs on its groups again, and two groups that hold one window may join too, unless they hold two
-detections of one image (window and band) more than half a beam apart - stage A's own limit (_SameWindow). It only joins whole
+detections of one image (window and band) more than half a beam apart - stage A's own limit (_SameWindow). Two groups that share
+no window join in this step as well, once a join of the step has grown one of them and they pass the test then. It only joins whole
 groups of the approved level. Identities never change. Incremental: the state keeps the approved-level groups beside the final ones
 (GroupingState.approved), so the approved level of an appended night is exactly what it is without the step; an earlier final group
 is joined again first, and a further join needs a new unit (INCREMENTAL_RULE). Measured: grouping_20261026/same_window_rule_20261225.*
@@ -1764,14 +1765,17 @@ def group_catalog(det, tier, stokes, state=None, run_label='', mode=None, P=None
         raise GroupingRefused(f"grouping: a partition is given and the mode is {mode!r}: only 'audit' takes one - REFUSING")
     step, last = same_window_after(tier, stokes), last_step_beams(tier, stokes)
     beams = lambda x: 'without the last step' if x is None else f'with the last step at {x:g} beam(s)'
+    # what makes the state anew: for the one-hour tier no production command runs the mode 'regroup'
+    anew = ("make the state anew with the all-nights pass (production key catalog:deep:rejudge)" if tier == 'deep' else
+            "run mode 'regroup' first")
     for what, x in (('the state', old if mode == 'incremental' and old.assign else None), ('the partition given', partition)):
         if x is not None and (x.tier, x.stokes) == (tier, stokes) and (x.approved is not None) != step:
             raise GroupingRefused(f"grouping: {what} was made {'without' if step else 'with'} the same-window step, and config "
                                   f"catalog_grouping.SAME_WINDOW_AFTER {'has' if step else 'does not have'} ({tier!r}, {stokes!r}): "
-                                  f"run mode 'regroup' first - REFUSING")
+                                  f"{anew} - REFUSING")
         if x is not None and (x.tier, x.stokes) == (tier, stokes) and x.last_beams != last:
             raise GroupingRefused(f"grouping: {what} was made {beams(x.last_beams)}, and config catalog_grouping.SAME_WINDOW_LAST_BEAMS "
-                                  f"runs it {beams(last)}: run mode 'regroup' first - REFUSING")
+                                  f"runs it {beams(last)}: {anew} - REFUSING")
     if mode == 'batch' and old.ids:
         raise GroupingRefused('grouping: a batch run would re-issue every ID although the state holds IDs - use mode '
                               "'incremental' or 'regroup' (IDs are never reused) - REFUSING")
