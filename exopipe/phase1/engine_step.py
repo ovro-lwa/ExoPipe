@@ -285,12 +285,15 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
         json.dump(plan, f, indent=1)
 
 
-def engine_env(out):
-    """The engine's environment: safe copies, this process's own cores, and Lustre writes in the attempt's folder only."""
+def engine_env(out, *checkouts):
+    """The engine's environment: safe copies, this process's own cores, Lustre writes in the attempt's folder only, and git's answers
+    about the engine's checkouts, which another user may own (git refuses such a folder; the engine would write no commit)."""
     env = {k: v for k, v in os.environ.items() if k != 'PYTHONHOME'}
     env.update(PYTHONPATH=SAFE_COPIES, NUMPY_MADVISE_HUGEPAGE='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
                CASARCFILES=engine_settings.CASARCFILES, GSI_ALLOWED_LUSTRE_WRITE_ROOT=out, GSI_NICE='10',
-               GSI_TASKSET_CPUS=','.join(map(str, sorted(os.sched_getaffinity(0)))))
+               GSI_TASKSET_CPUS=','.join(map(str, sorted(os.sched_getaffinity(0)))), GIT_CONFIG_COUNT=str(len(checkouts)))
+    for i, path in enumerate(checkouts):
+        env.update({f'GIT_CONFIG_KEY_{i}': 'safe.directory', f'GIT_CONFIG_VALUE_{i}': path})
     return env
 
 
@@ -611,8 +614,8 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
                 cmd = command + [str(index), config, subband.replace('MHz', ''), '0', manifest]
                 record.update(gpu=index, command=cmd, started_utc=_now())
                 logger.info(f'{subband}: engine started on GPU {index}: {" ".join(cmd)}')
-                record['exit_status'] = run_engine(cmd, engine_env(out), os.path.join(out, 'engine.log'), engine_settings.TIMEOUT_S,
-                                                   loaded)
+                record['exit_status'] = run_engine(cmd, engine_env(out, *filter(None, (gsi, ttcalx))), os.path.join(out, 'engine.log'),
+                                                   engine_settings.TIMEOUT_S, loaded, cwd=work)    # CASA writes a log where it is started
                 record['ended_utc'] = _now()
             if record['exit_status']:
                 raise AttemptFailed(f"the engine ended with status {record['exit_status']} (log {out}/engine.log)")
@@ -632,13 +635,13 @@ def run_attempt(night, subband, out_root, work_root, attempt, gsi=None, ttcalx=N
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--night', required=True, help='night_plan.json of the LST hour')
+    ap.add_argument('--night', required=True, type=os.path.abspath, help='night_plan.json of the LST hour')
     ap.add_argument('--subband', required=True)
-    ap.add_argument('--out', required=True, help='the Phase 1 root')
-    ap.add_argument('--work_root', required=True, help='a folder on the node\'s own disk')
-    ap.add_argument('--gsi')
-    ap.add_argument('--ttcalx')
-    ap.add_argument('--standin_source')
+    ap.add_argument('--out', required=True, type=os.path.abspath, help='the Phase 1 root')
+    ap.add_argument('--work_root', required=True, type=os.path.abspath, help='a folder on the node\'s own disk')
+    ap.add_argument('--gsi', type=os.path.abspath)
+    ap.add_argument('--ttcalx', type=os.path.abspath)
+    ap.add_argument('--standin_source', type=os.path.abspath)
     ap.add_argument('--gpu_wait_s', type=float, default=0.0)
     ap.add_argument('--gate', action='store_true', help='let the engine gate judge the attempt when the engine has ended')
     a = ap.parse_args(argv)

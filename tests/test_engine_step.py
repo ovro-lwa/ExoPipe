@@ -713,6 +713,9 @@ def test_the_real_engine_s_command_and_checkouts(bench, monkeypatch, tmp_path):
     env = dict(x.split('=', 1) for x in lines[1:] if '=' in x)
     assert env['GSI_ALLOWED_LUSTRE_WRITE_ROOT'] == out and env['GSI_TASKSET_CPUS'] == ','.join(map(str, sorted(os.sched_getaffinity(0))))
     assert env['PYTHONPATH'] == os.path.join(EN.HERE, 'engine_sitecustomize') and env['CUDA_DEVICE_ORDER'] == 'PCI_BUS_ID'
+    assert [env[f'GIT_CONFIG_{k}'] for k in ('COUNT', 'KEY_0', 'VALUE_0', 'KEY_1', 'VALUE_1')] == [            # another user may own them
+        '2', 'safe.directory', repos['gsi'], 'safe.directory', repos['ttcalx']]
+    assert os.path.dirname(env['PWD']) == bench.work and not os.path.exists(env['PWD'])          # CASA's log goes with the working files
     conf = yaml.safe_load(open(f'{out}/config/pipeline.yaml'))
     assert conf['env']['ttcalx'] == repos['ttcalx'] and conf['hour_imaging']['env']['PYTHONPATH'].split(':') == [
         env['PYTHONPATH'], repos['ttcalx'] + '/python/ttcalx_imager/src']            # the safe copies and the pinned imager
