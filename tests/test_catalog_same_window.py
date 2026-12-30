@@ -6,7 +6,8 @@ On a synthetic sky (no data needed; both tiers): with the key off nothing of the
 state; with it on the approved level under it is exactly the one of key off, no approved group is broken, no group gains two
 detections of one image more than half a beam apart, the result does not depend on the order of the input; a night appended to a
 state keeps every earlier group whole, changes no group it does not touch and leaves the approved level exactly as without the
-step; its difference from the all-nights run is counted; a state made with the other setting refuses and names 'regroup'; a
+step; its difference from the all-nights run is counted; a state made with the other setting refuses and names 'regroup'
+(deep: the production key of the all-nights pass, ANEW); a
 damaged state refuses. Where the site's data are mounted: J0409+4640 of 2024-12-23, eleven bands of one 10-minute window that the
 approved level leaves in two groups, is one group (all detections of the 06h cells, same_window_detections_06h_20261225.npz).
 
@@ -32,6 +33,8 @@ from exopipe.phase3.lib.catalog import tests_grouping as TG    # noqa: E402
 REAL = '/lustre/gh/main/phase3/refactor_analysis/grouping_20261026/same_window_detections_06h_20261225.npz'
 KEY = CFG.catalog_grouping
 BOTH = (('10min', 'I'), ('deep', 'I'))
+# what a refused state's message names: the way to make it anew
+ANEW = {'10min': "run mode 'regroup' first", 'deep': 'catalog:deep:rejudge'}
 BEAM = {'27MHz': 0.55, '32MHz': 0.46, '36MHz': 0.41, '41MHz': 0.36, '46MHz': 0.32, '50MHz': 0.30, '59MHz': 0.25, '69MHz': 0.21,
         'Red': 0.40, 'Green': 0.29, 'Blue': 0.21}              # deg, the synthetic images' beams
 BANDS = tuple(BEAM)
@@ -278,9 +281,9 @@ def test_append(tier, det, d, off, on):
           f'step, {x1} with it', flush=True)
     check(f'{tier}: an audit run takes over the partition with its approved level', G.same_partition(aud.multiples, a1.multiples)
           and G.same_partition(aud.info['approved'], a1.info['approved']) and aud.state.approved == a1.state.approved)
-    check(f'{tier}: key on - a state or an audit partition made without the step REFUSES and names regroup',
-          'regroup' in r_on and 'SAME_WINDOW_AFTER' in r_on and 'the partition given' in r_au, (r_on, r_au))
-    check(f'{tier}: key off - a state made with the step REFUSES and names regroup', 'regroup' in r_off, r_off)
+    check(f'{tier}: key on - a state or an audit partition made without the step REFUSES and names what makes it anew',
+          ANEW[tier] in r_on and ANEW[tier] in r_au and 'SAME_WINDOW_AFTER' in r_on and 'the partition given' in r_au, (r_on, r_au))
+    check(f'{tier}: key off - a state made with the step REFUSES and names what makes it anew', ANEW[tier] in r_off, r_off)
     check(f'{tier}: a regroup changes the setting both ways and gives the all-nights groups',
           G.same_partition(re1.multiples, on.multiples)
           and G.same_partition(re0.multiples, off.multiples) and re0.state.approved is None and re1.state.approved is not None)
@@ -304,7 +307,7 @@ def test_stage(tier, det, d):
         run(det, 'off', False); r = ''
     except (GS.StageRefusal, G.GroupingRefused) as e:
         r = str(e)
-    check(f'{tier}: the group stage without the step REFUSES that state', 'regroup' in r, r)
+    check(f'{tier}: the group stage without the step REFUSES that state', ANEW[tier] in r, r)
 
 
 def test_damaged_state(tier, d, on):
