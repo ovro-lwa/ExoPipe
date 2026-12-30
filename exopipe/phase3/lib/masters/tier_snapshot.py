@@ -103,7 +103,7 @@ MIRRORS = [
     ('masters_snapshot.PARENT_THRESH_PIX / PARENT_THRESH_ISL', lambda s: (s.PARENT_THRESH_PIX, s.PARENT_THRESH_ISL),
      'parentcat', r'^THRESH_PIX, THRESH_ISL = ([0-9.]+), ([0-9.]+)', None),
     ('masters_snapshot.PARENT_MASTER_FILE', lambda s: s.PARENT_MASTER_FILE.format(b='%s'), 'parentcat',
-     r'coadd_final/(I_deep_Taper_R075_%s\.fits)" % \(GEN4', str),
+     r'master = "%s/%s_%s/coadd_final/(I_deep_Taper_R075_%s\.fits)" % \((?:GEN4|masters), lst, band, band\)', str),
     ('masters_snapshot.PARENT_ATROUS', lambda s: s.PARENT_ATROUS, 'parentcat', r'"atrous_do": (True|False)',
      lambda t: t == 'True'),
     ('masters_snapshot.PARENT_ZAP_JYB', lambda s: s.PARENT_ZAP_JYB, 'deepload', r'a\[np\.abs\(a\) > ([0-9.e+]+)\] = 0\.0',

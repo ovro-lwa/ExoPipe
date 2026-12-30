@@ -348,8 +348,8 @@ def admission_matches_windows(path, **ctx):
 def fluxdc_current(path, master=None, **ctx):
     """flux_dc finite > 0 with its source count; B = the master's pixel factor now; master and Stokes I cube unchanged
     (size, integer mtime) since the record (phase3_sublst_stack.fluxdc_identity: a record of other inputs is never used) -
-    or, for a Stokes I cube rewritten into Master units after the stack, its md5-checked frame-unit original
-    (sublst_cube_units.stack_cube, in place)."""
+    or, for a Stokes I cube rewritten into Master units after the stack, the rewrite's row in the frame-units manifest
+    (sublst_cube_units.stack_frames, in place)."""
     rec = json.load(open(path))
     problems = []
     for k in ('cube_I', 'cube_I_size', 'cube_I_mtime', 'master', 'master_size', 'master_mtime', 'cell', 'subband', 'flux_dc',
@@ -372,15 +372,15 @@ def fluxdc_current(path, master=None, **ctx):
         st = os.stat(p)
         if st.st_size != rec[f'{kind}_size'] or int(st.st_mtime) != rec[f'{kind}_mtime']:
             if kind == 'cube_I':
-                # a cube the rewrite (snapshot_cube_rescale.py) put in Master units after the stack: the record holds for
-                # the md5-checked frame-unit original in the rewrite quarantine, of the record's size (production's
-                # sublst_cube_units.stack_cube, in place - AMEND-20261115-TENMIN-FRAME-UNITS-GATE-READ-THE-STACKS-OWN-CUBE);
+                # a cube the rewrite (snapshot_cube_rescale.py) put in Master units after the stack: the record holds when the
+                # frame-units manifest names this cube (its present size, mtime and FSAPPLD) and the record's original (production's
+                # sublst_cube_units.stack_frames, in place - AMEND-20261115-TENMIN-FRAME-UNITS-GATE-READ-THE-STACKS-OWN-CUBE);
                 # anything else refuses
                 try:
                     from exopipe.phase3.core import env
                     env.legacy()
                     import sublst_cube_units as CU
-                    CU.stack_cube(p, path)
+                    CU.stack_frames(p, path)
                     continue
                 except RuntimeError as e:
                     problems.append(f'cube_I {os.path.basename(p)} changed since the record (size/mtime): {e}')
