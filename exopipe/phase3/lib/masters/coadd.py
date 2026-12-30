@@ -56,7 +56,7 @@ from scipy.ndimage import maximum_filter as maxfilt
 from scipy.ndimage import map_coordinates
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
-from exopipe.common import baseline_limit, xy_curve
+from exopipe.common import baseline_limit, measured_scale, xy_curve
 from exopipe.common.image_names import of_kind, taper_kind
 from exopipe.phase2 import hourly_resample
 from exopipe.phase3.core import v_state as _VS
@@ -1313,6 +1313,7 @@ def regrid_image(input_path, template_header, output_path):
     out_hdr['REGRID'] = (True, 'Regridded from pre-cutover resolution')
     hourly_resample.image_card(out_hdr, input_path, hdr)
     baseline_limit.stamp(out_hdr, baseline_limit.of(hdr))
+    measured_scale.carry(out_hdr, [hdr])
 
     save_image(output_path, reprojected, out_hdr)
     return output_path
@@ -1527,6 +1528,7 @@ def process_variant_image(src_path, flow_offsets, scale_map, template_header,
             out_hdr[key] = hdr[key]
     hourly_resample.image_card(out_hdr, src_path, hdr)
     baseline_limit.stamp(out_hdr, baseline_limit.of(hdr))
+    measured_scale.carry(out_hdr, [hdr])
     save_image(out_path, data, out_hdr)
     return True
 
@@ -1774,6 +1776,7 @@ def coadd_inverse_variance(image_paths, weights, output_path, ref_header,
     for card in xy_curve.NIGHT_CARDS:            # the template's own night
         out_hdr.remove(card, ignore_missing=True)
     baseline_limit.stamp(out_hdr, shortest)
+    measured_scale.carry(out_hdr, nights.values())
     if curve not in (None, xy_curve.FIXED):
         out_hdr[xy_curve.CARD] = (curve, 'X-Y calibration of all nights')
     # BEAM FIX (2026-07-11): the template header carries ONE epoch's fitted

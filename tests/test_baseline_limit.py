@@ -117,6 +117,28 @@ def test_a_regridded_image_keeps_it(tmp_path):
     assert _cards(CO.regrid_image(paths[0], head, str(tmp_path / 'r.fits'))) == (7.0, None, None)
 
 
+@pytest.mark.parametrize('sizes, want', [((10., 12., 8.), 8.), ((10., None, 8.), None), ((None, None, None), None)])
+def test_the_size_measured_by_the_data_is_the_smallest_of_the_members(tmp_path, sizes, want):
+    """MEASSCL (exopipe/common/measured_scale.py) through the band stack, the Full image, the aligned images and the co-add"""
+    from exopipe.common import phase2_config as cfg
+    from exopipe.phase2 import phase2_science_agg as SA
+
+    def has(path):
+        return fits.getheader(str(path)).get('MEASSCL')
+    cards, paths = [{} if s is None else {'MEASSCL': s} for s in sizes], []
+    for k, (mhz, card) in enumerate(zip((64, 69, 73), cards)):
+        paths.append(str(tmp_path / f'{mhz}.fits'))
+        fits.writeto(paths[-1], np.ones((16, 16), 'f4'), fits.Header({**SKY, 'CRVAL3': cfg.SUBBAND_FREQ_HZ[f'{mhz}MHz']['center'] + 2e4 * (k - 1), **card}))
+    assert SA._stack_images(paths, [1.] * 3, str(tmp_path / 'band.fits'), 'test') and has(tmp_path / 'band.fits') == want
+    bands = dict(zip(('Red', 'Green', 'Blue'), paths))
+    assert SA._create_one_full_product(('I/deep/f.fits', bands, dict.fromkeys(bands, 1.), dict.fromkeys(bands, 5), 50e6, 18e6, 85e6, 15, str(tmp_path), ())) is not None
+    assert has(next((tmp_path / 'Full').rglob('*.fits'))) == want
+    CO, nights, head = _nights(tmp_path, cards, {'MEASSCL': 99.})
+    assert [has(p) for _, p, _ in nights] == list(sizes)
+    CO.coadd_inverse_variance([p for _, p, _ in nights], [1., 1., 1.], str(tmp_path / 'coadd.fits'), head, sigclip=False)
+    assert has(tmp_path / 'coadd.fits') == want
+
+
 def test_a_limit_written_as_text_is_the_number():
     assert BL.common({'a.fits': fits.Header({'BLMIN': '7.0'}), 'b.fits': fits.Header({'BLMIN': 7})}) == (7.0, None)
 

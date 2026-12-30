@@ -444,6 +444,28 @@ def test_the_limit_of_the_closest_antenna_pairs_names_subbands():
     assert set(ES.RECIPE_MIN_BASELINE_M) <= set(EG.GRID)
 
 
+def test_a_table_of_measured_sizes_names_every_subband_with_a_starting_map():
+    assert ES.MEASURED_SCALE_DEG is None or set(ES.MEASURED_SCALE_DEG) == set(EG.GRID) - {'13MHz'}
+
+
+@pytest.mark.parametrize('diverged', [False, True])
+def test_the_size_up_to_which_an_image_is_measured(bench, monkeypatch, diverged):
+    """On the untapered and diffuse images, and on no other; not on those from before a large-scale step that diverged"""
+    monkeypatch.setattr(EG.engine_settings, 'MEASURED_SCALE_DEG', {SB: 10})
+    if diverged:
+        left_out(bench, 'I-Deep-Diffuse-Robust-0.75', local_excess_before=0.4)
+    assert bench.gate() == 0
+    archive = os.path.join(bench.images, LST, DATE, RUN, SB)
+    sizes = {os.path.basename(p): fits.getheader(p).get('MEASSCL') for p in glob.glob(f'{archive}/I/*/*.fits') + glob.glob(f'{archive}/V/*/*.fits')}
+    want = {f'{SB}-{p}-image-' for p in EG.UNTAPERED + (EG.DIFFUSE if not diverged else [])}
+    assert {re.sub(r'\d{8}_\d{6}\.fits$', '', k) for k, v in sizes.items() if v is not None} == want and set(sizes.values()) == {None, 10.0}
+
+
+def test_a_subband_without_a_measured_size_is_refused(bench, monkeypatch):
+    monkeypatch.setattr(EG.engine_settings, 'MEASURED_SCALE_DEG', {'23MHz': 10})
+    assert bench.gate() == REFUSED and 'no size up to which its untapered' in bench.archive('REFUSED.json')['reason']
+
+
 def without_closest_pairs(bench, names, meters=7.0):
     """The card on the images of these names, and on no other image of the hour"""
     for name in EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0']:

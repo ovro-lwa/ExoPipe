@@ -56,6 +56,10 @@ SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
 # that is not named uses every pair. Tapered images and Stokes V always have all pairs.
 # Ruling R-GREGG-20261230-SEVEN-METER-PAIR-LIMIT-46-TO-82-MHZ-APPROVED.
 RECIPE_MIN_BASELINE_M = {'46MHz': 7, '50MHz': 7, '55MHz': 7, '59MHz': 7, '64MHz': 7, '69MHz': 7, '73MHz': 7, '78MHz': 7, '82MHz': 7}
+# {subband: degrees}: the largest structure that the recipe's untapered and diffuse images show as the hour's data measured it; larger
+# structure is that of the starting map. The gate writes it on these images (card MEASSCL, common/measured_scale.py) and refuses a
+# subband that is not named. None: no card (the sizes are being measured).
+MEASURED_SCALE_DEG = None
 
 # The X-Y phase and leakage tables that a calibration record of format 2 names (one pair per bandpass table, from a measured
 # curve). True only when the pinned engine applies cal.leakage and Gregg has signed off the calibration; until then every plan

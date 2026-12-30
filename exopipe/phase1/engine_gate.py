@@ -66,7 +66,7 @@ if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 
 from exopipe._safe_copy import checked_copy                                                        # noqa: E402
-from exopipe.common import exclusions, large_scale_step                                            # noqa: E402
+from exopipe.common import exclusions, large_scale_step, measured_scale                                   # noqa: E402
 from exopipe.common.exclusions import REFUSED_EXIT_CODE, SubbandRefusal                            # noqa: E402
 from exopipe.phase1 import aoflagger_step, engine_settings, engine_step, jupiter_flag_qa, night_plan   # noqa: E402
 from exopipe.phase1.engine_step import AttemptFailed                                               # noqa: E402
@@ -622,6 +622,20 @@ def band_cards(plan, folder, summary, every, problems):
         problems.records.append(f"the engine's counts per channel cannot be used: {type(e).__name__}: {e}")
 
 
+def add_measured_scale(subband, recipe, hour, cards, problems):
+    """Adds to the cards of the recipe's untapered and diffuse images the size up to which the hour's data measured them. An image from
+    before a large-scale step that diverged does not get it."""
+    sizes = engine_settings.MEASURED_SCALE_DEG
+    if sizes is None or not cards or not recipe:
+        return
+    if subband not in sizes:
+        return problems.records.append(f'{subband}: no size up to which its untapered and diffuse images are measured (MEASURED_SCALE_DEG)')
+    for name in UNTAPERED + DIFFUSE:
+        path = hour.get(f'{name}-image')
+        if path and not large_scale_step.without(path):
+            cards[path] = cards[path] + [(measured_scale.CARD, float(sizes[subband]), measured_scale.COMMENT)]
+
+
 # ---- a passed attempt ----------------------------------------------------------------------------------------------------
 def write_cards(paths, flagger, engine, xy, bands):
     """The cards of AOFlagger's strategy, of the engine's two versions, of the X-Y calibration and of the frequencies with data, on every
@@ -743,6 +757,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
         solutions = check_solutions(plan, prov, made, imaged, problems)
         cleans = check_cleans(plan, summary, hour, ten, problems)
         bands = band_cards(plan, made, summary, every, problems)
+        add_measured_scale(plan['subband'], summary.get('recipe'), hour, bands, problems)
         kept = check_kept(plan, prov, made, imaged, problems)
         if problems.refuse():
             return problems.refuse()
