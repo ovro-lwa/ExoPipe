@@ -353,7 +353,7 @@ def _stack_images(img_list, weights, out_path, history_str,
         # command line stays in HISTORY for imaging-parameter
         # provenance).
         for key in [k for k in list(ref_header.keys())
-                    if str(k).startswith('WSC') or k in xy_curve.BAND_CARDS + large_scale_step.CARDS]:
+                    if str(k).startswith('WSC') or k in xy_curve.BAND_CARDS + xy_curve.LEAK_CARDS + large_scale_step.CARDS]:
             del ref_header[key]
 
         ref_header['BTYPE'] = 'Intensity'

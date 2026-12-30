@@ -258,7 +258,8 @@ def test_controller_order_and_staging():
     src = open(os.path.join(os.path.dirname(exopipe.__file__), 'phase2', 'phase2_controller.py')).read()
     main = src[src.index('# -- STEP 2b'):src.index('# -- STEP 4: Flux Scale')]
     at = [main.index(s) for s in ('correct_interval_headers(work_dir', 'if args.skip_dewarp:', 'pb_correct.check_beam_times(work_dir',
-                                  'else:\n        pb_correct.correct_hour_at_middle(work_dir', 'run_cascade_dewarping(\n')]
+                                  'else:\n        from exopipe.phase2 import v_leakage', 'v_leakage.correct_hour(work_dir',      # I to V leakage before the beam
+                                  '\n        pb_correct.correct_hour_at_middle(work_dir', 'run_cascade_dewarping(\n')]
     assert at == sorted(at)
     copy = src[src.index('def copy_to_nvme('):src.index('# STEP 4: WIDEBAND PRODUCT FORMATION')]
     assert copy.index('if "pbcorr" in bn:\n                        continue') < copy.index('pairs.append(')

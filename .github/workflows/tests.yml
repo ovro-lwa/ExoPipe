@@ -351,6 +351,8 @@ jobs:
         run: python tests/test_elevation_exact.py
       - name: the empirical primary beam (off without its table) - model x fitted error per member, smearing apart and for peaks only, Stokes V from its own map, refusals, the maps of a cell
         run: python tests/test_pb_empirical.py
+      - name: Stokes I to V leakage of a night's own images (off without its table) - the table's or the night's constant, nothing taken out twice, the record alone gives the whole correction, refusals
+        run: python tests/test_v_leakage.py
       - name: dewarp MDWSTAT on the leave-one-out masters (the header repair's rule; gate G-R5 refuses a leave-one-out master that is not its parent's or whose MDWARP disagrees, before any write; data bytes unchanged)
         run: python tests/test_dewarp_loo_mdwstat.py
       - name: one flux scale - a night's residual, epoch image, noise map or 10-minute window and a Master of two HRSCVER versions (no card = installed) are refused with both versions and the files named, by the search engine (deep, 10 minutes, append, wideband members), the admission, the epoch gate, the install and the content tests; the same inputs of one version pass
