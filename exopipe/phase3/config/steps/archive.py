@@ -292,7 +292,10 @@ class archive_push(_Section):
     README_TEMPLATES = {'hybrid': _README_UPDATE, 'mosaic_v5': _README_UPDATE, 'mosaic_v3': _README_UPDATE, 'coadd': _README_UPDATE}
     # The opening text of a new run's README, by class: a file of this repository (path from its root). A push into a run without a README
     # writes this text and its own section; the ruling that allows the push is the ruling on the text. A class without an entry refuses.
-    README_FIRST = {'coadd': 'exopipe/phase3/config/readme/Coadd_Run_20261229_000000.txt'}
+    README_FIRST = {'coadd': 'exopipe/phase3/config/readme/Coadd_Run_20261229_000000.txt',
+                    'hybrid': 'exopipe/phase3/config/readme/Coadd_Run_NOTAPER_HYBRID_20261231.txt',
+                    'mosaic_v3': 'exopipe/phase3/config/readme/mosaic_Run_FEATHER4_20241218-20260419.txt',
+                    'mosaic_v5': 'exopipe/phase3/config/readme/mosaic_Run_HYBRID2_20241218-20260419.txt'}
     # D7 at the push: a replacement holds every card key of the file it replaces (commentary cards aside) except the keys a ruling
     # retired from that kind of file (spec hybrid.md, design corrections: D7 against D6). Every other missing key refuses.
     # 'pb': R-GREGG-20261116-PB-MAPS-SH-CARDS-REMOVE-BUNIT-BLANK-GO, a copy of pb_apply.PB_MAP_SH_CARDS (pb_apply imports

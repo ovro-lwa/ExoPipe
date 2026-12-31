@@ -1,0 +1,28 @@
+All-sky mosaics of the tapered deep co-adds of the OVRO-LWA, version hour-numbers-v1-20261229 (made @DATE@)
+
+Stokes I at Robust -0.75 and 0 and cleaned Stokes V at Robust 0, for 19 scopes (15 subbands, 18 to 82 MHz, and the widebands Red =
+18 to 36, Green = 41 to 59, Blue = 64 to 82 MHz and Full = all). HEALPix, nside 2048, content tests at declinations above -30
+degrees. Input: the 24 LST hours of Coadd/Run_20261229_000000. It replaces Run_FEATHER3_20241218-20251029, which stays as it is.
+Never mix the two runs in one product: the cards FLUXVER and HRSCVER tell them apart.
+
+LIMITS
+- No large scales: these maps are for compact sources. For the diffuse sky use Run_HYBRID2_20241218-20260419.
+- Everything listed under LIMITS in the README of Coadd/Run_20261229_000000 holds here too (flux scale at 27 to 46 MHz, positions
+  of 18 subbands, leftover Stokes V leakage of up to 0.47% of Stokes I and up to 2.5% at single sources). Its false compact points
+  in tapered images lie below 20 degrees elevation; a mosaic takes nothing there (weight 0 below 10% of the primary beam).
+- A PEAK flux needs the peak-recovery map: flux = peak [Jy/sr] x solid angle of the beam (psfmap) / PKCORR. An integrated flux is
+  right as it is.
+- Taurus A has real Stokes V (the Crab pulsar).
+
+FILES of a scope, <scope>/<I or V>/
+- healpix/: the map in Jy/sr (jysr) and in apparent Jy/beam (jybeam), its effective primary beam (pbmap), the solid angle of its
+  beam (psfmap) and, for Stokes I, the peak recovery (pkcorr). mollweide/ and radec/: images of the maps.
+- _ssub-rst8_ in a name: from the co-adds with the striations taken out, where the co-add run has them for that scope and
+  weighting.
+- tables/: summary.csv and summary_vclean.csv (each map against its own co-adds), pkcorr_curves.csv.
+
+HOW THEY WERE MADE
+Each pixel is the mean of the beam-corrected co-adds that see it, with weights (primary beam)^2 / noise^2, faded out between 15%
+and 10% of the primary beam. The noise is measured in the plain Stokes V image of the cell. Peak recovery: sources of 50 Jy put
+into the co-adds and measured in the mosaic. Code: ovro-lwa/ExoPipe, branch v2, `exopipe3 mosaic --generation v3`. Working run:
+/lustre/gh/main/phase3/mosaics_hour_numbers_20261231.

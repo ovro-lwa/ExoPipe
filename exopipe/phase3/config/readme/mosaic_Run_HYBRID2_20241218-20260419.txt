@@ -1,0 +1,27 @@
+All-sky mosaics with large scales, from the Stokes I hybrids of the OVRO-LWA (made @DATE@)
+
+Robust -0.75 and 0, for 19 scopes (15 subbands, 18 to 82 MHz, and the widebands Red = 18 to 36, Green = 41 to 59, Blue = 64 to 82
+MHz and Full = all). HEALPix, nside 2048, content tests at declinations above -30 degrees. Input: the hybrids of
+Coadd/Run_NOTAPER_HYBRID_20261231, before their zero-spacing fill. It replaces Run_HYBRID_20241218-20260419, which stays as it is.
+Never mix the two runs in one product.
+
+LIMITS
+- @LST@
+- The largest scales (multipoles below 8, none left at 12: structures larger than about 15 to 22 degrees) are the LWA1 survey's,
+  put in here, not a measurement of the OVRO-LWA.
+- In the repaired LST hours structures larger than about 12 degrees follow the m-mode map that the hourly images start from.
+- Everything listed under LIMITS in the README of Coadd/Run_20261229_000000 for the tapered Stokes I co-adds holds here too.
+- A PEAK flux needs the peak-recovery map: flux = peak [Jy/sr] x solid angle of the beam (psfmap) / PKCORR.
+
+FILES of a scope, <scope>/I/
+- healpix/: the map in Jy/sr (jysr) and in apparent Jy/beam (jybeam), its effective primary beam (pbmap), the solid angle of its
+  beam (psfmap), the peak recovery (pkcorr) and, at 64 to 82 MHz, Blue and Full, the caveat map (caveat): per pixel the level of
+  the large scales against the LWA1 survey in the hybrids that make it. mollweide/ and radec/: images of the maps.
+- tables/: summary.csv (each map against its own hybrids), pkcorr_curves.csv, summary_tpfill_*.csv (the zero-spacing fill),
+  caveats_*.csv (level of the large scales per LST hour).
+
+HOW THEY WERE MADE
+Each pixel is the mean of the beam-corrected hybrids that see it, with weights (primary beam)^2 / noise^2, faded out between 15%
+and 10% of the primary beam. Then the multipoles below 8 (a cosine to 0 at 12) are replaced by the LWA1 survey's, its scale
+matched to the map at multipoles 10 to 30. Code: ovro-lwa/ExoPipe, branch v2, `exopipe3 mosaic --generation v5`. Working run:
+/lustre/gh/main/phase3/mosaics_hour_numbers_20261231.

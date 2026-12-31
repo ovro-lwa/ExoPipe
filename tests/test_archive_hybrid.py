@@ -36,6 +36,7 @@ Cluster parity (not here): the PR-5 parity products of 18h 46 MHz Robust -0.75 p
 unfilled masters, and the plan replay of the 11-13 lost-sky tile swap; run by hand on lwacalim07.
 Run: python tests/test_archive_hybrid.py   (or under pytest)
 """
+import contextlib
 import hashlib
 import csv
 import json
@@ -65,6 +66,17 @@ NIGHTS = ['2025-04-05', '2025-05-07', '2025-10-14']
 REPAIR = dict(P2RUN='r', SCALE_A=1.0, MDWSTAT='applied')
 SH = dict(SHSCALE=1.0, SHERR=0.1)
 MASTER = dict(FLUXFIT='x', IMGRMS=1.0, THERMNOI=1.0, LSSTKADM='82MHz')   # LSSTKADM: a Robust -0.75 master's admission card
+
+
+@contextlib.contextmanager
+def _no_opening_text():
+    """archive_push.README_FIRST without a text for the hybrids: a run whose README is missing."""
+    P_, old = CFG.archive_push, CFG.archive_push.README_FIRST
+    setattr(P_, 'README_FIRST', {k: v for k, v in old.items() if k != 'hybrid'})
+    try:
+        yield
+    finally:
+        setattr(P_, 'README_FIRST', old)
 
 
 def _raises(exc, fn, *a, **kw):
@@ -526,7 +538,8 @@ def test_refused_units():
             args = types.SimpleNamespace(staging_root=out, round='T9', _stages=['transfer'], lsts=None, update_note=[])
             E.ctx.tier = 'deep'
             # the README gate refuses an apply before its first unit: no README, then no --update-note citing a ledger row
-            msg = _raises(Refusal, AH.run_hybrid, E.ctx, args, None, lambda name, body, describe: names.append(name))
+            with _no_opening_text():
+                msg = _raises(Refusal, AH.run_hybrid, E.ctx, args, None, lambda name, body, describe: names.append(name))
             assert 'no README.txt' in msg and 'nothing pushed' in msg and names == [], msg
             with open(os.path.join(AH.archive_dir(E.ctx), 'README.txt'), 'w') as f:
                 f.write('test README\n')
@@ -779,12 +792,9 @@ def test_readme():
         assert os.path.exists(os.path.join(qdir, 'README', '20261119T030000Z', 'README.txt'))
         # no README: the gate and the unit refuse; a push of no unit has no README unit
         os.remove(os.path.join(adir, 'README.txt'))
-        try:
-            R.precheck(ctx, args, 'hybrid', adir)
-            raise AssertionError('precheck passed')
-        except Refusal as e:
-            assert 'no README.txt' in str(e), e
-        u = push(units)
+        with _no_opening_text():
+            assert 'no README.txt' in _raises(Refusal, R.precheck, ctx, args, 'hybrid', adir)
+            u = push(units)
         assert u.status == 'refused' and 'no README.txt' in u.reason, u.reason
         assert push([None]) is None
     finally:
