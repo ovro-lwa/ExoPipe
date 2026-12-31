@@ -421,7 +421,7 @@ def run_action(ctx, args, run, unit_fn):
     if not cls:
         cls = 'epoch' if getattr(args, 'epochs', None) else None
     if not cls:
-        raise ValueError('push needs --class (mosaic, epoch, hybrid, mosaic_v3, mosaic_v5, qa, run-tables); --epochs alone means '
+        raise ValueError('push needs --class (mosaic, epoch, hybrid, mosaic_v3, mosaic_v5, coadd, qa, run-tables); --epochs alone means '
                          '--class epoch')
     class_cfg(cls)
     if cls == 'mosaic':
@@ -437,6 +437,9 @@ def run_action(ctx, args, run, unit_fn):
     if cls == 'mosaic_v5':
         from exopipe.phase3.lib.archive.mosaic_v5 import run_mosaic_v5
         return run_mosaic_v5(ctx, args, run, unit_fn)
+    if cls == 'coadd':
+        from exopipe.phase3.lib.archive.coadd import run_coadd
+        return run_coadd(ctx, args, run, unit_fn)
     raise Refusal(f'push --class {cls}: enabled in config but not implemented')
 
 
@@ -445,7 +448,7 @@ def run_action(ctx, args, run, unit_fn):
 # ---------------------------------------------------------------------------------------------------------------------
 
 AUDIT_CLASSES = {'mosaic': 'archive_manifest', 'epoch': 'archive_manifest', 'hybrid': 'archive_manifest', 'mosaic_v3': 'archive_manifest',
-                 'mosaic_v5': 'archive_manifest',
+                 'mosaic_v5': 'archive_manifest', 'coadd': 'archive_manifest',
                  'quarantine': 'quarantine_manifest',
                  'sync': 'archive_sync_record', 'retire': None, 'rollback': 'restore_manifest',
                  'rows': 'row_quarantine_manifest', 'supersede': 'quarantine_manifest'}
