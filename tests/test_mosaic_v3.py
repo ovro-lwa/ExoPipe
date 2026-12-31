@@ -900,7 +900,7 @@ def _fake_content(calls, t, result='PASS', read=None):
     def run_random(maps, root, variant, band, product='Vclean', n=None, seed=None):
         calls.append(('run_random', variant, band, list(maps), product, sorted(os.listdir(os.path.join(root, '00h')))))
         return {dom: dict(map=m, variant=variant, band=band, domain=dom, product=product, test='random-identity', n_tiles=24,
-                          n_positions=200, scale=1.0, median_absdiff_over_scale=0.01, p90_absdiff_over_scale=0.05, seed=20261110,
+                          n_positions=2000, scale=1.0, median_absdiff_over_scale=0.01, p90_absdiff_over_scale=0.05, seed=20261110,
                           read=[dict(x) for x in (read or good)], result=result) for dom, m in maps.items()}
     return run, run_random
 
@@ -1082,20 +1082,20 @@ def test_content_random_report_class():
     d = _tmp('rc_')
     try:
         pv = [dict(lst=x, file=f'/x/{x}', pb=f'/p/{x}', md5='0' * 32, symlink=True) for x in LSTS]
-        r = dict(n_positions=200, median_absdiff_over_scale=0.02, p90_absdiff_over_scale=0.08, result='PASS', provenance=pv,
+        r = dict(n_positions=2000, median_absdiff_over_scale=0.02, p90_absdiff_over_scale=0.08, result='PASS', provenance=pv,
                  provenance_matches_tiles=True)
         p = os.path.join(d, 'c.json')
         for rep, ok, msg in (({'jysr': r, 'jybeam': r}, True, 'TEST 1R and TEST 2 pass'),
                              ({'jysr': r}, False, 'jybeam: missing'),
                              ({'jysr': r, 'jybeam': dict(r, p90_absdiff_over_scale=0.2)}, False, 'jybeam TEST 1R'),
-                             ({'jysr': dict(r, n_positions=149), 'jybeam': r}, False, 'jysr TEST 1R: 149 positions'),
+                             ({'jysr': dict(r, n_positions=1499), 'jybeam': r}, False, 'jysr TEST 1R: 1499 positions'),
                              ({'jysr': r, 'jybeam': dict(r, provenance=pv[1:])}, False, 'jybeam TEST 2: 23 links')):
             json.dump(rep, open(p, 'w'))
             res = validate.run('mosaic_content_random_report', p, n_tiles=24)
             assert [x['passed'] for x in res] == [ok] and msg in res[0]['detail'], (msg, res)
-        C = CFG.mosaic_content                                         # MT 150-157 and its __main__ (--n 200), the seed
+        C = CFG.mosaic_content                                         # MT 150-157, the seed; 10 x its positions (MT: 200, 150)
         assert (C.RAND_N, C.RAND_SEED, C.RAND_TRIES_PER_POSITION, C.RAND_MIN_POSITIONS, C.RAND_MED_MAX, C.RAND_P90_MAX) == (
-            200, 20261110, 50, 150, 0.05, 0.15)
+            2000, 20261110, 50, 1500, 0.05, 0.15)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
