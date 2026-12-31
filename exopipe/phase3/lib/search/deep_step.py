@@ -2903,7 +2903,7 @@ def _cell_worker(conn, notes, run, ctx, cell_items, stages, roots_mode):
         fallback.own_events()
         note(dict(map=fallback.own_map_path()))
         mark = fallback.mark()
-        with cli._sigterm_interrupts(run.step):
+        with cli._sigterm_interrupts(run.step, second_ends=False):
             run_cell(run, ctx, cell_items, stages, roots_mode, report=report)
     except BaseException as e:      # noqa: B902 - every outcome goes to the step's process, which raises it again
         exc = _exc_payload(e)
@@ -2935,9 +2935,9 @@ _SIGINT_WAIT_S = 30.0   # run_cells_parallel: after Ctrl-C, seconds the cell wor
 
 
 def _term_caught(pid):
-    """True while process ``pid`` catches SIGTERM (/proc/<pid>/status SigCgt): a cell worker does from its
-    _sigterm_interrupts on until its handler has run, which restores the default action - a second SIGTERM would then end it
-    at once, its unit unrecorded."""
+    """True while process ``pid`` catches SIGTERM (/proc/<pid>/status SigCgt): a cell worker does while its units run
+    (_sigterm_interrupts; from its first SIGTERM on, a further one does nothing). Before and after, SIGTERM would end it at
+    once, its fallback events and end message unsent."""
     import signal
     try:
         with open(f'/proc/{pid}/status') as fh:
@@ -3019,9 +3019,9 @@ def run_cells_parallel(run, ctx, groups, stages, roots_mode, workers):
     no-input.
 
     Interrupted (SIGTERM: cli.Terminated; Ctrl-C): the step's handler leaves the workers and their trees alone
-    (cli.own_tree). Each worker still running gets one SIGTERM, once it catches it (_term_caught: not a second one after its
-    handler has run); its handler ends its descendants (cli._CHILD_TERM_S, then SIGKILL) and its unit is rolled back and
-    recorded 'interrupted'. The whole stop ends within _STOP_S of the interruption (one deadline, counted from the SIGTERM's
+    (cli.own_tree). Each worker still running gets one SIGTERM, once it catches it (_term_caught; it does nothing in a worker
+    that had one before, sent to the whole process group); its handler ends its descendants (cli._CHILD_TERM_S, then SIGKILL)
+    and its unit is rolled back and recorded 'interrupted'. The whole stop ends within _STOP_S of the interruption (one deadline, counted from the SIGTERM's
     arrival, before the step's handler ended its other descendants: cli.Terminated.at): the workers not ended _KILL_S before
     it get SIGKILL, and what they leave is ended in those last seconds. After Ctrl-C (which reaches the workers too from a
     terminal) they first have _SIGINT_WAIT_S to end on their own; a SIGTERM meanwhile starts the stop at once, and a further
@@ -3065,7 +3065,7 @@ def run_cells_parallel(run, ctx, groups, stages, roots_mode, workers):
             stop_at[0] = (getattr(e, 'at', None) or time.monotonic()) + _STOP_S
 
     def term_all():
-        """SIGTERM to each running worker once, while it catches it (_term_caught: not after its handler has run)."""
+        """SIGTERM to each running worker once, while it catches it (_term_caught)."""
         for _r, (i, p) in list(live.items()):
             if p.pid not in termed and p.exitcode is None and _term_caught(p.pid):
                 p.terminate()       # SIGTERM to the worker (not reaped: its pid is still its own)
