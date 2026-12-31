@@ -75,11 +75,19 @@ def only_pixels(pixels):
         ONLY = None; _WHERE.clear()
 
 
+def _sin_only(w):
+    """Refuse an image that is not a plain SIN projection of the sky: the pixels left out here are empty only there."""
+    if [str(c) for c in w.wcs.ctype] != ['RA---SIN', 'DEC--SIN'] or any(v != 0 for _i, _m, v in w.wcs.get_pv()) or w.sip is not None:
+        raise ValueError(f'image projection {list(w.wcs.ctype)} {w.wcs.get_pv()}: the mosaic co-add takes only RA---SIN, DEC--SIN without '
+                         'PV terms')
+
+
 def _where(w, nside):
     """(HEALPix pixels to compute, their y, their x) in an image with the celestial WCS w: the coordinates of
     reproject.healpix.core.image_to_healpix."""
     from astropy.coordinates import SkyCoord
     from astropy_healpix import HEALPix
+    _sin_only(w)
     key = (nside, w.to_header_string())
     if key not in _WHERE:
         center = hp.ang2vec(float(w.wcs.crval[0]), float(w.wcs.crval[1]), lonlat=True)
@@ -111,6 +119,8 @@ def reproject_interp(image, wcs_out, shape_out, order):
     """reproject.reproject_interp; with ONLY just the blocks of the output that reproject_to_healpix will read (0 elsewhere). Without
     reproject's way back from each input position to the output pixel (half of its time): it only finds pixels with two images in the
     input, which a hemisphere in SIN projection does not have."""
+    for w in (image[1], wcs_out):
+        _sin_only(w)
     if ONLY is None:
         return reproject.reproject_interp(image, wcs_out, shape_out=shape_out, order=order, roundtrip_coords=False)
     _px, y, x = _where(wcs_out, NSIDE)

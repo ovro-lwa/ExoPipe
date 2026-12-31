@@ -1483,6 +1483,13 @@ def test_reprojection_equals_reproject():
         rest = np.ones(few.size, bool)
         rest[px] = False
         assert not few[rest].any() and M.ONLY is None and not M._WHERE
+        tan, slant = common.deepcopy(), common.deepcopy()           # another projection would lose pixels without a word
+        tan.wcs.ctype = ['RA---TAN', 'DEC--TAN']
+        slant.wcs.set_pv([(2, 1, 0.0), (2, 2, 0.3)])
+        for w in (tan, slant):
+            assert 'only RA---SIN' in _raises(ValueError, M.reproject_to_healpix, (a, w), 'icrs', nside=nside, order='bilinear')
+            assert 'only RA---SIN' in _raises(ValueError, M.reproject_interp, (d, w), common, shape_out=(n, n), order='bilinear')
+            assert 'only RA---SIN' in _raises(ValueError, M.reproject_interp, (d, tile), w, shape_out=(n, n), order='bilinear')
     finally:
         M.NSIDE = was
         M._WHERE.clear()
