@@ -20,8 +20,10 @@ the map read back equals the curve within MAP_TOL.
 Changes from MP (spec section 7 B1 and the v2 rules): every FITS read uses memmap=False (MP read the Lustre tiles memory-mapped); the
 injected co-add must add every tile (the coadd unit's HG14 check); the test returns its verdict instead of raising (the unit records it
 and removes the outputs of a failed test); NSIDE is the bound engine's. Each staged tile, its header and its PB map are read once per
-unit and copied for each round (MP re-read them from Lustre in every round; the injected data are the same). The Dec interpolation of
-the curve onto the HEALPix pixels is one function (curve_map), shared by the map, test_pkcorr and the content test of the map file.
+unit and copied for each round (MP re-read them from Lustre in every round; the injected data are the same). The injected co-add computes
+only the pixels peak_recovery reads (coadd_jysr.only_pixels: the same numbers there; the whole sky took 3 of the 4.4 hours of a mosaic).
+The Dec interpolation of the curve onto the HEALPix pixels is one function (curve_map), shared by the map, test_pkcorr and the content
+test of the map file.
 """
 import functools
 import json
@@ -160,17 +162,22 @@ def inject_round(tiles, dst_root, ra_off):
     return n_added
 
 
-def peak_recovery(diff, psf, ra, dec, nside):
-    """MP 86-94: max within max(0.5 FWHM_eff, 0.05 deg) of the position; rec = peak x Omega_eff / S_INJ."""
+def peak_disc(psf, ra, dec, nside):
+    """(HEALPix pixels within max(0.5 FWHM_eff, 0.05 deg) of the position, Omega_eff there); no pixels where Omega_eff is not known."""
     import healpy as hp
     C = _cfg()
     v = hp.ang2vec(ra, dec, lonlat=True)
     om = np.nanmedian(psf[hp.query_disc(nside, v, np.radians(float(C.OMEGA_RADIUS_DEG)))])
     if not np.isfinite(om):
-        return np.nan
+        return np.array([], dtype=np.int64), np.nan
     fwhm = np.degrees(np.sqrt(om / 1.1331))
-    disc = hp.query_disc(nside, v, np.radians(max(float(C.PEAK_RADIUS_FWHM) * fwhm, float(C.PEAK_RADIUS_MIN_DEG))))
-    return np.nanmax(diff[disc]) * om / float(C.S_INJ)
+    return hp.query_disc(nside, v, np.radians(max(float(C.PEAK_RADIUS_FWHM) * fwhm, float(C.PEAK_RADIUS_MIN_DEG)))), om
+
+
+def peak_recovery(diff, psf, ra, dec, nside):
+    """MP 86-94: max within max(0.5 FWHM_eff, 0.05 deg) of the position; rec = peak x Omega_eff / S_INJ."""
+    disc, om = peak_disc(psf, ra, dec, nside)
+    return np.nanmax(diff[disc]) * om / float(_cfg().S_INJ) if np.isfinite(om) else np.nan
 
 
 class InjectionRefusal(RuntimeError):
@@ -216,7 +223,9 @@ def measure(root, band, variant, lsts, rounds, mos_c, psf, scratch, nside):
         print(f'----- {tagv} round {r}: inject (RA offset {r * roff:.0f} deg) -----', flush=True)
         try:
             n_added = inject_round(tiles, inj_root, r * roff)
-            mos_i = _coadd_injected(M, lsts, variant, band, inj_root)
+            at = [peak_disc(psf, (ra_base[i] + r * roff) % 360.0, dec, nside)[0] for i, dec in enumerate(decs) if n_added[i]]
+            with M.only_pixels(np.concatenate(at)):      # the co-add is needed only where peak_recovery reads it
+                mos_i = _coadd_injected(M, lsts, variant, band, inj_root)
         finally:
             shutil.rmtree(inj_root, ignore_errors=True)
         diff = mos_i - mos_c
