@@ -1,0 +1,48 @@
+Deep co-adds of the OVRO-LWA, version hour-numbers-v1-20261229 (made 2026-12-29)
+
+456 cells: 24 LST hours x (15 subbands, 18 to 82 MHz, and the widebands Red = 18 to 36, Green = 41 to 59, Blue = 64 to 82 MHz and
+Full = all). Nights 2024-12-18 to 2026-04-19. A subband holds the same nights as the co-add of Coadd/Run_20260909_000000 it was made
+from; that run stays as it is. Never mix the two versions in one product: the card HRSCVER is in every image of this run and in none
+of the older one.
+
+LIMITS
+- Flux scale: summed over pixels, the images are still 3 to 5% low at 27 MHz (LST 10h to 12h), 32 MHz (10h, 11h) and 46 MHz (01h);
+  with fitted fluxes 1.3 to 1.9% low.
+- Smearing by bandwidth and time is NOT corrected in the images. An integrated flux is right as it is; a PEAK flux has to be divided
+  by the value of the map PB_peak at the source as well.
+- 18 of the 360 subbands could not be tested for a new correction of the source positions (dewarp) and keep the older one: LST 04h
+  at 18 to 59 MHz and 06h at 18 to 55 MHz, except those corrected before.
+- Stokes V: the leakage of Stokes I is taken out with one map per band. Its constant part differs from night to night by 0.1 to 0.4%
+  of Stokes I, and these co-adds do not follow that. Largest leftover: 0.47% of Stokes I (445 of 456 cells within 0.2%).
+- Untapered images carry the large scales of the sky only as far as the interferometer measured and CLEAN restored them. For the
+  large scales use the hybrids (Coadd/Run_NOTAPER_HYBRID_*) or the mosaics.
+- The caveat of the older run on its untapered Robust 0 Blue co-adds (11h, 13h, 15h to 22h: brighter than their own subbands) comes
+  from how they were stacked; here every wideband is made from the subbands of its own cell.
+- Untapered Robust 0 widebands of 03h Blue and 22h Green are noisier than the older ones (by 1.36 and 1.31 in the central half of
+  the image); eight others are quieter (tables/wideband_noise_differences_v1_20261229.csv).
+
+FILES of a cell, <LST>/<scope>/
+- 8 Stokes I images: tapered and untapered, Robust 0 and -0.75, each as made and divided by the primary beam (_pbcorr_ in the name).
+- 4 Stokes V images, tapered, Robust 0: not cleaned and cleaned (_vclean_), each as made and divided by the primary beam.
+- 5 beam maps: PB_deep_ (Stokes I, Robust 0), PB_deep_R075_ (Stokes I, Robust -0.75), PB_deep_V_ (Stokes V); PB_peak_ and
+  PB_peak_R075_ hold the loss of a peak by smearing ALONE (1 = none), not the beam. Tell them apart by file name or by the cards
+  PBSTOKES, PBROBUST and PBSMEAR: the card PRODNAME is the same in several of them.
+- weights.csv: the nights, their weights and whether they are in the co-add; provenance_nights.csv: the processing runs of each
+  night.
+- In 119 cells also the tapered Stokes I co-add with the striations taken out (_ssub-rst8_ in the name), as made and divided by the
+  beam, and the striation model that was taken out (_striationmodel.fits). Co-add = image + model.
+Files of the whole set: tables/ (every number used, and the measured checks) and dewarp_fields/ (README.md there).
+Records that stay with Coadd/Run_20260909_000000, because they describe how the nights were chosen and stacked: epoch_gate.csv,
+night_image_gate.csv, stage2_verdict.csv.
+
+HOW THE PIXELS WERE MADE
+1. Co-add of Run_20260909_000000 times one number per LST hour and subband, measured from integrated fluxes of catalog sources
+   (cards HRSCALE and HRSCERR; tables/coadd_numbers_v1_20261229.csv).
+2. In 36 subbands and the wideband 10h Green a new dewarp (dewarp_fields/; decisions in tables/dewarp_decisions*_v1_20261229.csv).
+3. A wideband is the weighted sum of its corrected subbands, with one weight per subband for all images of the cell and for its beam
+   maps (nights of each member: tables/wideband_members_nights_v1_20261229.csv).
+4. Primary beam: the model beam times its measured error as a function of elevation (tables/pb_empirical_v1_20261229.csv).
+5. Stokes V: leakage map times Stokes I taken out, cleaned, divided by the Stokes V beam (card LEAKVER).
+Checksums: tables/sha256_v1_20261229.txt (made when the set was finished) and MANIFEST_*.csv of each push.
+Code: ovro-lwa/ExoPipe, branch v2, exopipe/phase3/lib/masters/coadd_numbers.py, coadd_dewarp.py and lib/hybrid/rescale.py.
+Scripts and measurements: /lustre/gh/main/exopipe_ops/flux_beam_review_20261228.

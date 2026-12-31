@@ -29,6 +29,8 @@ optional, so `exopipe3 verify <class> <file>` runs them alone.
                            v5_copy_header          a product: PRODNAME (HDU 0, HDU 1 of a HEALPix map) = its file name, a phase3 name,
                                                    push.audit_mosaic clean; a table: a V5 table's columns
                            v5_copy_card_superset   D7 per HDU: every card key of the file it replaced, less MOSAIC_V5_RETIRED_KEYS
+  coadd_archive_copy       coadd_copy_checksum     a file push --class coadd wrote: its checksum = the source's (ctx md5)
+                           coadd_copy_header       it may be in the run as its kind (lib/archive/coadd.file_problems)
   mosaic_v3_archive_copy   v3_copy_checksum        a file push --class mosaic_v3 wrote: its checksum = the pushed source's (ctx md5)
                            v3_copy_header          a product: as v5_copy_header; a table: a FEATHER3 table's columns (a carried
                                                    table: a header row)
@@ -570,6 +572,20 @@ v5_copy_header = content_test('mosaic_v5_archive_copy', name='v5_copy_header')(_
 v3_copy_header = content_test('mosaic_v3_archive_copy', name='v3_copy_header')(_mosaic_copy_header(v3_table_columns))
 v5_copy_card_superset = content_test('mosaic_v5_archive_copy', name='v5_copy_card_superset')(_mosaic_card_superset('MOSAIC_V5_RETIRED_KEYS'))
 v3_copy_card_superset = content_test('mosaic_v3_archive_copy', name='v3_copy_card_superset')(_mosaic_card_superset('MOSAIC_V3_RETIRED_KEYS'))
+
+
+content_test('coadd_archive_copy', name='coadd_copy_checksum')(mosaic_copy_checksum)
+
+
+@content_test('coadd_archive_copy')
+def coadd_copy_header(path, kind=None, **ctx):
+    """A file of a cell, <run>/<LST>/<scope>/<name>: file_problems of the copy; a file of the whole set: its checksum decides."""
+    from exopipe.phase3.lib.archive import coadd as AC
+    if kind == 'run file':
+        return True, None, 'a file of the whole set: its checksum'
+    lst, scope = path.split(os.sep)[-3:-1]
+    bad = AC.file_problems(path, kind, lst, scope)
+    return not bad, len(bad), '; '.join(bad) or f'{lst} {scope} {kind}: name, versions and cards agree'
 
 
 @content_test('archive_readme')

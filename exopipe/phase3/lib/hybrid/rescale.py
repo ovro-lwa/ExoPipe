@@ -14,10 +14,13 @@ striation  for the units of hybrid.STRIATION_SELECTION: the kept striation model
         corrected subbands, not one number times the installed one: its model is multiplied by the wideband's HRSCALE (measured on
         bright pixels); the pixel test then proves the kept model on the installed Master, and the numbers of the subbands may differ from
         HRSCALE by WIDE_SPREAD at most: that part of the striation model is the error of this step.
+cards   the header cards of the files the step striation wrote, by the finished co-add they correct (striation does it at its end; run it
+        again when the co-add's cards were changed after that): every card key of the co-add, with its value (THERMNOI among them);
+        IMGRMS measured on the file's own pixels (coadd_cards.py); PRODNAME = the file name, for the model too. Pixels unchanged.
 names   for every scope: links to the new co-adds under their product names, <names>/<LST>/<scope>/ (the archive's layout, read as
         hybrid.ARCHIVE_MASTERS). Run it when the cells are finished: a cell's folder is renamed when its Stokes V is put in.
 Every file is read back. A cell that is there already, or an input that does not fit: REFUSED.
-usage: python3 -m exopipe.phase3.lib.hybrid.rescale stacks|striation|names <co-add folder> <output folder> <cell> [<cell> ...]
+usage: python3 -m exopipe.phase3.lib.hybrid.rescale stacks|striation|cards|names <co-add folder> <output folder> <cell> [<cell> ...]
 """
 import csv
 import glob
@@ -33,12 +36,16 @@ from exopipe.phase3.core.products import build_name, parse_name
 from exopipe.phase3.lib.hybrid.common import TAPER_OF, VARIANT, diag_header
 from exopipe.phase3.lib.install.steps_common import md5
 from exopipe.phase3.lib.masters import coadd as CFP
+from exopipe.phase3.lib.masters import coadd_cards as CC
 from exopipe.phase3.lib.masters import coadd_dewarp as CD
 from exopipe.phase3.lib.masters import coadd_numbers as C
 from exopipe.phase3.lib.masters import pb_apply as PBA
 
 INSTALLED = '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000'      # the co-adds the kept stacks and models belong to
 WIDE_SPREAD = 0.10
+MODEL = '_striationmodel.fits'
+OWN_CARDS = {'HISTORY', 'COMMENT', '', 'SIMPLE', 'BITPIX', 'EXTEND', 'BSCALE', 'BZERO', 'CHECKSUM', 'DATASUM',      # not the co-add's:
+             'PRODNAME', 'SSUB', 'IMGRMS'}                                                  # structure, name, state, own noise
 IDENTITY = 2e-6                                   # of the brightest pixel: float32 images, the number's card has 7 digits or more
 
 
@@ -213,8 +220,35 @@ def striation(dst, out, cell):
         sib = PBA.apply_pbcorr(f'{here}.part/{name}', pix(pb).astype(np.float32), f'{here}.part/pbcorr.tmp', meta=None)
         sh = fits.getheader(sib)
         os.rename(sib, f"{here}.part/{sh['PRODNAME']}")
+    _cards(new, f'{here}.part', scope)
     os.rename(f'{here}.part', here)
     return f'{cell}: {" ".join(units)}'
+
+
+def _cards(new, d, scope):
+    """The cards of the files in d by the co-adds in new (module docstring, cards). -> {file: [card]} of what was changed."""
+    out = {}
+    for f in sorted(os.listdir(d)):
+        q = parse_name(f.replace(MODEL, '.fits'))
+        v = {0.0: 'R0', -0.75: 'R075'}[q['robust']]
+        of = fits.getheader(f"{new}/I_deep_{q['taper']}_{v}{'_pbcorr' if 'pbcorr' in q['proc'] else ''}_{scope}.fits")
+        h, key, rms = CC._read(f'{d}/{f}')
+        want = {c.keyword: c for c in of.cards if c.keyword not in OWN_CARDS and not c.keyword.startswith('NAXIS') and h.get(c.keyword) != c.value}
+        new_cards = {k: c.value for k, c in want.items()}
+        if abs(float(h.get('IMGRMS') or 0) - rms) > CC.SAME * rms:
+            new_cards['IMGRMS'] = float(f'{rms:.9g}')
+        if h.get('PRODNAME') != f:
+            new_cards['PRODNAME'] = f
+        if new_cards:
+            CC._write(f'{d}/{f}', new_cards, key, {k: c.comment for k, c in want.items() if k not in h},
+                      'cards of the co-add this file corrects, IMGRMS of its own pixels (rescale.py cards)')
+            out[f] = sorted(new_cards)
+    return out
+
+
+def cards(dst, out, cell):
+    done = _cards(folder(dst, cell), f'{out}/{cell}', cell.split('_', 1)[1])
+    return f'{cell}: ' + ('; '.join(f'{f[-40:]} {" ".join(k)}' for f, k in done.items()) or 'nothing to change')
 
 
 def member_numbers(dst, lst, scope):
@@ -240,7 +274,7 @@ def names(dst, out, cell):
 
 def main(argv=None):
     a = sys.argv[1:] if argv is None else argv
-    if len(a) < 4 or a[0] not in ('stacks', 'striation', 'names'):
+    if len(a) < 4 or a[0] not in ('stacks', 'striation', 'cards', 'names'):
         sys.exit(__doc__)
     bad = 0
     for cell in a[3:]:

@@ -10,6 +10,8 @@ T3 refused, and nothing left under the cell's name: another number, a Master wit
 T4 a residual stack that the kept run refused: its recorded refusal is written for master.stack_refused; without a recorded reason refused.
 T6 the read-back test of the split beam correction (tests.pbcorr_split) divides by the smearing only where the beam map holds it: a corrected image
    made with a map of either kind passes, and fails when it was made for the other kind.
+T7 cards: a corrected image, its beam-corrected version and its model get every card of their own co-add with its value, the noise of their own
+   pixels and their own name; SSUB and the pixels stay; a second pass changes nothing.
 T5 names: every image under its product name; an image without one is refused.
 """
 import json
@@ -166,6 +168,30 @@ def test_names():
     assert sorted(os.listdir(f'{out}/n/08h/{BAND}')) == sorted(['master_R075.fits', 'master_R0.fits', 'taper_R075.fits', 'taper_R0.fits', f'PB_deep_{BAND}.fits', f'PB_deep_R075_{BAND}.fits'])
     fits.writeto(f'{dst}/{CELL}/coadd_stokes_i/x.fits', image(3))
     assert refused(dst, f'{out}/n2', 'no product name', R.names)
+
+
+def test_cards():
+    dst, _old, out = make()
+    new, d = f'{dst}/{CELL}/coadd_stokes_i', f'{out}/{CELL}'
+    os.makedirs(d)
+    stem = f'{BAND}_I_deep_Taper_Robust-0.75_shflux_%sdewarped_aligned_coadd_ssub-rst8_LST08h_20241218-20241219_N002'
+    files = {stem % '' + '.fits': '', stem % 'pbcorr_' + '.fits': '_pbcorr', stem % '' + R.MODEL: ''}
+    for p in ('', '_pbcorr'):
+        h = header(f'taper{p}.fits')
+        h['THERMNOI'], h['FLUXREF'], h['SSUB'], h['IMGRMS'], h['PBKIND'] = 0.04, ('2024-12-18', 'reference night'), False, 9.0, p or 'none'
+        fits.writeto(f'{new}/I_deep_Taper_R075{p}_{BAND}.fits', image(9), h, overwrite=True)
+    for k, f in enumerate(files):
+        h = header('x.fits')
+        h['THERMNOI'], h['SSUB'] = 0.05, True
+        fits.writeto(f'{d}/{f}', image(30 + k), h)
+    before = {f: fits.getdata(f'{d}/{f}') for f in files}
+    assert 'THERMNOI' in R.cards(dst, out, CELL)
+    for f, p in files.items():
+        h, a = fits.getheader(f'{d}/{f}'), fits.getdata(f'{d}/{f}')
+        assert (h['PRODNAME'], h['THERMNOI'], h['FLUXREF'], h['SSUB'], h['PBKIND']) == (f, 0.04, '2024-12-18', True, p or 'none'), (f, h['PRODNAME'])
+        assert h.comments['FLUXREF'] == 'reference night' and 0.8 < h['IMGRMS'] < 1.2, h['IMGRMS']
+        np.testing.assert_array_equal(a, before[f])
+    assert R.cards(dst, out, CELL).endswith('nothing to change')
 
 
 def test_split_correction_follows_the_map():

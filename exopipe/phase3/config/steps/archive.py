@@ -229,6 +229,11 @@ class archive_push(_Section):
         # standing-approved (INSTALLED-PRUNED-CLAUDE-MD-AND-MEMORY-INDEX). Not in the narrow cutover allowance: an apply under the
         # production archive refuses (G2) until a ruling adds 'archive:mosaic_v3'.
         'mosaic_v3': {'enabled': True, 'tiers': ('deep',), 'existing': 'replace-quarantine'},
+        # a finished set of deep co-adds made outside the archive (2026-12-31; lib/archive/coadd.py) -> its own run Coadd/Run_<date>:
+        # per cell its 12 images, 5 beam maps, weights.csv and provenance_nights.csv, and its striation-corrected co-adds; the tables and
+        # dewarp fields of the set. Written once: a file that is there and is not the recorded one refuses. The run of the installed
+        # co-adds is never the target. An apply under the production archive refuses (G2) until a ruling adds 'archive:coadd'.
+        'coadd': {'enabled': True, 'tiers': ('deep',), 'existing': 'refuse'},
         # QA: ARCHIVED-PHASE3-QA-TO-LUSTRE-AND-INDEXED-THE-PER-NIGHT-PHASE2-QA (1494) - one manual copy, no standing push.
         'qa': {'enabled': False, 'dest_root': '{root}/QA'},
         # run catalogues / pages / verdict journals: B17 gap, nothing pushes them today (ops-deep-serve-archive 9.5); no ruled destination.
@@ -254,6 +259,17 @@ class archive_push(_Section):
     MOSAIC_V5_QUARANTINE_PREFIX = 'mosaic/Run_HYBRID_QUARANTINE_'
     # D7 at the mosaic push: card keys a replacement may lack of the file it replaces (none ruled)
     MOSAIC_V5_RETIRED_KEYS = ()
+    # push --class coadd (lib/archive/coadd.py): the set of co-adds mosaic.INPUT_COADD_RUN -> its own run mosaic.INPUT_COADD_ARCHIVED.
+    # COADD_CHECKSUMS: the set's own checksum lists (sha256sum format; relative paths from the set's folder): the first written when the
+    # set was finished (2026-12-29, every file of the 456 cells), the second (2026-12-31) of the striation-corrected co-adds, the tables
+    # and the dewarp fields. COADD_VERSIONS: the one version of each correction in the run, first word of the card; LEAKVER: Stokes V.
+    # COADD_RUN_FOLDERS: folders of the set that go to the run's own folder (their files in the lists). Nothing of a co-add run is ever
+    # replaced; the quarantine holds its earlier READMEs.
+    COADD_CHECKSUMS = ('/lustre/gh/main/phase3/coadd_hour_numbers_v1-20261229/tables/sha256_v1_20261229.txt',
+                       '/lustre/gh/main/phase3/lsrecon/striation_hour_numbers_20261229/sha256_20261231.txt')
+    COADD_VERSIONS = {'HRSCVER': 'hour-numbers-v1-20261229', 'FLUXVER': 'fluxcorr-v3-20261229', 'LEAKVER': 'iv-leakage-v5-20261229'}
+    COADD_RUN_FOLDERS = ('tables', 'dewarp_fields')
+    COADD_QUARANTINE_PREFIX = 'quarantine/Run_COADD_QUARANTINE_'
     # Quarantine Run of files a push --class mosaic_v3 replaces, relative to the archive root; the round is --round, default the UTC
     # date (production's rounds mosaic/Run_FEATHER3_QUARANTINE_20261109, _20261112, _20261113, same <scope>/<I|V>/<sub> layout). Its
     # checksum manifest MANIFEST_MOSAIC_V3_QUARANTINE.csv (the HYBRID_QUARANTINE_COLUMNS) sits at the Run's root.
@@ -272,7 +288,10 @@ class archive_push(_Section):
     # README_WIDTH. A class without a template gets no README unit.
     README_NAME = 'README.txt'
     README_WIDTH = 132
-    README_TEMPLATES = {'hybrid': _README_UPDATE, 'mosaic_v5': _README_UPDATE, 'mosaic_v3': _README_UPDATE}
+    README_TEMPLATES = {'hybrid': _README_UPDATE, 'mosaic_v5': _README_UPDATE, 'mosaic_v3': _README_UPDATE, 'coadd': _README_UPDATE}
+    # The opening text of a new run's README, by class: a file of this repository (path from its root). A push into a run without a README
+    # writes this text and its own section; the ruling that allows the push is the ruling on the text. A class without an entry refuses.
+    README_FIRST = {'coadd': 'exopipe/phase3/config/readme/Coadd_Run_20261229_000000.txt'}
     # D7 at the push: a replacement holds every card key of the file it replaces (commentary cards aside) except the keys a ruling
     # retired from that kind of file (spec hybrid.md, design corrections: D7 against D6). Every other missing key refuses.
     # 'pb': R-GREGG-20261116-PB-MAPS-SH-CARDS-REMOVE-BUNIT-BLANK-GO, a copy of pb_apply.PB_MAP_SH_CARDS (pb_apply imports
