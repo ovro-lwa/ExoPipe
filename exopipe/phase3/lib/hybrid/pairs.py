@@ -45,7 +45,7 @@ import sys
 import numpy as np
 from astropy.io import fits
 
-from exopipe.phase3.lib.hybrid.common import diag_header, inputs_dir, lowpass, rd
+from exopipe.phase3.lib.hybrid.common import HOUR_GEN, diag_header, inputs_dir, lowpass, rd
 from exopipe.phase3.lib.search import size_rule
 
 BOX, PAIR_JY, GROW, SCALE, ELEVATION_DEG = 7, 2.0, 4, 25, 10.5
@@ -220,21 +220,24 @@ def judged_flux(t, name):
     return dict(t, max_of_limit=MAX_FLUX, verdict='pass')
 
 
-def judged_filled(filled, master, h, name):
-    """The strong sources in a filled hybrid (above ELEVATION_DEG): it keeps the co-add's flux, within the same limit."""
+def judged_filled(filled, master, h, name, generation):
+    """The strong sources in a filled hybrid (above ELEVATION_DEG): it keeps the co-add's flux, within the same limit. One whose large scales come from
+    hourly images (generation = its LSRGEN) is refused when it does not. Any other is the standing hybrid, whose large scales no hourly image touched: its
+    difference to the co-add is recorded, above the limit as a caveat."""
     from exopipe.phase3.lib.hybrid.recon import ReconRefusal
     t = source_fluxes(filled, master, master, h, [], n_rows=len(STRONG))
-    if t['rows'] and not t['rows'][0]['of_limit'] <= MAX_FLUX:
+    ok = not t['rows'] or t['rows'][0]['of_limit'] <= MAX_FLUX
+    if not ok and HOUR_GEN in generation:
         raise ReconRefusal(f'{name}: the filled hybrid does not keep the co-add\'s flux, {t["rows"][0]}, limits {t["limits"]} - REFUSING')
     for q in t['rows']:
         del q['old_jy']                           # the co-add stands in its place
-    return dict(t, max_of_limit=MAX_FLUX, verdict='pass')
+    return dict(t, max_of_limit=MAX_FLUX, verdict='pass' if ok else 'caveat')
 
 
 def filled_unjudged(rec):
-    """A hybrid record without a pass of judged_filled under this code's limit."""
+    """A hybrid record without a verdict of judged_filled under this code's limit."""
     t = rec.get('test_strong_sources') or {}
-    return t.get('verdict') != 'pass' or t.get('max_of_limit') != MAX_FLUX
+    return t.get('verdict') not in ('pass', 'caveat') or t.get('max_of_limit') != MAX_FLUX
 
 
 def unjudged(rec):
@@ -277,7 +280,8 @@ def judge(run, name):
             continue
         with open(p) as f:
             rec = json.load(f)
-        rec['test_strong_sources'] = judged_filled(rd(rec['product']['path']), rd(rec['taper_master']), fits.getheader(rec['taper_master']), f'{name} {v}')
+        rec['test_strong_sources'] = judged_filled(rd(rec['product']['path']), rd(rec['taper_master']), fits.getheader(rec['taper_master']), f'{name} {v}',
+                                                   fits.getheader(rec['product']['path'])['LSRGEN'])
         REC._dump(rec, p)
         said.append(f'{v} filled hybrid: strong sources {max([q["of_limit"] for q in rec["test_strong_sources"]["rows"]], default=0)}')
     return f'{name} pass ' + ' | '.join(said)

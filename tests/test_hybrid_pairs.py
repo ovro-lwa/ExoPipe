@@ -20,7 +20,7 @@ from astropy.io import fits
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exopipe.phase3.lib.hybrid import pairs as PR                                          # noqa: E402
 from exopipe.phase3.lib.hybrid import recon as REC                                         # noqa: E402
-from exopipe.phase3.lib.hybrid.common import lowpass                                       # noqa: E402
+from exopipe.phase3.lib.hybrid.common import HOUR_GEN, lowpass                             # noqa: E402
 
 REC.bind()
 N, CD, BEAM = 256, 0.1, 4.0                       # pixels, degrees, beam width in pixels
@@ -186,6 +186,7 @@ def test_filled_hybrid_keeps_the_strong_sources():
     g = lambda width: np.exp(-0.5 * np.hypot(y - 128, x - 128) ** 2 / width ** 2)
     master = (np.random.default_rng(1).normal(0, 0.2, (N, N)) + 50 * g(BEAM / 2.3548)).astype('f4')
     assert PR.filled_unjudged({}) and PR.filled_unjudged(dict(test_strong_sources=dict(verdict='pass', max_of_limit=2 * PR.MAX_FLUX)))
+    h['LSRGEN'] = f'lsrecon-v3-horizon-grad+{HOUR_GEN}'
     with tempfile.TemporaryDirectory() as run:
         for name in ('18h_78MHz', '18h_Green'):   # a wideband has only the filled hybrid to judge
             os.makedirs(f'{run}/{name}')
@@ -207,6 +208,12 @@ def test_filled_hybrid_keeps_the_strong_sources():
                     assert ok, (name, ok)
                 with open(f'{run}/{name}/R075_hybrid.json') as f:
                     assert PR.filled_unjudged(json.load(f)) != ok
+        h['LSRGEN'] = 'lsrecon-v3-horizon-grad'   # the standing hybrid of an hour without an hourly image: recorded, not refused
+        fits.writeto(f'{run}/18h_Green/filled.fits', (master + 20 * g(2.0)).astype('f4'), h, overwrite=True)
+        PR.judge(run, '18h_Green')
+        with open(f'{run}/18h_Green/R0_hybrid.json') as f:
+            rec = json.load(f)
+        assert rec['test_strong_sources']['verdict'] == 'caveat' and rec['test_strong_sources']['rows'][0]['of_limit'] > 1 and not PR.filled_unjudged(rec)
         with open(f'{run}/18h_78MHz/R0_lsrecon.json', 'w') as f:
             json.dump({}, f)                      # a reconstruction taken over unchanged: only its filled hybrid is judged
         fits.writeto(f'{run}/18h_78MHz/filled.fits', master, h, overwrite=True)
