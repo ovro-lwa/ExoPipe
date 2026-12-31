@@ -157,7 +157,7 @@ def _refuses(fn, *a, **k):
 @content_test('hybrid_recon_master')
 def recon_name(path, scope=None, weighting=None, **ctx):
     from exopipe.phase3.core.products import parse_name
-    from exopipe.phase3.lib.hybrid.common import VARIANT
+    from exopipe.phase3.lib.hybrid.common import HOUR_GEN, VARIANT
     _d, h = _read(path)
     pn = parse_name(str(h.get('PRODNAME', '')))
     bad = []
@@ -187,8 +187,8 @@ def recon_cards(path, scope=None, wideband=False, members=None, **ctx):
         if members is not None and str(h.get('LSWBSB')) != ','.join(members):
             bad.append(f'LSWBSB {h.get("LSWBSB")!r} != {",".join(members)}')
     else:
-        if h.get('LSRGEN') != g['RECON_GEN']:
-            bad.append(f'LSRGEN {h.get("LSRGEN")!r} != {g["RECON_GEN"]!r}')
+        if h.get('LSRGEN') not in (g['RECON_GEN'], HOUR_GEN) or (h.get('LSRGEN') == HOUR_GEN) != ('LSHOURS' in h):
+            bad.append(f'LSRGEN {h.get("LSRGEN")!r}, LSHOURS {h.get("LSHOURS")!r}')
         if h.get('LSSCALES') != ','.join(str(s) for s in g['SCALES']):
             bad.append(f'LSSCALES {h.get("LSSCALES")!r}')
         if h.get('LSCLNRGN') not in ('horizon', 'elev10'):
@@ -347,6 +347,15 @@ def step_converged(path, **ctx):
     s = _load(path).get('step') or {}
     why = _refuses(REC.test_step_converged, s) if 'cg_relative_residual' in s else 'no step values'
     return why is None, s.get('cg_relative_residual'), why or f"CG relative residual {s['cg_relative_residual']:.3g}"
+
+
+@content_test('hybrid_recon_record')
+def false_sources(path, **ctx):
+    """The tests of lib/hybrid/pairs.py (compact peaks the co-add does not have, the flux at the strong sources) passed under this code's limits."""
+    from exopipe.phase3.lib.hybrid import pairs
+    rec = _load(path)
+    worst = {k: ((rec.get(k) or {}).get('rows') or [{}])[0].get('of_limit') for k in ('test_absent_peaks', 'test_source_flux')}
+    return not pairs.unjudged(rec), worst['test_absent_peaks'], f'largest in units of the limits: {worst}'
 
 
 def _compact(rec, scope):
@@ -540,6 +549,15 @@ def hybrid_test(path, scope=None, **ctx):
         bad.append(f'compact sources: {det}')
     return not bad, t.get('verdict'), '; '.join(bad) if bad else (f"identity {t['max_rel_err']:.2g}, large {t['large_scale_rel']:.2g}, "
                                                                  f"small {t['small_scale_rel']:.3g} ({t['verdict']}), compact {c['median']:.4f}")
+
+
+@content_test('hybrid_record')
+def hybrid_strong_sources(path, **ctx):
+    """The co-add's flux at the strong sources (pairs.judged_filled) has a verdict under this code's limit."""
+    from exopipe.phase3.lib.hybrid import pairs
+    rec = _load(path)
+    t = rec.get('test_strong_sources') or {}
+    return not pairs.filled_unjudged(rec), t.get('verdict'), f"verdict {t.get('verdict')}, largest {(t.get('rows') or [{}])[0].get('of_limit')} of the limit"
 
 
 @content_test('hybrid_record')

@@ -27,7 +27,7 @@ sys.path.insert(0, REPO)
 
 from exopipe.phase3.config import CFG  # noqa: E402
 from exopipe.phase3.core import record, validate  # noqa: E402
-from exopipe.phase3.lib.hybrid import recon as REC  # noqa: E402
+from exopipe.phase3.lib.hybrid import pairs as PR, recon as REC  # noqa: E402
 import exopipe.phase3.lib.hybrid.tests  # noqa: E402,F401
 from exopipe.phase3.steps import hybrid as HS  # noqa: E402
 
@@ -72,6 +72,8 @@ def _good_record(band='46MHz', w='R075'):
                 prior_fit=dict(scale=0.9, rms=0.1, data_rms=1.0, masters=['ivw-mean-v3', 'fluxcorr-v3-20261229']), clean=dict(residual_rms_test_region=0.5, dirty_rms_test_region=2.0),
                 step=dict(cg_relative_residual=5e-7), test_compact_sources=dict(n=200, median=0.99),
                 test_large_scale_level=dict(ratio_by_dec_band={'+40..+90': 0.98, '+10..+40': 1.01}, verdict='pass'),
+                pairs=[], test_absent_peaks=dict(rows=[dict(of_limit=0.3)], limits=PR.peak_limits(), max_of_limit=PR.MAX_EXCESS, verdict='pass'),
+                test_source_flux=dict(rows=[dict(of_limit=0.2)], limits=PR.flux_limits(), max_of_limit=PR.MAX_FLUX, verdict='pass'),
                 **_products())
 
 
@@ -87,7 +89,7 @@ def test_record_content_tests():
     ctx = dict(lst='18h', band='46MHz', weighting='R075')
     got = _tests('hybrid_recon_record', _good_record(), **ctx)
     assert set(got) == {'recon_unit', 'recon_sky_map', 'prior_backconversion', 'psf2x_core', 'prior_fit', 'clean_converged', 'step_converged',
-                        'compact_sources', 'large_scale_level'} and all(got.values()), got
+                        'compact_sources', 'large_scale_level', 'false_sources'} and all(got.values()), got
 
     def only(name, mutate, band='46MHz', w='R075'):
         r = _good_record(band, w)
@@ -117,6 +119,8 @@ def test_record_content_tests():
     assert only('psf', lambda r: r['test_psf2x'].update(core_rel_rms=0.21)) == ['psf2x_core']
     assert only('backconv', lambda r: r['prior']['test_prior_backconversion'].update(median_ratio=1.00001)) == ['prior_backconversion']
     assert only('unit', lambda r: r.update(generation='lsrecon-v2')) == ['recon_unit']
+    for k in ('pairs', 'test_absent_peaks', 'test_source_flux'):
+        assert only('false sources', lambda r: r.pop(k)) == ['false_sources'], k
     assert only('map', lambda r: r['prior'].pop('sky_map')) == ['recon_sky_map']                              # a survey unit
     assert only('md5', lambda r: r['product'].update(md5='0' * 32)) == ['recon_unit']                 # changed after the record
     assert only('md5', lambda r: r['product_pbcorr'].update(path=r['product_pbcorr']['path'] + '.gone')) == ['recon_unit']

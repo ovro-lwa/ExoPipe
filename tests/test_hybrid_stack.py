@@ -512,6 +512,13 @@ def test_copy_inputs_from_archive():
             except HST.StackRefusal as e:
                 assert want in str(e), (want, e)
         assert not [f for f in os.listdir(ind) if f.endswith('.part')]
+        was = {f: os.stat(os.path.join(ind, f)).st_ino for f in os.listdir(ind)}                       # a cell whose stacks are links to another run's
+        os.symlink(ind, os.path.join(d, 'linked'))
+        try:
+            HST.copy_inputs(os.path.join(d, 'linked'), sb, '18h', '46MHz', 'R075', set(), archive_masters=am)
+            raise AssertionError('wrote through a link')
+        except HST.StackRefusal as e:
+            assert "another run's folder" in str(e) and was == {f: os.stat(os.path.join(ind, f)).st_ino for f in os.listdir(ind)}, e
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

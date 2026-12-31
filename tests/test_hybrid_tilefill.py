@@ -306,6 +306,7 @@ def test_full_diffuse_kept_cell():
     and hybrid_unit.REFUSED_INSTALLED keeps it, the installed map (the kept cell's); without the keep, or with the writer unfinished
     rather than refused, or with no installed map, it refuses."""
     from exopipe.phase3.core import exclusions
+    from exopipe.phase3.lib.hybrid import pairs
     d = _tmp('tf_fdiff_')
     old = (CFG.hybrid.ARCHIVE_HYBRID, dict(CFG.hybrid_unit.REFUSED_INSTALLED), exclusions.for_tier, HS.excluded_in_unit)
     try:
@@ -317,8 +318,10 @@ def test_full_diffuse_kept_cell():
         for k, n in (('product', 'a.fits'), ('product_pbcorr', 'b.fits')):
             p = _fits(os.path.join(cell, n))
             prods[k] = dict(path=p, prodname=n, md5=hashlib.md5(open(p, 'rb').read()).hexdigest())
-        with open(os.path.join(cell, f'{w}_hybrid.json'), 'w') as f:
-            json.dump(dict(prods, product_cleanres=None, span=dict(nights=[dict(date='2025-04-05')])), f)
+        def hybrid_record(**judged):
+            with open(os.path.join(cell, f'{w}_hybrid.json'), 'w') as f:
+                json.dump(dict(prods, product_cleanres=None, span=dict(nights=[dict(date='2025-04-05')]), **judged), f)
+        passed = dict(rows=[], limits=pairs.flux_limits(), max_of_limit=pairs.MAX_FLUX, verdict='pass')
         rd = os.path.join(out, '_records', 'hybrid')
         os.makedirs(rd)
 
@@ -336,11 +339,23 @@ def test_full_diffuse_kept_cell():
 
         def src():
             return HS.tilefill_source(out, '18h', 'Full', w, {}, 'work')
+        hybrid_record(test_strong_sources=passed)
         CFG.hybrid_unit.REFUSED_INSTALLED.pop(('18h', 'Full', pw), None)
         assert f'unit full.18h_Full_{pw} ended refused' in _raises(Refusal, src)            # no ruling: refused
         CFG.hybrid_unit.REFUSED_INSTALLED[('18h', 'Full', pw)] = 'quarantine'
         assert 'ended refused' in _raises(Refusal, src)                                     # quarantine: the cell has no map
         CFG.hybrid_unit.REFUSED_INSTALLED[('18h', 'Full', pw)] = 'keep'
+        for judged in ({}, dict(test_strong_sources=dict(passed, max_of_limit=2 * pairs.MAX_FLUX))):          # not judged, or by another limit
+            hybrid_record(**judged)
+            assert 'strong sources not judged' in _raises(TF.TilefillRefusal, src)
+        hybrid_record(test_strong_sources=passed)
+        old_product = dict(prods['product'])
+        os.makedirs(os.path.join(d, 'another_run'))
+        prods['product'] = dict(old_product, path=_fits(os.path.join(d, 'another_run', 'a.fits')))                 # a record copied from another run
+        hybrid_record(test_strong_sources=passed)
+        assert 'not beside the hybrid record' in _raises(TF.TilefillRefusal, src)
+        prods['product'] = old_product
+        hybrid_record(test_strong_sources=passed)
         s = src()                                                                             # keep: the installed map
         assert s['pb_how'] == mp and mp in s['reads'] and float(s['pb'].max()) == 0.5 and s['source'] == 'work', s
         rec(pw, 'error')                                                                      # the writer unfinished: refused

@@ -85,7 +85,7 @@ def combine_wideband(lst, scope, v, run_dir):
         ch = PBA.smearing_in_map(ph, pb.shape, b)
         subs.append(dict(band=b, hdr=h, span=s['span'], name=r['product']['prodname'], A=rd(r['product']['path']),
                          C=rd(f'{wd}/{v}_lsrecon_compact_restored.fits'), pbf=pb, pbh=ph, pbd=pb / ch, w=weights[b], thermnoi=float(tn),
-                         thermnoi_source=tsrc, level=r.get('test_large_scale_level') or {}, prior=r.get('prior')))
+                         thermnoi_source=tsrc, level=r.get('test_large_scale_level') or {}, prior=r.get('prior'), recon=r))
     PBA.same_beam([s['pbh'] for s in subs], f'{lst} {scope} {v}')
     for k in WCS_KEYS:
         if len({s['hdr'][k] for s in subs}) != 1:
@@ -111,6 +111,7 @@ def combine_wideband(lst, scope, v, run_dir):
     h['NCOADD'] = (len(dates), 'distinct nights over the combined subbands'); h['COADDOP'] = (SBCOMB_GEN, 'subband lsrecon combination')
     h['LSRECON'] = (True, 'NoTaper large-scale reconstruction (notaper_largescale)')
     REC.set_sky_map(h, f'{lst} {scope} {v}', {s['band']: s['prior'] for s in subs})
+    REC.stamp_hours(h, {s['band']: s['recon'] for s in subs})
     h['LSWBMETH'] = ('co-add weighted mean of subband lsrecon masters', 'weights: LSWBW')
     h['HISTORY'] = f'subband weights of the co-add {coadd}'
     h['LSWBSB'] = (','.join(s['band'] for s in subs), 'combined subbands')
