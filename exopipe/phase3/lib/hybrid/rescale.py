@@ -17,9 +17,10 @@ striation  for the units of hybrid.STRIATION_SELECTION: the kept striation model
 cards   the header cards of the files the step striation wrote, by the finished co-add they correct (striation does it at its end; run it
         again when the co-add's cards were changed after that): every card key of the co-add, with its value (THERMNOI among them);
         IMGRMS measured on the file's own pixels (coadd_cards.py); PRODNAME = the file name, for the model too. Pixels unchanged.
-hybrids the cards of hybrid_tilefill.REPAIR_KEYS and THERMNOI of the hybrids and reconstructions in <output folder>/<cell>/ (links to
-        another run's files left out) by the finished co-add of the same taper and weighting: their stacks and Masters were copied before
-        those cards were final. A card present in both must agree, THERMNOI takes the co-add's value. The md5s that the cell's own
+hybrids the cards of hybrid_tilefill.REPAIR_KEYS and THERMNOI of the hybrids and reconstructions in <output folder>/<cell>/ by the
+        finished co-add of the same taper and weighting: their stacks and Masters were copied before those cards were final. Products and
+        records that are links to an older run (units a run took over unchanged) become files of this run first; the older run stays as it
+        is, and so do the links to its models, residuals and stacks. A card present in both must agree, THERMNOI takes the co-add's value. The md5s that the cell's own
         records (<w>_*.json) quote follow (a run that died in between is completed by the next one). Pixels unchanged. Run it before the fill stage and the mosaics, which check those md5s.
 names   for every scope: links to the new co-adds under their product names, <names>/<LST>/<scope>/ (the archive's layout, read as
         hybrid.ARCHIVE_MASTERS). Run it when the cells are finished: a cell's folder is renamed when its Stokes V is put in.
@@ -258,12 +259,37 @@ def cards(dst, out, cell):
 MD5_NOTE = 'md5_before_cards.txt'                              # in a cell's folder while its headers change: '<old md5>  <file>'
 
 
+def own_copies(d, scope):
+    """A unit that a run took over unchanged is a set of links to the older run. Its products and records become files of this run, and the
+    records name them here; models, residuals and stacks stay links. Returns the number of files made."""
+    n, here = 0, os.path.realpath(d)
+    for p in sorted(glob.glob(f'{d}/I_deep_*_lsrecon*_{scope}.fits')):
+        src = os.path.realpath(p)
+        if os.path.dirname(src) != here:
+            shutil.copyfile(src, f'{p}.part')
+            if md5(f'{p}.part') != md5(src):
+                raise Refused(f'{p}: the copy of {src} differs; REFUSING')
+            os.replace(f'{p}.part', p)
+            n += 1
+    for p in sorted(glob.glob(f'{d}/*_lsrecon.json') + glob.glob(f'{d}/*_hybrid.json')):
+        there = os.path.dirname(os.path.realpath(p))
+        if there != here:
+            with open(p) as fh:
+                text = fh.read().replace(f'{there}/I_deep_', f'{here}/I_deep_')
+            json.loads(text)
+            with open(f'{p}.part', 'w') as fh:
+                fh.write(text)
+            os.replace(f'{p}.part', p)
+            n += 1
+    return n
+
+
 def hybrids(dst, out, cell):
     """The cards of a cell's hybrids and reconstructions, and the md5s of its records (module docstring)."""
     from exopipe.phase3.config import CFG
     REPAIR_KEYS = CFG.hybrid_tilefill.REPAIR_KEYS
     new, d, scope = folder(dst, cell), f'{out}/{cell}', cell.split('_', 1)[1]
-    did, note = {}, f'{d}/{MD5_NOTE}'
+    did, note, made = {}, f'{d}/{MD5_NOTE}', own_copies(d, scope)
     for p in sorted(glob.glob(f'{d}/I_deep_*_lsrecon*_{scope}.fits')):
         f = os.path.basename(p)
         if os.path.islink(p):
@@ -305,7 +331,7 @@ def hybrids(dst, out, cell):
         raise Refused(f'{left[:3]}: an old md5 is left in a record; REFUSING')
     if os.path.exists(note):
         os.remove(note)
-    return f'{cell}: ' + ('; '.join(f'{f} {" ".join(k)}' for f, k in did.items()) or (f'md5s of {len(sums)} files brought into the records' if sums else 'nothing to change'))
+    return f'{cell}: ' + (f'{made} links made files; ' if made else '') + ('; '.join(f'{f} {" ".join(k)}' for f, k in did.items()) or (f'md5s of {len(sums)} files brought into the records' if sums else 'nothing to change'))
 
 
 def member_numbers(dst, lst, scope):

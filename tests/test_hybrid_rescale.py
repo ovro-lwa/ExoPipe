@@ -238,6 +238,27 @@ def test_hybrids():
         assert (h['THERMNOI'], h['FLUXREF'], h['IMGRMS']) == (0.04, '2024-12-18', 7.0) and 'OTHER' not in h
         np.testing.assert_array_equal(fits.getdata(f"{d}/{e['path']}"), before[e['path']])
     assert R.hybrids(dst, out, CELL).endswith('nothing to change')
+    # a unit taken over from an older run: links become files, the records name them, the older run does not change
+    run, f = f'{out}_older', f'I_deep_NoTaper_R0_lsrecon_{BAND}.fits'
+    old = f'{run}/{CELL}'
+    os.makedirs(old)
+    h = header(f)
+    h['THERMNOI'], h['P1RUN'] = 0.05, 'Run_a'
+    fits.writeto(f'{old}/{f}', image(40), h)
+    shutil.copyfile(f'{new}/I_deep_NoTaper_R075_pbcorr_{BAND}.fits', f'{new}/I_deep_NoTaper_R0_{BAND}.fits')
+    was = R.md5(f'{old}/{f}')
+    with open(f'{old}/R0_lsrecon.json', 'w') as fh:
+        json.dump(dict(product=dict(path=f'{os.path.realpath(old)}/{f}', md5=was), dirty=f'{os.path.realpath(old)}/R0_dirty_stack.fits'), fh)
+    for x in (f, 'R0_lsrecon.json'):
+        os.symlink(f'{old}/{x}', f'{d}/{x}')
+    said = R.hybrids(dst, out, CELL)
+    assert '2 links made files' in said and 'FLUXREF' in said, said
+    with open(f'{d}/R0_lsrecon.json') as fh:
+        rec = json.load(fh)
+    assert not os.path.islink(f'{d}/{f}') and not os.path.islink(f'{d}/R0_lsrecon.json') and R.md5(f'{old}/{f}') == was
+    assert rec['product'] == dict(path=f'{os.path.realpath(d)}/{f}', md5=R.md5(f'{d}/{f}')) and rec['dirty'].startswith(os.path.realpath(old))
+    np.testing.assert_array_equal(fits.getdata(f'{d}/{f}'), fits.getdata(f'{old}/{f}'))
+    assert R.hybrids(dst, out, CELL).endswith('nothing to change')
     with fits.open(f'{d}/{names[0]}', mode='update') as u:
         u[0].header['P1RUN'] = 'Run_b'
     try:
