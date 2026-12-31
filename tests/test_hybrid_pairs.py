@@ -91,8 +91,10 @@ def test_absent_peak_is_refused():
     assert PR.test_absent_peaks(master, master, h, 'same')['verdict'] == 'pass'
     lobe = master + 0.03 * 40 * np.roll(beam, (12, 12), (0, 1))
     assert PR.test_absent_peaks(lobe, master, h, 'sidelobe')['verdict'] == 'pass'
+    at = PR.MAX_EXCESS * PR.EXCESS[0] * s                  # the limit away from every source, Jy/beam
+    assert PR.test_absent_peaks(master + 0.8 * at * np.roll(beam, (-50, 30), (0, 1)), master, h, 'below the limit')['verdict'] == 'pass'
     for sign in (1, -1):
-        bad = master + sign * 90 * s * np.roll(beam, (-50, 30), (0, 1))
+        bad = master + sign * 1.2 * at * np.roll(beam, (-50, 30), (0, 1))
         try:
             PR.test_absent_peaks(bad, master, h, 'false source')
         except REC.ReconRefusal as e:

@@ -155,8 +155,8 @@ def test_blobs(old, new, sources, h, r, taper_area, name=''):
     """What the new large scales leave at each bright source in what the hybrid takes of the reconstruction, G (x) (new - old), Jy per Taper beam:
     the median within 0.12 deg less the median at BLOB_RING_DEG. A wrong flux shows as a blob of about a degree; a change of the sky's large scales
     is flat over the ring. Refused above MAX_BLOB; the rows above BLOB_NOTED are the ones to look at. Basis (53 cells, 2026-12-31): places without a source
-    have an rms of 0.02-0.06 and at most 0.6; without P the bright sources reach 2.4-4.0 (Hercules A, 3C 123); with it 1.6 at Cassiopeia A and 1.1 at
-    Cygnus A, mostly subtracted in the co-add's nights, whose remains reach beyond P's ring, and less than 0.7 at every other source."""
+    have an rms of 0.02-0.06 and at most 0.6; without P the bright sources reach 2.4-4.0 (Hercules A, 3C 123), and a P that left a plateau on
+    Hercules A gave 4. With P the largest of 4982 values is 0.82 (Taurus A, LST 10h 55 MHz, Robust 0); 99 in 100 are below 0.25."""
     from astropy.wcs import WCS
     cd, w, rows = abs(float(h['CDELT1'])), WCS(h).celestial, []
     d = lowpass(np.nan_to_num(new) - np.nan_to_num(old), cd) * taper_area
