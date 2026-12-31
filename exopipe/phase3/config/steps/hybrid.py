@@ -355,6 +355,35 @@ class hybrid_full(_Section):
 class hybrid_tilefill(_Section):
     """Stage `tilefill` (spec 2.14; MF band_increment 211, fill_master_unit 306, rename_cleanres 374): the per-tile zero-spacing
     fill of the hybrid masters from the band fill field of the filled mosaic."""
+    FILL_VERSION = 'zs-fill-2-20261231'
+    FILL_RULING = None
+    #   the version of the fill (card TPVER of every filled mosaic and hybrid: the two must agree) and the ledger ID of Gregg's ruling
+    #   that approves it: while FILL_RULING is None the fill refuses. Version 1 = the fill of November 2026 (no card TPVER)
+    SOURCES_OUT = (('CasA', 350.866, 58.812), ('CygA', 299.868, 40.734), ('TauA', 83.633, 22.014), ('VirA', 187.706, 12.391),
+                   ('HerA', 252.784, 4.993))
+    SURVEY_FWHM_DEG = {35: 4.8, 38: 4.5, 40: 4.3, 45: 3.8, 50: 3.4, 60: 2.8, 70: 2.4, 74: 2.3, 80: 2.1}
+    SOURCE_BEAMS = 1.35
+    SOURCE_MIN_DEG = 3.0
+    SOURCE_RING_DEG = 3.0
+    SOURCE_RING_MIN = 0.5
+    #   one list for mosaic and hour (name, RA, Dec [deg, J2000]): the sources taken out of the survey and of our map before the
+    #   multipoles and before the scale s. Disc = SOURCE_BEAMS survey beams (SURVEY_FWHM_DEG by survey frequency [MHz], major axis, Dowell et al. 2017), at least
+    #   SOURCE_MIN_DEG, replaced by a plane through the ring of SOURCE_RING_DEG around it; less than SOURCE_RING_MIN of the ring inside
+    #   the map refuses. The survey holds Cas A and Cyg A, our images have them subtracted: without this the fill adds their light as a
+    #   glow (FINDING-20261231-ZERO-SPACING-FILL-FALSE-GLOW-AROUND-CYG-A-AND-CAS-A)
+    SCALE_DEC_MIN = -30.0
+    #   deg; the scale s is measured from this declination north (it transits at 23 deg elevation, where an hour's own fill has full
+    #   weight). s depends on this choice (Release 1 maps, 78 MHz: 1.172 / 1.094 / 1.076 for -40 / -30 / -20): our maps are brighter
+    #   against the survey in the south, cause open. Uncertainty of the level about 10%
+    #   (RESULT-20261231-LEVEL-OF-THE-ZERO-SPACING-FILL-SCALE-S)
+    SCALE_NSIDE = 256
+    #   HEALPix resolution at which s is measured (l 10-30), mean and dipole of the footprint out of both maps first
+    OWN_NSIDE = 64
+    OWN_EL_LO = 17.0
+    OWN_EL_HI = 23.0
+    OWN_FLOOR = 0.15
+    #   the own fill of one LST hour: HEALPix resolution of its field (l < 12), elevation [deg] of weight 0 and of weight 1, and the
+    #   floor of the normalization low(e) (FINDING-20261231-TILE-FILL-FROM-THE-MOSAIC-FIELD-UNDOES-PART-OF-THE-HYBRID-REPAIR)
     LFSS_MHZ = (35, 38, 40, 45, 50, 60, 70, 74, 80)
     LMAX = 256
     APOD_DEG = 3.0
@@ -412,4 +441,5 @@ class hybrid_tilefill(_Section):
              'TPCAVEAT_TEXT': 'DONE-20261111-HYBRID-MASTERS-ZERO-SPACING-FILL-INSTALLED',
              'UNFILLED_INPUTS': 'R-GREGG-20261118-HYBRID-Q1-Q3-GO-WITH-RECOMMENDATIONS'}
     PROTECTED_KEYS = ('TPCAVEAT_UNITS', 'TPCAVEAT_TEXT', 'UNFILLED_INPUTS', 'FILLED_MOSAIC_RUN', 'UNFILLED_MOSAIC_RUNS', 'MOSAIC_FLUXVER', 'LFSS_MHZ',
-                      'LMAX', 'APOD_DEG', 'L_LO', 'L_HI')
+                      'LMAX', 'APOD_DEG', 'L_LO', 'L_HI', 'FILL_VERSION', 'FILL_RULING', 'SOURCES_OUT', 'SURVEY_FWHM_DEG', 'SOURCE_BEAMS',
+                      'SOURCE_MIN_DEG', 'SOURCE_RING_DEG', 'SOURCE_RING_MIN', 'SCALE_DEC_MIN', 'SCALE_NSIDE', 'OWN_NSIDE', 'OWN_EL_LO', 'OWN_EL_HI', 'OWN_FLOOR')

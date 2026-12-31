@@ -22,7 +22,9 @@ PULL REQUEST PR-1: the selection, the unit list and the gates that need no stage
 PULL REQUEST PR-5: the tilefill stage (lib/hybrid/tilefill.py, production MF 211-400 and the 11-11 fill driver). Per scope and
 weighting, once per run, the band field: the LFSS donor increment that turns the unfilled Jy/sr mosaic of
 hybrid_tilefill.UNFILLED_MOSAIC_RUNS into the filled one of FILLED_MOSAIC_RUN (identity <= 1, scale TPSCALE), written to
-<--out>/_tilefill_fields/. A unit tilefill.<LST>_<scope>_<w> adds it, tile by tile, to the hybrid master and its beam-corrected
+<--out>/_tilefill_fields/. Since the fill hybrid_tilefill.FILL_VERSION (2026-12-31) that field only proves that this code reproduces
+the filled mosaic and gives its scale s; a unit tilefill.<LST>_<scope>_<w> makes the field of its own LST hour
+(lib/hybrid/tilefill.own_correction) and adds it to the hybrid master and its beam-corrected
 sibling - from the hybrid stage's products in --out (--tilefill-source work, the default; no <w>_hybrid.json = no input), or from
 the unfilled sources the installed filled masters' TPSRCMD5 names in the pinned manifests (pinned; a unit rebuilt in --out refuses
 it) - and writes <--out>/<LST>_<scope>/tilefill/<the masters' product names> and <w>_tilefill.json; in work mode also the CLEAN

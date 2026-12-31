@@ -20,6 +20,10 @@ Data-free (CI):
   5b. the band field is made once per --out and reused while unchanged; a changed filled mosaic remakes it, a changed unfilled
      mosaic records FAIL (HG13); a record without a compact-source block fails tilefill_compact; a placement refusal of the field
      (placement P4) records FAIL with the placement message, cached for the scope, the field placed before unchanged;
+  5d. the changed fill (healpy needed; a synthetic sky at NSIDE 64): with a smooth deficit of the hour the own fill gives the survey back
+     above 25 deg elevation; a source present in the survey only (Cyg A, Cas A) changes nothing beyond its disc, neither in the hour nor
+     in the mosaic field nor in s, while without the source list it does; a source at the edge of the used sky with an incomplete ring
+     refuses, one outside is left alone; no ruling, or a mosaic of another fill version, refuses;
   6. the plan: the filled names are the masters' product names, the CLEAN residual loses 'lsfill'; pinned re-makes no CLEAN residual.
 Cluster parity (not here): 18h 46 MHz Robust -0.75, band field and fill from the pinned 11-11 sources and from the PR-4 work outputs,
 against the archived filled masters (data md5), run by hand on lwacalim07.
@@ -71,6 +75,127 @@ def test_bind_equals_production():
     assert not bad, bad
     assert g['LFSS_DIR'] == os.path.join(CFG.hybrid_recon.LFSS_DIR, 'healpix')
     assert TF.donor_mhz(46.0e6) == 45 and TF.donor_mhz(82.0e6) == 80 and TF.donor_mhz(18.0e6) == 35
+
+
+def _healpy():
+    try:
+        import healpy
+        return healpy
+    except ImportError:                                   # the data-free CI has none
+        return None
+
+
+def _synthetic(hp, ns=64, seed=3):
+    """(survey sky [arbitrary units, mean 1], declination, elevation of an hour at RA 270 seen from latitude 37.2)."""
+    ra, dec = hp.pix2ang(ns, np.arange(hp.nside2npix(ns)), lonlat=True)
+    ell = np.arange(65.); cl = np.zeros(65); cl[1:] = ell[1:] ** -2.5
+    np.random.seed(seed); g = hp.synfast(cl, ns, lmax=64, new=True, **({'verbose': False} if 'verbose' in hp.synfast.__code__.co_varnames else {}))
+    v = np.array(hp.ang2vec(ra, dec, lonlat=True)) @ hp.ang2vec(270.0, 37.2, lonlat=True)
+    return 1.0 + 0.15 * g / g.std(), ra, dec, np.degrees(np.arcsin(v))
+
+
+def _with(**kw):
+    """The module's constants replaced for one block."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def cm():
+        old = {k: getattr(TF, k) for k in kw}
+        try:
+            for k, v in kw.items():
+                setattr(TF, k, v)
+            yield
+        finally:
+            for k, v in old.items():
+                setattr(TF, k, v)
+    return cm()
+
+
+def test_own_fill_closed():
+    hp = _healpy()
+    if hp is None:
+        return
+    TF.bind(); ns = TF.OWN_NSIDE
+    S, ra, dec, el = _synthetic(hp, ns)
+    vec = np.array(hp.pix2vec(ns, np.arange(S.size))).T
+
+    def source(name, amp, fwhm=2.1):
+        a, d = next((a, d) for n, a, d in TF.SOURCES_OUT if n == name)
+        q = np.degrees(np.arccos(np.clip(vec @ hp.ang2vec(a, d, lonlat=True), -1, 1)))
+        return amp * np.exp(-4 * np.log(2) * (q / fwhm) ** 2), q
+    cyg, qc = source('CygA', 30.0); cas, qs = source('CasA', 25.0)
+    alm = hp.map2alm(S, lmax=128, iter=3); deficit = 0.6 * hp.alm2map(hp.almxfl(alm, TF.blend(128)), ns)
+    s = 1.25; far = (qc > 6) & (qs > 6) & (el > 25)
+    hour = np.where(el > 10, s * (S - deficit), np.nan)
+    with _with(lfss_jysr=lambda f, n: S.copy()):
+        c0 = TF.own_correction(hour, el, s, 80)
+    low = (el > 10) & (el < 17)
+    print('field at elevation 10-17: largest %.3f, above 17: %.3f; its error there: rms %.3f, unfilled %.3f' % (np.abs(c0[low]).max(), np.abs(c0[el > 17]).max(),
+          np.sqrt(np.mean((hour + c0 - s * S)[low & (qc > 6) & (qs > 6)] ** 2)), np.sqrt(np.mean((hour - s * S)[low & (qc > 6) & (qs > 6)] ** 2))))
+    assert np.all(np.isfinite(c0)) and np.abs(c0[low]).max() < 1.1 * np.abs(c0[el > 17]).max()
+    gx = hp.get_interp_val(c0, ra[low], dec[low] + 0.9, lonlat=True) - c0[low]      # no step: the largest change over one pixel
+    band = np.radians(0.9) * TF.L_HI * np.abs(c0[el > 17]).max()        # the steepest slope of a field without multipoles above L_HI
+    assert np.abs(gx).max() < 1.3 * band, (np.abs(gx).max(), band)
+    err, before = (hour + c0 - s * S)[far], (hour - s * S)[far]
+    print('own fill, smooth deficit: rms before %.3f, after %.4f, largest %.3f' % (np.sqrt(np.mean(before ** 2)), np.sqrt(np.mean(err ** 2)), np.abs(err).max()))
+    assert np.sqrt(np.mean(err ** 2)) < 0.03 * s and np.abs(err).max() < 0.08 * s
+    # the survey alone holds the two sources
+    with _with(lfss_jysr=lambda f, n: S + cyg + cas):
+        c1 = TF.own_correction(hour, el, s, 80)
+        with _with(SOURCES_OUT=()):
+            c2 = TF.own_correction(hour, el, s, 80)
+    ring = (qc > 5) & (qc < 10) & (el > 25)
+    print('sources in the survey only: change at 5-10 deg from Cyg A with the list %.4f, without it %.3f' % (np.abs(c1 - c0)[ring].max(), np.abs(c2 - c0)[ring].max()))
+    assert np.abs(c1 - c0).max() < 0.02 * s and np.abs(c2 - c0)[ring].max() > 0.05 * s
+    # the mosaic's field and s (60% of the scales l < 8 missing, more than in any real map: s within 5%)
+    t = np.where(dec > -40, s * (S - deficit), np.nan)
+    with _with(lfss_jysr=lambda f, n: S.copy()):
+        m0, s0 = TF.fill_correction(t, 80)[:2]
+    with _with(lfss_jysr=lambda f, n: S + cyg + cas):
+        m1, s1 = TF.fill_correction(t, 80)[:2]
+        with _with(SOURCES_OUT=()):
+            s2 = TF.fill_correction(t, 80)[1]
+    print('mosaic: s %.4f (true %.2f), with the sources in the survey %.4f, without the list %.4f' % (s0, s, s1, s2))
+    assert abs(s0 / s - 1) < 0.05 and abs(s1 / s0 - 1) < 0.005 and s2 < 0.97 * s0 and np.abs(m1 - m0).max() < 0.03 * s
+
+
+def test_sources_out_edges():
+    hp = _healpy()
+    if hp is None:
+        return
+    TF.bind(); S, ra, dec, el = _synthetic(hp); name, a, d = next(x for x in TF.SOURCES_OUT if x[0] == 'HerA')
+    v = np.array(hp.pix2vec(64, np.arange(S.size))).T; c = hp.ang2vec(a, d, lonlat=True); q = np.degrees(np.arccos(np.clip(v @ c, -1, 1)))
+    side = (v - (v @ c)[:, None] * c) @ np.array([0, 0, 1.0]) > 0
+    cut = np.where((q < 12) & side & (q > 1), np.nan, S)                    # half of the sky around the source is missing
+    assert 'HerA' in _raises(TF.TilefillRefusal, TF.sources_out, np.where((q < 12) & (q > 3.05) & (~side | (q < 5.5)), np.nan, S), 80)
+    assert np.array_equal(np.isfinite(TF.sources_out(cut, 80)), np.isfinite(cut))     # blanked pixels stay blanked
+    w = np.where(q < 8, 0.0, 1.0)                                           # the source lies where the hour has no weight
+    m = np.where(np.isfinite(cut), cut, np.nan); o = TF.sources_out(m, 80, weight=w); k = (q < 3) & np.isfinite(m)
+    assert np.array_equal(o[k], m[k])
+    assert TF.source_radius(80) == 3.0 and abs(TF.source_radius(35) - 1.35 * 4.8) < 1e-9
+    plane = 2.0 + 0.3 * v[:, 0] - 0.5 * v[:, 2]                              # a plane is given back
+    assert np.abs(TF.sources_out(plane, 80) - plane).max() < 2e-3
+
+
+def test_fill_version_and_ruling():
+    TF.bind(); d = _tmp('fillver_')
+    try:
+        with _with(FILL_RULING=None):
+            assert 'no ruling' in _raises(TF.TilefillRefusal, TF.require_ruling)
+        with _with(FILL_RULING='R-TEST'):
+            TF.require_ruling()
+        f = os.path.join(d, 'filled.fits')
+        for ver in (None, 'zs-fill-1'):
+            hdu = fits.BinTableHDU.from_columns([fits.Column(name='SIGNAL', format='E', array=np.ones(48, 'f4'))])
+            hdu.header['TPDONMHZ'] = 80; hdu.header['TPSCALE'] = 1.0
+            if ver:
+                hdu.header['TPVER'] = ver
+            fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(f, overwrite=True)
+            assert 'fill version' in _raises(TF.TilefillRefusal, TF.band_increment, f, f, os.path.join(d, 'x.fits'))
+        keys = [k for k, _v in TF.source_cards()]
+        assert set(keys) | {'TPVER', 'TPELLO', 'TPELHI'} <= set(TT.FILL_CARDS)
+    finally:
+        shutil.rmtree(d)
 
 
 def _sky(seed=1, n=200):

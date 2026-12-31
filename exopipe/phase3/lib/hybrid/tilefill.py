@@ -6,12 +6,24 @@ _md5 202, band_increment 211, tile_increment 242, _identity 255, _compact 262, _
 (HMF 41-44, job_retest 124-143). The tile conversion (omega_zen, n_map, _common_wcs_tile, GRID_N) and get_uniform_rms are v2's
 copies (lib/mosaic/coadd_jysr.py, lib/masters/coadd.py), equal to production's line for line.
 
-THE FILL (Gregg 2026-11-11 "Approved", per tile): the band's fill field (the full-sphere correction field of the filled mosaic, l < 12)
+THE FILL OF NOVEMBER (Gregg 2026-11-11 "Approved", per tile): the band's fill field (the full-sphere correction field of the filled mosaic, l < 12)
 is sampled at each master pixel's sky position (bilinear) and converted to the beam-corrected domain (x Omega_zen / n, the inverse of
 the mosaic's tile conversion): beam-corrected master += dP; plain master += dP x the diffuse PB. Blanking is unchanged; a finite pixel
 off the sky is unchanged (TPOFFSKY counts them).
 
-Differences from production (none changes a pixel):
+THE CHANGED FILL (version hybrid_tilefill.FILL_VERSION, card TPVER; 2026-12-31). Two faults of the fill of November were measured
+(exopipe_ops/hybrid_repair_20261231/{fill_glow_check,tile_fill_sim,fill_clean}.py):
+1. The survey holds Cas A and Cyg A, our images have them subtracted: the fill added their light as a false glow of 0.15 to 0.22 of
+   the mean sky out to about 12 to 15 deg. Now the bright sources (SOURCES_OUT) are taken out of the survey AND of our map before the
+   multipoles and before the scale s (sources_out), and s is measured at declinations from SCALE_DEC_MIN north, the mean and dipole
+   out of both maps (scale_s).
+2. One field per band, the mosaic's average deficit, was added to every LST hour. Now each hour gets its own field
+   (own_correction): low(e (s survey - hour)) / max(low(e), OWN_FLOOR), low = the fill's multipole weights, e = 0 below elevation
+   OWN_EL_LO, 1 above OWN_EL_HI. The scale s stays the mosaic's (one flux scale per band); the band field is still made, as the proof
+   that this code reproduces the filled mosaic, and it gives s and the mosaic's name for the cards.
+A mosaic and a hybrid of different fill versions are never mixed (TPVER), and nothing is filled while FILL_RULING is empty.
+
+Differences from production (none changes a pixel of the fill of November):
 - constants from the config through bind() (section hybrid_tilefill; the LFSS directory is hybrid_recon.LFSS_DIR + '/healpix');
 - every FITS file is read with memmap=False (HG23), and healpy reads with memmap=False;
 - a refusal raises TilefillRefusal (production RuntimeError '... - REFUSING');
@@ -77,7 +89,11 @@ def bind():
              TILE_RT_MAX=float(T.TILE_RT_MAX), COMPACT_K=int(T.COMPACT_K), COMPACT_MED_MAX=float(T.COMPACT_MED_MAX),
              COMPACT_MAX=float(T.COMPACT_MAX), COMPACT_SIG=float(T.COMPACT_SIG),
              TPCAVEAT_UNITS=frozenset(tuple(x) for x in T.TPCAVEAT_UNITS), TPCAVEAT_TEXT=str(T.TPCAVEAT_TEXT),
-             REPAIR_KEYS=tuple(T.REPAIR_KEYS))
+             REPAIR_KEYS=tuple(T.REPAIR_KEYS), FILL_VERSION=str(T.FILL_VERSION), FILL_RULING=T.FILL_RULING,
+             SOURCES_OUT=tuple((str(n), float(a), float(d)) for n, a, d in T.SOURCES_OUT), SURVEY_FWHM_DEG=dict(T.SURVEY_FWHM_DEG),
+             SOURCE_BEAMS=float(T.SOURCE_BEAMS), SOURCE_MIN_DEG=float(T.SOURCE_MIN_DEG), SOURCE_RING_DEG=float(T.SOURCE_RING_DEG),
+             SOURCE_RING_MIN=float(T.SOURCE_RING_MIN), SCALE_DEC_MIN=float(T.SCALE_DEC_MIN), SCALE_NSIDE=int(T.SCALE_NSIDE), OWN_NSIDE=int(T.OWN_NSIDE),
+             OWN_EL_LO=float(T.OWN_EL_LO), OWN_EL_HI=float(T.OWN_EL_HI), OWN_FLOOR=float(T.OWN_FLOOR))
     globals().update(g)
     return g
 
@@ -117,18 +133,124 @@ def apod(mask):
     return a
 
 
+def require_ruling():
+    """The changed fill runs only once hybrid_tilefill.FILL_RULING names the ruling that approves it."""
+    if not FILL_RULING:
+        raise TilefillRefusal(f'the zero-spacing fill {FILL_VERSION} has no ruling (hybrid_tilefill.FILL_RULING is empty) - REFUSING')
+
+
+def source_radius(fmhz):
+    """The radius [deg] of the disc taken out around a bright source: SOURCE_BEAMS survey beams, at least SOURCE_MIN_DEG."""
+    return max(SOURCE_MIN_DEG, SOURCE_BEAMS * SURVEY_FWHM_DEG[int(fmhz)])
+
+
+def sources_out(m, fmhz, weight=None):
+    """The map m with the disc of source_radius(fmhz) around each bright source (SOURCES_OUT) replaced by a plane fitted to the ring of
+    SOURCE_RING_DEG around it (one 3-sigma clip). Non-finite pixels stay. A disc without a finite pixel of positive weight (weight:
+    default the finite pixels) is left alone: it does not enter the fill. Refuses when such a disc has less than the fraction
+    SOURCE_RING_MIN of its ring: the plane would be an extrapolation from one side."""
+    nside = hp.get_nside(m); out = np.array(m, dtype=np.float64); rad = source_radius(fmhz)
+    for name, ra, dec in SOURCES_OUT:
+        c = hp.ang2vec(ra, dec, lonlat=True)
+        disc = hp.query_disc(nside, c, np.radians(rad))
+        used = np.isfinite(m[disc]) & (True if weight is None else weight[disc] > 0)
+        if not used.any():
+            continue
+        ring = np.setdiff1d(hp.query_disc(nside, c, np.radians(rad + SOURCE_RING_DEG)), disc, assume_unique=True)
+        ok = np.isfinite(m[ring])
+        if ok.mean() < SOURCE_RING_MIN:
+            raise TilefillRefusal(f'{name}: only {ok.mean():.2f} of the ring of {rad:g} to {rad + SOURCE_RING_DEG:g} deg is inside the '
+                                  f'map (limit {SOURCE_RING_MIN:g}), the source cannot be taken out - REFUSING')
+        e1 = np.cross([0.0, 0.0, 1.0], c); e1 /= np.linalg.norm(e1); e2 = np.cross(c, e1)
+
+        def base(p):
+            v = np.array(hp.pix2vec(nside, p)).T
+            return np.c_[np.ones(len(p)), v @ e1, v @ e2]
+        g = ring[ok]; A, y = base(g), np.asarray(m[g], dtype=np.float64)
+        p = np.linalg.lstsq(A, y, rcond=None)[0]
+        res = np.abs(y - A @ p); keep = res <= 3 * 1.4826 * np.median(res)
+        p = np.linalg.lstsq(A[keep], y[keep], rcond=None)[0]
+        d = disc[np.isfinite(m[disc])]
+        out[d] = base(d) @ p
+    return out
+
+
+def blend(lmax):
+    """The weights of the survey per multipole: 1 to L_LO, cosine to 0 at L_HI."""
+    ell = np.arange(lmax + 1)
+    return np.where(ell <= L_LO, 1.0, np.where(ell >= L_HI, 0.0, 0.5 * (1 + np.cos(np.pi * (ell - L_LO) / (L_HI - L_LO)))))
+
+
+def scale_s(t, L):
+    """s = sqrt(C_l map / C_l survey), l 10-30, of the source-free maps t (NaN outside the footprint) and L at declinations from
+    SCALE_DEC_MIN north, at SCALE_NSIDE. The mean and the dipole over the footprint are taken out of both first: our maps lack a part of
+    the sky's mean level, and at the edge of the footprint a mean leaks into l 10-30 (without this a known s of 1.25 comes back as
+    1.03 with 30% of the largest scales missing; with it within 2%)."""
+    def small(x):
+        o = hp.ud_grade(np.where(np.isfinite(x), x, hp.UNSEEN), SCALE_NSIDE)
+        return np.where(o != hp.UNSEEN, o, np.nan)
+    t, L = small(t), small(L)
+    v = np.array(hp.pix2vec(SCALE_NSIDE, np.arange(t.size)))
+    k = np.isfinite(t) & np.isfinite(L) & (v[2] > np.sin(np.radians(SCALE_DEC_MIN)))
+    a = apod(k); w = np.sqrt(a[k]); B = np.vstack([np.ones(k.sum()), v[:, k]]).T
+    cl = []
+    for x in (t, L):
+        c = np.linalg.lstsq(B * w[:, None], x[k] * w, rcond=None)[0]
+        y = np.zeros(x.size); y[k] = (x[k] - B @ c) * a[k]
+        cl.append(hp.alm2cl(hp.map2alm(y, lmax=2 * SCALE_NSIDE, iter=1))[10:30])
+    return float(np.sqrt(np.mean(cl[0] / cl[1])))
+
+
 def fill_correction(t, fmhz):
-    """The fill's correction field on the FULL sphere (band-limited, l < L_HI): inside the footprint it is what the mosaic fill adds;
-    outside it is the same field's smooth continuation (MF 61)."""
-    nside = hp.get_nside(t); mask = np.isfinite(t); am = apod(mask); fsky = np.mean(am ** 2)
-    alm_t = hp.map2alm(np.where(mask, t, 0.0) * am, lmax=LMAX, iter=1)
-    L = lfss_jysr(fmhz, nside); alm_L = hp.map2alm(np.where(mask, L, 0.0) * am, lmax=LMAX, iter=1)
-    cl_t, cl_L = hp.alm2cl(alm_t) / fsky, hp.alm2cl(alm_L) / fsky
-    s = float(np.sqrt(np.mean(cl_t[10:30] / cl_L[10:30])))
-    ell = np.arange(LMAX + 1)
-    w = np.where(ell <= L_LO, 1.0, np.where(ell >= L_HI, 0.0, 0.5 * (1 + np.cos(np.pi * (ell - L_LO) / (L_HI - L_LO)))))
+    """(corr, s, L, mask, am): the mosaic fill's correction field on the FULL sphere (band-limited, l < L_HI): inside the footprint it
+    is what the mosaic fill adds; outside it is the same field's smooth continuation (MF 61, with the bright sources out of both maps
+    and s from scale_s). L = the survey without the sources."""
+    nside = hp.get_nside(t); mask = np.isfinite(t); am = apod(mask)
+    t0, L = sources_out(t, fmhz), sources_out(lfss_jysr(fmhz, nside), fmhz)
+    s = scale_s(t0, L)
+    alm_t, alm_L = (hp.map2alm(np.where(mask, x, 0.0) * am, lmax=LMAX, iter=1) for x in (t0, L))
+    w = blend(LMAX)
     corr = hp.alm2map(hp.almxfl(alm_L, w * s) - hp.almxfl(alm_t, w), nside)
     return corr, s, L, mask, am
+
+
+def hour_sky(data, h):
+    """(m, el): the beam-corrected hybrid `data` (Jy/beam, header h) in Jy/sr (the mosaic's tile conversion, x n / Omega_zen) and the
+    elevation [deg], each the mean over the image pixels in a HEALPix pixel of OWN_NSIDE; NaN where the hour has no finite pixel."""
+    from astropy.wcs import WCS
+    from exopipe.phase3.lib.mosaic import coadd_jysr as mcj
+    w = WCS(h).celestial; ny, nx = data.shape; n = mcj.n_map(w, (ny, nx))
+    g = np.isfinite(data) & np.isfinite(n) & (n > 0)
+    yy, xx = np.nonzero(g); ra, dec = w.all_pix2world(xx, yy, 0)
+    ok = np.isfinite(ra) & np.isfinite(dec)
+    p = hp.ang2pix(OWN_NSIDE, ra[ok], dec[ok], lonlat=True); npix = hp.nside2npix(OWN_NSIDE)
+    c = np.bincount(p, minlength=npix)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        m = np.bincount(p, (data[g] * n[g])[ok], npix) / c / mcj.omega_zen(h)
+        el = np.degrees(np.arcsin(np.clip(np.bincount(p, n[g][ok], npix) / c, 0.0, 1.0)))
+    return m, el
+
+
+def own_correction(m, el, s, fmhz):
+    """The fill field of one LST hour on the full sphere [Jy/sr]: low(e (s L - m)) / max(low(e), OWN_FLOOR); m, el = hour_sky, L = the
+    survey, both without the bright sources. e = 0 below elevation OWN_EL_LO, cosine to 1 at OWN_EL_HI. Both parts are band-limited, so
+    the field has no edge. Below OWN_EL_LO it is the smooth continuation of the field above (no data of the hour enter), as large as
+    there at most; far below the horizon, where no image pixel lies, the ratio is not meaningful."""
+    e = np.where(np.isfinite(m), 0.5 - 0.5 * np.cos(np.pi * np.clip((np.nan_to_num(el) - OWN_EL_LO) / (OWN_EL_HI - OWN_EL_LO), 0, 1)), 0.0)
+    if not e.max() > 0.99:
+        raise TilefillRefusal('the hour has no sky above the elevation limit of its own fill - REFUSING')
+    L = sources_out(lfss_jysr(fmhz, OWN_NSIDE), fmhz); m0 = sources_out(m, fmhz, weight=e)
+    lmax = 2 * OWN_NSIDE; w = blend(lmax)
+
+    def low(x):
+        return hp.alm2map(hp.almxfl(hp.map2alm(x, lmax=lmax, iter=1), w), OWN_NSIDE)
+    return low(np.where(e > 0, e * np.nan_to_num(s * L - m0), 0.0)) / np.maximum(low(e), OWN_FLOOR)
+
+
+def source_cards():
+    """The cards of the changed fill that a filled mosaic and a filled hybrid share (beside TPVER)."""
+    return [('TPSROUT', (' '.join(n for n, _a, _d in SOURCES_OUT), 'bright sources out of both maps before the fill')),
+            ('TPSDEC', (SCALE_DEC_MIN, '[deg] s measured from this declination north'))]
 
 
 def band_increment(js_unfilled, js_filled, out):
@@ -139,6 +261,9 @@ def band_increment(js_unfilled, js_filled, out):
     if os.path.exists(out):
         raise TilefillRefusal(f'{out} exists - REFUSING')
     hf = _getheader(js_filled, 1); fmhz = int(hf['TPDONMHZ'])
+    if hf.get('TPVER') != FILL_VERSION:
+        raise TilefillRefusal(f'{js_filled}: fill version {hf.get("TPVER")!r} (card TPVER), this code fills with {FILL_VERSION!r}: a '
+                              f'mosaic and its hybrids must have the same fill - REFUSING')
     if fmhz != donor_mhz(float(_getheader(js_unfilled, 1)['FREQ'])):
         raise TilefillRefusal(f'{js_filled}: donor {fmhz} MHz is not the unfilled map\'s nearest LFSS map - REFUSING')
     t, f = _read(js_unfilled), _read(js_filled)
@@ -154,7 +279,7 @@ def band_increment(js_unfilled, js_filled, out):
         raise TilefillRefusal(f'{js_filled}: unfilled + field does not reproduce the filled map (identity {ident:.3g}) - REFUSING')
     hdu = fits.BinTableHDU.from_columns([fits.Column(name='SIGNAL', format='E', array=corr.astype(np.float32))])
     for k, v in (('PIXTYPE', 'HEALPIX'), ('ORDERING', 'RING'), ('NSIDE', hp.get_nside(t)), ('COORDSYS', 'C'), ('INDXSCHM', 'IMPLICIT'),
-                 ('BUNIT', 'Jy/sr'), ('TPDONMHZ', fmhz), ('TPSCALE', round(s, 5))):
+                 ('BUNIT', 'Jy/sr'), ('TPDONMHZ', fmhz), ('TPSCALE', round(s, 5)), ('TPVER', FILL_VERSION)):
         hdu.header[k] = v
     fmd5, umd5 = md5(js_filled), md5(js_unfilled)
     hdu.header['TPFILLED'] = (os.path.basename(js_filled), 'the archived filled map (D8: full name)')
@@ -278,9 +403,10 @@ def fill_master_unit(plain, pbcorr, pb, pb_how, field, outs, lst, scope, w, tape
     from exopipe.common import phase2_config as pcfg
     from exopipe.phase3.lib.masters.coadd import get_uniform_rms
     from exopipe.phase3.lib.mosaic import coadd_jysr as mcj
-    hi = _getheader(field, 1); corr = _read(field)
-    if not np.all(np.isfinite(corr)):
-        raise TilefillRefusal(f'{field}: the field is not finite everywhere - REFUSING')
+    require_ruling()
+    hi = _getheader(field, 1)
+    if hi.get('TPVER') != FILL_VERSION:
+        raise TilefillRefusal(f'{field}: fill version {hi.get("TPVER")!r}, this code fills with {FILL_VERSION!r} - REFUSING')
     hP, hH = _getheader(pbcorr), _getheader(plain)
     for p, h, kind in ((plain, hH, 'plain'), (pbcorr, hP, 'pbcorr')):
         if h.get('TPFILL'):
@@ -296,11 +422,17 @@ def fill_master_unit(plain, pbcorr, pb, pb_how, field, outs, lst, scope, w, tape
     for k in ('NAXIS1', 'NAXIS2', 'CTYPE1', 'CTYPE2', 'CRVAL1', 'CRVAL2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2', 'BMAJ', 'BMIN'):
         if hP.get(k) != hH.get(k):
             raise TilefillRefusal(f'{plain} / {pbcorr}: {k} differs - REFUSING')
+    with fits.open(pbcorr, memmap=False) as hl:
+        sky, el = hour_sky(np.squeeze(hl[0].data).astype(np.float64), hP)
+    corr = own_correction(sky, el, float(hi['TPSCALE']), int(hi['TPDONMHZ']))
+    if not np.all(np.isfinite(corr)):
+        raise TilefillRefusal(f'{pbcorr}: its own fill field is not finite everywhere - REFUSING')
     dP, wcs = tile_increment(hP, corr)
     if pb.shape != dP.shape:
         raise TilefillRefusal(f'{pb_how}: shape {pb.shape} is not the master grid {dP.shape} - REFUSING')
     mosaic = str(hi['TPFILLED'])
     rec = dict(plain=plain, pbcorr=pbcorr, pbdiffuse=pb_how, increment=field, increment_md5=md5(field), lst=lst, scope=scope, weighting=w,
+               fill_version=FILL_VERSION, own_field_sha256=hashlib.sha256(np.ascontiguousarray(corr)).hexdigest(),
                omega_zen_sr=mcj.omega_zen(hP), taper_master=taper_master, gittag=pcfg.PIPELINE_GITTAG)
     ok_all = True
     for kind, src, inc in (('pbcorr', pbcorr, dP), ('plain', plain, dP * pb)):
@@ -325,9 +457,12 @@ def fill_master_unit(plain, pbcorr, pb, pb_how, field, outs, lst, scope, w, tape
             for k, v in (('TPFILL', (True, f'zero-spacing fill: LWA1 LFSS replaces l<{L_LO}, blend to {L_HI}')),
                          ('TPDONOR', ('LWA1 LFSS (Dowell+2017), LEDA zero level', 'donor')), ('TPDONMHZ', (int(hi['TPDONMHZ']), 'donor map frequency [MHz]')),
                          ('TPSCALE', (float(hi['TPSCALE']), 's = sqrt(Cl map / Cl LFSS), l 10-30')), ('TPLLO', (L_LO, 'l below: survey')),
-                         ('TPLHI', (L_HI, 'l above: map')), ('TPMOSAIC', (mosaic, 'filled mosaic: the field (D8: full name)')),
+                         ('TPLHI', (L_HI, 'l above: map')), ('TPMOSAIC', (mosaic, 'filled mosaic: gives the scale s (full name)')),
                          ('TPMOSMD5', (hi['TPFMD5'], 'md5 of the filled mosaic')), ('TPSRCMD5', (smd5, 'md5 of the unfilled master')),
-                         ('TPTILE', ('dS x Omega_zen / n' + (' x PBdiffuse' if kind == 'plain' else ''), 'per-tile fill (Gregg 2026-11-11)')),
+                         ('TPTILE', ('dS x Omega_zen / n' + (' x PBdiffuse' if kind == 'plain' else ''), 'own fill of this LST hour')),
+                         ('TPVER', (FILL_VERSION, 'fill version, the same as the mosaic\'s')), *source_cards(),
+                         ('TPELLO', (OWN_EL_LO, '[deg] elevation: no weight in the own fill below')),
+                         ('TPELHI', (OWN_EL_HI, '[deg] elevation: full weight in the own fill above')),
                          ('TPOFFSKY', (offsky, 'finite pixels off the sky: unchanged'))):
                 h[k] = v
             if caveat:
@@ -338,9 +473,9 @@ def fill_master_unit(plain, pbcorr, pb, pb_how, field, outs, lst, scope, w, tape
                 old_rms = h['IMGRMS']; n2 = n32.astype(np.float64)
                 h['IMGRMS'] = (get_uniform_rms(n2, ~np.isfinite(n2) | (n2 == 0)), h.comments['IMGRMS'])
                 h['HISTORY'] = f'IMGRMS before the zero-spacing fill: {old_rms}'
-            h['HISTORY'] = (f'lsfill (zero-spacing) {time.strftime("%Y-%m-%d", time.gmtime())}: the band fill field (LFSS {hi["TPDONMHZ"]} MHz x '
-                            f'{hi["TPSCALE"]}, l<{L_LO} blend to {L_HI}) x Omega_zen / n' + (' x PBdiffuse' if kind == 'plain' else '')
-                            + ' added (Gregg 2026-11-11 "Approved")')
+            h['HISTORY'] = (f'lsfill (zero-spacing) {time.strftime("%Y-%m-%d", time.gmtime())}: the fill field of this LST hour (LFSS {hi["TPDONMHZ"]} '
+                            f'MHz x {hi["TPSCALE"]} minus the hour, l<{L_LO} blend to {L_HI}) x Omega_zen / n' + (' x PBdiffuse' if kind == 'plain' else '')
+                            + f' added ({FILL_RULING})')
             h['HISTORY'] = f'zero-spacing fill written by exopipe {pcfg.PIPELINE_GITTAG}; the hybrid master was built by {build} (spec D9)'
             with placement.atomic(out) as part:       # a new product: the directory's rule (core/placement)
                 hl.writeto(part, overwrite=True, output_verify='exception')

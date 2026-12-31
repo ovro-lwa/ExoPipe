@@ -52,7 +52,7 @@ TAPER_ONLY_COLS = ('lst', 'scope', 'weighting', 'staged', 'striation_restored', 
 RENDERS = (('mollweide', 'molrender'), ('radec', 'carrender'))
 # the fill cards a render carries in HDU 0, with their comments, from HDU 1 of its filled map (production's 2026-11-13 carry_renders,
 # hybrid_highband_20261031/lostsky_hybrids_20261113.py 317-346)
-TP_RENDER_KEYS = ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPJBCONV')
+TP_RENDER_KEYS = ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPJBCONV', 'TPVER', 'TPSROUT', 'TPSDEC')
 
 
 class ConformRefusal(RuntimeError):
