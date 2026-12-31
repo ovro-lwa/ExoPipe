@@ -48,6 +48,7 @@ from exopipe.phase3.lib.install.steps_common import md5
 from exopipe.phase3.lib.masters import coadd as CFP
 
 FLUX_LIMITS = (0.6, 1.4)
+MAX_OFF_HZ = 0.1e6                                # image - co-add: -0.012 MHz in all hours of 2026-12-31; a subband is 4.6 MHz wide
 MAX_LEFT = 0.15                                   # rms(image - LWA1 survey x beam) / mean survey: SMOOTH_DEG, elevation above ELEVATION_DEG
 #   between the reconstructions without the high-band error (46 MHz, 24 LST hours: at most 0.10) and those with it (69-82 MHz, LST 06h-12h and
 #   18h: 0.20 and more), measured 2026-12-31. Not a limit on the correlation: where the sky has little contrast (LST 09h-12h) the survey and the
@@ -105,10 +106,14 @@ def hours_of(images, lst, band, v, mh, nights):
         paths = {k: f'{d}/{b}-I-Deep-{rob}-{k}.fits' for k in ('image', 'model', 'residual')}
         if not os.path.exists(paths['model']):    # the image of the other weighting has the same sky model
             paths['model'] = f'{d}/{b}-I-Deep-{VARIANT["R075"][1]}-model.fits'
-        h = fits.getheader(paths['image'])
+        h, a = fits.getheader(paths['image']), {}
+        for k, p in paths.items():
+            g, a[k] = fits.getheader(p), rd(p)
+            if str(g['DATE-OBS'])[:10] != date or not abs(g['CRVAL3'] - mh['CRVAL3']) < MAX_OFF_HZ or not np.any(np.nan_to_num(a[k])):
+                raise Refused(f'{p}: of {g["DATE-OBS"]} at {g["CRVAL3"] / 1e6:.3f} MHz, wanted {date} at {mh["CRVAL3"] / 1e6:.3f}, or blank - REFUSING')
         if any(abs(h[k] - mh[k]) > 1e-9 for k in GRID) or abs((h['CRVAL1'] - mh['CRVAL1'] + 180) % 360 - 180) > 1e-6 or abs(h['CRVAL2'] - mh['CRVAL2']) > 1e-6:
             raise Refused(f'{paths["image"]}: not on the grid of the Master - REFUSING')
-        out.append((date, d, h, {k: np.nan_to_num(rd(p)) for k, p in paths.items()}, paths))
+        out.append((date, d, h, {k: np.nan_to_num(q) for k, q in a.items()}, paths))
     if not out:
         raise Refused(f'{images}: no hourly image of {lst} {band} - REFUSING')
     if len({baseline_limit.of(h) for _, _, h, _, _ in out}) != 1:
@@ -202,8 +207,8 @@ def test_blobs(old, new, sources, h, r, taper_area, name=''):
 
 def judged_blobs(t, name):
     """A measurement of test_blobs under this code's MAX_BLOB."""
-    if t['rows'] and not abs(t['rows'][0]['blob_jy_taper_beam']) <= MAX_BLOB:
-        raise Refused(f'{name}: blob at a bright source: {t["rows"][0]}, limit {MAX_BLOB} Jy per Taper beam - REFUSING')
+    if not t['rows'] or not abs(t['rows'][0]['blob_jy_taper_beam']) <= MAX_BLOB:
+        raise Refused(f'{name}: no place measured, or a blob at a bright source: {t["rows"][:1]}, limit {MAX_BLOB} Jy per Taper beam - REFUSING')
     return dict(t, limit=MAX_BLOB, verdict='pass')
 
 
@@ -356,7 +361,7 @@ def main(argv=None):
     for name in a[3:]:
         try:
             print(cell(a[0], a[1], a[2], name), flush=True)
-        except (Refused, RuntimeError, OSError, KeyError) as e:
+        except Exception as e:                    # any fault of one cell: the others are still done
             bad += 1
             print(f'{name} REFUSED: {type(e).__name__} {e}', flush=True)
     return 2 if bad else 0

@@ -20,7 +20,8 @@ cards   the header cards of the files the step striation wrote, by the finished 
 hybrids the cards of hybrid_tilefill.REPAIR_KEYS and THERMNOI of the hybrids and reconstructions in <output folder>/<cell>/ by the
         finished co-add of the same taper and weighting: their stacks and Masters were copied before those cards were final. Products and
         records that are links to an older run (units a run took over unchanged) become files of this run first; the older run stays as it
-        is, and so do the links to its models, residuals and stacks. A card present in both must agree, THERMNOI takes the co-add's value. The md5s that the cell's own
+        is, and so do the links to its models, residuals and stacks. The record of a reconstruction from before the tests of pairs.py gets the mark
+        `taken_over` (the older record, its md5) once the pixels are proven to be the older run's: pairs.py --judge then measures it. A card present in both must agree, THERMNOI takes the co-add's value. The md5s that the cell's own
         records (<w>_*.json) quote follow (a run that died in between is completed by the next one). Pixels unchanged. Run it before the fill stage and the mosaics, which check those md5s.
 names   for every scope: links to the new co-adds under their product names, <names>/<LST>/<scope>/ (the archive's layout, read as
         hybrid.ARCHIVE_MASTERS). Run it when the cells are finished: a cell's folder is renamed when its Stokes V is put in.
@@ -284,12 +285,41 @@ def own_copies(d, scope):
     return n
 
 
+def taken_over(d, scope):
+    """The mark of the reconstructions this run did not make: their record has none of the tests of pairs.py and their sky model is a link to
+    the older run. Returns the number of marks written."""
+    from exopipe.phase3.lib.hybrid.pairs import tested
+    n = 0
+    for v in ('R075', 'R0') if scope.endswith('MHz') else ():
+        p, model = f'{d}/{v}_lsrecon.json', f'{d}/{v}_lsrecon_model.fits'
+        if not os.path.exists(p) or os.path.islink(p) or not os.path.islink(model):
+            continue
+        with open(p) as fh:
+            rec = json.load(fh)
+        if tested(rec):
+            continue
+        src = f'{os.path.dirname(os.path.realpath(model))}/{v}_lsrecon.json'
+        with open(src) as fh:
+            was = json.load(fh)
+        for k in ('product', 'product_pbcorr'):
+            if differs(pix(rec[k]['path']), pix(was[k]['path'])) != 0:
+                raise Refused(f'{rec[k]["path"]}: not the pixels of {was[k]["path"]}; REFUSING')
+        rec['taken_over'] = dict(record=src, md5=md5(src))
+        with open(f'{p}.part', 'w') as fh:
+            json.dump(rec, fh, indent=1)
+        os.replace(f'{p}.part', p)
+        n += 1
+    return n
+
+
 def hybrids(dst, out, cell):
     """The cards of a cell's hybrids and reconstructions, and the md5s of its records (module docstring)."""
     from exopipe.phase3.config import CFG
     REPAIR_KEYS = CFG.hybrid_tilefill.REPAIR_KEYS
     new, d, scope = folder(dst, cell), f'{out}/{cell}', cell.split('_', 1)[1]
-    did, note, made = {}, f'{d}/{MD5_NOTE}', own_copies(d, scope)
+    if os.path.realpath(d) != f'{os.path.realpath(out)}/{cell}' or not os.path.isdir(d):
+        raise Refused(f'{d}: no folder of this run (a link to an older run\'s would be changed there); REFUSING')
+    did, note, made, marks = {}, f'{d}/{MD5_NOTE}', own_copies(d, scope), taken_over(d, scope)
     for p in sorted(glob.glob(f'{d}/I_deep_*_lsrecon*_{scope}.fits')):
         f = os.path.basename(p)
         if os.path.islink(p):
@@ -331,7 +361,7 @@ def hybrids(dst, out, cell):
         raise Refused(f'{left[:3]}: an old md5 is left in a record; REFUSING')
     if os.path.exists(note):
         os.remove(note)
-    return f'{cell}: ' + (f'{made} links made files; ' if made else '') + ('; '.join(f'{f} {" ".join(k)}' for f, k in did.items()) or (f'md5s of {len(sums)} files brought into the records' if sums else 'nothing to change'))
+    return f'{cell}: ' + (f'{made} links made files; ' if made else '') + (f'{marks} marked as taken over; ' if marks else '') + ('; '.join(f'{f} {" ".join(k)}' for f, k in did.items()) or (f'md5s of {len(sums)} files brought into the records' if sums else 'nothing to change'))
 
 
 def member_numbers(dst, lst, scope):
@@ -363,7 +393,7 @@ def main(argv=None):
     for cell in a[3:]:
         try:
             print(globals()[a[0]](a[1], a[2], cell), flush=True)
-        except (Refused, RuntimeError, OSError) as e:
+        except Exception as e:                    # any fault of one cell: the others are still done
             bad += 1
             print(f'{cell} REFUSED: {e}', flush=True)
     return 2 if bad else 0

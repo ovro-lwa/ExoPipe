@@ -35,7 +35,10 @@ usage: python3 -m exopipe.phase3.lib.hybrid.pairs <old run> <output run> <LST>_<
     cells that no hourly image reaches (hour_scales does the same to its base): the stacks as links, the reconstruction corrected; a cell in
     which no region is found is linked as it is
        python3 -m exopipe.phase3.lib.hybrid.pairs --judge <run> <LST>_<band> [...]
-    the measurements in the records (this test, and hour_scales' blobs) under this code's limits; the hybrid step refuses a record without it
+    the measurements in the records (these tests, and hour_scales' blobs) under this code's limits, and the strong sources of the filled hybrids; the
+    hybrid step refuses a record without it. A reconstruction that the run took over from an older one is measured here, once
+    `rescale.py hybrids` has made its record a file of the run with the mark `taken_over`. Refused: a file that is not the record's (its folder,
+    its md5), a record that is a link or has no tests and no mark, and a cell in which there is nothing to judge
 """
 import json
 import os
@@ -58,6 +61,14 @@ STRONG = size_rule.ATEAM + ((69.268, 29.671),)              # Cas A, Cyg A, Tau 
 GAIN, STOP_NOISE, MAX_COMPONENTS = 0.1, 3.0, 50000
 FILES = {'model': 'sky model without components that the PSF does not see, Jy/pixel', 'final_residual': 'dirty stack - model (x) PSF, Jy/beam',
          'clean_residual': 'image-domain CLEAN residual, Jy/beam', 'compact_restored': 'restored point (scale-0) CLEAN components, Jy/beam'}
+
+
+def peak_limits():
+    return dict(noise=EXCESS[0], coadd_within_3_pixels=EXCESS[1], coadd_within_4_beams=EXCESS[2], coadd_within_4_deg=EXCESS[3], elevation_deg=ELEVATION_DEG)
+
+
+def flux_limits():
+    return dict(noise_of_the_box_and_coadd_peak_in_it={k: list(v) for k, v in FLUX_SCALE.items()}, box_deg=FLUX_BOX_DEG, elevation_deg=ELEVATION_DEG)
 
 
 def compact(a):
@@ -155,8 +166,7 @@ def absent_peaks(new, master, h, n_rows=5):
         rows.append(dict(ra=round(p.ra.deg, 3), dec=round(p.dec.deg, 3), excess_jy_beam=round(float(e[j, i]), 2),
                          coadd_peak_jy_beam=round(float(c[j, i]), 2), of_limit=round(float(score[j, i]), 3)))
         score[max(j - SCALE, 0):j + SCALE + 1, max(i - SCALE, 0):i + SCALE + 1] = 0
-    limits = dict(noise=EXCESS[0], coadd_within_3_pixels=EXCESS[1], coadd_within_4_beams=EXCESS[2], coadd_within_4_deg=EXCESS[3], elevation_deg=ELEVATION_DEG)
-    return dict(noise_jy_beam=round(s, 4), limits=limits, rows=rows, max_of_limit=MAX_EXCESS, verdict='pass' if rows[0]['of_limit'] <= MAX_EXCESS else 'fail')
+    return dict(noise_jy_beam=round(s, 4), limits=peak_limits(), rows=rows, max_of_limit=MAX_EXCESS, verdict='pass' if rows[0]['of_limit'] <= MAX_EXCESS else 'fail')
 
 
 def test_absent_peaks(new, master, h, name):
@@ -166,6 +176,8 @@ def test_absent_peaks(new, master, h, name):
 def judged_peaks(t, name):
     """A measurement of absent_peaks under this code's MAX_EXCESS."""
     from exopipe.phase3.lib.hybrid.recon import ReconRefusal
+    if t['limits'] != peak_limits():
+        raise ReconRefusal(f'{name}: absent peaks measured in units {t["limits"]}, this code\'s are {peak_limits()} - REFUSING')
     if not t['rows'][0]['of_limit'] <= MAX_EXCESS:
         raise ReconRefusal(f'{name}: compact peak that the co-add does not have, {t["rows"][0]}, noise {t["noise_jy_beam"]}, limits {t["limits"]} - REFUSING')
     return dict(t, max_of_limit=MAX_EXCESS, verdict='pass')
@@ -184,7 +196,8 @@ def box_flux(a, y, x, cd, area):
 
 def source_fluxes(new, old, master, h, regions, n_rows=10):
     """The flux at every strong source (STRONG, at the co-add's peak within 0.4 deg) and every region made again, above ELEVATION_DEG, in the co-add,
-    the old and the new reconstruction. off = the smaller of |new - old| and |new - co-add|, in units of the largest of FLUX_SCALE."""
+    the old and the new reconstruction. off = the smaller of |new - old| and |new - co-add|, in units of the largest of FLUX_SCALE. `old` is the older run's
+    reconstruction; for a new one (recon.recon_variant) the same image before the false sources were taken out, and for one taken over the co-add."""
     from astropy.coordinates import SkyCoord
     from astropy.wcs import WCS
     N, O, M = (np.nan_to_num(a).astype(float) for a in (new, old, master))
@@ -209,13 +222,20 @@ def source_fluxes(new, old, master, h, regions, n_rows=10):
         rows.append(dict(at=what, ra=round(c.ra.deg, 3), dec=round(c.dec.deg, 3), coadd_jy=round(f[0], 2), old_jy=round(f[1], 2), new_jy=round(f[2], 2),
                          coadd_peak_jy_beam=round(peak, 2), noise_of_the_box_jy=round(box, 2), of_limit=round(min(abs(f[2] - f[1]), abs(f[2] - f[0])) / scale, 3)))
     rows.sort(key=lambda q: -q['of_limit'])
-    return dict(n=len(rows), rows=rows[:n_rows], limits=dict(noise_of_the_box_and_coadd_peak_in_it={k: list(v) for k, v in FLUX_SCALE.items()}, box_deg=FLUX_BOX_DEG, elevation_deg=ELEVATION_DEG))
+    return dict(n=len(rows), rows=rows[:n_rows], limits=flux_limits())
+
+
+def fluxes_measured(t, name):
+    from exopipe.phase3.lib.hybrid.recon import ReconRefusal
+    if t['limits'] != flux_limits() or not t['rows']:                      # Cassiopeia A or Cygnus A is above ELEVATION_DEG at every LST
+        raise ReconRefusal(f'{name}: fluxes measured at {len(t["rows"])} places in units {t["limits"]}, this code\'s are {flux_limits()} - REFUSING')
 
 
 def judged_flux(t, name):
     """A measurement of source_fluxes under this code's MAX_FLUX."""
     from exopipe.phase3.lib.hybrid.recon import ReconRefusal
-    if t['rows'] and not t['rows'][0]['of_limit'] <= MAX_FLUX:
+    fluxes_measured(t, name)
+    if not t['rows'][0]['of_limit'] <= MAX_FLUX:
         raise ReconRefusal(f'{name}: flux of neither the co-add nor the old reconstruction, {t["rows"][0]}, limits {t["limits"]} - REFUSING')
     return dict(t, max_of_limit=MAX_FLUX, verdict='pass')
 
@@ -226,25 +246,47 @@ def judged_filled(filled, master, h, name, generation):
     difference to the co-add is recorded, above the limit as a caveat."""
     from exopipe.phase3.lib.hybrid.recon import ReconRefusal
     t = source_fluxes(filled, master, master, h, [], n_rows=len(STRONG))
-    ok = not t['rows'] or t['rows'][0]['of_limit'] <= MAX_FLUX
+    fluxes_measured(t, name)
+    ok = t['rows'][0]['of_limit'] <= MAX_FLUX
     if not ok and HOUR_GEN in generation:
         raise ReconRefusal(f'{name}: the filled hybrid does not keep the co-add\'s flux, {t["rows"][0]}, limits {t["limits"]} - REFUSING')
     for q in t['rows']:
         del q['old_jy']                           # the co-add stands in its place
-    return dict(t, max_of_limit=MAX_FLUX, verdict='pass' if ok else 'caveat')
+    return dict(t, generation=generation, max_of_limit=MAX_FLUX, verdict='pass' if ok else 'caveat')
 
 
 def filled_unjudged(rec):
-    """A hybrid record without a verdict of judged_filled under this code's limit."""
+    """A hybrid record without a verdict of judged_filled under this code's limit; a caveat is one for hybrids without hourly large scales only."""
     t = rec.get('test_strong_sources') or {}
-    return t.get('verdict') not in ('pass', 'caveat') or t.get('max_of_limit') != MAX_FLUX
+    return (t.get('verdict') not in (('pass',) if HOUR_GEN in t.get('generation', HOUR_GEN) else ('pass', 'caveat'))
+            or t.get('max_of_limit') != MAX_FLUX or t.get('limits') != flux_limits())
 
 
 def unjudged(rec):
-    """A record that holds the tests of this module or of hour_scales without a pass under this code's limits."""
+    """A record of a reconstruction without a pass of the tests of this module (and of hour_scales) under this code's limits and units; so is
+    one from before these tests, unless it was taken over with the mark of rescale.taken_over and judged here."""
     from exopipe.phase3.lib.hybrid import hour_scales as HS
-    want = [(rec.get('test_absent_peaks'), 'max_of_limit', MAX_EXCESS), (rec.get('test_source_flux'), 'max_of_limit', MAX_FLUX)] + ([(rec.get('test_blobs'), 'limit', HS.MAX_BLOB)] if 'hours' in rec else [])
-    return ('pairs' in rec or 'hours' in rec) and any(not t or t.get(k) != m or t.get('verdict') != 'pass' for t, k, m in want)
+    want = [('test_absent_peaks', dict(max_of_limit=MAX_EXCESS, limits=peak_limits())), ('test_source_flux', dict(max_of_limit=MAX_FLUX, limits=flux_limits()))]
+    want += [('test_blobs', dict(limit=HS.MAX_BLOB))] if 'hours' in rec else []
+    return not tested(rec) or any((rec.get(k) or {}).get(q) != x for k, w in want for q, x in dict(w, verdict='pass').items())
+
+
+def tested(rec):
+    return any(k in rec for k in ('pairs', 'hours', 'taken_over'))
+
+
+def elsewhere(path, record):
+    """A product that does not lie beside the record that names it."""
+    return os.path.dirname(os.path.realpath(path)) != os.path.dirname(os.path.realpath(record))
+
+
+def of_record(product, record):
+    """The image a record names: the one beside it, unchanged since."""
+    from exopipe.phase3.lib.hybrid.recon import ReconRefusal
+    from exopipe.phase3.lib.install.steps_common import md5
+    if elsewhere(product['path'], record) or md5(product['path']) != product['md5']:
+        raise ReconRefusal(f'{record} names {product["path"]}, which is not beside it or has another md5 - REFUSING')
+    return rd(product['path'])
 
 
 def judge(run, name):
@@ -252,38 +294,53 @@ def judge(run, name):
     comes first), and the strong sources of its filled hybrids, measured here; the record gets limit and verdict, a refusal leaves it as it was.
     The reconstruction of a wideband or Full is the sum of judged ones and has no tests of its own. Returns what was judged."""
     from exopipe.phase3.lib.hybrid import hour_scales as HS, recon as REC
-    said = []
-    for v in ('R075', 'R0'):
-        p = f'{run}/{name}/{v}_lsrecon.json'
-        if os.path.islink(p) or os.path.islink(f'{run}/{name}'):
-            said.append(f'{v}: the old run\'s')
-            continue
-        if not name.endswith('MHz'):
-            continue
+    from exopipe.phase3.lib.install.steps_common import md5
+    said, d, scope = [], f'{run}/{name}', name.split('_')[-1]
+    if not os.path.isdir(d) or os.path.islink(d):
+        raise REC.ReconRefusal(f'{d}: no folder of this run - REFUSING')
+    most = lambda t: max([q['of_limit'] for q in t['rows']])
+
+    def record(p):
+        if os.path.islink(p):
+            raise REC.ReconRefusal(f'{p} is an older run\'s: make it a file of this one first (rescale.py hybrids) - REFUSING')
         with open(p) as f:
-            rec = json.load(f)
-        if 'pairs' not in rec and 'hours' not in rec:      # taken over unchanged; rescale.own_copies made it a file of this run
-            said.append(f'{v}: the old run\'s')
-            continue
-        rec['test_absent_peaks'] = judged_peaks(rec['test_absent_peaks'], f'{name} {v}')
-        if 'test_source_flux' not in rec:         # the images are there: measured now
-            f = f'{inputs_dir(f"{run}/{name}")}/I_deep_NoTaper_{v}_{name.split("_")[1]}.fits'
-            rec['test_source_flux'] = source_fluxes(rd(rec['product']['path']), rd(rec['base_reconstruction']['path']), rd(f), fits.getheader(f), rec['pairs'])
-        rec['test_source_flux'] = judged_flux(rec['test_source_flux'], f'{name} {v}')
+            return json.load(f)
+
+    for v in ('R075', 'R0') if scope.endswith('MHz') else ():
+        p, what = f'{d}/{v}_lsrecon.json', f'{name} {v}'
+        rec = record(p)
+        if not tested(rec):
+            raise REC.ReconRefusal(f'{p}: no tests for false sources, and no mark that it was taken over (rescale.py hybrids) - REFUSING')
+        new, f = of_record(rec['product'], p), f'{inputs_dir(d)}/I_deep_NoTaper_{v}_{scope}.fits'
+        old = lambda t, now: (t or {}).get('limits') != now                    # not measured, or in other units
+        if old(rec.get('test_absent_peaks'), peak_limits()):
+            rec['test_absent_peaks'] = absent_peaks(new, rd(f), fits.getheader(f))
+        if old(rec.get('test_source_flux'), flux_limits()):
+            if 'base_reconstruction' in rec:
+                b = rec['base_reconstruction']
+                if md5(b['path']) != b['md5']:
+                    raise REC.ReconRefusal(f'{b["path"]} changed since {p} - REFUSING')
+            elif 'taken_over' not in rec:
+                raise REC.ReconRefusal(f'{p}: its image before the correction is gone; make the reconstruction again (stage recon) - REFUSING')
+            rec['test_source_flux'] = source_fluxes(new, rd(rec['base_reconstruction']['path'] if 'base_reconstruction' in rec else f), rd(f), fits.getheader(f), rec.get('pairs', []))
+        rec['test_absent_peaks'] = judged_peaks(rec['test_absent_peaks'], what)
+        rec['test_source_flux'] = judged_flux(rec['test_source_flux'], what)
         if 'hours' in rec:
-            rec['test_blobs'] = HS.judged_blobs(rec['test_blobs'], f'{name} {v}')
+            rec['test_blobs'] = HS.judged_blobs(rec['test_blobs'], what)
         REC._dump(rec, p)
-        said.append(f'{v}: absent peak {rec["test_absent_peaks"]["rows"][0]["of_limit"]}, flux {max([q["of_limit"] for q in rec["test_source_flux"]["rows"]], default=0)}' + (f', blob {rec["test_blobs"]["rows"][0]["blob_jy_taper_beam"]}' if 'hours' in rec else ''))
+        said.append(f'{v}{" (taken over)" if "taken_over" in rec else ""}: absent peak {most(rec["test_absent_peaks"])}, flux {most(rec["test_source_flux"])}'
+                    + (f', blob {rec["test_blobs"]["rows"][0]["blob_jy_taper_beam"]}' if 'hours' in rec else ''))
     for v in ('R075', 'R0'):
-        p = f'{run}/{name}/{v}_hybrid.json'
-        if not os.path.exists(p) or os.path.islink(p) or os.path.islink(f'{run}/{name}'):
+        p = f'{d}/{v}_hybrid.json'
+        if not os.path.lexists(p):
             continue
-        with open(p) as f:
-            rec = json.load(f)
-        rec['test_strong_sources'] = judged_filled(rd(rec['product']['path']), rd(rec['taper_master']), fits.getheader(rec['taper_master']), f'{name} {v}',
+        rec = record(p)
+        rec['test_strong_sources'] = judged_filled(of_record(rec['product'], p), rd(rec['taper_master']), fits.getheader(rec['taper_master']), f'{name} {v}',
                                                    fits.getheader(rec['product']['path'])['LSRGEN'])
         REC._dump(rec, p)
-        said.append(f'{v} filled hybrid: strong sources {max([q["of_limit"] for q in rec["test_strong_sources"]["rows"]], default=0)}')
+        said.append(f'{v} filled hybrid: strong sources {most(rec["test_strong_sources"])} {rec["test_strong_sources"]["verdict"]}')
+    if not said:
+        raise REC.ReconRefusal(f'{d}: nothing to judge - REFUSING')
     return f'{name} pass ' + ' | '.join(said)
 
 
@@ -371,13 +428,12 @@ def main(argv=None):
     a = sys.argv[1:] if argv is None else list(argv)
     if len(a) < 3:
         sys.exit(__doc__)
-    from exopipe.phase3.lib.hybrid.recon import ReconRefusal
     judging = a[0] == '--judge'                   # --judge <run> <cell> ... : the recorded measurements under this code's limits
     bad = 0
     for name in a[2:]:
         try:
             print(judge(a[1], name) if judging else cell(a[0], a[1], name), flush=True)
-        except (ReconRefusal, RuntimeError, OSError, KeyError) as e:
+        except Exception as e:                    # any fault of one cell: the others are still done
             bad += 1
             print(f'{name} REFUSED: {type(e).__name__} {e}', flush=True)
     return 2 if bad else 0

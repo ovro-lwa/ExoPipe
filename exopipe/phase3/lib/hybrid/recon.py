@@ -632,6 +632,7 @@ def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, 
     if adm:
         rec['stack_admission'] = adm
     rec['pairs'], rec['test_absent_peaks'] = pairs, PR.test_absent_peaks(new, master, mh, f'{lst} {band} {v}')
+    rec['test_source_flux'] = PR.judged_flux(PR.source_fluxes(new, new - change, master, mh, pairs), f'{lst} {band} {v}')
     rec['test_compact_sources'] = test_compact_sources(new, master, mh, lst, band)
     rec['test_large_scale_level'] = test_large_scale_level(K + x, prior, sky, mh, band)
     C = conv_kernel(K0, beam, K0.shape[0] // 2, K0.shape[1] // 2) + a['compact_restored']       # the compact sources, restored

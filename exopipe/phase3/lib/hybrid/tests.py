@@ -349,6 +349,15 @@ def step_converged(path, **ctx):
     return why is None, s.get('cg_relative_residual'), why or f"CG relative residual {s['cg_relative_residual']:.3g}"
 
 
+@content_test('hybrid_recon_record')
+def false_sources(path, **ctx):
+    """The tests of lib/hybrid/pairs.py (compact peaks the co-add does not have, the flux at the strong sources) passed under this code's limits."""
+    from exopipe.phase3.lib.hybrid import pairs
+    rec = _load(path)
+    worst = {k: ((rec.get(k) or {}).get('rows') or [{}])[0].get('of_limit') for k in ('test_absent_peaks', 'test_source_flux')}
+    return not pairs.unjudged(rec), worst['test_absent_peaks'], f'largest in units of the limits: {worst}'
+
+
 def _compact(rec, scope):
     _REC, g = _recon_rules()
     t = rec.get('test_compact_sources') or {}
@@ -540,6 +549,15 @@ def hybrid_test(path, scope=None, **ctx):
         bad.append(f'compact sources: {det}')
     return not bad, t.get('verdict'), '; '.join(bad) if bad else (f"identity {t['max_rel_err']:.2g}, large {t['large_scale_rel']:.2g}, "
                                                                  f"small {t['small_scale_rel']:.3g} ({t['verdict']}), compact {c['median']:.4f}")
+
+
+@content_test('hybrid_record')
+def hybrid_strong_sources(path, **ctx):
+    """The co-add's flux at the strong sources (pairs.judged_filled) has a verdict under this code's limit."""
+    from exopipe.phase3.lib.hybrid import pairs
+    rec = _load(path)
+    t = rec.get('test_strong_sources') or {}
+    return not pairs.filled_unjudged(rec), t.get('verdict'), f"verdict {t.get('verdict')}, largest {(t.get('rows') or [{}])[0].get('of_limit')} of the limit"
 
 
 @content_test('hybrid_record')

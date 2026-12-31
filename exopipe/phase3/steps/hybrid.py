@@ -276,6 +276,8 @@ def run(args, run):
         with run.unit(f'{st}.{lst}_{sc}_{w}', stage=st, lst=lst, scope=sc, weighting=w) as u:
             if gates[st]:
                 u.refuse('; '.join(gates[st]) + ' - REFUSED')
+            if os.path.islink(os.path.join(run.out_root, f'{lst}_{sc}')):
+                u.refuse(f'{lst}_{sc} in --out is a link to another run\'s folder, which the stage would change - REFUSED')
             if st == 'stack':
                 stack_unit(u, lst, sc, w, run.out_root, getattr(args, 'work', None))
                 continue
@@ -1079,8 +1081,8 @@ def tilefill_source(out_root, lst, scope, w, rows, mode='work', plan_only=False,
             p = rec.get(k)
             if not p:
                 continue
-            if not plan_only and _md5(p['path']) != p['md5']:
-                raise TilefillRefusal(f'{p["path"]}: md5 differs from the hybrid record {hj} - REFUSING')
+            if pairs.elsewhere(p['path'], hj) or (not plan_only and _md5(p['path']) != p['md5']):       # the v5 mosaic stage compares the md5 itself
+                raise TilefillRefusal(f'{p["path"]}: not beside the hybrid record {hj}, or its md5 differs from the one there - REFUSING')
             src[kind] = (p['path'], p['prodname'], p['md5'])
         if 'plain' not in src or 'pbcorr' not in src:
             raise TilefillRefusal(f'{hj}: no hybrid master or beam-corrected sibling - REFUSING')
