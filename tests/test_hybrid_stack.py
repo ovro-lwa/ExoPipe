@@ -32,6 +32,8 @@ sys.path.insert(0, REPO)
 
 from astropy.io import fits  # noqa: E402
 
+from exopipe.common.baseline_limit import LimitRefused
+from exopipe.phase2.hourly_resample import CoaddRefused
 from exopipe.phase3.config import CFG  # noqa: E402
 from exopipe.phase3.core import record  # noqa: E402
 from exopipe.phase3.lib.hybrid import common as HC  # noqa: E402
@@ -307,14 +309,16 @@ def test_screen_lock_and_cache():
 
 
 # ------------------------------------------------------------------------------------------------------------- 6 unit + content tests
-def _fake_stack(fail, dropped=None, partial=(), lock=(), nan=()):
+def _fake_stack(fail, dropped=None, partial=(), lock=(), nan=(), mixed=None):
     """A stack_variant stand-in: refuses the variants in `fail` (gate HG5; those in `partial` after writing one stack and a
-    temporary), raises the screen-lock refusal for those in `lock`, else writes valid files beside a fake master; `dropped`:
+    temporary), raises the screen-lock refusal for those in `lock` and `mixed[variant]` (nights that may not be averaged), else writes valid files beside a fake master; `dropped`:
     {variant: [dates left out of its stacks]}; `nan`: variants whose dirty stack is all NaN (fails its content test)."""
     def fn(lst, band, v, workdir, prep, screens, read=None):
         assert os.path.isdir(prep) and os.listdir(prep) == []
         if v in lock:
             raise HW.ScreenLockRefusal(f'2025-01-02 {lst} {band}: another process has held the lock - REFUSING')
+        if v in (mixed or {}):
+            raise mixed[v]
         if v in partial:
             open(f'{workdir}/{v}_dirty_stack.fits', 'w').close()
             open(f'{workdir}/{v}_stack.json.part', 'w').close()
@@ -399,6 +403,11 @@ def test_stack_unit_items_and_content_tests():
         HST.stack_variant = _fake_stack(fail=(), lock=('T075',))
         u = _run_unit(out, work, 'R075')
         assert u.status == 'done' and {r['gate'] for r in u.refused_items} == {'HG4'} and len(u.refused_items) == 2, u.refused_items
+        # nights imaged with different shortest baselines, or resampled in different ways: refused (HG4), not a traceback
+        for refusal in (LimitRefused('not made with the same shortest baseline'), CoaddRefused('not resampled in the same way')):
+            HST.stack_variant = _fake_stack(fail=(), mixed={'R075': refusal})
+            u = _run_unit(out, work, 'R075')
+            assert u.status == 'done' and {r['gate'] for r in u.refused_items} == {'HG4'} and len(u.refused_items) == 8, u.refused_items
         # admitted nights: those the written stacks hold (a night dropped from every stack is not admitted)
         HST.stack_variant = _fake_stack(fail=(), dropped={'R075': ['2025-01-02'], 'T075': ['2025-01-02']})
         u = _run_unit(out, work, 'R075')

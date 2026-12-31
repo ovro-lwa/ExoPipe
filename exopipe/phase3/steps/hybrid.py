@@ -327,6 +327,8 @@ def stack_unit(u, lst, band, w, out_root, work):
     are the nights its written stacks hold (a night dropped from a stack is not admitted)."""
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import fitsio
+    from exopipe.common.baseline_limit import LimitRefused
+    from exopipe.phase2.hourly_resample import CoaddRefused
     from exopipe.phase3.lib.hybrid import stack as HST
     from exopipe.phase3.lib.hybrid.common import TAPER_OF, inputs_dir
     from exopipe.phase3.lib.hybrid.warp import ScreenLockRefusal
@@ -346,7 +348,7 @@ def stack_unit(u, lst, band, w, out_root, work):
         read = set()
         try:
             rec = HST.stack_variant(lst, band, v, workdir, prep, screens, read)
-        except (HST.StackRefusal, ScreenLockRefusal) as e:
+        except (HST.StackRefusal, ScreenLockRefusal, CoaddRefused, LimitRefused) as e:
             gate = getattr(e, 'gate', 'HG4')
             _clear(own + temps())
             for p, _c in files:
@@ -1220,6 +1222,7 @@ def tilefill_unit(u, lst, scope, w, out_root, mode='work', mosaic_out=None):
         s = tilefill_source(out_root, lst, scope, w, rows, mode)
         REC.bind()
         taper = REC.installed_master(lst, scope, w, taper=True)[0]
+        TF.test_flux_scale(s['src']['plain'][0], taper, None if mosaic_out else T.MOSAIC_FLUXVER)
     except expected as e:
         u.refuse(f'{e}' if isinstance(e, (TF.TilefillRefusal, REC.ReconRefusal)) else f'{type(e).__name__}: {e} - REFUSED')
     for p in s['reads'] + [taper]:
