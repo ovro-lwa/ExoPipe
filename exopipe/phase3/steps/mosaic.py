@@ -181,12 +181,13 @@ def select_stages(args):
     return st
 
 
-def _start_gates(run):
-    """G0 (in-place literals), G7 (PB environment), G11 (no rescaling): refuse before anything runs."""
+def _start_gates(run, stage_script=True):
+    """G0 (in-place literals; the stage script's co-add folder for v2 only, which runs it), G7 (PB environment), G11 (no rescaling):
+    refuse before anything runs."""
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core.record import Refusal
     from exopipe.phase3.lib.mosaic import steps_common as SC
-    probs = SC.g0_check()
+    probs = SC.g0_check(stage_script)
     if probs:
         raise Refusal('G0: ' + ' | '.join(probs))
     env = [k for k in SC.PB_ENV if os.environ.get(k) not in (None, '')]
@@ -296,7 +297,7 @@ def run(args, run):
             raise ValueError(f'--generation v3 refuses --workers {args.workers}: its units run one after another in one process; run '
                              f'one process per disjoint --scopes group instead (unit records are per unit; tables last, alone: '
                              f'--stages tables)')
-        _start_gates(run)
+        _start_gates(run, stage_script=False)
         return v3.run(args, run)
     if getattr(args, 'generation', 'v2') == 'v5':
         from exopipe.phase3.lib.mosaic import v5
@@ -308,7 +309,7 @@ def run(args, run):
         if (getattr(args, 'workers', None) or 1) > 1:   # FINDING-20261118-V2-HYBRID-STEP-IGNORES-WORKERS: never silently ignored
             raise ValueError(f'--generation v5 refuses --workers {args.workers}: its units run one after another in one process; run '
                              f'one process per disjoint --scopes group instead (unit records are per unit; tables last, alone)')
-        _start_gates(run)
+        _start_gates(run, stage_script=False)
         return v5.run(args, run)
     for flag in ('weightings', 'hybrid_out'):
         if getattr(args, flag, None):

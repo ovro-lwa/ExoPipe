@@ -360,6 +360,11 @@ def _from_coadd(u, out, scope, job, keys):
 
 
 def _write_tiles(u, p, scope, job, tiles, **extra):
+    from exopipe.phase3.lib.mosaic import steps_common as SC
+    try:
+        SC.test_one_version({r['lst']: r.get('hrscver') for r in tiles})
+    except RuntimeError as e:
+        u.refuse(f'G8 {scope} {job.label}: {e} - REFUSED')
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with placement.atomic(p) as part, open(part, 'w') as f:      # the replaced list's group, mode and ACL, or the directory's rule
         json.dump(dict(scope=scope, job=job.label, product=job.product, variant=job.variant, tag=job.tag, tiles=tiles, **extra), f,
@@ -367,10 +372,10 @@ def _write_tiles(u, p, scope, job, tiles, **extra):
     u.add_output(p, 'mosaic_v3_tiles', scope=scope, job=job.label)
 
 
-def _archived(lst, scope, pattern, **fmt):
-    """Every file of mosaic.INPUT_COADD_RUN/<lst>/<scope>/ matching pattern."""
+def _archived(lst, scope, pattern, folder='{run}/{lst}/{scope}', **fmt):
+    """Every file of a folder matching pattern: mosaic.INPUT_COADD_RUN/<lst>/<scope>, or mosaic_v3.SSUB_FOLDER."""
     C = _cfg()
-    d = os.path.join(C.mosaic.INPUT_COADD_RUN, lst, scope)
+    d = folder.format(run=C.mosaic.INPUT_COADD_RUN, restored=C.hybrid.STRIATION_RESTORED, lst=lst, scope=scope)
     return sorted(glob.glob(os.path.join(glob.escape(d), pattern.format(scope=scope, lst=lst, **fmt))))
 
 
@@ -391,7 +396,7 @@ def _gate_master(lst, scope, path, ex, pb_cards=True):
         if bad:
             probs.append(f'G1 {lst}: {os.path.basename(path)} contains night(s) {", ".join(bad)} that data_decisions.csv excludes for '
                          f'{lst} {scope}')
-    miss = [k for k in (('PBMODEL', 'PBCHROM', 'PBRESID') if pb_cards else ()) + ('BMAJ', 'BMIN') if h.get(k) in (None, '')]
+    miss = (SC.missing_beam_cards(h) if pb_cards else []) + [k for k in ('BMAJ', 'BMIN') if h.get(k) in (None, '')]
     if h.get('PBCORR') is not True:
         probs.append(f'G8 {lst}: PBCORR {h.get("PBCORR")!r} in {os.path.basename(path)}, not True')
     if miss:
@@ -429,11 +434,26 @@ def derive_weight_pb(scope, lst, ref, robust, dest):
     weighting (its constituent nights set the subband weights, its beam the bandwidth smearing), written float32 with STG's header
     (grid cards of ref, PBSCOPE, PBFOR, PBROBUST, PBNDATE, PBCHROM, PBRESID, the never-divide COMMENT), placed (core/placement.atomic:
     the replaced map's group, mode and ACL, or the directory's rule for a new one; a PlacementRefusal is the stage unit's refusal, not
-    a G5 problem of the tile). Returns wideband_pb's meta."""
+    a G5 problem of the tile). Returns wideband_pb's meta.
+    A co-add with the empirical beam (pb_apply.empirical_cell) has the map it was divided by beside it, one per robust weighting and
+    one for Stokes V: that map, unchanged, is the weight (meta: the master's nights, none missing)."""
     import numpy as np
     from astropy.io import fits
     from exopipe.phase3.lib.masters import pb_apply
-    pb, meta = pb_apply.wideband_pb(scope, lst, ref)
+    folder = os.path.dirname(ref)
+    if pb_apply.empirical_cell(folder, scope):
+        own = pb_apply.cell_pb(folder, scope, robust, 'V' if '_V_deep_' in os.path.basename(ref) else 'I')
+        ph, mh = fits.getheader(own, memmap=False), fits.getheader(ref, memmap=False)
+        want = dict(HRSCVER=mh.get('HRSCVER'), PBRESID=mh.get('PBRESID'), PBROBUST='-0.75' if robust == 'R075' else '0',
+                    PBSTOKES='V' if '_V_deep_' in os.path.basename(ref) else 'I')
+        bad = {k: (ph.get(k), v) for k, v in want.items() if not v or ph.get(k) != v}
+        if bad or not str(ph.get('PRODNAME')).startswith(f'{scope}_'):
+            raise RuntimeError(f'not the beam map of the image, (map, wanted) {bad}: {own}, PRODNAME {ph.get("PRODNAME")}')
+        pb = np.squeeze(fits.getdata(own, memmap=False))
+        meta = dict(used_dates=pb_apply.constituent_dates(ref), missing_dates=[], chromatic='none: not in the co-adds',
+                    residual_pb=ph['PBRESID'], loss_map=os.path.join(folder, pb_apply.peak_pb_name(scope, robust)))
+    else:
+        pb, meta = pb_apply.wideband_pb(scope, lst, ref)
     if pb is None:
         raise RuntimeError(f'wideband_pb returned no map for {lst} {scope} ({os.path.basename(ref)})')
     h = fits.getheader(ref, memmap=False)
@@ -481,7 +501,8 @@ def stage_plain(u, scope, job, out):
             continue
         h = t['hdr']
         row = dict(lst=lst, path=m, md5=_md5(m), pb=P['pb'][lst], pb_md5=_md5(P['pb'][lst]), pbfor=ref, nights=h['dates'],
-                   BMAJ=h.get('BMAJ'), BMIN=h.get('BMIN'), kind='plain', pb_used_dates=len(meta.get('used_dates', []) or []))
+                   BMAJ=h.get('BMAJ'), BMIN=h.get('BMIN'), kind='plain', pb_used_dates=len(meta.get('used_dates', []) or []),
+                   hrscver=h.get('HRSCVER'), pb_loss=meta.get('loss_map'))
         u.add_input(m, extra={'md5': row['md5']})
         if ref != m:
             u.add_input(ref)
@@ -513,7 +534,8 @@ def stage_substituted(u, scope, job, out, sel):
         row = dict(r, kind='plain')
         if lst in want:
             if job.kind == 'ssub':
-                g = _archived(lst, scope, C.mosaic_v3.SSUB_PATTERN, var=tok, tag=C.masters_striation.TAG)
+                g = _archived(lst, scope, C.mosaic_v3.SSUB_PATTERN, C.mosaic_v3.SSUB_FOLDER, var=tok,
+                              tag=C.masters_striation.TAG)
             else:
                 g = _archived(lst, scope, C.mosaic_v3.VCLEAN_PATTERN)
             if len(g) != 1:
@@ -532,7 +554,7 @@ def stage_substituted(u, scope, job, out, sel):
                 # Stokes V: production weights the cleaned-V tile with the map derived from the Taper R0 Stokes I master's nights
                 # (coadd_jysr._paths); the two masters' nights differ in 26 of the 456 archived (scope, LST) cells (2026-11-18)
                 nd[lst] = diff
-            row.update(path=g[0], md5=_md5(g[0]), nights=h['dates'], BMAJ=h.get('BMAJ'), BMIN=h.get('BMIN'), kind=job.kind,
+            row.update(path=g[0], md5=_md5(g[0]), nights=h['dates'], BMAJ=h.get('BMAJ'), BMIN=h.get('BMIN'), kind=job.kind, hrscver=h.get('HRSCVER'),
                        plain_path=r['path'], plain_md5=r['md5'], plain_nights=r['nights'])
             n_sub += 1
             u.add_input(g[0], extra={'md5': row['md5']})
@@ -578,7 +600,7 @@ def stage_vclean_own(u, scope, job, out):
             continue
         row = dict(lst=lst, path=g[0], md5=_md5(g[0]), pb=P['pb'][lst], pb_md5=_md5(P['pb'][lst]), pbfor=g[0], nights=h['dates'],
                    BMAJ=h.get('BMAJ'), BMIN=h.get('BMIN'), kind=job.kind, pb_used_dates=len(meta.get('used_dates') or []),
-                   pb_missing_dates=sorted(meta.get('missing_dates') or []))
+                   pb_missing_dates=sorted(meta.get('missing_dates') or []), hrscver=h.get('HRSCVER'))
         u.add_input(g[0], extra={'md5': row['md5']})
         tiles.append(row)
     _refuse_list(u, f'{scope} {job.label}', probs)
@@ -808,7 +830,8 @@ def resolve_now(scope, job, t, sel):
         if not own and (r.get('plain_path') or r['path']) != plain_now.get(lst):
             differ.append(lst)
         elif lst in want:
-            g = (_archived(lst, scope, C.mosaic_v3.SSUB_PATTERN, var=tok, tag=C.masters_striation.TAG) if job.kind == 'ssub'
+            g = (_archived(lst, scope, C.mosaic_v3.SSUB_PATTERN, C.mosaic_v3.SSUB_FOLDER, var=tok,
+                              tag=C.masters_striation.TAG) if job.kind == 'ssub'
                  else _archived(lst, scope, C.mosaic_v3.VCLEAN_PATTERN))
             if g != [r['path']]:
                 differ.append(lst)

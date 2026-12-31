@@ -780,7 +780,7 @@ def test_cli_dispatch():
     a = _args(generation='v2', weightings='R075', jobs=None, list_jobs=False)
     assert '--generation v5 option' in _raises(ValueError, SM.run, a, types.SimpleNamespace(out_root='/nonexistent'))
     seen = []
-    with _patched((v5, 'run', lambda args, run: seen.append(args.generation) or 0), (SM, '_start_gates', lambda run: None)):
+    with _patched((v5, 'run', lambda args, run: seen.append(args.generation) or 0), (SM, '_start_gates', lambda run, **k: None)):
         assert SM.run(_args(generation='v5'), types.SimpleNamespace(out_root='/nonexistent')) == 0 and seen == ['v5']
         for k, val in (('list_jobs', True), ('lsts', '04h'), ('variants', 'NoTaper_R0'), ('jobs', 'x'), ('keep_stage', True)):
             e = _raises(ValueError, SM.run, _args(generation='v5', **{k: val}), types.SimpleNamespace(out_root='/nonexistent'))
@@ -888,6 +888,14 @@ def test_inject_round():
         out2 = fits.getdata(os.path.join(d, 'dst2', '00h', 'I_deep_Taper_R075_pbcorr_Blue.fits'))
         assert n2[i30] == 1 and abs(out2.sum() / integral - 1) < 1e-3 and out2.max() < 50.0 + 1e-3, (n2[i30], out2.sum())  # one source
         assert out2[31, 31] < out[31, 31] - 1                            # moved 3 deg in RA: not the round-0 source
+        # a tile whose pixels still hold the smearing loss of a peak: the source gets it, at its own position
+        loss = np.full((64, 64), 0.99, np.float32)
+        loss[31, 31] = 0.96
+        _img(os.path.join(root, '00h', 'PB_peak_R075_Blue.fits'), loss)
+        with _fake_module('exopipe.phase3.lib.mosaic.coadd_jysr', _paths_module()):
+            PK.inject_round(PK.load_tiles(root, 'Blue', 'Taper_R075', lsts), os.path.join(d, 'dst3'), 0.0)
+        out3 = fits.getdata(os.path.join(d, 'dst3', '00h', 'I_deep_Taper_R075_pbcorr_Blue.fits'))
+        assert abs(out3.max() - 48.0) < 1e-3 and abs(out3.sum() / out.sum() - 0.96) < 1e-4, (out3.max(), out3.sum())
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

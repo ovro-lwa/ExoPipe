@@ -299,6 +299,9 @@ class mosaic_v3(_Section):
     SSUB_PATTERN = '{scope}_I_deep_{var}_shflux*_pbcorr_dewarped_aligned_coadd_{tag}_LST{lst}_*.fits'
     #   S2B: the archived striation-corrected beam-corrected master of a selected (LST, band, variant), exactly one; {tag} =
     #   masters_striation.TAG
+    SSUB_FOLDER = '{run}/{lst}/{scope}'
+    #   where those masters are: {run} = mosaic.INPUT_COADD_RUN (beside the masters they replace), {restored} =
+    #   hybrid.STRIATION_RESTORED. The co-adds with an hour number have them in '{restored}/{lst}_{scope}'
     REQUIRE_N_LSTS = 24
     #   every LST a tile (mosaic.REQUIRE_N_LSTS; step3_coadd.sh refuses a stage of fewer than 24 LST cells)
     STRIATION = 'both'
@@ -320,7 +323,7 @@ class mosaic_v3(_Section):
     RULED = {'STRIATION': 'R-GREGG-20261022-STRIATION-RESTORE-AND-MOSAIC-SCOPE-MEM-OPTION-B',
              'PRODUCTS': 'R-GREGG-20261110-VCLEAN-REBUILD-ALL-456-V-MOSAICS-IN-FEATHER3',
              'VCLEAN_WEIGHTING': 'R-GREGG-20261118-VCLEAN-WEIGHTING-OWN-NIGHTS-AT-NEXT-REBUILD'}
-    PROTECTED_KEYS = ('VARIANTS', 'VCLEAN_VARIANT', 'VCLEAN_PATTERN', 'SSUB_PATTERN', 'ARCHIVE_RUN')
+    PROTECTED_KEYS = ('VARIANTS', 'VCLEAN_VARIANT', 'VCLEAN_PATTERN', 'SSUB_PATTERN', 'SSUB_FOLDER', 'ARCHIVE_RUN')
 
 
 class mosaic_caveat(_Section):

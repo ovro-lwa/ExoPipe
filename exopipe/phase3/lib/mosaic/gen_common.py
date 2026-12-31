@@ -198,12 +198,15 @@ def stamp_products(items, rows, hist, *, scope, stokes, t0, t1, itt, beam, therm
 
 def link_tree(t, sd, tile_name, pb_name):
     """The staged tiles and their weighting maps linked under the engine's names (coadd_jysr._paths: <sd>/<lst>/<tile_name>,
-    <pb_name>) in the scratch dir sd; returns the LSTs in tile-list order."""
+    <pb_name>) in the scratch dir sd, with the map of a peak's smearing loss where the tile has one (row pb_loss: a co-add whose beam
+    map does not hold the loss; pkcorr reads it beside the weighting map); returns the LSTs in tile-list order."""
     for r in t['tiles']:
         d = os.path.join(sd, r['lst'])
         os.makedirs(d, exist_ok=True)
         os.symlink(r['path'], os.path.join(d, tile_name))
         os.symlink(r['pb'], os.path.join(d, pb_name))
+        if r.get('pb_loss'):
+            os.symlink(r['pb_loss'], os.path.join(d, pb_name.replace('PB_deep_', 'PB_peak_', 1)))
     return [r['lst'] for r in t['tiles']]
 
 
