@@ -881,6 +881,22 @@ def stage_prep(c, run, done, lst):
         u.check('P14.conform-inputs', ok, detail=why, path=os.path.join(cat, 'pertie', CI.DIR))
         if not ok:
             raise common.Refusal(f'P14: {why} - NOT published (sublst_catalog_publish.sh:107-109)')
+        # the tie table of the catalog read: the view's own (staged with it), the frozen build's
+        # (frozen_entry: --sublst-catalog-frozen, or an hour a night's index views as its all-nights directory), or
+        # beside a catalog directory as production lays it out (<...>/new_<arm>/catalog and
+        # <...>/new_<arm>/tie/tie_members.csv, the path sublst_pages_prep.py:46 copies)
+        tie = (os.path.join(cat, S.NIGHT_TIE) if view else fz['tie'] if fz else
+               os.path.join(os.path.dirname(os.path.abspath(cat)), 'tie', S.NIGHT_TIE))
+        if not view and tie and os.path.isfile(tie):           # a view's own was tested when it was copied (delta_build.view_tie)
+            from exopipe.phase3.lib.catalog import delta_build as DB
+            from exopipe.phase3.lib.catalog.tier_sublst import SPLIT_KEYS
+            try:
+                n_tie = DB.tie_test(tie, cat, SPLIT_KEYS)[1]
+            except DB.DeltaRefusal as e:
+                u.check('tie-table.same-build', False, detail=str(e), path=tie)
+                raise common.Refusal(f'pages of {lst}: {e}; measure the tie again on this catalog (`catalog --tier sublst --stages '
+                                     f'reftie`)')
+            u.check('tie-table.same-build', True, value=n_tie, detail='every row is a selected detection of this build', path=tie)
         mirror.gate(u, c.roots, TIER, 'prep')
         for f in ('master_catalog.csv', 'v_deep_images.csv') + tuple(S.REQUIRED_FILES):
             p = os.path.join(cat, f)
@@ -926,12 +942,6 @@ def stage_prep(c, run, done, lst):
         script = common.legacy_script(c.roots, 'ops', 'sublst_pages_prep.py')
         env = dict(code_env(c), SUBLST_LST=lst)
         if view or c.catalog_dir or fz:
-            # the tie table of the catalog read: the view's own (staged with it), the frozen build's
-            # (frozen_entry: --sublst-catalog-frozen, or an hour a night's index views as its all-nights directory), or
-            # beside a catalog directory as production lays it out (<...>/new_<arm>/catalog and
-            # <...>/new_<arm>/tie/tie_members.csv)
-            tie = (os.path.join(cat, S.NIGHT_TIE) if view else fz['tie'] if fz else
-                   os.path.join(os.path.dirname(os.path.abspath(cat)), 'tie', 'tie_members.csv'))
             env.update(EXOPIPE3_PAGES_CATALOG=cat, EXOPIPE3_PAGES_TIE=tie, EXOPIPE3_PAGES_PREP_SHA1=','.join(S.PREP_SHA1))
             u.meta['tie_table'] = dict(path=tie, present=os.path.isfile(tie))
             # from a copy: the frozen-code guard refuses the package path (PREP_WRAPPER's comment)

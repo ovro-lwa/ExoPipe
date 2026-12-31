@@ -1881,7 +1881,16 @@ def stage_detect(u, item, ctx, f):
         # header (preflight's gate 'record headers of the base attempt') is upgraded in the staged copy only, each old row's
         # values under their own column names, the added columns empty (tier_sublst.upgrade_seeded_headers)
         from exopipe.phase3.lib.search import tier_sublst as _TSu
-        u.meta['header_upgrade'] = _TSu.upgrade_seeded_headers(os.path.join(attempt, 'transients', f'Run_{label}'))
+        rd = os.path.join(attempt, 'transients', f'Run_{label}')
+        u.meta['header_upgrade'] = _TSu.upgrade_seeded_headers(rd)
+        # what an earlier search wrote down as refused for the nights searched now, in the staged copy only: of the listed nights
+        # those admitted (preflight); a night without a product, or one that Phase 2 refused, keeps its refusal
+        adm = set(f.get('admitted', ()))
+        taken = _TSu.drop_own_refusals(rd, item.cell, [d for d in item.dates if d in adm], set(f.get('dates_i', ())) - adm)
+        if taken:
+            u.meta['own_refusals_dropped'] = taken
+            u.note('refusals an earlier search recorded for the nights searched now, taken out of the attempt: '
+                   + ', '.join(f'{k} {n}' for k, n in sorted(taken.items())))
         main_log = os.path.join(attempt, f'{item.cell}.log')
         if os.path.exists(main_log):
             shutil.copy2(main_log, os.path.join(attempt, f'{item.cell}.base.log'))
@@ -2496,6 +2505,8 @@ def after_detect(u, item, ctx, f, stages):
             if why:
                 from exopipe.phase3.core.record import Refusal
                 raise Refusal(why)
+        from exopipe.phase3.core import outside_code
+        outside_code.refuse_changed(f'nothing is published; attempt kept: {f["attempt"]}', u._loaded_code())
         t_pub = time.time()
         dest = stage_publish(u, item, ctx, f, sides=copies)
         u.meta['published_s'] = round(time.time() - t_pub, 1)

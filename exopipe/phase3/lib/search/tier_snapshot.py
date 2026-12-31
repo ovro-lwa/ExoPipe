@@ -685,6 +685,8 @@ def ship(u, src, dst, fresh, out_root):
     against its source first); a copy that differs or a placement refusal refuses the unit (PlacementRefusal text: what is
     placed), the node-local output kept."""
     s = cfg().search_snapshot
+    from exopipe.phase3.core import outside_code
+    outside_code.refuse_changed(f'nothing is shipped; node-local output kept: {src}', u._loaded_code())
     os.makedirs(dst, exist_ok=True)
     names = sorted({os.path.basename(p) for pat in s.SHIP_PATTERNS for p in glob.glob(os.path.join(src, pat))})
     todo, same, clash, kept = [], [], [], []

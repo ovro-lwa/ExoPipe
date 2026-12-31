@@ -1034,16 +1034,12 @@ def conform_test(root, frozen_from, night_dirs):
     return ok, (f'{"; ".join(counts)} from {len(srcs)} verified reads; {msg}' if ok else msg)
 
 
-def view_tie(root, tie, frozen_from, keys):
-    """<root>/tie_members.csv = a byte copy of the reference-tie table ``tie`` that the all-nights build of the hour stood on
-    (DECISION-20261114-PR50-VIEW-CARRIES-ITS-REFERENCE-TIE-TABLE), after its content test against the all-nights selection
-    (selected_all.csv, else the selected tables of ``keys``): every row names a selected detection, each once, with the
-    selected row's TIE_SAME values; a table of another build of the hour REFUSES. No table (``tie`` None or no file): none in
-    the root, recorded as absent (the tie is an annotation: the pages say that it has not run). A night's rows would come only
-    from that night's own tie run; no night pass runs one (tier_sublst.NIGHT_STAGES), so the table holds the all-nights rows.
-    Returns the root record's entry (hour_view.json 'tie')."""
-    if not tie or not os.path.exists(tie):
-        return dict(source=tie, absent=True)
+def tie_test(tie, frozen_from, keys):
+    """(bytes, number of rows) of the reference-tie table ``tie`` after its content test against the all-nights selection of the
+    catalog directory ``frozen_from`` (selected_all.csv, else the selected tables of ``keys``): every row names a selected
+    detection, each once, with the selected row's TIE_SAME values; a table of another build of the hour REFUSES. Read by view_tie
+    and by the page preparation of an all-nights catalog (lib/pages/tier_sublst.stage_prep; ledger
+    PREAMBLE-20261231-TENMIN-REFERENCE-TIE-OF-NINE-LSTS-MEASURED-AGAIN: identifiers are reused by a later search)."""
     tie, frozen_from = os.path.abspath(tie), os.path.abspath(frozen_from)
     sa = os.path.join(frozen_from, SELECTED_ALL)
     tabs = [sa] if os.path.exists(sa) else [p for p in (os.path.join(frozen_from, SELECTED.format(key=k)) for k in keys)
@@ -1065,11 +1061,24 @@ def view_tie(root, tie, frozen_from, keys):
         raise DeltaRefusal(f'{tie} is not the reference tie of the all-nights build {frozen_from}: {len(ids) - len(set(ids))} '
                            f'detection(s) named twice, {len(lost)} not in its selection (e.g. {lost[:3]}), {len(other)} whose '
                            f'{"/".join(TIE_SAME)} differ from the selected row (e.g. {other[:3]}) - REFUSING')
+    return data, len(rows)
+
+
+def view_tie(root, tie, frozen_from, keys):
+    """<root>/tie_members.csv = a byte copy of the reference-tie table ``tie`` that the all-nights build of the hour stood on
+    (DECISION-20261114-PR50-VIEW-CARRIES-ITS-REFERENCE-TIE-TABLE), after its content test (tie_test). No table (``tie`` None or
+    no file): none in the root, recorded as absent (the tie is an annotation: the pages say that it has not run). A night's rows
+    would come only from that night's own tie run; no night pass runs one (tier_sublst.NIGHT_STAGES), so the table holds the
+    all-nights rows. Returns the root record's entry (hour_view.json 'tie')."""
+    if not tie or not os.path.exists(tie):
+        return dict(source=tie, absent=True)
+    tie = os.path.abspath(tie)
+    data, n = tie_test(tie, frozen_from, keys)
     dst = os.path.join(root, TIE)
     # the directory's group and ACL, or the replaced file's (core/placement.py)
     with placement.atomic(dst) as tmp, open(tmp, 'wb') as f:
         f.write(data)
-    return dict(source=tie, sha256=hashlib.sha256(data).hexdigest(), rows=len(rows))
+    return dict(source=tie, sha256=hashlib.sha256(data).hexdigest(), rows=n)
 
 
 def view_root(root, lst, frozen_from, night_dirs, states, groupings, tags, keys, arm, tie):
