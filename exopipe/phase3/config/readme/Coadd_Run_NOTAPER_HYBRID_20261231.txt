@@ -23,6 +23,8 @@ LIMITS
   to 3016 Jy/beam in 127 of 864 images (its FALSE_SOURCES_UNTAPERED_20261231.txt); that is one reason for this run.
 - False compact points of the co-adds (13 images, listed in the README of Coadd/Run_20261229_000000) are in the hybrids of the same
   taper and weighting too.
+- Do not measure brightnesses in the Full hybrids: their header states one beam (52 MHz) for a sum of subbands with their own beams.
+  In Jy/sr the diffuse sky is 5% (mean) to 15% (3 to 15 degrees) higher in Full than in Green at the same frequency.
 - An untapered Full does not exist; the Full hybrid is made from the subband hybrids. 83 units have no CLEAN residual file.
 - Hybrids kept with a caveat. Small scales miss their test by little (card LSCAVEAT) at Robust 0: 11h 69, 73 and 82 MHz, 13h 78 MHz.
   A strong source differs from the co-add by more than the limit at Robust -0.75: 13h 59 MHz near Cassiopeia A (76 Jy, co-add 83

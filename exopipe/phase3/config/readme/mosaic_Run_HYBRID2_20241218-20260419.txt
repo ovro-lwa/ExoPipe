@@ -18,6 +18,10 @@ LIMITS
 - The largest scales (multipoles below 8, none left at 12: structures larger than about 15 to 22 degrees) are the LWA1 survey's,
   put in here, not a measurement of the OVRO-LWA.
 - In the repaired LST hours structures larger than about 12 degrees follow the m-mode map that the hourly images start from.
+- DO NOT MEASURE BRIGHTNESSES OR FLUXES IN THE FULL MAPS; use the subband maps. A wideband co-add adds subband images that keep
+  their own beams, and Jy/sr is computed with the one beam of its header (52 MHz for Full), so the wide beams of the low bands count
+  too much. Against the LWA1 survey at the same frequency Full is higher than Green by 5% in the mean sky, 9% at 10 to 25 degrees
+  and 15% at 3 to 15 degrees. Green agrees with the 50 MHz subband to 1%. Run_HYBRID has the same property.
 - Everything listed under LIMITS in the README of Coadd/Run_20261229_000000 for the tapered Stokes I co-adds holds here too.
 - For the flux of a compact source use Run_FEATHER4. A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, reads low here as there:
   PKCORR was measured with sources as sharp as the restoring beam, and real ones are blurred in the co-adds. Peak over sum within
