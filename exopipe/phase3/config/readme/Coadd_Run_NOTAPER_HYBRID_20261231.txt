@@ -10,16 +10,17 @@ LIMITS
   59, 64, 78, 82 MHz; 12h at 59, 64, 69, 73, 78, 82 MHz; and in Green, Blue and Full of these hours. The other cells at 55 to 82 MHz
   and Blue keep the error of the older run: at 78 MHz the images of those 16 LST hours differ from the LWA1 survey by 39% of the
   mean sky (median; rms at a resolution of 3 degrees, above 25 degrees elevation), at 82 MHz by 52%, at 55 to 64 MHz by 17 to 18%;
-  repaired cells by at most @WORST@%. 46 and 50 MHz, Green and Full are within 14% everywhere. The card LSRGEN tells
-  them apart: lsrecon-v4-hour-images in it = repaired, with the nights in LSHOURS.
+  repaired subbands by at most 13%, repaired Blue by 7 to 10%, but Blue of 11h by 19%, because 69 and 73 MHz of 11h are not
+  repaired. 46 and 50 MHz, Green and Full are within 14% everywhere. The card LSRGEN tells them apart: lsrecon-v4-hour-images in
+  it = repaired, with the nights in LSHOURS. All these numbers are for the reconstructions, before the zero-spacing fill.
 - In the repaired cells structures larger than about 12 degrees follow the m-mode map that the hourly images start from. They are
   no independent measurement.
 - The largest scales of every hybrid (multipoles below 8, none left at 12: structures larger than about 15 to 22 degrees) are the
   LWA1 survey's, put in through the mosaic (zero-spacing fill), not a measurement of the OVRO-LWA.
-- A bright source in a repaired cell can differ from its co-add by up to @BLOB@ Jy/beam.
+- In the repaired cells the new large scales leave up to 0.78 Jy/beam at the place of a source above 20 Jy/beam.
 - Untapered reconstructions: use them for large scales, not for faint compact sources. Compact peaks that the co-add does not have
-  are tested; the largest left is @ABSENT@ of the refusing limit. The older run had false peaks of up to 3016 Jy/beam in 127 of 864
-  images (its FALSE_SOURCES_UNTAPERED_20261231.txt); that is one reason for this run.
+  are tested; the largest left is 1.19 units (limit 1.5 units; 6 of 720 images are above 1.0). The older run had false peaks of up
+  to 3016 Jy/beam in 127 of 864 images (its FALSE_SOURCES_UNTAPERED_20261231.txt); that is one reason for this run.
 - False compact points of the co-adds (13 images, listed in the README of Coadd/Run_20261229_000000) are in the hybrids of the same
   taper and weighting too.
 - An untapered Full does not exist; the Full hybrid is made from the subband hybrids. 83 units have no CLEAN residual file.
@@ -36,11 +37,12 @@ HOW THE LARGE SCALES WERE REPAIRED
 The older reconstruction CLEANed the stacked image with one point spread function, which is wrong over a sky as wide as ours. For
 the repaired cells the scales below 60 wavelengths (fading out at 120) come from an image of one hour of the co-add's own nights,
 made by the imager of v2 from the calibrated visibilities, without baselines shorter than 7 m, times one flux number per night
-(card LSHSCL). Within 0.5 degrees of a source above 20 Jy/beam these scales are not put in: the co-add's reconstruction is kept,
-after its false peaks were taken out, which also changes the remains of subtracted sources (Cassiopeia A, Cygnus A). Largest
-change of a filled hybrid at the six strongest sources: @SIX@. The largest is at Cassiopeia A, 08h 64 MHz, elevation 12.6 degrees,
-Robust -0.75: 35.3 Jy, older run 25.8, co-add 25.4. False compact peaks were removed in all 24 LST hours: the components that made
-them were taken out of the sky model and the place was CLEANed again (card LSPAIRS = places). Working run and the content tests of
-every unit: /lustre/gh/main/phase3/lsrecon/Run_20261231e_hour_images (<cell>/<v>_lsrecon.json, <v>_hybrid.json). Code:
-ovro-lwa/ExoPipe, branch v2, exopipe/phase3/lib/hybrid/{hour_scales,pairs,stack}.py. Tables of all tests:
-/lustre/gh/main/exopipe_ops/hybrid_repair_20261231.
+(card LSHSCL). Within 0.5 degrees of a source above 20 Jy/beam, and of Cassiopeia A, Cygnus A, Taurus A, Virgo A, Hercules A,
+Hydra A and 3C 123 however faint, these scales are not put in: the co-add's reconstruction is kept, so that a source keeps the
+co-add's flux. Largest changes that the repair makes to a hybrid at strong sources (flux numbers of the nights the same before and
+after): Taurus A 3.2 Jy (LST 10h, 55 MHz: 254.8 to 258.0 Jy), Virgo A 3.1 Jy (08h, 55 MHz: 260.7 to 263.7 Jy), Cygnus A, of which
+only a remainder is in the images, 2.3 Jy (18h, 59 MHz: 11.6 to 9.3 Jy). In the untapered reconstructions false compact peaks were
+removed in all 24 LST hours: the components that made them were taken out of the sky model and the place was CLEANed again (card
+LSPAIRS = places). Working run and the content tests of every unit: /lustre/gh/main/phase3/lsrecon/Run_20261231e_hour_images
+(<cell>/<v>_lsrecon.json, <v>_hybrid.json). Code: ovro-lwa/ExoPipe, branch v2,
+exopipe/phase3/lib/hybrid/{hour_scales,pairs,stack}.py. Tables of all tests: /lustre/gh/main/exopipe_ops/hybrid_repair_20261231.
