@@ -259,6 +259,8 @@ def _vclean_cell(root, cell):
     yy, xx = np.mgrid[:n, :n]
     pb = np.clip(1 - 0.8 * (np.hypot(xx - n / 2, yy - n / 2) / (n / 2)) ** 2, 0.02, 1).astype(np.float32)
     fits.writeto(os.path.join(cf, f'PB_deep_{scope}.fits'), pb, h)
+    with open(os.path.join(cf, 'weights.csv'), 'w') as f:      # no co-added night: no place to leave out of the leakage templates
+        f.write('date,weight,in_master\n')
     return cf, vp
 
 
@@ -273,6 +275,7 @@ def _fake_sv2(scale):
     def run(argv, *a, **kw):
         if '--v_image' not in list(argv):
             return _REAL_RUN(argv, *a, **kw)
+        assert '--real_v' in argv, 'the engine is not told which sources have Stokes V of their own'
         v, out = argv[argv.index('--v_image') + 1], argv[argv.index('--out_dir') + 1]
         with fits.open(v, memmap=False) as h:
             fits.writeto(os.path.join(out, 'V_residual_final.fits'), h[0].data * scale, h[0].header)

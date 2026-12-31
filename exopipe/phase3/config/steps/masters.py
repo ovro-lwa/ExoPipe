@@ -316,7 +316,14 @@ class masters_vclean(_Section):
     I_MASTER_PREFERENCE = {'band': ('Taper_R0', 'Taper_R075'), 'subband': ('Taper_R075', 'Taper_R0')}   # vclean_masters.py:75-84 (2026-07-11; R-ALIGNMENT-REF-R075-EVERYWHERE not applied here: B-50)
     ENGINE_ELEV_DEG = (20.0, 19.5)            # the clean engine's own elevation floors (B-50 open value; search_v.py)
     ENGINE_ATEAM_PREBLANK = True              # the clean engine still pre-blanks A-team (B-50 open value)
-    PROTECTED_KEYS = ('THREADS', 'SANE_MAX_JY', 'I_MASTER_PREFERENCE', 'ENGINE_ELEV_DEG', 'ENGINE_ATEAM_PREBLANK')   # mirrors
+    # sources with Stokes V of their own stay out of the engine's leakage templates (search_v.mark_real_v; 2026-12-31): Jupiter on each
+    # co-added night within JUPITER_RADIUS_DEG, and {name: (RA deg, Dec deg, radius deg)}
+    JUPITER_RADIUS_DEG = 0.5
+    REAL_V_SOURCES = {}
+    MAX_MADE_WORSE = 3                        # vclean_masters.made_worse: more sources than this and the cleaned image is refused
+    #   456 co-adds of 2026-12-29 as cleaned until then: 448 have at most 2 such sources, 8 have 5 to 35, all with Jupiter in a template
+    PROTECTED_KEYS = ('THREADS', 'SANE_MAX_JY', 'I_MASTER_PREFERENCE', 'ENGINE_ELEV_DEG', 'ENGINE_ATEAM_PREBLANK',
+                      'JUPITER_RADIUS_DEG', 'REAL_V_SOURCES', 'MAX_MADE_WORSE')   # mirrors
     RULED = {'TIMEOUT_S': 'gc-pre-4-complete'}
 
 
