@@ -907,13 +907,14 @@ def conform_unit(u, scope, job, out, sel):
     u.meta['tiles_md5'] = t['json_md5']
     u.meta['membership'] = {k: info[k] for k in ('n', 't0', 't1', 'inttime_s', 'beam')}
     u.meta['prov_files'] = info['prov_files']
+    u.meta['versions'] = info['versions']
     u.meta['thermnoi'] = {'jy_per_beam': therm, 'md5': tmd5}
     u.meta['products'] = {kind: {'path': dst, 'md5': _md5(dst), 'source': src, 'source_md5': want[src]} for dst, src, kind in staged}
     u.meta['tables'] = {'job': job.label, 'product': job.product, 'variant': job.variant, 'band': scope,
                         'version': C.masters_striation.TAG if job.ssub else 'plain', 'content': [P['content'], want[P['content']]],
                         'curve': [P['pkcorr_curve'], want[P['pkcorr_curve']]] if 'pkcorr' in recs else None}
     for dst, src, kind in staged:
-        u.add_output(dst, 'mosaic_v3_product', kind=kind, scope=scope, nstack=info['n'], source=src, thermnoi=therm)
+        u.add_output(dst, 'mosaic_v3_product', kind=kind, scope=scope, nstack=info['n'], source=src, thermnoi=therm, versions=info['versions'])
 
 
 # ---- tables -----------------------------------------------------------------------------------------------------------------------
