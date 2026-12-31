@@ -240,7 +240,7 @@ def test_config():
     from exopipe.phase3.lib.archive import push as PU
     assert PU.AUDIT_CLASSES['mosaic_v3'] == 'archive_manifest'
     assert os.path.relpath(AM.run_dir(types.SimpleNamespace(archive_root='/R')), '/R') == \
-        os.path.relpath(CFG.mosaic_v3.ARCHIVE_RUN, CFG.paths.PHASE3_ARCHIVE_ROOT) == 'mosaic/Run_FEATHER3_20241218-20251029'
+        os.path.relpath(CFG.mosaic_v3.ARCHIVE_RUN, CFG.paths.PHASE3_ARCHIVE_ROOT) == 'mosaic/Run_FEATHER4_20241218-20260419'
     assert 'archive:mosaic_v3' not in CFG.paths.PRODUCTION_WRITES_ALLOWED            # no ruling opens the production archive to it
     js = AM.all_jobs()
     assert list(js) == list(CFG.mosaic_v3.SCOPES) and [j.label for j in js['Blue']] == [

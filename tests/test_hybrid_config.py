@@ -313,7 +313,7 @@ def test_cli_skeleton_refuses_every_unit():
         assert len(hyb) == 2 and all('HG0' in l for l in hyb), (hyb, out[-3000:])
         # tilefill (ported, PR-5): HG13 where the pinned manifests are absent (CI), else no input (no hybrid record in --out)
         tf = [l for l in lines if l.startswith('  refused tilefill.')]
-        hg13 = len(tf) == 2 and all('HG13' in l and 'UNFILLED_INPUTS' in l for l in tf)
+        hg13 = len(tf) == 2 and all('HG13' in l for l in tf)       # until the configured mosaic run is archived too
         assert hg13 or not tf, (tf, out[-3000:])
         nref, nno = 4 + hg6 + 2 * hg13, int(not hg6) + 2 * int(not hg13)
         assert len(lines) == nref, out[-3000:]
@@ -393,7 +393,7 @@ def test_values_equal_production():
         (C.hybrid.CAVEAT_SCOPES, NL['CAVEAT_SCOPES']), (C.hybrid.STRIATION_SCOPES, NL['STRIATION_SCOPES']),
         (C.hybrid.STRIATION_SELECTION, NL['STRIATION_SELECTION']),
         (C.hybrid.WIDEBAND_MEMBERS, NL['WIDEBANDS']),
-        (C.hybrid.ARCHIVE_HYBRID, NL['ARCHIVE_HYBRID']),
+        # hybrid.ARCHIVE_HYBRID: the run of the hybrids of the new co-adds since 2026-12-31 (production's: Release 1)
         (C.hybrid_stack.COADD_SB, NL['COADD_SB']), (C.hybrid_stack.MDEWARP, NL['MDEWARP']),
         (C.hybrid_recon.SCALES, NL['SCALES']), (C.hybrid_recon.NITER, NL['NITER']), (C.hybrid_recon.GAIN, NL['GAIN']),
         (C.hybrid_recon.MGAIN, NL['MGAIN']), (C.hybrid_recon.BIAS, NL['BIAS']), (C.hybrid_recon.AUTOMASK, NL['AUTOMASK']),
@@ -428,7 +428,7 @@ def test_values_equal_production():
     drv = _module_constants(open(FILL_DRIVER).read())
     assert set(C.hybrid_tilefill.TPCAVEAT_UNITS) == set(drv['CAVEAT']), (C.hybrid_tilefill.TPCAVEAT_UNITS, drv['CAVEAT'])
     assert C.hybrid_tilefill.TPCAVEAT_TEXT == drv['CAVEAT_TXT'], drv.get('CAVEAT_TXT')
-    assert (C.hybrid_tilefill.FILLED_MOSAIC_RUN, C.hybrid_tilefill.UNFILLED_MOSAIC_RUNS[-1]) == (drv['MOS'], drv['MQ'])
+    assert drv['MOS'].endswith('/mosaic/Run_HYBRID_20241218-20260419')              # Release 1; the configured run is its successor
     # the recon cascade: the tries of fleet-recon (NL 2209: budget x1, x3, then x3 at elev10)
     src = _git_show('exopipe/phase3/notaper_largescale.py')
     assert "(3 * NITER, 3 * MAXCYC, 'elev10')" in src and '(3 * NITER, 3 * MAXCYC, a.clean_region)' in src

@@ -335,6 +335,9 @@ def _fake_pb(calls, fail=(), shape=(4, 4)):
     return wideband_pb
 
 
+BESIDE = (CFG.mosaic_v3, 'SSUB_FOLDER', '{run}/{lst}/{scope}')          # the striation-corrected masters beside the ones they replace
+
+
 def _stage_plain(d, out, job, fail=(), refusals=(), big=False):
     ms = _masters(d, job, big=big)
     calls = []
@@ -397,7 +400,7 @@ def test_substituted_stages():
     try:
         out = os.path.join(d, 'out')
         sel = {('04h', 'Blue'): ['Taper_R075'], ('13h', 'Blue'): ['Taper_R075']}
-        env = lambda ex=None: _patched((CFG.mosaic, 'INPUT_COADD_RUN', os.path.join(d, 'A')),          # noqa: E731
+        env = lambda ex=None: _patched((CFG.mosaic, 'INPUT_COADD_RUN', os.path.join(d, 'A')), BESIDE,          # noqa: E731
                                        (exclusions, 'load', lambda *a, **k: ex or _Ex()))
         with env(), _no_content_tests():
             u = _unit(out, 'stage', v3.stage_unit, 'Blue', J_SSUB, sel)
@@ -804,7 +807,7 @@ def test_coadd_and_render_units():
         sel = {('04h', 'Blue'): ['Taper_R075']}
         assert _stage_plain(d, out, J_R075)[0].status == 'done'
         _archive(d, 'ssub', ['04h'])
-        with _patched((CFG.mosaic, 'INPUT_COADD_RUN', os.path.join(d, 'A')), (exclusions, 'load', lambda *a, **k: _Ex())):
+        with _patched((CFG.mosaic, 'INPUT_COADD_RUN', os.path.join(d, 'A')), BESIDE, (exclusions, 'load', lambda *a, **k: _Ex())):
             assert _unit(out, 'stage', v3.stage_unit, 'Blue', J_SSUB, sel).status == 'done'
         for job in (J_R075, J_SSUB):
             calls = []
@@ -1306,7 +1309,8 @@ def test_conform_and_tables_units():
                 pl = plans or ms
                 with _fake_module('exopipe.phase3.lib.mosaic.coadd_jysr', eng), _healpy_nside1(), \
                         _patched((v3, 'plan_plain', lambda scope, j: _plan(pl[j.variant]))), \
-                        _patched((CFG.mosaic, 'INPUT_COADD_RUN', os.path.join(d, 'A')), (CFG.mosaic_v3, 'ARCHIVE_RUN', arun)):
+                        _patched((CFG.mosaic, 'INPUT_COADD_RUN', os.path.join(d, 'A')), (CFG.mosaic_v3, 'ARCHIVE_RUN', arun),
+                                 (CFG.mosaic, 'INPUT_COADD_ARCHIVED', None)):
                     return _unit(out, 'conform', v3.conform_unit, 'Blue', job, sel)
             P, PV = v3.paths(out, 'Blue', J_R075), v3.paths(out, 'Blue', J_V)
             u = conform(J_R075)                                           # THERMNOI: the scope's Stokes V conform runs first
@@ -1344,7 +1348,7 @@ def test_conform_and_tables_units():
             with fits.open(staged['jysr'], memmap=False) as h:
                 h0, h1, pv = h[0].header, h[1].header, h['PROVENANCE'].data
                 assert h0['PRODNAME'] == n0 == h1['PRODNAME'] and h0['NSTACK'] == 24 and h0['THERMNOI'] == float(f'{therm:.16G}')
-                with _patched((CFG.mosaic, 'INPUT_COADD_RUN', os.path.join(d, 'A'))):
+                with _patched((CFG.mosaic, 'INPUT_COADD_RUN', os.path.join(d, 'A')), (CFG.mosaic, 'INPUT_COADD_ARCHIVED', None)):
                     pb = CF.provbas()
                 assert h0['STOKES'] == 'I' and h0['BUNIT'] == 'Jy/sr' and h0['PROVBAS'] == pb and pb.endswith(' master headers')
                 assert list(pv['FILE']) == [os.path.realpath(ms['Taper_R075'][x]) for x in LSTS]

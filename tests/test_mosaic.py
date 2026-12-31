@@ -244,12 +244,11 @@ def test_config():
     par = open(os.path.join(REPO, 'exopipe', 'phase3', 'parity', 'production_20261013.cfg')).read()
     assert not [ln for ln in par.splitlines() if ln.split('#', 1)[0].strip().startswith('mosaic_render.RENDER_DEC_CUT_DEG')]
     assert len(CFG.mosaic.SCOPES) == 19
-    probs = SC.g0_check()
-    assert probs == [], probs
-    keep = CFG.mosaic.INPUT_COADD_RUN
-    CFG.mosaic.INPUT_COADD_RUN = '/another/coadd/run'        # v2 runs the stage script, whose co-add folder is fixed; v3 and v5 do not
+    assert len(SC.g0_check()) == 1 and SC.g0_check(stage_script=False) == []        # v2 runs the stage script, whose co-add folder is
+    keep = CFG.mosaic.INPUT_COADD_RUN                                                # fixed (Release 1); v3 and v5 read the new co-adds
+    CFG.mosaic.INPUT_COADD_RUN = '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000'
     try:
-        assert len(SC.g0_check()) == 1 and SC.g0_check(stage_script=False) == []
+        assert SC.g0_check() == []
     finally:
         CFG.mosaic.INPUT_COADD_RUN = keep
     CFG.reset()
@@ -497,6 +496,14 @@ def _hpx_map(path, values, bunit, extra):
 
 
 def test_qa():
+    _patch('mosaic', 'INPUT_COADD_RUN', '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000')    # what v2's stage script reads
+    try:
+        _qa()
+    finally:
+        _restore()
+
+
+def _qa():
     """qa at NSIDE 2048 on a synthetic noise map with the REAL anchor script and VLSSr check, then conform/_tables."""
     import numpy as np
     import healpy as hp
