@@ -24,7 +24,9 @@ LIMITS
 - False compact points of the co-adds (13 images, listed in the README of Coadd/Run_20261229_000000) are in the hybrids of the same
   taper and weighting too.
 - An untapered Full does not exist; the Full hybrid is made from the subband hybrids. 83 units have no CLEAN residual file.
-- Units that miss a test at small scales by little and are kept with a caveat (card LSCAVEAT): @CAVEATS@.
+- Hybrids kept with a caveat. Small scales miss their test by little (card LSCAVEAT) at Robust 0: 11h 69, 73 and 82 MHz, 13h 78 MHz.
+  A strong source differs from the co-add by more than the limit at Robust -0.75: 13h 59 MHz near Cassiopeia A (76 Jy, co-add 83
+  Jy, elevation 11 degrees) and 23h 69 MHz near Taurus A, where the co-add holds false points.
 
 FILES of a cell, <LST>/<scope>/
 - ..._I_deep_Taper_..._lsrecon_lsfill_...fits: the hybrid, as made (Jy/beam, the beam of the tapered co-add), and divided by the
