@@ -105,7 +105,8 @@ WIRING = {
         'PB_VALUE_RANGE': 'step', 'PB_QA_MISSING_MAX_FRAC': 'step'},
     'masters_vclean': {
         'TIMEOUT_S': 'attr:vclean_masters.SV2_TIMEOUT_S', 'THREADS': 'mirror', 'SANE_MAX_JY': 'mirror',
-        'I_MASTER_PREFERENCE': 'mirror', 'ENGINE_ELEV_DEG': 'mirror', 'ENGINE_ATEAM_PREBLANK': 'mirror'},
+        'I_MASTER_PREFERENCE': 'mirror', 'ENGINE_ELEV_DEG': 'mirror', 'ENGINE_ATEAM_PREBLANK': 'mirror',
+        'JUPITER_RADIUS_DEG': 'step', 'REAL_V_SOURCES': 'step', 'MAX_MADE_WORSE': 'step'},
     'masters_fluxscale': {
         'SCALE_TABLE': 'step', 'SCALE_TABLE_SHA1': 'step', 'FLUXCORR_TABLE': 'step', 'FLUXCORR_TABLE_SHA1': 'step',
         'REQUIRED_FLUXVER': 'attr:membership.REQUIRED_FLUXVER', 'OUTGEN': 'arg', 'TOKEN': 'step',
