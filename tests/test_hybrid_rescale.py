@@ -213,7 +213,23 @@ def test_hybrids():
     with open(f'{d}/R075_hybrid.json', 'w') as fh:
         json.dump(dict(products=[dict(path=f, md5=m) for f, m in sums.items()], other='x'), fh)
     before = {f: fits.getdata(f'{d}/{f}') for f in names}
-    assert R.hybrids(dst, out, CELL).count('FLUXREF') == 2
+    keep, n = R.CC._write, []
+
+    def dies(*a, **k):                                                        # after one header, before the records
+        if n:
+            raise KeyboardInterrupt
+        n.append(1)
+        return keep(*a, **k)
+    R.CC._write = dies
+    try:
+        R.hybrids(dst, out, CELL)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        R.CC._write = keep
+    assert n and os.path.exists(f'{d}/{R.MD5_NOTE}')
+    assert R.hybrids(dst, out, CELL).count('FLUXREF') == 1
+    assert not os.path.exists(f'{d}/{R.MD5_NOTE}')
     with open(f'{d}/R075_hybrid.json') as fh:
         rec = json.load(fh)
     for e in rec['products']:

@@ -15,16 +15,27 @@ LIMITS
 - Stokes V: the leakage of Stokes I is taken out with one map per band. Its constant part differs from night to night by 0.1 to 0.4%
   of Stokes I, and these co-adds do not follow that. Largest leftover: 0.47% of Stokes I (445 of 456 cells within 0.2%).
 - Cleaned Stokes V: single sources whose leakage template comes from few or faint sources keep a false V of up to 2.5% of Stokes I
-  (21 co-adds with one such source, 2 with two), and beside 3C 353 (LST 17h) the cleaning adds noise.
+  (21 co-adds with one such source, 2 with two). Beside 3C 353 the cleaning adds noise; rms before -> after, in units of the noise:
+  17h 78 MHz 4.2 -> 12.0, 17h 82 MHz 3.2 -> 9.5, 18h 82 MHz 4.3 -> 6.7, 18h 78 MHz 5.2 -> 6.3, 15h 69 MHz 3.2 -> 4.9.
 - 13 Stokes I images hold false compact points, from the CLEAN of single nights. Tapered: 23h 64, 69, 73 MHz, Blue and Full, 02h 41
   and 59 MHz, 11h 59 MHz (all Robust -0.75), 08h 69 MHz (Robust 0), all below 20 degrees elevation, up to 310 Jy/beam (23h 69 MHz).
   Untapered: 11h 69 MHz and Blue (Robust -0.75), 04h 73 MHz and Blue (Robust 0; 64 Jy/beam near the zenith).
-- Untapered images carry the large scales of the sky only as far as the interferometer measured and CLEAN restored them. For the
-  large scales use the hybrids (Coadd/Run_NOTAPER_HYBRID_*) or the mosaics.
+- 37 more untapered Robust 0 images (69 to 82 MHz and Blue) hold points that the other three images of the cell do not have. In 36
+  of them they are sidelobes left 1 to 3.4 degrees from Hercules A, Virgo A, Taurus A or 3C 353: 4 to 11 Jy/beam, at most 4.2% of
+  the source; over 97 places they follow the point spread function at the same offset (correlation -0.69: too much was taken out).
+  05h 82 MHz has a line of points of -5 to -8 Jy/beam at 14 degrees elevation, at the edge of the coverage. One place is not
+  explained: +5 to +6 Jy/beam at RA 253.43, Dec -1.6, 82 MHz, in 15h and 16h. Every place: tables/false_points_v1_20261231.csv.
+- The large scales of the untapered images are wrong, most of all at 46 to 82 MHz, and are NOT corrected here. Two causes. (a)
+  CLEAN with one point spread function does not restore them: at LST 18h, 78 MHz, the archived image of one night differs from the
+  LWA1 survey by 41% of the mean sky (rms at a resolution of 3 degrees), and by 11% when the same data are imaged with the imager
+  of v2. (b) Antenna pairs closer than 7 m carry a false signal. v2 leaves them out at 46 to 82 MHz; the nights of these co-adds
+  contain them. In images of LST 04h made with the imager of v2 they made the sky overhead 25 to 46% too faint at 59 and 64 MHz;
+  in these co-adds the effect has not been measured. For large scales use the hybrids (newest Coadd/Run_NOTAPER_HYBRID_*; its
+  README says which hours are repaired) or the mosaics.
 - The caveat of the older run on its untapered Robust 0 Blue co-adds (11h, 13h, 15h to 22h: brighter than their own subbands) comes
   from how they were stacked; here every wideband is made from the subbands of its own cell.
-- Untapered Robust 0 widebands of 03h Blue and 22h Green are noisier than the older ones (by 1.36 and 1.31 in the central half of
-  the image); eight others are quieter (tables/wideband_noise_differences_v1_20261229.csv).
+- Untapered Robust 0 widebands of 03h Blue and 22h Green are noisier than the older ones: rms in the central half of the image, the
+  hour number taken out, 1.39 and 1.31 times as large; eight others are quieter (tables/wideband_noise_differences_v1_20261229.csv).
 
 FILES of a cell, <LST>/<scope>/
 - 8 Stokes I images: tapered and untapered, Robust 0 and -0.75, each as made and divided by the primary beam (_pbcorr_ in the name).
@@ -32,13 +43,16 @@ FILES of a cell, <LST>/<scope>/
 - 5 beam maps: PB_deep_ (Stokes I, Robust 0), PB_deep_R075_ (Stokes I, Robust -0.75), PB_deep_V_ (Stokes V); PB_peak_ and
   PB_peak_R075_ hold the loss of a peak by smearing ALONE (1 = none), not the beam. Tell them apart by file name or by the cards
   PBSTOKES, PBROBUST and PBSMEAR: the card PRODNAME is the same in several of them.
-- weights.csv: the nights, their weights and whether they are in the co-add; provenance_nights.csv: the processing runs of each
-  night.
+- weights.csv: the nights of the cell, their weights and whether they are in its co-adds (in_master); provenance_nights.csv: the
+  processing runs of each night. The nights of ONE image are those in its own HISTORY, their number is the _N in its name: 162
+  Stokes I images (131 untapered Robust 0, 11 untapered Robust -0.75, 20 tapered Robust 0) and 6 Stokes V images, not counting the
+  beam-corrected ones, hold fewer nights than in_master says. The largest differences: untapered Robust 0 of 16h Blue (3 of 13
+  nights) and 19h Blue (5 of 19).
 - In 119 cells also the tapered Stokes I co-add with the striations taken out (_ssub-rst8_ in the name), as made and divided by the
   beam, and the striation model that was taken out (_striationmodel.fits). Co-add = image + model.
 Files of the whole set: tables/ (every number used, and the measured checks) and dewarp_fields/ (README.md there).
 Records that stay with Coadd/Run_20260909_000000, because they describe how the nights were chosen and stacked: epoch_gate.csv,
-night_image_gate.csv, stage2_verdict.csv.
+night_image_gate.csv, stage2_verdict.csv and the folders 10min/ (432 cells).
 
 HOW THE PIXELS WERE MADE
 1. Co-add of Run_20260909_000000 times one number per LST hour and subband, measured from integrated fluxes of catalog sources

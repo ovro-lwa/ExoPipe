@@ -413,3 +413,5 @@ jobs:
         run: python -m pytest -q tests/test_baseline_limit.py
       - name: Stokes V cleaning - a source with Stokes V of its own (Jupiter on each co-added night) stays out of the leakage templates, a cleaned image that is worse than the plain one at many sources is refused
         run: python -m pytest -q tests/test_vclean_real_v.py
+      - name: the archive push of the co-adds - every file of a cell with its checksum in the set's lists, its name, version cards and LST hour, a missing, foreign or changed file, an excluded night and a run without the permission are refused, a second push changes nothing
+        run: python -m pytest -q tests/test_archive_coadd.py

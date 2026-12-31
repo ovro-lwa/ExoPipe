@@ -20,7 +20,7 @@ cards   the header cards of the files the step striation wrote, by the finished 
 hybrids the cards of hybrid_tilefill.REPAIR_KEYS and THERMNOI of the hybrids and reconstructions in <output folder>/<cell>/ (links to
         another run's files left out) by the finished co-add of the same taper and weighting: their stacks and Masters were copied before
         those cards were final. A card present in both must agree, THERMNOI takes the co-add's value. The md5s that the cell's own
-        records (<w>_*.json) quote follow. Pixels unchanged. Run it before the fill stage and the mosaics, which check those md5s.
+        records (<w>_*.json) quote follow (a run that died in between is completed by the next one). Pixels unchanged. Run it before the fill stage and the mosaics, which check those md5s.
 names   for every scope: links to the new co-adds under their product names, <names>/<LST>/<scope>/ (the archive's layout, read as
         hybrid.ARCHIVE_MASTERS). Run it when the cells are finished: a cell's folder is renamed when its Stokes V is put in.
 Every file is read back. A cell that is there already, or an input that does not fit: REFUSED.
@@ -255,12 +255,15 @@ def cards(dst, out, cell):
     return f'{cell}: ' + ('; '.join(f'{f[-40:]} {" ".join(k)}' for f, k in done.items()) or 'nothing to change')
 
 
+MD5_NOTE = 'md5_before_cards.txt'                              # in a cell's folder while its headers change: '<old md5>  <file>'
+
+
 def hybrids(dst, out, cell):
     """The cards of a cell's hybrids and reconstructions, and the md5s of its records (module docstring)."""
     from exopipe.phase3.config import CFG
     REPAIR_KEYS = CFG.hybrid_tilefill.REPAIR_KEYS
     new, d, scope = folder(dst, cell), f'{out}/{cell}', cell.split('_', 1)[1]
-    did, sums = {}, {}
+    did, note = {}, f'{d}/{MD5_NOTE}'
     for p in sorted(glob.glob(f'{d}/I_deep_*_lsrecon*_{scope}.fits')):
         f = os.path.basename(p)
         if os.path.islink(p):
@@ -273,9 +276,18 @@ def hybrids(dst, out, cell):
             raise Refused(f'{p}: {bad or "THERMNOI"} differ from the co-add or are missing there; REFUSING')
         want = {k: of[k] for k in (*REPAIR_KEYS, 'THERMNOI') if k in of and h.get(k) != of[k]}
         if want:
-            was = md5(p)
+            with open(note, 'a') as fh:                       # the old md5 is on disk before the file changes
+                fh.write(f'{md5(p)}  {f}\n')
+                fh.flush()
+                os.fsync(fh.fileno())
             CC._write(p, want, key, {k: of.comments[k] for k in want if k not in h}, 'cards of the co-add (rescale.py hybrids)')
-            did[f], sums[was] = sorted(want), md5(p)
+            did[f] = sorted(want)
+    sums = {}
+    if os.path.exists(note):
+        with open(note) as fh:
+            lines = [ln.split() for ln in fh if ln.endswith('\n')]
+        now = {f: md5(f'{d}/{f}') for f in {f for _m, f in lines}}
+        sums = {m: now[f] for m, f in lines if m != now[f]}
     for p in sorted(glob.glob(f'{d}/*.json')) if sums else ():
         if os.path.islink(p):
             continue
@@ -291,7 +303,9 @@ def hybrids(dst, out, cell):
     left = [(q, a) for q in glob.glob(f'{d}/*.json') for a in sums if a in open(q).read()]
     if left:
         raise Refused(f'{left[:3]}: an old md5 is left in a record; REFUSING')
-    return f'{cell}: ' + ('; '.join(f'{f} {" ".join(k)}' for f, k in did.items()) or 'nothing to change')
+    if os.path.exists(note):
+        os.remove(note)
+    return f'{cell}: ' + ('; '.join(f'{f} {" ".join(k)}' for f, k in did.items()) or (f'md5s of {len(sums)} files brought into the records' if sums else 'nothing to change'))
 
 
 def member_numbers(dst, lst, scope):

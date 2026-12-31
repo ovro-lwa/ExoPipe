@@ -300,6 +300,10 @@ def test_gates():
         refused('not the file name', f'{c}/I_Taper_R0.fits', lambda: image(f'{c}/I_Taper_R0.fits', names('82MHz')['I_Taper_R0']))
         refused('NSTACK', f'{c}/I_Taper_R0.fits', lambda: image(f'{c}/I_Taper_R0.fits', nn['I_Taper_R0'], NSTACK=3))
         pbn = nn['I_Taper_R0'].replace('_shflux_', '_pbmap_')
+        far = pbn.replace('LST18h', 'LST19h').replace('_18h_', '_19h_')
+        assert far != pbn, pbn
+        refused('PRODNAME of 19h 78MHz', f'{c}/PB_deep_78MHz.fits', lambda: image(f'{c}/PB_deep_78MHz.fits', far, PBSTOKES='I', PBROBUST='0', PBSMEAR=False, PBRESID='x'))
+        refused('PRODNAME of 18h 82MHz', f'{c}/PB_deep_78MHz.fits', lambda: image(f'{c}/PB_deep_78MHz.fits', pbn.replace('78MHz', '82MHz'), PBSTOKES='I', PBROBUST='0', PBSMEAR=False, PBRESID='x'))
         refused('PBSMEAR', f'{c}/PB_peak_78MHz.fits', lambda: image(f'{c}/PB_peak_78MHz.fits', pbn, PBSTOKES='I', PBROBUST='0', PBSMEAR=False, PBRESID='x'))
         refused("without ['FLUXREF']", f'{s}/{cor}', lambda: image(f'{s}/{cor}', cor, drop=('FLUXREF',)))
         refused('THERMNOI', f'{s}/{cor}', lambda: image(f'{s}/{cor}', cor, THERMNOI=0.05))
@@ -320,6 +324,10 @@ def test_gates():
         with open(f'{E.set}/tables/sums1.txt', 'w') as f:
             f.writelines(t)
         assert 'in no checksum list' in _raises(Refusal, E.plan)
+        E.sums()
+        with open(f'{E.set}/tables/sums1.txt', 'a') as f:                                   # one file, two checksums
+            f.write('0' * 64 + '  18h_78MHz/coadd_final/I_Taper_R0.fits\n')
+        assert 'two checksums' in _raises(Refusal, E.plan)
         E.sums()
         K.free_space_ok = lambda root, gb: (False, 1)
         assert 'G19' in _raises(Refusal, E.push)
