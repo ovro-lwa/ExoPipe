@@ -31,5 +31,6 @@ FILES of a scope, <scope>/I/
 HOW THEY WERE MADE
 Each pixel is the mean of the beam-corrected hybrids that see it, with weights (primary beam)^2 / noise^2, faded out between 15%
 and 10% of the primary beam. Then the multipoles below 8 (a cosine to 0 at 12) are replaced by the LWA1 survey's, its scale
-matched to the map at multipoles 10 to 30. Code: ovro-lwa/ExoPipe, branch v2, `exopipe3 mosaic --generation v5`. Working run:
-/lustre/gh/main/phase3/mosaics_hour_numbers_20261231.
+matched to the map at multipoles 10 to 30. Code: ovro-lwa/ExoPipe, branch v2, `exopipe3 mosaic --generation v5`.
+This folder is their lasting place. They were made in the working folder /lustre/gh/main/mosaics_hour_numbers_20261231, which will
+be deleted.

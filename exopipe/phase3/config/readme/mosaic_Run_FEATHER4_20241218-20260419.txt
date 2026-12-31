@@ -28,5 +28,6 @@ FILES of a scope, <scope>/<I or V>/
 HOW THEY WERE MADE
 Each pixel is the mean of the beam-corrected co-adds that see it, with weights (primary beam)^2 / noise^2, faded out between 15%
 and 10% of the primary beam. The noise is measured in the plain Stokes V image of the cell. Peak recovery: sources of 50 Jy put
-into the co-adds and measured in the mosaic. Code: ovro-lwa/ExoPipe, branch v2, `exopipe3 mosaic --generation v3`. Working run:
-/lustre/gh/main/phase3/mosaics_hour_numbers_20261231.
+into the co-adds and measured in the mosaic. Code: ovro-lwa/ExoPipe, branch v2, `exopipe3 mosaic --generation v3`.
+This folder is their lasting place. They were made in the working folder /lustre/gh/main/mosaics_hour_numbers_20261231, which will
+be deleted.
