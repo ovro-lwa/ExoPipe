@@ -436,7 +436,7 @@ def derive_weight_pb(scope, lst, ref, robust, dest):
     the replaced map's group, mode and ACL, or the directory's rule for a new one; a PlacementRefusal is the stage unit's refusal, not
     a G5 problem of the tile). Returns wideband_pb's meta.
     A co-add with the empirical beam (pb_apply.empirical_cell) has the map it was divided by beside it, one per robust weighting and
-    one for Stokes V: that map, unchanged, is the weight (meta: the master's nights, none missing)."""
+    one for Stokes V: that map, its negative values set to 0, is the weight (meta: the master's nights, none missing)."""
     import numpy as np
     from astropy.io import fits
     from exopipe.phase3.lib.masters import pb_apply
@@ -450,6 +450,7 @@ def derive_weight_pb(scope, lst, ref, robust, dest):
         if bad or not str(ph.get('PRODNAME')).startswith(f'{scope}_'):
             raise RuntimeError(f'not the beam map of the image, (map, wanted) {bad}: {own}, PRODNAME {ph.get("PRODNAME")}')
         pb = np.squeeze(fits.getdata(own, memmap=False))
+        pb = np.where(pb < 0, 0, pb)            # the fitted beam reaches -0.01 below 10 deg elevation; no image pixel is kept below 0.1
         meta = dict(used_dates=pb_apply.constituent_dates(ref), missing_dates=[], chromatic='none: not in the co-adds',
                     residual_pb=ph['PBRESID'], loss_map=os.path.join(folder, pb_apply.peak_pb_name(scope, robust)))
     else:

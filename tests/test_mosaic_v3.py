@@ -578,7 +578,9 @@ def _new_cells(d, lsts=LSTS, **cards):
             _img(os.path.join(cf, f'Blue_{tok}_shflux_pbcorr_dewarped_aligned_coadd_LST{lst}_20250809-20251029_N002.fits'), **dict(NEW, **cards))
         for name, rob, stokes, v in (('PB_deep', '0', 'I', 0.4), ('PB_deep_R075', '-0.75', 'I', 0.5), ('PB_deep_V', '0', 'V', 0.6),
                                      ('PB_peak', '0', 'I', 0.98), ('PB_peak_R075', '-0.75', 'I', 0.97)):
-            _img(os.path.join(cf, f'{name}_Blue.fits'), data=np.full((4, 4), v + i / 1000, np.float32), PBSMEAR='peak' in name,
+            m = np.full((4, 4), v + i / 1000, np.float32)
+            m[0, 0] = -0.004
+            _img(os.path.join(cf, f'{name}_Blue.fits'), data=m, PBSMEAR='peak' in name,
                  PBROBUST=rob, PBSTOKES=stokes, PRODNAME=f'Blue_{name}', **dict(NEW, **cards))
 
 
@@ -601,7 +603,8 @@ def test_own_beam_maps():
             P = v3.paths(out, 'Blue', job)
             t = json.load(open(P['tiles']))
             assert {r['hrscver'] for r in t['tiles']} == {'hour-numbers-v1'} and len(t['tiles']) == 24
-            assert abs(fits.getdata(P['pb']['23h']) - (v + 0.023)).max() < 1e-6, (job.label, name)
+            m = fits.getdata(P['pb']['23h']).ravel()
+            assert m[0] == 0 and abs(m[1:] - (v + 0.023)).max() < 1e-6, (job.label, name)
             h = fits.getheader(P['pb']['23h'])
             assert h['PBRESID'] == 'pb-empirical-v1' and h['PBNDATE'] == 2 and h['PBCHROM'].startswith('none')
             assert [r['passed'] for r in validate.run('mosaic_v3_tiles', P['tiles'], scope='Blue', job=job.label)] == [True] * 3
