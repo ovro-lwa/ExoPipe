@@ -107,9 +107,12 @@ def test_off_touches_nothing():
 def test_on_in_production_with_the_final_table():
     from exopipe.phase2 import phase2_controller as P
     rows, version = V.read_table(V.TABLE)
-    assert V.NIGHT_CONSTANT is True and version == 'night-v5-20261230', version
+    assert V.NIGHT_CONSTANT is True and version == 'night-v6-20261231', version
     bands = [b for b in P.SUBBANDS if b != '13MHz'] if hasattr(P, 'SUBBANDS') else [f'{b}MHz' for b in (18, 23, 27, 32, 36, 41, 46, 50, 55, 59, 64, 69, 73, 78, 82)]
     assert set(rows) == {(b, t) for b in bands for t in ('fixed', 'corrected')}, sorted(rows)
+    # an 18 MHz hour with too few bright sources takes this constant; no other subband of this kind of tables has one
+    assert {b: (r['c'], r['c_err']) for (b, t), r in rows.items() if t == 'corrected' and r['c'] is not None} == {'18MHz': (-0.008, 0.001)}
+    assert all(rows[b, 'fixed']['c'] is not None for b in bands)
 
 
 def test_constant_of_the_table():
@@ -178,6 +181,12 @@ def test_refusals():
     with tempfile.TemporaryDirectory() as d:
         night(d, n_sources=20)
         assert run(d, table(d), night_constant=True)[SB]['c_from'] == 'table', 'too few sources: the constant of the table'
+    with tempfile.TemporaryDirectory() as d:                            # the final table's constant of 18 MHz, few sources: from the table
+        night(d, n_sources=20, coef=BEAM_ONLY, c=0.0, LEAKCOR=True, XYCURVE='curve-2')
+        os.rename(os.path.join(d, SB), os.path.join(d, '18MHz'))
+        r = V.correct_subband(os.path.join(d, '18MHz'), '18MHz', *V.read_table(V.TABLE), True)
+        h = fits.getheader(V.images(os.path.join(d, '18MHz'))[0][0])
+        assert (r['c'], r['c_err'], r['c_from']) == (-0.008, 0.001, 'table') and (h['LEAKC'], h['LEAKCERR']) == (-0.008, 0.001), r
     with tempfile.TemporaryDirectory() as d:                            # none in the table either: 0, and the map is still taken out
         place = night(d, n_sources=20, coef=BEAM_ONLY, c=0.0, LEAKCOR=True)
         r = run(d, table(d), night_constant=True)[SB]
