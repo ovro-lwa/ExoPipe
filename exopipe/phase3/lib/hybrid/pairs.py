@@ -26,10 +26,10 @@ sidelobes of Cassiopeia A, Cygnus A, Hercules A or (23h 64 MHz) Taurus A, or is 
 of it that the data do not hold is at most 0.40 of a unit.
 
 TEST (source_fluxes). At every strong source and every region CLEANed again: the flux within FLUX_BOX_DEG, less the sky around, must be near that of
-the co-add or of the old reconstruction; the smaller difference in units of the largest of FLUX_SCALE. Refused above MAX_FLUX, set 2026-12-31 on two
-runs of 673 units: a version of this step that left a broad excess at partly subtracted sources has 77 units above 1.5 (largest 5.9), the
-corrected one 2, both at LST 08h 64 MHz, where the hourly image holds other remains of Cassiopeia A than the co-add (hour_scales keeps the places
-of the strong sources since then); the next largest is 1.25.
+the co-add or of the old reconstruction; the smaller difference in units of the largest of FLUX_SCALE. Refused above MAX_FLUX. The scales were set
+2026-12-31 on two runs of 673 units: 134 units of a version of this step that left a broad excess at partly subtracted sources are above 1 (Cygnus A
+at LST 23h 50 MHz 1.15), and 2 of the corrected version, both at LST 08h 64 MHz, where the hourly image holds other remains of Cassiopeia A than
+the co-add (hour_scales keeps the places of the strong sources since then). The next largest is 0.96.
 
 usage: python3 -m exopipe.phase3.lib.hybrid.pairs <old run> <output run> <LST>_<band> [...]
     cells that no hourly image reaches (hour_scales does the same to its base): the stacks as links, the reconstruction corrected; a cell in
@@ -52,7 +52,8 @@ BOX, PAIR_JY, GROW, SCALE, ELEVATION_DEG = 7, 2.0, 4, 25, 10.5
 NEAR_BEAMS, FAR_DEG = 4.0, 4.0
 UNSEEN, EXCESS = (5.0, 0.5, 0.03, 0.0), (60.0, 1.0, 0.15, 0.05)       # x noise, x co-add within 3 pixels, within NEAR_BEAMS, within FAR_DEG
 MAX_EXCESS = 1.5
-FLUX_BOX_DEG, FLUX_RING_DEG, FLUX_SCALE, MAX_FLUX = 0.25, (0.5, 0.8), (10.0, 0.3), 1.5   # scale: x noise of the box, x the co-add's largest value in it
+FLUX_BOX_DEG, FLUX_RING_DEG, MAX_FLUX = 0.25, (0.5, 0.8), 1.0
+FLUX_SCALE = {'strong source': (10.0, 0.3), 'region': (15.0, 0.45)}           # x noise of the box, x the co-add's largest value in it
 STRONG = size_rule.ATEAM + ((69.268, 29.671),)              # Cas A, Cyg A, Tau A, Vir A, Her A, Hydra A and 3C 123
 GAIN, STOP_NOISE, MAX_COMPONENTS = 0.1, 3.0, 50000
 FILES = {'model': 'sky model without components that the PSF does not see, Jy/pixel', 'final_residual': 'dirty stack - model (x) PSF, Jy/beam',
@@ -204,11 +205,11 @@ def source_fluxes(new, old, master, h, regions, n_rows=10):
             continue
         peak = float(np.abs(M[y - m:y + m + 1, x - m:x + m + 1]).max())
         box, c = s * np.sqrt((2 * m + 1) ** 2 / area), w.pixel_to_world(x, y)
-        scale = max(FLUX_SCALE[0] * box, FLUX_SCALE[1] * peak)
+        scale = max(FLUX_SCALE[what][0] * box, FLUX_SCALE[what][1] * peak)
         rows.append(dict(at=what, ra=round(c.ra.deg, 3), dec=round(c.dec.deg, 3), coadd_jy=round(f[0], 2), old_jy=round(f[1], 2), new_jy=round(f[2], 2),
                          coadd_peak_jy_beam=round(peak, 2), noise_of_the_box_jy=round(box, 2), of_limit=round(min(abs(f[2] - f[1]), abs(f[2] - f[0])) / scale, 3)))
     rows.sort(key=lambda q: -q['of_limit'])
-    return dict(n=len(rows), rows=rows[:n_rows], limits=dict(noise_of_the_box=FLUX_SCALE[0], coadd_peak_in_the_box=FLUX_SCALE[1], box_deg=FLUX_BOX_DEG, elevation_deg=ELEVATION_DEG))
+    return dict(n=len(rows), rows=rows[:n_rows], limits=dict(noise_of_the_box_and_coadd_peak_in_it={k: list(v) for k, v in FLUX_SCALE.items()}, box_deg=FLUX_BOX_DEG, elevation_deg=ELEVATION_DEG))
 
 
 def judged_flux(t, name):
