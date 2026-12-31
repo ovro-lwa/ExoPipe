@@ -201,6 +201,7 @@ class Cell:
         P = np.zeros((2 * N + 1, 2 * N + 1)); P[N - N // 2:N + N // 2, N - N // 2:N + N // 2] = self.beam
         self.write(f'{d}/psf2x.fits', P); self.write(f'{d}/taper.fits', self.master)
         self.taper, new = f'{d}/taper.fits', self.conv(self.model_old) + noise
+        new[:12] = np.nan                                                            # blank, as below the horizon
         for v in ('R075', 'R0'):
             self.write(f'{src}/inputs/I_deep_NoTaper_{v}_{self.BAND}.fits', self.master)
             self.write(f'{src}/{v}_psf_stack.fits', self.beam)
@@ -279,7 +280,7 @@ def test_a_cell_from_files_to_files():
         inner = slice(48, 208)
         for v in ('R075', 'R0'):
             new, model, resid = (HS.rd(f'{here}/{q}.fits') for q in (f'I_deep_NoTaper_{v}_lsrecon_{c.BAND}', f'{v}_lsrecon_model', f'{v}_lsrecon_final_residual'))
-            assert np.abs(c.conv(model) + resid - new).max() < 1e-3
+            assert np.isnan(new[:12]).all() and np.isfinite(new[12:]).all() and np.nanmax(np.abs(c.conv(model) + resid - new)) < 1e-3
             wide = lambda a: lowpass(a - c.master, c.CD)[inner, inner]                # the co-add holds the sources and no large scales
             true = wide(c.conv(c.wide) + c.master)
             assert np.abs(wide(c.conv(c.model_old)) - true).max() > 1 and np.abs(wide(new) - true).max() < 0.25, v
