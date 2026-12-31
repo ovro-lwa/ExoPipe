@@ -568,6 +568,22 @@ Content test: /fast/gh/claude_tmp/catcheck_20261217/tf_content_test.py prints "T
 master_catalog.csv rows" for each LST. complete_parent's log ends with a "COMPLETE-PARENT-NOISE done" line that names the
 record and its md5, then the "COMPLETE-PARENT-CLAMP done" line.
 
+### Step 9b. The reference tie of the nine LST hours
+
+The pages show for each detection how well its frame is registered to the bright sources of the catalog (the reference tie,
+`/lustre/gh/main/phase3/sublst/compare_<LST>/new_B/tie/tie_members.csv`). The table belongs to one catalog build: after a new
+search of an LST hour the table before names other detections, and step 10 and the per-hour catalog step refuse it (gate S-G21).
+Measure it again for each of the nine, after step 9 and before step 10:
+
+    X3 catalog --tier sublst --stages reftie --lsts <LST>
+
+It takes 1.5 to 3.5 hours for each LST hour (2026-12-31, 40 cores). Without this step on 2026-12-30, 432 detections were shown with the entry of
+another one, and every per-hour catalog step was refused until the nine tables were measured.
+
+Content test: every member detection of the build has one row at its own position, no row is left over, and the detections that
+the table before also held keep their registration
+(/lustre/gh/main/exopipe_ops/refactor_20261012/plan/tie_rerun_20261231/tie_same.py; 98 percent or more of at least 50).
+
 ### Step 10. Pages from the frozen catalogs
 
 For each LST, one at a time:

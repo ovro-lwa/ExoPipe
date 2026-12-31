@@ -125,10 +125,14 @@ def get_obs_time(header, fits_path=None):
     nights, so DATE-OBS + DURATION/2 lands ~half a day off and at an
     unrelated LST (averaging absolute time over irregularly spaced dates
     destroys the shared LST). A co-add is just N copies of the same LST-hour
-    block, so its geometry is that block's midpoint, DATE-OBS + INTTIME/2 on
-    the first night -- identical to a single block. INTTIME holds the
-    per-block integration; DURATION/filename are fallbacks only."""
-    block = float(header.get('INTTIME', 0.0) or 0.0)
+    block, so its geometry is that block's midpoint on the first night,
+    DATE-OBS + half of ONE night's integration. INTTIME of a co-add is the sum
+    over its nights (NCOADD), so it is divided by their number (2026-12-31:
+    before, 14 nights gave a time 7 hours late, and with it a wrong elevation,
+    beam value and true flux in the candidate table of a co-add).
+    DURATION/filename are fallbacks only."""
+    block, nights = float(header.get('INTTIME', 0.0) or 0.0), int(header.get('NCOADD', 1) or 1)
+    block /= max(nights, 1)
     if block <= 0:
         block = float(header.get('DURATION', 0.0) or 0.0)
     if block <= 0 and fits_path:
