@@ -229,6 +229,12 @@ RULED_CHANGES = {
         ('  --bands BANDS         comma list; subband labels allowed (v2)\n',
          '  --bands BANDS         comma list; subband labels allowed (v2)\n'
          '  --dec-cut DEC_CUT     render declination >= this (default: no cut)\n')]),
+    'exopipe.phase3.search_v_transients_v2': ('MERGE-20261231-V2-435-CLEANED-STOKES-V-JUPITER-OUT-OF-THE-LEAKAGE-TEMPLATES', [
+        ('[--clean_only] [--no_cutouts]', '[--clean_only] [--real_v REAL_V] [--no_cutouts]'),
+        ('  --no_cutouts          Skip cutout generation\n',
+         '  --real_v REAL_V       JSON file [[RA deg, Dec deg, radius deg, name], ...]: places of sources with Stokes V of their own '
+         '(Jupiter on each co-added night), left out of the leakage templates\n'
+         '  --no_cutouts          Skip cutout generation\n')]),
 }
 
 

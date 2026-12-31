@@ -796,6 +796,12 @@ def test_grandchild_takes_step_tag():
         assert ok.search(out) and note in out, out[-1500:]
         rc, out = run([sys.executable, script])
         assert 'import failed: FallbackRefused' in out and 'the step process passed no tags' in out, out[-1500:]
+        # the note is written at once: a process that ends without a clean exit (a pool worker under load) still leaves it
+        gone = os.path.join(d, 'ends_early.py')
+        with open(gone, 'w') as f:
+            f.write((SPAWN_CHILD % tree).split('def work(_):')[0] + 'import exopipe.common.phase2_config\nos._exit(7)\n')
+        rc, out = run([sys.executable, gone], **{E: good})
+        assert rc == 7 and note in out, (rc, out[-1500:])
         # three levels: the pool under a shell (the step, then the shell, then the pool, then the worker)
         shell = ['sh', '-c', 'echo SHELL $$; "$0" "$1"; true', sys.executable, script]
         rc, out = run(shell, **{E: good})
