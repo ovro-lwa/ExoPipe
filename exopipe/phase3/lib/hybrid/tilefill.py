@@ -15,11 +15,11 @@ THE CHANGED FILL (version hybrid_tilefill.FILL_VERSION, card TPVER; 2026-12-31).
 (exopipe_ops/hybrid_repair_20261231/{fill_glow_check,tile_fill_sim,fill_clean}.py):
 1. The survey holds Cas A and Cyg A, our images have them subtracted: the fill added their light as a false glow of 0.15 to 0.22 of
    the mean sky out to about 12 to 15 deg. Now the bright sources (SOURCES_OUT) are taken out of the survey AND of our map before the
-   multipoles and before the scale s (sources_out), and s is measured at declinations from SCALE_DEC_MIN north, the mean and dipole
-   out of both maps (scale_s).
+   multipoles and before the scale s (sources_out). s is measured (scale_s) with the survey's own beam of 2 to 5 deg taken out, at the
+   multipoles SCALE_L, from declination SCALE_DEC_MIN north, the mean and dipole out of both maps, and again in the filled map until it settles.
 2. One field per band, the mosaic's average deficit, was added to every LST hour. Now each hour gets its own field
    (own_correction): low(e (s survey - hour)) / max(low(e), OWN_FLOOR), low = the fill's multipole weights, e = 0 below elevation
-   OWN_EL_LO, 1 above OWN_EL_HI. The scale s stays the mosaic's (one flux scale per band); the band field is still made, as the proof
+   OWN_EL_LO and around the bright sources, 1 above OWN_EL_HI. The scale s stays the mosaic's (one flux scale per band); the band field is still made, as the proof
    that this code reproduces the filled mosaic, and it gives s and the mosaic's name for the cards.
 A mosaic and a hybrid of different fill versions are never mixed (TPVER), and nothing is filled while FILL_RULING is empty.
 
@@ -63,6 +63,9 @@ hp = _Healpy()
 READS = set()                                      # every file the stage read; the step records those that are not its own outputs
 
 
+TPSCALE_TEXT = 's = sqrt(Cl map / Cl LFSS without its beam)'
+
+
 class TilefillRefusal(RuntimeError):
     """A gate or content test of the tile fill refused (HG13; production raised RuntimeError '... - REFUSING')."""
 
@@ -92,7 +95,8 @@ def bind():
              REPAIR_KEYS=tuple(T.REPAIR_KEYS), FILL_VERSION=str(T.FILL_VERSION), FILL_RULING=T.FILL_RULING,
              SOURCES_OUT=tuple((str(n), float(a), float(d)) for n, a, d in T.SOURCES_OUT), SURVEY_FWHM_DEG=dict(T.SURVEY_FWHM_DEG),
              SOURCE_BEAMS=float(T.SOURCE_BEAMS), SOURCE_MIN_DEG=float(T.SOURCE_MIN_DEG), SOURCE_RING_DEG=float(T.SOURCE_RING_DEG),
-             SOURCE_RING_MIN=float(T.SOURCE_RING_MIN), SCALE_DEC_MIN=float(T.SCALE_DEC_MIN), SCALE_NSIDE=int(T.SCALE_NSIDE), OWN_NSIDE=int(T.OWN_NSIDE),
+             SOURCE_RING_MIN=float(T.SOURCE_RING_MIN), SCALE_DEC_MIN=float(T.SCALE_DEC_MIN), SCALE_NSIDE=int(T.SCALE_NSIDE),
+             SCALE_L=tuple(int(x) for x in T.SCALE_L), SCALE_TOL=float(T.SCALE_TOL), SCALE_PASSES=int(T.SCALE_PASSES), OWN_NSIDE=int(T.OWN_NSIDE),
              OWN_EL_LO=float(T.OWN_EL_LO), OWN_EL_HI=float(T.OWN_EL_HI), OWN_FLOOR=float(T.OWN_FLOOR))
     globals().update(g)
     return g
@@ -141,20 +145,18 @@ def require_ruling():
 
 def source_radius(fmhz):
     """The radius [deg] of the disc taken out around a bright source: SOURCE_BEAMS survey beams, at least SOURCE_MIN_DEG."""
-    return max(SOURCE_MIN_DEG, SOURCE_BEAMS * SURVEY_FWHM_DEG[int(fmhz)])
+    return max(SOURCE_MIN_DEG, SOURCE_BEAMS * max(SURVEY_FWHM_DEG[int(fmhz)]))
 
 
-def sources_out(m, fmhz, weight=None):
+def sources_out(m, fmhz):
     """The map m with the disc of source_radius(fmhz) around each bright source (SOURCES_OUT) replaced by a plane fitted to the ring of
-    SOURCE_RING_DEG around it (one 3-sigma clip). Non-finite pixels stay. A disc without a finite pixel of positive weight (weight:
-    default the finite pixels) is left alone: it does not enter the fill. Refuses when such a disc has less than the fraction
-    SOURCE_RING_MIN of its ring: the plane would be an extrapolation from one side."""
+    SOURCE_RING_DEG around it (one 3-sigma clip). Non-finite pixels stay. A disc without a finite pixel is left alone. Refuses when a
+    disc has less than the fraction SOURCE_RING_MIN of its ring: the plane would be an extrapolation from one side."""
     nside = hp.get_nside(m); out = np.array(m, dtype=np.float64); rad = source_radius(fmhz)
     for name, ra, dec in SOURCES_OUT:
         c = hp.ang2vec(ra, dec, lonlat=True)
         disc = hp.query_disc(nside, c, np.radians(rad))
-        used = np.isfinite(m[disc]) & (True if weight is None else weight[disc] > 0)
-        if not used.any():
+        if not np.isfinite(m[disc]).any():
             continue
         ring = np.setdiff1d(hp.query_disc(nside, c, np.radians(rad + SOURCE_RING_DEG)), disc, assume_unique=True)
         ok = np.isfinite(m[ring])
@@ -181,24 +183,39 @@ def blend(lmax):
     return np.where(ell <= L_LO, 1.0, np.where(ell >= L_HI, 0.0, 0.5 * (1 + np.cos(np.pi * (ell - L_LO) / (L_HI - L_LO)))))
 
 
-def scale_s(t, L):
-    """s = sqrt(C_l map / C_l survey), l 10-30, of the source-free maps t (NaN outside the footprint) and L at declinations from
-    SCALE_DEC_MIN north, at SCALE_NSIDE. The mean and the dipole over the footprint are taken out of both first: our maps lack a part of
-    the sky's mean level, and at the edge of the footprint a mean leaks into l 10-30 (without this a known s of 1.25 comes back as
-    1.03 with 30% of the largest scales missing; with it within 2%)."""
+def survey_beam2(fmhz, lmax):
+    """B_l^2 of the survey's own beam: exp(-l (l + 1) (sigma_major^2 + sigma_minor^2) / 2), the widths of SURVEY_FWHM_DEG."""
+    ell = np.arange(lmax + 1); a, b = (np.radians(x) / np.sqrt(8 * np.log(2)) for x in SURVEY_FWHM_DEG[int(fmhz)])
+    return np.exp(-ell * (ell + 1.0) * (a * a + b * b) / 2)
+
+
+def scale_s(t, L, fmhz):
+    """The brightness scale s of the survey L in our map t, both without the bright sources (t NaN outside the footprint): the square root
+    of the summed C_l of t over that of L with the survey's own beam taken out (without this s rises with l: 1.09 to 1.31 between l 10
+    and 40 at 50 MHz), at the multipoles SCALE_L, at declinations from SCALE_DEC_MIN north, at SCALE_NSIDE. The mean and the dipole over
+    the footprint are taken out of both. What our map lacks below L_HI leaks into the multipoles above at the edge of the footprint;
+    therefore SCALE_L begins at L_HI, and s is measured again in the map filled with the last s until it changes by less than SCALE_TOL.
+    Closed test on the 408 MHz sky with a known s and 0 to 100% of the multipoles below L_HI missing: 0.5 to 2.5% too low with the beams
+    at 50 and 80 MHz, 4 to 5% too low at 35 MHz."""
     def small(x):
         o = hp.ud_grade(np.where(np.isfinite(x), x, hp.UNSEEN), SCALE_NSIDE)
         return np.where(o != hp.UNSEEN, o, np.nan)
-    t, L = small(t), small(L)
-    v = np.array(hp.pix2vec(SCALE_NSIDE, np.arange(t.size)))
-    k = np.isfinite(t) & np.isfinite(L) & (v[2] > np.sin(np.radians(SCALE_DEC_MIN)))
-    a = apod(k); w = np.sqrt(a[k]); B = np.vstack([np.ones(k.sum()), v[:, k]]).T
-    cl = []
-    for x in (t, L):
-        c = np.linalg.lstsq(B * w[:, None], x[k] * w, rcond=None)[0]
+    t, L = small(t), small(L); lmax = 2 * SCALE_NSIDE; lo, hi = SCALE_L
+    v = np.array(hp.pix2vec(SCALE_NSIDE, np.arange(t.size))); foot = np.isfinite(t)
+    k = foot & np.isfinite(L) & (v[2] > np.sin(np.radians(SCALE_DEC_MIN)))
+    a, af, w = apod(k), apod(foot), blend(lmax); q = np.sqrt(a[k]); B = np.vstack([np.ones(k.sum()), v[:, k]]).T
+
+    def cl(x):
+        c = np.linalg.lstsq(B * q[:, None], x[k] * q, rcond=None)[0]
         y = np.zeros(x.size); y[k] = (x[k] - B @ c) * a[k]
-        cl.append(hp.alm2cl(hp.map2alm(y, lmax=2 * SCALE_NSIDE, iter=1))[10:30])
-    return float(np.sqrt(np.mean(cl[0] / cl[1])))
+        return hp.alm2cl(hp.map2alm(y, lmax=lmax, iter=1))[lo:hi]
+    survey = np.sum(cl(L) / survey_beam2(fmhz, lmax)[lo:hi]); s = float(np.sqrt(np.sum(cl(t)) / survey))
+    for _ in range(SCALE_PASSES):
+        alm = hp.map2alm(np.where(foot, np.nan_to_num(s * L - t), 0.0) * af, lmax=lmax, iter=1)
+        was, s = s, float(np.sqrt(np.sum(cl(t + hp.alm2map(hp.almxfl(alm, w), SCALE_NSIDE))) / survey))
+        if abs(s / was - 1) < SCALE_TOL:
+            return s
+    raise TilefillRefusal(f'the scale s of the survey does not settle ({was:.4f}, then {s:.4f}) - REFUSING')
 
 
 def fill_correction(t, fmhz):
@@ -207,7 +224,7 @@ def fill_correction(t, fmhz):
     and s from scale_s). L = the survey without the sources."""
     nside = hp.get_nside(t); mask = np.isfinite(t); am = apod(mask)
     t0, L = sources_out(t, fmhz), sources_out(lfss_jysr(fmhz, nside), fmhz)
-    s = scale_s(t0, L)
+    s = scale_s(t0, L, fmhz)
     alm_t, alm_L = (hp.map2alm(np.where(mask, x, 0.0) * am, lmax=LMAX, iter=1) for x in (t0, L))
     w = blend(LMAX)
     corr = hp.alm2map(hp.almxfl(alm_L, w * s) - hp.almxfl(alm_t, w), nside)
@@ -231,20 +248,29 @@ def hour_sky(data, h):
     return m, el
 
 
+def source_discs(nside, fmhz):
+    """True within source_radius(fmhz) of a bright source (SOURCES_OUT)."""
+    out = np.zeros(hp.nside2npix(nside), bool)
+    for _name, ra, dec in SOURCES_OUT:
+        out[hp.query_disc(nside, hp.ang2vec(ra, dec, lonlat=True), np.radians(source_radius(fmhz)))] = True
+    return out
+
+
 def own_correction(m, el, s, fmhz):
     """The fill field of one LST hour on the full sphere [Jy/sr]: low(e (s L - m)) / max(low(e), OWN_FLOOR); m, el = hour_sky, L = the
-    survey, both without the bright sources. e = 0 below elevation OWN_EL_LO, cosine to 1 at OWN_EL_HI. Both parts are band-limited, so
-    the field has no edge. Below OWN_EL_LO it is the smooth continuation of the field above (no data of the hour enter), as large as
-    there at most; far below the horizon, where no image pixel lies, the ratio is not meaningful."""
+    survey. e = 0 below elevation OWN_EL_LO, cosine to 1 at OWN_EL_HI, and e = 0 in the discs around the bright sources: the field there
+    is the smooth continuation of the field around them (no ring is needed, so a source near the horizon refuses no hour). Both parts are
+    band-limited, so the field has no edge. Below OWN_EL_LO it is the smooth continuation of the field above (no data of the hour enter),
+    as large as there at most; far below the horizon, where no image pixel lies, the ratio is not meaningful."""
     e = np.where(np.isfinite(m), 0.5 - 0.5 * np.cos(np.pi * np.clip((np.nan_to_num(el) - OWN_EL_LO) / (OWN_EL_HI - OWN_EL_LO), 0, 1)), 0.0)
+    e[source_discs(OWN_NSIDE, fmhz)] = 0.0
     if not e.max() > 0.99:
         raise TilefillRefusal('the hour has no sky above the elevation limit of its own fill - REFUSING')
-    L = sources_out(lfss_jysr(fmhz, OWN_NSIDE), fmhz); m0 = sources_out(m, fmhz, weight=e)
-    lmax = 2 * OWN_NSIDE; w = blend(lmax)
+    L = lfss_jysr(fmhz, OWN_NSIDE); lmax = 2 * OWN_NSIDE; w = blend(lmax)
 
     def low(x):
         return hp.alm2map(hp.almxfl(hp.map2alm(x, lmax=lmax, iter=1), w), OWN_NSIDE)
-    return low(np.where(e > 0, e * np.nan_to_num(s * L - m0), 0.0)) / np.maximum(low(e), OWN_FLOOR)
+    return low(np.where(e > 0, e * np.nan_to_num(s * L - m), 0.0)) / np.maximum(low(e), OWN_FLOOR)
 
 
 def source_cards():
@@ -456,7 +482,7 @@ def fill_master_unit(plain, pbcorr, pb, pb_how, field, outs, lst, scope, w, tape
             build = h.get('GITTAG')
             for k, v in (('TPFILL', (True, f'zero-spacing fill: LWA1 LFSS replaces l<{L_LO}, blend to {L_HI}')),
                          ('TPDONOR', ('LWA1 LFSS (Dowell+2017), LEDA zero level', 'donor')), ('TPDONMHZ', (int(hi['TPDONMHZ']), 'donor map frequency [MHz]')),
-                         ('TPSCALE', (float(hi['TPSCALE']), 's = sqrt(Cl map / Cl LFSS), l 10-30')), ('TPLLO', (L_LO, 'l below: survey')),
+                         ('TPSCALE', (float(hi['TPSCALE']), TPSCALE_TEXT)), ('TPLLO', (L_LO, 'l below: survey')),
                          ('TPLHI', (L_HI, 'l above: map')), ('TPMOSAIC', (mosaic, 'filled mosaic: gives the scale s (full name)')),
                          ('TPMOSMD5', (hi['TPFMD5'], 'md5 of the filled mosaic')), ('TPSRCMD5', (smd5, 'md5 of the unfilled master')),
                          ('TPTILE', ('dS x Omega_zen / n' + (' x PBdiffuse' if kind == 'plain' else ''), 'own fill of this LST hour')),

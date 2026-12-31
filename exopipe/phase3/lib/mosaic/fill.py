@@ -7,8 +7,9 @@ copy (constants bound from hybrid_tilefill there; the test limits here from mosa
 THE FILL (Gregg 2026-11-10, his July design restored; R-GREGG-20261110-TOTAL-POWER-FILL-HYBRID-MOSAICS-R075-THEN-R0): inside the map's
 footprint, the multipoles l < 8 of the map are replaced by the LFSS (scaled by s = sqrt(C_l map / C_l LFSS) over l 10-30), with a
 cosine blend to l = 12. Since version hybrid_tilefill.FILL_VERSION (card TPVER; 2026-12-31) the bright sources are taken out of the
-survey and of the map first, and s is measured from declination SCALE_DEC_MIN north (lib/hybrid/tilefill.py). The Jy/beam map gets the same correction through its own Jy/beam per Jy/sr conversion (Gregg 2026-11-11 "go
-with your recommendations", R-GREGG-20261111-KEEP-LSFILL-NAME-FOR-ZERO-SPACING-MOSAICS).
+survey and of the map first, and s is measured at the multipoles 12 to 24 with the survey's own beam taken out, from declination
+SCALE_DEC_MIN north (lib/hybrid/tilefill.py). The Jy/beam map gets the same correction through its own Jy/beam per Jy/sr conversion
+(Gregg 2026-11-11 "go with your recommendations", R-GREGG-20261111-KEEP-LSFILL-NAME-FOR-ZERO-SPACING-MOSAICS).
 
 Differences from production (none changes a pixel):
 - production filled the conformed archive-staged map (its name plus the token tpfill), then renamed it back to the plain lsfill name
@@ -110,7 +111,7 @@ def fill_file(src, out):
         _set_cards(hl, [('TPFILL', (True, 'total-power fill: LWA1 LFSS replaces l<8, blend to 12')),
                         ('TPDONOR', ('LWA1 LFSS (Dowell+2017), LEDA zero level', 'donor')),
                         ('TPDONMHZ', (fmhz, 'donor map frequency [MHz]')),
-                        ('TPSCALE', (round(s, 5), 's = sqrt(Cl map / Cl LFSS), l 10-30')),
+                        ('TPSCALE', (round(s, 5), TF.TPSCALE_TEXT)),
                         ('TPLLO', (TF.L_LO, 'l below: survey')), ('TPLHI', (TF.L_HI, 'l above: map')),
                         ('TPSRC', (os.path.basename(src), 'unfilled map')),
                         ('TPSRCMD5', (src_md5, 'md5 of the unfilled map')),
