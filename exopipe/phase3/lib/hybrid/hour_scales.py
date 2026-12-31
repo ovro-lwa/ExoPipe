@@ -199,7 +199,24 @@ def cell(old, images, out, name):
         import shutil
         shutil.rmtree(here)                       # links and this run's own files
         raise
+    carry_refusals(old, out, name)
     return f'{name} ' + ' | '.join(said)
+
+
+def carry_refusals(old, out, name):
+    """The recorded refusals of the cell's Taper residual stacks (a unit record of the old run, not a file of the cell), under the output
+    run's paths: without them master.stack_refused finds neither the stack nor its refusal, and the hybrid step refuses the cell."""
+    for w in ('R075', 'R0'):
+        p = f'_records/hybrid/stack.{name}_{w}.json'
+        if not os.path.exists(f'{old}/{p}'):
+            continue
+        with open(f'{old}/{p}') as f:
+            r = json.load(f)
+        was, now = (os.path.join(os.path.abspath(d), name) + '/' for d in (old, out))
+        items = [dict(i, path=now + i['path'][len(was):]) for i in r.get('refused_items') or [] if str(i.get('path')).startswith(was)]
+        os.makedirs(f'{out}/_records/hybrid', exist_ok=True)
+        with open(f'{out}/{p}', 'w') as f:
+            json.dump(dict(status=r.get('status'), reason=r.get('reason'), refused_items=items, taken_from=os.path.abspath(f'{old}/{p}')), f, indent=1)
 
 
 def link(old, out, name):
@@ -211,6 +228,7 @@ def link(old, out, name):
     os.makedirs(here)
     for p in sorted(os.listdir(src)):
         os.symlink(os.path.realpath(f'{src}/{p}'), f'{here}/{p}')
+    carry_refusals(old, out, name)
     return f'{name} linked: {len(os.listdir(here))} entries'
 
 

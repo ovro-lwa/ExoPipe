@@ -7,9 +7,12 @@ T1 the filter: all that the hybrid takes (below HYB_U_OUT wavelengths) passes un
 T2 the hybrid of (old + B (x) (hour - old)) takes the hour's large scales only.
 T3 the agreement test sees a large-scale error that keeps the mean levels, and the refusal: worse than the old one, or below the limit.
 T4 the cards: generation and nights of a subband and of a band stack with members of both generations; products of the old route unchanged.
+T5 a refused Taper residual stack stays a recorded refusal in the output run (18h 82 MHz Robust -0.75, 2026-12-31), for its own paths only.
 """
+import json
 import os
 import sys
+import tempfile
 
 import numpy as np
 from astropy.io import fits
@@ -76,6 +79,19 @@ def test_cards():
     h = fits.Header()
     REC.stamp_hours(h, {'46MHz': old})
     assert not len(h)
+
+
+def test_carries_the_refusal_of_a_residual_stack():
+    from exopipe.phase3.lib.hybrid.master import stack_refused
+    with tempfile.TemporaryDirectory() as d:
+        old, new, c = f'{d}/old', f'{d}/new', '18h_82MHz'
+        os.makedirs(f'{old}/_records/hybrid')
+        os.makedirs(f'{old}/{c}')
+        with open(f'{old}/_records/hybrid/stack.{c}_R075.json', 'w') as f:
+            json.dump(dict(status='done', refused_items=[dict(path=f'{old}/{c}/T075_residual_stack.fits', reason='rebuild', gate='HG5')]), f)
+        assert stack_refused(old, '18h', '82MHz', 'T075') == 'rebuild'
+        HS.link(old, new, c)
+        assert stack_refused(new, '18h', '82MHz', 'T075') == 'rebuild' and stack_refused(new, '18h', '82MHz', 'T0') is None
 
 
 if __name__ == '__main__':
