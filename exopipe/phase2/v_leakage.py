@@ -4,17 +4,19 @@ Every one-hour and 10-minute Stokes V image of the working folder becomes V - (L
 time and weighting:
 - L, the map of the table (l, m = direction cosines from the field center). A subband has one row for images made with the one old
   X-Y table (tables 'fixed') and one for images made with tables from a measured curve (header card XYCURVE; tables 'corrected':
-  only what the calibration cannot take out, the beam's own leakage). So nothing is taken out twice. The second row also serves a
-  subband whose antenna leakage the calibration left in (LEAKCOR = F with a measured curve): most of that leakage is the same in
-  every direction and goes into c. The rest, t (l^2 - m^2) / (2 - l^2 - m^2), stays in: above 30 deg elevation at most 0.16% of I at
-  18 MHz, 0.26% at 23, 0.02% at 36 and 41 MHz (row 'fixed' minus row 'corrected'). LIMIT: it is 0.4% at 59 MHz, 1.0% at 69 and 2.4%
-  at 82 MHz, so from about 59 MHz up a constant is not enough: such a subband left uncorrected needs a row of its own.
-  Tested at 36 MHz on LST 04h 2026-12-30, leakage left in: scatter of V/I at bright sources 0.84% with this row, 1.01% with 'fixed'.
+  only what the calibration cannot take out, the beam's own leakage). So nothing is taken out twice. The second row also serves the
+  subbands whose antenna leakage the calibration leaves in (LEAKCOR = F with a measured curve; 36, 41, 46 and 50 MHz since
+  2026-12-31): that leakage is c + t (l^2 - m^2) / (2 - l^2 - m^2) over the sky; c is taken out as the night's constant, t stays in. Measured
+  on LST 04h of 2026-12-29 and 2026-12-30, 1500 to 2600 sources a subband: |t| at 36 to 50 MHz at most 0.21 +- 0.09%, so at most 0.13% of
+  I at 30 deg elevation, and less above. LIMIT: without the correction t is 0.4 to 0.5% at 55 MHz, 1.0 to 1.1% at 64, 2.4% at 73 and 3.9 to
+  4.1% at 82 MHz, and 0.6 to 1.0% at 18 MHz: such a subband left uncorrected needs a row of its own.
 - c, one constant of the subband: with NIGHT_CONSTANT the night's own, the robust mean of V/I - L over the bright sources of the
   night's one-hour image, else the table's. It comes mostly from the subtraction of the bright sources and changes from night to
-  night. With fewer than MIN_SOURCES sources (noisy hours at 18 and 23 MHz) the table's is taken, and 0 when the row has none:
-  c x I stays in, under the noise of V at all but these few sources: below 1% of I, or about 1.5% at 18 and 23 MHz
-  should the calibration have left the leakage in there (LEAKCOR = F). Card LEAKN tells.
+  night: between those two nights by 0.1 to 0.2% of I, 0.3% at 32 MHz, 0.5 to 0.6% at 23 and 27 MHz. With fewer than MIN_SOURCES sources
+  (noisy hours at 18 and 23 MHz) the table's is taken, and 0 when the row has none. The row 'corrected' has one in these two subbands, the
+  mean of the two nights, for images whose leakage the calibration took out: 18 MHz -0.80 +- 0.10% of I (2026-12-29: -0.86; 2026-12-30:
+  -0.68, -0.77 and -0.78 with three calibrations), 23 MHz -0.64 +- 0.30% (-0.92; -0.29, -0.36 and -0.41). Left in there (LEAKCOR = F,
+  only with calibration records older than 2026-12-31) they are -1.6 and -1.5 to -2.1%. Card LEAKN tells how many sources there were.
 Valid for the light of sources, not for the far sidelobes of a source whose V was not CLEANed.
 
 What was taken out is on the images (cards LEAKVER, LEAKC, LEAKCERR, LEAKN) and in <subband>/V/<subband>-V-leakage.json, whose
@@ -31,7 +33,7 @@ from astropy.io import fits
 
 from exopipe.common import xy_curve
 
-TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'leakage', 'v_leakage_night_v5_20261230.csv')    # None: the step is off
+TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'leakage', 'v_leakage_night_v6_20261231.csv')    # None: the step is off
 NIGHT_CONSTANT = True                   # each night its own constant (Gregg 2026-12-30)
 MIN_SOURCES = 30
 MAX_ERROR = 0.02                        # a source counts when the noise of V is below this fraction of its Stokes I
