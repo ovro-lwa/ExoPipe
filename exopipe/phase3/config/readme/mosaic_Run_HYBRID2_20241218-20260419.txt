@@ -19,7 +19,9 @@ LIMITS
   put in here, not a measurement of the OVRO-LWA.
 - In the repaired LST hours structures larger than about 12 degrees follow the m-mode map that the hourly images start from.
 - Everything listed under LIMITS in the README of Coadd/Run_20261229_000000 for the tapered Stokes I co-adds holds here too.
-- A PEAK flux needs the peak-recovery map: flux = peak [Jy/sr] x solid angle of the beam (psfmap) / PKCORR.
+- For the flux of a compact source use Run_FEATHER4. A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, reads low here as there:
+  PKCORR was measured with sources as sharp as the restoring beam, and real ones are blurred in the co-adds. Peak over sum within
+  2 beam widths at isolated sources, median per scope: @PEAK_LOW@.
 
 FILES of a scope, <scope>/I/
 - healpix/: the map in Jy/sr (jysr) and in apparent Jy/beam (jybeam), its effective primary beam (pbmap), the solid angle of its
