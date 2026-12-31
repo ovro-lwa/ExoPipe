@@ -19,7 +19,7 @@ LIMITS
   to 1.05 of the Scaife & Heald (2012) models this way.
 - A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, READS LOW: PKCORR was measured with sources as sharp as the restoring beam,
   and real ones are blurred in the co-adds. The same calibrators: on average 0.88 to 0.90 of the models at Robust -0.75 and 0.92 to
-  0.94 at Robust 0, but 0.76 to 1.03 one by one. 3C 286 (LST 13h) is the lowest, 0.76 to 0.83; its sum is right.
+  0.94 at Robust 0, but 0.76 to 1.03 one by one. 3C 286 (LST 13h) is the lowest, 0.76 to 0.83; its sum gives 0.95 to 1.10.
   The loss depends on the LST hour: column peak_loss of the co-adds' table coadd_numbers_v1_20261229.csv (per hour and band, Robust
   -0.75). It is largest at 13h, then 19h, 21h and 22h.
   Peak over sum at isolated sources, median per scope (number of sources): @PEAK_LOW@.
