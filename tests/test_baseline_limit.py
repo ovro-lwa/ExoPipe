@@ -123,3 +123,16 @@ def test_a_limit_written_as_text_is_the_number():
 
 if __name__ == '__main__':
     sys.exit(pytest.main([os.path.abspath(__file__), '-q', '-p', 'no:cacheprovider']))
+
+
+def test_the_reconstructions_and_hybrids_say_it_too():
+    """The band reconstruction and the Full hybrid from their subbands; subbands of before the cards leave the header as it is."""
+    from exopipe.phase3.lib.hybrid import wideband as WB
+    cubic = {'DWINTERP': 'cubic-spline'}
+    h = fits.Header(SEVEN)                                                                      # a template's cards do not stay
+    WB.member_cards(h, [('41MHz', fits.Header(cubic))] + [(f'{b}MHz', fits.Header(dict(SEVEN, **cubic))) for b in (46, 50, 55, 59)])
+    assert (h.get('BLMIN'), h.get('BLMINSB'), h.get('BLMINN'), h.get('DWINTERP')) == (None, WIDE['BLMINSB'], None, 'cubic-spline')
+    WB.member_cards(h, [(f'{b}MHz', fits.Header(SEVEN)) for b in (64, 69, 73, 78, 82)])
+    assert (h.get('BLMIN'), h.get('BLMINSB'), h.get('DWINTERP')) == (7.0, None, None)
+    old = fits.Header({'BMAJ': .1}); WB.member_cards(old, [('41MHz', fits.Header()), ('46MHz', fits.Header())])
+    assert list(old) == ['BMAJ']

@@ -181,7 +181,8 @@ def recon_cards(path, scope=None, wideband=False, members=None, **ctx):
     if h.get('LSRECON') is not True:
         bad.append(f'LSRECON {h.get("LSRECON")!r}')
     if wideband:
-        if h.get('MSTRGEN') != 'lsrecon-sbcomb-v1' or h.get('COADDOP') != 'lsrecon-sbcomb-v1':
+        from exopipe.phase3.lib.hybrid.wideband import SBCOMB_GEN
+        if h.get('MSTRGEN') != SBCOMB_GEN or h.get('COADDOP') != SBCOMB_GEN:
             bad.append(f'MSTRGEN {h.get("MSTRGEN")!r} COADDOP {h.get("COADDOP")!r}')
         if members is not None and str(h.get('LSWBSB')) != ','.join(members):
             bad.append(f'LSWBSB {h.get("LSWBSB")!r} != {",".join(members)}')
@@ -233,7 +234,7 @@ def pbcorr_split(path, apparent=None, compact=None, pbs=None, **ctx):
     for pbf, band, w in pbs:
         ph = fits.getheader(pbf)
         pb = rd(pbf)
-        ch, _ = PBA.chromatic_gain(ph, pb.shape, float(PBA.cfg.SUBBAND_FREQ_HZ[band]['center']), float(ph['PBBMAJ']))
+        ch = PBA.smearing_in_map(ph, pb.shape, band)
         PBF = PBF + w * pb
         PBD = PBD + w * (pb / ch)
     valid = np.isfinite(PBF) & (PBF > PBA.PB_FLOOR) & np.isfinite(A) & np.isfinite(PBD) & (PBD > 0)
@@ -390,6 +391,12 @@ def wideband_unit(path, lst=None, scope=None, weighting=None, members=None, **ct
     w = [s.get('weight') for s in subs]
     if not (w and all(isinstance(x, float) and x > 0 for x in w) and abs(sum(w) - 1) < 1e-9):
         bad.append(f'weights {w}')
+    elif None not in (lst, scope, weighting, members):          # the weights of the co-add that the hybrid is built on, read again
+        from exopipe.phase3.lib.hybrid import recon, wideband
+        recon.bind()
+        want, coadd = wideband.coadd_weights(lst, scope, weighting, members)
+        if rec.get('weights_of') != coadd or max(abs(a - want[b]) for a, b in zip(w, members)) > 1e-12:
+            bad.append(f'weights {w} of {rec.get("weights_of")} are not those of {coadd}')
     bad += _product_md5s(rec, ('product', 'product_pbcorr'))
     return not bad, w, '; '.join(bad) if bad else f'{len(subs)} members, weights sum to 1, products as recorded'
 

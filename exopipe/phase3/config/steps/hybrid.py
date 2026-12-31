@@ -42,14 +42,16 @@ class hybrid(_Section):
     STRIATION_SELECTION_MD5 = 'be3db1a94ccd0686ead4939b181043f8'
     #   md5 of STRIATION_SELECTION as archived, read 2026-11-18 (file mtime 2026-11-13 16:39 UTC, 10,828 bytes); PR-4 checks it
     #   against the selection the archived hybrids were built from
-    STRIATION_RESTORED = '/lustre/gh/main/phase3/lsrecon/striation_restored_20261022'
-    #   NL 1110: the striation-restored masters (with MANIFEST.csv), read by the hybrid stage
+    STRIATION_RESTORED = '/lustre/gh/main/phase3/lsrecon/striation_hour_numbers_20261229'
+    #   NL 1110: the striation-restored masters, read by the hybrid stage: for the co-adds of ARCHIVE_MASTERS (lib/hybrid/rescale.py
+    #   striation: the models of striation_restored_20261022 x the co-add's number, with its new dewarp, taken out of the new co-add)
     WIDEBAND_MEMBERS = {'Red': ('18MHz', '23MHz', '27MHz', '32MHz', '36MHz'),
                         'Green': ('41MHz', '46MHz', '50MHz', '55MHz', '59MHz'),
                         'Blue': ('64MHz', '69MHz', '73MHz', '78MHz', '82MHz')}
     #   NL 944-947: the members of each wideband; Full = all 15 subbands (made by the full stage, never by the wideband stage)
-    ARCHIVE_MASTERS = '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000'
-    #   NL 949: the installed Taper masters every unit is built on (read only)
+    ARCHIVE_MASTERS = '/lustre/gh/main/phase3/coadd_hour_numbers_v1-20261229/by_name'
+    #   NL 949: the Taper masters every unit is built on (read only): the co-adds corrected in 2026-12 (lib/masters/coadd_numbers.py), in the
+    #   archive's layout and names (rescale.py names). Production's value: /lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000
     ARCHIVE_HYBRID = '/lustre/pipeline/exopipe/phase3/Coadd/Run_NOTAPER_HYBRID_20261028'
     #   NL 1514: the archived hybrid masters, CLEAN residuals, reconstructions and PB maps (written only by `archive push`)
     WORK_ROOT = '/lustre/gh/main/phase3/lsrecon'
@@ -245,13 +247,13 @@ class hybrid_recon(_Section):
     CG_MAX = 3000
     #   NL 75: the large-scale step (prior weight, smoothing) and its conjugate-gradient solve
     PRIOR_SCALE_REL = (0.6, 1.7)
-    PRIOR_SCALE_MEDIAN = {'18MHz': 0.778, '23MHz': 0.849, '27MHz': 0.976, '32MHz': 1.002, '36MHz': 0.924, '41MHz': 0.823, '46MHz': 0.873,
-                          '50MHz': 0.890, '55MHz': 0.917, '59MHz': 0.863, '64MHz': 0.752, '69MHz': 0.762, '73MHz': 0.736, '78MHz': 0.660,
-                          '82MHz': 0.673}
-    PRIOR_SCALE_MASTERS = ('ivw-mean-v3', 'fluxcorr-v2-20261001')
+    PRIOR_SCALE_MEDIAN = {'18MHz': 0.663, '23MHz': 0.735, '27MHz': 0.848, '32MHz': 0.864, '36MHz': 0.801, '41MHz': 0.766, '46MHz': 0.799,
+                          '50MHz': 0.803, '55MHz': 0.833, '59MHz': 0.795, '64MHz': 0.738, '69MHz': 0.747, '73MHz': 0.711, '78MHz': 0.618,
+                          '82MHz': 0.609}
+    PRIOR_SCALE_MASTERS = ('ivw-mean-v3', 'fluxcorr-v3-20261229')
     #   test_prior_fit: the fitted scale of the m-mode map lies strictly within 0.6-1.7 times the median of its band (Gregg 2026-12-27
     #   left the choice to the deep chat). Median: 24 LST hours x 2 weightings of the Masters whose cards MSTRGEN and FLUXVER (first word)
-    #   are PRIOR_SCALE_MASTERS (table exopipe_ops/phase1_deepimg_dev_20261202/pr371_prior_fits_20261227.csv). The scale follows the
+    #   are PRIOR_SCALE_MASTERS (table exopipe_ops/flux_beam_review_20261228/prior_scale_new_coadds_20261229.csv). The scale follows the
     #   Masters' flux scale: other Masters refuse until their 48 fits per band (recon.prior_scale, which does not test) are entered here.
     PRIOR_SCALE_RANGE = (0.5, 2.0)
     #   the limits of the reconstructions made with the LWA1 survey (before 2026-12-27), used when their records and headers are tested
@@ -336,15 +338,15 @@ class hybrid_unit(_Section):
 
 class hybrid_full(_Section):
     """Stage `full` (spec 2.6; NL hybrid_full 1404): the Full hybrid from the cell's 15 passed subband hybrids, regridded onto the
-    Taper Full grid, weighted by 1/THERMNOI^2, through G."""
+    Taper Full grid, weighted as the Taper Full co-add weights its subbands (Gregg 2026-12-30), through G."""
     MEMBERS = ('18MHz', '23MHz', '27MHz', '32MHz', '36MHz', '41MHz', '46MHz', '50MHz', '55MHz', '59MHz',
                '64MHz', '69MHz', '73MHz', '78MHz', '82MHz')
     #   NL 947: Full = all 15 subbands; fewer than 15 passed subband hybrids refuses (gate HG11)
     REGRID = 'bilinear'
     #   NL 1409: the subband hybrids sit on three grids and are regridded bilinearly (only scales above ~2 deg are kept)
     PBDIFFUSE_WEIGHTING = 'R0'
-    #   the cell's diffuse PB map PBdiffuse_deep_Full.fits is the same for both weightings (the same subband maps and 1/THERMNOI^2
-    #   weights; 18h checked 2026-11-18: weights equal) but carries its writer's header: only this weighting's unit writes it. R0 =
+    #   the cell's diffuse PB map PBdiffuse_deep_Full.fits is the same for both weightings (the same subband maps and the weights
+    #   of the Full co-add, equal for both weightings: hybrid_full refuses otherwise) but carries its writer's header: only this weighting's unit writes it. R0 =
     #   the archived maps' writer (Run_NOTAPER_HYBRID_20261028 18h Full: BMAJ = the R0 product's; production wrote it from both)
     RULED = {'MEMBERS': 'R-GREGG-20261108-MIN-HYBRID-EVERY-CELL-BOTH-ROBUSTS'}
     PROTECTED_KEYS = ()
@@ -384,6 +386,9 @@ class hybrid_tilefill(_Section):
     #   HMF 32-33, job_inc: the band field is made from the archived filled Jy/sr mosaic and its unfilled twin (the same relative
     #   path in the first of these runs that holds it: the 11-13 lost-sky twins of Green and Full, then the 11-11 quarantine).
     #   Until the mosaic v5 stages are ported (PR-7) these are the field's only source
+    MOSAIC_FLUXVER = 'fluxcorr-v2-20261001'
+    #   the flux scale (card FLUXVER, first word) of the co-adds FILLED_MOSAIC_RUN and UNFILLED_MOSAIC_RUNS were made from (the mosaics
+    #   carry no such card): tilefill refuses a hybrid on another scale. Change it together with those runs
     UNFILLED_INPUTS = {
         'HQ11': ('/lustre/gh/main/exopipe_ops/hybrid_inputs_20261118/HQ11.manifest.csv',
                  '803069da80f7a120c6c26d5bb6cd2d86f10efbd0777417eee1234b1166971edd'),
@@ -406,5 +411,5 @@ class hybrid_tilefill(_Section):
              'TPCAVEAT_UNITS': 'DONE-20261111-HYBRID-MASTERS-ZERO-SPACING-FILL-INSTALLED',
              'TPCAVEAT_TEXT': 'DONE-20261111-HYBRID-MASTERS-ZERO-SPACING-FILL-INSTALLED',
              'UNFILLED_INPUTS': 'R-GREGG-20261118-HYBRID-Q1-Q3-GO-WITH-RECOMMENDATIONS'}
-    PROTECTED_KEYS = ('TPCAVEAT_UNITS', 'TPCAVEAT_TEXT', 'UNFILLED_INPUTS', 'FILLED_MOSAIC_RUN', 'UNFILLED_MOSAIC_RUNS', 'LFSS_MHZ',
+    PROTECTED_KEYS = ('TPCAVEAT_UNITS', 'TPCAVEAT_TEXT', 'UNFILLED_INPUTS', 'FILLED_MOSAIC_RUN', 'UNFILLED_MOSAIC_RUNS', 'MOSAIC_FLUXVER', 'LFSS_MHZ',
                       'LMAX', 'APOD_DEG', 'L_LO', 'L_HI')

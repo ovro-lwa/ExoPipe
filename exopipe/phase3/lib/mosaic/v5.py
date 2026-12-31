@@ -194,10 +194,12 @@ def resolve_tiles(scope, w, hybrid_out, plan_only=False):
     from astropy.io import fits
     from exopipe.phase3.core.products import parse_name
     from exopipe.phase3.core.record import NoInput, Refusal
-    from exopipe.phase3.lib.hybrid.tilefill import TilefillRefusal
+    from exopipe.phase3.lib.hybrid import recon as REC
+    from exopipe.phase3.lib.hybrid.tilefill import TilefillRefusal, test_flux_scale
     from exopipe.phase3.lib.masters.pb_apply import deep_pb_name
     from exopipe.phase3.steps import hybrid as HS
     C = _cfg()
+    REC.bind()
     rows = HS._manifest_rows(C.hybrid_tilefill)
     root = hybrid_out or os.path.join(os.sep, 'nonexistent', 'no-hybrid-out')
     states = HS.work_states(hybrid_out, scope=scope, w=w) if hybrid_out else {}     # this scope and weighting's records only
@@ -227,6 +229,11 @@ def resolve_tiles(scope, w, hybrid_out, plan_only=False):
                    nights_from=s['nights_from'], kind='hybrid', caveat=caveat)
         if not os.path.exists(pb):
             probs.append(f'{lst}: the weighting map {pb} is missing')
+            continue
+        try:                                        # one flux scale: the tile's and that of the co-add whose map weights it
+            row['fluxver'] = test_flux_scale(path, REC.installed_master(lst, scope, w, taper=True)[0])
+        except (TilefillRefusal, REC.ReconRefusal, OSError) as e:
+            probs.append(f'{lst} ({mode}): {e}')
             continue
         if not plan_only:
             got = _md5(path)

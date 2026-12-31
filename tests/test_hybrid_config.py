@@ -389,8 +389,8 @@ def test_values_equal_production():
     pairs = [
         (C.hybrid.RECON_GEN, NL['RECON_GEN']), (C.hybrid.HYB_U_IN, NL['HYB_U_IN']), (C.hybrid.HYB_U_OUT, NL['HYB_U_OUT']),
         (C.hybrid.CAVEAT_SCOPES, NL['CAVEAT_SCOPES']), (C.hybrid.STRIATION_SCOPES, NL['STRIATION_SCOPES']),
-        (C.hybrid.STRIATION_SELECTION, NL['STRIATION_SELECTION']), (C.hybrid.STRIATION_RESTORED, NL['STRIATION_RESTORED']),
-        (C.hybrid.WIDEBAND_MEMBERS, NL['WIDEBANDS']), (C.hybrid.ARCHIVE_MASTERS, NL['ARCHIVE_MASTERS']),
+        (C.hybrid.STRIATION_SELECTION, NL['STRIATION_SELECTION']),
+        (C.hybrid.WIDEBAND_MEMBERS, NL['WIDEBANDS']),
         (C.hybrid.ARCHIVE_HYBRID, NL['ARCHIVE_HYBRID']),
         (C.hybrid_stack.COADD_SB, NL['COADD_SB']), (C.hybrid_stack.MDEWARP, NL['MDEWARP']),
         (C.hybrid_recon.SCALES, NL['SCALES']), (C.hybrid_recon.NITER, NL['NITER']), (C.hybrid_recon.GAIN, NL['GAIN']),
@@ -412,7 +412,10 @@ def test_values_equal_production():
     bad = [(i, a, b) for i, (a, b) in enumerate(pairs) if a != b or type(a) is not type(b) and not (
         isinstance(a, (int, float)) and isinstance(b, (int, float)))]
     assert not bad, bad
-    # the one value changed on purpose (spec section 7, 2026-11-18): the parent-catalog union rebuilt on the current Masters
+    # changed on purpose, 2026-12-29: the co-adds with the new beam and one flux scale for all hours, and their striation models
+    assert (C.hybrid.ARCHIVE_MASTERS, C.hybrid.STRIATION_RESTORED) == ('/lustre/gh/main/phase3/coadd_hour_numbers_v1-20261229/by_name',
+                                                                      '/lustre/gh/main/phase3/lsrecon/striation_hour_numbers_20261229')
+    # changed on purpose (spec section 7, 2026-11-18): the parent-catalog union rebuilt on the current Masters
     assert NL['CATALOGS'] == '/lustre/gh/main/phase3/deep_parent_catalogs_union_20261014T0203', NL['CATALOGS']
     # None = paths.PARENT_UNION, the one config value of the current union (FINDING-20261118-PARENT-UNION-OTHER-STEPS-AND-NO-MANIFEST)
     assert C.hybrid_recon.CATALOGS is None, C.hybrid_recon.CATALOGS

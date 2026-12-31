@@ -161,6 +161,49 @@ def test_card_superset():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_flux_scale():
+    """A hybrid is filled only on the flux scale of its co-add and, with the configured mosaics, of theirs; tilefill_unit refuses before
+    it makes the band field."""
+    d = _tmp('tf_flux_')
+    old, new = CFG.hybrid_tilefill.MOSAIC_FLUXVER, 'fluxcorr-v3-20261229'
+    try:
+        assert old != new
+        h2, t2 = (_fits(os.path.join(d, n), FLUXVER=old + ' (text)') for n in ('h2.fits', 't2.fits'))
+        h3, t3 = (_fits(os.path.join(d, n), FLUXVER=new) for n in ('h3.fits', 't3.fits'))
+        none = _fits(os.path.join(d, 'none.fits'))
+        assert TF.test_flux_scale(h2, t2, old) == old and TF.test_flux_scale(h3, t3) == new
+        assert 'its co-add' in _raises(TF.TilefillRefusal, TF.test_flux_scale, h2, t3)       # an installed hybrid, the corrected co-add
+        assert 'configured mosaics' in _raises(TF.TilefillRefusal, TF.test_flux_scale, h3, t3, old)   # a new hybrid, the old mosaics
+        for a, b in ((none, t3), (h3, none), (none, none)):
+            assert 'no FLUXVER' in _raises(TF.TilefillRefusal, TF.test_flux_scale, a, b)
+
+        class Refused(Exception):
+            pass
+
+        class U:
+            def add_input(self, p):
+                pass
+
+            def refuse(self, why):
+                raise Refused(why)
+
+        def field(*a):
+            raise Refused('reached the band field')
+        from exopipe.phase3.lib.hybrid import recon as REC
+        keep = HS._manifest_rows, HS.tilefill_source, HS.tilefill_field, REC.bind, REC.installed_master
+        try:
+            HS._manifest_rows = lambda T: {}; HS.tilefill_field = field; REC.bind = lambda: None
+            for src, tap, mosaic_out, want in ((h3, t3, None, 'configured mosaics'), (h3, t3, d, 'reached the band field'),
+                                               (h2, t3, d, 'its co-add'), (h2, t2, None, 'reached the band field')):
+                HS.tilefill_source = lambda *a, **k: dict(src={'plain': (src, '', '')}, reads=[])
+                REC.installed_master = lambda *a, **k: (tap, tap)
+                assert want in _raises(Refused, HS.tilefill_unit, U(), '18h', '78MHz', 'R075', d, 'work', mosaic_out), (src, tap, want)
+        finally:
+            HS._manifest_rows, HS.tilefill_source, HS.tilefill_field, REC.bind, REC.installed_master = keep
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_sources_and_plan():
     d = _tmp('tf_src_')
     try:
