@@ -135,7 +135,8 @@ def with_strong_places(sources, master, h, cd):
     """sources + the places of pairs.STRONG, at the co-add's peak within STRONG_SEARCH_DEG and above pairs.ELEVATION_DEG, that are not within
     SOURCE_SAME_DEG of one of them. What the subtraction leaves of Cassiopeia A or Cygnus A can be fainter than SOURCE_JY and differ from
     night to night: at LST 08h 64 MHz the remains of Cassiopeia A have 16-25 Jy in the co-add and 49-53 Jy in the image of the one
-    night. In the 106 units repaired on 2026-12-31 a place is added in three: this one (both weightings) and Taurus A at 07h 55 MHz."""
+    night. In the 106 units repaired on 2026-12-31 a place is added in four: this one (both weightings), Cassiopeia A at 18h 55 MHz
+    and Taurus A at 07h 55 MHz (Robust 0)."""
     from astropy.coordinates import SkyCoord
     from astropy.wcs import WCS
     m, w, k, out = np.nan_to_num(master), WCS(h).celestial, int(STRONG_SEARCH_DEG / cd), list(sources)
