@@ -15,6 +15,7 @@ given, each times its s), and B = 1 below hybrid.HYB_U_OUT wavelengths, a cosine
 P replaces a difference within SOURCE_RADIUS_DEG of a compact source above SOURCE_JY (in either image) by its median in the ring around: the
 flux of a source stays the co-add's on every baseline. Without P a source whose flux differs between the two (Taurus A and Virgo A are
 partly subtracted in some nights of the co-adds) leaves a blob of 1-2 degrees, up to 3.8 Jy/beam at LST 08h 59 MHz.
+The places of the seven strong sources of pairs.py are always among them, whatever is left of the source (with_strong_places).
 The old reconstruction is first freed of its false compact sources (pairs.py).
 The hybrid takes nothing above HYB_U_OUT from a reconstruction, so all that it takes is now the hourly images'; the smaller scales of the
 reconstruction itself keep the depth of the whole stack. The restored point components (for the split beam correction) stay the old ones.
@@ -54,6 +55,7 @@ MAX_LEFT = 0.15                                   # rms(image - LWA1 survey x be
 SMOOTH_DEG, ELEVATION_DEG = 3.0, 25.0
 BLOB_RING_DEG, BLOB_ELEVATION_DEG, MAX_BLOB, BLOB_NOTED = (1.0, 1.5), 10.0, 2.0, 0.6     # deg, deg, Jy per Taper beam, the same
 SOURCE_JY, SOURCE_RADIUS_DEG, RING_DEG = 20.0, 0.5, 0.9   # a source of 20 Jy that is 30% off leaves less than 0.1 Jy/beam at scales below HYB_U_OUT
+STRONG_SEARCH_DEG, SOURCE_SAME_DEG = 0.4, 0.25   # the strong sources of pairs.py are kept as in the co-add whatever is left of them
 GRID = ('NAXIS1', 'NAXIS2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2')
 STACK_FILES = ('{v}_dirty_stack.fits', '{v}_dirty_halfA.fits', '{v}_dirty_halfB.fits', '{v}_psf_stack.fits', '{v}_stack.json')
 Refused = REC.ReconRefusal
@@ -129,6 +131,27 @@ def bright_sources(images, blank, cd):
     return out
 
 
+def with_strong_places(sources, master, h, cd):
+    """sources + the places of pairs.STRONG, at the co-add's peak within STRONG_SEARCH_DEG, that are not within SOURCE_SAME_DEG of one of them. What the
+    subtraction leaves of Cassiopeia A or Cygnus A can be fainter than SOURCE_JY and differ from night to night: at LST 08h 64 MHz the
+    remains of Cassiopeia A have 16-25 Jy in the co-add and 49-53 Jy in the image of the one night (2026-12-31)."""
+    from astropy.coordinates import SkyCoord
+    from astropy.wcs import WCS
+    m, w, k, out = np.nan_to_num(master), WCS(h).celestial, int(STRONG_SEARCH_DEG / cd), list(sources)
+    for ra, dec in PR.STRONG:
+        x, y = w.world_to_pixel(SkyCoord(ra, dec, unit='deg'))
+        if not np.isfinite(x) or min(x, y) < k or max(x, y) > m.shape[0] - k - 2:
+            continue
+        a = m[int(y) - k:int(y) + k + 1, int(x) - k:int(x) + k + 1]
+        if not a.any():
+            continue                              # below the horizon or outside the co-add
+        j, i = np.unravel_index(np.argmax(a), a.shape)
+        p = (int(y) - k + int(j), int(x) - k + int(i))
+        if not any(np.hypot(p[0] - q[0], p[1] - q[1]) * cd < SOURCE_SAME_DEG for q in sources):
+            out.append(p)
+    return out
+
+
 def without_sources(d, sources, cd, level=None):
     """d with the pixels within SOURCE_RADIUS_DEG of every source replaced by the median of `level` (d itself when None) in the ring out to
     RING_DEG (outside the patches of all sources). A sky model needs `level` = the model smoothed with the beam: where its flux sits in single
@@ -156,7 +179,7 @@ def test_blobs(old, new, sources, h, r, taper_area, name=''):
     the median within 0.12 deg less the median at BLOB_RING_DEG. A wrong flux shows as a blob of about a degree; a change of the sky's large scales
     is flat over the ring. Refused above MAX_BLOB; the rows above BLOB_NOTED are the ones to look at. Basis (53 cells, 2026-12-31): places without a source
     have an rms of 0.02-0.06 and at most 0.6; without P the bright sources reach 2.4-4.0 (Hercules A, 3C 123), and a P that left a plateau on
-    Hercules A gave 4. With P the largest of 4982 values is 0.82 (Taurus A, LST 10h 55 MHz, Robust 0); 99 in 100 are below 0.25."""
+    Hercules A gave 4. With P the largest of 4982 values is 0.78 (Virgo A, LST 08h 55 MHz, Robust 0); 99 in 100 are below 0.22."""
     from astropy.wcs import WCS
     cd, w, rows = abs(float(h['CDELT1'])), WCS(h).celestial, []
     d = lowpass(np.nan_to_num(new) - np.nan_to_num(old), cd) * taper_area
@@ -209,7 +232,7 @@ def reconstruction(old, images, out, lst, band, v):
                           measurement_set=hour['ms'], prior_scale=hour['prior_fit']['scale'], prior_constant_K=hour['prior_fit']['constant_K'], files={k: dict(path=p, md5=md5(p)) for k, p in paths.items()}))
     base, keep, A0, regions = PR.base_of(src, v, master, mh)              # the old reconstruction without its false compact sources
     blank = ~np.isfinite(A0)
-    sources = bright_sources([A0, conv(M) + R], blank, cd)
+    sources = with_strong_places(bright_sources([A0, conv(M) + R], blank, cd), master, mh, cd)
     wide = lambda was, d, level=None: np.nan_to_num(was) + lowpass(without_sources(d, sources, cd, level), cd, scale=2.0)
     dM, dR = M - np.nan_to_num(keep['model']), R - np.nan_to_num(keep['final_residual'])
     model, resid = wide(keep['model'], dM, conv(dM) / beam.sum()), wide(keep['final_residual'], dR)
@@ -234,7 +257,7 @@ def reconstruction(old, images, out, lst, band, v):
     rec['test_compact_sources'] = REC.test_compact_sources(new, master, mh, lst, band)
     rec['test_large_scale_level'] = REC.test_large_scale_level(model, target, sky, mh, band)
     rec['baseline_limit'] = list(baseline_limit.of(used[0][2]))
-    rec['sources_kept'] = dict(n=len(sources), above_jy_beam=SOURCE_JY, radius_deg=SOURCE_RADIUS_DEG, ring_deg=RING_DEG)
+    rec['sources_kept'] = dict(n=len(sources), above_jy_beam=SOURCE_JY, and_the_strong_places=len(PR.STRONG), radius_deg=SOURCE_RADIUS_DEG, ring_deg=RING_DEG)
     for k, a, what in (('model', model, 'sky model, large scales from hourly images, Jy/pixel'), ('clean_residual', keep['clean_residual'], 'image-domain CLEAN residual of the old reconstruction, Jy/beam'),
                        ('compact_restored', keep['compact_restored'], 'restored point (scale-0) CLEAN components, Jy/beam'),
                        ('final_residual', resid, 'residual, large scales from hourly images, Jy/beam')):

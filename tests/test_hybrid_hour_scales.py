@@ -10,6 +10,7 @@ T4 the cards: generation and nights of a subband and of a band stack with member
 T6 a source with another flux in the hourly image keeps the co-add's flux at large scales, and the sky around it still takes the hour's.
 T8 the value taken for a source from the ring around it is the flux there, also where the model holds that flux in single pixels.
 T7 a blob at a bright source in what the hybrid takes is refused; the same large scales all over the sky are not.
+T9 the place of a strong source (Cassiopeia A) is kept also where its remains are fainter than SOURCE_JY; none is added twice or outside the co-add.
 T5 a refused Taper residual stack stays a recorded refusal in the output run (18h 82 MHz Robust -0.75, 2026-12-31), for its own paths only.
 """
 import json
@@ -69,6 +70,25 @@ def test_sources_keep_the_flux_of_the_coadd():
     error = lowpass(HS.without_sources(hour - old, found, cd), cd, scale=2.0) - want
     without = lowpass(hour - old, cd, scale=2.0) - want
     assert np.abs(error).max() < 0.3 and np.abs(without).max() > 6
+
+
+def test_strong_places_are_kept_however_faint():
+    from astropy.coordinates import SkyCoord
+    from astropy.wcs import WCS
+    cd, h, (ra, dec) = 0.1, fits.Header(), HS.PR.STRONG[0]                       # Cassiopeia A; the field is centered 5 degrees from it
+    for k, v in dict(NAXIS=2, NAXIS1=N, NAXIS2=N, CTYPE1='RA---SIN', CTYPE2='DEC--SIN', CRVAL1=ra, CRVAL2=dec - 5, CRPIX1=N / 2 + 1, CRPIX2=N / 2 + 1, CDELT1=-cd, CDELT2=cd).items():
+        h[k] = v
+    x, y = (int(round(float(q))) for q in WCS(h).celestial.world_to_pixel(SkyCoord(ra, dec, unit='deg')))
+    master = np.full((N, N), 0.1)
+    master[y + 2, x - 1] = 0.5 * HS.SOURCE_JY                                    # its remains, 0.2 degrees off
+    assert HS.bright_sources([master], np.zeros((N, N), bool), cd) == []
+    assert HS.with_strong_places([], master, h, cd) == [(y + 2, x - 1)]           # the other strong sources are outside the field
+    assert HS.with_strong_places([(y + 3, x - 1)], master, h, cd) == [(y + 3, x - 1)]
+    assert HS.with_strong_places([], np.full((N, N), np.nan), h, cd) == []
+    old, hour = 10.0 * (np.hypot(*(np.indices((N, N)) - np.array([y + 2, x - 1])[:, None, None])) < 1), None
+    hour = 3 * old + 1.0                                                          # brighter remains and a brighter sky in the hourly image
+    new = lowpass(HS.without_sources(hour - old, HS.with_strong_places([], master, h, cd), cd), cd, scale=2.0)
+    assert abs(new[y + 2, x - 1] - 1) < 0.05 < lowpass(hour - old, cd, scale=2.0)[y + 2, x - 1] - 1
 
 
 def test_ring_level_of_a_model_in_single_pixels():

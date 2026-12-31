@@ -20,10 +20,16 @@ LST 23h 50 MHz: 101 Jy within 0.25 deg, co-add 65, old reconstruction 64). A fil
 
 TEST (absent_peaks). The largest compact difference reconstruction - co-add, both signs, above ELEVATION_DEG, in units of the largest of EXCESS:
 times the noise, times the co-add within 3 pixels, within NEAR_BEAMS beam widths, within FAR_DEG. Refused above MAX_EXCESS of these units, fixed once
-from all 720 corrected reconstructions (2026-12-31): the largest is 1.18, 6 are above 1.0, and the distribution has no gap. In the archived
-reconstructions of the same 720 cells 78 are above 1.5, up to 228. The largest difference in each of the 63 units above 0.7 belongs to the remains and
+from all 720 corrected reconstructions (2026-12-31): the largest is 1.19, 6 are above 1.0, and the distribution has no gap. In the archived
+reconstructions of the same 720 cells 78 are above 1.5, up to 228. The largest difference in each of the 58 units above 0.7 belongs to the remains and
 sidelobes of Cassiopeia A, Cygnus A, Hercules A or (23h 64 MHz) Taurus A, or is a false row of the co-add itself (11h 69 MHz, 04h 73 MHz); the part
-of it that the data do not hold is at most 0.43 of a unit.
+of it that the data do not hold is at most 0.40 of a unit.
+
+TEST (source_fluxes). At every strong source and every region CLEANed again: the flux within FLUX_BOX_DEG, less the sky around, must be near that of
+the co-add or of the old reconstruction; the smaller difference in units of the largest of FLUX_SCALE. Refused above MAX_FLUX, set 2026-12-31 on two
+runs of 673 units: a version of this step that left a broad excess at partly subtracted sources has 77 units above 1.5 (largest 5.9), the
+corrected one 2, both at LST 08h 64 MHz, where the hourly image holds other remains of Cassiopeia A than the co-add (hour_scales keeps the places
+of the strong sources since then); the next largest is 1.25.
 
 usage: python3 -m exopipe.phase3.lib.hybrid.pairs <old run> <output run> <LST>_<band> [...]
     cells that no hourly image reaches (hour_scales does the same to its base): the stacks as links, the reconstruction corrected; a cell in
@@ -46,7 +52,7 @@ BOX, PAIR_JY, GROW, SCALE, ELEVATION_DEG = 7, 2.0, 4, 25, 10.5
 NEAR_BEAMS, FAR_DEG = 4.0, 4.0
 UNSEEN, EXCESS = (5.0, 0.5, 0.03, 0.0), (60.0, 1.0, 0.15, 0.05)       # x noise, x co-add within 3 pixels, within NEAR_BEAMS, within FAR_DEG
 MAX_EXCESS = 1.5
-FLUX_BOX_DEG, FLUX_RING_DEG, FLUX_SCALE, MAX_FLUX = 0.25, (0.5, 0.8), (10.0, 0.3), 1.0   # scale: x noise of the box, x the co-add's largest value in it
+FLUX_BOX_DEG, FLUX_RING_DEG, FLUX_SCALE, MAX_FLUX = 0.25, (0.5, 0.8), (10.0, 0.3), 1.5   # scale: x noise of the box, x the co-add's largest value in it
 STRONG = size_rule.ATEAM + ((69.268, 29.671),)              # Cas A, Cyg A, Tau A, Vir A, Her A, Hydra A and 3C 123
 GAIN, STOP_NOISE, MAX_COMPONENTS = 0.1, 3.0, 50000
 FILES = {'model': 'sky model without components that the PSF does not see, Jy/pixel', 'final_residual': 'dirty stack - model (x) PSF, Jy/beam',
