@@ -2,13 +2,19 @@
 
 Every one-hour and 10-minute Stokes V image of the working folder becomes V - (L + c) x I, with I the Stokes I image of the same
 time and weighting:
-- L, the map of the table (l, m = direction cosines from the field center). A subband has one row for images whose calibration
-  took out no leakage (tables 'fixed') and one for images whose visibilities were corrected (header card LEAKCOR = T, tables
-  'corrected': only what the calibration cannot take out, the beam's own leakage). So nothing is taken out twice.
+- L, the map of the table (l, m = direction cosines from the field center). A subband has one row for images made with the one old
+  X-Y table (tables 'fixed') and one for images made with tables from a measured curve (header card XYCURVE; tables 'corrected':
+  only what the calibration cannot take out, the beam's own leakage). So nothing is taken out twice. The second row also serves a
+  subband whose antenna leakage the calibration left in (LEAKCOR = F with a measured curve): most of that leakage is the same in
+  every direction and goes into c. The rest, t (l^2 - m^2) / (2 - l^2 - m^2), stays in: above 30 deg elevation at most 0.16% of I at
+  18 MHz, 0.26% at 23, 0.02% at 36 and 41 MHz (row 'fixed' minus row 'corrected'). LIMIT: it is 0.4% at 59 MHz, 1.0% at 69 and 2.4%
+  at 82 MHz, so from about 59 MHz up a constant is not enough: such a subband left uncorrected needs a row of its own.
+  Tested at 36 MHz on LST 04h 2026-12-30, leakage left in: scatter of V/I at bright sources 0.84% with this row, 1.01% with 'fixed'.
 - c, one constant of the subband: with NIGHT_CONSTANT the night's own, the robust mean of V/I - L over the bright sources of the
   night's one-hour image, else the table's. It comes mostly from the subtraction of the bright sources and changes from night to
   night. With fewer than MIN_SOURCES sources (noisy hours at 18 and 23 MHz) the table's is taken, and 0 when the row has none:
-  c x I, below 1% of I, is then under the noise of V at all but these few sources. Card LEAKN tells.
+  c x I stays in, under the noise of V at all but these few sources: below 1% of I, or about 1.5% at 18 and 23 MHz
+  should the calibration have left the leakage in there (LEAKCOR = F). Card LEAKN tells.
 Valid for the light of sources, not for the far sidelobes of a source whose V was not CLEANed.
 
 What was taken out is on the images (cards LEAKVER, LEAKC, LEAKCERR, LEAKN) and in <subband>/V/<subband>-V-leakage.json, whose
@@ -22,6 +28,8 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 from astropy.io import fits
+
+from exopipe.common import xy_curve
 
 TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'leakage', 'v_leakage_night_v5_20261230.csv')    # None: the step is off
 NIGHT_CONSTANT = True                   # each night its own constant (Gregg 2026-12-30)
@@ -77,11 +85,12 @@ def _read(path):
 
 
 def tables_of(header):
-    """'corrected' when the calibration took the leakage out of the visibilities (LEAKCOR), else 'fixed'."""
-    v = header.get('LEAKCOR', False)
+    """The table's row for an image: 'fixed' for the one old X-Y table, 'corrected' for tables from a measured curve (XYCURVE), with or
+    without the leakage taken out of the visibilities (LEAKCOR)."""
+    v, curve = header.get('LEAKCOR', False), xy_curve.of(header)
     if not isinstance(v, bool):
         raise LeakageRefused(f'card LEAKCOR = {v!r}, not T or F')
-    return 'corrected' if v else 'fixed'
+    return 'corrected' if v or curve != xy_curve.FIXED else 'fixed'
 
 
 def sources(v, i, header):
@@ -132,10 +141,10 @@ def correct_subband(sb_dir, subband, table, version, night_constant):
             with open(record_path) as f:
                 return json.load(f)
         raise LeakageRefused(f'{subband}: images corrected before with {sorted(map(str, done))}, now {version}')
-    state = {(tables_of(h), h.get('XYCURVE', 'fixed')) for h in head}
+    state = {(tables_of(h), xy_curve.of(h), h.get('LEAKCOR', False)) for h in head}
     if len(state) != 1:
         raise LeakageRefused(f'{subband}: images of different calibration tables {sorted(state)}')
-    tables, curve = state.pop()
+    tables, curve, leakcor = state.pop()
     row = table.get((subband, tables))
     if row is None:
         raise LeakageRefused(f'{subband}: the table has no row for images with tables {tables!r}')
@@ -167,7 +176,7 @@ def correct_subband(sb_dir, subband, table, version, night_constant):
         tmp = vp + '.tmp'
         fits.writeto(tmp, (v - (ell + c) * i).astype(vd.dtype.newbyteorder('=')).reshape(vd.shape), vh, overwrite=True)
         os.replace(tmp, vp)
-    rec = dict(subband=subband, version=version, tables=tables, xycurve=curve, degree=row['degree'], rmax=row['rmax'],
+    rec = dict(subband=subband, version=version, tables=tables, xycurve=curve, leakcor=leakcor, degree=row['degree'], rmax=row['rmax'],
                coefficients=[row['coefficients'][0] + c] + list(row['coefficients'][1:]), c=c, c_err=err, c_from=origin, n_sources=n,
                images=[os.path.basename(p) for p, _ in todo])
     with open(record_path + '.tmp', 'w') as f:

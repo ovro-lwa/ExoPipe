@@ -159,6 +159,18 @@ def test_nothing_is_taken_out_twice():
         refused('corrected before', run, d, table(d, version='test-v2'), True)
 
 
+def test_row_follows_the_tables_not_the_leakage_card():
+    """Tables from a measured curve whose leakage was left in: the beam's row, and the leakage, a constant, goes into c."""
+    with tempfile.TemporaryDirectory() as d:
+        place = night(d, coef=BEAM_ONLY, c=0.012, LEAKCOR=False, XYCURVE='curve-3')
+        r = run(d, table(d), night_constant=True)[SB]
+        assert (r['tables'], r['xycurve'], r['leakcor']) == ('corrected', 'curve-3', False), r
+        assert abs(r['c'] - 0.012) < 0.0005 and left(d, place) < 0.0025, (r['c'], left(d, place))
+    for cards, want in (({}, 'fixed'), (dict(XYCURVE='fixed', LEAKCOR=False), 'fixed'), (dict(XYCURVE='curve-3', LEAKCOR=False), 'corrected'),
+                        (dict(XYCURVE='curve-2', LEAKCOR=True), 'corrected'), (dict(LEAKCOR=True), 'corrected')):
+        assert V.tables_of(header(**cards)) == want, cards
+
+
 def test_refusals():
     with tempfile.TemporaryDirectory() as d:
         night(d, LEAKCOR=True)
@@ -172,9 +184,10 @@ def test_refusals():
         h = fits.getheader(V.images(os.path.join(d, SB))[0][0])
         assert r['c'] == 0.0 and r['c_err'] is None and 'too few' in r['c_from'] and left(d, place) < 0.0025, r
         assert h['LEAKC'] == 0.0 and h['LEAKN'] == r['n_sources'] < V.MIN_SOURCES and 'LEAKCERR' not in h
-    with tempfile.TemporaryDirectory() as d:
-        night(d, i_cards={'LEAKCOR': True})
-        refused('different calibration tables', run, d, table(d))
+    for cards, other in (({}, {'LEAKCOR': True}), (dict(XYCURVE='curve-3', LEAKCOR=False), {'LEAKCOR': True}), ({}, {'XYCURVE': 'curve-3'})):
+        with tempfile.TemporaryDirectory() as d:
+            night(d, i_cards=other, **cards)
+            refused('different calibration tables', run, d, table(d))
     with tempfile.TemporaryDirectory() as d:
         night(d)
         os.remove(V.images(os.path.join(d, SB))[1][1])
