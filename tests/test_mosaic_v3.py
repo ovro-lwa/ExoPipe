@@ -1450,6 +1450,44 @@ def test_conform_and_tables_units():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ---- 8. the co-add's reprojections (coadd_jysr) give the numbers of the reproject package -----------------------
+def test_reprojection_equals_reproject():
+    import healpy as hp
+    import reproject
+    from astropy.wcs import WCS
+    from exopipe.phase3.lib.mosaic import coadd_jysr as M
+
+    def grid(ra, dec, n, cdelt):
+        w = WCS(naxis=2)
+        w.wcs.ctype, w.wcs.crval, w.wcs.crpix, w.wcs.cdelt = ['RA---SIN', 'DEC--SIN'], [ra, dec], [n / 2, n / 2], [-cdelt, cdelt]
+        return w
+    n, nside = 300, 64
+    tile, common = grid(359.2, 37.24, n, 0.4), grid(7.5, 37.2158, n + 20, 0.39)     # both reach over the horizon and over RA 0
+    d = np.random.default_rng(1).normal(size=(n, n)).astype(np.float32)
+    was, M.NSIDE = M.NSIDE, nside
+    try:
+        ref, _ = reproject.reproject_interp((d, tile), common, shape_out=(n + 20, n + 20), order='bilinear')
+        got, _ = M.reproject_interp((d, tile), common, shape_out=(n + 20, n + 20), order='bilinear')
+        assert np.array_equal(ref, got, equal_nan=True) and np.isfinite(ref).sum() > 0.7 * n * n
+        a = np.nan_to_num(ref).astype(np.float32)
+        full = np.nan_to_num(reproject.reproject_to_healpix((a, common), 'icrs', nside=nside, order='bilinear')[0])
+        sky, _ = M.reproject_to_healpix((a, common), 'icrs', nside=nside, order='bilinear')
+        assert sky.dtype == full.dtype and np.array_equal(sky, full) and (full != 0).mean() > 0.4
+        px = np.concatenate([hp.query_disc(nside, hp.ang2vec(ra, dec, lonlat=True), np.radians(3.0))
+                             for ra, dec in ((0.1, 40.0), (7.5, 37.2), (95.0, 60.0), (300.0, -10.0), (187.5, -37.0))])
+        with M.only_pixels(px):
+            b, _ = M.reproject_interp((d, tile), common, shape_out=(n + 20, n + 20), order='bilinear')
+            few, _ = M.reproject_to_healpix((np.nan_to_num(b).astype(np.float32), common), 'icrs', nside=nside, order='bilinear')
+            assert 'within' in _raises(RuntimeError, M.only_pixels(px).__enter__)
+        assert np.array_equal(few[px], full[px]) and (full[px] != 0).sum() > 100
+        rest = np.ones(few.size, bool)
+        rest[px] = False
+        assert not few[rest].any() and M.ONLY is None and not M._WHERE
+    finally:
+        M.NSIDE = was
+        M._WHERE.clear()
+
+
 if __name__ == '__main__':
     for name, fn in list(globals().items()):
         if name.startswith('test_') and callable(fn):
