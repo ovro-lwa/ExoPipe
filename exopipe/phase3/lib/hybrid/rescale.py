@@ -17,10 +17,14 @@ striation  for the units of hybrid.STRIATION_SELECTION: the kept striation model
 cards   the header cards of the files the step striation wrote, by the finished co-add they correct (striation does it at its end; run it
         again when the co-add's cards were changed after that): every card key of the co-add, with its value (THERMNOI among them);
         IMGRMS measured on the file's own pixels (coadd_cards.py); PRODNAME = the file name, for the model too. Pixels unchanged.
+hybrids the cards of hybrid_tilefill.REPAIR_KEYS and THERMNOI of the hybrids and reconstructions in <output folder>/<cell>/ (links to
+        another run's files left out) by the finished co-add of the same taper and weighting: their stacks and Masters were copied before
+        those cards were final. A card present in both must agree, THERMNOI takes the co-add's value. The md5s that the cell's own
+        records (<w>_*.json) quote follow. Pixels unchanged. Run it before the fill stage and the mosaics, which check those md5s.
 names   for every scope: links to the new co-adds under their product names, <names>/<LST>/<scope>/ (the archive's layout, read as
         hybrid.ARCHIVE_MASTERS). Run it when the cells are finished: a cell's folder is renamed when its Stokes V is put in.
 Every file is read back. A cell that is there already, or an input that does not fit: REFUSED.
-usage: python3 -m exopipe.phase3.lib.hybrid.rescale stacks|striation|cards|names <co-add folder> <output folder> <cell> [<cell> ...]
+usage: python3 -m exopipe.phase3.lib.hybrid.rescale stacks|striation|cards|hybrids|names <co-add folder> <output folder> <cell> [<cell> ...]
 """
 import csv
 import glob
@@ -251,6 +255,45 @@ def cards(dst, out, cell):
     return f'{cell}: ' + ('; '.join(f'{f[-40:]} {" ".join(k)}' for f, k in done.items()) or 'nothing to change')
 
 
+def hybrids(dst, out, cell):
+    """The cards of a cell's hybrids and reconstructions, and the md5s of its records (module docstring)."""
+    from exopipe.phase3.config import CFG
+    REPAIR_KEYS = CFG.hybrid_tilefill.REPAIR_KEYS
+    new, d, scope = folder(dst, cell), f'{out}/{cell}', cell.split('_', 1)[1]
+    did, sums = {}, {}
+    for p in sorted(glob.glob(f'{d}/I_deep_*_lsrecon*_{scope}.fits')):
+        f = os.path.basename(p)
+        if os.path.islink(p):
+            continue
+        taper, v = f.split('_')[2:4]
+        of = fits.getheader(f"{new}/I_deep_{taper}_{v}{'_pbcorr' if '_pbcorr_' in f else ''}_{scope}.fits")
+        h, key, _rms = CC._read(p)
+        bad = [k for k in REPAIR_KEYS if k in h and k in of and h[k] != of[k]]
+        if bad or 'THERMNOI' not in of:
+            raise Refused(f'{p}: {bad or "THERMNOI"} differ from the co-add or are missing there; REFUSING')
+        want = {k: of[k] for k in (*REPAIR_KEYS, 'THERMNOI') if k in of and h.get(k) != of[k]}
+        if want:
+            was = md5(p)
+            CC._write(p, want, key, {k: of.comments[k] for k in want if k not in h}, 'cards of the co-add (rescale.py hybrids)')
+            did[f], sums[was] = sorted(want), md5(p)
+    for p in sorted(glob.glob(f'{d}/*.json')) if sums else ():
+        if os.path.islink(p):
+            continue
+        with open(p) as fh:
+            text = was = fh.read()
+        for a, b in sums.items():
+            text = text.replace(a, b)
+        if text != was:
+            json.loads(text)
+            with open(f'{p}.part', 'w') as fh:
+                fh.write(text)
+            os.replace(f'{p}.part', p)
+    left = [(q, a) for q in glob.glob(f'{d}/*.json') for a in sums if a in open(q).read()]
+    if left:
+        raise Refused(f'{left[:3]}: an old md5 is left in a record; REFUSING')
+    return f'{cell}: ' + ('; '.join(f'{f} {" ".join(k)}' for f, k in did.items()) or 'nothing to change')
+
+
 def member_numbers(dst, lst, scope):
     """{subband: its number} of a wideband's five subbands."""
     from exopipe.common import phase2_config as cfg
@@ -274,7 +317,7 @@ def names(dst, out, cell):
 
 def main(argv=None):
     a = sys.argv[1:] if argv is None else argv
-    if len(a) < 4 or a[0] not in ('stacks', 'striation', 'cards', 'names'):
+    if len(a) < 4 or a[0] not in ('stacks', 'striation', 'cards', 'hybrids', 'names'):
         sys.exit(__doc__)
     bad = 0
     for cell in a[3:]:

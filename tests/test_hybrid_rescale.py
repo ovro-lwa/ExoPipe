@@ -194,6 +194,43 @@ def test_cards():
     assert R.cards(dst, out, CELL).endswith('nothing to change')
 
 
+def test_hybrids():
+    dst, _old, out = make()
+    new, d = f'{dst}/{CELL}/coadd_stokes_i', f'{out}/{CELL}'
+    os.makedirs(d)
+    names = [f'I_deep_Taper_R075_lsrecon_lsfill_{BAND}.fits', f'I_deep_NoTaper_R075_lsrecon_pbcorr_{BAND}.fits']
+    for t, p in (('Taper', ''), ('NoTaper', '_pbcorr')):
+        h = header(f'{t}{p}.fits')
+        h['THERMNOI'], h['FLUXREF'], h['P1RUN'], h['OTHER'] = 0.04, ('2024-12-18', 'reference night'), 'Run_a', 1
+        fits.writeto(f'{new}/I_deep_{t}_R075{p}_{BAND}.fits', image(9), h, overwrite=True)
+    sums = {}
+    for k, f in enumerate(names):
+        h = header(f)
+        h['THERMNOI'], h['P1RUN'], h['IMGRMS'] = 0.05, 'Run_a', 7.0
+        fits.writeto(f'{d}/{f}', image(30 + k), h)
+        sums[f] = R.md5(f'{d}/{f}')
+    os.symlink(f'{d}/{names[0]}', f'{d}/I_deep_Taper_R0_lsrecon_lsfill_{BAND}.fits')              # another run's file
+    with open(f'{d}/R075_hybrid.json', 'w') as fh:
+        json.dump(dict(products=[dict(path=f, md5=m) for f, m in sums.items()], other='x'), fh)
+    before = {f: fits.getdata(f'{d}/{f}') for f in names}
+    assert R.hybrids(dst, out, CELL).count('FLUXREF') == 2
+    with open(f'{d}/R075_hybrid.json') as fh:
+        rec = json.load(fh)
+    for e in rec['products']:
+        h = fits.getheader(f"{d}/{e['path']}")
+        assert e['md5'] == R.md5(f"{d}/{e['path']}") != sums[e['path']] and rec['other'] == 'x'
+        assert (h['THERMNOI'], h['FLUXREF'], h['IMGRMS']) == (0.04, '2024-12-18', 7.0) and 'OTHER' not in h
+        np.testing.assert_array_equal(fits.getdata(f"{d}/{e['path']}"), before[e['path']])
+    assert R.hybrids(dst, out, CELL).endswith('nothing to change')
+    with fits.open(f'{d}/{names[0]}', mode='update') as u:
+        u[0].header['P1RUN'] = 'Run_b'
+    try:
+        R.hybrids(dst, out, CELL)
+    except R.Refused:
+        return
+    raise AssertionError('another Phase 1 run than the co-add was not refused')
+
+
 def test_split_correction_follows_the_map():
     from exopipe.phase3.lib.hybrid.tests import pbcorr_split
     d, n = tempfile.mkdtemp(prefix='rescale_'), 96
