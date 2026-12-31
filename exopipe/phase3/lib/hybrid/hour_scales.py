@@ -1,0 +1,216 @@
+"""The large scales of a subband's reconstruction taken from the hourly images of the co-add's own nights.
+
+WHY. recon.py deconvolves the stack of untapered dirty images with ONE point spread function. The hour's true one changes over the sky
+(the array is not flat and the sky turns), which matters little for compact sources but not for structures of tens of degrees: at
+55-82 MHz the reconstructions differ from the sky by up to half of its brightness (LST 18h 78 MHz: correlation with the OVRO-LWA m-mode map
+0.82, with the hourly image of one night 0.99). The hourly imager of Phase 1 (recipe of ttcalx) predicts the visibilities from its sky model and
+has no such error. Approved for the LST hours with a calibrated hour on disk: Gregg 2026-12-31 ("Yes to both.", ledger
+R-GREGG-20261231-REPAIR-HYBRIDS-55-82-MHZ-18H-06H-13H-YES-AND-MOSAICS-WAIT-MAKER-DECIDED-WITH-REFACTOR).
+
+WHAT. With s = the co-add's flux scale / the night's, M and R = the untapered hourly image's sky model and residual (mean over the nights
+given, each times its s), and B = 1 below hybrid.HYB_U_OUT wavelengths, a cosine to 0 at twice that:
+    model    = old model + B (x) (M - old model)
+    residual = old residual + B (x) (R - old residual)
+    image    = residual + model (x) the Master's beam.
+The hybrid takes nothing above HYB_U_OUT from a reconstruction, so all that it takes is now the hourly images'; the smaller scales of the
+reconstruction itself keep the depth of the whole stack. The restored point components (for the split beam correction) stay the old ones.
+The hourly images are not dewarped: a shift of some arcminutes does not matter at scales of a degree and more.
+
+REFUSED: a night that data_decisions.csv excludes for the subband or that is not among the nights of the co-add's stack; a flux number outside
+FLUX_LIMITS or from fewer than hybrid_recon.COMPACT_N_MIN sources; an image on another grid; a large-scale sky that agrees worse with the LWA1 survey
+(not the map the hourly imager starts from) than the old one, or below MIN_CORR; and all that recon.py's tests refuse.
+
+usage: python3 -m exopipe.phase3.lib.hybrid.hour_scales <old run> <hourly images> <output run> <LST>_<band> [...]
+    <old run>/<cell>/      the stacks and the reconstruction (stages stack, recon), read only
+    <hourly images>/<LST>_<date>_<MHz>/   <MHz>-I-Deep-NoTaper-Robust{-0.75,-0}-{image,model,residual}.fits and hour.json (start, end)
+    <output run>/<cell>/   the stacks as links and the new reconstruction; then `exopipe3 hybrid --out <output run> --stages wideband,hybrid,full`
+"""
+import glob
+import json
+import os
+import sys
+
+import numpy as np
+from astropy.io import fits
+
+from exopipe.common import baseline_limit
+from exopipe.phase3.core.products import parse_name
+from exopipe.phase3.lib.hybrid import recon as REC
+from exopipe.phase3.lib.hybrid.common import HOUR_GEN as GEN, VARIANT, diag_header, inputs_dir, lowpass, rd
+from exopipe.phase3.lib.install.steps_common import md5
+
+FLUX_LIMITS = (0.6, 1.4)
+MIN_CORR = 0.95                                   # with the LWA1 survey x beam: SMOOTH_DEG, elevation above ELEVATION_DEG
+SMOOTH_DEG, ELEVATION_DEG = 3.0, 25.0
+GRID = ('NAXIS1', 'NAXIS2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2')
+STACK_FILES = ('{v}_dirty_stack.fits', '{v}_dirty_halfA.fits', '{v}_dirty_halfB.fits', '{v}_psf_stack.fits', '{v}_stack.json')
+Refused = REC.ReconRefusal
+
+
+def distance(h, n):
+    """sin(zenith distance) of every pixel."""
+    y, x = np.indices((n, n))
+    return np.hypot(np.radians((x + 1 - h['CRPIX1']) * h['CDELT1']), np.radians((y + 1 - h['CRPIX2']) * h['CDELT2']))
+
+
+def flux_number(coadd, hour, mh, lst, band):
+    """The co-add's flux scale / the hour's: the median ratio of the background-subtracted aperture sums at the 200 brightest catalogued
+    sources (recon.compact_ratio, the measure of the compact-source test); the apertures are wider than the ionosphere's shift of an hour."""
+    f = REC.compact_ratio(coadd, hour, mh, lst, band)
+    if not (f['n'] >= REC.COMPACT_N_MIN and FLUX_LIMITS[0] <= f['median'] <= FLUX_LIMITS[1]):
+        raise Refused(f'{lst} {band}: flux number {f}, limits {FLUX_LIMITS} - REFUSING')
+    return dict(scale=f['median'], sources=f['n'], p16=f['p16'], p84=f['p84'])
+
+
+def agreement(image, sky_map, r, cd):
+    """How an image's large scales agree with a sky map x beam: correlation, and the rms of what is left after a free scale and constant,
+    relative to the map's mean."""
+    k = max(1, int(round(0.3 / cd)))
+    m = image.shape[0] // k
+    binned = lambda a: np.nan_to_num(a)[:m * k, :m * k].reshape(m, k, m, k).mean((1, 3))
+    from scipy.ndimage import gaussian_filter
+    a, b = (gaussian_filter(binned(q), SMOOTH_DEG / (cd * k) / 2.3548) for q in (image, sky_map))
+    e = binned(r) < np.cos(np.radians(ELEVATION_DEG))
+    c = np.polyfit(b[e], a[e], 1)
+    left = (a[e] - c[1]) / c[0] - b[e]
+    return dict(correlation=round(float(np.corrcoef(a[e], b[e])[0, 1]), 4), left=round(float(left.std() / b[e].mean()), 4))
+
+
+def hours_of(images, lst, band, v, mh, nights):
+    """[(date, folder, image header, {image, model, residual})] of the cell's hourly images; every one admitted."""
+    from exopipe.phase3.core import exclusions
+    b = band.replace('MHz', '')
+    out = []
+    for d in sorted(glob.glob(f'{images}/{lst}_*_{b}')):
+        date = os.path.basename(d).split('_')[1]
+        if date not in nights:
+            raise Refused(f'{d}: {date} is not a night of the co-add\'s stack - REFUSING')
+        if exclusions.for_tier('deep').excluded_constituents(lst, band, [date]):
+            raise Refused(f'{d}: {date} is excluded for {lst} {band} (data_decisions.csv) - REFUSING')
+        rob = VARIANT[v][1]
+        paths = {k: f'{d}/{b}-I-Deep-{rob}-{k}.fits' for k in ('image', 'model', 'residual')}
+        if not os.path.exists(paths['model']):    # the image of the other weighting has the same sky model
+            paths['model'] = f'{d}/{b}-I-Deep-{VARIANT["R075"][1]}-model.fits'
+        h = fits.getheader(paths['image'])
+        if any(abs(h[k] - mh[k]) > 1e-9 for k in GRID) or abs((h['CRVAL1'] - mh['CRVAL1'] + 180) % 360 - 180) > 1e-6 or abs(h['CRVAL2'] - mh['CRVAL2']) > 1e-6:
+            raise Refused(f'{paths["image"]}: not on the grid of the Master - REFUSING')
+        out.append((date, d, h, {k: np.nan_to_num(rd(p)) for k, p in paths.items()}, paths))
+    if not out:
+        raise Refused(f'{images}: no hourly image of {lst} {band} - REFUSING')
+    if len({baseline_limit.of(h) for _, _, h, _, _ in out}) != 1:
+        raise Refused(f'{lst} {band}: hourly images with different shortest baselines - REFUSING')
+    return out
+
+
+def reconstruction(old, images, out, lst, band, v):
+    """The files of stage recon of one unit in out/<cell>, from the old run's and the hourly images; returns the record."""
+    REC.bind()
+    src, wd = f'{old}/{lst}_{band}', f'{out}/{lst}_{band}'
+    ind = inputs_dir(wd)
+    with open(f'{src}/{v}_lsrecon.json') as f:
+        base = json.load(f)
+    with open(f'{wd}/{v}_stack.json') as f:
+        srec = json.load(f)
+    mfile = f'{ind}/I_deep_NoTaper_{v}_{band}.fits'
+    mh, master = fits.getheader(mfile), rd(mfile)
+    dropped = srec.get('dirty_nights_dropped') or []
+    nights = {n['date'] for n in srec['nights']} - set(dropped)
+    n, cd = master.shape[0], abs(float(mh['CDELT1']))
+    r, beam = distance(mh, n), REC.beam_image(mh, (n, n))
+    conv = lambda m: REC.conv_kernel(m, beam, n // 2, n // 2)
+    used = hours_of(images, lst, band, v, mh, nights)
+    M, R, hours = np.zeros((n, n)), np.zeros((n, n)), []
+    for date, d, h, a, paths in used:
+        f = flux_number(master, conv(a['model']) + a['residual'], mh, lst, band)
+        M += f['scale'] * a['model'] / len(used)
+        R += f['scale'] * a['residual'] / len(used)
+        with open(f'{d}/hour.json') as fh:
+            hour = json.load(fh)
+        hours.append(dict(date=date, flux_number=f, start=hour['start'], end=hour['end'], sun_elevation_deg=hour['sun_elevation_deg'],
+                          measurement_set=hour['ms'], prior_scale=hour['prior_fit']['scale'], prior_constant_K=hour['prior_fit']['constant_K'], files={k: dict(path=p, md5=md5(p)) for k, p in paths.items()}))
+    keep = {k: rd(f'{src}/{v}_lsrecon_{k}.fits') for k in ('model', 'final_residual', 'clean_residual', 'compact_restored')}
+    A0 = rd(base['product']['path'])
+    wide = lambda new, was: np.nan_to_num(was) + lowpass(np.nan_to_num(new) - np.nan_to_num(was), cd, scale=2.0)
+    model, resid = wide(M, keep['model']), wide(R, keep['final_residual'])
+    new = resid + conv(model)
+    blank = ~np.isfinite(A0)
+    new[blank] = np.nan
+    resid[blank] = np.nan
+    prior, sky, horizon, prec = REC.diffuse_prior(band, ind)
+    survey = REC.diffuse_prior(band, ind, sky_map='survey')[0]
+    sky &= ~blank
+    scale, const = (float(np.mean([h['flux_number']['scale'] * h[k] for h in hours])) for k in ('prior_scale', 'prior_constant_K'))
+    REC.SKY_MAPS['one'] = lambda f: (np.ones(12 * 64 ** 2), {})                   # 1 K everywhere: the unit of the fitted constant
+    target = scale * prior + const * REC.diffuse_prior(band, ind, sky_map='one')[0]
+    rec = dict(base, generation=GEN, hours=hours, prior=prec, prior_fit=dict(scale=scale, constant_K=const, of='the hourly images\' own fits x their flux numbers'),
+               base_reconstruction=dict(path=base['product']['path'], md5=base['product']['md5'], generation=base['generation'], prior_fit=base['prior_fit']))
+    for k in ('product', 'product_pbcorr', 'test_compact_sources', 'test_large_scale_level'):
+        rec.pop(k, None)
+    rec['test_large_scale_sky'] = sky_test(lst, band, v, A0, new, prior, survey, r, cd)
+    rec['test_compact_sources'] = REC.test_compact_sources(new, master, mh, lst, band)
+    rec['test_large_scale_level'] = REC.test_large_scale_level(model, target, sky, mh, band)
+    if base['product']['md5'] != md5(base['product']['path']):
+        raise Refused(f'{base["product"]["path"]} changed since its record - REFUSING')
+    rec['baseline_limit'] = list(baseline_limit.of(used[0][2]))
+    for k, a, what in (('model', model, 'sky model, large scales from hourly images, Jy/pixel'), ('clean_residual', keep['clean_residual'], 'image-domain CLEAN residual of the old reconstruction, Jy/beam'),
+                       ('compact_restored', keep['compact_restored'], 'restored point (scale-0) CLEAN components, Jy/beam'),
+                       ('final_residual', resid, 'residual, large scales from hourly images, Jy/beam')):
+        fits.writeto(f'{wd}/{v}_lsrecon_{k}.fits', a.astype(np.float32), diag_header(mh, what), overwrite=True)
+    rec['product'] = REC.write_master(new, mh, lst, band, v, wd, rec, srec['span'], dropped)
+    rec['product_pbcorr'] = REC.write_pbcorr_split(rec['product'], keep['compact_restored'], band, v, ind, wd, srec['span'])
+    REC._dump(rec, f'{wd}/{v}_lsrecon.json')
+    return rec
+
+
+def sky_test(lst, band, v, old, new, prior, survey, r, cd):
+    """The large scales against the LWA1 survey (no part of the hourly imaging) and the m-mode map (its start): recorded; refused when the
+    agreement with the survey is below MIN_CORR or worse than the old reconstruction's."""
+    t = {name: dict(old=agreement(old, m, r, cd), new=agreement(new, m, r, cd)) for name, m in (('survey', survey), ('mmode', prior))}
+    a, b = t['survey']['new']['correlation'], t['survey']['old']['correlation']
+    if not (a >= MIN_CORR and a >= b):
+        raise Refused(f'{lst} {band} {v}: large scales agree with the LWA1 survey at {a}, the old reconstruction {b}, limit {MIN_CORR}: {t} - REFUSING')
+    return dict(t, limit=MIN_CORR, verdict='pass')
+
+
+def cell(old, images, out, name):
+    """Both weightings of a cell: links to the stacks, then the reconstructions. Nothing is left under the cell's name when one is refused."""
+    lst, band = name.split('_')
+    src, here = os.path.realpath(f'{old}/{name}'), f'{out}/{name}'
+    if os.path.exists(here):
+        raise Refused(f'{here} exists - REFUSING')
+    if os.path.realpath(out) == os.path.realpath(old):
+        raise Refused('the output run is the old run - REFUSING')
+    os.makedirs(here)
+    try:
+        for p in ['inputs'] + [q.format(v=v) for v in ('R075', 'R0') for q in STACK_FILES] + [f'{t}_{k}' for t in ('T075', 'T0') for k in ('stack.json', 'residual_stack.fits')]:
+            if os.path.exists(f'{src}/{p}'):
+                os.symlink(os.path.realpath(f'{src}/{p}'), f'{here}/{p}')
+        said = []
+        for v in ('R075', 'R0'):
+            t = reconstruction(old, images, out, lst, band, v)
+            s = t['test_large_scale_sky']
+            said.append(f'{v}: ' + ', '.join(f'{h["date"]} x {h["flux_number"]["scale"]:.3f}' for h in t['hours']) + '; correlation old -> new ' + ', '.join(
+                f'{k} {s[k]["old"]["correlation"]} -> {s[k]["new"]["correlation"]}' for k in ('survey', 'mmode')) + f'; compact {t["test_compact_sources"]["median"]:.3f}; level {t["test_large_scale_level"]["verdict"]}')
+    except BaseException:
+        import shutil
+        shutil.rmtree(here)                       # links and this run's own files
+        raise
+    return f'{name} ' + ' | '.join(said)
+
+
+def main(argv=None):
+    a = sys.argv[1:] if argv is None else argv
+    if len(a) < 4:
+        sys.exit(__doc__)
+    bad = 0
+    for name in a[3:]:
+        try:
+            print(cell(a[0], a[1], a[2], name), flush=True)
+        except (Refused, RuntimeError, OSError, KeyError) as e:
+            bad += 1
+            print(f'{name} REFUSED: {type(e).__name__} {e}', flush=True)
+    return 2 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

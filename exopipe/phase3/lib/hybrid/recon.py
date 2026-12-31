@@ -27,6 +27,7 @@ from astropy.wcs import WCS
 from scipy import fft as sfft
 from scipy.ndimage import binary_dilation, zoom
 
+from exopipe.common import baseline_limit
 from exopipe.phase3.core import placement
 from exopipe.phase3.core.products import build_name, parse_name, write_standard_header
 from exopipe.phase3.lib.hybrid.common import VARIANT, diag_header, inputs_dir, log, rd
@@ -208,6 +209,22 @@ def set_sky_map(h, what, priors):
     if name != 'survey':
         h['LSSKYMAP'] = (name, 'sky map of the large-scale prior: OVRO-LWA m-mode')
     return name
+
+
+def stamp_hours(h, recs):
+    """The generation cards of a product whose large scales come from hourly images of single nights (hour_scales.py), from the records
+    {band: record} of its reconstructions: LSRGEN, and LSHOURS, the nights, in a band stack with the subbands. Others: h as it is."""
+    hours = {b: [x['date'] for x in r['hours']] for b, r in recs.items() if r.get('hours')}
+    if not hours:
+        return
+    h['LSRGEN'] = ('+'.join(sorted({r['generation'] for r in recs.values()})), 'reconstruction; v4: large scales of hourly images')
+    by_nights = {}
+    for b, d in hours.items():
+        by_nights.setdefault(' '.join(d), []).append(b.replace('MHz', ''))
+    h['LSHOURS'] = ('; '.join(d + (f': {" ".join(b)}' if len(recs) > 1 else '') for d, b in by_nights.items()), 'nights behind the large scales')
+    if len(recs) == 1:
+        n = [x['flux_number']['scale'] for r in recs.values() for x in r['hours']]
+        h['LSHSCL'] = (' '.join(f'{s:.4f}' for s in n), 'flux scale: co-add / each of these nights')
 
 
 def diffuse_prior(band, ind, freq_mhz=None, sky_map=SKY_MAP):
@@ -708,6 +725,9 @@ def write_master(new, mh, lst, band, v, workdir, rec, span, dropped=()):
     h['LSSIGMA'] = (round(rec['half_stack_noise_1deg'], 5), 'Jy/beam, step data noise (half-stack, 1 deg)')
     survey = set_sky_map(h, f'{lst} {band} {v}', {band: rec['prior']}) == 'survey'
     h['LSRGEN'] = (RECON_GEN, f'CLEAN, step, prior to horizon; {"survey" if survey else "map"} gradients')
+    stamp_hours(h, {band: rec})
+    if rec.get('baseline_limit'):                 # the hourly images' shortest baseline
+        baseline_limit.stamp(h, tuple(rec['baseline_limit']))
     h['LSCLNRGN'] = (rec['regions']['clean_region'], 'CLEAN region: horizon, or elev10 (fallback)')
     if band in CAVEAT_SCOPES:                     # the recorded caveats (Gregg 2026-10-31)
         for k, val, com in lscaveat_cards(rec['test_large_scale_level']):

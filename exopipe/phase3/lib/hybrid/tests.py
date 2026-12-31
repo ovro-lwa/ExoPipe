@@ -157,7 +157,7 @@ def _refuses(fn, *a, **k):
 @content_test('hybrid_recon_master')
 def recon_name(path, scope=None, weighting=None, **ctx):
     from exopipe.phase3.core.products import parse_name
-    from exopipe.phase3.lib.hybrid.common import VARIANT
+    from exopipe.phase3.lib.hybrid.common import HOUR_GEN, VARIANT
     _d, h = _read(path)
     pn = parse_name(str(h.get('PRODNAME', '')))
     bad = []
@@ -187,8 +187,8 @@ def recon_cards(path, scope=None, wideband=False, members=None, **ctx):
         if members is not None and str(h.get('LSWBSB')) != ','.join(members):
             bad.append(f'LSWBSB {h.get("LSWBSB")!r} != {",".join(members)}')
     else:
-        if h.get('LSRGEN') != g['RECON_GEN']:
-            bad.append(f'LSRGEN {h.get("LSRGEN")!r} != {g["RECON_GEN"]!r}')
+        if h.get('LSRGEN') not in (g['RECON_GEN'], HOUR_GEN) or (h.get('LSRGEN') == HOUR_GEN) != ('LSHOURS' in h):
+            bad.append(f'LSRGEN {h.get("LSRGEN")!r}, LSHOURS {h.get("LSHOURS")!r}')
         if h.get('LSSCALES') != ','.join(str(s) for s in g['SCALES']):
             bad.append(f'LSSCALES {h.get("LSSCALES")!r}')
         if h.get('LSCLNRGN') not in ('horizon', 'elev10'):

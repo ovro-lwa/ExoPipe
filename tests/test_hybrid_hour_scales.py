@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Tests of lib/hybrid/hour_scales.py (a reconstruction's large scales from hourly images): data-free, a few seconds.
+
+    /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 tests/test_hybrid_hour_scales.py
+
+T1 the filter: all that the hybrid takes (below HYB_U_OUT wavelengths) passes unchanged, nothing beyond twice that; scale 1 = the hybrid's own G.
+T2 the hybrid of (old + B (x) (hour - old)) takes the hour's large scales only.
+T3 the agreement test sees a large-scale error that keeps the mean levels, and the refusal: worse than the old one, or below the limit.
+T4 the cards: generation and nights of a subband and of a band stack with members of both generations; products of the old route unchanged.
+"""
+import os
+import sys
+
+import numpy as np
+from astropy.io import fits
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from exopipe.phase3.lib.hybrid import hour_scales as HS                                    # noqa: E402
+from exopipe.phase3.lib.hybrid import recon as REC                                         # noqa: E402
+from exopipe.phase3.lib.hybrid.common import HOUR_GEN, hybrid_filter, lowpass              # noqa: E402
+
+N, CD = 256, 0.4
+
+
+def grid():
+    y, x = np.indices((N, N)) - N / 2
+    return x, y, np.hypot(x, y) * np.radians(CD)
+
+
+def wave(wavelengths):
+    """An east-west ripple of this many wavelengths (periods per radian), away from the image's edge."""
+    x, _, r = grid()
+    return np.cos(2 * np.pi * wavelengths * x * np.radians(CD)) * np.exp(-0.5 * (r / 0.25) ** 2)
+
+
+def test_filter():
+    u = np.hypot(np.fft.fftfreq(N)[:, None], np.fft.rfftfreq(N)[None, :]) / np.radians(CD)
+    g, b = hybrid_filter(N, CD), hybrid_filter(N, CD, 2.0)
+    assert (b[g > 0] == 1).all() and (b[u >= 120] == 0).all() and (b[u <= 60] == 1).all() and (g[u >= 60] == 0).all()
+
+
+def test_takes_the_hours_large_scales():
+    hour, old = 3 * wave(10) + wave(70) + 5 * wave(130), wave(10) + 2 * wave(130)
+    new = old + lowpass(hour - old, CD, scale=2.0)
+    c = slice(N // 4, 3 * N // 4)
+    assert np.abs(lowpass(new, CD) - lowpass(hour, CD))[c, c].max() < 0.02
+    assert np.abs(lowpass(old, CD) - lowpass(hour, CD))[c, c].max() > 1
+    small = new - lowpass(new, CD, scale=2.0)
+    assert np.abs(small - (old - lowpass(old, CD, scale=2.0)))[c, c].max() < 0.1
+
+
+def test_agreement_and_refusal():
+    x, y, r = grid()
+    sky = (1 + np.cos(3 * x * np.radians(CD)) * np.cos(4 * y * np.radians(CD))) * (r < 1)
+    wrong = sky + 1.2 * np.sin(6 * x * np.radians(CD)) * (r < 1)
+    good, bad = HS.agreement(2 * sky + 0.1, sky, r, CD), HS.agreement(wrong, sky, r, CD)
+    assert good['correlation'] > 0.99 and bad['correlation'] < 0.9 and good['left'] < bad['left']
+    assert HS.sky_test('18h', '78MHz', 'R075', wrong, sky, sky, sky, r, CD)['verdict'] == 'pass'
+    for old, new in ((sky, sky + 0.1 * (wrong - sky)), (wrong, wrong)):       # worse than the old one; below the limit
+        try:
+            HS.sky_test('18h', '78MHz', 'R075', old, new, sky, sky, r, CD)
+        except HS.Refused:
+            continue
+        raise AssertionError('not refused')
+
+
+def test_cards():
+    hour = lambda *d: dict(generation=HOUR_GEN, hours=[dict(date=x, flux_number=dict(scale=0.9)) for x in d])
+    old = dict(generation='lsrecon-v3-horizon-grad')
+    h = fits.Header()
+    REC.stamp_hours(h, {'78MHz': hour('2025-05-05')})
+    assert (h['LSRGEN'], h['LSHOURS'], h['LSHSCL']) == (HOUR_GEN, '2025-05-05', '0.9000')
+    h = fits.Header()
+    REC.stamp_hours(h, {'46MHz': old, '50MHz': old, '55MHz': hour('2024-12-27', '2025-01-02'), '59MHz': hour('2024-12-27', '2025-01-02')})
+    assert h['LSRGEN'] == 'lsrecon-v3-horizon-grad+' + HOUR_GEN and h['LSHOURS'] == '2024-12-27 2025-01-02: 55 59' and 'LSHSCL' not in h
+    h = fits.Header()
+    REC.stamp_hours(h, {'46MHz': old})
+    assert not len(h)
+
+
+if __name__ == '__main__':
+    for name, f in sorted(globals().items()):
+        if name.startswith('test_'):
+            f()
+            print('ok', name)
