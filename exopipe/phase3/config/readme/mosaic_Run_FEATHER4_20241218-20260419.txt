@@ -15,10 +15,11 @@ LIMITS
   69 MHz 350.23 +60.09. Measured in these maps, in the same order [Jy/beam]: @FALSE_POINTS@. They are not
   sources. Weaker false structure reaches up to 2 degrees from them.
 - FOR A FLUX, SUM the map within 2 beam widths of the source, minus the median of the ring from 3 to 4.5 beam widths (beam width =
-  square root of the solid angle in psfmap / 1.133). At 36, 46 and 55 MHz five calibrators (3C 48, 196, 286, 295, 380) give 0.96
-  to 1.05 of the Scaife & Heald (2012) models this way.
+  square root of the solid angle in psfmap / 1.133). Mean of five calibrators (3C 48, 196, 286, 295, 380) over their Scaife & Heald
+  (2012) models: 0.96 to 1.05 at 36, 46 and 55 MHz; 0.97 and 0.96 (Robust -0.75), 0.94 and 0.94 (Robust 0) at 78 and 82 MHz, each
+  +-0.02 from the scatter of the five.
 - A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, READS LOW: PKCORR was measured with sources as sharp as the restoring beam,
-  and real ones are blurred in the co-adds. The same calibrators: on average 0.88 to 0.90 of the models at Robust -0.75 and 0.92 to
+  and real ones are blurred in the co-adds. The same calibrators: on average 0.86 to 0.90 of the models at Robust -0.75 and 0.89 to
   0.94 at Robust 0, but 0.76 to 1.03 one by one. 3C 286 (LST 13h) is the lowest, 0.76 to 0.83; its sum gives 0.95 to 1.10.
   The loss depends on the LST hour: column peak_loss of the co-adds' table coadd_numbers_v1_20261229.csv (per hour and band, Robust
   -0.75). It is largest at 13h, then 19h, 21h and 22h.
