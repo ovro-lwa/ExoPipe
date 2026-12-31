@@ -55,6 +55,19 @@ class TilefillRefusal(RuntimeError):
     """A gate or content test of the tile fill refused (HG13; production raised RuntimeError '... - REFUSING')."""
 
 
+def test_flux_scale(src, taper_master, mosaics=None):
+    """The hybrid src must be on the flux scale (card FLUXVER, first word) of the Taper co-add whose beam map and cards go with it, and,
+    when the fill field comes from the configured mosaics, on theirs (mosaics = hybrid_tilefill.MOSAIC_FLUXVER; the mosaics carry no
+    such card). The installed and the corrected co-adds of 2026-12 have the same names, grids and night lists."""
+    a, b = ((str(fits.getheader(p).get('FLUXVER') or '').split() or [''])[0] for p in (src, taper_master))
+    if not a or a != b:
+        raise TilefillRefusal(f'{src} is on the flux scale {a or "(no FLUXVER)"}, its co-add {taper_master} on {b or "(no FLUXVER)"} - REFUSING')
+    if mosaics is not None and a != mosaics:
+        raise TilefillRefusal(f'{src} is on the flux scale {a}, the configured mosaics on {mosaics} (hybrid_tilefill.MOSAIC_FLUXVER): make '
+                              f'the mosaics of these hybrids first (--mosaic-out) - REFUSING')
+    return a
+
+
 def bind():
     """Bind the module's constants from the config (production MF 25-29, 192-199; HMF 41-44). Call before any computation."""
     from exopipe.phase3.config import CFG

@@ -63,6 +63,7 @@ from exopipe.phase3.lib.mosaic import v5  # noqa: E402
 from exopipe.phase3.steps import hybrid as HS  # noqa: E402
 
 LSTS = [f'{h:02d}h' for h in range(24)]
+FLUX = 'fluxcorr-v3-20261229 (a stand-in)'
 TILE = 'Blue_I_deep_Taper_Robust-0.75_shflux_pbcorr_dewarped_aligned_coadd_lsrecon_lsfill_LST{lst}_20250809-20251029_N008.fits'
 
 
@@ -197,13 +198,23 @@ def test_select_units():
 
 # ---- 3. the stage -----------------------------------------------------------------------------------------------------------------
 
-def _tree(d, n=24, filled=()):
-    """24 unfilled Blue R075 tiles under d/Q with their weighting maps under d/M; a stand-in tilefill_source naming them."""
+def _coadd(m, lst):
+    """The Taper co-add of Blue R075 and its beam-corrected sibling under m, by their names (no reconstruction tokens)."""
+    for pb in ('', '_pbcorr'):
+        t = TILE.format(lst=lst).replace('_lsrecon_lsfill', '').replace('_pbcorr', pb)
+        _img(os.path.join(m, lst, 'Blue', t), PRODNAME=t, FLUXVER=FLUX)
+
+
+def _tree(d, n=24, filled=(), scales=None):
+    """24 unfilled Blue R075 tiles under d/Q; their weighting maps and Taper co-adds under d/M; a stand-in tilefill_source naming them.
+    scales: {LST: the tile's FLUXVER, when it is not its co-add's}."""
     q, m = os.path.join(d, 'Q'), os.path.join(d, 'M')
     tiles = {}
     for lst in LSTS[:n]:
-        p = _img(os.path.join(q, TILE.format(lst=lst)), BMAJ=0.1, BMIN=0.09, **({'TPFILL': True} if lst in filled else {}))
+        p = _img(os.path.join(q, TILE.format(lst=lst)), BMAJ=0.1, BMIN=0.09, FLUXVER=(scales or {}).get(lst, FLUX),
+                 **({'TPFILL': True} if lst in filled else {}))
         tiles[lst] = (p, _md5f(p))
+        _coadd(m, lst)
         _img(os.path.join(m, lst, 'Blue', 'PB_deep_R075_Blue.fits'))
     return tiles
 
@@ -276,6 +287,14 @@ def test_resolve_tiles():
         with _stage_env(os.path.dirname(os.path.dirname(tiles['00h'][0])), tiles, [], refuse=('12h',)):
             t, probs = v5.resolve_tiles('Blue', 'R075', None)
             assert len(probs) == 2 and any('filled master' in p for p in probs) and any('refused by the source' in p for p in probs), probs
+        shutil.rmtree(os.path.dirname(os.path.dirname(tiles['00h'][0])), ignore_errors=True)
+        tiles = _tree(_tmp('stage4_'), scales={'08h': 'fluxcorr-v2-20261001', '15h': ''})   # a tile of the installed co-adds; no card
+        with _stage_env(os.path.dirname(os.path.dirname(tiles['00h'][0])), tiles, []):
+            for plan_only in (False, True):
+                t, probs = v5.resolve_tiles('Blue', 'R075', None, plan_only=plan_only)
+                assert len(t) == 22 and [p[:3] for p in probs] == ['08h', '15h'], probs
+                assert 'on the flux scale fluxcorr-v2-20261001, its co-add' in probs[0] and '(no FLUXVER)' in probs[1], probs
+                assert {x['fluxver'] for x in t} == {FLUX.split()[0]}
         shutil.rmtree(os.path.dirname(os.path.dirname(tiles['00h'][0])), ignore_errors=True)
         tiles = _tree(_tmp('stage3_'), n=23)
         with _stage_env(os.path.dirname(os.path.dirname(tiles['00h'][0])), tiles, []):
@@ -1241,8 +1260,9 @@ def _chain(d):
     rng = np.random.default_rng(5)
     tiles = {}
     for i, lst in enumerate(LSTS):
-        p = _img(os.path.join(d, 'Q', TILE.format(lst=lst)), rng.normal(0, 1, (12, 12)).astype(np.float32), **_time_cards(i))
+        p = _img(os.path.join(d, 'Q', TILE.format(lst=lst)), rng.normal(0, 1, (12, 12)).astype(np.float32), FLUXVER=FLUX, **_time_cards(i))
         tiles[lst] = (p, _md5f(p))
+        _coadd(os.path.join(d, 'M'), lst)
         _img(os.path.join(d, 'M', lst, 'Blue', 'PB_deep_R075_Blue.fits'), np.full((12, 12), 0.5, np.float32))
     out = os.path.join(d, 'out')
     assert _stage(d, out, tiles).status == 'done'

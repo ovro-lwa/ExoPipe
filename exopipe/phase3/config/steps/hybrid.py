@@ -386,6 +386,9 @@ class hybrid_tilefill(_Section):
     #   HMF 32-33, job_inc: the band field is made from the archived filled Jy/sr mosaic and its unfilled twin (the same relative
     #   path in the first of these runs that holds it: the 11-13 lost-sky twins of Green and Full, then the 11-11 quarantine).
     #   Until the mosaic v5 stages are ported (PR-7) these are the field's only source
+    MOSAIC_FLUXVER = 'fluxcorr-v2-20261001'
+    #   the flux scale (card FLUXVER, first word) of the co-adds FILLED_MOSAIC_RUN and UNFILLED_MOSAIC_RUNS were made from (the mosaics
+    #   carry no such card): tilefill refuses a hybrid on another scale. Change it together with those runs
     UNFILLED_INPUTS = {
         'HQ11': ('/lustre/gh/main/exopipe_ops/hybrid_inputs_20261118/HQ11.manifest.csv',
                  '803069da80f7a120c6c26d5bb6cd2d86f10efbd0777417eee1234b1166971edd'),
@@ -408,5 +411,5 @@ class hybrid_tilefill(_Section):
              'TPCAVEAT_UNITS': 'DONE-20261111-HYBRID-MASTERS-ZERO-SPACING-FILL-INSTALLED',
              'TPCAVEAT_TEXT': 'DONE-20261111-HYBRID-MASTERS-ZERO-SPACING-FILL-INSTALLED',
              'UNFILLED_INPUTS': 'R-GREGG-20261118-HYBRID-Q1-Q3-GO-WITH-RECOMMENDATIONS'}
-    PROTECTED_KEYS = ('TPCAVEAT_UNITS', 'TPCAVEAT_TEXT', 'UNFILLED_INPUTS', 'FILLED_MOSAIC_RUN', 'UNFILLED_MOSAIC_RUNS', 'LFSS_MHZ',
+    PROTECTED_KEYS = ('TPCAVEAT_UNITS', 'TPCAVEAT_TEXT', 'UNFILLED_INPUTS', 'FILLED_MOSAIC_RUN', 'UNFILLED_MOSAIC_RUNS', 'MOSAIC_FLUXVER', 'LFSS_MHZ',
                       'LMAX', 'APOD_DEG', 'L_LO', 'L_HI')

@@ -1222,6 +1222,7 @@ def tilefill_unit(u, lst, scope, w, out_root, mode='work', mosaic_out=None):
         s = tilefill_source(out_root, lst, scope, w, rows, mode)
         REC.bind()
         taper = REC.installed_master(lst, scope, w, taper=True)[0]
+        TF.test_flux_scale(s['src']['plain'][0], taper, None if mosaic_out else T.MOSAIC_FLUXVER)
     except expected as e:
         u.refuse(f'{e}' if isinstance(e, (TF.TilefillRefusal, REC.ReconRefusal)) else f'{type(e).__name__}: {e} - REFUSED')
     for p in s['reads'] + [taper]:
