@@ -260,6 +260,7 @@ class Cell:
 
 def test_flux_number_limits():
     from unittest import mock
+    REC.bind()
     lo, hi = HS.FLUX_LIMITS
     for n, m, ok in ((200, 1.0, True), (REC.COMPACT_N_MIN, 1.0, True), (REC.COMPACT_N_MIN - 1, 1.0, False), (200, 0.99 * lo, False), (200, 1.01 * hi, False),
                      (200, float('nan'), False)):
