@@ -16,7 +16,7 @@ The hybrid takes nothing above HYB_U_OUT from a reconstruction, so all that it t
 reconstruction itself keep the depth of the whole stack. The restored point components (for the split beam correction) stay the old ones.
 The hourly images are not dewarped: a shift of some arcminutes does not matter at scales of a degree and more.
 
-REFUSED: a night that data_decisions.csv excludes for the subband or that is not among the nights of the co-add's stack; a flux number outside
+REFUSED: a night that data_decisions.csv excludes for the subband or that is not among the nights of the co-add; a flux number outside
 FLUX_LIMITS or from fewer than hybrid_recon.COMPACT_N_MIN sources; an image on another grid; a large-scale sky that agrees worse with the LWA1 survey
 (not the map the hourly imager starts from) than the old one, or below MIN_CORR; and all that recon.py's tests refuse.
 
@@ -38,6 +38,7 @@ from exopipe.phase3.core.products import parse_name
 from exopipe.phase3.lib.hybrid import recon as REC
 from exopipe.phase3.lib.hybrid.common import HOUR_GEN as GEN, VARIANT, diag_header, inputs_dir, lowpass, rd
 from exopipe.phase3.lib.install.steps_common import md5
+from exopipe.phase3.lib.masters import coadd as CFP
 
 FLUX_LIMITS = (0.6, 1.4)
 MIN_CORR = 0.95                                   # with the LWA1 survey x beam: SMOOTH_DEG, elevation above ELEVATION_DEG
@@ -84,7 +85,7 @@ def hours_of(images, lst, band, v, mh, nights):
     for d in sorted(glob.glob(f'{images}/{lst}_*_{b}')):
         date = os.path.basename(d).split('_')[1]
         if date not in nights:
-            raise Refused(f'{d}: {date} is not a night of the co-add\'s stack - REFUSING')
+            raise Refused(f'{d}: {date} is not a night of the co-add - REFUSING')
         if exclusions.for_tier('deep').excluded_constituents(lst, band, [date]):
             raise Refused(f'{d}: {date} is excluded for {lst} {band} (data_decisions.csv) - REFUSING')
         rob = VARIANT[v][1]
@@ -118,7 +119,10 @@ def reconstruction(old, images, out, lst, band, v):
     n, cd = master.shape[0], abs(float(mh['CDELT1']))
     r, beam = distance(mh, n), REC.beam_image(mh, (n, n))
     conv = lambda m: REC.conv_kernel(m, beam, n // 2, n // 2)
-    used = hours_of(images, lst, band, v, mh, nights)
+    # the night belongs to the co-add when it is in this weighting's untapered stack or among the Master's constituents: at LST 18h 78 MHz
+    # five of the Master's 16 nights have no untapered Robust 0 dirty image
+    master_nights = set(CFP._constituent_dates(fits.getheader(REC.installed_master(lst, band, v, True)[0])))
+    used = hours_of(images, lst, band, v, mh, nights | master_nights)
     M, R, hours = np.zeros((n, n)), np.zeros((n, n)), []
     for date, d, h, a, paths in used:
         f = flux_number(master, conv(a['model']) + a['residual'], mh, lst, band)
@@ -198,8 +202,24 @@ def cell(old, images, out, name):
     return f'{name} ' + ' | '.join(said)
 
 
+def link(old, out, name):
+    """A cell the hourly images do not reach, taken over from the old run: a folder of links, so a later stage's output replaces the link
+    and never the old run's file."""
+    src, here = os.path.realpath(f'{old}/{name}'), f'{out}/{name}'
+    if os.path.lexists(here) or os.path.realpath(out) == os.path.realpath(old):
+        raise Refused(f'{here} exists, or the output run is the old run - REFUSING')
+    os.makedirs(here)
+    for p in sorted(os.listdir(src)):
+        os.symlink(os.path.realpath(f'{src}/{p}'), f'{here}/{p}')
+    return f'{name} linked: {len(os.listdir(here))} entries'
+
+
 def main(argv=None):
-    a = sys.argv[1:] if argv is None else argv
+    a = sys.argv[1:] if argv is None else list(argv)
+    if a[:1] == ['--link']:                       # --link <old run> <output run> <cell> ...
+        for name in a[3:]:
+            print(link(a[1], a[2], name), flush=True)
+        return 0
     if len(a) < 4:
         sys.exit(__doc__)
     bad = 0
