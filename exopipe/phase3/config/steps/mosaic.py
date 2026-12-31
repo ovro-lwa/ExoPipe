@@ -34,7 +34,10 @@ class mosaic(_Section):
     2026-09-26 'Case A'). Selection, inputs, refusals, lanes. Stage tunables: mosaic_coadd, mosaic_render, mosaic_qa,
     mosaic_conform. Intermittent (DESIGN 12.2): never part of the per-hour chain."""
     # --- inputs ------------------------------------------------------------------------------------------------------
-    INPUT_COADD_RUN = '/lustre/gh/main/phase3/coadd_hour_numbers_v1-20261229/by_name'
+    INPUT_COADD_RUN = '/lustre/gh/main/phase3/vclean_hour_numbers_20261231/by_name'
+    #   the co-adds with an hour number (coadd_hour_numbers_v1-20261229) under their archive names, every entry a link straight to the file.
+    #   For 13 cells the cleaned Stokes V pair is the one made again with Jupiter out of the leakage templates (2026-12-31); it lies in
+    #   vclean_hour_numbers_20261231, checksums in its sha256_20261231.txt. Only the mosaics read this tree; test: vclean_tree_check.py there
     #   path; the master generation every tile is read from (PROTECTED: pinned input; the in-place stage script hard-codes
     #   the same ROOT, STG:23). Gregg 2026-09-26 'The correct Masters are on Lustre' (CASE-A-...); masters beside mosaics
     #   (R-MASTERS-BESIDE-MOSAICS).
