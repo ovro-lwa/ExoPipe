@@ -234,7 +234,7 @@ def _fake_source(tiles, calls, refuse=()):
 
 def _stage_env(d, tiles, calls, refuse=()):
     return _patched((HS, 'tilefill_source', _fake_source(tiles, calls, refuse)), (HS, '_manifest_rows', lambda T: {}),
-                    (CFG.hybrid, 'ARCHIVE_MASTERS', os.path.join(d, 'M')))
+                    (CFG.hybrid, 'ARCHIVE_MASTERS', os.path.join(d, 'M')), (CFG.mosaic_v5, 'HYBRID_RUNS', (d,)))
 
 
 def test_resolve_tiles():
@@ -251,6 +251,15 @@ def test_resolve_tiles():
             assert not probs and len(t) == 24, probs
             assert {x['lst'] for x in t if x['source'] == 'work'} == {'03h', '17h'} and all(c[2] and c[3] is False for c in calls)
             assert t[0]['pb'] == os.path.join(d, 'M', '00h', 'Blue', 'PB_deep_R075_Blue.fits') and t[0]['pb_md5'] and t[0]['BMAJ'] == 0.1
+            assert {x['lst']: x['run'] for x in t if x['run']} == {'03h': os.path.realpath(d), '17h': os.path.realpath(d)}
+            from exopipe.phase3.lib.mosaic import conform_v5 as CF
+            a = os.path.basename(CFG.hybrid.ARCHIVE_HYBRID)
+            rest = ' '.join(x for x in LSTS if x not in ('03h', '17h'))
+            assert sorted(CF.hybrid_runs(t).split('; ')) == sorted([f'{a}: {rest}', f'{os.path.basename(d)}: 03h 17h'])
+            assert CF.hybrid_runs([dict(lst='00h', run='')]) is None                                  # all pinned: no card
+            with _patched((CFG.mosaic_v5, 'HYBRID_RUNS', ())):                                        # a run nobody named
+                t2, probs = v5.resolve_tiles('Blue', 'R075', ho)
+            assert len(t2) == 22 and len(probs) == 2 and all('mosaic_v5.HYBRID_RUNS' in p for p in probs), probs
             rd = os.path.join(ho, '_records', 'hybrid')                  # the work run refused 09h, has 10h running
             os.makedirs(rd)
             for name, st in (('wideband.09h_Blue_R075', 'refused'), ('hybrid.10h_Blue_R075', 'running'),

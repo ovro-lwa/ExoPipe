@@ -224,11 +224,15 @@ def resolve_tiles(scope, w, hybrid_out, plan_only=False):
             probs.append(f'{lst} ({mode}): {type(e).__name__}: {e}')
             continue
         path, prodname, want = s['src']['pbcorr']
+        run = os.path.dirname(os.path.dirname(os.path.realpath(path))) if mode == 'work' else ''        # <run>/<LST>_<scope>/<file>
+        if run and run not in [os.path.realpath(x) for x in (hybrid_out, *C.mosaic_v5.HYBRID_RUNS)]:
+            probs.append(f'{lst}: {path} is of the hybrid run {run}, neither --hybrid-out nor named in mosaic_v5.HYBRID_RUNS')
+            continue
         folder = os.path.join(C.hybrid.ARCHIVE_MASTERS, lst, scope)
         pb = os.path.join(folder, deep_pb_name(scope, w))
         loss = os.path.join(folder, peak_pb_name(scope, w)) if empirical_cell(folder, scope) else None
         row = dict(lst=lst, source=mode, path=path, prodname=prodname, md5=want, pb=pb, nights=s['nights'],
-                   nights_from=s['nights_from'], kind='hybrid', caveat=caveat, pb_loss=loss)
+                   nights_from=s['nights_from'], kind='hybrid', caveat=caveat, pb_loss=loss, run=run)
         if not os.path.exists(pb):
             probs.append(f'{lst}: the weighting map {pb} is missing')
             continue
