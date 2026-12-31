@@ -28,7 +28,7 @@ LIMITS
 - The large scales of the untapered images are wrong, most of all at 46 to 82 MHz, and are NOT corrected here. Two causes. (a)
   CLEAN with one point spread function does not restore them: at LST 18h, 78 MHz, the archived image of one night differs from the
   LWA1 survey by 41% of the mean sky (rms at a resolution of 3 degrees), and by 11% when the same data are imaged with the imager
-  of v2. (b) Antenna pairs closer than 7 m carry a false signal. v2 leaves them out at 46 to 82 MHz; the nights of these co-adds
+  of v2. (b) Baselines shorter than 7 m carry a false signal. v2 leaves them out at 46 to 82 MHz; the nights of these co-adds
   contain them. In images of LST 04h made with the imager of v2 they made the sky overhead 25 to 46% too faint at 59 and 64 MHz;
   in these co-adds the effect has not been measured. For large scales use the hybrids (newest Coadd/Run_NOTAPER_HYBRID_*; its
   README says which hours are repaired) or the mosaics.
