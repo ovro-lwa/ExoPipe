@@ -38,7 +38,8 @@ the repaired cells the scales below 60 wavelengths (fading out at 120) come from
 made by the imager of v2 from the calibrated visibilities, without baselines shorter than 7 m, times one flux number per night
 (card LSHSCL). Within 0.5 degrees of a source above 20 Jy/beam these scales are not
 put in: the co-add's reconstruction is kept, after its false peaks were taken out, which also changes the remains of subtracted
-sources (Cassiopeia A, Cygnus A). Largest change of a filled hybrid at the six strongest sources: @SIX@. False compact peaks were
+sources (Cassiopeia A, Cygnus A). Largest change of a filled hybrid at the six strongest sources:
+@SIX@. The largest is at Cassiopeia A, 08h 64 MHz, elevation 12.6 degrees, Robust -0.75: 35.3 Jy, older run 25.8, co-add 25.4. False compact peaks were
 removed in all 24 LST hours: the components that made them were taken out of the sky model and the place was CLEANed again (card
 LSPAIRS = places). Working run and the content tests of every unit: /lustre/gh/main/phase3/lsrecon/Run_20261231e_hour_images
 (<cell>/<v>_lsrecon.json, <v>_hybrid.json). Code: ovro-lwa/ExoPipe, branch v2,
