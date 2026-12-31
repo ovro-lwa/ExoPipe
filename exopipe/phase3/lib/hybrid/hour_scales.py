@@ -9,9 +9,12 @@ R-GREGG-20261231-REPAIR-HYBRIDS-55-82-MHZ-18H-06H-13H-YES-AND-MOSAICS-WAIT-MAKER
 
 WHAT. With s = the co-add's flux scale / the night's, M and R = the untapered hourly image's sky model and residual (mean over the nights
 given, each times its s), and B = 1 below hybrid.HYB_U_OUT wavelengths, a cosine to 0 at twice that:
-    model    = old model + B (x) (M - old model)
-    residual = old residual + B (x) (R - old residual)
+    model    = old model + B (x) P(M - old model)
+    residual = old residual + B (x) P(R - old residual)
     image    = residual + model (x) the Master's beam.
+P replaces a difference within SOURCE_RADIUS_DEG of a compact source above SOURCE_JY (in either image) by its median in the ring around: the
+flux of a source stays the co-add's on every baseline. Without P a source whose flux differs between the two (Taurus A and Virgo A are
+partly subtracted in some nights of the co-adds) leaves a blob of 1-2 degrees, up to 3.8 Jy/beam at LST 08h 59 MHz.
 The hybrid takes nothing above HYB_U_OUT from a reconstruction, so all that it takes is now the hourly images'; the smaller scales of the
 reconstruction itself keep the depth of the whole stack. The restored point components (for the split beam correction) stay the old ones.
 The hourly images are not dewarped: a shift of some arcminutes does not matter at scales of a degree and more.
@@ -47,6 +50,7 @@ MAX_LEFT = 0.15                                   # rms(image - LWA1 survey x be
 #   18h: 0.20 and more), measured 2026-12-31. Not a limit on the correlation: where the sky has little contrast (LST 09h-12h) the survey and the
 #   m-mode map themselves correlate at only 0.90-0.95
 SMOOTH_DEG, ELEVATION_DEG = 3.0, 25.0
+SOURCE_JY, SOURCE_RADIUS_DEG, RING_DEG = 20.0, 0.5, 0.9   # a source of 20 Jy that is 30% off leaves less than 0.1 Jy/beam at scales below HYB_U_OUT
 GRID = ('NAXIS1', 'NAXIS2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2')
 STACK_FILES = ('{v}_dirty_stack.fits', '{v}_dirty_halfA.fits', '{v}_dirty_halfB.fits', '{v}_psf_stack.fits', '{v}_stack.json')
 Refused = REC.ReconRefusal
@@ -107,6 +111,41 @@ def hours_of(images, lst, band, v, mh, nights):
     return out
 
 
+def bright_sources(images, blank, cd):
+    """[(y, x)] of the peaks above SOURCE_JY of the images (each less its large scales), brightest first, none within SOURCE_RADIUS_DEG of a
+    brighter one."""
+    a = np.max([np.nan_to_num(i) - lowpass(i, cd, scale=2.0) for i in images], axis=0)
+    a[blank] = 0
+    y, x = np.nonzero(a > SOURCE_JY)
+    order = np.argsort(-a[y, x], kind='stable')
+    y, x, out = y[order], x[order], []
+    while y.size:
+        out.append((int(y[0]), int(x[0])))
+        far = np.hypot(y - y[0], x - x[0]) * cd > SOURCE_RADIUS_DEG
+        y, x = y[far], x[far]
+    return out
+
+
+def without_sources(d, sources, cd):
+    """d with the pixels within SOURCE_RADIUS_DEG of every source replaced by the median of d in the ring out to RING_DEG (outside the
+    patches of all sources)."""
+    d = np.nan_to_num(d)
+    n = int(np.ceil(RING_DEG / cd))
+    patch = np.zeros(d.shape, bool)
+    cut = lambda y, x: (slice(max(y - n, 0), y + n + 1), slice(max(x - n, 0), x + n + 1))
+    dist = lambda s, y, x: np.hypot(np.arange(s[0].start, min(s[0].stop, d.shape[0]))[:, None] - y, np.arange(s[1].start, min(s[1].stop, d.shape[1])) - x) * cd
+    for y, x in sources:
+        s = cut(y, x)
+        patch[s] |= dist(s, y, x) <= SOURCE_RADIUS_DEG
+    out = d.copy()
+    for y, x in sources:
+        s = cut(y, x)
+        r = dist(s, y, x)
+        ring = (r > SOURCE_RADIUS_DEG) & (r <= RING_DEG) & ~patch[s]
+        out[s][r <= SOURCE_RADIUS_DEG] = np.median(d[s][ring]) if ring.any() else 0.0
+    return out
+
+
 def reconstruction(old, images, out, lst, band, v):
     """The files of stage recon of one unit in out/<cell>, from the old run's and the hourly images; returns the record."""
     REC.bind()
@@ -138,10 +177,11 @@ def reconstruction(old, images, out, lst, band, v):
                           measurement_set=hour['ms'], prior_scale=hour['prior_fit']['scale'], prior_constant_K=hour['prior_fit']['constant_K'], files={k: dict(path=p, md5=md5(p)) for k, p in paths.items()}))
     keep = {k: rd(f'{src}/{v}_lsrecon_{k}.fits') for k in ('model', 'final_residual', 'clean_residual', 'compact_restored')}
     A0 = rd(base['product']['path'])
-    wide = lambda new, was: np.nan_to_num(was) + lowpass(np.nan_to_num(new) - np.nan_to_num(was), cd, scale=2.0)
+    blank = ~np.isfinite(A0)
+    sources = bright_sources([A0, conv(M) + R], blank, cd)
+    wide = lambda new, was: np.nan_to_num(was) + lowpass(without_sources(np.nan_to_num(new) - np.nan_to_num(was), sources, cd), cd, scale=2.0)
     model, resid = wide(M, keep['model']), wide(R, keep['final_residual'])
     new = resid + conv(model)
-    blank = ~np.isfinite(A0)
     new[blank] = np.nan
     resid[blank] = np.nan
     prior, sky, horizon, prec = REC.diffuse_prior(band, ind)
@@ -160,6 +200,7 @@ def reconstruction(old, images, out, lst, band, v):
     if base['product']['md5'] != md5(base['product']['path']):
         raise Refused(f'{base["product"]["path"]} changed since its record - REFUSING')
     rec['baseline_limit'] = list(baseline_limit.of(used[0][2]))
+    rec['sources_kept'] = dict(n=len(sources), above_jy_beam=SOURCE_JY, radius_deg=SOURCE_RADIUS_DEG, ring_deg=RING_DEG)
     for k, a, what in (('model', model, 'sky model, large scales from hourly images, Jy/pixel'), ('clean_residual', keep['clean_residual'], 'image-domain CLEAN residual of the old reconstruction, Jy/beam'),
                        ('compact_restored', keep['compact_restored'], 'restored point (scale-0) CLEAN components, Jy/beam'),
                        ('final_residual', resid, 'residual, large scales from hourly images, Jy/beam')):

@@ -7,6 +7,7 @@ T1 the filter: all that the hybrid takes (below HYB_U_OUT wavelengths) passes un
 T2 the hybrid of (old + B (x) (hour - old)) takes the hour's large scales only.
 T3 the agreement test sees a large-scale error that keeps the mean levels, and the refusal: worse than the old one, or below the limit.
 T4 the cards: generation and nights of a subband and of a band stack with members of both generations; products of the old route unchanged.
+T6 a source with another flux in the hourly image keeps the co-add's flux at large scales, and the sky around it still takes the hour's.
 T5 a refused Taper residual stack stays a recorded refusal in the output run (18h 82 MHz Robust -0.75, 2026-12-31), for its own paths only.
 """
 import json
@@ -50,6 +51,22 @@ def test_takes_the_hours_large_scales():
     assert np.abs(lowpass(old, CD) - lowpass(hour, CD))[c, c].max() > 1
     small = new - lowpass(new, CD, scale=2.0)
     assert np.abs(small - (old - lowpass(old, CD, scale=2.0)))[c, c].max() < 0.1
+
+
+def test_sources_keep_the_flux_of_the_coadd():
+    cd = 0.1                                                                     # degrees; 25.6 degrees across
+    y, x = np.indices((N, N))
+    r = np.hypot(x - N / 2, y - N / 2) * np.radians(cd)
+    sky = np.cos(2 * np.pi * 5 * (x - N / 2) * np.radians(cd)) * np.exp(-0.5 * (r / 0.1) ** 2)       # a period of 11 degrees
+    source = lambda y0, x0: 1.0 * ((y == y0) & (x == x0))
+    old = 100 * source(120, 140) + sky
+    hour = 160 * source(120, 140) + 90 * source(100, 90) + 3 * sky               # brighter; and one that the co-add's nights have subtracted
+    found = HS.bright_sources([old, hour], r >= 0.2, cd)
+    assert found == [(120, 140), (100, 90)]
+    want = lowpass(2 * sky, cd, scale=2.0)
+    error = lowpass(HS.without_sources(hour - old, found, cd), cd, scale=2.0) - want
+    without = lowpass(hour - old, cd, scale=2.0) - want
+    assert np.abs(error).max() < 0.3 and np.abs(without).max() > 6
 
 
 def test_agreement_and_refusal():
