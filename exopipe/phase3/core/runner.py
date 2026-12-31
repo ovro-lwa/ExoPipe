@@ -1005,17 +1005,38 @@ def step_names(j):
     return [(a[0] if a else '') for a in j.get('chain_steps') or []]
 
 
+def unknown_settings(j, code_root):
+    """The keys a recorded step of job ``j`` overrides (--set KEY=VALUE, --ruling-for KEY=ID) and the config of the code in ``code_root``
+    does not have, sorted. A step with such a key ends in an error whenever it runs (2026-12-31: two hours, search_sublst.SIZE_RULE)."""
+    argvs = list(j.get('chain_steps') or [j.get('step_argv') or []]) + list(j.get('chain_finally') or []) + [j.get('forward_argv') or []]
+    keys = {v.split('=', 1)[0] for a in argvs for o, v in zip(a, a[1:]) if o in ('--set', '--ruling-for')}
+    if not keys:
+        return []
+    code = ('import json, sys\nfrom exopipe.phase3 import config as C\nout = []\nfor k in sys.argv[1:]:\n    sec, key, _ = C._parse_key(k)\n'
+            '    if not hasattr(getattr(C.CFG, sec, None), key):\n        out.append(k)\nprint(json.dumps(out))')
+    r = subprocess.run([j.get('python') or sys.executable, '-c', code] + sorted(keys), cwd=code_root, env=_child_env(j, code_root),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=300)
+    if r.returncode != 0:
+        raise SystemExit(f'refused: the config of {code_root} cannot be read: {r.stderr.strip()[-300:]}')
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
 def repin_code(job, commit):
     """Pin job ``job``'s step code to ``commit`` (`run retry --code`, `drive retry --code`): from now on every step of the
     job (each item's next attempt, re-queued or not yet claimed) runs from a read-only worktree of it (ensure_code_worktree;
     one attempt never mixes code: _run_item takes the code root once per attempt). The earlier pin is kept in job.json 'code_previous' (commit,
     root, until), and each step entry names the commit it ran (entry 'code_commit'). For an item that ended not-allowed:
-    the allowance that lets its steps write production is code, so its retry needs the commit that entered it. Returns
-    (sha, path, changed)."""
+    the allowance that lets its steps write production is code, so its retry needs the commit that entered it. A commit
+    without a setting that a recorded step overrides is refused (unknown_settings), the job unchanged. Returns (sha, path,
+    changed)."""
     j = load_job(job)
     sha, path, _ = ensure_code_worktree(commit, python=j.get('python'))
     if j.get('code_commit') == sha and j.get('code_root') == path:
         return sha, path, False
+    bad = unknown_settings(j, path)
+    if bad:
+        raise SystemExit(f'refused: commit {sha[:12]} has no setting {", ".join(bad)}, which a recorded step of {job} overrides: '
+                         f'submit the item as a new job')
     j.setdefault('code_previous', []).append({'code_commit': j.get('code_commit'), 'code_root': j.get('code_root'),
                                               'until': _now()})
     j.update(code_commit=sha, code_root=path, code_repo=j.get('code_repo') or code_repo())
@@ -1306,8 +1327,13 @@ def drain(job, host):
 def retry(job, which=('failed',), start=True, code=None):
     """Re-queue items whose status is in ``which`` (e.g. failed, refused) and start a supervisor again. A chain item
     keeps its per-step record and runs the steps ``rerun_steps`` names. ``code`` (`run retry --code COMMIT`): the job's
-    steps run from that commit from now on (``repin_code``), when at least one item is re-queued."""
+    steps run from that commit from now on (``repin_code``), when at least one item is re-queued. Refused, nothing changed,
+    when the folder the job was submitted from is gone (its supervisor and workers start there)."""
     todo = [it for it in items(job) if item_state(job, it).get('status') in which]
+    pkg = load_job(job)['pkg_root']
+    if todo and not os.path.isdir(os.path.join(pkg, 'exopipe', 'phase3')):
+        raise SystemExit(f'refused: {pkg}, the folder {job} was submitted from, no longer holds exopipe/phase3: make it again '
+                         f'(git worktree add) or submit the items as a new job')
     if todo and code:
         repin_code(job, code)
     n = 0
