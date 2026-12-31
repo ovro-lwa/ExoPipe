@@ -933,6 +933,31 @@ def test_prep_reads_the_frozen_catalog_and_its_tie():
                             assert not os.path.lexists(P) and len(seen) == 2 and done == {}, (os.listdir(out), seen)
                     assert run.units[-1].meta['staging_space']['free_bytes'] == room, run.units[-1].meta
             assert done == {'19h:prep': 'done'} and len(seen) == 3 and os.path.isdir(P), (done, seen)
+            # a tie table of another build of the hour (2026-12-31: nine hours searched again for the 10-minute switch kept
+            # November's, whose identifiers name other detections) refuses before the earlier page run is removed and before
+            # the script runs; the build's own table passes; none at all is allowed (an annotation)
+            tie = os.path.join(root, 'catalog_B', '_side', 'compare_19h', 'new_B', 'tie', 'tie_members.csv')
+            os.makedirs(os.path.dirname(tie))
+            with open(os.path.join(root, 'catalog_B', 'selected_all.csv'), 'w') as f:
+                f.write('cand_id,stokes,band,snr\nc1,I,46MHz,7.50\nc2,V,46MHz,8.00\n')
+            open(os.path.join(P, 'kept'), 'w').close()
+            for rows, want in (('c1,I,46MHz,7.10\n', '1 whose stokes/band/snr differ'),
+                               ('c1,I,46MHz,7.50\nc9,I,46MHz,7.70\n', '1 not in its selection')):
+                with open(tie, 'w') as f:
+                    f.write('cand_id,stokes,band,snr\n' + rows)
+                run, done = _Run(out), {}
+                try:
+                    TS.stage_prep(c, run, done, '19h')
+                    raise AssertionError(f'a tie table of another build was taken: {rows!r}')
+                except Refusal as e:
+                    assert str(e).startswith('pages of 19h: ') and want in str(e) and 'reftie' in str(e), e
+                assert os.path.exists(os.path.join(P, 'kept')) and len(seen) == 3 and done == {}, (os.listdir(P), done)
+            with open(tie, 'w') as f:
+                f.write('cand_id,stokes,band,snr\nc2,V,46MHz,8.00\n')
+            run, done = _Run(out), {}
+            TS.stage_prep(c, run, done, '19h')
+            assert done == {'19h:prep': 'done'} and len(seen) == 4 and not os.path.exists(os.path.join(P, 'kept')), done
+            assert seen.pop()[2] == seen[0][2] and copies.pop()[1] == TS.PREP_WRAPPER
         (script, a, env) = seen[0]
         assert [x[1:] for x in seen[1:]] == [seen[0][1:]] * 2, seen
         pinned = open(TS.PREP_WRAPPER, 'rb').read()
