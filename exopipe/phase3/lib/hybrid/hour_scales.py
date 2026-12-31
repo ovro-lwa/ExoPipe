@@ -230,6 +230,7 @@ def reconstruction(old, images, out, lst, band, v):
     th = fits.getheader(REC.installed_master(lst, band, v, True)[0])
     rec['test_blobs'] = test_blobs(A0, new, sources, mh, r, th['BMAJ'] * th['BMIN'] / (mh['BMAJ'] * mh['BMIN']), f'{lst} {band} {v}')
     rec['pairs'], rec['test_absent_peaks'] = regions, PR.test_absent_peaks(new, master, mh, f'{lst} {band} {v}')
+    rec['test_source_flux'] = PR.judged_flux(PR.source_fluxes(new, rd(base['product']['path']), master, mh, regions), f'{lst} {band} {v}')
     rec['test_compact_sources'] = REC.test_compact_sources(new, master, mh, lst, band)
     rec['test_large_scale_level'] = REC.test_large_scale_level(model, target, sky, mh, band)
     rec['baseline_limit'] = list(baseline_limit.of(used[0][2]))

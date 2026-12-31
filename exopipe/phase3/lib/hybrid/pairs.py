@@ -40,11 +40,14 @@ import numpy as np
 from astropy.io import fits
 
 from exopipe.phase3.lib.hybrid.common import diag_header, inputs_dir, lowpass, rd
+from exopipe.phase3.lib.search import size_rule
 
 BOX, PAIR_JY, GROW, SCALE, ELEVATION_DEG = 7, 2.0, 4, 25, 10.5
 NEAR_BEAMS, FAR_DEG = 4.0, 4.0
 UNSEEN, EXCESS = (5.0, 0.5, 0.03, 0.0), (60.0, 1.0, 0.15, 0.05)       # x noise, x co-add within 3 pixels, within NEAR_BEAMS, within FAR_DEG
 MAX_EXCESS = 1.5
+FLUX_BOX_DEG, FLUX_RING_DEG, FLUX_SCALE, MAX_FLUX = 0.25, (0.5, 0.8), (10.0, 0.3), 1.0   # scale: x noise of the box, x the co-add's largest value in it
+STRONG = size_rule.ATEAM + ((69.268, 29.671),)              # Cas A, Cyg A, Tau A, Vir A, Her A, Hydra A and 3C 123
 GAIN, STOP_NOISE, MAX_COMPONENTS = 0.1, 3.0, 50000
 FILES = {'model': 'sky model without components that the PSF does not see, Jy/pixel', 'final_residual': 'dirty stack - model (x) PSF, Jy/beam',
          'clean_residual': 'image-domain CLEAN residual, Jy/beam', 'compact_restored': 'restored point (scale-0) CLEAN components, Jy/beam'}
@@ -161,10 +164,59 @@ def judged_peaks(t, name):
     return dict(t, max_of_limit=MAX_EXCESS, verdict='pass')
 
 
+def box_flux(a, y, x, cd, area):
+    """Flux within FLUX_BOX_DEG (a square) of a pixel less the median of the ring FLUX_RING_DEG around it, Jy; area = the beam's, pixels.
+    None at the edge of the image."""
+    n = int(np.ceil(FLUX_RING_DEG[1] / cd))
+    q, g = a[max(y - n, 0):y + n + 1, max(x - n, 0):x + n + 1], np.indices((2 * n + 1, 2 * n + 1)) - n
+    if q.shape != g.shape[1:]:
+        return None
+    r, b = np.hypot(*g) * cd, np.abs(g).max(0) * cd <= FLUX_BOX_DEG
+    return float(q[b].sum() - np.median(q[(r > FLUX_RING_DEG[0]) & (r < FLUX_RING_DEG[1])]) * b.sum()) / area
+
+
+def source_fluxes(new, old, master, h, regions, n_rows=10):
+    """The flux at every strong source (STRONG, at the co-add's peak within 0.4 deg) and every region made again, above ELEVATION_DEG, in the co-add,
+    the old and the new reconstruction. off = the smaller of |new - old| and |new - co-add|, in units of the largest of FLUX_SCALE."""
+    from astropy.coordinates import SkyCoord
+    from astropy.wcs import WCS
+    N, O, M = (np.nan_to_num(a).astype(float) for a in (new, old, master))
+    cd, w, s, rows = abs(float(h['CDELT1'])), WCS(h).celestial, noise(master), []
+    area = np.pi / 4 / np.log(2) * h['BMAJ'] * h['BMIN'] / cd ** 2
+    k, m = int(0.4 / cd), int(FLUX_BOX_DEG / cd)
+    at = [('region', g['y'], g['x']) for g in regions]
+    for ra, dec in STRONG:
+        x, y = w.world_to_pixel(SkyCoord(ra, dec, unit='deg'))
+        if np.isfinite(x) and min(x, y) > k and max(x, y) < N.shape[0] - k - 1:
+            y, x = int(y) - k, int(x) - k
+            j, i = np.unravel_index(np.argmax(M[y:y + 2 * k + 1, x:x + 2 * k + 1]), (2 * k + 1, 2 * k + 1))
+            at.append(('strong source', y + int(j), x + int(i)))
+    for what, y, x in at:
+        f = [box_flux(a, y, x, cd, area) for a in (M, O, N)]
+        far = np.hypot(np.radians((x + 1 - h['CRPIX1']) * h['CDELT1']), np.radians((y + 1 - h['CRPIX2']) * h['CDELT2']))
+        if None in f or far > np.cos(np.radians(ELEVATION_DEG)) or not M[y, x]:
+            continue
+        peak = float(np.abs(M[y - m:y + m + 1, x - m:x + m + 1]).max())
+        box, c = s * np.sqrt((2 * m + 1) ** 2 / area), w.pixel_to_world(x, y)
+        scale = max(FLUX_SCALE[0] * box, FLUX_SCALE[1] * peak)
+        rows.append(dict(at=what, ra=round(c.ra.deg, 3), dec=round(c.dec.deg, 3), coadd_jy=round(f[0], 2), old_jy=round(f[1], 2), new_jy=round(f[2], 2),
+                         coadd_peak_jy_beam=round(peak, 2), noise_of_the_box_jy=round(box, 2), of_limit=round(min(abs(f[2] - f[1]), abs(f[2] - f[0])) / scale, 3)))
+    rows.sort(key=lambda q: -q['of_limit'])
+    return dict(n=len(rows), rows=rows[:n_rows], limits=dict(noise_of_the_box=FLUX_SCALE[0], coadd_peak_in_the_box=FLUX_SCALE[1], box_deg=FLUX_BOX_DEG, elevation_deg=ELEVATION_DEG))
+
+
+def judged_flux(t, name):
+    """A measurement of source_fluxes under this code's MAX_FLUX."""
+    from exopipe.phase3.lib.hybrid.recon import ReconRefusal
+    if t['rows'] and not t['rows'][0]['of_limit'] <= MAX_FLUX:
+        raise ReconRefusal(f'{name}: flux of neither the co-add nor the old reconstruction, {t["rows"][0]}, limits {t["limits"]} - REFUSING')
+    return dict(t, max_of_limit=MAX_FLUX, verdict='pass')
+
+
 def unjudged(rec):
     """A record that holds the tests of this module or of hour_scales without a pass under this code's limits."""
     from exopipe.phase3.lib.hybrid import hour_scales as HS
-    want = [(rec.get('test_absent_peaks'), 'max_of_limit', MAX_EXCESS)] + ([(rec.get('test_blobs'), 'limit', HS.MAX_BLOB)] if 'hours' in rec else [])
+    want = [(rec.get('test_absent_peaks'), 'max_of_limit', MAX_EXCESS), (rec.get('test_source_flux'), 'max_of_limit', MAX_FLUX)] + ([(rec.get('test_blobs'), 'limit', HS.MAX_BLOB)] if 'hours' in rec else [])
     return ('pairs' in rec or 'hours' in rec) and any(not t or t.get(k) != m or t.get('verdict') != 'pass' for t, k, m in want)
 
 
@@ -181,10 +233,14 @@ def judge(run, name):
         with open(p) as f:
             rec = json.load(f)
         rec['test_absent_peaks'] = judged_peaks(rec['test_absent_peaks'], f'{name} {v}')
+        if 'test_source_flux' not in rec:         # the images are there: measured now
+            f = f'{inputs_dir(f"{run}/{name}")}/I_deep_NoTaper_{v}_{name.split("_")[1]}.fits'
+            rec['test_source_flux'] = source_fluxes(rd(rec['product']['path']), rd(rec['base_reconstruction']['path']), rd(f), fits.getheader(f), rec['pairs'])
+        rec['test_source_flux'] = judged_flux(rec['test_source_flux'], f'{name} {v}')
         if 'hours' in rec:
             rec['test_blobs'] = HS.judged_blobs(rec['test_blobs'], f'{name} {v}')
         REC._dump(rec, p)
-        said.append(f'{v}: absent peak {rec["test_absent_peaks"]["rows"][0]["of_limit"]}' + (f', blob {rec["test_blobs"]["rows"][0]["blob_jy_taper_beam"]}' if 'hours' in rec else ''))
+        said.append(f'{v}: absent peak {rec["test_absent_peaks"]["rows"][0]["of_limit"]}, flux {max([q["of_limit"] for q in rec["test_source_flux"]["rows"]], default=0)}' + (f', blob {rec["test_blobs"]["rows"][0]["blob_jy_taper_beam"]}' if 'hours' in rec else ''))
     return f'{name} pass ' + ' | '.join(said)
 
 
@@ -224,7 +280,8 @@ def reconstruction(old, out, lst, band, v):
         srec = json.load(f)
     rec = {k: x for k, x in base.items() if k not in ('product', 'product_pbcorr')}
     rec.update(pairs=regions, base_reconstruction=dict(path=base['product']['path'], md5=base['product']['md5'], generation=base['generation']),
-               test_absent_peaks=tested, test_compact_sources=REC.test_compact_sources(new, master, mh, lst, band))
+               test_absent_peaks=tested, test_source_flux=judged_flux(source_fluxes(new, rd(base['product']['path']), master, mh, regions), f'{lst} {band} {v}'),
+               test_compact_sources=REC.test_compact_sources(new, master, mh, lst, band))
     for k, what in FILES.items():
         fits.writeto(f'{wd}/{v}_lsrecon_{k}.fits', a[k].astype(np.float32), diag_header(mh, what), overwrite=True)
     rec['product'] = REC.write_master(new, mh, lst, band, v, wd, rec, srec['span'], srec.get('dirty_nights_dropped') or [])
