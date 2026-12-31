@@ -10,7 +10,8 @@ LIMITS
 - Ten false compact points of the tapered co-adds (each from the CLEAN of a single night) lie where the primary beam is above 10%,
   so they are in these maps with up to 0.6% of the weight. RA, Dec [degrees]: Robust -0.75: 41 MHz 301.31 +41.40; 59 MHz 248.81
   +8.01; 64 MHz 81.81 +23.13, 81.76 +24.94, 81.17 +26.87; 69 MHz, Blue and Full 80.14 +24.13; 73 MHz 82.19 +22.94. Robust 0:
-  69 MHz 350.23 +60.09. Measured in these maps, in the same order [Jy/beam]: @FALSE_POINTS@. They are not sources.
+  69 MHz 350.23 +60.09. Measured in these maps, in the same order [Jy/beam]: @FALSE_POINTS@. They are not
+  sources. Weaker false structure reaches up to 2 degrees from them.
 - The largest scales (multipoles below 8, none left at 12: structures larger than about 15 to 22 degrees) are the LWA1 survey's,
   put in here, not a measurement of the OVRO-LWA.
 - In the repaired LST hours structures larger than about 12 degrees follow the m-mode map that the hourly images start from.

@@ -36,7 +36,9 @@ HOW THE LARGE SCALES WERE REPAIRED
 The older reconstruction CLEANed the stacked image with one point spread function, which is wrong over a sky as wide as ours. For
 the repaired cells the scales below 60 wavelengths (fading out at 120) come from an image of one hour of the co-add's own nights,
 made by the imager of v2 from the calibrated visibilities, without baselines shorter than 7 m, times one flux number per night
-(card LSHSCL). Within 0.5 degrees of a source above 20 Jy/beam the co-add's reconstruction is kept. False compact peaks were
+(card LSHSCL). Within 0.5 degrees of a source above 20 Jy/beam these scales are not
+put in: the co-add's reconstruction is kept, after its false peaks were taken out, which also changes the remains of subtracted
+sources (Cassiopeia A, Cygnus A). Largest change of a filled hybrid at the six strongest sources: @SIX@. False compact peaks were
 removed in all 24 LST hours: the components that made them were taken out of the sky model and the place was CLEANed again (card
 LSPAIRS = places). Working run and the content tests of every unit: /lustre/gh/main/phase3/lsrecon/Run_20261231e_hour_images
 (<cell>/<v>_lsrecon.json, <v>_hybrid.json). Code: ovro-lwa/ExoPipe, branch v2,
