@@ -246,6 +246,51 @@ def test_chain_goes_on_past_not_allowed_steps():
             assert [s['status'] for s in st2['steps']] == ['not-allowed', 'done'], st2
 
 
+def test_a_retry_refuses_what_cannot_run():
+    """`run retry` on a job whose submission folder is gone, and `run retry --code` on a commit without a setting that a recorded step
+    overrides (2026-12-31: both queued the item, which then failed): refused, the job and its item unchanged."""
+    from exopipe.phase3.core import runner
+    from exopipe.phase3.config import CFG
+    with base.Scratch('na_retry') as d:
+        keep = CFG.runner.JOBS_ROOT, runner.ensure_code_worktree
+        CFG.runner.JOBS_ROOT, runner.ensure_code_worktree = d, lambda commit, **k: (commit, REPO, False)
+        try:
+            def job(name, steps, pkg=REPO):
+                for sub in ('items', 'logs', 'claims'):
+                    os.makedirs(os.path.join(d, name, sub))
+                with open(os.path.join(d, name, 'job.json'), 'w') as f:
+                    json.dump(dict(id=name, chain_steps=steps, chain_finally=[], step_argv=['chain:x'], forward_argv=[], pkg_root=pkg,
+                                   python=PY, code_commit='a' * 40, code_root=REPO), f)
+                with open(os.path.join(d, name, 'items.txt'), 'w') as f:
+                    f.write(HOUR + '\n')
+                with open(os.path.join(d, name, 'items', f'{HOUR}.json'), 'w') as f:
+                    json.dump({'item': HOUR, 'status': 'failed', 'attempts': 1}, f)
+                return {p: open(os.path.join(d, name, p)).read() for p in ('job.json', f'items/{HOUR}.json')}
+
+            def refused(name, before, words, **k):
+                try:
+                    runner.retry(name, ('failed',), start=False, **k)
+                except SystemExit as e:
+                    assert all(w in str(e) for w in words), e
+                else:
+                    raise AssertionError(f'{name}: retried')
+                assert {p: open(os.path.join(d, name, p)).read() for p in before} == before, name
+
+            now = ['search', '--tier', 'sublst', '--epochs', '{item}', '--set', 'search_sublst.SIZE_RULE_BY_LST[05h]=production']
+            gone = ['catalog', '--tier', 'sublst', '--set', 'search_sublst.SIZE_RULE=production', '--ruling-for', 'search_sublst.SIZE_RULE=R-X']
+            refused('old_key', job('old_key', [now, gone]), ('has no setting search_sublst.SIZE_RULE,', 'old_key'), code='b' * 40)
+            refused('no_section', job('no_section', [['x', '--set', 'no_such.KEY=1']]), ('no setting no_such.KEY,',), code='b' * 40)
+            refused('no_folder', job('no_folder', [now], pkg=os.path.join(d, 'removed')), (os.path.join(d, 'removed'), 'no longer holds'))
+            job('good', [now, ['pages']])
+            assert runner.retry('good', ('failed',), start=False, code='b' * 40) == 1
+            assert runner.load_job('good')['code_commit'] == 'b' * 40 and runner.item_state('good', HOUR)['status'] == 'queued'
+            job('same_code', [gone])                                     # the job's own code is not asked again
+            assert runner.retry('same_code', ('failed',), start=False) == 1
+            assert runner.unknown_settings({'chain_steps': [['pages']]}, '/no/such/folder') == []       # no override: nothing read
+        finally:
+            CFG.runner.JOBS_ROOT, runner.ensure_code_worktree = keep
+
+
 def test_email_lists_only_steps_before_the_stop():
     """A retry that stops sooner than the attempt before it leaves that attempt's later entries in the item record: the
     email lists only the not-allowed steps before the step that stopped the item (PR #230 review, finding 3)."""
@@ -393,7 +438,7 @@ def test_epoch_chain_is_a_not_allowed_chain():
 
 def main(argv):
     names = argv or [n for n in ('test_guard_hands_not_allowed_outcome', 'test_chain_goes_on_past_not_allowed_steps',
-                                 'test_email_lists_only_steps_before_the_stop',
+                                 'test_a_retry_refuses_what_cannot_run', 'test_email_lists_only_steps_before_the_stop',
                                  'test_every_epoch_step_is_allowed_or_refused_at_its_guard',
                                  'test_driver_rules', 'test_retry_decision_survives_a_stop',
                                  'test_epoch_chain_retry_classes_and_key_order',

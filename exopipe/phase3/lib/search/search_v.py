@@ -16,7 +16,7 @@ Usage:
       --out_dir QA/search/ --catalog catalog.csv \
       --el_bins --save_intermediates
 """
-import argparse, os, sys, csv, re, time, tempfile, shutil
+import argparse, json, os, sys, csv, re, time, tempfile, shutil
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
@@ -430,6 +430,20 @@ def classify_i_sources(i_sources, beam_pix, obs_time, total_peak_ratio=2.0, excl
         else: s['source_class']='point'; n_pt+=1
     return n_pt, n_res, n_ex
 
+def mark_real_v(i_sources, places):
+    """Mark (`real_v`) the I sources within a place's radius of a source with Stokes V of its own: [(RA deg, Dec deg, radius deg, name)].
+    A marked source stays out of the leakage templates (stack_cutouts): the templates are means of V/I weighted by I squared, and one
+    polarized source sets the leakage subtracted from every source of its tile (Jupiter in the 01h co-adds: 12 per cent of I at 23 MHz,
+    2026-12-31). The leakage is still subtracted at the marked source. Returns the marked sources' [(name, RA, Dec, flux)]."""
+    out = []
+    for s in i_sources:
+        for ra, dec, radius, name in places:
+            if s['coord'].separation(SkyCoord(ra, dec, unit='deg')).deg < radius:
+                s['real_v'] = name
+                out.append((name, float(s['coord'].ra.deg), float(s['coord'].dec.deg), float(effective_apparent_flux(s))))
+                break
+    return out
+
 # ================================================================
 # XY-DELAY AXIS
 # ================================================================
@@ -480,7 +494,7 @@ def stack_cutouts(v_data, i_sources, exclusion_mask, cutout_half_pix, min_flux, 
     pool = [i_sources[i] for i in source_indices] if source_indices is not None else i_sources
     selected = []
     for s in pool:
-        if s.get('source_class') != 'point': continue
+        if s.get('source_class') != 'point' or s.get('real_v'): continue
         app = effective_apparent_flux(s)
         if not (min_flux <= app < max_flux): continue
         if min_el is not None and s.get('el_deg',90)<min_el: continue
@@ -967,6 +981,9 @@ def main():
     parser.add_argument("--clean_only", action='store_true',
                         help="Produce only the sky+striation-subtracted residual "
                              "(the stacking master); skip candidate extraction.")
+    parser.add_argument("--real_v", default=None,
+                        help="JSON file [[RA deg, Dec deg, radius deg, name], ...]: places of sources with Stokes V of their "
+                             "own (Jupiter on each co-added night), left out of the leakage templates")
     parser.add_argument("--no_cutouts", action='store_true',
                         help="Skip cutout generation")
     parser.add_argument("--cutout_sigma", type=float, default=CUTOUT_SIGMA_V,
@@ -1020,6 +1037,10 @@ def main():
     if fm: apply_pb_correction(isrc,obs_time,fm)
     npt,nre,nex = classify_i_sources(isrc,bpix,obs_time)
     print(f"  Point:{npt} Resolved:{nre} Exclusion:{nex}")
+    marked = []
+    if args.real_v:
+        with open(args.real_v) as f_: marked = mark_real_v(isrc, json.load(f_))
+        for m_ in marked: print("  Not in the leakage templates: %s at RA %.3f Dec %.3f, I %.2f Jy/beam" % m_)
     ic = SkyCoord([s['coord'] for s in isrc])
 
     # PHASE 2: SIDELOBE SUBTRACTION
@@ -1073,7 +1094,7 @@ def main():
     for ty in range(gn):
         for tx in range(gn):
             if (ty,tx) not in tiles: continue
-            pi = [i for i in tiles[(ty,tx)] if isrc[i].get('source_class')=='point' and args.min_template_flux<=effective_apparent_flux(isrc[i])<args.max_template_flux]
+            pi = [i for i in tiles[(ty,tx)] if isrc[i].get('source_class')=='point' and not isrc[i].get('real_v') and args.min_template_flux<=effective_apparent_flux(isrc[i])<args.max_template_flux]
             if len(pi)<args.bilobe_min_sources: continue
             vf,nm,ns,_ = stack_cutouts(vr1,isrc,em,blh,args.min_template_flux,args.max_template_flux,source_indices=pi)
             if ns==0: continue
@@ -1123,6 +1144,8 @@ def main():
                 _hd[0].header['SKYSUBV'] = ('search_v_v2', 'clean-master provenance')
                 _hd[0].header['RMSORIG'] = (round(vrms*1e3,3), 'mJy rms before subtraction')
                 _hd[0].header['RMSCLEAN'] = (round(rms3*1e3,3), 'mJy rms after subtraction')
+                if args.real_v:
+                    _hd[0].header['VCREALV'] = (len(marked), 'I sources left out of the leakage templates')
                 _hd.flush()
         except Exception as _e:
             print(f"  [warn] header stamp failed: {_e}")

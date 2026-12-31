@@ -204,8 +204,9 @@ def _md5(path):
         return None
 
 
-def stage_gate_problems(stage, cfg):
-    """The configuration gates a stage refuses on before any unit's own gates (spec 3.4). [] = none."""
+def stage_gate_problems(stage, cfg, mosaic_out=None):
+    """The configuration gates a stage refuses on before any unit's own gates (spec 3.4). [] = none. mosaic_out: tilefill takes its
+    band field from that mosaic work run, so the configured mosaic runs, which it does not read, need not be there."""
     out = []
     if stage in ('stack', 'hybrid', 'full') and not os.path.isdir(cfg.hybrid_stack.COADD_SB):
         out.append(f'HG0: the co-add build directories hybrid_stack.COADD_SB = {cfg.hybrid_stack.COADD_SB} are not on this node '
@@ -233,7 +234,7 @@ def stage_gate_problems(stage, cfg):
                 _manifest_rows(T)
             except Exception as e:
                 out.append(f'HG13: the pinned manifests of hybrid_tilefill.UNFILLED_INPUTS cannot be used: {e}')
-        for p in (T.FILLED_MOSAIC_RUN,) + tuple(T.UNFILLED_MOSAIC_RUNS):
+        for p in () if mosaic_out else (T.FILLED_MOSAIC_RUN,) + tuple(T.UNFILLED_MOSAIC_RUNS):
             if not os.path.isdir(p):
                 out.append(f'HG13: the mosaic run {p} (hybrid_tilefill) is not there')
     return out
@@ -252,7 +253,7 @@ def run(args, run):
     run.meta = {'stages': sorted({u[0] for u in units}, key=STAGES.index), 'units': len(units)}
     if not units:
         raise NoInput('no unit: the selected stages take none of the selected scopes')
-    gates = {st: stage_gate_problems(st, CFG) for st in run.meta['stages']}
+    gates = {st: stage_gate_problems(st, CFG, getattr(args, 'mosaic_out', None)) for st in run.meta['stages']}
     if run.dry_run:
         from exopipe.phase3.lib.hybrid.recon import ReconRefusal
         from exopipe.phase3.lib.hybrid.tilefill import TilefillRefusal

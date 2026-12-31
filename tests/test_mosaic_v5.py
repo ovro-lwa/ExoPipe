@@ -234,7 +234,7 @@ def _fake_source(tiles, calls, refuse=()):
 
 def _stage_env(d, tiles, calls, refuse=()):
     return _patched((HS, 'tilefill_source', _fake_source(tiles, calls, refuse)), (HS, '_manifest_rows', lambda T: {}),
-                    (CFG.hybrid, 'ARCHIVE_MASTERS', os.path.join(d, 'M')))
+                    (CFG.hybrid, 'ARCHIVE_MASTERS', os.path.join(d, 'M')), (CFG.mosaic_v5, 'HYBRID_RUNS', (d,)))
 
 
 def test_resolve_tiles():
@@ -251,6 +251,15 @@ def test_resolve_tiles():
             assert not probs and len(t) == 24, probs
             assert {x['lst'] for x in t if x['source'] == 'work'} == {'03h', '17h'} and all(c[2] and c[3] is False for c in calls)
             assert t[0]['pb'] == os.path.join(d, 'M', '00h', 'Blue', 'PB_deep_R075_Blue.fits') and t[0]['pb_md5'] and t[0]['BMAJ'] == 0.1
+            assert {x['lst']: x['run'] for x in t if x['run']} == {'03h': os.path.realpath(d), '17h': os.path.realpath(d)}
+            from exopipe.phase3.lib.mosaic import conform_v5 as CF
+            a = os.path.basename(CFG.hybrid.ARCHIVE_HYBRID)
+            rest = ' '.join(x for x in LSTS if x not in ('03h', '17h'))
+            assert sorted(CF.hybrid_runs(t).split('; ')) == sorted([f'{a}: {rest}', f'{os.path.basename(d)}: 03h 17h'])
+            assert CF.hybrid_runs([dict(lst='00h', run='')]) is None                                  # all pinned: no card
+            with _patched((CFG.mosaic_v5, 'HYBRID_RUNS', ())):                                        # a run nobody named
+                t2, probs = v5.resolve_tiles('Blue', 'R075', ho)
+            assert len(t2) == 22 and len(probs) == 2 and all('mosaic_v5.HYBRID_RUNS' in p for p in probs), probs
             rd = os.path.join(ho, '_records', 'hybrid')                  # the work run refused 09h, has 10h running
             os.makedirs(rd)
             for name, st in (('wideband.09h_Blue_R075', 'refused'), ('hybrid.10h_Blue_R075', 'running'),
@@ -296,6 +305,27 @@ def test_resolve_tiles():
                 assert 'on the flux scale fluxcorr-v2-20261001, its co-add' in probs[0] and '(no FLUXVER)' in probs[1], probs
                 assert {x['fluxver'] for x in t} == {FLUX.split()[0]}
         shutil.rmtree(os.path.dirname(os.path.dirname(tiles['00h'][0])), ignore_errors=True)
+        tiles = _tree(_tmp('stage5_'))                                   # co-adds corrected with the empirical beam
+        root = os.path.dirname(os.path.dirname(tiles['00h'][0]))
+        new = dict(HRSCVER='hour-numbers-v1', PBRESID='pb-empirical-v1')
+        for lst in LSTS:
+            cf = os.path.join(root, 'M', lst, 'Blue')
+            t = TILE.format(lst=lst).replace('_lsrecon_lsfill', '')
+            _img(os.path.join(cf, t), PRODNAME=t, FLUXVER=FLUX, **new)
+            for name, rob, v in (('PB_deep', '0', 0.4), ('PB_deep_R075', '-0.75', 0.5), ('PB_peak', '0', 0.98), ('PB_peak_R075', '-0.75', 0.97)):
+                _img(os.path.join(cf, f'{name}_Blue.fits'), np.full((4, 4), v, np.float32), PBSMEAR='peak' in name, PBROBUST=rob, PBSTOKES='I',
+                     PRODNAME=f'Blue_{name}', **new)
+        with _stage_env(root, tiles, []):
+            t, probs = v5.resolve_tiles('Blue', 'R075', None)
+            p = os.path.join(root, 'M', '02h', 'Blue', 'PB_peak_R075_Blue.fits')
+            assert not probs and t[2]['pb_loss'] == p and t[2]['pb_loss_md5'] == _md5f(p), probs
+            shutil.copy(os.path.join(root, 'M', '03h', 'Blue', 'PB_deep_Blue.fits'), os.path.join(root, 'M', '03h', 'Blue', 'PB_deep_R075_Blue.fits'))
+            os.remove(p)
+            for plan_only in (False, True):
+                t, probs = v5.resolve_tiles('Blue', 'R075', None, plan_only=plan_only)
+                assert len(t) == 22 and len(probs) == 2 and '02h' in probs[0] and 'the map of the smearing loss is missing' in probs[0], probs
+                assert '03h' in probs[1] and "not the beam map of the image" in probs[1] and "'PBROBUST': ('0', '-0.75')" in probs[1], probs
+        shutil.rmtree(root, ignore_errors=True)
         tiles = _tree(_tmp('stage3_'), n=23)
         with _stage_env(os.path.dirname(os.path.dirname(tiles['00h'][0])), tiles, []):
             t, probs = v5.resolve_tiles('Blue', 'R075', None)
@@ -780,7 +810,7 @@ def test_cli_dispatch():
     a = _args(generation='v2', weightings='R075', jobs=None, list_jobs=False)
     assert '--generation v5 option' in _raises(ValueError, SM.run, a, types.SimpleNamespace(out_root='/nonexistent'))
     seen = []
-    with _patched((v5, 'run', lambda args, run: seen.append(args.generation) or 0), (SM, '_start_gates', lambda run: None)):
+    with _patched((v5, 'run', lambda args, run: seen.append(args.generation) or 0), (SM, '_start_gates', lambda run, **k: None)):
         assert SM.run(_args(generation='v5'), types.SimpleNamespace(out_root='/nonexistent')) == 0 and seen == ['v5']
         for k, val in (('list_jobs', True), ('lsts', '04h'), ('variants', 'NoTaper_R0'), ('jobs', 'x'), ('keep_stage', True)):
             e = _raises(ValueError, SM.run, _args(generation='v5', **{k: val}), types.SimpleNamespace(out_root='/nonexistent'))
@@ -888,6 +918,28 @@ def test_inject_round():
         out2 = fits.getdata(os.path.join(d, 'dst2', '00h', 'I_deep_Taper_R075_pbcorr_Blue.fits'))
         assert n2[i30] == 1 and abs(out2.sum() / integral - 1) < 1e-3 and out2.max() < 50.0 + 1e-3, (n2[i30], out2.sum())  # one source
         assert out2[31, 31] < out[31, 31] - 1                            # moved 3 deg in RA: not the round-0 source
+        # a tile whose pixels still hold the smearing loss of a peak: the source gets it, at its own position
+        loss = np.full((64, 64), 0.99, np.float32)
+        loss[31, 31] = 0.96
+        _img(os.path.join(root, '00h', 'PB_peak_R075_Blue.fits'), loss)
+        with _fake_module('exopipe.phase3.lib.mosaic.coadd_jysr', _paths_module()):
+            PK.inject_round(PK.load_tiles(root, 'Blue', 'Taper_R075', lsts), os.path.join(d, 'dst3'), 0.0)
+        out3 = fits.getdata(os.path.join(d, 'dst3', '00h', 'I_deep_Taper_R075_pbcorr_Blue.fits'))
+        assert abs(out3.max() - 48.0) < 1e-3 and abs(out3.sum() / out.sum() - 0.96) < 1e-4, (out3.max(), out3.sum())
+        # no loss map where there must be one: a link without its file; a beam map of the empirical beam alone. Never the full peak
+        p = os.path.join(root, '00h', 'PB_peak_R075_Blue.fits')
+        os.remove(p)
+        os.symlink(p + '.gone', p)
+        for beam in ({}, dict(PBRESID='pb-empirical-v1')):
+            _img(os.path.join(root, '00h', 'PB_deep_R075_Blue.fits'), pbs['00h'], **beam)
+            with _fake_module('exopipe.phase3.lib.mosaic.coadd_jysr', _paths_module()):
+                try:
+                    PK.load_tiles(root, 'Blue', 'Taper_R075', lsts)
+                    raise AssertionError('no refusal')
+                except PK.InjectionRefusal as e:
+                    assert '00h: the co-add has the empirical beam but no map of the smearing loss' in str(e), e
+            if os.path.islink(p):
+                os.remove(p)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -1483,6 +1535,22 @@ def test_conform_and_tables_units():
             CF._write(os.path.join(td0, 'summary.csv'), h, [x[:-1] + (['FAIL'] if x[2] == '23MHz' else [x[-1]]) for x in rows])
             u = tables()
             assert u.status == 'refused' and 'FAIL' in u.reason, (u.status, u.reason)
+            # a new archive run has no tables: this run's rows alone, so one conformed unit of one scope is complete, of two is not
+            with _patched((CFG.hybrid_tilefill, 'FILLED_MOSAIC_RUN', os.path.join(d, 'Run_new')), (CFG.mosaic_v5, 'WEIGHTINGS', ('R075',)),
+                          (CFG.hybrid, 'CAVEAT_SCOPES', ('Blue',))):
+                with _patched((CFG.mosaic_v5, 'SCOPES', ('Blue',))):
+                    u = tables()
+                assert u.status == 'done' and u.meta['base_tables'].startswith('none'), (u.status, u.reason)
+                assert sorted(os.listdir(td)) == ['caveats_Taper_R075_Blue_lsfill.csv', 'pkcorr_curves.csv', 'summary.csv',
+                                                  'summary_tpfill_Taper_R075.csv', 'taper_only.csv']
+                assert {x[2] for x in CF._read(os.path.join(td, 'summary.csv'))[1]} == {'Blue'}
+                with _patched((CFG.mosaic_v5, 'SCOPES', ('18MHz', 'Blue'))):
+                    u = tables()
+                assert u.status == 'refused' and 'no jybeam row of Taper_R075 18MHz' in u.reason and not os.path.exists(td), u.reason
+                os.makedirs(os.path.join(d, 'Run_new'))                       # the run is there and its tables are not: never a new run
+                with _patched((CFG.mosaic_v5, 'SCOPES', ('Blue',))):
+                    u = tables()
+                assert u.status == 'refused' and 'is missing' in u.reason and not os.path.exists(td), (u.status, u.reason)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

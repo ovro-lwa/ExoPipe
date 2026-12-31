@@ -224,15 +224,22 @@ def resolve_tiles(scope, w, hybrid_out, plan_only=False):
             probs.append(f'{lst} ({mode}): {type(e).__name__}: {e}')
             continue
         path, prodname, want = s['src']['pbcorr']
-        pb = os.path.join(C.hybrid.ARCHIVE_MASTERS, lst, scope, deep_pb_name(scope, w))
+        run = os.path.dirname(os.path.dirname(os.path.realpath(path))) if mode == 'work' else ''        # <run>/<LST>_<scope>/<file>
+        if run and run not in [os.path.realpath(x) for x in (hybrid_out, *C.mosaic_v5.HYBRID_RUNS)]:
+            probs.append(f'{lst}: {path} is of the hybrid run {run}, neither --hybrid-out nor named in mosaic_v5.HYBRID_RUNS')
+            continue
+        folder = os.path.join(C.hybrid.ARCHIVE_MASTERS, lst, scope)
+        pb = os.path.join(folder, deep_pb_name(scope, w))
         row = dict(lst=lst, source=mode, path=path, prodname=prodname, md5=want, pb=pb, nights=s['nights'],
-                   nights_from=s['nights_from'], kind='hybrid', caveat=caveat)
+                   nights_from=s['nights_from'], kind='hybrid', caveat=caveat, run=run)
         if not os.path.exists(pb):
             probs.append(f'{lst}: the weighting map {pb} is missing')
             continue
         try:                                        # one flux scale: the tile's and that of the co-add whose map weights it
-            row['fluxver'] = test_flux_scale(path, REC.installed_master(lst, scope, w, taper=True)[0])
-        except (TilefillRefusal, REC.ReconRefusal, OSError) as e:
+            coadd, corrected = REC.installed_master(lst, scope, w, taper=True)
+            row['fluxver'] = test_flux_scale(path, coadd)
+            row['pb_loss'] = (GC.own_beam(corrected, scope, w, folder) or (None, None))[1]
+        except (TilefillRefusal, REC.ReconRefusal, RuntimeError, OSError) as e:
             probs.append(f'{lst} ({mode}): {e}')
             continue
         if not plan_only:
@@ -249,6 +256,8 @@ def resolve_tiles(scope, w, hybrid_out, plan_only=False):
                 probs.append(f'{lst}: {prodname} is not a hybrid master name (no lsfill token)')
                 continue
             row.update(BMAJ=hh.get('BMAJ'), BMIN=hh.get('BMIN'), pb_md5=_md5(pb))
+            if row['pb_loss']:
+                row['pb_loss_md5'] = _md5(row['pb_loss'])
         tiles.append(row)
     n = int(C.mosaic_v5.REQUIRE_N_LSTS)
     if not probs and len(tiles) < n:
@@ -267,6 +276,8 @@ def stage_unit(u, scope, w, out, hybrid_out):
     for t in tiles:
         u.add_input(t['path'], extra={'md5': t['md5']})
         u.add_input(t['pb'], extra={'md5': t['pb_md5']})
+        if t.get('pb_loss'):
+            u.add_input(t['pb_loss'], extra={'md5': t['pb_loss_md5']})
         if t['nights_from']:
             u.add_input(t['nights_from'])
     for t in tiles:
@@ -623,6 +634,8 @@ def tables_unit(u, out):
     if os.path.lexists(td):
         shutil.rmtree(td)
     arch = os.path.join(CF.archive_run(), 'tables')
+    first = not os.path.lexists(CF.archive_run())       # a new archive run has no table to start from: every unit is conformed here, or
+    u.meta['base_tables'] = 'none: a new archive run' if first else arch            # the completeness test below refuses
     recs = {}
     for sc in V5.SCOPES:
         for w in V5.WEIGHTINGS:
@@ -646,6 +659,8 @@ def tables_unit(u, out):
 
     def archived(name, cols=None):
         pa = os.path.join(arch, name)
+        if first and cols is not None:
+            return cols, []
         if not os.path.exists(pa):
             u.refuse(f'the archived table {pa} is missing - REFUSED')
         u.add_input(pa, extra={'md5': _md5(pa)})
@@ -676,7 +691,7 @@ def tables_unit(u, out):
         if tt.get('caveat_table'):
             name = os.path.basename(tt['caveat_table'][0])
             head, rows = CF.caveat_rows(tt['caveat_table'][0], sc)
-            ah, _r = archived(name)                                  # refuses when the archived table is missing
+            ah, _r = archived(name, head if first else None)         # refuses when the archived table is missing
             if tuple(ah) != tuple(head):
                 u.refuse(f'{name}: columns {head} are not the archived table\'s {ah} - REFUSED')
             tables[name] = (tuple(head), rows)

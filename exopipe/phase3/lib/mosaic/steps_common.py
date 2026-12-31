@@ -237,8 +237,27 @@ def _tile_header(path):
             'PBCORR': val('PBCORR'), 'PBMODEL': val('PBMODEL'), 'PBCHROM': val('PBCHROM'), 'PBRESID': val('PBRESID'),
             'BMAJ': val('BMAJ'), 'BMIN': val('BMIN'), 'freq_hz': _freq(h), 'MJD-OBS': val('MJD-OBS'),
             'MJD-MID': val('MJD-MID'), 'INTTIME': val('INTTIME'), 'THERMNOI': val('THERMNOI'), 'GITTAG': val('GITTAG'),
-            'DATE-END': val('DATE-END'), 'CONSTDIG': val('CONSTDIG'), 'NAXIS1': val('NAXIS1'), 'NAXIS2': val('NAXIS2'),
+            'HRSCVER': val('HRSCVER'), 'DATE-END': val('DATE-END'), 'CONSTDIG': val('CONSTDIG'), 'NAXIS1': val('NAXIS1'), 'NAXIS2': val('NAXIS2'),
             'mdewarp': '_mdewarp_' in os.path.basename(path)}
+
+
+def missing_beam_cards(h):
+    """The beam-correction cards a master's header (tile_header) lacks. A master corrected with the empirical beam (the co-adds with
+    an hour number, card HRSCVER) has no smearing factor in its correction and so no PBCHROM: every other one must name it."""
+    smeared = not (h.get('HRSCVER') and str(h.get('PBRESID') or '').startswith('pb-empirical'))
+    return [k for k in ('PBMODEL', 'PBCHROM', 'PBRESID') if h.get(k) in (None, '') and (smeared or k != 'PBCHROM')]
+
+
+def test_one_version(rows):
+    """One mosaic holds one version of the co-adds: {tile name: its HRSCVER or None}. Returns the version; tiles of two versions, or
+    tiles with and without an hour number, differ in flux scale and beam: RuntimeError naming them."""
+    by = {}
+    for name, v in rows.items():
+        by.setdefault(v or None, []).append(name)
+    if len(by) > 1:
+        raise RuntimeError('tiles of different co-add versions (HRSCVER): ' + '; '.join(
+            f'{v}: {len(n)} ({", ".join(sorted(n)[:3])})' for v, n in sorted(by.items(), key=lambda x: str(x[0]))))
+    return next(iter(by), None)
 
 
 class JobPlan:
@@ -268,8 +287,8 @@ class JobPlan:
 
 def plan_job(job, lsts, universe, ex, run=None):
     """JobPlan of one job: one master per LST of the universe (G3), the LST count (G4), every constituent night admitted
-    (G1, not waivable), and the header checks of G8 (PBCORR True; PBMODEL, PBCHROM, PBRESID, BMAJ, BMIN present; a frequency
-    above mosaic_coadd.MIN_FREQ_HZ)."""
+    (G1, not waivable), and the header checks of G8 (PBCORR True; PBMODEL, PBCHROM, PBRESID (missing_beam_cards), BMAJ, BMIN
+    present; a frequency above mosaic_coadd.MIN_FREQ_HZ; one co-add version in all tiles)."""
     C = cfg()
     P = JobPlan(job)
     P.lsts = list(lsts)
@@ -331,7 +350,7 @@ def plan_job(job, lsts, universe, ex, run=None):
             else:
                 P.refuse('G5', f'{lst}: {len(rc)} candidates for the weighting-PB reference master ({ref_var}); the stage '
                                f'script derives no PB for {job.robust} without exactly one')
-        miss = [k for k in ('PBMODEL', 'PBCHROM', 'PBRESID', 'BMAJ', 'BMIN') if h.get(k) in (None, '')]
+        miss = missing_beam_cards(h) + [k for k in ('BMAJ', 'BMIN') if h.get(k) in (None, '')]
         if h.get('PBCORR') is not True:
             P.refuse('G8', f'{lst}: PBCORR is {h.get("PBCORR")!r}, not True')
         if miss:
@@ -339,6 +358,10 @@ def plan_job(job, lsts, universe, ex, run=None):
         if h.get('freq_hz') is None:
             P.refuse('G8', f'{lst}: no RESTFRQ/RESTFREQ/CRVAL3 above {C.mosaic_coadd.MIN_FREQ_HZ:g} Hz (the engine would '
                            f'write FREQ NaN and JY2K 0.0)')
+    try:
+        test_one_version({lst: t['hdr']['HRSCVER'] for lst, t in P.tiles.items() if t.get('hdr')})
+    except RuntimeError as e:
+        P.refuse('G8', str(e))
     return P
 
 
@@ -432,9 +455,10 @@ def _source(name):
         return p, f.read()
 
 
-def g0_check():
+def g0_check(stage_script=True):
     """[problem text] for every config value that differs from the literal the in-place code uses, plus the stage
-    script's ROOT / VARMAP / name patterns / PB reference variants and the anchor script's calibrator choice."""
+    script's ROOT / VARMAP / name patterns / PB reference variants and the anchor script's calibrator choice. stage_script False (generations
+    v3 and v5, which stage their own tiles and never run that script): its ROOT is not compared."""
     C = cfg()
     probs = []
     cache = {}
@@ -458,7 +482,7 @@ def g0_check():
     try:
         path, src = _source(STAGE_SCRIPT)
         m = re.search(r"^ROOT = '([^']*)'", src, re.M)
-        if not m or m.group(1).rstrip('/') != C.mosaic.INPUT_COADD_RUN.rstrip('/'):
+        if stage_script and (not m or m.group(1).rstrip('/') != C.mosaic.INPUT_COADD_RUN.rstrip('/')):
             probs.append(f'mosaic.INPUT_COADD_RUN {C.mosaic.INPUT_COADD_RUN!r} but {path} stages ROOT '
                          f'{m.group(1) if m else "(not found)"!r}')
         for long, short in ((v, k) for k, v in C.mosaic.VARIANT_TOKENS.items()):
