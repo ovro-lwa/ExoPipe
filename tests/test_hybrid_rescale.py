@@ -10,6 +10,8 @@ T3 refused, and nothing left under the cell's name: another number, a Master wit
 T4 a residual stack that the kept run refused: its recorded refusal is written for master.stack_refused; without a recorded reason refused.
 T6 the read-back test of the split beam correction (tests.pbcorr_split) divides by the smearing only where the beam map holds it: a corrected image
    made with a map of either kind passes, and fails when it was made for the other kind.
+T7 cards: a corrected image, its beam-corrected version and its model get every card of their own co-add with its value, the noise of their own
+   pixels and their own name; SSUB and the pixels stay; a second pass changes nothing.
 T5 names: every image under its product name; an image without one is refused.
 """
 import json
@@ -166,6 +168,83 @@ def test_names():
     assert sorted(os.listdir(f'{out}/n/08h/{BAND}')) == sorted(['master_R075.fits', 'master_R0.fits', 'taper_R075.fits', 'taper_R0.fits', f'PB_deep_{BAND}.fits', f'PB_deep_R075_{BAND}.fits'])
     fits.writeto(f'{dst}/{CELL}/coadd_stokes_i/x.fits', image(3))
     assert refused(dst, f'{out}/n2', 'no product name', R.names)
+
+
+def test_cards():
+    dst, _old, out = make()
+    new, d = f'{dst}/{CELL}/coadd_stokes_i', f'{out}/{CELL}'
+    os.makedirs(d)
+    stem = f'{BAND}_I_deep_Taper_Robust-0.75_shflux_%sdewarped_aligned_coadd_ssub-rst8_LST08h_20241218-20241219_N002'
+    files = {stem % '' + '.fits': '', stem % 'pbcorr_' + '.fits': '_pbcorr', stem % '' + R.MODEL: ''}
+    for p in ('', '_pbcorr'):
+        h = header(f'taper{p}.fits')
+        h['THERMNOI'], h['FLUXREF'], h['SSUB'], h['IMGRMS'], h['PBKIND'] = 0.04, ('2024-12-18', 'reference night'), False, 9.0, p or 'none'
+        fits.writeto(f'{new}/I_deep_Taper_R075{p}_{BAND}.fits', image(9), h, overwrite=True)
+    for k, f in enumerate(files):
+        h = header('x.fits')
+        h['THERMNOI'], h['SSUB'] = 0.05, True
+        fits.writeto(f'{d}/{f}', image(30 + k), h)
+    before = {f: fits.getdata(f'{d}/{f}') for f in files}
+    assert 'THERMNOI' in R.cards(dst, out, CELL)
+    for f, p in files.items():
+        h, a = fits.getheader(f'{d}/{f}'), fits.getdata(f'{d}/{f}')
+        assert (h['PRODNAME'], h['THERMNOI'], h['FLUXREF'], h['SSUB'], h['PBKIND']) == (f, 0.04, '2024-12-18', True, p or 'none'), (f, h['PRODNAME'])
+        assert h.comments['FLUXREF'] == 'reference night' and 0.8 < h['IMGRMS'] < 1.2, h['IMGRMS']
+        np.testing.assert_array_equal(a, before[f])
+    assert R.cards(dst, out, CELL).endswith('nothing to change')
+
+
+def test_hybrids():
+    dst, _old, out = make()
+    new, d = f'{dst}/{CELL}/coadd_stokes_i', f'{out}/{CELL}'
+    os.makedirs(d)
+    names = [f'I_deep_Taper_R075_lsrecon_lsfill_{BAND}.fits', f'I_deep_NoTaper_R075_lsrecon_pbcorr_{BAND}.fits']
+    for t, p in (('Taper', ''), ('NoTaper', '_pbcorr')):
+        h = header(f'{t}{p}.fits')
+        h['THERMNOI'], h['FLUXREF'], h['P1RUN'], h['OTHER'] = 0.04, ('2024-12-18', 'reference night'), 'Run_a', 1
+        fits.writeto(f'{new}/I_deep_{t}_R075{p}_{BAND}.fits', image(9), h, overwrite=True)
+    sums = {}
+    for k, f in enumerate(names):
+        h = header(f)
+        h['THERMNOI'], h['P1RUN'], h['IMGRMS'] = 0.05, 'Run_a', 7.0
+        fits.writeto(f'{d}/{f}', image(30 + k), h)
+        sums[f] = R.md5(f'{d}/{f}')
+    os.symlink(f'{d}/{names[0]}', f'{d}/I_deep_Taper_R0_lsrecon_lsfill_{BAND}.fits')              # another run's file
+    with open(f'{d}/R075_hybrid.json', 'w') as fh:
+        json.dump(dict(products=[dict(path=f, md5=m) for f, m in sums.items()], other='x'), fh)
+    before = {f: fits.getdata(f'{d}/{f}') for f in names}
+    keep, n = R.CC._write, []
+
+    def dies(*a, **k):                                                        # after one header, before the records
+        if n:
+            raise KeyboardInterrupt
+        n.append(1)
+        return keep(*a, **k)
+    R.CC._write = dies
+    try:
+        R.hybrids(dst, out, CELL)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        R.CC._write = keep
+    assert n and os.path.exists(f'{d}/{R.MD5_NOTE}')
+    assert R.hybrids(dst, out, CELL).count('FLUXREF') == 1
+    assert not os.path.exists(f'{d}/{R.MD5_NOTE}')
+    with open(f'{d}/R075_hybrid.json') as fh:
+        rec = json.load(fh)
+    for e in rec['products']:
+        h = fits.getheader(f"{d}/{e['path']}")
+        assert e['md5'] == R.md5(f"{d}/{e['path']}") != sums[e['path']] and rec['other'] == 'x'
+        assert (h['THERMNOI'], h['FLUXREF'], h['IMGRMS']) == (0.04, '2024-12-18', 7.0) and 'OTHER' not in h
+        np.testing.assert_array_equal(fits.getdata(f"{d}/{e['path']}"), before[e['path']])
+    assert R.hybrids(dst, out, CELL).endswith('nothing to change')
+    with fits.open(f'{d}/{names[0]}', mode='update') as u:
+        u[0].header['P1RUN'] = 'Run_b'
+    try:
+        R.hybrids(dst, out, CELL)
+    except R.Refused:
+        return
+    raise AssertionError('another Phase 1 run than the co-add was not refused')
 
 
 def test_split_correction_follows_the_map():

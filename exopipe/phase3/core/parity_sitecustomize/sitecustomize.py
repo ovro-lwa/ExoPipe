@@ -600,6 +600,7 @@ if os.environ.get('EXOPIPE3_FALLBACK_POLICY'):
                         f'PIPELINE_GITTAG = {tag}, the tag the step process resolved for its code tree ({_GT_TAGS_ENV}), '
                         f'an abbreviation of the commit that tree\'s HEAD names')
                 sys.stderr.write(f'GITTAG: {what}\n')
+                sys.stderr.flush()              # python 3.8 keeps it in memory: a pool worker that is ended early would lose it
                 try:
                     _fallback_module().note(_GT_KEY, f'GITTAG from the step process: {what}')
                 except Exception as e:          # noqa: BLE001 - the stderr line above stands; the record lacks the note
