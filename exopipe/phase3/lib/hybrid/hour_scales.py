@@ -17,8 +17,9 @@ reconstruction itself keep the depth of the whole stack. The restored point comp
 The hourly images are not dewarped: a shift of some arcminutes does not matter at scales of a degree and more.
 
 REFUSED: a night that data_decisions.csv excludes for the subband or that is not among the nights of the co-add; a flux number outside
-FLUX_LIMITS or from fewer than hybrid_recon.COMPACT_N_MIN sources; an image on another grid; a large-scale sky that agrees worse with the LWA1 survey
-(not the map the hourly imager starts from) than the old one, or below MIN_CORR; and all that recon.py's tests refuse.
+FLUX_LIMITS or from fewer than hybrid_recon.COMPACT_N_MIN sources; an image on another grid; a large-scale sky that agrees worse than the
+old one with the LWA1 survey (not the map the hourly imager starts from) or with the m-mode map, or that leaves more than MAX_LEFT of the
+survey's mean brightness unexplained; and all that recon.py's tests refuse.
 
 usage: python3 -m exopipe.phase3.lib.hybrid.hour_scales <old run> <hourly images> <output run> <LST>_<band> [...]
     <old run>/<cell>/      the stacks and the reconstruction (stages stack, recon), read only
@@ -41,7 +42,10 @@ from exopipe.phase3.lib.install.steps_common import md5
 from exopipe.phase3.lib.masters import coadd as CFP
 
 FLUX_LIMITS = (0.6, 1.4)
-MIN_CORR = 0.95                                   # with the LWA1 survey x beam: SMOOTH_DEG, elevation above ELEVATION_DEG
+MAX_LEFT = 0.15                                   # rms(image - LWA1 survey x beam) / mean survey: SMOOTH_DEG, elevation above ELEVATION_DEG
+#   between the reconstructions without the high-band error (46 MHz, 24 LST hours: at most 0.10) and those with it (69-82 MHz, LST 06h-12h and
+#   18h: 0.20 and more), measured 2026-12-31. Not a limit on the correlation: where the sky has little contrast (LST 09h-12h) the survey and the
+#   m-mode map themselves correlate at only 0.90-0.95
 SMOOTH_DEG, ELEVATION_DEG = 3.0, 25.0
 GRID = ('NAXIS1', 'NAXIS2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2')
 STACK_FILES = ('{v}_dirty_stack.fits', '{v}_dirty_halfA.fits', '{v}_dirty_halfB.fits', '{v}_psf_stack.fits', '{v}_stack.json')
@@ -167,13 +171,14 @@ def reconstruction(old, images, out, lst, band, v):
 
 
 def sky_test(lst, band, v, old, new, prior, survey, r, cd):
-    """The large scales against the LWA1 survey (no part of the hourly imaging) and the m-mode map (its start): recorded; refused when the
-    agreement with the survey is below MIN_CORR or worse than the old reconstruction's."""
+    """The large scales against the LWA1 survey (no part of the hourly imaging) and the m-mode map (its start): recorded; refused when
+    either agrees worse than with the old reconstruction, or more than MAX_LEFT of the survey is left unexplained."""
     t = {name: dict(old=agreement(old, m, r, cd), new=agreement(new, m, r, cd)) for name, m in (('survey', survey), ('mmode', prior))}
-    a, b = t['survey']['new']['correlation'], t['survey']['old']['correlation']
-    if not (a >= MIN_CORR and a >= b):
-        raise Refused(f'{lst} {band} {v}: large scales agree with the LWA1 survey at {a}, the old reconstruction {b}, limit {MIN_CORR}: {t} - REFUSING')
-    return dict(t, limit=MIN_CORR, verdict='pass')
+    worse = [k for k in t if not (t[k]['new']['correlation'] >= t[k]['old']['correlation'] and t[k]['new']['left'] <= t[k]['old']['left'])]
+    if worse or not t['survey']['new']['left'] <= MAX_LEFT:
+        raise Refused(f'{lst} {band} {v}: the large scales agree worse than the old reconstruction\'s with {worse or "no map"}; '
+                      f'{t["survey"]["new"]["left"]} of the LWA1 survey left unexplained, limit {MAX_LEFT}: {t} - REFUSING')
+    return dict(t, limit=MAX_LEFT, verdict='pass')
 
 
 def cell(old, images, out, name):
