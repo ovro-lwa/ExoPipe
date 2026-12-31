@@ -96,7 +96,8 @@ def curve_map(cd, cm, nside):
 def load_tiles(root, band, variant, lsts):
     """The staged tiles of MP 56-83, read once (memmap=False): {lst: (tile path, PB path, header, data as read, PB, celestial WCS,
     smearing loss of a peak or None)} for every LST whose tile and PB exist. The loss map (1 = none; pb_apply.peak_pb_name) lies beside
-    the PB map of a co-add corrected with the empirical beam; in an older one the loss is inside the PB map, so in the pixels."""
+    the PB map of a co-add corrected with the empirical beam (missing: InjectionRefusal); in an older one the loss is inside the PB map,
+    so in the pixels."""
     from astropy.io import fits
     from astropy.wcs import WCS
     from exopipe.phase3.lib.mosaic import coadd_jysr as M
@@ -110,6 +111,9 @@ def load_tiles(root, band, variant, lsts):
             data = h[0].data
         data.flags.writeable = False
         lp = os.path.join(os.path.dirname(pbp), os.path.basename(pbp).replace('PB_deep_', 'PB_peak_', 1))
+        empirical = str(fits.getheader(pbp, memmap=False).get('PBRESID') or '').startswith('pb-empirical')
+        if not os.path.exists(lp) and (empirical or os.path.islink(lp)):
+            raise InjectionRefusal(f'{lst}: the co-add has the empirical beam but no map of the smearing loss ({lp})')
         loss = np.squeeze(fits.getdata(lp, memmap=False)) if os.path.exists(lp) else None
         pb = np.squeeze(fits.getdata(pbp, memmap=False))
         if loss is not None and loss.shape != pb.shape:

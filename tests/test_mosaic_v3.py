@@ -43,6 +43,7 @@ sys.path.insert(0, REPO)
 from exopipe.phase3.config import CFG  # noqa: E402
 from exopipe.phase3.core import exclusions, record, validate  # noqa: E402
 from exopipe.phase3.lib.masters import pb_apply  # noqa: E402
+from exopipe.phase3.lib.mosaic import gen_common as GC  # noqa: E402
 from exopipe.phase3.lib.mosaic import tests_v3 as T3  # noqa: E402
 from exopipe.phase3.lib.mosaic import v3  # noqa: E402
 from exopipe.phase3.lib.mosaic import tests as MT  # noqa: E402
@@ -622,6 +623,35 @@ def test_own_beam_maps():
             u = _unit(out, 'stage', v3.stage_unit, 'Blue', J_R075, {})
         assert u.status == 'refused' and 'not the beam map of the image' in u.reason and "'PBROBUST': ('0', '-0.75')" in u.reason, u.reason
         shutil.move(p + '.keep', p)
+        # the map of the smearing loss: missing, of another weighting, of another version, a beam map; changed after the stage
+        p = os.path.join(d, 'A', '05h', 'Blue', 'PB_peak_R075_Blue.fits')
+        shutil.move(p, p + '.keep')
+        for other, why in ((None, 'the map of the smearing loss is missing'), ('PB_peak', "'PBROBUST': ('0', '-0.75')"),
+                           ('PB_deep_R075', "'PBSMEAR': (False, True)"), ('version', "'HRSCVER': ('hour-numbers-v0', 'hour-numbers-v1')")):
+            if other == 'version':
+                shutil.copy(p + '.keep', p)
+                fits.setval(p, 'HRSCVER', value='hour-numbers-v0')
+            elif other:
+                shutil.copy(os.path.join(d, 'A', '05h', 'Blue', f'{other}_Blue.fits'), p)
+            with env():
+                u = _unit(out, 'stage', v3.stage_unit, 'Blue', J_R075, {})
+            assert u.status == 'refused' and why in u.reason and u.reason.count('G5') == 1, (other, u.reason)
+        shutil.move(p + '.keep', p)
+        with env():
+            u = _unit(out, 'stage', v3.stage_unit, 'Blue', J_R075, {})
+        P = v3.paths(out, 'Blue', J_R075)
+        r = json.load(open(P['tiles']))['tiles'][5]
+        assert u.status == 'done' and r['pb_loss'] == p and r['pb_loss_md5'] == _md5f(p), (u.status, u.reason)
+        assert u.inputs[p]['md5'] == r['pb_loss_md5'], u.inputs.get(p)
+        shutil.copy(p, p + '.keep')
+        _img(p, data=np.full((4, 4), 0.5, np.float32))
+        GC._MD5.clear()
+        ok = {x['name']: x['passed'] for x in validate.run('mosaic_v3_tiles', P['tiles'], scope='Blue', job=J_R075.label)}
+        assert ok['mosaic_v3_tiles.tiles_on_disk'] is False, ok
+        u = _unit(out, 'coadd', lambda u, scope, job, o: v3._tiles(u, o, scope, job), 'Blue', J_R075)
+        assert u.status == 'refused' and '05h smearing loss' in u.reason, (u.status, u.reason)
+        shutil.move(p + '.keep', p)
+        GC._MD5.clear()
         # two co-add versions; an old co-add without PBCHROM
         _new_cells(d, ['07h'], HRSCVER='hour-numbers-v2')
         for job in (J_R075, J_V):

@@ -436,23 +436,18 @@ def derive_weight_pb(scope, lst, ref, robust, dest):
     the replaced map's group, mode and ACL, or the directory's rule for a new one; a PlacementRefusal is the stage unit's refusal, not
     a G5 problem of the tile). Returns wideband_pb's meta.
     A co-add with the empirical beam (pb_apply.empirical_cell) has the map it was divided by beside it, one per robust weighting and
-    one for Stokes V: that map, its negative values set to 0, is the weight (meta: the master's nights, none missing)."""
+    one for Stokes V: that map, tested by gen_common.own_beam, its negative values set to 0, is the weight (meta: the master's nights,
+    none missing; loss_map)."""
     import numpy as np
     from astropy.io import fits
     from exopipe.phase3.lib.masters import pb_apply
-    folder = os.path.dirname(ref)
-    if pb_apply.empirical_cell(folder, scope):
-        own = pb_apply.cell_pb(folder, scope, robust, 'V' if '_V_deep_' in os.path.basename(ref) else 'I')
-        ph, mh = fits.getheader(own, memmap=False), fits.getheader(ref, memmap=False)
-        want = dict(HRSCVER=mh.get('HRSCVER'), PBRESID=mh.get('PBRESID'), PBROBUST='-0.75' if robust == 'R075' else '0',
-                    PBSTOKES='V' if '_V_deep_' in os.path.basename(ref) else 'I')
-        bad = {k: (ph.get(k), v) for k, v in want.items() if not v or ph.get(k) != v}
-        if bad or not str(ph.get('PRODNAME')).startswith(f'{scope}_'):
-            raise RuntimeError(f'not the beam map of the image, (map, wanted) {bad}: {own}, PRODNAME {ph.get("PRODNAME")}')
+    maps = GC.own_beam(ref, scope, robust)
+    if maps:
+        own, loss = maps
         pb = np.squeeze(fits.getdata(own, memmap=False))
         pb = np.where(pb < 0, 0, pb)            # the fitted beam reaches -0.01 below 10 deg elevation; no image pixel is kept below 0.1
         meta = dict(used_dates=pb_apply.constituent_dates(ref), missing_dates=[], chromatic='none: not in the co-adds',
-                    residual_pb=ph['PBRESID'], loss_map=os.path.join(folder, pb_apply.peak_pb_name(scope, robust)))
+                    residual_pb=fits.getheader(own, memmap=False)['PBRESID'], loss_map=loss)
     else:
         pb, meta = pb_apply.wideband_pb(scope, lst, ref)
     if pb is None:
@@ -504,6 +499,9 @@ def stage_plain(u, scope, job, out):
         row = dict(lst=lst, path=m, md5=_md5(m), pb=P['pb'][lst], pb_md5=_md5(P['pb'][lst]), pbfor=ref, nights=h['dates'],
                    BMAJ=h.get('BMAJ'), BMIN=h.get('BMIN'), kind='plain', pb_used_dates=len(meta.get('used_dates', []) or []),
                    hrscver=h.get('HRSCVER'), pb_loss=meta.get('loss_map'))
+        if row['pb_loss']:
+            row['pb_loss_md5'] = _md5(row['pb_loss'])
+            u.add_input(row['pb_loss'], extra={'md5': row['pb_loss_md5']})
         u.add_input(m, extra={'md5': row['md5']})
         if ref != m:
             u.add_input(ref)

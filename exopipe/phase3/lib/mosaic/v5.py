@@ -196,7 +196,7 @@ def resolve_tiles(scope, w, hybrid_out, plan_only=False):
     from exopipe.phase3.core.record import NoInput, Refusal
     from exopipe.phase3.lib.hybrid import recon as REC
     from exopipe.phase3.lib.hybrid.tilefill import TilefillRefusal, test_flux_scale
-    from exopipe.phase3.lib.masters.pb_apply import deep_pb_name, empirical_cell, peak_pb_name
+    from exopipe.phase3.lib.masters.pb_apply import deep_pb_name
     from exopipe.phase3.steps import hybrid as HS
     C = _cfg()
     REC.bind()
@@ -230,15 +230,16 @@ def resolve_tiles(scope, w, hybrid_out, plan_only=False):
             continue
         folder = os.path.join(C.hybrid.ARCHIVE_MASTERS, lst, scope)
         pb = os.path.join(folder, deep_pb_name(scope, w))
-        loss = os.path.join(folder, peak_pb_name(scope, w)) if empirical_cell(folder, scope) else None
         row = dict(lst=lst, source=mode, path=path, prodname=prodname, md5=want, pb=pb, nights=s['nights'],
-                   nights_from=s['nights_from'], kind='hybrid', caveat=caveat, pb_loss=loss, run=run)
+                   nights_from=s['nights_from'], kind='hybrid', caveat=caveat, run=run)
         if not os.path.exists(pb):
             probs.append(f'{lst}: the weighting map {pb} is missing')
             continue
         try:                                        # one flux scale: the tile's and that of the co-add whose map weights it
-            row['fluxver'] = test_flux_scale(path, REC.installed_master(lst, scope, w, taper=True)[0])
-        except (TilefillRefusal, REC.ReconRefusal, OSError) as e:
+            coadd, corrected = REC.installed_master(lst, scope, w, taper=True)
+            row['fluxver'] = test_flux_scale(path, coadd)
+            row['pb_loss'] = (GC.own_beam(corrected, scope, w, folder) or (None, None))[1]
+        except (TilefillRefusal, REC.ReconRefusal, RuntimeError, OSError) as e:
             probs.append(f'{lst} ({mode}): {e}')
             continue
         if not plan_only:
@@ -255,6 +256,8 @@ def resolve_tiles(scope, w, hybrid_out, plan_only=False):
                 probs.append(f'{lst}: {prodname} is not a hybrid master name (no lsfill token)')
                 continue
             row.update(BMAJ=hh.get('BMAJ'), BMIN=hh.get('BMIN'), pb_md5=_md5(pb))
+            if row['pb_loss']:
+                row['pb_loss_md5'] = _md5(row['pb_loss'])
         tiles.append(row)
     n = int(C.mosaic_v5.REQUIRE_N_LSTS)
     if not probs and len(tiles) < n:
@@ -273,6 +276,8 @@ def stage_unit(u, scope, w, out, hybrid_out):
     for t in tiles:
         u.add_input(t['path'], extra={'md5': t['md5']})
         u.add_input(t['pb'], extra={'md5': t['pb_md5']})
+        if t.get('pb_loss'):
+            u.add_input(t['pb_loss'], extra={'md5': t['pb_loss_md5']})
         if t['nights_from']:
             u.add_input(t['nights_from'])
     for t in tiles:

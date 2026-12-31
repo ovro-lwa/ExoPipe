@@ -305,6 +305,27 @@ def test_resolve_tiles():
                 assert 'on the flux scale fluxcorr-v2-20261001, its co-add' in probs[0] and '(no FLUXVER)' in probs[1], probs
                 assert {x['fluxver'] for x in t} == {FLUX.split()[0]}
         shutil.rmtree(os.path.dirname(os.path.dirname(tiles['00h'][0])), ignore_errors=True)
+        tiles = _tree(_tmp('stage5_'))                                   # co-adds corrected with the empirical beam
+        root = os.path.dirname(os.path.dirname(tiles['00h'][0]))
+        new = dict(HRSCVER='hour-numbers-v1', PBRESID='pb-empirical-v1')
+        for lst in LSTS:
+            cf = os.path.join(root, 'M', lst, 'Blue')
+            t = TILE.format(lst=lst).replace('_lsrecon_lsfill', '')
+            _img(os.path.join(cf, t), PRODNAME=t, FLUXVER=FLUX, **new)
+            for name, rob, v in (('PB_deep', '0', 0.4), ('PB_deep_R075', '-0.75', 0.5), ('PB_peak', '0', 0.98), ('PB_peak_R075', '-0.75', 0.97)):
+                _img(os.path.join(cf, f'{name}_Blue.fits'), np.full((4, 4), v, np.float32), PBSMEAR='peak' in name, PBROBUST=rob, PBSTOKES='I',
+                     PRODNAME=f'Blue_{name}', **new)
+        with _stage_env(root, tiles, []):
+            t, probs = v5.resolve_tiles('Blue', 'R075', None)
+            p = os.path.join(root, 'M', '02h', 'Blue', 'PB_peak_R075_Blue.fits')
+            assert not probs and t[2]['pb_loss'] == p and t[2]['pb_loss_md5'] == _md5f(p), probs
+            shutil.copy(os.path.join(root, 'M', '03h', 'Blue', 'PB_deep_Blue.fits'), os.path.join(root, 'M', '03h', 'Blue', 'PB_deep_R075_Blue.fits'))
+            os.remove(p)
+            for plan_only in (False, True):
+                t, probs = v5.resolve_tiles('Blue', 'R075', None, plan_only=plan_only)
+                assert len(t) == 22 and len(probs) == 2 and '02h' in probs[0] and 'the map of the smearing loss is missing' in probs[0], probs
+                assert '03h' in probs[1] and "not the beam map of the image" in probs[1] and "'PBROBUST': ('0', '-0.75')" in probs[1], probs
+        shutil.rmtree(root, ignore_errors=True)
         tiles = _tree(_tmp('stage3_'), n=23)
         with _stage_env(os.path.dirname(os.path.dirname(tiles['00h'][0])), tiles, []):
             t, probs = v5.resolve_tiles('Blue', 'R075', None)
@@ -905,6 +926,20 @@ def test_inject_round():
             PK.inject_round(PK.load_tiles(root, 'Blue', 'Taper_R075', lsts), os.path.join(d, 'dst3'), 0.0)
         out3 = fits.getdata(os.path.join(d, 'dst3', '00h', 'I_deep_Taper_R075_pbcorr_Blue.fits'))
         assert abs(out3.max() - 48.0) < 1e-3 and abs(out3.sum() / out.sum() - 0.96) < 1e-4, (out3.max(), out3.sum())
+        # no loss map where there must be one: a link without its file; a beam map of the empirical beam alone. Never the full peak
+        p = os.path.join(root, '00h', 'PB_peak_R075_Blue.fits')
+        os.remove(p)
+        os.symlink(p + '.gone', p)
+        for beam in ({}, dict(PBRESID='pb-empirical-v1')):
+            _img(os.path.join(root, '00h', 'PB_deep_R075_Blue.fits'), pbs['00h'], **beam)
+            with _fake_module('exopipe.phase3.lib.mosaic.coadd_jysr', _paths_module()):
+                try:
+                    PK.load_tiles(root, 'Blue', 'Taper_R075', lsts)
+                    raise AssertionError('no refusal')
+                except PK.InjectionRefusal as e:
+                    assert '00h: the co-add has the empirical beam but no map of the smearing loss' in str(e), e
+            if os.path.islink(p):
+                os.remove(p)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
