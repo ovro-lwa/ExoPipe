@@ -21,8 +21,8 @@ LIMITS
   and real ones are blurred in the co-adds. The same calibrators: 0.88 to 0.90 of the models at Robust -0.75, 0.92 to 0.94 at
   Robust 0. Column peak_loss of the co-adds' table coadd_numbers_v1_20261229.csv is this loss per LST hour and band (Robust -0.75).
   Peak over sum at isolated sources, median per scope: @PEAK_LOW@.
-- In Run_FEATHER3 it was the other way round: its scale was set on peaks, so its peak fluxes agree with the same models to about 5% and
-  its sums are 8 to 21% high. Do not compare peaks of the two runs.
+- In Run_FEATHER3 it was the other way round: its scale was set on peaks, so its peak fluxes agree with the same models to about 5%
+  and its sums are 8 to 21% high. Do not compare peaks of the two runs.
 - Taurus A has real Stokes V (the Crab pulsar).
 
 FILES of a scope, <scope>/<I or V>/
