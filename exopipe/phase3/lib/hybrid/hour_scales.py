@@ -149,7 +149,7 @@ def without_sources(d, sources, cd):
     return out
 
 
-def test_blobs(old, new, sources, h, r, taper_area):
+def test_blobs(old, new, sources, h, r, taper_area, name=''):
     """What the new large scales leave at each bright source in what the hybrid takes of the reconstruction, G (x) (new - old), Jy per Taper beam:
     the median within 0.12 deg less the median at BLOB_RING_DEG. A wrong flux shows as a blob of about a degree; a change of the sky's large scales
     is flat over the ring. Refused above MAX_BLOB; the rows above BLOB_NOTED are the ones to look at. Basis (53 cells, 2026-12-31): places without a source
@@ -168,9 +168,14 @@ def test_blobs(old, new, sources, h, r, taper_area):
         rows.append(dict(ra=round(c.ra.deg, 3), dec=round(c.dec.deg, 3), peak_jy_beam=round(float(np.nan_to_num(new)[y, x]), 1),
                          blob_jy_taper_beam=round(float(np.median(q[a <= 0.12]) - np.median(q[(a >= BLOB_RING_DEG[0]) & (a <= BLOB_RING_DEG[1])])), 3)))
     rows.sort(key=lambda t: -abs(t['blob_jy_taper_beam']))
-    if rows and abs(rows[0]['blob_jy_taper_beam']) > MAX_BLOB:
-        raise Refused(f'blob at a bright source: {rows[0]}, limit {MAX_BLOB} Jy per Taper beam - REFUSING')
-    return dict(n=len(rows), limit=MAX_BLOB, noted=sum(abs(t['blob_jy_taper_beam']) > BLOB_NOTED for t in rows), rows=rows, verdict='pass')
+    return judged_blobs(dict(n=len(rows), noted=sum(abs(t['blob_jy_taper_beam']) > BLOB_NOTED for t in rows), rows=rows), name)
+
+
+def judged_blobs(t, name):
+    """A measurement of test_blobs under this code's MAX_BLOB."""
+    if t['rows'] and not abs(t['rows'][0]['blob_jy_taper_beam']) <= MAX_BLOB:
+        raise Refused(f'{name}: blob at a bright source: {t["rows"][0]}, limit {MAX_BLOB} Jy per Taper beam - REFUSING')
+    return dict(t, limit=MAX_BLOB, verdict='pass')
 
 
 def reconstruction(old, images, out, lst, band, v):
@@ -220,7 +225,7 @@ def reconstruction(old, images, out, lst, band, v):
         rec.pop(k, None)
     rec['test_large_scale_sky'] = sky_test(lst, band, v, A0, new, prior, survey, r, cd)
     th = fits.getheader(REC.installed_master(lst, band, v, True)[0])
-    rec['test_blobs'] = test_blobs(A0, new, sources, mh, r, th['BMAJ'] * th['BMIN'] / (mh['BMAJ'] * mh['BMIN']))
+    rec['test_blobs'] = test_blobs(A0, new, sources, mh, r, th['BMAJ'] * th['BMIN'] / (mh['BMAJ'] * mh['BMIN']), f'{lst} {band} {v}')
     rec['pairs'], rec['test_absent_peaks'] = regions, PR.test_absent_peaks(new, master, mh, f'{lst} {band} {v}')
     rec['test_compact_sources'] = REC.test_compact_sources(new, master, mh, lst, band)
     rec['test_large_scale_level'] = REC.test_large_scale_level(model, target, sky, mh, band)

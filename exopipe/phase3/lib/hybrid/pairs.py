@@ -141,11 +141,42 @@ def absent_peaks(new, master, h, n_rows=5):
 
 
 def test_absent_peaks(new, master, h, name):
+    return judged_peaks(absent_peaks(new, master, h), name)
+
+
+def judged_peaks(t, name):
+    """A measurement of absent_peaks under this code's MAX_EXCESS."""
     from exopipe.phase3.lib.hybrid.recon import ReconRefusal
-    t = absent_peaks(new, master, h)
-    if t['verdict'] != 'pass':
+    if not t['rows'][0]['of_limit'] <= MAX_EXCESS:
         raise ReconRefusal(f'{name}: compact peak that the co-add does not have, {t["rows"][0]}, noise {t["noise_jy_beam"]}, limits {t["limits"]} - REFUSING')
-    return t
+    return dict(t, max_of_limit=MAX_EXCESS, verdict='pass')
+
+
+def unjudged(rec):
+    """A record that holds the tests of this module or of hour_scales without a pass under this code's limits."""
+    from exopipe.phase3.lib.hybrid import hour_scales as HS
+    want = [(rec.get('test_absent_peaks'), 'max_of_limit', MAX_EXCESS)] + ([(rec.get('test_blobs'), 'limit', HS.MAX_BLOB)] if 'hours' in rec else [])
+    return ('pairs' in rec or 'hours' in rec) and any(not t or t.get(k) != m or t.get('verdict') != 'pass' for t, k, m in want)
+
+
+def judge(run, name):
+    """The recorded measurements of a finished cell under this code's limits (the limits are set from the measurements of all cells, so the run
+    comes first); the record gets limit and verdict, a refusal leaves it as it was. Returns what was judged."""
+    from exopipe.phase3.lib.hybrid import hour_scales as HS, recon as REC
+    said = []
+    for v in ('R075', 'R0'):
+        p = f'{run}/{name}/{v}_lsrecon.json'
+        if os.path.islink(p) or os.path.islink(f'{run}/{name}'):
+            said.append(f'{v}: the old run\'s')
+            continue
+        with open(p) as f:
+            rec = json.load(f)
+        rec['test_absent_peaks'] = judged_peaks(rec['test_absent_peaks'], f'{name} {v}')
+        if 'hours' in rec:
+            rec['test_blobs'] = HS.judged_blobs(rec['test_blobs'], f'{name} {v}')
+        REC._dump(rec, p)
+        said.append(f'{v}: absent peak {rec["test_absent_peaks"]["rows"][0]["of_limit"]}' + (f', blob {rec["test_blobs"]["rows"][0]["blob_jy_taper_beam"]}' if 'hours' in rec else ''))
+    return f'{name} pass ' + ' | '.join(said)
 
 
 def load(src, v):
@@ -169,7 +200,7 @@ def base_of(src, v, master, h):
 
 
 def reconstruction(old, out, lst, band, v):
-    """One unit without hourly images: the files of stage recon in out/<cell>; None when no region is found (nothing written)."""
+    """One unit without hourly images: the files of stage recon in out/<cell>; only tested, nothing written, when no region is found."""
     from exopipe.phase3.lib.hybrid import recon as REC
     REC.bind()
     src, wd = f'{old}/{lst}_{band}', f'{out}/{lst}_{band}'
@@ -177,13 +208,14 @@ def reconstruction(old, out, lst, band, v):
     mfile = f'{ind}/I_deep_NoTaper_{v}_{band}.fits'
     mh, master = fits.getheader(mfile), rd(mfile)
     base, a, new, regions = base_of(src, v, master, mh)
+    tested = test_absent_peaks(new, master, mh, f'{lst} {band} {v}')
     if not regions:
-        return None
+        return dict(pairs=[], test_absent_peaks=tested)
     with open(f'{wd}/{v}_stack.json') as f:
         srec = json.load(f)
     rec = {k: x for k, x in base.items() if k not in ('product', 'product_pbcorr')}
     rec.update(pairs=regions, base_reconstruction=dict(path=base['product']['path'], md5=base['product']['md5'], generation=base['generation']),
-               test_absent_peaks=test_absent_peaks(new, master, mh, f'{lst} {band} {v}'), test_compact_sources=REC.test_compact_sources(new, master, mh, lst, band))
+               test_absent_peaks=tested, test_compact_sources=REC.test_compact_sources(new, master, mh, lst, band))
     for k, what in FILES.items():
         fits.writeto(f'{wd}/{v}_lsrecon_{k}.fits', a[k].astype(np.float32), diag_header(mh, what), overwrite=True)
     rec['product'] = REC.write_master(new, mh, lst, band, v, wd, rec, srec['span'], srec.get('dirty_nights_dropped') or [])
@@ -205,20 +237,20 @@ def cell(old, out, name):
         said, changed = [], False
         for v in ('R075', 'R0'):
             t = reconstruction(old, out, lst, band, v)
-            changed |= t is not None
-            if t is None:
+            w = t['test_absent_peaks']['rows'][0]
+            left = f'left {w["excess_jy_beam"]} at a co-add peak of {w["coadd_peak_jy_beam"]}, {w["of_limit"]} of the limit'
+            changed |= bool(t['pairs'])
+            if not t['pairs']:
                 for p in sorted(os.listdir(src)):
                     if p.startswith((f'{v}_lsrecon', f'I_deep_NoTaper_{v}_')):
                         os.symlink(os.path.realpath(f'{src}/{p}'), f'{here}/{p}')
-                said.append(f'{v}: none')
+                said.append(f'{v}: no region; {left}')
             else:
-                w = t['test_absent_peaks']['rows'][0]
                 worst = max(t['pairs'], key=lambda g: abs(g['unseen_jy_beam']))['unseen_jy_beam']
-                said.append(f'{v}: {len(t["pairs"])} regions, largest {worst} Jy/beam; left {w["excess_jy_beam"]} at a co-add peak of '
-                            f'{w["coadd_peak_jy_beam"]}, {w["of_limit"]} of the limit')
+                said.append(f'{v}: {len(t["pairs"])} regions, largest {worst} Jy/beam; {left}')
         if not changed:                           # nothing to correct: the whole cell is the old run's
             shutil.rmtree(here)
-            return HS.link(old, out, name) + '; no region'
+            return HS.link(old, out, name) + '; ' + ' | '.join(said)
     except BaseException:
         shutil.rmtree(here, ignore_errors=True)
         raise
@@ -231,10 +263,11 @@ def main(argv=None):
     if len(a) < 3:
         sys.exit(__doc__)
     from exopipe.phase3.lib.hybrid.recon import ReconRefusal
+    judging = a[0] == '--judge'                   # --judge <run> <cell> ... : the recorded measurements under this code's limits
     bad = 0
     for name in a[2:]:
         try:
-            print(cell(a[0], a[1], name), flush=True)
+            print(judge(a[1], name) if judging else cell(a[0], a[1], name), flush=True)
         except (ReconRefusal, RuntimeError, OSError, KeyError) as e:
             bad += 1
             print(f'{name} REFUSED: {type(e).__name__} {e}', flush=True)

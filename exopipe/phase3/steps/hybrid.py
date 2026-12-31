@@ -439,17 +439,23 @@ def _upstream_problem(out_root, unit, paths):
 
 def _sky_map_problem(out_root, lst, bands, w):
     """Why the reconstructions of these subbands may not be combined, else None: one was made with another sky map than this code
-    uses (recon.SKY_MAP), e.g. an earlier run's in the same --out when the recon stage is left out (--from wideband)."""
+    uses (recon.SKY_MAP), e.g. an earlier run's in the same --out when the recon stage is left out (--from wideband), or its tests
+    for false compact sources were only measured, or judged by other limits than this code's (pairs.judge)."""
     import json
+    from exopipe.phase3.lib.hybrid import pairs as PR
     from exopipe.phase3.lib.hybrid import recon as REC
-    bad = []
+    bad, unjudged = [], []
     for b in bands:
         p = os.path.join(out_root, f'{lst}_{b}', f'{w}_lsrecon.json')
         if os.path.exists(p):                     # a missing record: the stage's own refusal
             with open(p) as f:
-                have = REC.sky_map_of(json.load(f).get('prior'))
+                rec = json.load(f)
+            have = REC.sky_map_of(rec.get('prior'))
             if have != REC.SKY_MAP:
                 bad.append(f'{b} {have}')
+            unjudged += [b] if PR.unjudged(rec) else []
+    if unjudged and not bad:
+        return f'reconstructions not judged by this code\'s limits: {", ".join(unjudged)} (python3 -m exopipe.phase3.lib.hybrid.pairs --judge)'
     return f'reconstructions made with another sky map than {REC.SKY_MAP}: {", ".join(bad)} (run stage recon again)' if bad else None
 
 

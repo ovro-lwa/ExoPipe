@@ -101,6 +101,35 @@ def test_absent_peak_is_refused():
             raise AssertionError('not refused')
 
 
+def test_judge_applies_the_limits_to_a_measured_cell(tmp=None):
+    import json
+    import tempfile
+    from exopipe.phase3.lib.hybrid import hour_scales as HS
+    rows = lambda x: [dict(ra=1.0, dec=2.0, excess_jy_beam=3.0, coadd_peak_jy_beam=1.0, of_limit=x)]
+    with tempfile.TemporaryDirectory() as run:
+        def write(peak, blob):
+            os.makedirs(f'{run}/06h_78MHz', exist_ok=True)
+            for v in ('R075', 'R0'):
+                rec = dict(pairs=[], hours=[1], test_absent_peaks=dict(rows=rows(peak), noise_jy_beam=0.1, limits={}, max_of_limit=1e9, verdict='pass'),
+                           test_blobs=dict(rows=[dict(blob_jy_taper_beam=blob)], limit=1e9, verdict='pass'))
+                assert PR.unjudged(rec)           # measured only: the wideband and hybrid stages refuse it
+                with open(f'{run}/06h_78MHz/{v}_lsrecon.json', 'w') as f:
+                    json.dump(rec, f)
+        write(0.99 * PR.MAX_EXCESS, -0.99 * HS.MAX_BLOB)
+        PR.judge(run, '06h_78MHz')
+        with open(f'{run}/06h_78MHz/R0_lsrecon.json') as f:
+            assert not PR.unjudged(json.load(f))
+        for peak, blob in ((1.01 * PR.MAX_EXCESS, 0), (0, -1.01 * HS.MAX_BLOB), (float('nan'), 0), (0, float('nan'))):
+            write(peak, blob)
+            try:
+                PR.judge(run, '06h_78MHz')
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError((peak, blob))
+    assert not PR.unjudged(dict(generation='a record from before these tests'))
+
+
 def test_limit():
     _, _, _, master, h, _ = case(row=False)
     lim, s = PR.allowed(master, h, PR.EXCESS), PR.noise(master)
