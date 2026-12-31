@@ -80,15 +80,25 @@ def set_root():
 
 
 def recorded():
-    """{real path: sha256} of the set's own checksum lists; a relative path is relative to the set's folder."""
-    out, root = {}, set_root()
+    """{real path: sha256} of the set's own checksum lists; a relative path is relative to the set's folder. Folders are resolved, not every
+    file: 9,220 os.path.realpath calls on Lustre took over 8 minutes on a busy node (2026-12-31)."""
+    out, root, folders = {}, set_root(), {}
+
+    def real(p):
+        d, name = os.path.split(p)
+        if d not in folders:
+            there = os.path.isdir(d)
+            folders[d] = (os.path.realpath(d), {e.name for e in os.scandir(d) if e.is_symlink()} if there else None)
+        at, links = folders[d]
+        return os.path.realpath(p) if links is None or name in links else os.path.join(at, name)
+
     for lst in _p().COADD_CHECKSUMS:
         with open(lst) as f:
             for ln in f:
                 m = re.match(r'([0-9a-f]{64}) [ *](.+)$', ln.rstrip('\n'))
                 if not m:
                     raise Refusal(f'{lst}: not a line of sha256sum: {ln[:100]!r} - REFUSED')
-                p = os.path.realpath(os.path.join(root, m.group(2)))
+                p = real(os.path.join(root, m.group(2)))
                 if out.setdefault(p, m.group(1)) != m.group(1):
                     raise Refusal(f'{lst}: two checksums of {p} - REFUSED')
     return out
