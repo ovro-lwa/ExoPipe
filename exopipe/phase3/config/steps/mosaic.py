@@ -141,7 +141,9 @@ class mosaic_coadd(_Section):
     #   (LST hour, scope, weighting, RA, Dec in deg): the 22 false compact sources of the tapered Stokes I co-adds, up to -310 Jy/beam, each
     #   put there by the CLEAN of one night at 11 to 20 deg elevation (coadd_hour_numbers_v1-20261229/tables/false_points_v1_20261231.csv,
     #   rows 'false CLEAN point' of the Taper images). The hybrids of these cells hold them too. The weight goes from that hour's image
-    #   alone, in the map, the beam maps, the peak recovery and the caveat map alike; it is at most 1.13% of the mosaic's (11h 59 MHz)
+    #   alone, in the map, the beam maps, the peak recovery and the caveat map alike; it is at most 1.6% of the mosaic's (11h 59 MHz). Each
+    #   image was searched by itself, the widebands too: they are made of their own nights, so a subband's point need not be in them. Three
+    #   more at 23h 69 MHz (3 to 5 Jy/beam, beam 0.105 to 0.12) stay: at most 0.01 Jy/beam in the mosaic (noise 0.14)
     # ---- in-place literals (PROTECTED_KEYS; G0 checks each against the engine source) ----
     PB_WEIGHT_EXPONENT = 2           # weight = PB**2 / sigma**2 per tile (M-04, DOC); CJ:222
     MIN_VALID_TILE_PIXELS = 100      # apparent pixels at PB > PB_FLOOR; fewer = tile skipped; CJ:211
