@@ -388,7 +388,7 @@ def _archive(d, kind, lsts, nights=('2025-08-09', '2025-10-29'), **cards):
             out[lst] = _img(os.path.join(d, 'A', lst, 'Blue', n), nights, PBMODEL=None, PBCHROM=None, PBRESID=None, **cards)
         else:
             n = f'Blue_V_deep_Taper_Robust+0.0_vclean_shflux_pbcorr_dewarped_aligned_coadd_LST{lst}_20250809-20251029_N002.fits'
-            out[lst] = _img(os.path.join(d, 'A', lst, 'Blue', n), nights, **cards)
+            out[lst] = _img(os.path.join(d, 'A', lst, 'Blue', n), nights, **{'FLUXVER': 'fluxcorr-v3 = fluxcorr-v2 x HRSCALE', 'LEAKVER': 'iv-leakage-v5', **cards})
     return out
 
 
@@ -1161,6 +1161,24 @@ def test_render_vclean_names():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_version_cards():
+    from exopipe.phase3.lib.mosaic import gen_common as GC
+    d = _tmp('ver_')
+    try:
+        def tiles(**odd):
+            cards = dict(FLUXVER='fluxcorr-v3 = fluxcorr-v2 x HRSCALE', HRSCVER='hour-numbers-v1')
+            return [dict(lst=x, path=_img(os.path.join(d, f'{x}.fits'), **{**cards, **(odd if x == '05h' else {})})) for x in LSTS]
+        assert {k: v[0] for k, v in GC.version_cards(tiles()).items()} == {'FLUXVER': 'fluxcorr-v3', 'HRSCVER': 'hour-numbers-v1'}
+        for odd in (dict(FLUXVER='fluxcorr-v2'), dict(HRSCVER='hour-numbers-v0'), dict(LEAKVER='iv-leakage-v5')):
+            try:
+                GC.version_cards(tiles(**odd))
+                assert False, odd
+            except RuntimeError as e:
+                assert '05h' in str(e) and next(iter(odd)) in str(e), e
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 # ---- 7. conform and tables (PR-6d) ------------------------------------------------------------------------------------------------
 
 _A = '_allsky_20241218-20251029_N024.fits'
@@ -1326,6 +1344,8 @@ def test_conform_and_tables_units():
             assert sorted(u.meta['thermnoi']['md5']) == sorted([PV['jysr'], PV['psf']])
             sv = {k: x['path'] for k, x in u.meta['products'].items()}
             assert len(sv) == 8 and 'pkcorr' not in sv and all('/Blue/V/' in x for x in sv.values())
+            assert u.meta['versions'] == {'FLUXVER': 'fluxcorr-v3', 'LEAKVER': 'iv-leakage-v5'}, u.meta['versions']
+            assert all(fits.getheader(x, 0)['LEAKVER'] == 'iv-leakage-v5' for x in sv.values())
             with fits.open(sv['jysr'], memmap=False) as h:
                 h0 = h[0].header
                 assert h0['STOKES'] == 'V' and h0['THERMNOI'] == float(f'{therm:.16G}') and '_vclean_' in h0['PRODNAME']
