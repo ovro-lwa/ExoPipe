@@ -38,6 +38,10 @@ class mosaic(_Section):
     #   path; the master generation every tile is read from (PROTECTED: pinned input; the in-place stage script hard-codes
     #   the same ROOT, STG:23). Gregg 2026-09-26 'The correct Masters are on Lustre' (CASE-A-...); masters beside mosaics
     #   (R-MASTERS-BESIDE-MOSAICS).
+    INPUT_COADD_ARCHIVED = None
+    #   path of the archive run the co-adds of INPUT_COADD_RUN go to, when they are read before they are archived: the PROVENANCE rows and
+    #   PROVBAS of the v3 mosaics then name <this>/<LST>/<scope>/<file name> (conform_v3.master_file), and `archive push --class mosaic_v3`
+    #   refuses until each of those files is there with the md5 of the file the stage read. None: INPUT_COADD_RUN is the archive's own run
     MASTER_PATTERNS = {'I': ('{scope}_I_deep_{var}_shflux_pbcorr_dewarped_aligned_coadd_LST{lst}_*.fits',
                              '{scope}_I_deep_{var}_shflux_mdewarp_pbcorr_dewarped_aligned_coadd_LST{lst}_*.fits')}
     #   glob patterns of the current pbcorr master under <INPUT_COADD_RUN>/<lst>/<scope>/ (both name forms: 664 of the 1,824
@@ -101,7 +105,7 @@ class mosaic(_Section):
              'SCOPES': 'R-SUBBAND-MOSAICS-REQUIRED-AND-STRIATION-MASTER-TEST',
              'DOMAINS': 'R-JYBEAM-TOKEN-AND-MOSAIC-V2-PUSH-TAPER-ONLY',
              'WEIGHT_PB_SOURCE': 'R-FLUX-SCALE-REMEASURE-REBAKE-AND-PB-STEP2-RUNNING'}
-    PROTECTED_KEYS = ('INPUT_COADD_RUN', 'MASTER_PATTERNS', 'VARIANT_TOKENS', 'WEIGHT_PB_REF_VARIANT')
+    PROTECTED_KEYS = ('INPUT_COADD_RUN', 'INPUT_COADD_ARCHIVED', 'MASTER_PATTERNS', 'VARIANT_TOKENS', 'WEIGHT_PB_REF_VARIANT')
 
 
 class mosaic_coadd(_Section):

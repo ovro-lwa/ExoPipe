@@ -1547,6 +1547,10 @@ def test_conform_and_tables_units():
                 with _patched((CFG.mosaic_v5, 'SCOPES', ('18MHz', 'Blue'))):
                     u = tables()
                 assert u.status == 'refused' and 'no jybeam row of Taper_R075 18MHz' in u.reason and not os.path.exists(td), u.reason
+                os.makedirs(os.path.join(d, 'Run_new'))                       # the run is there and its tables are not: never a new run
+                with _patched((CFG.mosaic_v5, 'SCOPES', ('Blue',))):
+                    u = tables()
+                assert u.status == 'refused' and 'is missing' in u.reason and not os.path.exists(td), (u.status, u.reason)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

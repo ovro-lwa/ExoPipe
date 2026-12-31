@@ -949,7 +949,7 @@ def tables_unit(u, out):
     if not T:
         u.refuse(f'no done conform unit in {out}: run --stages conform first - REFUSED')
     arch = os.path.join(CF.archive_run(), 'tables')
-    first = not os.path.lexists(arch)                   # a new archive run has no table to start from: every job is conformed here, or
+    first = not os.path.lexists(CF.archive_run())       # a new archive run has no table to start from: every job is conformed here, or
     u.meta['base_tables'] = 'none: a new archive run' if first else arch            # the completeness test below refuses
 
     def archived(name, cols):

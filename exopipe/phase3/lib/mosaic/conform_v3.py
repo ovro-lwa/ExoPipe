@@ -62,9 +62,16 @@ def archive_run():
     return _cfg().mosaic_v3.ARCHIVE_RUN
 
 
+def master_file(t, scope):
+    """The PROVENANCE FILE of a tile: the real path of its master or, for co-adds read before they are archived, their file in the
+    archive run (mosaic.INPUT_COADD_ARCHIVED; a striation-corrected master lies beside the one it replaces)."""
+    run = _cfg().mosaic.INPUT_COADD_ARCHIVED
+    return os.path.join(run, t['lst'], scope, os.path.basename(t['path'])) if run else os.path.realpath(t['path'])
+
+
 def membership(tiles, scope, floor):
-    """MC membership (v3) on the staged tiles: conform_v5.membership with FILE = the real path of the tile master."""
-    return CF5.membership(tiles, scope, floor, file_of=lambda t: os.path.realpath(t['path']))
+    """MC membership (v3) on the staged tiles: conform_v5.membership with FILE = master_file of the tile."""
+    return CF5.membership(tiles, scope, floor, file_of=lambda t: master_file(t, scope))
 
 
 def thermnoi(vjysr, vpsf):
@@ -130,7 +137,8 @@ def subdir(dest, scope, job, sub):
 
 def provbas():
     C = _cfg()
-    return C.mosaic_v3.PROVBAS.format(input_run=os.path.relpath(C.mosaic.INPUT_COADD_RUN, C.paths.PHASE3_ARCHIVE_ROOT))
+    run = C.mosaic.INPUT_COADD_ARCHIVED or C.mosaic.INPUT_COADD_RUN
+    return C.mosaic_v3.PROVBAS.format(input_run=os.path.relpath(run, C.paths.PHASE3_ARCHIVE_ROOT))
 
 
 def stage(scope, job, P, tiles, dest, floor, therm, plan=None):

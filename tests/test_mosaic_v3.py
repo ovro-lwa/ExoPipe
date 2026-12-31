@@ -1193,7 +1193,14 @@ def test_conform_names_equal_archive():
             ['pkcorr'] if job.product == 'I' else [])                                                        # PBCORR
     assert CF.names('18MHz', J_R0, v3.paths('/o', '18MHz', J_R0), t0, t1, 24)['jysr'][2] == \
         '18MHz_I_deep_Taper_Robust+0.0_pbcorr_coadd_mosaic_jysr_feather_allsky_20241218-20251029_N024.fits'
-    assert CF.subdir('/s', 'Blue', J_V, 'radec') == '/s/Blue/V/radec' and CF.provbas().startswith('Coadd/Run_')
+    assert CF.subdir('/s', 'Blue', J_V, 'radec') == '/s/Blue/V/radec'
+    # the co-adds' names: the archive's own run, or the run they go to when they are read before they are archived
+    arch = CFG.paths.PHASE3_ARCHIVE_ROOT
+    t = {'lst': '04h', 'path': '/work/by_name/04h/Blue/x.fits'}
+    for run, to, want, start in ((f'{arch}/Coadd/Run_a', None, '/work/by_name/04h/Blue/x.fits', 'Coadd/Run_a '),
+                                 ('/work/by_name', f'{arch}/Coadd/Run_b', f'{arch}/Coadd/Run_b/04h/Blue/x.fits', 'Coadd/Run_b ')):
+        with _patched((CFG.mosaic, 'INPUT_COADD_RUN', run), (CFG.mosaic, 'INPUT_COADD_ARCHIVED', to)):
+            assert CF.provbas().startswith(start) and CF.master_file(t, 'Blue') == want, (CF.provbas(), CF.master_file(t, 'Blue'))
     # the archived pkcorr_curves.csv order: variants in mosaic_v3.VARIANTS order, then band, then version
     rows = [['Taper_R0', 'Blue', '-30.0', 'plain'], ['Taper_R075', 'Blue', '-30.0', 'ssub-rst8'], ['Taper_R075', 'Blue', '-30.0', 'plain'],
             ['Taper_R075', '82MHz', '-28.0', 'plain'], ['Taper_R075', '82MHz', '-30.0', 'plain']]
@@ -1429,6 +1436,11 @@ def test_conform_and_tables_units():
                     assert u.meta['base_tables'].startswith('none') and len(os.listdir(td)) == 3 + len(CFG.mosaic_v3.TABLES_CARRIED)
                 else:
                     assert u.status == 'refused' and 'rows missing' in u.reason and not os.path.exists(td), (u.status, u.reason)
+            os.makedirs(os.path.join(d, 'ARCH', 'Run_new'))                   # the run is there and its tables are not: never a new run
+            with _patched(*new, (CFG.mosaic_v3, 'SCOPES', ('Blue',)), (CFG.mosaic_v3, 'VARIANTS', ('Taper_R075',)),
+                          (v3, 'striation_selection', lambda: {})), run.unit(v3.TABLES_UNIT, stage='tables') as u:
+                v3.tables_unit(u, out)
+            assert u.status == 'refused' and 'is missing' in u.reason and not os.path.exists(td), (u.status, u.reason)
             shutil.rmtree(P['conform'])
             for j in (J_R075, J_V):
                 os.remove(record.record_path(out, v3.STEP, v3.unit_name('conform', 'Blue', j)))

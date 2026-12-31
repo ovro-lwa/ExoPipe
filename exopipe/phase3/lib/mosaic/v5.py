@@ -634,7 +634,7 @@ def tables_unit(u, out):
     if os.path.lexists(td):
         shutil.rmtree(td)
     arch = os.path.join(CF.archive_run(), 'tables')
-    first = not os.path.lexists(arch)                   # a new archive run has no table to start from: every unit is conformed here, or
+    first = not os.path.lexists(CF.archive_run())       # a new archive run has no table to start from: every unit is conformed here, or
     u.meta['base_tables'] = 'none: a new archive run' if first else arch            # the completeness test below refuses
     recs = {}
     for sc in V5.SCOPES:
