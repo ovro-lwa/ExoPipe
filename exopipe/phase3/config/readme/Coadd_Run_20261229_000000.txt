@@ -14,6 +14,11 @@ LIMITS
   at 18 to 59 MHz and 06h at 18 to 55 MHz, except those corrected before.
 - Stokes V: the leakage of Stokes I is taken out with one map per band. Its constant part differs from night to night by 0.1 to 0.4%
   of Stokes I, and these co-adds do not follow that. Largest leftover: 0.47% of Stokes I (445 of 456 cells within 0.2%).
+- Cleaned Stokes V: single sources whose leakage template comes from few or faint sources keep a false V of up to 2.5% of Stokes I
+  (21 co-adds with one such source, 2 with two), and beside 3C 353 (LST 17h) the cleaning adds noise.
+- 13 Stokes I images hold false compact points, from the CLEAN of single nights. Tapered: 23h 64, 69, 73 MHz, Blue and Full, 02h 41
+  and 59 MHz, 11h 59 MHz (all Robust -0.75), 08h 69 MHz (Robust 0), all below 20 degrees elevation, up to 310 Jy/beam (23h 69 MHz).
+  Untapered: 11h 69 MHz and Blue (Robust -0.75), 04h 73 MHz and Blue (Robust 0; 64 Jy/beam near the zenith).
 - Untapered images carry the large scales of the sky only as far as the interferometer measured and CLEAN restored them. For the
   large scales use the hybrids (Coadd/Run_NOTAPER_HYBRID_*) or the mosaics.
 - The caveat of the older run on its untapered Robust 0 Blue co-adds (11h, 13h, 15h to 22h: brighter than their own subbands) comes
@@ -43,6 +48,10 @@ HOW THE PIXELS WERE MADE
    maps (nights of each member: tables/wideband_members_nights_v1_20261229.csv).
 4. Primary beam: the model beam times its measured error as a function of elevation (tables/pb_empirical_v1_20261229.csv).
 5. Stokes V: leakage map times Stokes I taken out, cleaned, divided by the Stokes V beam (card LEAKVER).
-Checksums: tables/sha256_v1_20261229.txt (made when the set was finished) and MANIFEST_*.csv of each push.
+   The cleaned images of 13 cells were made again on 2026-12-31 with Jupiter left out of the leakage templates, because its own
+   polarization had been subtracted from other sources (card VCREALV): 01h 18, 23, 27; 02h 18, 23; 03h 18; 04h 18, 23; 05h 18, 23;
+   07h 18; 08h 18; 09h 18 MHz.
+Checksums: tables/sha256_v1_20261229.txt (made when the set was finished; for the cleaned Stokes V images of those 13 cells it holds
+the files they replace) and MANIFEST_*.csv of each push.
 Code: ovro-lwa/ExoPipe, branch v2, exopipe/phase3/lib/masters/coadd_numbers.py, coadd_dewarp.py and lib/hybrid/rescale.py.
 Scripts and measurements: /lustre/gh/main/exopipe_ops/flux_beam_review_20261228.

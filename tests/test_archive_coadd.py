@@ -107,7 +107,7 @@ class _Env:
         CFG.mosaic.INPUT_COADD_RUN, CFG.mosaic.SCOPES = f'{self.set}/by_name', ('78MHz', '82MHz')
         CFG.mosaic.INPUT_COADD_ARCHIVED = f'{CFG.paths.PHASE3_ARCHIVE_ROOT}/Coadd/{RUN}'
         CFG.hybrid.STRIATION_RESTORED = self.ssub
-        CFG.archive_push.COADD_CHECKSUMS = (f'{d}/sums1.txt', f'{d}/sums2.txt')
+        CFG.archive_push.COADD_CHECKSUMS = (f'{self.set}/tables/sums1.txt', f'{d}/sums2.txt')
         CFG.paths.FIX_LEDGER = f'{d}/ledger.csv'
         exclusions.for_tier = lambda tier, fresh=False: types.SimpleNamespace(
             path=None, excluded_constituents=lambda lst, scope, dates: [x for x in self.bad.get((lst, scope), []) if x in dates])
@@ -156,12 +156,12 @@ class _Env:
 
     def sums(self):
         """The two lists: relative paths of the cells, absolute ones of the rest (sha256sum's two ways)."""
-        with open(f'{self.d}/sums1.txt', 'w') as a, open(f'{self.d}/sums2.txt', 'w') as b:
+        with open(f'{self.set}/tables/sums1.txt', 'w') as a, open(f'{self.d}/sums2.txt', 'w') as b:
             for top, f, rel in ((self.set, a, True), (f'{self.set}/tables', b, False), (f'{self.set}/dewarp_fields', b, False), (self.ssub, b, False)):
                 for r, _d, ff in os.walk(top):
                     for n in ff:
                         p = f'{r}/{n}'
-                        if (rel and '/coadd_final/' not in p) or os.path.islink(p):
+                        if (rel and '/coadd_final/' not in p) or os.path.islink(p) or n == 'sums1.txt':
                             continue
                         with open(p, 'rb') as h:
                             s = hashlib.sha256(h.read()).hexdigest()
@@ -241,6 +241,26 @@ def test_push_then_keep():
         assert 'not of the set' in _raises(Refusal, E.plan, '82MHz')
 
 
+def test_cleaned_stokes_v_made_again():
+    """A cleaned Stokes V pair in a folder of its own, linked in the tree of names: pushed under the co-add's names; half a pair refuses."""
+    with _Env() as E:
+        nn, by, new = names('82MHz'), f'{E.set}/by_name/{LST}/82MHz', f'{E.d}/vclean/{LST}_82MHz/coadd_final'
+        os.makedirs(new)
+        for i, k in enumerate(('V_Taper_R0_vclean', 'V_Taper_R0_vclean_pbcorr')):
+            h = fits.getheader(f'{E.set}/{LST}_82MHz/coadd_final/{k}.fits')
+            fits.PrimaryHDU(np.full((4, 4), 7, np.float32), h).writeto(f'{new}/{k}.fits')
+            with open(f'{new}/{k}.fits', 'rb') as f, open(f'{E.d}/sums3.txt', 'a') as g:
+                g.write(f'{hashlib.sha256(f.read()).hexdigest()}  {new}/{k}.fits\n')
+            CFG.archive_push.COADD_CHECKSUMS = CFG.archive_push.COADD_CHECKSUMS[:2] + (f'{E.d}/sums3.txt',)
+            os.remove(f'{by}/{nn[k]}')
+            os.symlink(f'{new}/{k}.fits', f'{by}/{nn[k]}')
+            if not i:
+                assert 'pair in two' in _raises(Refusal, E.plan, '82MHz')
+        E.push()
+        assert fits.getdata(f"{E.run}/{LST}/82MHz/{nn['V_Taper_R0_vclean_pbcorr']}").max() == 7
+        assert sorted(os.listdir(f'{E.run}/{LST}/82MHz')) == sorted(list(nn.values()) + [f'{m}_82MHz.fits' for m in AC.MAPS] + list(AC.TABLES))
+
+
 def test_target():
     with _Env() as E:
         for t, why in ((None, 'names no run'), (AC.installed_run(), 'installed co-adds'), (f'{E.root}/Coadd/{RUN}', 'not a run'),
@@ -295,9 +315,9 @@ def test_gates():
         E.bad.clear()
         image(f'{c}/I_Taper_R0.fits', nn['I_Taper_R0'], OBJECT='changed')                  # its checksum stays the old one
         assert 'not the file recorded' in _raises(Refusal, E.plan)
-        with open(f'{E.d}/sums1.txt') as f:
+        with open(f'{E.set}/tables/sums1.txt') as f:
             t = [x for x in f if not x.endswith('18h_78MHz/coadd_final/I_Taper_R0.fits\n')]
-        with open(f'{E.d}/sums1.txt', 'w') as f:
+        with open(f'{E.set}/tables/sums1.txt', 'w') as f:
             f.writelines(t)
         assert 'in no checksum list' in _raises(Refusal, E.plan)
         E.sums()

@@ -262,11 +262,12 @@ class archive_push(_Section):
     # push --class coadd (lib/archive/coadd.py): the set of co-adds mosaic.INPUT_COADD_RUN -> its own run mosaic.INPUT_COADD_ARCHIVED.
     # COADD_CHECKSUMS: the set's own checksum lists (sha256sum format; relative paths from the set's folder): the first written when the
     # set was finished (2026-12-29, every file of the 456 cells), the second (2026-12-31) of the striation-corrected co-adds, the tables
-    # and the dewarp fields. COADD_VERSIONS: the one version of each correction in the run, first word of the card; LEAKVER: Stokes V.
+    # and the dewarp fields, the third (2026-12-31) of the cleaned Stokes V of 13 cells made again. COADD_VERSIONS: the one version of each correction in the run, first word of the card; LEAKVER: Stokes V.
     # COADD_RUN_FOLDERS: folders of the set that go to the run's own folder (their files in the lists). Nothing of a co-add run is ever
     # replaced; the quarantine holds its earlier READMEs.
     COADD_CHECKSUMS = ('/lustre/gh/main/phase3/coadd_hour_numbers_v1-20261229/tables/sha256_v1_20261229.txt',
-                       '/lustre/gh/main/phase3/lsrecon/striation_hour_numbers_20261229/sha256_20261231.txt')
+                       '/lustre/gh/main/phase3/lsrecon/striation_hour_numbers_20261229/sha256_20261231.txt',
+                       '/lustre/gh/main/phase3/vclean_hour_numbers_20261231/sha256_20261231.txt')
     COADD_VERSIONS = {'HRSCVER': 'hour-numbers-v1-20261229', 'FLUXVER': 'fluxcorr-v3-20261229', 'LEAKVER': 'iv-leakage-v5-20261229'}
     COADD_RUN_FOLDERS = ('tables', 'dewarp_fields')
     COADD_QUARANTINE_PREFIX = 'quarantine/Run_COADD_QUARANTINE_'

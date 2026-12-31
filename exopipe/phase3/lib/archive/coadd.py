@@ -6,9 +6,10 @@ co-adds (paths.ARCHIVE_RUN) is never a target, and no file of the target is ever
 
 Units: push_coadd_<LST>_<scope> for each of the 24 LST hours x mosaic.SCOPES (--lsts narrows), then push_coadd_run (what belongs to the
 whole set: tables/ and dewarp_fields/), then the README unit (lib/archive/readme.py; a new run opens with archive_push.README_FIRST).
-A cell's files, all or none: the 12 images of IMAGES, the 5 beam maps of MAPS, weights.csv and provenance_nights.csv; and for each pair of
-hybrid.STRIATION_SELECTION the striation-corrected co-add, plain and beam-corrected, and its striation model, from
-hybrid.STRIATION_RESTORED (the mosaics read them, and their PROVENANCE names them beside the co-add they correct).
+A cell's files, all or none, of one folder (a cleaned Stokes V pair made again may lie in its own): the 12 images of IMAGES, the 5 beam maps
+of MAPS, weights.csv and provenance_nights.csv; and for each pair of hybrid.STRIATION_SELECTION the striation-corrected co-add, plain and
+beam-corrected, and its striation model, from hybrid.STRIATION_RESTORED (the mosaics read them, and their PROVENANCE names them beside the
+co-add they correct).
 
 Per file: publish, or keep when the file in the run is the one recorded. Each checksum is compared with the one the set's own lists hold
 (archive_push.COADD_CHECKSUMS, sha256sum format), never with one made by this push: a dry run after the push (every installed file read
@@ -74,8 +75,8 @@ def quarantine_dir(ctx, rnd):
 
 
 def set_root():
-    """The folder of the set: the one that holds the tree of names, tables/ and dewarp_fields/."""
-    return os.path.dirname(os.path.realpath(K.cfg().mosaic.INPUT_COADD_RUN))
+    """The folder of the set: the one whose tables/ holds the first checksum list."""
+    return os.path.dirname(os.path.dirname(os.path.realpath(_p().COADD_CHECKSUMS[0])))
 
 
 def recorded():
@@ -135,11 +136,13 @@ def cell_files(lst, scope, selection):
             other.append(n)
         else:
             out[k] = (os.path.join(d, n), n)
-    folders = {os.path.dirname(os.path.realpath(p)) for p, _n in out.values()}
+    where = {k: os.path.dirname(os.path.realpath(p)) for k, (p, _n) in out.items()}
+    folders = {d_ for k, d_ in where.items() if 'vclean' not in k}          # a cleaned Stokes V pair made again lies in a folder of its own
+    twice = len({d_ for k, d_ in where.items() if 'vclean' in k}) > 1
     miss = sorted((set(IMAGES) | set(MAPS)) - set(out))
-    if other or miss or len(folders) != 1:
+    if other or miss or len(folders) != 1 or twice:
         raise Refusal(f'{lst} {scope}: {len(miss)} file(s) missing {miss[:4]}, {len(other)} not of the set or twice {other[:3]}, in '
-                      f'{len(folders)} folder(s) - REFUSED')
+                      f'{len(folders)} folder(s){", the cleaned Stokes V pair in two" if twice else ""} - REFUSED')
     for n in TABLES:
         out[n] = (os.path.join(folders.copy().pop(), n), n)
     var = selection.get((lst, scope)) or ()
