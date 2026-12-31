@@ -43,6 +43,7 @@ sys.path.insert(0, REPO)
 from exopipe.phase3.config import CFG  # noqa: E402
 from exopipe.phase3.core import exclusions, record, validate  # noqa: E402
 from exopipe.phase3.lib.masters import pb_apply  # noqa: E402
+from exopipe.phase3.lib.mosaic import gen_common as GC  # noqa: E402
 from exopipe.phase3.lib.mosaic import tests_v3 as T3  # noqa: E402
 from exopipe.phase3.lib.mosaic import v3  # noqa: E402
 from exopipe.phase3.lib.mosaic import tests as MT  # noqa: E402
@@ -76,7 +77,7 @@ def _img(path, nights=('2025-08-09', '2025-10-29'), data=None, **cards):
         h[k] = v
     for k, v in cards.items():
         if v is None:
-            del h[k]
+            h.remove(k, ignore_missing=True)
         else:
             h[k] = v
     for n in nights:
@@ -566,6 +567,116 @@ def test_vclean_own_weighting():
         shutil.rmtree(d, ignore_errors=True)
 
 
+NEW = dict(HRSCVER='hour-numbers-v1', PBRESID='pb-empirical-v1', PBCHROM=None)
+
+
+def _new_cells(d, lsts=LSTS, **cards):
+    """Co-adds corrected with the empirical beam, one cell folder per LST: the Taper masters of both weightings, the cleaned Stokes V
+    master, the beam maps they were divided by (each of its own value) and the maps of a peak's smearing loss."""
+    for i, lst in enumerate(lsts):
+        cf = os.path.join(d, 'A', lst, 'Blue')
+        for tok in ('I_deep_Taper_Robust-0.75', 'I_deep_Taper_Robust+0.0', 'V_deep_Taper_Robust+0.0_vclean'):
+            _img(os.path.join(cf, f'Blue_{tok}_shflux_pbcorr_dewarped_aligned_coadd_LST{lst}_20250809-20251029_N002.fits'), **dict(NEW, **cards))
+        for name, rob, stokes, v in (('PB_deep', '0', 'I', 0.4), ('PB_deep_R075', '-0.75', 'I', 0.5), ('PB_deep_V', '0', 'V', 0.6),
+                                     ('PB_peak', '0', 'I', 0.98), ('PB_peak_R075', '-0.75', 'I', 0.97)):
+            m = np.full((4, 4), v + i / 1000, np.float32)
+            m[0, 0] = -0.004
+            _img(os.path.join(cf, f'{name}_Blue.fits'), data=m, PBSMEAR='peak' in name,
+                 PBROBUST=rob, PBSTOKES=stokes, PRODNAME=f'Blue_{name}', **dict(NEW, **cards))
+
+
+def test_own_beam_maps():
+    """A co-add with the empirical beam is weighted by the map it was divided by (its own robust weighting and Stokes parameter; no
+    map is derived), needs no PBCHROM, and hands pkcorr the smearing loss; an old co-add without PBCHROM, a map of another image and
+    tiles of two co-add versions refuse; the striation-corrected masters come from mosaic_v3.SSUB_FOLDER."""
+    d = _tmp('new_')
+    try:
+        out = os.path.join(d, 'out')
+        boom = lambda *a, **k: (_ for _ in ()).throw(AssertionError('a weighting map was derived'))              # noqa: E731
+        env = lambda *more: _patched((CFG.mosaic, 'INPUT_COADD_RUN', os.path.join(d, 'A')), (pb_apply, 'wideband_pb', boom),    # noqa: E731
+                                     (exclusions, 'load', lambda *a, **k: _Ex()), *more)
+        _new_cells(d)
+        for job, name, loss, v in ((J_R075, 'PB_deep_R075', 'PB_peak_R075', 0.5), (J_R0, 'PB_deep', 'PB_peak', 0.4),
+                                   (J_V, 'PB_deep_V', 'PB_peak', 0.6)):
+            with env():
+                u = _unit(out, 'stage', v3.stage_unit, 'Blue', job, {})
+            assert u.status == 'done', (job.label, u.status, u.reason)
+            P = v3.paths(out, 'Blue', job)
+            t = json.load(open(P['tiles']))
+            assert {r['hrscver'] for r in t['tiles']} == {'hour-numbers-v1'} and len(t['tiles']) == 24
+            m = fits.getdata(P['pb']['23h']).ravel()
+            assert m[0] == 0 and abs(m[1:] - (v + 0.023)).max() < 1e-6, (job.label, name)
+            h = fits.getheader(P['pb']['23h'])
+            assert h['PBRESID'] == 'pb-empirical-v1' and h['PBNDATE'] == 2 and h['PBCHROM'].startswith('none')
+            assert [r['passed'] for r in validate.run('mosaic_v3_tiles', P['tiles'], scope='Blue', job=job.label)] == [True] * 3
+            assert MT.robust_card(P['pb']['23h'], robust=job.robust)[0] is True, MT.robust_card(P['pb']['23h'], robust=job.robust)
+            if job is not J_V:                                                          # the loss of Stokes I
+                assert t['tiles'][3]['pb_loss'] == os.path.join(d, 'A', '03h', 'Blue', f'{loss}_Blue.fits')
+                sd = os.path.join(d, 'sd' + job.robust)
+                v3._link_tree(t, 'Blue', job, sd)
+                assert os.path.realpath(os.path.join(sd, '03h', f'{loss}_Blue.fits')) == t['tiles'][3]['pb_loss']
+        # the map of another image
+        p = os.path.join(d, 'A', '05h', 'Blue', 'PB_deep_R075_Blue.fits')
+        shutil.copy(p, p + '.keep')
+        shutil.copy(os.path.join(d, 'A', '05h', 'Blue', 'PB_deep_Blue.fits'), p)
+        with env():
+            u = _unit(out, 'stage', v3.stage_unit, 'Blue', J_R075, {})
+        assert u.status == 'refused' and 'not the beam map of the image' in u.reason and "'PBROBUST': ('0', '-0.75')" in u.reason, u.reason
+        shutil.move(p + '.keep', p)
+        # the map of the smearing loss: missing, of another weighting, of another version, a beam map; changed after the stage
+        p = os.path.join(d, 'A', '05h', 'Blue', 'PB_peak_R075_Blue.fits')
+        shutil.move(p, p + '.keep')
+        for other, why in ((None, 'the map of the smearing loss is missing'), ('PB_peak', "'PBROBUST': ('0', '-0.75')"),
+                           ('PB_deep_R075', "'PBSMEAR': (False, True)"), ('version', "'HRSCVER': ('hour-numbers-v0', 'hour-numbers-v1')")):
+            if other == 'version':
+                shutil.copy(p + '.keep', p)
+                fits.setval(p, 'HRSCVER', value='hour-numbers-v0')
+            elif other:
+                shutil.copy(os.path.join(d, 'A', '05h', 'Blue', f'{other}_Blue.fits'), p)
+            with env():
+                u = _unit(out, 'stage', v3.stage_unit, 'Blue', J_R075, {})
+            assert u.status == 'refused' and why in u.reason and u.reason.count('G5') == 1, (other, u.reason)
+        shutil.move(p + '.keep', p)
+        with env():
+            u = _unit(out, 'stage', v3.stage_unit, 'Blue', J_R075, {})
+        P = v3.paths(out, 'Blue', J_R075)
+        r = json.load(open(P['tiles']))['tiles'][5]
+        assert u.status == 'done' and r['pb_loss'] == p and r['pb_loss_md5'] == _md5f(p), (u.status, u.reason)
+        assert u.inputs[p]['md5'] == r['pb_loss_md5'], u.inputs.get(p)
+        shutil.copy(p, p + '.keep')
+        _img(p, data=np.full((4, 4), 0.5, np.float32))
+        GC._MD5.clear()
+        ok = {x['name']: x['passed'] for x in validate.run('mosaic_v3_tiles', P['tiles'], scope='Blue', job=J_R075.label)}
+        assert ok['mosaic_v3_tiles.tiles_on_disk'] is False, ok
+        u = _unit(out, 'coadd', lambda u, scope, job, o: v3._tiles(u, o, scope, job), 'Blue', J_R075)
+        assert u.status == 'refused' and '05h smearing loss' in u.reason, (u.status, u.reason)
+        shutil.move(p + '.keep', p)
+        GC._MD5.clear()
+        # two co-add versions; an old co-add without PBCHROM
+        _new_cells(d, ['07h'], HRSCVER='hour-numbers-v2')
+        for job in (J_R075, J_V):
+            with env():
+                u = _unit(out, 'stage', v3.stage_unit, 'Blue', job, {})
+            assert u.status == 'refused' and 'hour-numbers-v2: 1 (07h)' in u.reason, (job.label, u.reason)
+        _new_cells(d, ['07h'], HRSCVER=None, PBRESID='residual_pb_v2')
+        with env():
+            u = _unit(out, 'stage', v3.stage_unit, 'Blue', J_V, {})
+        assert u.status == 'refused' and 'PBCHROM' in u.reason, u.reason
+        # striation-corrected masters outside the co-add run
+        _new_cells(d, ['07h'])
+        n = 'Blue_I_deep_Taper_Robust-0.75_shflux_pbcorr_dewarped_aligned_coadd_ssub-rst8_LST04h_20250809-20251029_N002.fits'
+        path = _img(os.path.join(d, 'S', '04h_Blue', n), **dict(NEW, PBRESID=None))
+        with env():
+            assert _unit(out, 'stage', v3.stage_unit, 'Blue', J_R075, {}).status == 'done'
+        with env((CFG.hybrid, 'STRIATION_RESTORED', os.path.join(d, 'S')), (CFG.mosaic_v3, 'SSUB_FOLDER', '{restored}/{lst}_{scope}')):
+            u = _unit(out, 'stage', v3.stage_unit, 'Blue', J_SSUB, {('04h', 'Blue'): ['Taper_R075']})
+        assert u.status == 'done', (u.status, u.reason)
+        t = json.load(open(v3.paths(out, 'Blue', J_SSUB)['tiles']))
+        assert t['tiles'][4]['path'] == path and t['tiles'][4]['hrscver'] == 'hour-numbers-v1' and t['tiles'][4]['pb_loss']
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_stage_placement_refusal():
     """Placement P4, the handlers of stage_plain and stage_vclean_own: a placement refusal of a weighting map (core/placement:
     the map could not be given its group) is the stage unit's refusal with the placement message - not a tile's 'G5 ... no
@@ -999,7 +1110,7 @@ def test_cli_dispatch():
     assert 'needs --out' in _raises(ConfigRefusal, SM.default_out, _args(generation='v3'))
     seen = []
     with _patched((v3, 'run', lambda args, run: seen.append('v3') or 0), (v5, 'run', lambda args, run: seen.append('v5') or 0),
-                  (SM, '_start_gates', lambda run: None)):
+                  (SM, '_start_gates', lambda run, **k: None)):
         assert SM.run(_args(generation='v3', products='Vclean', variants='Taper_R0', striation='with'), ns()) == 0 and seen == ['v3']
         for k, val in (('lsts', '04h'), ('weightings', 'R075'), ('hybrid_out', '/h'), ('jobs', 'x'), ('domains', 'jysr')):
             e = _raises(ValueError, SM.run, _args(generation='v3', **{k: val}), ns())

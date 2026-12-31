@@ -252,6 +252,10 @@ class mosaic_v5(_Section):
     SUFFIX_PROC = ('lsrecon', 'lsfill')
     #   MC SUFFIX_PROC v5 ({'_lsfill': ['lsrecon', 'lsfill']}): the name tokens conform adds to mosaic_conform.BASE_PROC; the
     #   archived Run_HYBRID names carry them (lsfill = the large scales include the zero spacings, L3427)
+    HYBRID_RUNS = ()
+    #   the hybrid runs, besides --hybrid-out itself, whose masters may stand in --hybrid-out (a run repaired for some LST hours holds
+    #   the others as links to the run it started from): a work tile of any other run refuses (HG14); card HYBRUNS lists the LST hours
+    #   of each run
     PROV_FILE = '{archive_hybrid}/{lst}/{scope}/{name}'
     #   a PROVENANCE row's FILE: the archived hybrid master of the tile's name (MC 242 with MOSAIC_V5_PROV_FILE
     #   '.../Coadd/Run_NOTAPER_HYBRID_20261028/{lst}/{band}/{real}'): the mosaic is built from the UNFILLED tiles, whose filled
@@ -299,6 +303,9 @@ class mosaic_v3(_Section):
     SSUB_PATTERN = '{scope}_I_deep_{var}_shflux*_pbcorr_dewarped_aligned_coadd_{tag}_LST{lst}_*.fits'
     #   S2B: the archived striation-corrected beam-corrected master of a selected (LST, band, variant), exactly one; {tag} =
     #   masters_striation.TAG
+    SSUB_FOLDER = '{run}/{lst}/{scope}'
+    #   where those masters are: {run} = mosaic.INPUT_COADD_RUN (beside the masters they replace), {restored} =
+    #   hybrid.STRIATION_RESTORED. The co-adds with an hour number have them in '{restored}/{lst}_{scope}'
     REQUIRE_N_LSTS = 24
     #   every LST a tile (mosaic.REQUIRE_N_LSTS; step3_coadd.sh refuses a stage of fewer than 24 LST cells)
     STRIATION = 'both'
@@ -320,7 +327,7 @@ class mosaic_v3(_Section):
     RULED = {'STRIATION': 'R-GREGG-20261022-STRIATION-RESTORE-AND-MOSAIC-SCOPE-MEM-OPTION-B',
              'PRODUCTS': 'R-GREGG-20261110-VCLEAN-REBUILD-ALL-456-V-MOSAICS-IN-FEATHER3',
              'VCLEAN_WEIGHTING': 'R-GREGG-20261118-VCLEAN-WEIGHTING-OWN-NIGHTS-AT-NEXT-REBUILD'}
-    PROTECTED_KEYS = ('VARIANTS', 'VCLEAN_VARIANT', 'VCLEAN_PATTERN', 'SSUB_PATTERN', 'ARCHIVE_RUN')
+    PROTECTED_KEYS = ('VARIANTS', 'VCLEAN_VARIANT', 'VCLEAN_PATTERN', 'SSUB_PATTERN', 'SSUB_FOLDER', 'ARCHIVE_RUN')
 
 
 class mosaic_caveat(_Section):
