@@ -85,6 +85,11 @@ def test_strong_places_are_kept_however_faint():
     assert HS.with_strong_places([], master, h, cd) == [(y + 2, x - 1)]           # the other strong sources are outside the field
     assert HS.with_strong_places([(y + 3, x - 1)], master, h, cd) == [(y + 3, x - 1)]
     assert HS.with_strong_places([], np.full((N, N), np.nan), h, cd) == []
+    for c, there in ((dec - 78, True), (dec - 81, False)):                         # 12 and 9 degrees above the horizon
+        g = h.copy(); g['CRVAL2'] = c; g['CDELT1'], g['CDELT2'] = -0.5, 0.5
+        u, t = (int(round(float(q))) for q in WCS(g).celestial.world_to_pixel(SkyCoord(ra, dec, unit='deg')))
+        low = np.full((N, N), 0.1); low[t, u] = 10.0
+        assert ((t, u) in HS.with_strong_places([], low, g, 0.5)) == there, c
     old, hour = 10.0 * (np.hypot(*(np.indices((N, N)) - np.array([y + 2, x - 1])[:, None, None])) < 1), None
     hour = 3 * old + 1.0                                                          # brighter remains and a brighter sky in the hourly image
     new = lowpass(HS.without_sources(hour - old, HS.with_strong_places([], master, h, cd), cd), cd, scale=2.0)

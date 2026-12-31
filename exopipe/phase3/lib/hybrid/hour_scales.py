@@ -132,9 +132,10 @@ def bright_sources(images, blank, cd):
 
 
 def with_strong_places(sources, master, h, cd):
-    """sources + the places of pairs.STRONG, at the co-add's peak within STRONG_SEARCH_DEG, that are not within SOURCE_SAME_DEG of one of them. What the
-    subtraction leaves of Cassiopeia A or Cygnus A can be fainter than SOURCE_JY and differ from night to night: at LST 08h 64 MHz the
-    remains of Cassiopeia A have 16-25 Jy in the co-add and 49-53 Jy in the image of the one night (2026-12-31)."""
+    """sources + the places of pairs.STRONG, at the co-add's peak within STRONG_SEARCH_DEG and above pairs.ELEVATION_DEG, that are not within
+    SOURCE_SAME_DEG of one of them. What the subtraction leaves of Cassiopeia A or Cygnus A can be fainter than SOURCE_JY and differ from
+    night to night: at LST 08h 64 MHz the remains of Cassiopeia A have 16-25 Jy in the co-add and 49-53 Jy in the image of the one
+    night. In the 106 units repaired on 2026-12-31 a place is added in three: this one (both weightings) and Taurus A at 07h 55 MHz."""
     from astropy.coordinates import SkyCoord
     from astropy.wcs import WCS
     m, w, k, out = np.nan_to_num(master), WCS(h).celestial, int(STRONG_SEARCH_DEG / cd), list(sources)
@@ -147,6 +148,8 @@ def with_strong_places(sources, master, h, cd):
             continue                              # below the horizon or outside the co-add
         j, i = np.unravel_index(np.argmax(a), a.shape)
         p = (int(y) - k + int(j), int(x) - k + int(i))
+        if np.hypot(*(np.radians((q + 1 - h[f'CRPIX{n}']) * h[f'CDELT{n}']) for q, n in ((p[1], 1), (p[0], 2)))) > np.cos(np.radians(PR.ELEVATION_DEG)):
+            continue                              # at the horizon, where the flux tests do not reach either
         if not any(np.hypot(p[0] - q[0], p[1] - q[1]) * cd < SOURCE_SAME_DEG for q in sources):
             out.append(p)
     return out
