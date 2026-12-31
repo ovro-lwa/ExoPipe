@@ -399,8 +399,10 @@ class hybrid_tilefill(_Section):
     #   apodization (deg), and the blend: the survey below l 8, cosine to the map at l 12 (Gregg 2026-11-10, his July design). The
     #   LFSS maps are read from hybrid_recon.LFSS_DIR/healpix (one copy of the path). The mosaic fill stage (PR-7) reads these keys
     TILE_RT_NSIDE = 256
-    TILE_RT_MAX = 0.02
-    #   MF 192: round trip through the mosaic's tile conversion, median |back - field| / median |field| at NSIDE 256
+    TILE_RT_MAX = 1e-4
+    #   MF 192: round trip through the mosaic's tile conversion, median |back - field| / median |field| at NSIDE 256. 0.02 in November
+    #   2026; tighter since the field is interpolated for the comparison (912 filled hybrids: 2.5e-5 at most; a field shifted by 1 deg
+    #   gives 2.9e-3 at least and passed at 0.02; exopipe_ops/hybrid_repair_20261231/tilefill_sources.py)
     COMPACT_K = 30
     COMPACT_MED_MAX = 0.005
     COMPACT_MAX = 0.02

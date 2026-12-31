@@ -68,7 +68,7 @@ def _tmp(prefix):
 
 def test_bind_equals_production():
     g = TF.bind()
-    want = dict(LFSS_MHZ=(35, 38, 40, 45, 50, 60, 70, 74, 80), LMAX=256, APOD=3.0, L_LO=8, L_HI=12, TILE_RT_NSIDE=256, TILE_RT_MAX=0.02,
+    want = dict(LFSS_MHZ=(35, 38, 40, 45, 50, 60, 70, 74, 80), LMAX=256, APOD=3.0, L_LO=8, L_HI=12, TILE_RT_NSIDE=256, TILE_RT_MAX=1e-4,
                 COMPACT_K=30, COMPACT_MED_MAX=0.005, COMPACT_MAX=0.02, COMPACT_SIG=10.0,
                 TPCAVEAT_TEXT='compact check exceeded at 03h rim, Cygnus X (Gregg 11-11)',
                 TPCAVEAT_UNITS=frozenset({('03h', '55MHz', 'R0', 'pbcorr'), ('03h', '59MHz', 'R0', 'pbcorr')}),
@@ -276,6 +276,34 @@ def test_identity_and_compact():
     hit = new.copy(); hit[y, x] += 0.05 * (old[y, x] - np.nanmedian(old))     # the brightest source changed by ~5%
     c2 = TF._compact(hit, old)
     assert not c2['ok'] and c2['max'] > 0.02, c2
+    # a source on a steep, uneven background (18h 69 MHz, 13.7 deg elevation): the added field slopes but is flat around the source
+    r = np.random.default_rng(3); y, x = 100, 60
+    rim = r.normal(0, 0.2, old.shape) + 40.0 * ((abs(xx - x) <= 9) & (yy >= y - 1) & (yy <= y + 9)); rim[y, x] += 60.0; slope = -5.0 - 0.4 * (yy - y)
+    c3 = TF._compact((rim + slope).astype(np.float32).astype(np.float64), rim)
+    assert c3['n'] >= 1 and c3['max'] < 1e-3, c3          # the median of the ring before and after would differ by more than 2 per cent
+    k = [np.median((rim + f * slope)[y - 6:y + 7, x - 6:x + 7][np.abs(np.hypot(*np.mgrid[-6:7, -6:7]) - 4.5) <= 1.5]) for f in (0, 1)]
+    assert abs((k[1] - k[0]) - slope[y, x]) / (rim[y, x] - k[0]) > 0.02, k
+    c4 = TF._compact(rim + slope + 3.0 * np.exp(-((yy - y) ** 2 + (xx - x) ** 2) / 2.0), rim)
+    assert not c4['ok'], c4                               # a fill that adds 5 per cent to the source itself still fails
+
+
+def test_roundtrip():
+    """The written increment of an hour's own (coarse) field comes back through the mosaic's tile conversion; the field of another hour, and the
+    field shifted by one image pixel of a co-add (0.04 deg) fail."""
+    hp = _healpy(); TF.bind(); n, cd = 1400, 0.085; h = fits.Header()
+    for k, v in dict(NAXIS=2, NAXIS1=n, NAXIS2=n, CTYPE1='RA---SIN', CTYPE2='DEC--SIN', CRVAL1=187.5, CRVAL2=37.24, CRPIX1=n / 2 + 1, CRPIX2=n / 2 + 1,
+                     CDELT1=-cd, CDELT2=cd, BMAJ=1.5, BMIN=1.0, BPA=0.0).items():
+        h[k] = v
+    r = np.random.default_rng(5); lmax = 2 * TF.OWN_NSIDE; size = hp.Alm.getsize(lmax); a = r.normal(size=size) + 1j * r.normal(size=size)
+    a[hp.Alm.getlm(lmax)[1] == 0] = a[hp.Alm.getlm(lmax)[1] == 0].real; w = TF.blend(lmax)
+
+    def field(dra):                                       # l < 12, seen from a sky turned by dra [deg]
+        m_ = hp.Alm.getlm(lmax)[1]
+        return hp.alm2map(hp.almxfl(a * np.exp(1j * m_ * np.radians(dra)), w), TF.OWN_NSIDE)
+    c = field(0.0); inc, wcs = TF.tile_increment(h, c)
+    good = TF._roundtrip(inc, wcs, h, '12h', c); assert good['ok'] and good['rel'] < 0.8 * TF.TILE_RT_MAX, good
+    for turn in (15.0, 0.04):
+        bad = TF._roundtrip(inc, wcs, h, '12h', field(turn)); print('   field turned by', turn, 'deg:', bad['rel']); assert not bad['ok'], (turn, bad)
 
 
 def _record(path, lst='18h', scope='46MHz', w='R075', **over):

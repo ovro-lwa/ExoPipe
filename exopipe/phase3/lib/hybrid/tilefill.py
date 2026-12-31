@@ -341,7 +341,9 @@ def _identity(new, old, inc):
 
 def _compact(new, old, k=None, r_in=3, r_out=6):
     """The k brightest SIGNIFICANT local maxima of the unfilled master (contrast >= COMPACT_SIG x its robust rms):
-    |(peak - annulus median) new - old| / (peak - annulus median) old (MF 262; Gregg 2026-11-11 "Significance + caveat")."""
+    |added at the peak - annulus median of what was added| / (peak - annulus median) old, added = new - old (MF 262 took the median of
+    the image before and after instead: over a steep background the median then picks other pixels and moves although the added field is
+    flat there - 18h 69 MHz, 13.7 deg elevation: 2 per cent for an added field that differs by 3e-5 between source and annulus)."""
     from scipy.ndimage import maximum_filter
     k = COMPACT_K if k is None else k
     o = np.where(np.isfinite(old), old, -np.inf); pk = (maximum_filter(o, size=2 * r_out + 1) == o) & np.isfinite(old)
@@ -356,9 +358,9 @@ def _compact(new, old, k=None, r_in=3, r_out=6):
         so, sn = old[y - r_out:y + r_out + 1, x - r_out:x + r_out + 1], new[y - r_out:y + r_out + 1, x - r_out:x + r_out + 1]
         if not (np.all(np.isfinite(so[ann])) and np.all(np.isfinite(sn[ann]))):
             continue
-        co, cn = old[y, x] - np.median(so[ann]), new[y, x] - np.median(sn[ann])
+        co, added = old[y, x] - np.median(so[ann]), sn - so
         if co > 0 and co >= COMPACT_SIG * rob:
-            rel.append(abs(cn - co) / co)
+            rel.append(abs(added[r_out, r_out] - np.median(added[ann])) / co)
         if len(rel) >= k:
             break
     rel = np.array(rel)
@@ -380,7 +382,9 @@ def _roundtrip(added, w, h, lst, corr):
         hpx, _ = reproject_to_healpix((np.nan_to_num(arr), cw), 'icrs', nside=TILE_RT_NSIDE, order='bilinear')
         out.append(np.nan_to_num(hpx))
     back, inside = out[0], out[1] > 0.999
-    c = hp.ud_grade(corr, TILE_RT_NSIDE)
+    # the field as tile_increment reads it (bilinear), not ud_grade: the hour's own field is on a coarser grid (OWN_NSIDE), and
+    # copying its pixels down compares the smooth image with steps (15h 69 MHz: 0.0202 with ud_grade, 1e-5 with the interpolation)
+    c = hp.get_interp_val(corr, *hp.pix2ang(TILE_RT_NSIDE, np.arange(hp.nside2npix(TILE_RT_NSIDE)), lonlat=True), lonlat=True)
     rel = float(np.median(np.abs(back[inside] - c[inside])) / np.median(np.abs(c[inside])))
     return dict(n_pix=int(inside.sum()), rel=rel, ok=bool(inside.sum() > 100 and rel <= TILE_RT_MAX))
 
