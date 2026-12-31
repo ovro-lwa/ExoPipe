@@ -780,7 +780,7 @@ def test_earlier_records():
 
 
 STEP = r'''
-import json, os, signal, subprocess, sys
+import json, os, signal, subprocess, sys, time
 signal.signal(signal.SIGINT, signal.default_int_handler)   # Ctrl-C raises, also when the harness started it ignored
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, os.path.join(sys.argv[1], 'tests'))
@@ -801,6 +801,8 @@ if os.environ.get('TDP_BROKE'):
     beh[unit][when] = True
 if os.environ.get('TDP_HOOK') == 'stray':        # a child of the step's own that ignores SIGTERM: its handler ends it, by SIGKILL
     T._log(ctx['log'], ['stray', '', subprocess.Popen(['bash', '-c', 'trap "" TERM; exec sleep 120']).pid])
+if os.environ.get('TDP_HOOK') == 'late':         # found catching SIGTERM just before its handler ran, sent the step's just after
+    DS._term_caught = lambda pid: time.sleep(1.5) or True
 if os.environ.get('TDP_HOOK') == 'sigint_orphans':       # Ctrl-C once the first SIGKILLed worker's orphans are ended
     real, seen = cli._end_descendants, []
 
@@ -884,6 +886,7 @@ def test_sigterm():
     for tag, beh, kw in (('sigterm', {}, {}), ('sigterm_ignore', {'child_ignores_term': True}, {}),
                          ('sigterm_rollback', {'rollback_s': 7}, {}), ('sigterm_grace', {'rollback_s': 30}, {'stop': 8.0}),
                          ('sigterm_pool', {'idle_pool': True}, {}), ('sigterm_group', {'rollback_s': 3}, {'group': True}),
+                         ('sigterm_group_late', {'rollback_s': 6}, {'group': True, 'hook': 'late'}),
                          ('sigint_group', {}, {'sig': I, 'group': True}), ('sigint_step', {}, {'sig': I, 'sigint_wait': 1.0}),
                          ('sigterm_stray', {'rollback_s': 30}, {'hook': 'stray', 'stop': 10.0}),
                          ('sigterm_broke', {'rollback_s': 4}, {'broke': '00h_23MHz_V:breaks'}),
@@ -910,7 +913,7 @@ def test_sigterm():
             assert rec['status'] == 'error' and rec['reason'] == 'interrupted', (tag, n, rec['status'], rec['reason'])
             assert any("recorded by the step's process" in x for x in rec['notes']) == by_step, (tag, n, rec['notes'], err[-3000:])
         ends = [r for r in rows if r[0] == 'rollback-end']
-        if tag in ('sigterm_rollback', 'sigterm_group', 'sigint_then_sigterm', 'sigterm_then_sigint'):
+        if tag in ('sigterm_rollback', 'sigterm_group', 'sigterm_group_late', 'sigint_then_sigterm', 'sigterm_then_sigint'):
             assert len(ends) == 2 and dt < 30, (tag, ends, dt)
         elif tag == 'sigterm_broke':       # both rollbacks at once (4 s each), the broken one's within its grace
             assert len(ends) == 2 and dt < 6.5 and 'its channel broke' in out, (tag, ends, dt, out[-1500:])
@@ -935,7 +938,9 @@ def test_sigterm():
             assert out.count('SIGTERM to the cell worker') == 2 and 1 <= dt < 20, (tag, dt, out[-1500:])
         else:
             assert dt < 20, (tag, dt)
-        if tag in ('sigterm', 'sigterm_pool', 'sigterm_group', 'sigint_group'):
+        if tag == 'sigterm_group_late':    # both workers were in their rollbacks when the step's own SIGTERM came
+            assert out.count('SIGTERM to the cell worker') == 2, (tag, out[-1500:])
+        if tag in ('sigterm', 'sigterm_pool', 'sigterm_group', 'sigterm_group_late', 'sigint_group'):
             assert 'SIGKILL' not in out, (tag, out[-1500:])
         workers = {r[2] for r in rows if r[0] == 'start'}
         kids = {r[2] for r in rows if r[0] in ('child', 'rollback-child', 'stray')} | {q for r in rows if r[0] == 'pool' for q in r[2]}
@@ -950,7 +955,7 @@ def test_sigterm():
         res.append(f'{tag} {dt:.1f} s')
     print(f'PASS sigterm: Terminated (KeyboardInterrupt after Ctrl-C); 2 units started, none after; both recorded interrupted '
           f'(record and run) by their worker (an engine child ignoring SIGTERM, a 7 s rollback, an idle fork pool, the signal '
-          f'to the whole group, Ctrl-C to the group or to the step only, a broken channel just before or in the rollback, '
+          f'to the whole group, also with the step\'s own SIGTERM after the worker\'s handler has run, Ctrl-C to the group or to the step only, a broken channel just before or in the rollback, '
           f'Ctrl-C then SIGTERM, SIGTERM then Ctrl-C), by the step at the end of the stop (also with a stray child of the '
           f'step\'s that ignores SIGTERM, a broken channel and children that ignore SIGTERM, Ctrl-C while the killed workers '
           f'are joined: within the stop); no worker, child, pool worker or map file left ({", ".join(res)})')
