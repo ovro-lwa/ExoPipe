@@ -24,6 +24,10 @@ LIMITS
   The loss depends on the LST hour: column peak_loss of the co-adds' table coadd_numbers_v1_20261229.csv (per hour and band, Robust
   -0.75). It is largest at 13h, then 19h, 21h and 22h.
   Peak over sum at isolated sources, median per scope (number of sources): @PEAK_LOW@.
+- NO FLUXES FROM FULL. A wideband co-add adds subband images that keep their own beams, and its header names one beam, that of the
+  middle subband. In Full the sum of the same calibrators is 0.98 to 1.22 of the weighted mean of the models (on average 1.10) and the
+  peak 0.77 to 0.93 (0.87). In Red, Green and Blue the beams change a sum by -13 to +8%; the sums are on average 1.04 and 1.13 (Red,
+  Robust -0.75 and 0), 1.02 and 1.00 (Green), 0.95 (Blue, Robust 0). The subband mosaics are the ones for fluxes.
 - In Run_FEATHER3 it was the other way round: its scale was set on peaks, so its peak fluxes agree with the same models to about 5%
   on average (0.84 to 1.16 one by one) and its sums are 8 to 21% high. Do not compare peaks of the two runs.
 - Taurus A has real Stokes V (the Crab pulsar).
