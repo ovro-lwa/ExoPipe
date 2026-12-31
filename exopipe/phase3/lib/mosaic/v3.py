@@ -949,9 +949,13 @@ def tables_unit(u, out):
     if not T:
         u.refuse(f'no done conform unit in {out}: run --stages conform first - REFUSED')
     arch = os.path.join(CF.archive_run(), 'tables')
+    first = not os.path.lexists(CF.archive_run())       # a new archive run has no table to start from: every job is conformed here, or
+    u.meta['base_tables'] = 'none: a new archive run' if first else arch            # the completeness test below refuses
 
     def archived(name, cols):
         pa = os.path.join(arch, name)
+        if first:
+            return []
         if not os.path.exists(pa):
             u.refuse(f'the archived table {pa} is missing - REFUSED')
         u.add_input(pa, extra={'md5': _md5(pa)})
@@ -993,7 +997,7 @@ def tables_unit(u, out):
                 probs.append(f'{name}: {len(bad)} row(s) not PASS, e.g. {bad[0]}')
     if probs:
         u.refuse('; '.join(probs[:4]) + ' - REFUSED')
-    carried = {name: os.path.join(arch, name) for name in V3.TABLES_CARRIED}
+    carried = {name: os.path.join(os.path.dirname(C.hybrid.STRIATION_SELECTION) if first else arch, name) for name in V3.TABLES_CARRIED}
     for name, pa in carried.items():
         if not os.path.exists(pa):
             u.refuse(f'the archived table {pa} is missing - REFUSED')

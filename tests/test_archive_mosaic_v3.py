@@ -159,9 +159,9 @@ class _Env:
         os.makedirs(p, exist_ok=True)
         return p
 
-    def conform(self, j=J_I, status='done', tests=(), drop=(), tables=None, therm=None):
+    def conform(self, j=J_I, status='done', tests=(), drop=(), tables=None, therm=None, prov=None):
         P = self.P[j]
-        meta = dict(tiles_md5=_md5(P['tiles']), prov_files=[t['path'] for t in self.tiles[j]],
+        meta = dict(tiles_md5=_md5(P['tiles']), prov_files=prov or [t['path'] for t in self.tiles[j]],
                     products={k: dict(path=p, md5=_md5(p)) for k, p in self.prods[j].items() if k not in drop},
                     tables=tables or {'content': [P['content'], 'c' * 32]}, thermnoi=therm or self.therm)
         return _record(self.out, v3.unit_name('conform', 'Blue', j), status, meta, tests)
@@ -265,6 +265,35 @@ def test_publish_keep():
             ok, _v, why = AT.rows_transferred(man, paths=[E.dst(k, j) for k in PRODUCTS for j in (J_I, J_V)])
             assert ok, why
             assert not os.path.exists(AM.quarantine_dir(E.ctx, 'T1'))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_named_masters():
+    """Co-adds read before they are archived (mosaic.INPUT_COADD_ARCHIVED): the push waits for the archive files its PROVENANCE names."""
+    d = _tmp('am3_nam_')
+    try:
+        with _Env(d) as E:
+            assert len(E.plan()) == len(PRODUCTS)                          # the masters read where they are
+            run = os.path.join(CFG.paths.PHASE3_ARCHIVE_ROOT, 'Coadd', 'Run_new')
+            names = [os.path.join(run, t['lst'], 'Blue', os.path.basename(t['path'])) for t in E.tiles[J_I]]
+            E.conform(prov=names)
+            assert 'not in the archive (24 missing, 0 other files' in _raises(Refusal, E.plan)
+            for t, n in zip(E.tiles[J_I], names):
+                a = os.path.join(E.ctx.archive_root, os.path.relpath(n, CFG.paths.PHASE3_ARCHIVE_ROOT))
+                os.makedirs(os.path.dirname(a), exist_ok=True)
+                shutil.copy2(t['path'], a)
+            rows, reads = AM.scope_plan(E.ctx, E.out, 'Blue', J_I)
+            assert len(rows) == len(PRODUCTS) and a in reads
+            with open(a, 'ab') as f:                                  # another file under the name (e.g. an older version)
+                f.write(b'\0' * 2880)
+            assert "not in the archive (0 missing, 1 other files; LST ['23h']" in _raises(Refusal, E.plan)
+            assert len(AM.scope_plan(E.ctx, E.out, 'Blue', J_I, checksum=False)[0]) == len(PRODUCTS)      # a dry run: existence only
+            os.remove(a)
+            assert '1 missing' in _raises(Refusal, AM.scope_plan, E.ctx, E.out, 'Blue', J_I, checksum=False)
+            for bad in (names[:-1], names[1:] + names[:1]):           # a list of other tiles
+                E.conform(prov=bad)
+                assert 'are not its 24 tiles' in _raises(Refusal, E.plan)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

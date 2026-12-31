@@ -1535,6 +1535,22 @@ def test_conform_and_tables_units():
             CF._write(os.path.join(td0, 'summary.csv'), h, [x[:-1] + (['FAIL'] if x[2] == '23MHz' else [x[-1]]) for x in rows])
             u = tables()
             assert u.status == 'refused' and 'FAIL' in u.reason, (u.status, u.reason)
+            # a new archive run has no tables: this run's rows alone, so one conformed unit of one scope is complete, of two is not
+            with _patched((CFG.hybrid_tilefill, 'FILLED_MOSAIC_RUN', os.path.join(d, 'Run_new')), (CFG.mosaic_v5, 'WEIGHTINGS', ('R075',)),
+                          (CFG.hybrid, 'CAVEAT_SCOPES', ('Blue',))):
+                with _patched((CFG.mosaic_v5, 'SCOPES', ('Blue',))):
+                    u = tables()
+                assert u.status == 'done' and u.meta['base_tables'].startswith('none'), (u.status, u.reason)
+                assert sorted(os.listdir(td)) == ['caveats_Taper_R075_Blue_lsfill.csv', 'pkcorr_curves.csv', 'summary.csv',
+                                                  'summary_tpfill_Taper_R075.csv', 'taper_only.csv']
+                assert {x[2] for x in CF._read(os.path.join(td, 'summary.csv'))[1]} == {'Blue'}
+                with _patched((CFG.mosaic_v5, 'SCOPES', ('18MHz', 'Blue'))):
+                    u = tables()
+                assert u.status == 'refused' and 'no jybeam row of Taper_R075 18MHz' in u.reason and not os.path.exists(td), u.reason
+                os.makedirs(os.path.join(d, 'Run_new'))                       # the run is there and its tables are not: never a new run
+                with _patched((CFG.mosaic_v5, 'SCOPES', ('Blue',))):
+                    u = tables()
+                assert u.status == 'refused' and 'is missing' in u.reason and not os.path.exists(td), (u.status, u.reason)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
