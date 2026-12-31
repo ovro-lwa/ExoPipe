@@ -1091,14 +1091,17 @@ def _end_descendants(name, when, tag='SIGTERM', term_s=None, kill_s=None):
 
 
 @contextlib.contextmanager
-def _sigterm_interrupts(name):
+def _sigterm_interrupts(name, second_ends=True):
     """While the step ``name`` runs: SIGTERM raises Terminated in the main thread, once - the first SIGTERM restores the
     default action, so a second one terminates at once (as before). Installed only over the default disposition, in the main
     thread, and never for `exopipe3 run` (its supervisor and worker loops keep the default; each step they launch is a
     process of its own and gets it); the previous disposition is restored when the step returns. In this order, a SIGTERM:
     the handler ends the step's descendants, then raises Terminated, so every rollback runs after they have ended, and the
-    unit is then recorded 'interrupted'. Before it ends them it sets runner.STEP_INTERRUPTED: no unit of a UnitPool (the
-    steps' unit threads) starts from then on (core.runner.UnitPool, tests/test_unit_pool.py).
+    unit is then recorded 'interrupted'. ``second_ends`` False (lib/search/deep_step's cell workers, which the step's process
+    ends by SIGKILL when they take too long): a further SIGTERM does nothing. A signal to the whole process group reaches the
+    step and its workers, and the step passes its own on: a worker whose first had been taken in between was ended by the
+    step's before its rollback (GitHub, 2026-12-31). Before it ends them it sets runner.STEP_INTERRUPTED: no unit of a
+    UnitPool (the steps' unit threads) starts from then on (core.runner.UnitPool, tests/test_unit_pool.py).
 
     Only the step's own process (the one that installed the handler) is interrupted. A process forked from it - every pool
     worker of the step and of the in-place modules it calls, which v2 cannot give an initializer; Pool.terminate(), i.e. every
@@ -1169,20 +1172,25 @@ def _sigterm_interrupts(name):
     fired = []                  # Terminated raised: the step was interrupted
     runner.STEP_INTERRUPTED.clear()
 
-    def _on_sigterm(signum, frame):
+    def _on_further(signum, frame):                 # second_ends False, after the first SIGTERM
         if os.getpid() != owner:                    # a child that runs Python without the at-fork hooks (docstring)
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
             os.kill(os.getpid(), signal.SIGTERM)
             os._exit(128 + signal.SIGTERM)          # should the signal be blocked in this thread: end all the same
+
+    def _on_sigterm(signum, frame):
+        if os.getpid() != owner:
+            _on_further(signum, frame)
         if getattr(_FORK_TLS, 'in_fork', False):    # inside a wrapped fork call: raised once it has returned (_forked)
             _FORK_TLS.deferred = True
             return
         e_ = Terminated('SIGTERM')
         e_.at = time.monotonic()
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if second_ends else _on_further)
         if not fired:
             print(f'SIGTERM: exopipe3 {name} interrupted as for Ctrl-C (a placement in progress is undone); a second SIGTERM '
-                  f'terminates at once', file=sys.stderr, flush=True)
+                  + ('terminates at once' if second_ends else "does nothing (the step's process ends this one)"),
+                  file=sys.stderr, flush=True)
         fired.append(True)
         runner.STEP_INTERRUPTED.set()               # no UnitPool unit starts from here (core.runner.UnitPool)
         try:
@@ -1194,7 +1202,7 @@ def _sigterm_interrupts(name):
     if not _FORK_HOOKS:
         _register_fork_hooks()
     subreaper_was = _child_subreaper(True)
-    _FORK_RESET.add(_on_sigterm)
+    _FORK_RESET.update((_on_sigterm, _on_further))
     forks_were = _swap_forks(None)
     signal.signal(signal.SIGTERM, _on_sigterm)
     try:
@@ -1202,7 +1210,7 @@ def _sigterm_interrupts(name):
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         _swap_forks(forks_were)
-        _FORK_RESET.discard(_on_sigterm)
+        _FORK_RESET.difference_update((_on_sigterm, _on_further))
         try:
             if fired:
                 _end_descendants(name, 'still there after the rollbacks')

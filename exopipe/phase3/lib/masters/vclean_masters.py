@@ -51,6 +51,7 @@ Usage (batch, mirrors the frozen driver):
 """
 from exopipe.phase3.config import coadd_root
 from exopipe.phase3.core import placement
+import json
 import os
 import re
 import sys
@@ -152,6 +153,68 @@ def write_vclean_sibling(cf, scope, master=None, out=None):
     return why
 
 
+def real_v_places(cf, lst):
+    """[[RA deg, Dec deg, radius deg, name]]: the places left out of the leakage templates (search_v.mark_real_v): Jupiter at mid-hour on
+    each night the V master co-adds (removal_rules.jupiter_track, the search's own track) and the sources of masters_vclean.REAL_V_SOURCES.
+    Refuses (RuntimeError) when a night's position is missing."""
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.search import removal_rules as RR
+    c, skipped = CFG.masters_vclean, []
+    track = RR.jupiter_track(lst, f'{cf}/weights.csv', nights='in_master', skipped=skipped)
+    if skipped:
+        raise RuntimeError(f"no Jupiter position for {'; '.join(skipped)[:150]}")
+    return ([[ra, dec, c.JUPITER_RADIUS_DEG, f'Jupiter {night}'] for ra, dec, night in track]
+            + [[ra, dec, radius, name] for name, (ra, dec, radius) in c.REAL_V_SOURCES.items()])
+
+
+def real_v_option(cf, lst, td):
+    """The engine's ``--real_v <file>`` with the places of real_v_places, written into the scratch folder ``td``."""
+    with open(f'{td}/real_v.json', 'w') as f:
+        json.dump(real_v_places(cf, lst), f)
+    return ['--real_v', f.name]
+
+
+def made_worse(v_path, i_path, clean_path):
+    """[(RA, Dec, I, plain V, cleaned V)] [deg, Jy/beam] of the Stokes I sources the leakage subtraction made worse: compact peaks of 5
+    to 250 Jy/beam above 20 deg elevation, outside the zones the engine keeps out of its templates (search_v.CONFIG A_TEAM), whose
+    largest cleaned |V| within one pixel exceeds the largest plain |V| there by more than 5 times the noise of the plain image and by
+    more than 2 per cent of I. The leakage of a source is part of its flux, so a template that holds a source with Stokes V of its own
+    (Jupiter, 2026-12-31) shows at many ordinary sources at once."""
+    from astropy.coordinates import SkyCoord
+    from astropy.wcs import WCS
+    from scipy.ndimage import maximum_filter, median_filter
+    from exopipe.phase3.lib.search.search_v import CONFIG
+    h = fits.getheader(i_path, memmap=False)
+    i, v, c = (np.nan_to_num(np.squeeze(fits.getdata(p, memmap=False)).astype(np.float32)) for p in (i_path, v_path, clean_path))
+    n = i.shape[0]
+    core = v[3 * n // 8:5 * n // 8, 3 * n // 8:5 * n // 8].ravel()
+    for _ in range(6):
+        core = core[np.abs(core - np.median(core)) < 3 * core.std()]
+    noise = float(core.std())
+    i = i - median_filter(i[::4, ::4], 15).repeat(4, 0).repeat(4, 1)[:n, :i.shape[1]]      # the sources on top of the diffuse sky
+    y, x = np.where((i > 5) & (i < 250) & (i == maximum_filter(i, 9)))
+    y, x = (q[(y > 0) & (x > 0) & (y < n - 1) & (x < i.shape[1] - 1)] for q in (y, x))
+    if not len(y):
+        return []
+    at = WCS(h).celestial.pixel_to_world(x, y)
+    use = at.separation(SkyCoord(h['CRVAL1'], h['CRVAL2'], unit='deg')).deg < 70
+    for zone in CONFIG['A_TEAM'].values():
+        use &= at.separation(zone['coord']) > zone['radius']
+    plain, clean = (np.max([np.abs(q[y + j, x + k]) for j in (-1, 0, 1) for k in (-1, 0, 1)], axis=0) for q in (v, c))
+    worse = use & (clean - plain > 5 * noise) & (clean - plain > 0.02 * i[y, x])
+    return [(round(float(at.ra.deg[k]), 2), round(float(at.dec.deg[k]), 2), round(float(i[y[k], x[k]]), 1), round(float(plain[k]), 2),
+             round(float(clean[k]), 2)) for k in np.where(worse)[0]]
+
+
+def refuse_made_worse(v_path, i_path, clean_path):
+    """RuntimeError when more Stokes I sources than masters_vclean.MAX_MADE_WORSE have more |V| after the cleaning than before."""
+    from exopipe.phase3.config import CFG
+    bad = made_worse(v_path, i_path, clean_path)
+    if len(bad) > CFG.masters_vclean.MAX_MADE_WORSE:
+        raise RuntimeError(f'the cleaning made Stokes V worse at {len(bad)} Stokes I sources (limit {CFG.masters_vclean.MAX_MADE_WORSE}; '
+                           f'RA, Dec, I, |V| before, after): {sorted(bad, key=lambda b: b[3] - b[4])[:3]}')
+
+
 def build_vclean_cell(coadd_root, cell, tmp_root=None, skip_existing=True):
     """Build V_deep_Taper_R0_clean(+pbcorr) for one cell. Returns (cell, status).
 
@@ -214,11 +277,15 @@ def build_vclean_cell(coadd_root, cell, tmp_root=None, skip_existing=True):
         r = subprocess.run(
             [sys.executable, SV2_SCRIPT,
              '--v_image', vp, '--i_image', ip,
-             '--clean_only', '--no_cutouts', '--out_dir', td],
+             '--clean_only', '--no_cutouts', '--out_dir', td, *real_v_option(cf, lst, td)],
             capture_output=True, text=True, timeout=SV2_TIMEOUT_S, env=env)
         res = glob.glob(f'{td}/*_residual_final.fits')
         if r.returncode != 0 or not res:
             return cell, f'sv2 FAILED rc={r.returncode}: {r.stderr[-200:]}'
+        try:
+            refuse_made_worse(vp, ip, res[0])
+        except RuntimeError as e:
+            return cell, f'REFUSED {e}'
         from exopipe.phase3.lib.install.install import md5
         with fits.open(res[0], mode='update', memmap=False) as h:
             h[0].header[VCSRC] = (md5(vp), 'md5 of the V master this was cleaned from')
@@ -351,10 +418,15 @@ def _refresh(cell, root, tmp_root, mdw_table, check_only):
                 os.path.dirname(os.path.abspath(__file__))))))
             env['PYTHONPATH'] = repo_root + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
             r = subprocess.run([sys.executable, SV2_SCRIPT, '--v_image', vp, '--i_image', ip, '--clean_only', '--no_cutouts',
-                                '--out_dir', td], capture_output=True, text=True, timeout=SV2_TIMEOUT_S, env=env)
+                                '--out_dir', td, *real_v_option(cf, cell.split('_', 1)[0], td)],
+                               capture_output=True, text=True, timeout=SV2_TIMEOUT_S, env=env)
             res = glob.glob(f'{td}/*_residual_final.fits')
             if r.returncode != 0 or not res:
                 return cell, f'sv2 FAILED rc={r.returncode}: {r.stderr[-200:]}'
+            try:
+                refuse_made_worse(vp, ip, res[0])
+            except RuntimeError as e:
+                return cell, f'REFUSED before install: {e}'
             src_ap, src_pb = res[0], None
             with fits.open(src_ap, mode='update', memmap=False) as h:
                 h[0].header[VCSRC] = (PI.md5(vp), 'md5 of the V master this was cleaned from')
