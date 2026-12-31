@@ -1416,6 +1416,19 @@ def test_conform_and_tables_units():
             u = tables()
             assert u.status == 'refused' and 'rows missing' in u.reason and 'Taper_R0_18MHz_jysr' in u.reason, u.reason
             assert not os.path.exists(td)
+            # a new archive run has no tables: this run's rows alone, complete or refused; the carried tables come from the selection's run
+            new = ((CFG.mosaic_v3, 'ARCHIVE_RUN', os.path.join(d, 'ARCH', 'Run_new')),
+                   (CFG.hybrid, 'STRIATION_SELECTION', os.path.join(arun, 'tables', CFG.mosaic_v3.TABLES_CARRIED[0])))
+            for scopes, variants in ((('Blue',), ('Taper_R075',)), (('Blue',), ('Taper_R075', 'Taper_R0')), (('18MHz', 'Blue'), ('Taper_R075',))):
+                with _patched(*new, (CFG.mosaic_v3, 'SCOPES', scopes), (CFG.mosaic_v3, 'VARIANTS', variants),
+                              (v3, 'striation_selection', lambda: {})), run.unit(v3.TABLES_UNIT, stage='tables') as u:
+                    v3.tables_unit(u, out)
+                if len(scopes) == len(variants) == 1:
+                    assert u.status == 'done' and u.meta['rows'] == {'summary.csv': 2, 'summary_vclean.csv': 2, 'pkcorr_curves.csv': 2}, (
+                        u.status, u.reason, u.meta.get('rows'))
+                    assert u.meta['base_tables'].startswith('none') and len(os.listdir(td)) == 3 + len(CFG.mosaic_v3.TABLES_CARRIED)
+                else:
+                    assert u.status == 'refused' and 'rows missing' in u.reason and not os.path.exists(td), (u.status, u.reason)
             shutil.rmtree(P['conform'])
             for j in (J_R075, J_V):
                 os.remove(record.record_path(out, v3.STEP, v3.unit_name('conform', 'Blue', j)))

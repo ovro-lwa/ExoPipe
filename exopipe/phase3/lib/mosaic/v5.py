@@ -634,6 +634,8 @@ def tables_unit(u, out):
     if os.path.lexists(td):
         shutil.rmtree(td)
     arch = os.path.join(CF.archive_run(), 'tables')
+    first = not os.path.lexists(arch)                   # a new archive run has no table to start from: every unit is conformed here, or
+    u.meta['base_tables'] = 'none: a new archive run' if first else arch            # the completeness test below refuses
     recs = {}
     for sc in V5.SCOPES:
         for w in V5.WEIGHTINGS:
@@ -657,6 +659,8 @@ def tables_unit(u, out):
 
     def archived(name, cols=None):
         pa = os.path.join(arch, name)
+        if first and cols is not None:
+            return cols, []
         if not os.path.exists(pa):
             u.refuse(f'the archived table {pa} is missing - REFUSED')
         u.add_input(pa, extra={'md5': _md5(pa)})
@@ -687,7 +691,7 @@ def tables_unit(u, out):
         if tt.get('caveat_table'):
             name = os.path.basename(tt['caveat_table'][0])
             head, rows = CF.caveat_rows(tt['caveat_table'][0], sc)
-            ah, _r = archived(name)                                  # refuses when the archived table is missing
+            ah, _r = archived(name, head if first else None)         # refuses when the archived table is missing
             if tuple(ah) != tuple(head):
                 u.refuse(f'{name}: columns {head} are not the archived table\'s {ah} - REFUSED')
             tables[name] = (tuple(head), rows)
