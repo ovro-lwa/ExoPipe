@@ -1046,7 +1046,7 @@ def tilefill_source(out_root, lst, scope, w, rows, mode='work', plan_only=False,
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.core.record import NoInput, Refusal
-    from exopipe.phase3.lib.hybrid import master as M
+    from exopipe.phase3.lib.hybrid import master as M, pairs
     from exopipe.phase3.lib.hybrid.tilefill import TilefillRefusal
     wd = os.path.join(out_root, f'{lst}_{scope}')
     hj = os.path.join(wd, f'{w}_hybrid.json')
@@ -1072,6 +1072,8 @@ def tilefill_source(out_root, lst, scope, w, rows, mode='work', plan_only=False,
             raise Refusal(f'its hybrid may not be used: {st[0]} in the work run at stage {st[1]} ({st[2]}: {st[3][:200]}) - REFUSED')
         with open(hj) as f:
             rec = json.load(f)
+        if pairs.filled_unjudged(rec):
+            raise TilefillRefusal(f'{hj}: strong sources not judged by this code\'s limit (python3 -m exopipe.phase3.lib.hybrid.pairs --judge) - REFUSING')
         reads, src = [hj], {}
         for kind, k in (('plain', 'product'), ('pbcorr', 'product_pbcorr'), ('cleanres', 'product_cleanres')):
             p = rec.get(k)

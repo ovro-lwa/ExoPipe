@@ -24,6 +24,7 @@ from exopipe.phase3.core import placement
 from exopipe.phase3.core.products import build_name, parse_name, write_standard_header
 from exopipe.phase3.lib.hybrid import recon as REC
 from exopipe.phase3.lib.hybrid import common as HC
+from exopipe.phase3.lib.hybrid import pairs as PR
 from exopipe.phase3.lib.hybrid.common import TAPER_OF, VARIANT, diag_header, log, lowpass, unit_record
 from exopipe.phase3.lib.hybrid.common import rd as _rd
 from exopipe.phase3.lib.hybrid.common import sky_interior as _sky_interior
@@ -378,6 +379,7 @@ def hybrid_unit(lst, scope, v, run_dir):
         hr = ph.copy(); hr['CLEANRES'] = (True, 'CLEAN residual of the hybrid'); hr['HISTORY'] = f'cleanres: {how}'
         _write_product(rpath, R, hr, rname, scope, span, beam, False, gen)
         rec['product_cleanres'] = dict(path=rpath, prodname=rname, md5=md5(rpath), method=how, test_readback=test_readback(rpath, R, rname))
+    rec['test_strong_sources'] = PR.judged_filled(H, T, th, f'{lst} {scope} {v}')
     _dump(rec, f'{wd}/{v}_hybrid.json')
     return rec
 
@@ -507,6 +509,7 @@ def hybrid_full(lst, v, run_dir):
     _write_product(ppath, P, hp, pname, scope, span, beam, True, gen)
     rec['product_pbcorr'] = dict(path=ppath, prodname=pname, md5=md5(ppath), test_hybrid_pbcorr=test_hybrid_pbcorr(ppath, F, pbd, TP))
     rec['product_cleanres'] = None; rec['cleanres_skipped'] = 'Full: no CLEAN residual product (its subbands sit on three grids)'
+    rec['test_strong_sources'] = PR.judged_filled(H, T, th, f'{lst} {scope} {v}')
     _dump(rec, f'{wd}/{v}_hybrid.json')
     return rec
 

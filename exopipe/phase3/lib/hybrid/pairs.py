@@ -220,6 +220,23 @@ def judged_flux(t, name):
     return dict(t, max_of_limit=MAX_FLUX, verdict='pass')
 
 
+def judged_filled(filled, master, h, name):
+    """The strong sources in a filled hybrid (above ELEVATION_DEG): it keeps the co-add's flux, within the same limit."""
+    from exopipe.phase3.lib.hybrid.recon import ReconRefusal
+    t = source_fluxes(filled, master, master, h, [], n_rows=len(STRONG))
+    if t['rows'] and not t['rows'][0]['of_limit'] <= MAX_FLUX:
+        raise ReconRefusal(f'{name}: the filled hybrid does not keep the co-add\'s flux, {t["rows"][0]}, limits {t["limits"]} - REFUSING')
+    for q in t['rows']:
+        del q['old_jy']                           # the co-add stands in its place
+    return dict(t, max_of_limit=MAX_FLUX, verdict='pass')
+
+
+def filled_unjudged(rec):
+    """A hybrid record without a pass of judged_filled under this code's limit."""
+    t = rec.get('test_strong_sources') or {}
+    return t.get('verdict') != 'pass' or t.get('max_of_limit') != MAX_FLUX
+
+
 def unjudged(rec):
     """A record that holds the tests of this module or of hour_scales without a pass under this code's limits."""
     from exopipe.phase3.lib.hybrid import hour_scales as HS
@@ -229,7 +246,8 @@ def unjudged(rec):
 
 def judge(run, name):
     """The recorded measurements of a finished cell under this code's limits (the limits are set from the measurements of all cells, so the run
-    comes first); the record gets limit and verdict, a refusal leaves it as it was. Returns what was judged."""
+    comes first), and the strong sources of its filled hybrids, measured here; the record gets limit and verdict, a refusal leaves it as it was.
+    The reconstruction of a wideband or Full is the sum of judged ones and has no tests of its own. Returns what was judged."""
     from exopipe.phase3.lib.hybrid import hour_scales as HS, recon as REC
     said = []
     for v in ('R075', 'R0'):
@@ -237,8 +255,13 @@ def judge(run, name):
         if os.path.islink(p) or os.path.islink(f'{run}/{name}'):
             said.append(f'{v}: the old run\'s')
             continue
+        if not name.endswith('MHz'):
+            continue
         with open(p) as f:
             rec = json.load(f)
+        if 'pairs' not in rec and 'hours' not in rec:      # taken over unchanged; rescale.own_copies made it a file of this run
+            said.append(f'{v}: the old run\'s')
+            continue
         rec['test_absent_peaks'] = judged_peaks(rec['test_absent_peaks'], f'{name} {v}')
         if 'test_source_flux' not in rec:         # the images are there: measured now
             f = f'{inputs_dir(f"{run}/{name}")}/I_deep_NoTaper_{v}_{name.split("_")[1]}.fits'
@@ -248,6 +271,15 @@ def judge(run, name):
             rec['test_blobs'] = HS.judged_blobs(rec['test_blobs'], f'{name} {v}')
         REC._dump(rec, p)
         said.append(f'{v}: absent peak {rec["test_absent_peaks"]["rows"][0]["of_limit"]}, flux {max([q["of_limit"] for q in rec["test_source_flux"]["rows"]], default=0)}' + (f', blob {rec["test_blobs"]["rows"][0]["blob_jy_taper_beam"]}' if 'hours' in rec else ''))
+    for v in ('R075', 'R0'):
+        p = f'{run}/{name}/{v}_hybrid.json'
+        if not os.path.exists(p) or os.path.islink(p) or os.path.islink(f'{run}/{name}'):
+            continue
+        with open(p) as f:
+            rec = json.load(f)
+        rec['test_strong_sources'] = judged_filled(rd(rec['product']['path']), rd(rec['taper_master']), fits.getheader(rec['taper_master']), f'{name} {v}')
+        REC._dump(rec, p)
+        said.append(f'{v} filled hybrid: strong sources {max([q["of_limit"] for q in rec["test_strong_sources"]["rows"]], default=0)}')
     return f'{name} pass ' + ' | '.join(said)
 
 

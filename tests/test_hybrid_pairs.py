@@ -178,6 +178,50 @@ def test_source_flux():
             assert ok, t['rows'][0]
 
 
+def test_filled_hybrid_keeps_the_strong_sources():
+    import json
+    import tempfile
+    h, y, x = header(), *np.indices((N, N))
+    h['CRVAL1'], h['CRVAL2'] = 299.868, 40.734
+    g = lambda width: np.exp(-0.5 * np.hypot(y - 128, x - 128) ** 2 / width ** 2)
+    master = (np.random.default_rng(1).normal(0, 0.2, (N, N)) + 50 * g(BEAM / 2.3548)).astype('f4')
+    assert PR.filled_unjudged({}) and PR.filled_unjudged(dict(test_strong_sources=dict(verdict='pass', max_of_limit=2 * PR.MAX_FLUX)))
+    with tempfile.TemporaryDirectory() as run:
+        for name in ('18h_78MHz', '18h_Green'):   # a wideband has only the filled hybrid to judge
+            os.makedirs(f'{run}/{name}')
+            fits.writeto(f'{run}/{name}/taper.fits', master, h)
+            for add, ok in ((0, True), (10 * g(40.0), True), (20 * g(2.0), False), (-20 * g(2.0), False)):     # large scales may change, the source may not
+                fits.writeto(f'{run}/{name}/filled.fits', (master + add).astype('f4'), h, overwrite=True)
+                for v in ('R075', 'R0'):
+                    if name.endswith('MHz'):
+                        good = dict(limits={}, max_of_limit=PR.MAX_FLUX, verdict='pass')
+                        with open(f'{run}/{name}/{v}_lsrecon.json', 'w') as f:
+                            json.dump(dict(pairs=[], test_absent_peaks=dict(good, rows=[dict(of_limit=0.1)], noise_jy_beam=0.1), test_source_flux=dict(good, rows=[])), f)
+                    with open(f'{run}/{name}/{v}_hybrid.json', 'w') as f:
+                        json.dump(dict(product=dict(path=f'{run}/{name}/filled.fits'), taper_master=f'{run}/{name}/taper.fits'), f)
+                try:
+                    PR.judge(run, name)
+                except RuntimeError:
+                    assert not ok, (name, ok)
+                else:
+                    assert ok, (name, ok)
+                with open(f'{run}/{name}/R075_hybrid.json') as f:
+                    assert PR.filled_unjudged(json.load(f)) != ok
+        with open(f'{run}/18h_78MHz/R0_lsrecon.json', 'w') as f:
+            json.dump({}, f)                      # a reconstruction taken over unchanged: only its filled hybrid is judged
+        fits.writeto(f'{run}/18h_78MHz/filled.fits', master, h, overwrite=True)
+        assert "R0: the old run's" in PR.judge(run, '18h_78MHz')
+        with open(f'{run}/18h_78MHz/R0_hybrid.json') as f:
+            assert not PR.filled_unjudged(json.load(f))
+        os.remove(f'{run}/18h_78MHz/R0_lsrecon.json')
+        try:
+            PR.judge(run, '18h_78MHz')            # a subband without its record is not passed over
+        except OSError:
+            pass
+        else:
+            raise AssertionError('passed without a record')
+
+
 def test_limit():
     _, _, _, master, h, _ = case(row=False)
     lim, s = PR.allowed(master, h, PR.EXCESS), PR.noise(master)
