@@ -31,7 +31,8 @@ import numpy as np
 import healpy as hp
 from astropy.io import fits
 from astropy.wcs import WCS
-from reproject import reproject_interp, reproject_to_healpix
+import reproject
+from contextlib import contextmanager
 
 NSIDE = 2048
 DEC_FLOOR = -40.0
@@ -50,6 +51,92 @@ GRID_N = 4200; CDELT = 0.0283   # must match build_aligned_mosaic common grid
 BEAM_OVERRIDE = {}
 _PRODUCT_VARIANT = {'Vclean': 'V_deep_Taper_R0', 'Mstruct': 'V_deep_Taper_R0'}
 SKIP_CELLS = set()   # '{lst}_{band}|{variant_name}' from the corrupt-variant census
+
+
+# The two reprojections of the co-add, with the numbers of the reproject package but only where they are needed. HEALPix pixels more than
+# FAR_DEG from the center of an image lie behind the SIN projection's horizon: reproject computes them and gives NaN, which the co-add
+# turns into 0. ONLY (only_pixels): the few pixels a caller needs; every other pixel of its maps is then empty.
+FAR_DEG = 91.0
+ONLY = None
+BLOCK = 64              # with ONLY: the image -> image step computes blocks of this many pixels a side
+_WHERE = {}             # {WCS cards: (HEALPix pixels, their y, x in the image)} of the last images
+
+
+@contextmanager
+def only_pixels(pixels):
+    """Within the block the co-add computes only these HEALPix pixels (RING)."""
+    global ONLY
+    if ONLY is not None:
+        raise RuntimeError('only_pixels within only_pixels')
+    ONLY = np.unique(np.asarray(pixels, dtype=np.int64)); _WHERE.clear()
+    try:
+        yield
+    finally:
+        ONLY = None; _WHERE.clear()
+
+
+def _sin_only(w):
+    """Refuse an image that is not a plain SIN projection of the sky: the pixels left out here are empty only there."""
+    if [str(c) for c in w.wcs.ctype] != ['RA---SIN', 'DEC--SIN'] or any(v != 0 for _i, _m, v in w.wcs.get_pv()) or w.sip is not None:
+        raise ValueError(f'image projection {list(w.wcs.ctype)} {w.wcs.get_pv()}: the mosaic co-add takes only RA---SIN, DEC--SIN without '
+                         'PV terms')
+
+
+def _where(w, nside):
+    """(HEALPix pixels to compute, their y, their x) in an image with the celestial WCS w: the coordinates of
+    reproject.healpix.core.image_to_healpix."""
+    from astropy.coordinates import SkyCoord
+    from astropy_healpix import HEALPix
+    _sin_only(w)
+    key = (nside, w.to_header_string())
+    if key not in _WHERE:
+        center = hp.ang2vec(float(w.wcs.crval[0]), float(w.wcs.crval[1]), lonlat=True)
+        if ONLY is None:
+            px = hp.query_disc(nside, center, np.radians(FAR_DEG))
+        else:
+            px = ONLY[np.dot(np.array(hp.pix2vec(nside, ONLY)).T, center) >= np.cos(np.radians(FAR_DEG))]
+        lon, lat = HEALPix(nside=nside, order='ring').healpix_to_lonlat(px)
+        x, y = w.world_to_pixel(SkyCoord(lon, lat, frame='icrs'))
+        while len(_WHERE) > 1:              # a tile uses two: its common grid and its weighting map's
+            _WHERE.pop(next(iter(_WHERE)))
+        _WHERE[key] = (px, y, x)
+    return _WHERE[key]
+
+
+def reproject_to_healpix(image, frame, nside, order):
+    """reproject.reproject_to_healpix for a 2-d celestial image, bilinear, ICRS, RING: (map, None); 0 where it gives NaN."""
+    from scipy.ndimage import map_coordinates
+    if (frame, order) != ('icrs', 'bilinear'):
+        raise ValueError(f'{frame}, {order}: only icrs, bilinear')
+    data, w = image
+    px, y, x = _where(w, nside)
+    out = np.zeros(hp.nside2npix(nside), dtype=data.dtype)
+    out[px] = np.nan_to_num(map_coordinates(data, [y, x], order=1, mode='constant', cval=np.nan))
+    return out, None
+
+
+def reproject_interp(image, wcs_out, shape_out, order):
+    """reproject.reproject_interp; with ONLY just the blocks of the output that reproject_to_healpix will read (0 elsewhere). Without
+    reproject's way back from each input position to the output pixel (half of its time): it only finds pixels with two images in the
+    input, which a hemisphere in SIN projection does not have."""
+    for w in (image[1], wcs_out):
+        _sin_only(w)
+    if ONLY is None:
+        return reproject.reproject_interp(image, wcs_out, shape_out=shape_out, order=order, roundtrip_coords=False)
+    _px, y, x = _where(wcs_out, NSIDE)
+    k = np.isfinite(y) & np.isfinite(x)
+    j, i = np.floor(y[k]).astype(int), np.floor(x[k]).astype(int)
+    need = {(b, a) for dj in (0, 1) for di in (0, 1) for b, a in zip((j + dj) // BLOCK, (i + di) // BLOCK)}
+    out = np.zeros(shape_out)
+    for b, a in sorted(need):
+        y0, x0 = max(b * BLOCK, 0), max(a * BLOCK, 0)
+        ny, nx = min((b + 1) * BLOCK, shape_out[0]) - y0, min((a + 1) * BLOCK, shape_out[1]) - x0
+        if ny > 0 and nx > 0:
+            part = wcs_out.deepcopy()
+            part.wcs.crpix = [wcs_out.wcs.crpix[0] - x0, wcs_out.wcs.crpix[1] - y0]
+            out[y0:y0 + ny, x0:x0 + nx], _ = reproject.reproject_interp(image, part, shape_out=(ny, nx), order=order,
+                                                                        roundtrip_coords=False)
+    return out, None
 
 
 def load_skip_csv(path):
