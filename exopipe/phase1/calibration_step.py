@@ -42,14 +42,15 @@ from exopipe.common import exclusions                                           
 from exopipe.phase1 import antenna_check, engine_step                                              # noqa: E402
 from exopipe.phase1.engine_step import AttemptFailed, NodeBusy                                     # noqa: E402
 
-# The calibration that Gregg signed off on 2026-12-29 and whose repair he approved on 2026-12-30: the gain amplitudes come from the template,
-# the phases from the night, because the calibrators scintillate and a night's amplitudes with them (12-30: far antennas 15 % low at 34 MHz).
-# Commit of ovro-lwa/ovro-lwa-calibration-pipeline, branch gh/next (its folder fast-calibration has git tree b9cd0ccc), made after the review
-# of the calibration's document and program by another model (2026-12-30). It has the flux densities of Cas A as measured with the array (Gregg
-# 2026-12-29), flags channels that neither the night nor its template measured, and reads a store of earlier runs of format 5 only (CAL_ROOT).
-# The template's phases of the outer antennas were wrong in polarization Y near 39, 80 and 85 MHz before this commit (image of 12-30 at 78 MHz
-# 0.08 pixel off; with it 0.02).
-FASTCAL_COMMIT = '5446438603459953cc5db82e2e4b9bc8ed931b70'
+# The calibration that Gregg signed off on 2026-12-29 and whose repair he approved on 2026-12-30: the gain amplitudes come from the
+# template, the phases from the night, because the calibrators scintillate and a night's amplitudes with them (12-30: far antennas 15 %
+# low at 34 MHz). Commit of ovro-lwa/ovro-lwa-calibration-pipeline, branch gh/next (its folder fast-calibration has git tree c2a19943),
+# made after the reviews of the calibration's document and program by another model (2026-12-30). A night whose runs are all 1.0 degrees
+# or more from the template in the phases beyond 700 m (disturbed ionosphere, or not measured) gets the template table with the delays of
+# its quietest run. It has the flux densities of Cas A as measured with the array (Gregg 2026-12-29), flags channels that neither the
+# night nor its template measured, and reads a store of earlier runs of format 5 only (CAL_ROOT). The template's phases of the outer
+# antennas were wrong in polarization Y near 39, 80 and 85 MHz before this commit (image of 12-30 at 78 MHz 0.08 pixel off; with it 0.02).
+FASTCAL_COMMIT = 'd1937003fef145f9e965e052e66d245525724509'
 SOURCE = os.path.join('fast-calibration', 'src')         # the program's package within its repository
 GPU_PYTHON = '/opt/devel/pipeline/gsi-v5/venv/bin/python'
 AOFLAG_GPU = '/opt/devel/pipeline/fastcal-v1.1/ttcalx/python/ttcalx_imager/src'       # AOFlagger on the GPU, as the daily calibration's;
