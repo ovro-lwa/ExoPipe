@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Tests of lib/hybrid/pairs.py (false compact sources of a reconstruction): data-free, some seconds.
+
+    /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 tests/test_hybrid_pairs.py
+
+T1 a row of components of opposite sign that the PSF does not see is taken out, the source it runs through keeps its flux, a real source elsewhere
+   and everything away from the row stay bit for bit, and model (x) PSF + residual is unchanged.
+T2 a real pair of unlike neighbors that the data hold (the co-add shows it) is left alone.
+T3 the test on the image: a compact peak of either sign that the co-add does not have is refused, a sidelobe at 3% of a bright source is not.
+T4 the limit rises with the co-add's own values near a source and falls back to the noise away from it.
+"""
+import os
+import sys
+
+import numpy as np
+from astropy.io import fits
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from exopipe.phase3.lib.hybrid import pairs as PR                                          # noqa: E402
+from exopipe.phase3.lib.hybrid import recon as REC                                         # noqa: E402
+
+REC.bind()
+N, CD, BEAM = 256, 0.1, 4.0                       # pixels, degrees, beam width in pixels
+
+
+def header():
+    h = fits.Header()
+    for k, v in dict(NAXIS=2, NAXIS1=N, NAXIS2=N, CTYPE1='RA---SIN', CTYPE2='DEC--SIN', CRVAL1=100.0, CRVAL2=37.0, CRPIX1=N / 2 + 1, CRPIX2=N / 2 + 1,
+                     CDELT1=-CD, CDELT2=CD, CUNIT1='deg', CUNIT2='deg', BMAJ=BEAM * CD, BMIN=BEAM * CD, BPA=0.0).items():
+        h[k] = v
+    return h
+
+
+def disk_psf(n=2 * N + 1):
+    """The PSF of a uniform disk of baselines: nothing finer than its longest baseline, a period of 6.7 pixels."""
+    fy, fx = np.meshgrid(np.fft.fftfreq(n), np.fft.fftfreq(n), indexing='ij')
+    p = np.fft.fftshift(np.fft.ifft2(np.hypot(fy, fx) < 0.6 / BEAM).real)
+    return p / p.max()
+
+
+def comb():
+    """Components of opposite sign along row 128 with a period of 5 pixels, as at LST 07h 18 MHz."""
+    k, x = np.zeros((N, N)), np.arange(-32, 33)
+    k[128, 128 + x] = 60 * np.cos(2 * np.pi * x / 5) * np.exp(-0.5 * (x / 10) ** 2)
+    return k
+
+
+def case(row=True):
+    """(arrays, PSF, beam, co-add, header, image): a 40 Jy source at (128, 128), 10 Jy at (60, 60) and, along row 128, the comb."""
+    h, P, rng = header(), disk_psf(), np.random.RandomState(3)
+    beam = REC.beam_image(h, (N, N))
+    true = np.zeros((N, N))
+    true[128, 128], true[60, 60] = 40, 10
+    noise = REC.conv_kernel(rng.normal(0, 0.3, (N, N)), P)
+    dirty = REC.conv_kernel(true, P) + noise
+    K = true.copy()
+    if row:
+        K += comb()
+    R = dirty - REC.conv_kernel(K, P)
+    a = dict(model=K, final_residual=R, clean_residual=R.copy(), compact_restored=REC.conv_kernel(K, beam, N // 2, N // 2))
+    return a, P, beam, REC.conv_kernel(true, beam, N // 2, N // 2) + noise, h, a['compact_restored'] + R
+
+
+def test_row_is_taken_out():
+    a, P, beam, master, h, image = case()
+    # the premise: the Gaussian beam responds to the comb, the PSF does not
+    assert np.abs(REC.conv_kernel(comb(), beam, N // 2, N // 2)).max() > 8 * np.abs(REC.conv_kernel(comb(), P)).max()
+    b, change, regions = PR.corrected(a, P, beam, master, h)
+    new = image + change
+    assert len(regions) >= 1 and all(abs(g['y'] - 128) <= PR.BOX for g in regions)
+    was, now = np.abs(image - master)[118:139, 90:167].max(), np.abs(new - master)[118:139, 90:167].max()
+    assert was > 20 and now < 1, (was, now)
+    assert abs(new[128, 128] - master[128, 128]) < 1 and b['model'].min() > -0.5             # weak ends of the row, outside its region
+    assert (b['model'][:100] == a['model'][:100]).all() and np.abs(new - image)[40:80, 40:80].max() < 1.0
+    total = lambda d: REC.conv_kernel(d['model'], P) + d['final_residual']
+    assert np.abs(total(b) - total(a)).max() < 1e-6
+    assert np.abs(REC.conv_kernel(b['model'], beam, N // 2, N // 2) + b['final_residual'] - new).max() < 1e-6
+
+
+def test_what_the_data_hold_stays():
+    a, P, beam, master, h, image = case(row=False)
+    a['model'][60, 63] = -3                       # an over-subtracted neighbor: opposite signs, but its response is within the data
+    a['final_residual'] = a['final_residual'] + 3 * np.roll(P, (60 - N, 63 - N), (0, 1))[:N, :N]
+    b, change, regions = PR.corrected(a, P, beam, master, h)
+    assert regions == [] and (change == 0).all() and (b['model'] == a['model']).all()
+
+
+def test_absent_peak_is_refused():
+    _, _, beam, master, h, _ = case(row=False)
+    s = PR.noise(master)
+    assert PR.test_absent_peaks(master, master, h, 'same')['verdict'] == 'pass'
+    lobe = master + 0.03 * 40 * np.roll(beam, (12, 12), (0, 1))
+    assert PR.test_absent_peaks(lobe, master, h, 'sidelobe')['verdict'] == 'pass'
+    for sign in (1, -1):
+        bad = master + sign * 90 * s * np.roll(beam, (-50, 30), (0, 1))
+        try:
+            PR.test_absent_peaks(bad, master, h, 'false source')
+        except REC.ReconRefusal as e:
+            assert 'compact peak that the co-add does not have' in str(e)
+        else:
+            raise AssertionError('not refused')
+
+
+def test_limit():
+    _, _, _, master, h, _ = case(row=False)
+    lim, s = PR.allowed(master, h, PR.EXCESS), PR.noise(master)
+    assert abs(lim[128, 128] - max(60 * s, master[128, 128])) < 1e-9
+    assert abs(lim[200, 30] - max(60 * s, np.abs(master[160:241, :71]).max() * 0.05)) < 1e-9
+    assert (lim >= 60 * s).all()
+
+
+if __name__ == '__main__':
+    for name, f in sorted(globals().items()):
+        if name.startswith('test_') and callable(f):
+            f()
+            print('ok', name)
+    print('all passed')

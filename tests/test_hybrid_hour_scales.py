@@ -8,6 +8,7 @@ T2 the hybrid of (old + B (x) (hour - old)) takes the hour's large scales only.
 T3 the agreement test sees a large-scale error that keeps the mean levels, and the refusal: worse than the old one, or below the limit.
 T4 the cards: generation and nights of a subband and of a band stack with members of both generations; products of the old route unchanged.
 T6 a source with another flux in the hourly image keeps the co-add's flux at large scales, and the sky around it still takes the hour's.
+T7 a blob at a bright source in what the hybrid takes is refused; the same large scales all over the sky are not.
 T5 a refused Taper residual stack stays a recorded refusal in the output run (18h 82 MHz Robust -0.75, 2026-12-31), for its own paths only.
 """
 import json
@@ -67,6 +68,24 @@ def test_sources_keep_the_flux_of_the_coadd():
     error = lowpass(HS.without_sources(hour - old, found, cd), cd, scale=2.0) - want
     without = lowpass(hour - old, cd, scale=2.0) - want
     assert np.abs(error).max() < 0.3 and np.abs(without).max() > 6
+
+
+def test_blob_at_a_source_is_refused():
+    cd = 0.1
+    h = fits.Header()
+    for k, v in dict(NAXIS=2, NAXIS1=N, NAXIS2=N, CTYPE1='RA---SIN', CTYPE2='DEC--SIN', CRVAL1=100.0, CRVAL2=37.0, CRPIX1=N / 2 + 1, CRPIX2=N / 2 + 1, CDELT1=-cd, CDELT2=cd).items():
+        h[k] = v
+    y, x = np.indices((N, N))
+    at = np.hypot(y - 120, x - 140) * cd
+    r = np.hypot(x - N / 2, y - N / 2) * np.radians(cd)
+    old, wide = np.zeros((N, N)), 0.5 * np.cos(2 * np.pi * 4 * (x - 140) * np.radians(cd))
+    assert HS.test_blobs(old, wide, [(120, 140)], h, r, 1.0)['rows'][0]['blob_jy_taper_beam'] < 0.1
+    try:
+        HS.test_blobs(old, wide + 3 * np.exp(-0.5 * (at / 0.5) ** 2), [(120, 140)], h, r, 1.0)
+    except HS.Refused as e:
+        assert 'blob at a bright source' in str(e)
+    else:
+        raise AssertionError('not refused')
 
 
 def test_agreement_and_refusal():

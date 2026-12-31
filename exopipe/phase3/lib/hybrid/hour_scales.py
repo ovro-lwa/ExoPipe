@@ -15,6 +15,7 @@ given, each times its s), and B = 1 below hybrid.HYB_U_OUT wavelengths, a cosine
 P replaces a difference within SOURCE_RADIUS_DEG of a compact source above SOURCE_JY (in either image) by its median in the ring around: the
 flux of a source stays the co-add's on every baseline. Without P a source whose flux differs between the two (Taurus A and Virgo A are
 partly subtracted in some nights of the co-adds) leaves a blob of 1-2 degrees, up to 3.8 Jy/beam at LST 08h 59 MHz.
+The old reconstruction is first freed of its false compact sources (pairs.py).
 The hybrid takes nothing above HYB_U_OUT from a reconstruction, so all that it takes is now the hourly images'; the smaller scales of the
 reconstruction itself keep the depth of the whole stack. The restored point components (for the split beam correction) stay the old ones.
 The hourly images are not dewarped: a shift of some arcminutes does not matter at scales of a degree and more.
@@ -22,7 +23,8 @@ The hourly images are not dewarped: a shift of some arcminutes does not matter a
 REFUSED: a night that data_decisions.csv excludes for the subband or that is not among the nights of the co-add; a flux number outside
 FLUX_LIMITS or from fewer than hybrid_recon.COMPACT_N_MIN sources; an image on another grid; a large-scale sky that agrees worse than the
 old one with the LWA1 survey (not the map the hourly imager starts from) or with the m-mode map, or that leaves more than MAX_LEFT of the
-survey's mean brightness unexplained; and all that recon.py's tests refuse.
+survey's mean brightness unexplained; a blob above MAX_BLOB at a bright source; a compact peak that the co-add does not have (pairs.py);
+and all that recon.py's tests refuse.
 
 usage: python3 -m exopipe.phase3.lib.hybrid.hour_scales <old run> <hourly images> <output run> <LST>_<band> [...]
     <old run>/<cell>/      the stacks and the reconstruction (stages stack, recon), read only
@@ -39,7 +41,7 @@ from astropy.io import fits
 
 from exopipe.common import baseline_limit
 from exopipe.phase3.core.products import parse_name
-from exopipe.phase3.lib.hybrid import recon as REC
+from exopipe.phase3.lib.hybrid import pairs as PR, recon as REC
 from exopipe.phase3.lib.hybrid.common import HOUR_GEN as GEN, VARIANT, diag_header, inputs_dir, lowpass, rd
 from exopipe.phase3.lib.install.steps_common import md5
 from exopipe.phase3.lib.masters import coadd as CFP
@@ -50,6 +52,7 @@ MAX_LEFT = 0.15                                   # rms(image - LWA1 survey x be
 #   18h: 0.20 and more), measured 2026-12-31. Not a limit on the correlation: where the sky has little contrast (LST 09h-12h) the survey and the
 #   m-mode map themselves correlate at only 0.90-0.95
 SMOOTH_DEG, ELEVATION_DEG = 3.0, 25.0
+BLOB_RING_DEG, BLOB_ELEVATION_DEG, MAX_BLOB = (1.0, 1.5), 10.0, 0.6     # Jy per Taper beam; places without a source: rms 0.02-0.06, at most 0.6 (18h)
 SOURCE_JY, SOURCE_RADIUS_DEG, RING_DEG = 20.0, 0.5, 0.9   # a source of 20 Jy that is 30% off leaves less than 0.1 Jy/beam at scales below HYB_U_OUT
 GRID = ('NAXIS1', 'NAXIS2', 'CRPIX1', 'CRPIX2', 'CDELT1', 'CDELT2')
 STACK_FILES = ('{v}_dirty_stack.fits', '{v}_dirty_halfA.fits', '{v}_dirty_halfB.fits', '{v}_psf_stack.fits', '{v}_stack.json')
@@ -146,13 +149,33 @@ def without_sources(d, sources, cd):
     return out
 
 
+def test_blobs(old, new, sources, h, r, taper_area):
+    """What the new large scales leave at each bright source in what the hybrid takes of the reconstruction, G (x) (new - old), Jy per Taper beam:
+    the median within 0.12 deg less the median at BLOB_RING_DEG. A wrong flux shows as a blob of about a degree; a change of the sky's large scales
+    is flat over the ring. Refused above MAX_BLOB."""
+    from astropy.wcs import WCS
+    cd, w, rows = abs(float(h['CDELT1'])), WCS(h).celestial, []
+    d = lowpass(np.nan_to_num(new) - np.nan_to_num(old), cd) * taper_area
+    n = int(np.ceil(BLOB_RING_DEG[1] / cd))
+    a = np.hypot(*(np.indices((2 * n + 1, 2 * n + 1)) - n)) * cd
+    for y, x in sources:
+        q = d[y - n:y + n + 1, x - n:x + n + 1]
+        if q.shape != a.shape or r[y, x] > np.cos(np.radians(BLOB_ELEVATION_DEG)):
+            continue
+        c = w.pixel_to_world(x, y)
+        rows.append(dict(ra=round(c.ra.deg, 3), dec=round(c.dec.deg, 3), peak_jy_beam=round(float(np.nan_to_num(new)[y, x]), 1),
+                         blob_jy_taper_beam=round(float(np.median(q[a <= 0.12]) - np.median(q[(a >= BLOB_RING_DEG[0]) & (a <= BLOB_RING_DEG[1])])), 3)))
+    rows.sort(key=lambda t: -abs(t['blob_jy_taper_beam']))
+    if rows and abs(rows[0]['blob_jy_taper_beam']) > MAX_BLOB:
+        raise Refused(f'blob at a bright source: {rows[0]}, limit {MAX_BLOB} Jy per Taper beam - REFUSING')
+    return dict(n=len(rows), limit=MAX_BLOB, rows=rows, verdict='pass')
+
+
 def reconstruction(old, images, out, lst, band, v):
     """The files of stage recon of one unit in out/<cell>, from the old run's and the hourly images; returns the record."""
     REC.bind()
     src, wd = f'{old}/{lst}_{band}', f'{out}/{lst}_{band}'
     ind = inputs_dir(wd)
-    with open(f'{src}/{v}_lsrecon.json') as f:
-        base = json.load(f)
     with open(f'{wd}/{v}_stack.json') as f:
         srec = json.load(f)
     mfile = f'{ind}/I_deep_NoTaper_{v}_{band}.fits'
@@ -175,8 +198,7 @@ def reconstruction(old, images, out, lst, band, v):
             hour = json.load(fh)
         hours.append(dict(date=date, flux_number=f, start=hour['start'], end=hour['end'], sun_elevation_deg=hour['sun_elevation_deg'],
                           measurement_set=hour['ms'], prior_scale=hour['prior_fit']['scale'], prior_constant_K=hour['prior_fit']['constant_K'], files={k: dict(path=p, md5=md5(p)) for k, p in paths.items()}))
-    keep = {k: rd(f'{src}/{v}_lsrecon_{k}.fits') for k in ('model', 'final_residual', 'clean_residual', 'compact_restored')}
-    A0 = rd(base['product']['path'])
+    base, keep, A0, regions = PR.base_of(src, v, master, mh)              # the old reconstruction without its false compact sources
     blank = ~np.isfinite(A0)
     sources = bright_sources([A0, conv(M) + R], blank, cd)
     wide = lambda new, was: np.nan_to_num(was) + lowpass(without_sources(np.nan_to_num(new) - np.nan_to_num(was), sources, cd), cd, scale=2.0)
@@ -195,10 +217,11 @@ def reconstruction(old, images, out, lst, band, v):
     for k in ('product', 'product_pbcorr', 'test_compact_sources', 'test_large_scale_level'):
         rec.pop(k, None)
     rec['test_large_scale_sky'] = sky_test(lst, band, v, A0, new, prior, survey, r, cd)
+    th = fits.getheader(REC.installed_master(lst, band, v, True)[0])
+    rec['test_blobs'] = test_blobs(A0, new, sources, mh, r, th['BMAJ'] * th['BMIN'] / (mh['BMAJ'] * mh['BMIN']))
+    rec['pairs'], rec['test_absent_peaks'] = regions, PR.test_absent_peaks(new, master, mh, f'{lst} {band} {v}')
     rec['test_compact_sources'] = REC.test_compact_sources(new, master, mh, lst, band)
     rec['test_large_scale_level'] = REC.test_large_scale_level(model, target, sky, mh, band)
-    if base['product']['md5'] != md5(base['product']['path']):
-        raise Refused(f'{base["product"]["path"]} changed since its record - REFUSING')
     rec['baseline_limit'] = list(baseline_limit.of(used[0][2]))
     rec['sources_kept'] = dict(n=len(sources), above_jy_beam=SOURCE_JY, radius_deg=SOURCE_RADIUS_DEG, ring_deg=RING_DEG)
     for k, a, what in (('model', model, 'sky model, large scales from hourly images, Jy/pixel'), ('clean_residual', keep['clean_residual'], 'image-domain CLEAN residual of the old reconstruction, Jy/beam'),
@@ -232,9 +255,7 @@ def cell(old, images, out, name):
         raise Refused('the output run is the old run - REFUSING')
     os.makedirs(here)
     try:
-        for p in ['inputs'] + [q.format(v=v) for v in ('R075', 'R0') for q in STACK_FILES] + [f'{t}_{k}' for t in ('T075', 'T0') for k in ('stack.json', 'residual_stack.fits')]:
-            if os.path.exists(f'{src}/{p}'):
-                os.symlink(os.path.realpath(f'{src}/{p}'), f'{here}/{p}')
+        link_stacks(src, here)
         said = []
         for v in ('R075', 'R0'):
             t = reconstruction(old, images, out, lst, band, v)
@@ -247,6 +268,13 @@ def cell(old, images, out, name):
         raise
     carry_refusals(old, out, name)
     return f'{name} ' + ' | '.join(said)
+
+
+def link_stacks(src, here):
+    """The stage stack's files of a cell, as links."""
+    for p in ['inputs'] + [q.format(v=v) for v in ('R075', 'R0') for q in STACK_FILES] + [f'{t}_{k}' for t in ('T075', 'T0') for k in ('stack.json', 'residual_stack.fits')]:
+        if os.path.exists(f'{src}/{p}'):
+            os.symlink(os.path.realpath(f'{src}/{p}'), f'{here}/{p}')
 
 
 def carry_refusals(old, out, name):
