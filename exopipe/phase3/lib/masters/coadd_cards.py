@@ -51,15 +51,15 @@ def _name(image, name):
     return name
 
 
-def _write(path, new, key):
+def _write(path, new, key, comments=(), why='values of this image itself (coadd_cards.py)'):
     """The cards into a copy of the file, which replaces it when its stored pixels are the same."""
     tmp = f'{path}.cards_part'
     try:
         shutil.copyfile(path, tmp)
         with fits.open(tmp, mode='update', memmap=False, do_not_scale_image_data=True) as u:
             for k, v in new.items():
-                u[0].header[k] = v
-            u[0].header['HISTORY'] = f"{' '.join(sorted(new))}: values of this image itself (coadd_cards.py)"
+                u[0].header[k] = (v, comments[k]) if k in comments else v
+            u[0].header['HISTORY'] = f"{' '.join(sorted(new))}: {why}"
         h, now, _rms = _read(tmp)
         if now != key or any(h.get(k) != v for k, v in new.items()):
             raise RuntimeError(f'{path}: pixels or cards differ after writing; REFUSING')

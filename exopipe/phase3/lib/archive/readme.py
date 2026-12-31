@@ -56,13 +56,23 @@ def _note(args):
     return ' '.join(getattr(args, 'update_note', None) or []).strip()
 
 
+def first_text(cls, adir):
+    """bytes of archive_push.README_FIRST[cls] for a run without a README, else None."""
+    rel = (_p().README_FIRST or {}).get(cls)
+    if not rel or os.path.lexists(os.path.join(adir, _p().README_NAME)):
+        return None
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    with open(os.path.join(root, rel), 'rb') as fh:
+        return fh.read()
+
+
 def precheck(ctx, args, cls, adir):
     """Called by a push before its first unit: an apply of a class with a template needs the run's README and an --update-note
     citing a ledger row. Refusal otherwise: nothing of the push is swapped in."""
     if cls not in (_p().README_TEMPLATES or {}) or not writes(ctx, args):
         return
     inst = os.path.join(adir, _p().README_NAME)
-    if not os.path.isfile(inst):
+    if not os.path.isfile(inst) and first_text(cls, adir) is None:
         raise Refusal(f'{inst}: the archive run has no {_p().README_NAME} to append the section of this push to (a new run\'s '
                       'README is written by a ruling) - nothing pushed')
     note = _note(args)
@@ -195,11 +205,14 @@ def push_readme(ctx, args, run, unit_fn, cls, adir, qdir, qman_name, units, rnd,
     def body(u):
         inst = os.path.join(adir, _p().README_NAME)
         u.meta.update(push_class=cls, round=rnd, archive_dir=adir, staging_root=staging)
-        if not os.path.isfile(inst):
-            raise Refusal(f'{inst}: the archive run has no {_p().README_NAME} to append to (a new run\'s README is written by a ruling)')
-        u.add_input(inst)
-        with open(inst, 'rb') as fh:
-            old = fh.read()
+        old = first_text(cls, adir)
+        new_run = old is not None
+        if not new_run:
+            if not os.path.isfile(inst):
+                raise Refusal(f'{inst}: the archive run has no {_p().README_NAME} to append to (a new run\'s README is written by a ruling)')
+            u.add_input(inst)
+            with open(inst, 'rb') as fh:
+                old = fh.read()
         w = writes(ctx, args)
         note = _note(args)
         ids = K.ruling_ids([note]) if note else []
@@ -250,6 +263,9 @@ def push_readme(ctx, args, run, unit_fn, cls, adir, qdir, qman_name, units, rnd,
         u.note(f'section of {len(names)} unit(s): {fields["changed"][:300]}')
         row = dict(unit=name, kind='readme', src='', dst=inst, bytes=len(new), md5=_md5(new), action='replace', replaces=inst,
                    qdest=os.path.join(qdir, 'README', ctx.stamp, _p().README_NAME))
+        if new_run:
+            row.update(action='publish', replaces='')
+            row.pop('qdest')
         if ctx.dry:
             return [row]
         staged = os.path.join(ctx.manifest_dir(f'push_{cls}'), f'README_{rnd}_{ctx.stamp}.txt')
