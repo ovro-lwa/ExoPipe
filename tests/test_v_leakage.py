@@ -110,8 +110,9 @@ def test_on_in_production_with_the_final_table():
     assert V.NIGHT_CONSTANT is True and version == 'night-v6-20261231', version
     bands = [b for b in P.SUBBANDS if b != '13MHz'] if hasattr(P, 'SUBBANDS') else [f'{b}MHz' for b in (18, 23, 27, 32, 36, 41, 46, 50, 55, 59, 64, 69, 73, 78, 82)]
     assert set(rows) == {(b, t) for b in bands for t in ('fixed', 'corrected')}, sorted(rows)
-    # an 18 MHz hour with too few bright sources takes this constant; no other subband of this kind of tables has one
-    assert {b: (r['c'], r['c_err']) for (b, t), r in rows.items() if t == 'corrected' and r['c'] is not None} == {'18MHz': (-0.008, 0.001)}
+    # an hour at 18 or 23 MHz with too few bright sources takes these; no other subband of this kind of tables has a constant
+    assert {b: (r['c'], r['c_err']) for (b, t), r in rows.items() if t == 'corrected' and r['c'] is not None} == {'18MHz': (-0.008, 0.001),
+        '23MHz': (-0.0064, 0.003)}
     assert all(rows[b, 'fixed']['c'] is not None for b in bands)
 
 

@@ -13,10 +13,10 @@ time and weighting:
 - c, one constant of the subband: with NIGHT_CONSTANT the night's own, the robust mean of V/I - L over the bright sources of the
   night's one-hour image, else the table's. It comes mostly from the subtraction of the bright sources and changes from night to
   night: between those two nights by 0.1 to 0.2% of I, 0.3% at 32 MHz, 0.5 to 0.6% at 23 and 27 MHz. With fewer than MIN_SOURCES sources
-  (noisy hours at 18 and 23 MHz) the table's is taken, and 0 when the row has none. The row 'corrected' has one at 18 MHz, for images
-  whose leakage the calibration took out: -0.80 +- 0.10% of I (2026-12-29: -0.86; 2026-12-30: -0.68, -0.77 and -0.78 with three
-  calibrations). Left in there (LEAKCOR = F, only with calibration records older than 2026-12-31) it is -1.64%. At 23 MHz c x I, up to 0.9% of I, then stays in, under the
-  noise of V at all but these few sources. Card LEAKN tells.
+  (noisy hours at 18 and 23 MHz) the table's is taken, and 0 when the row has none. The row 'corrected' has one in these two subbands, the
+  mean of the two nights, for images whose leakage the calibration took out: 18 MHz -0.80 +- 0.10% of I (2026-12-29: -0.86; 2026-12-30:
+  -0.68, -0.77 and -0.78 with three calibrations), 23 MHz -0.64 +- 0.30% (-0.92; -0.29, -0.36 and -0.41). Left in there (LEAKCOR = F,
+  only with calibration records older than 2026-12-31) they are -1.6 and -1.5 to -2.1%. Card LEAKN tells how many sources there were.
 Valid for the light of sources, not for the far sidelobes of a source whose V was not CLEANed.
 
 What was taken out is on the images (cards LEAKVER, LEAKC, LEAKCERR, LEAKN) and in <subband>/V/<subband>-V-leakage.json, whose
