@@ -192,6 +192,14 @@ def _hdr1(src, keys, ex):
     return out
 
 
+def hybrid_runs(tiles):
+    """'<run>: <LST hours>; ...' of the tiles, the pinned ones under the archive run's name; None when all are pinned."""
+    by = {}
+    for t in tiles:
+        by.setdefault(os.path.basename(t.get('run') or _cfg().hybrid.ARCHIVE_HYBRID.rstrip('/')), []).append(t['lst'])
+    return '; '.join(f'{r}: {" ".join(sorted(v))}' for r, v in sorted(by.items())) if any(t.get('run') for t in tiles) else None
+
+
 def stage(scope, w, P, tiles, caveat, dest, floor, plan=None):
     """Stage the unit's products under dest/<scope>/I/<subdirectory>/ (the archive run's layout; the unfilled twins under
     dest/unfilled/<scope>/I/healpix/). Returns ([(final path, source,
@@ -209,10 +217,11 @@ def stage(scope, w, P, tiles, caveat, dest, floor, plan=None):
     provbas = V5.PROVBAS.format(archive_hybrid=os.path.relpath(C.hybrid.ARCHIVE_HYBRID, C.paths.PHASE3_ARCHIVE_ROOT))
     if caveat:
         provbas += V5.PROVBAS_CAVEAT
+    runs = hybrid_runs(tiles)
     items = []
     for kind, (src, sub, name, pbc) in nm.items():
         base = {'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)'), 'NSTACK': (n, 'Constituent LST tiles'),
-                'PROVBAS': provbas, 'BEAMNOTE': V5.BEAMNOTE}
+                'PROVBAS': provbas, 'BEAMNOTE': V5.BEAMNOTE, **({'HYBRUNS': (runs, 'hybrid run: its LST hours')} if runs else {})}
         if kind in ('jysr', 'unfilled_jysr'):
             ex = _hdr1(src, K.COPY_HEADER_KEYS, base)
         elif kind in ('jybeam', 'unfilled_jybeam', 'pbmap'):

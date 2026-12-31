@@ -187,6 +187,8 @@ def test_stage_gates_and_out():
             assert [p[:3] for p in HS.stage_gate_problems(st, cfg)] == ['HG0'], st
         tf = HS.stage_gate_problems('tilefill', cfg)                 # HG13: nothing pinned, no mosaic runs
         assert any('UNFILLED_INPUTS' in p for p in tf) and sum('mosaic run' in p for p in tf) == 2, tf
+        tf = HS.stage_gate_problems('tilefill', cfg, mosaic_out=d)   # the band fields from a mosaic work run: those runs are not read
+        assert len(tf) == 1 and 'UNFILLED_INPUTS' in tf[0], tf
         os.mkdir(cfg.hybrid_tilefill.FILLED_MOSAIC_RUN); os.mkdir(cfg.hybrid_tilefill.UNFILLED_MOSAIC_RUNS[0])
         man = os.path.join(d, 'HQ.manifest.csv')
         with open(man, 'w') as f:

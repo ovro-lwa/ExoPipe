@@ -413,3 +413,5 @@ jobs:
         run: python tests/test_outside_code.py
       - name: the shortest baseline of an image (7 m at 46-82 MHz in the untapered and diffuse Stokes I images) in the headers of band stacks and co-adds - a stack names its members that have it, a co-add says what its nights have in common, nights that differ are refused
         run: python -m pytest -q tests/test_baseline_limit.py
+      - name: Stokes V cleaning - a source with Stokes V of its own (Jupiter on each co-added night) stays out of the leakage templates, a cleaned image that is worse than the plain one at many sources is refused
+        run: python -m pytest -q tests/test_vclean_real_v.py

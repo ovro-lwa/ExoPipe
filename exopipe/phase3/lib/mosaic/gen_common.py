@@ -84,10 +84,42 @@ def upstream(u, out, step, name, what, st):
     return r
 
 
+def own_beam(ref, scope, robust, folder=None):
+    """(beam map, map of a peak's smearing loss) of the co-add ref, None for one without the empirical beam (pb_apply.empirical_cell). Both
+    lie in its cell folder (default: ref's own) and must be of this image: the co-add version and the beam of ref's header, the robust
+    weighting, the Stokes parameter (one loss map per weighting, Stokes I; a Stokes V image has the Robust 0 one), the scope, and the
+    loss in the second map only. A missing map or another card: RuntimeError."""
+    from astropy.io import fits
+    from exopipe.phase3.lib.masters import pb_apply
+    folder = folder or os.path.dirname(ref)
+    if not pb_apply.empirical_cell(folder, scope):
+        return None
+    mh, st = fits.getheader(ref, memmap=False), 'V' if '_V_deep_' in os.path.basename(ref) else 'I'
+    out = []
+    for p, stokes, loss, what in ((pb_apply.cell_pb(folder, scope, robust, st), st, False, 'beam map'),
+                                  (os.path.join(folder, pb_apply.peak_pb_name(scope, robust)), 'I', True, 'map of the smearing loss')):
+        if not os.path.exists(p):
+            raise RuntimeError(f'the {what} is missing: {p}')
+        ph = fits.getheader(p, memmap=False)
+        want = dict(HRSCVER=mh.get('HRSCVER'), PBRESID=mh.get('PBRESID'), PBROBUST='-0.75' if robust == 'R075' else '0', PBSTOKES=stokes)
+        bad = {k: (ph.get(k), v) for k, v in want.items() if not v or ph.get(k) != v}
+        if ph.get('PBSMEAR') is not loss:
+            bad['PBSMEAR'] = (ph.get('PBSMEAR'), loss)
+        if bad or not str(ph.get('PRODNAME')).startswith(f'{scope}_'):
+            raise RuntimeError(f'not the {what} of the image, (map, wanted) {bad}: {p}, PRODNAME {ph.get("PRODNAME")}')
+        out.append(p)
+    return tuple(out)
+
+
+def loss_ok(r):
+    """True when a tile row's smearing-loss map (pb_loss, if it has one) is on disk at the staged md5."""
+    return not r.get('pb_loss') or (os.path.exists(r['pb_loss']) and _md5(r['pb_loss']) == r.get('pb_loss_md5'))
+
+
 def staged_tiles(u, p, what, verify=True, masters=None):
     """The staged tile list at p (a done stage unit's tiles.json; t['json_md5'] = its md5), recorded as inputs with the files it lists.
-    verify: every weighting map, and the tile master of every LST in masters (default all), must still have the md5 the stage
-    recorded; those are the unit's inputs."""
+    verify: every weighting map (and smearing-loss map), and the tile master of every LST in masters (default all), must still have the
+    md5 the stage recorded; those are the unit's inputs."""
     with open(p) as f:
         t = json.load(f)
     t['json_md5'] = _md5(p)
@@ -96,12 +128,15 @@ def staged_tiles(u, p, what, verify=True, masters=None):
     if verify:
         bad = [f'{r["lst"]} {k}' for r in t['tiles'] for k, f_, m in (('tile', r['path'], r['md5']), ('PB', r['pb'], r.get('pb_md5')))
                if (k == 'PB' or use(r['lst'])) and (not os.path.exists(f_) or _md5(f_) != m)]
+        bad += [f'{r["lst"]} smearing loss' for r in t['tiles'] if not loss_ok(r)]
         if bad:
             u.refuse(f'{what}: staged file(s) missing or changed since the stage (md5): {bad} - REFUSED')
     for r in t['tiles']:
         if use(r['lst']):
             u.add_input(r['path'], extra={'md5': r['md5']})
         u.add_input(r['pb'], extra={'md5': r.get('pb_md5')})
+        if r.get('pb_loss'):
+            u.add_input(r['pb_loss'], extra={'md5': r.get('pb_loss_md5')})
     return t
 
 
@@ -198,12 +233,15 @@ def stamp_products(items, rows, hist, *, scope, stokes, t0, t1, itt, beam, therm
 
 def link_tree(t, sd, tile_name, pb_name):
     """The staged tiles and their weighting maps linked under the engine's names (coadd_jysr._paths: <sd>/<lst>/<tile_name>,
-    <pb_name>) in the scratch dir sd; returns the LSTs in tile-list order."""
+    <pb_name>) in the scratch dir sd, with the map of a peak's smearing loss where the tile has one (row pb_loss: a co-add whose beam
+    map does not hold the loss; pkcorr reads it beside the weighting map); returns the LSTs in tile-list order."""
     for r in t['tiles']:
         d = os.path.join(sd, r['lst'])
         os.makedirs(d, exist_ok=True)
         os.symlink(r['path'], os.path.join(d, tile_name))
         os.symlink(r['pb'], os.path.join(d, pb_name))
+        if r.get('pb_loss'):
+            os.symlink(r['pb_loss'], os.path.join(d, pb_name.replace('PB_deep_', 'PB_peak_', 1)))
     return [r['lst'] for r in t['tiles']]
 
 

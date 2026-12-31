@@ -246,6 +246,12 @@ def test_config():
     assert len(CFG.mosaic.SCOPES) == 19
     probs = SC.g0_check()
     assert probs == [], probs
+    keep = CFG.mosaic.INPUT_COADD_RUN
+    CFG.mosaic.INPUT_COADD_RUN = '/another/coadd/run'        # v2 runs the stage script, whose co-add folder is fixed; v3 and v5 do not
+    try:
+        assert len(SC.g0_check()) == 1 and SC.g0_check(stage_script=False) == []
+    finally:
+        CFG.mosaic.INPUT_COADD_RUN = keep
     CFG.reset()
 
 

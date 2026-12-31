@@ -22,7 +22,8 @@ Gates (a unit refuses whole; nothing of it is copied), the cheap ones before any
   tables stage runs before the push); every product present, not an intermediate name, its PRODNAME its file name and a phase3 name,
   the archive audit clean (push.audit_mosaic: name, PBCORR, BUNIT, NSTACK, DATE-OBS / END, finite pixels), under <scope>/<stokes>;
   then the hashes: every master the tile list names (its own and, for a substituted row, the plain master) at the md5 the stage
-  recorded (a dry run: existence only), the reference master of each weighting map of another variant (pbfor) the file the stage
+  recorded (a dry run: existence only), its archive file too when the PROVENANCE names one (mosaic.INPUT_COADD_ARCHIVED: co-adds read
+  before they were archived go to the archive first), the reference master of each weighting map of another variant (pbfor) the file the stage
   read (record fingerprint: DATASUM and processing cards, a header read), and every product at the md5 its record holds; D7 a
   replacement holds every card key of the file it replaces (commentary aside) less archive_push.MOSAIC_V3_RETIRED_KEYS; at most one
   installed file per kind;
@@ -88,6 +89,22 @@ def v3_units(staging):
     return [(sc, j) for sc, js in all_jobs().items() for j in js if os.path.exists(_rec_path(staging, v3.unit_name('conform', sc, j)))]
 
 
+def named_masters(ctx, unit, tiles, prov_files, checksum):
+    """[archive file] of the tile masters the mosaic names by their place in the archive (conform_v3.master_file: read from elsewhere,
+    before they were archived). Refusal unless each is there, the file the stage read (its md5; a dry run: existence only)."""
+    tiles = sorted(tiles, key=lambda r: int(r['lst'][:2]))        # the order of the PROVENANCE rows (conform_v5.membership)
+    if len(tiles) != len(prov_files) or any(os.path.basename(f) not in (os.path.basename(t['path']), os.path.basename(
+            os.path.realpath(t['path']))) for t, f in zip(tiles, prov_files)):
+        raise Refusal(f'{unit}: the PROVENANCE files of the conform record are not its {len(tiles)} tiles: rerun conform - REFUSING')
+    elsewhere = [(t['lst'], archived(ctx, f), t['md5']) for t, f in zip(tiles, prov_files) if f not in (t['path'], os.path.realpath(t['path']))]
+    absent = [lst for lst, a, _m in elsewhere if not os.path.exists(a)]
+    other = [lst for lst, a, m in elsewhere if checksum and lst not in absent and md5_of(ctx, a) != m]
+    if absent or other:
+        raise Refusal(f'{unit}: the co-adds its PROVENANCE names are not in the archive ({len(absent)} missing, {len(other)} other files; LST '
+                      f'{(absent + other)[:6]}, {os.path.dirname(elsewhere[0][1])}): push the co-adds first - REFUSING')
+    return sorted(a for _l, a, _m in elsewhere)
+
+
 def scope_plan(ctx, staging, scope, job, checksum=True, sel=None):
     """(rows, reads) of one scope unit; Refusal on any gate (module docstring). sel: the striation selection (default read now)."""
     from exopipe.phase3.core import exclusions
@@ -151,6 +168,7 @@ def scope_plan(ctx, staging, scope, job, checksum=True, sel=None):
         raise Refusal(f'HG13 {unit}: tile master(s) missing or replaced since the stage at LST {gone[:6]} - the mosaic no longer '
                       f'describes the installed masters; rebuild it from --stages stage')
     reads += sorted({pth for _l, pth, _m in named})
+    reads += named_masters(ctx, unit, tiles, meta.get('prov_files') or [], checksum)
     refs = sorted({(r['lst'], r['pbfor']) for r in tiles if r.get('pbfor') and r['pbfor'] not in (r['path'], r.get('plain_path'))})
     if refs:                                                      # the weighting maps' reference masters of another variant
         from exopipe.phase3.core.record import fingerprint, same_fingerprint

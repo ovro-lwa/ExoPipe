@@ -94,8 +94,10 @@ def curve_map(cd, cm, nside):
 
 
 def load_tiles(root, band, variant, lsts):
-    """The staged tiles of MP 56-83, read once (memmap=False): {lst: (tile path, PB path, header, data as read, PB, celestial WCS)}
-    for every LST whose tile and PB exist."""
+    """The staged tiles of MP 56-83, read once (memmap=False): {lst: (tile path, PB path, header, data as read, PB, celestial WCS,
+    smearing loss of a peak or None)} for every LST whose tile and PB exist. The loss map (1 = none; pb_apply.peak_pb_name) lies beside
+    the PB map of a co-add corrected with the empirical beam (missing: InjectionRefusal); in an older one the loss is inside the PB map,
+    so in the pixels."""
     from astropy.io import fits
     from astropy.wcs import WCS
     from exopipe.phase3.lib.mosaic import coadd_jysr as M
@@ -108,19 +110,28 @@ def load_tiles(root, band, variant, lsts):
             hdr = h[0].header.copy()
             data = h[0].data
         data.flags.writeable = False
-        out[lst] = (mp, pbp, hdr, data, np.squeeze(fits.getdata(pbp, memmap=False)), WCS(hdr).celestial)
+        lp = os.path.join(os.path.dirname(pbp), os.path.basename(pbp).replace('PB_deep_', 'PB_peak_', 1))
+        empirical = str(fits.getheader(pbp, memmap=False).get('PBRESID') or '').startswith('pb-empirical')
+        if not os.path.exists(lp) and (empirical or os.path.islink(lp)):
+            raise InjectionRefusal(f'{lst}: the co-add has the empirical beam but no map of the smearing loss ({lp})')
+        loss = np.squeeze(fits.getdata(lp, memmap=False)) if os.path.exists(lp) else None
+        pb = np.squeeze(fits.getdata(pbp, memmap=False))
+        if loss is not None and loss.shape != pb.shape:
+            raise InjectionRefusal(f'{lp}: shape {loss.shape}, its beam map {pb.shape}')
+        out[lst] = (mp, pbp, hdr, data, pb, WCS(hdr).celestial, loss)
     return out
 
 
 def inject_round(tiles, dst_root, ra_off):
     """MP 56-83: copies of the staged tiles (load_tiles) with S_INJ Gaussians at (RA_BASE + ra_off, DECS); PB maps linked (weights
-    only)."""
+    only). Where the tile's pixels still hold the smearing loss of a peak, the source gets it too: its peak is S_INJ x loss, and the
+    correction map returns the flux of a point source (approximation: the loss is taken off the peak, the widening is not modeled)."""
     from astropy.io import fits
     C = _cfg()
     decs, ra_base = nodes()
     s_inj, pb_min = float(C.S_INJ), float(C.INJ_PB_MIN)
     n_added = np.zeros(len(decs), int)
-    for lst, (mp, pbp, hdr0, data0, pb, w) in tiles.items():
+    for lst, (mp, pbp, hdr0, data0, pb, w, loss) in tiles.items():
         dd = os.path.join(dst_root, lst)
         os.makedirs(dd, exist_ok=True)
         lnk = os.path.join(dd, os.path.basename(pbp))
@@ -140,7 +151,10 @@ def inject_round(tiles, dst_root, ra_off):
                 continue
             if not np.isfinite(sq[int(y), int(x)]) or pb[int(y), int(x)] <= pb_min:
                 continue
-            if _gauss_add(sq, hdr, x, y, s_inj):
+            k = 1.0 if loss is None else float(loss[int(y), int(x)])
+            if not 0 < k <= 1.001:
+                raise InjectionRefusal(f'{mp}: smearing loss {k} at Dec {dec:.1f}, RA {ra:.1f} deg')
+            if _gauss_add(sq, hdr, x, y, s_inj * k):
                 n_added[i] += 1
         fits.writeto(os.path.join(dd, os.path.basename(mp)), data if data.ndim == 2 else sq.reshape(data.shape), hdr, overwrite=True)
     return n_added
