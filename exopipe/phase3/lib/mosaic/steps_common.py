@@ -530,7 +530,9 @@ def g0_check(stage_script=True):
 def engine_globals():
     """Module globals of coadd_jysr the step sets before each call (the WINDOW-GLOBAL keys)."""
     cc = cfg().mosaic_coadd
-    return {'NSIDE': int(cc.NSIDE), 'DEC_FLOOR': float(cc.DEC_FLOOR_DEG), 'PBCORR_FLOOR': float(cc.PB_FLOOR),
+    places = sorted([str(a), str(b), str(c), float(d), float(e)] for a, b, c, d, e in cc.NO_WEIGHT_PLACES) if cc.NO_WEIGHT_RULING else []
+    return {'NO_WEIGHT_PLACES': places, 'NO_WEIGHT_DEG': float(cc.NO_WEIGHT_DEG),
+            'NSIDE': int(cc.NSIDE), 'DEC_FLOOR': float(cc.DEC_FLOOR_DEG), 'PBCORR_FLOOR': float(cc.PB_FLOOR),
             'PB_FEATHER': float(cc.PB_FEATHER_START), 'N_FLOOR': float(cc.COSZ_FLOOR),
             'GRID_N': int(cc.COMMON_GRID_N_PIX), 'CDELT': float(cc.COMMON_GRID_CDELT_DEG)}
 

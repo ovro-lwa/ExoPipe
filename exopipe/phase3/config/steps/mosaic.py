@@ -121,6 +121,27 @@ class mosaic_coadd(_Section):
     COSZ_FLOOR = 0.05                # cos(zenith angle) floor in Omega_b = Omega_zen / cos z; CJ:38 (N_FLOOR), CJ:119
     COMMON_GRID_N_PIX = 4200         # px per side of the intermediate per-tile SIN grid; CJ:43 (GRID_N)
     COMMON_GRID_CDELT_DEG = 0.0283   # deg per px of that grid; CJ:43 (CDELT)
+    # ---- places without weight ----
+    NO_WEIGHT_RULING = None
+    #   ledger ID of the ruling that lets one LST hour have no weight around the places below; None = every hour keeps its weight there
+    NO_WEIGHT_DEG = 2.0              # deg; radius around each place; farther out these images equal the other weighting's (measured 2026-12-31)
+    NO_WEIGHT_PLACES = (
+        ('02h', '41MHz', 'R075', 301.31, 41.399), ('02h', '59MHz', 'R075', 295.673, 32.616),
+        ('08h', '69MHz', 'R0', 349.784, 58.007), ('08h', '69MHz', 'R0', 350.229, 60.086),
+        ('08h', '69MHz', 'R0', 352.104, 57.89), ('11h', '59MHz', 'R075', 248.81, 8.009),
+        ('23h', '64MHz', 'R075', 81.812, 23.126), ('23h', '64MHz', 'R075', 81.672, 20.639),
+        ('23h', '64MHz', 'R075', 81.756, 24.941), ('23h', '64MHz', 'R075', 81.174, 26.868),
+        ('23h', '64MHz', 'R075', 82.272, 18.904), ('23h', '69MHz', 'R075', 83.691, 21.345),
+        ('23h', '69MHz', 'R075', 80.141, 24.132), ('23h', '69MHz', 'R075', 85.533, 24.422),
+        ('23h', '69MHz', 'R075', 82.665, 19.688), ('23h', '69MHz', 'R075', 84.286, 22.302),
+        ('23h', '69MHz', 'R075', 86.27, 25.211), ('23h', '73MHz', 'R075', 82.185, 22.944),
+        ('23h', 'Blue', 'R075', 83.691, 21.345), ('23h', 'Blue', 'R075', 80.141, 24.132),
+        ('23h', 'Full', 'R075', 83.691, 21.345), ('23h', 'Full', 'R075', 80.141, 24.132),
+    )
+    #   (LST hour, scope, weighting, RA, Dec in deg): the 22 false compact sources of the tapered Stokes I co-adds, up to -310 Jy/beam, each
+    #   put there by the CLEAN of one night at 11 to 20 deg elevation (coadd_hour_numbers_v1-20261229/tables/false_points_v1_20261231.csv,
+    #   rows 'false CLEAN point' of the Taper images). The hybrids of these cells hold them too. The weight goes from that hour's image
+    #   alone, in the map, the beam maps, the peak recovery and the caveat map alike; it is at most 1.13% of the mosaic's (11h 59 MHz)
     # ---- in-place literals (PROTECTED_KEYS; G0 checks each against the engine source) ----
     PB_WEIGHT_EXPONENT = 2           # weight = PB**2 / sigma**2 per tile (M-04, DOC); CJ:222
     MIN_VALID_TILE_PIXELS = 100      # apparent pixels at PB > PB_FLOOR; fewer = tile skipped; CJ:211
@@ -142,7 +163,8 @@ class mosaic_coadd(_Section):
     #   measured on the 240 sub-band maps on lwacalim09 (parity case P0). Content test only; no product depends on it.
     RULED = {'DEC_FLOOR_DEG': 'DOC', 'PB_FLOOR': 'DOC', 'PB_FEATHER_START': 'DOC', 'COSZ_FLOOR': 'DOC'}
     PROTECTED_KEYS = ('NSIDE', 'PB_WEIGHT_EXPONENT', 'MIN_VALID_TILE_PIXELS', 'CORRUPT_FLAT_SIGMA_JYBEAM',
-                      'COMMON_GRID_CRVAL2_DEG', 'COMMON_GRID_RA_OFFSET_H', 'REPROJECT_ORDER', 'SIGNAL_PATH', 'MIN_FREQ_HZ')
+                      'COMMON_GRID_CRVAL2_DEG', 'COMMON_GRID_RA_OFFSET_H', 'REPROJECT_ORDER', 'SIGNAL_PATH', 'MIN_FREQ_HZ',
+                      'NO_WEIGHT_RULING', 'NO_WEIGHT_DEG', 'NO_WEIGHT_PLACES')
 
 
 class mosaic_render(_Section):
