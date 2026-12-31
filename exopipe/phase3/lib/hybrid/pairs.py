@@ -8,16 +8,17 @@ limit: the residual stays small and the image gets a row of false sources. Surve
 and hold no such source, but the rows leave up to about 1 Jy/beam in them.
 
 WHAT. A region is every connected set of opposite neighbors (min(highest, -lowest) component within BOX pixels above PAIR_JY), grown by GROW
-pixels. It is made again where the image holds something the data do not - |model (x) (beam - PSF)|, less its scales above SCALE pixels, above
-the largest of UNSEEN = (times the co-add's noise, times the co-add's largest value within 3 pixels, within NEAR_BEAMS beam widths and within
-FAR_DEG: the PSF's own sidelobes of a bright source, which CLEAN rightly takes out, reach 0.10 of it in the first ring). Its components are
-taken out of the model, their response model (x) PSF goes back to the residual, and the region is CLEANed again there with POSITIVE components
-only, which cannot form such a row (a row can run through a real source: Virgo A at LST 07h 18 MHz). Model (x) PSF + residual is unchanged:
-nothing that the data hold is lost.
+pixels. It is made again where the image has compact structure (scales below SCALE pixels) that the co-add does not have AND that comes from what
+the PSF does not see: image - co-add and model (x) (beam - PSF) of the same sign, both above the largest of UNSEEN = (times the co-add's noise,
+times the co-add's largest value within 3 pixels, within NEAR_BEAMS beam widths). Its components are taken out of the model, their response
+model (x) PSF goes back to the residual, and the region is CLEANed again there with POSITIVE components only, which cannot form such a row (a row
+can run through a real source: Virgo A at LST 07h 18 MHz). Model (x) PSF + residual is unchanged: nothing that the data hold is lost, and a
+region made again without need only has its sources CLEANed a second time.
 
-TEST (absent_peaks). The largest compact difference reconstruction - co-add, both signs, above ELEVATION_DEG, is refused above the largest of
-EXCESS, the same four measures. After the correction the largest differences are the sidelobes of Hercules A, Virgo A and Cassiopeia A, at 2-12% of
-the source (pilot of 40 units: up to 85 times the noise); the false rows were at 150-16000 times the noise.
+TEST (absent_peaks). The largest compact difference reconstruction - co-add, both signs, above ELEVATION_DEG, in units of the largest of EXCESS:
+times the noise, times the co-add within 3 pixels, within NEAR_BEAMS beam widths, within FAR_DEG. Refused above MAX_EXCESS of these units, fixed on a
+pilot of 43 units before the run over all 720: the false rows are at 2-3000 units; after the correction at most 0.86, sidelobes of a bright source
+(Hercules A at 5-10 deg) that the dirty stack itself holds and the co-add of deconvolved nights does not.
 
 usage: python3 -m exopipe.phase3.lib.hybrid.pairs <old run> <output run> <LST>_<band> [...]
     cells that no hourly image reaches (hour_scales does the same to its base): the stacks as links, the reconstruction corrected; a cell in
@@ -35,7 +36,8 @@ from exopipe.phase3.lib.hybrid.common import diag_header, inputs_dir, rd
 
 BOX, PAIR_JY, GROW, SCALE, ELEVATION_DEG = 7, 2.0, 4, 25, 10.5
 NEAR_BEAMS, FAR_DEG = 4.0, 4.0
-UNSEEN, EXCESS = (5.0, 0.5, 0.15, 0.03), (60.0, 1.0, 0.15, 0.05)      # x noise, x co-add within 3 pixels, within NEAR_BEAMS, within FAR_DEG
+UNSEEN, EXCESS = (5.0, 0.5, 0.03, 0.0), (60.0, 1.0, 0.15, 0.05)       # x noise, x co-add within 3 pixels, within NEAR_BEAMS, within FAR_DEG
+MAX_EXCESS = 1.0
 GAIN, STOP_NOISE, MAX_COMPONENTS = 0.1, 3.0, 50000
 FILES = {'model': 'sky model without components that the PSF does not see, Jy/pixel', 'final_residual': 'dirty stack - model (x) PSF, Jy/beam',
          'clean_residual': 'image-domain CLEAN residual, Jy/beam', 'compact_restored': 'restored point (scale-0) CLEAN components, Jy/beam'}
@@ -61,20 +63,22 @@ def allowed(master, h, times):
     return np.max([np.full(m.shape, times[0] * noise(master))] + [t * maximum_filter(m, 2 * k + 1) for t, k in zip(times[1:], reach)], axis=0)
 
 
-def regions_of(K, P, beam, master, h):
-    """(mask of the regions to make again, what was measured in each)."""
+def regions_of(K, R, P, beam, master, h):
+    """(mask of the regions to make again, what was measured in each); K, R = the model and its residual."""
     from scipy.ndimage import binary_dilation, find_objects, label, maximum_filter, minimum_filter
     from exopipe.phase3.lib.hybrid.recon import conv_kernel
     n = K.shape[0]
     lab, _ = label(binary_dilation(np.minimum(maximum_filter(K, BOX), -minimum_filter(K, BOX)) > PAIR_JY, iterations=GROW))
-    U = compact(conv_kernel(K, beam, n // 2, n // 2) - conv_kernel(K, P))
-    score, take, found = np.abs(U) / allowed(master, h, UNSEEN), np.zeros(K.shape, bool), []
+    restored, M = conv_kernel(K, beam, n // 2, n // 2), np.nan_to_num(master)
+    U, e = compact(restored - conv_kernel(K, P)), compact(np.where(M == 0, 0, restored + R - M))
+    e = np.where(U * e > 0, np.sign(e) * np.minimum(np.abs(U), np.abs(e)), 0)          # in the image, not in the co-add, not seen by the PSF
+    score, take, found = np.abs(e) / allowed(master, h, UNSEEN), np.zeros(K.shape, bool), []
     for i, w in enumerate(find_objects(lab)):
         q = lab[w] == i + 1
         k = np.unravel_index(np.argmax(np.where(q, score[w], 0)), q.shape)
         if score[w][k] > 1:
             take[w] |= q
-            found.append(dict(y=int(w[0].start + k[0]), x=int(w[1].start + k[1]), pixels=int(q.sum()), unseen_jy_beam=round(float(U[w][k]), 2),
+            found.append(dict(y=int(w[0].start + k[0]), x=int(w[1].start + k[1]), pixels=int(q.sum()), unseen_jy_beam=round(float(e[w][k]), 2),
                               of_limit=round(float(score[w][k]), 2), coadd_jy_beam=round(float(np.nan_to_num(master)[w][k]), 2),
                               components_jy=round(float(np.abs(K[w][q]).sum()), 1), sum_jy=round(float(K[w][q].sum()), 1)))
     return take, found
@@ -103,7 +107,7 @@ def corrected(a, P, beam, master, h):
     n, P = a['model'].shape[0], np.nan_to_num(P) / np.nanmax(P)
     a, change, regions = {k: np.nan_to_num(v) for k, v in a.items()}, np.zeros((n, n)), []
     for _ in range(3):                            # a weaker row can show once a stronger one is gone
-        take, found = regions_of(a['model'], P, beam, master, h)
+        take, found = regions_of(a['model'], a['final_residual'], P, beam, master, h)
         if not found:
             break
         L = np.where(take, a['model'], 0.0)
@@ -133,7 +137,7 @@ def absent_peaks(new, master, h, n_rows=5):
                          coadd_peak_jy_beam=round(float(c[j, i]), 2), of_limit=round(float(score[j, i]), 3)))
         score[max(j - SCALE, 0):j + SCALE + 1, max(i - SCALE, 0):i + SCALE + 1] = 0
     limits = dict(noise=EXCESS[0], coadd_within_3_pixels=EXCESS[1], coadd_within_4_beams=EXCESS[2], coadd_within_4_deg=EXCESS[3], elevation_deg=ELEVATION_DEG)
-    return dict(noise_jy_beam=round(s, 4), limits=limits, rows=rows, verdict='pass' if rows[0]['of_limit'] <= 1 else 'fail')
+    return dict(noise_jy_beam=round(s, 4), limits=limits, rows=rows, max_of_limit=MAX_EXCESS, verdict='pass' if rows[0]['of_limit'] <= MAX_EXCESS else 'fail')
 
 
 def test_absent_peaks(new, master, h, name):
