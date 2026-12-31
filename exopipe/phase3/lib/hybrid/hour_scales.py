@@ -129,10 +129,12 @@ def bright_sources(images, blank, cd):
     return out
 
 
-def without_sources(d, sources, cd):
-    """d with the pixels within SOURCE_RADIUS_DEG of every source replaced by the median of d in the ring out to RING_DEG (outside the
-    patches of all sources)."""
+def without_sources(d, sources, cd, level=None):
+    """d with the pixels within SOURCE_RADIUS_DEG of every source replaced by the median of `level` (d itself when None) in the ring out to
+    RING_DEG (outside the patches of all sources). A sky model needs `level` = the model smoothed with the beam: where its flux sits in single
+    pixels the median of the model itself is 0 (Hercules A at LST 18h 59 MHz, Robust 0: a plateau of 4 Jy/beam around the source)."""
     d = np.nan_to_num(d)
+    level = d if level is None else level
     n = int(np.ceil(RING_DEG / cd))
     patch = np.zeros(d.shape, bool)
     cut = lambda y, x: (slice(max(y - n, 0), y + n + 1), slice(max(x - n, 0), x + n + 1))
@@ -145,7 +147,7 @@ def without_sources(d, sources, cd):
         s = cut(y, x)
         r = dist(s, y, x)
         ring = (r > SOURCE_RADIUS_DEG) & (r <= RING_DEG) & ~patch[s]
-        out[s][r <= SOURCE_RADIUS_DEG] = np.median(d[s][ring]) if ring.any() else 0.0
+        out[s][r <= SOURCE_RADIUS_DEG] = np.median(level[s][ring]) if ring.any() else 0.0
     return out
 
 
@@ -208,8 +210,9 @@ def reconstruction(old, images, out, lst, band, v):
     base, keep, A0, regions = PR.base_of(src, v, master, mh)              # the old reconstruction without its false compact sources
     blank = ~np.isfinite(A0)
     sources = bright_sources([A0, conv(M) + R], blank, cd)
-    wide = lambda new, was: np.nan_to_num(was) + lowpass(without_sources(np.nan_to_num(new) - np.nan_to_num(was), sources, cd), cd, scale=2.0)
-    model, resid = wide(M, keep['model']), wide(R, keep['final_residual'])
+    wide = lambda was, d, level=None: np.nan_to_num(was) + lowpass(without_sources(d, sources, cd, level), cd, scale=2.0)
+    dM, dR = M - np.nan_to_num(keep['model']), R - np.nan_to_num(keep['final_residual'])
+    model, resid = wide(keep['model'], dM, conv(dM) / beam.sum()), wide(keep['final_residual'], dR)
     new = resid + conv(model)
     new[blank] = np.nan
     resid[blank] = np.nan

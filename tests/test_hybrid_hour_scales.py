@@ -8,6 +8,7 @@ T2 the hybrid of (old + B (x) (hour - old)) takes the hour's large scales only.
 T3 the agreement test sees a large-scale error that keeps the mean levels, and the refusal: worse than the old one, or below the limit.
 T4 the cards: generation and nights of a subband and of a band stack with members of both generations; products of the old route unchanged.
 T6 a source with another flux in the hourly image keeps the co-add's flux at large scales, and the sky around it still takes the hour's.
+T8 the value taken for a source from the ring around it is the flux there, also where the model holds that flux in single pixels.
 T7 a blob at a bright source in what the hybrid takes is refused; the same large scales all over the sky are not.
 T5 a refused Taper residual stack stays a recorded refusal in the output run (18h 82 MHz Robust -0.75, 2026-12-31), for its own paths only.
 """
@@ -68,6 +69,18 @@ def test_sources_keep_the_flux_of_the_coadd():
     error = lowpass(HS.without_sources(hour - old, found, cd), cd, scale=2.0) - want
     without = lowpass(hour - old, cd, scale=2.0) - want
     assert np.abs(error).max() < 0.3 and np.abs(without).max() > 6
+
+
+def test_ring_level_of_a_model_in_single_pixels():
+    from scipy.ndimage import gaussian_filter
+    cd, level = 0.05, 0.33                                                       # degrees; Jy per pixel
+    y, x = np.indices((N, N))
+    a, few = np.hypot(x - N / 2, y - N / 2) * cd, (y % 3 == 0) & (x % 3 == 0)
+    old = np.where(a < 1.5, 9 * level * few, level)                              # the same flux, one pixel in nine
+    new = np.full((N, N), level)                                                 # nothing changes: no value at the source is right but 0
+    at = lambda d, of: HS.without_sources(d, [(N // 2, N // 2)], cd, of)[N // 2, N // 2]
+    assert abs(at(new - old, None) - level) < 1e-6                               # the fault of 2026-12-31: a plateau of `level`
+    assert abs(at(new - old, gaussian_filter(new - old, 2.0))) < 0.02 * level
 
 
 def test_blob_at_a_source_is_refused():
