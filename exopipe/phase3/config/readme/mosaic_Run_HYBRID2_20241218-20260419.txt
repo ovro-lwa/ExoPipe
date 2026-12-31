@@ -21,7 +21,7 @@ LIMITS
 - Everything listed under LIMITS in the README of Coadd/Run_20261229_000000 for the tapered Stokes I co-adds holds here too.
 - For the flux of a compact source use Run_FEATHER4. A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, reads low here as there:
   PKCORR was measured with sources as sharp as the restoring beam, and real ones are blurred in the co-adds. Peak over sum within
-  2 beam widths at isolated sources, median per scope: @PEAK_LOW@.
+  2 beam widths at isolated sources, median per scope (number of sources): @PEAK_LOW@.
 
 FILES of a scope, <scope>/I/
 - healpix/: the map in Jy/sr (jysr) and in apparent Jy/beam (jybeam), its effective primary beam (pbmap), the solid angle of its

@@ -18,11 +18,13 @@ LIMITS
   square root of the solid angle in psfmap / 1.133). At 36, 46 and 55 MHz five calibrators (3C 48, 196, 286, 295, 380) give 0.96
   to 1.05 of the Scaife & Heald (2012) models this way.
 - A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, READS LOW: PKCORR was measured with sources as sharp as the restoring beam,
-  and real ones are blurred in the co-adds. The same calibrators: 0.88 to 0.90 of the models at Robust -0.75, 0.92 to 0.94 at
-  Robust 0. Column peak_loss of the co-adds' table coadd_numbers_v1_20261229.csv is this loss per LST hour and band (Robust -0.75).
-  Peak over sum at isolated sources, median per scope: @PEAK_LOW@.
+  and real ones are blurred in the co-adds. The same calibrators: on average 0.88 to 0.90 of the models at Robust -0.75 and 0.92 to
+  0.94 at Robust 0, but 0.76 to 1.03 one by one. 3C 286 (LST 13h) is the lowest, 0.76 to 0.83; its sum is right.
+  The loss depends on the LST hour: column peak_loss of the co-adds' table coadd_numbers_v1_20261229.csv (per hour and band, Robust
+  -0.75). It is largest at 13h, then 19h, 21h and 22h.
+  Peak over sum at isolated sources, median per scope (number of sources): @PEAK_LOW@.
 - In Run_FEATHER3 it was the other way round: its scale was set on peaks, so its peak fluxes agree with the same models to about 5%
-  and its sums are 8 to 21% high. Do not compare peaks of the two runs.
+  on average (0.84 to 1.16 one by one) and its sums are 8 to 21% high. Do not compare peaks of the two runs.
 - Taurus A has real Stokes V (the Crab pulsar).
 
 FILES of a scope, <scope>/<I or V>/
