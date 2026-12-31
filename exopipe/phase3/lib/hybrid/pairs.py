@@ -4,8 +4,8 @@ WHY. recon.idclean's image is model (x) restoring beam + (dirty image - model (x
 structure finer than the longest baseline; the PSF does not. Components of opposite sign one or two pixels apart can therefore grow without
 limit: the residual stays small and the image gets a row of false sources. Survey of 2026-12-31 (720 subband reconstructions, 24 LST hours):
 72 of the 432 Robust -0.75 images incl. widebands differ from the co-add by more than 100 Jy/beam at a place where most co-adds have nothing, at worst
-2279 Jy/beam (LST 18h 59 MHz). The filled hybrids and the mosaics take only scales above hybrid.HYB_U_OUT wavelengths from a reconstruction
-and hold no such source, but the rows leave up to about 1 Jy/beam in them.
+2279 Jy/beam (LST 18h 59 MHz). The filled hybrids and the mosaics take only scales below hybrid.HYB_U_OUT wavelengths from a reconstruction
+and hold no such source.
 
 WHAT. A region is every connected set of opposite neighbors (min(highest, -lowest) component within BOX pixels above PAIR_JY), grown by GROW
 pixels. It is made again where the image has compact structure (scales below SCALE pixels) that the co-add does not have AND that comes from what
@@ -14,6 +14,9 @@ times the co-add's largest value within 3 pixels, within NEAR_BEAMS beam widths)
 model (x) PSF goes back to the residual, and the region is CLEANed again there with POSITIVE components only, which cannot form such a row (a row
 can run through a real source: Virgo A at LST 07h 18 MHz). Model (x) PSF + residual is unchanged: nothing that the data hold is lost, and a
 region made again without need only has its sources CLEANed a second time.
+Scales below hybrid.HYB_U_OUT wavelengths (a cosine to 0 at twice that) stay the old reconstruction's in model and residual: the rows have next to
+nothing there, and positive components alone would leave a broad excess where a partly subtracted source also has negative remains (Cygnus A at
+LST 23h 50 MHz: 101 Jy within 0.25 deg, co-add 65, old reconstruction 64). A filled hybrid therefore does not change through this step.
 
 TEST (absent_peaks). The largest compact difference reconstruction - co-add, both signs, above ELEVATION_DEG, in units of the largest of EXCESS:
 times the noise, times the co-add within 3 pixels, within NEAR_BEAMS beam widths, within FAR_DEG. Refused above MAX_EXCESS of these units, fixed once
@@ -36,7 +39,7 @@ import sys
 import numpy as np
 from astropy.io import fits
 
-from exopipe.phase3.lib.hybrid.common import diag_header, inputs_dir, rd
+from exopipe.phase3.lib.hybrid.common import diag_header, inputs_dir, lowpass, rd
 
 BOX, PAIR_JY, GROW, SCALE, ELEVATION_DEG = 7, 2.0, 4, 25, 10.5
 NEAR_BEAMS, FAR_DEG = 4.0, 4.0
@@ -106,19 +109,21 @@ def positive_clean(R, P, take):
 
 
 def corrected(a, P, beam, master, h):
-    """a = {model, final_residual, clean_residual, compact_restored} -> (the same without the false sources, new image - old, the regions)."""
+    """a = {model, final_residual, clean_residual, compact_restored} -> (the same without the false sources, new image - old, the regions).
+    compact_restored gets the new point components as they are."""
     from exopipe.phase3.lib.hybrid.recon import conv_kernel
     n, P = a['model'].shape[0], np.nan_to_num(P) / np.nanmax(P)
-    a, change, regions = {k: np.nan_to_num(v) for k, v in a.items()}, np.zeros((n, n)), []
+    a, change, regions, cd = {k: np.nan_to_num(v) for k, v in a.items()}, np.zeros((n, n)), [], abs(float(h['CDELT1']))
     for _ in range(3):                            # a weaker row can show once a stronger one is gone
         take, found = regions_of(a['model'], a['final_residual'], P, beam, master, h)
         if not found:
             break
         L = np.where(take, a['model'], 0.0)
         D = positive_clean(a['final_residual'] + conv_kernel(L, P), P, take) - L
-        BD, PD = conv_kernel(D, beam, n // 2, n // 2), conv_kernel(D, P)
-        a = dict(model=a['model'] + D, final_residual=a['final_residual'] - PD, clean_residual=a['clean_residual'] - PD, compact_restored=a['compact_restored'] + BD)
-        change += BD - PD
+        points, D = conv_kernel(D, beam, n // 2, n // 2), D - lowpass(D, cd, scale=2.0)
+        PD = conv_kernel(D, P)
+        a = dict(model=a['model'] + D, final_residual=a['final_residual'] - PD, clean_residual=a['clean_residual'] - PD, compact_restored=a['compact_restored'] + points)
+        change += conv_kernel(D, beam, n // 2, n // 2) - PD
         regions += found
     return a, change, regions
 

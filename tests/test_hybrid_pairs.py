@@ -4,8 +4,9 @@
     /opt/devel/pipeline/envs/py38_orca_nkosogor/bin/python3 tests/test_hybrid_pairs.py
 
 T1 a row of components of opposite sign that the PSF does not see is taken out, the source it runs through keeps its flux, a real source elsewhere
-   and everything away from the row stay bit for bit, and model (x) PSF + residual is unchanged.
+   and everything away from the row stay, and model (x) PSF + residual is unchanged.
 T2 a real pair of unlike neighbors that the data hold (the co-add shows it) is left alone.
+   In both the large scales that a hybrid takes stay the old reconstruction's, also at a source with negative remains.
 T3 the test on the image: a compact peak of either sign that the co-add does not have is refused, a sidelobe at 3% of a bright source is not.
 T4 the limit rises with the co-add's own values near a source and falls back to the noise away from it.
 """
@@ -18,6 +19,7 @@ from astropy.io import fits
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exopipe.phase3.lib.hybrid import pairs as PR                                          # noqa: E402
 from exopipe.phase3.lib.hybrid import recon as REC                                         # noqa: E402
+from exopipe.phase3.lib.hybrid.common import lowpass                                       # noqa: E402
 
 REC.bind()
 N, CD, BEAM = 256, 0.1, 4.0                       # pixels, degrees, beam width in pixels
@@ -31,10 +33,12 @@ def header():
     return h
 
 
-def disk_psf(n=2 * N + 1):
-    """The PSF of a uniform disk of baselines: nothing finer than its longest baseline, a period of 6.7 pixels."""
+def disk_psf(n=2 * N + 1, short=1.0):
+    """The PSF of a uniform disk of baselines: nothing finer than its longest baseline, a period of 6.7 pixels; `short` = the weight of the
+    baselines with periods above 12 pixels."""
     fy, fx = np.meshgrid(np.fft.fftfreq(n), np.fft.fftfreq(n), indexing='ij')
-    p = np.fft.fftshift(np.fft.ifft2(np.hypot(fy, fx) < 0.6 / BEAM).real)
+    u = np.hypot(fy, fx)
+    p = np.fft.fftshift(np.fft.ifft2(np.where(u < 1 / 12, short, 1.0) * (u < 0.6 / BEAM)).real)
     return p / p.max()
 
 
@@ -45,9 +49,9 @@ def comb():
     return k
 
 
-def case(row=True):
+def case(row=True, short=1.0):
     """(arrays, PSF, beam, co-add, header, image): a 40 Jy source at (128, 128), 10 Jy at (60, 60) and, along row 128, the comb."""
-    h, P, rng = header(), disk_psf(), np.random.RandomState(3)
+    h, P, rng = header(), disk_psf(short=short), np.random.RandomState(3)
     beam = REC.beam_image(h, (N, N))
     true = np.zeros((N, N))
     true[128, 128], true[60, 60] = 40, 10
@@ -69,12 +73,30 @@ def test_row_is_taken_out():
     new = image + change
     assert len(regions) >= 1 and all(abs(g['y'] - 128) <= PR.BOX for g in regions)
     was, now = np.abs(image - master)[118:139, 90:167].max(), np.abs(new - master)[118:139, 90:167].max()
-    assert was > 20 and now < 1, (was, now)
+    assert was > 20 and now < 0.05 * was, (was, now)       # in this small image the row's period is 115 wavelengths, just inside the filter's end
     assert abs(new[128, 128] - master[128, 128]) < 1 and b['model'].min() > -0.5             # weak ends of the row, outside its region
-    assert (b['model'][:100] == a['model'][:100]).all() and np.abs(new - image)[40:80, 40:80].max() < 1.0
+    assert np.abs(b['model'] - a['model'])[:100].max() < 0.05 and np.abs(new - image)[40:80, 40:80].max() < 1.0
     total = lambda d: REC.conv_kernel(d['model'], P) + d['final_residual']
     assert np.abs(total(b) - total(a)).max() < 1e-6
     assert np.abs(REC.conv_kernel(b['model'], beam, N // 2, N // 2) + b['final_residual'] - new).max() < 1e-6
+
+
+def test_large_scales_stay():
+    """A partly subtracted source: the positive components that replace a row around it hold more flux than the old model, because the negative
+    remains stay in the residual. The scales that the hybrid takes from a reconstruction do not get that excess."""
+    a, P, beam, master, h, image = case(short=0.2)
+    hole = -4.0 * (np.abs(np.hypot(*(np.indices((N, N)) - 128)) - 6) < 1)               # a ring of negative remains, CLEANed as such
+    ring = REC.conv_kernel(hole, beam, N // 2, N // 2)
+    a['model'], a['compact_restored'], image, master = a['model'] + hole, a['compact_restored'] + ring, image + ring, master + ring
+    b, change, regions = PR.corrected(a, P, beam, master, h)
+    wide = lambda d: np.abs(lowpass(d, abs(h['CDELT1']))).max()
+    try:
+        PR.lowpass = lambda d, cd, scale: np.zeros(d.shape)
+        plain = PR.corrected(a, P, beam, master, h)[1]
+    finally:
+        PR.lowpass = lowpass
+    assert regions and np.abs(change).max() > 20 and wide(plain) > 0.5
+    assert max(wide(d) for d in (change, b['final_residual'] - a['final_residual'], b['clean_residual'] - a['clean_residual'])) < 0.01
 
 
 def test_what_the_data_hold_stays():
