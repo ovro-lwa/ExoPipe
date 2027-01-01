@@ -497,7 +497,7 @@ def test_a_band_hour_with_the_wrong_shortest_baseline_is_refused(bench, monkeypa
     assert bench.gate() == REFUSED and 'shorter than the setting for' in bench.archive('REFUSED.json')['reason']
 
 
-@pytest.mark.parametrize('case', ['left out', 'imaged', 'other flags'])
+@pytest.mark.parametrize('case', ['left out', 'imaged', 'imaged, a 10-second image missing', 'other flags'])
 def test_the_samples_on_the_closest_antennas_are_counted_in_the_kept_hour(bench, monkeypatch, case):
     """The engine counts every baseline, the imager all but the one of 5 m, the kept hour has them all and says which are not in the images.
     Images made of every baseline are refused, whatever their cards say; a kept hour with other flags is one problem, not two."""
@@ -514,6 +514,13 @@ def test_the_samples_on_the_closest_antennas_are_counted_in_the_kept_hour(bench,
         assert bench.gate() == REFUSED
         reason = bench.archive('REFUSED.json')['reason']
         assert reason.startswith('1 problems: channels: ') and f'{sum(every) - len(every)} unflagged visibilities in the sets of the hour' in reason
+        return
+    if case == 'imaged, a 10-second image missing':                                # the count is compared with this fault, too
+        for path in glob.glob(bench.there('snapshots*/*'))[:1]:
+            for both in glob.glob(bench.there(f"snapshots*/*{re.search(EG.STAMP, os.path.basename(path))['stamp']}*")):
+                os.remove(both)
+        summary(bench, lambda d: d['products']['I-Deep-Taper-Robust-0'][0].update(npts=sum(every)))
+        assert bench.gate() == REFUSED and 'unflagged visibilities in the sets of the hour' in bench.archive('REFUSED.json')['reason']
         return
     if case == 'other flags':
         in_ms(bench, one((0, 7, 0), True), column='FLAG', row=5 * ROWS + 1)
