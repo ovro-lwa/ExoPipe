@@ -84,9 +84,7 @@ def caveat_map(tiles, variant, scope, out_dir, pbeff_mosaic, nside=None):
         if not np.isfinite(sigma) or sigma < 1e-4:
             rows.append(dict(lst=lst, kind=f'not in mosaic (flat, sigma {sigma:.2e})'))
             continue
-        wmap = np.where(pb > MCJ.PBCORR_FLOOR, pb ** 2 / sigma ** 2, 0.0).astype(np.float32)
-        ramp = np.clip((pb - MCJ.PBCORR_FLOOR) / (MCJ.PB_FEATHER - MCJ.PBCORR_FLOOR), 0.0, 1.0)
-        wmap *= (0.5 - 0.5 * np.cos(np.pi * ramp)).astype(np.float32)
+        wmap = MCJ.weight_map(pb, sigma, wcs_, MCJ.no_weight_places(lst, variant, scope))
         w = np.nan_to_num(reproject_to_healpix((wmap, wcs_), 'icrs', nside=nside, order='bilinear')[0])
         den += w
         wpb += np.nan_to_num(reproject_to_healpix((wmap * pb, wcs_), 'icrs', nside=nside, order='bilinear')[0])

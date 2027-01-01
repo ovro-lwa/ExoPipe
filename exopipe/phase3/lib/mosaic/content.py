@@ -109,6 +109,7 @@ class Tile:
         self.sigma = 1.4826 * np.median(np.abs(app - med)) or 1e-6
         self.om0 = M.omega_for(lst, band, variant, product, self.h)
         self.cd = abs(float(self.h['CDELT2']))
+        self.places = M.no_weight_places(lst, variant, band, product)
 
     def aperture(self, ra, dec, R, domain):
         """(mean of the tile in map units within R deg, co-add weight at the center) or None (MT 71-93)."""
@@ -142,6 +143,10 @@ class Tile:
             v = v * n / self.om0
         ramp = np.clip((pbc - M.PBCORR_FLOOR) / (M.PB_FEATHER - M.PBCORR_FLOOR), 0.0, 1.0)
         wgt = pbc ** 2 / self.sigma ** 2 * (0.5 - 0.5 * np.cos(np.pi * ramp))
+        for p, q in np.radians(np.array(self.places, float).reshape(-1, 2)):       # no weight around a false compact source
+            c = np.sin(q) * np.sin(np.radians(dec)) + np.cos(q) * np.cos(np.radians(dec)) * np.cos(np.radians(ra) - p)
+            if np.degrees(np.arccos(np.clip(c, -1, 1))) <= M.NO_WEIGHT_DEG:
+                wgt = 0.0
         return float(np.mean(v)), float(wgt)
 
 

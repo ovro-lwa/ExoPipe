@@ -3,7 +3,7 @@ cleanres_rename_md5, card_superset; registered with core.validate). Each reads t
 
 Classes (pull request PR-5):
   hybrid_filled_master     a filled hybrid master or beam-corrected sibling: PRODNAME = the file name, a phase3 name with lsrecon +
-                           lsfill (no cleanres); the fill cards (TPFILL true, TPMOSAIC the full name, TPSRCMD5 = md5 of its unfilled
+                           lsfill (no cleanres); the fill cards (TPFILL true, TPVER this code's fill, TPMOSAIC the full name, TPSRCMD5 = md5 of its unfilled
                            source); the header validates; card_superset (D7)
   hybrid_cleanres_renamed  the CLEAN residual renamed without lsfill: PRODNAME = the file name, cleanres without lsfill; data identical
                            to its source's (cleanres_rename_md5); card_superset (D7)
@@ -19,7 +19,8 @@ import numpy as np
 
 from exopipe.phase3.core.validate import content_test
 
-FILL_CARDS = ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPMOSAIC', 'TPMOSMD5', 'TPSRCMD5', 'TPTILE', 'TPOFFSKY')
+FILL_CARDS = ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPMOSAIC', 'TPMOSMD5', 'TPSRCMD5', 'TPTILE', 'TPOFFSKY',
+              'TPVER', 'TPSROUT', 'TPSDEC', 'TPELLO', 'TPELHI')
 
 
 def _header(path):
@@ -78,6 +79,9 @@ def filled_cards(path, src=None, **ctx):
     bad = [k for k in FILL_CARDS if k not in h]
     if h.get('TPFILL') is not True:
         bad.append(f'TPFILL {h.get("TPFILL")!r}')
+    from exopipe.phase3.config import CFG
+    if h.get('TPVER') != CFG.hybrid_tilefill.FILL_VERSION:
+        bad.append(f'TPVER {h.get("TPVER")!r} is not the fill {CFG.hybrid_tilefill.FILL_VERSION!r} of this code')
     mos = str(h.get('TPMOSAIC', ''))
     if not (mos.endswith('.fits') and 'mosaic_jysr' in mos):
         bad.append(f'TPMOSAIC {mos!r} is not a full mosaic name')

@@ -451,6 +451,7 @@ def test_coadd_unit():
 
 def _cards(src, s=0.71):
     return dict(TPFILL=True, TPDONOR='LWA1 LFSS', TPDONMHZ=70, TPSCALE=s, TPLLO=CFG.hybrid_tilefill.L_LO, TPLHI=CFG.hybrid_tilefill.L_HI,
+                TPVER=CFG.hybrid_tilefill.FILL_VERSION, TPSROUT='CasA CygA TauA VirA HerA', TPSDEC=CFG.hybrid_tilefill.SCALE_DEC_MIN,
                 TPSRC=os.path.basename(src), TPSRCMD5=_md5f(src))
 
 

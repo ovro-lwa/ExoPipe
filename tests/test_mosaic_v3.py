@@ -1515,6 +1515,94 @@ def test_reprojection_equals_reproject():
         M._WHERE.clear()
 
 
+def test_places_without_weight():
+    """One LST hour has no weight around a false compact source: inside the circle all four maps are those without that hour, outside
+    they are unchanged, and the other weighting, the other scopes and Stokes V keep their weight. Without a ruling nothing changes."""
+    import contextlib
+    import io
+    import tempfile
+    import healpy as hp
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.mosaic import coadd_jysr as M
+    from exopipe.phase3.lib.mosaic import content as CT
+    from exopipe.phase3.lib.mosaic import steps_common as SC
+    cc = CFG.mosaic_coadd
+    was_ruling, was = cc.NO_WEIGHT_RULING, {k: getattr(M, k) for k in SC.engine_globals()}
+    n, cdelt, nside, bad = 800, 0.15, 128, (80.141, 24.132)
+    hours, rng = ['00h', '04h', '23h'], np.random.default_rng(3)
+    j, i = np.mgrid[:n, :n]
+    with tempfile.TemporaryDirectory() as root:
+        for h in hours:
+            w = WCS(naxis=2)
+            w.wcs.ctype, w.wcs.crval = ['RA---SIN', 'DEC--SIN'], [15 * (int(h[:2]) + 0.5), 37.2158]
+            w.wcs.crpix, w.wcs.cdelt = [n / 2 + 0.5, n / 2 + 0.5], [-cdelt, cdelt]
+            r = np.radians(np.hypot(i - n / 2 + 0.5, j - n / 2 + 0.5) * cdelt)
+            pb = np.where(r < 1, np.sqrt(np.clip(1 - r ** 2, 0, None)) ** 1.5, 0).astype('f4')
+            hd = w.to_header()
+            hd.update(BMAJ=0.4, BMIN=0.35, BPA=0.0, BUNIT='Jy/beam', RESTFRQ=70.8e6)
+            os.makedirs(f'{root}/{h}')
+            for v, tok in (('R075', '_R075'), ('R0', '')):
+                a = rng.normal(size=(n, n)).astype('f4') / np.where(pb > .05, pb, 1)
+                if h == '23h':
+                    x, y = (int(round(float(q))) for q in w.all_world2pix(*bad, 0))
+                    assert pb[y, x] > 0.12, pb[y, x]
+                    a[y - 1:y + 2, x - 1:x + 2] = -300
+                for name, d in ((f'I_deep_Taper_{v}_pbcorr_69MHz', a), (f'PB_deep{tok}_69MHz', pb)):
+                    fits.writeto(f'{root}/{h}/{name}.fits', d, hd)
+
+        def maps(lsts, variant='Taper_R075'):
+            out = {}
+            for dom in ('jysr', 'jybeam'):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    M.coadd_jysr(lsts, variant, '69MHz', root=root, out_dir=f'{root}/out', domain=dom)
+                for f in sorted(os.listdir(f'{root}/out')):
+                    with fits.open(f'{root}/out/{f}', memmap=False) as hh:
+                        out[f] = (np.array(hh[1].data['SIGNAL']), hh[1].header.copy())
+                shutil.rmtree(f'{root}/out')
+            assert len(out) == 4
+            return out
+
+        def bind(ruling):
+            cc.NO_WEIGHT_RULING = ruling
+            for k, val in SC.engine_globals().items():
+                setattr(M, k, val)
+            M.NSIDE, M.GRID_N, M.CDELT = nside, n, cdelt
+            M._WHERE.clear()
+        try:
+            bind(None)
+            assert M.NO_WEIGHT_PLACES == [] and M.no_weight_places('23h', 'Taper_R075', '69MHz') == []
+            before, without, before_r0 = maps(hours), maps(hours[:2]), maps(hours, 'Taper_R0')
+            bind('R-TEST')
+            assert len(M.NO_WEIGHT_PLACES) == 22 and len(M.no_weight_places('23h', 'Taper_R075', '69MHz')) == 6
+            for a in (('23h', 'Taper_R0', '69MHz'), ('22h', 'Taper_R075', '69MHz'), ('23h', 'Taper_R075', '82MHz'),
+                      ('23h', 'Taper_R0', '69MHz', 'Vclean')):
+                assert M.no_weight_places(*a) == [], a
+            after, after_r0 = maps(hours), maps(hours, 'Taper_R0')
+            pix = np.array(hp.pix2vec(nside, np.arange(hp.nside2npix(nside)))).T
+            far = np.min([np.degrees(np.arccos(np.clip(pix @ hp.ang2vec(*p, lonlat=True), -1, 1)))
+                          for p in M.no_weight_places('23h', 'Taper_R075', '69MHz')], axis=0)
+            edge = 1.5 * cdelt / 0.2                      # the bilinear step from the image to the sky map, at 11 deg elevation
+            inside, outside = far < M.NO_WEIGHT_DEG - edge, far > M.NO_WEIGHT_DEG + edge
+            assert inside.sum() > 50
+            for f in before:
+                (b, hb), (a, ha), wo = before[f], after[f], without[f][0]
+                assert np.allclose(a[inside], wo[inside], rtol=1e-6, equal_nan=True) and np.array_equal(a[outside], b[outside], equal_nan=True), f
+                assert not np.allclose(a[inside], b[inside], equal_nan=True) and np.array_equal(np.isfinite(a), np.isfinite(b)), f
+                assert (ha['NOWGTN'], ha['NOWGTDEG']) == (6, 2.0) and 'NOWGTN' not in hb, f
+            for f, (b, hb) in before_r0.items():
+                assert np.array_equal(b, after_r0[f][0], equal_nan=True) and 'NOWGTN' not in after_r0[f][1]
+            t = CT.Tile(root, '23h', 'Taper_R075', '69MHz')
+            assert t.aperture(*bad, 1.0, 'jybeam')[1] == 0 < t.aperture(bad[0] - 4, bad[1] + 6, 1.0, 'jybeam')[1]
+            assert CT.Tile(root, '04h', 'Taper_R075', '69MHz').aperture(*bad, 1.0, 'jybeam')[1] > 0
+        finally:
+            cc.NO_WEIGHT_RULING = was_ruling
+            for k, val in was.items():
+                setattr(M, k, val)
+            M._WHERE.clear()
+
+
 if __name__ == '__main__':
     for name, fn in list(globals().items()):
         if name.startswith('test_') and callable(fn):

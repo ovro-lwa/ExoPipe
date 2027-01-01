@@ -404,7 +404,8 @@ def test_values_equal_production():
         (C.hybrid_recon.DEC_BANDS, NL['DEC_BANDS']), (C.hybrid_recon.LFSS_DIR, NL['LFSS_DIR']),
         (C.hybrid_unit.SMALL_LIMIT, NL['HYB_SMALL_LIMIT']), (C.hybrid_unit.RAW_NIGHT_CAVEAT, NL['RAW_NIGHT_CAVEAT']),
         (C.hybrid_unit.RULED_TAPER_ONLY, NL['RULED_TAPER_ONLY']),
-        (C.hybrid_tilefill.TILE_RT_NSIDE, MF['TILE_RT_NSIDE']), (C.hybrid_tilefill.TILE_RT_MAX, MF['TILE_RT_MAX']),
+        (C.hybrid_tilefill.TILE_RT_NSIDE, MF['TILE_RT_NSIDE']),
+        (C.hybrid_tilefill.TILE_RT_MAX, MF['TILE_RT_MAX'] / 200),   # tighter on purpose: the field is interpolated for this test now
         (C.hybrid_tilefill.COMPACT_K, MF['COMPACT_K']), (C.hybrid_tilefill.COMPACT_MED_MAX, MF['COMPACT_MED_MAX']),
         (C.hybrid_tilefill.COMPACT_MAX, MF['COMPACT_MAX']), (C.hybrid_tilefill.COMPACT_SIG, MF['COMPACT_SIG']),
         (C.hybrid_tilefill.LFSS_MHZ, MF['LFSS_MHZ']), (C.hybrid_tilefill.LMAX, MF['LMAX']), (C.hybrid_tilefill.APOD_DEG, MF['APOD']),

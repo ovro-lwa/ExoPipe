@@ -38,6 +38,8 @@ NSIDE = 2048
 DEC_FLOOR = -40.0
 PBCORR_FLOOR = 0.10
 PB_FEATHER = 0.15       # weight cosine-feathered to 0 over PB 0.15->0.10 (Gregg 2026-07-17)
+NO_WEIGHT_PLACES = []   # [LST hour, scope, 'R075' or 'R0', RA, Dec in deg] of Stokes I tiles without weight around a false compact source
+NO_WEIGHT_DEG = 2.0     # radius there
 N_FLOOR = 0.05          # cos(z) floor; weights are ~0 out there anyway (PB<=0.1 masked)
 FWHM2OMEGA = np.pi / (4 * np.log(2))
 K_B = 1.380649e-23; C_LIGHT = 2.99792458e8
@@ -188,6 +190,32 @@ def _paths(root, lst, variant, band, product='I'):
             os.path.join(root, lst, deep_pb_name(band, rob)))
 
 
+def no_weight_places(lst, variant, band, product='I'):
+    """[(RA, Dec)] around which this tile has no weight (a tapered co-add and the hybrid made from it hold the same false sources)."""
+    v = 'R075' if str(variant).endswith('R075') else 'R0'
+    return [(p[3], p[4]) for p in NO_WEIGHT_PLACES if product == 'I' and list(p[:3]) == [lst, band, v]]
+
+
+def weight_map(pb, sigma, w, places=()):
+    """The weight of a tile: PB^2 / sigma^2 above PBCORR_FLOOR, cosine taper to 0 over PB_FEATHER -> PBCORR_FLOOR, and 0 within
+    NO_WEIGHT_DEG of each of the places (RA, Dec), w the image's celestial WCS."""
+    wmap = np.where(pb > PBCORR_FLOOR, pb ** 2 / sigma ** 2, 0.0).astype(np.float32)
+    # PB-rim feather (Gregg-approved 2026-07-17): cosine-taper each tile's weight to zero over PB 0.15->0.10 so tiles fade out BEFORE
+    # the pbcorr mask edge. Removes the hard mask-exit weight steps + 1/PB-amplified rim contributions that produced the dark sawtooth
+    # arcs along the southern boundary.
+    ramp = np.clip((pb - PBCORR_FLOOR) / (PB_FEATHER - PBCORR_FLOOR), 0.0, 1.0)
+    wmap *= (0.5 - 0.5 * np.cos(np.pi * ramp)).astype(np.float32)
+    if len(places):
+        _sin_only(w)
+        y, x = np.nonzero(wmap)
+        lon, lat = np.radians(w.all_pix2world(x, y, 0))
+        for ra, dec in np.radians(np.array(places, float)):
+            near = 2 * np.arcsin(np.sqrt(np.clip(np.sin((lat - dec) / 2) ** 2 + np.cos(lat) * np.cos(dec) * np.sin((lon - ra) / 2) ** 2, 0, 1)))
+            k = near <= np.radians(NO_WEIGHT_DEG)
+            wmap[y[k], x[k]] = 0.0
+    return wmap
+
+
 def _common_wcs_tile(lst):
     w = WCS(naxis=2)
     w.wcs.ctype = ['RA---SIN', 'DEC--SIN']
@@ -274,6 +302,7 @@ def coadd_jysr(lsts, variant, band, root=MASTER_ROOT_DEFAULT, workroot=None, las
     num = np.zeros(npix); den = np.zeros(npix); psf_num = np.zeros(npix)
     pb_num = np.zeros(npix)
     freq = np.nan
+    n_places = 0
     order = sorted(lsts, key=lambda l: int(l[:2]))
     for lst in order:
         mp, pbp = _paths(root, lst, variant, band, product)
@@ -308,13 +337,9 @@ def coadd_jysr(lsts, variant, band, root=MASTER_ROOT_DEFAULT, workroot=None, las
         if not np.isfinite(sigma) or sigma < 1e-4:
             print(f"[{lst}] CORRUPT-FLAT (sigma={sigma:.2e}) -- skipped", flush=True)
             continue
-        wmap = np.where(pb > PBCORR_FLOOR, pb ** 2 / sigma ** 2, 0.0).astype(np.float32)
-        # PB-rim feather (Gregg-approved 2026-07-17): cosine-taper each tile's weight
-        # to zero over PB 0.15->0.10 so tiles fade out BEFORE the pbcorr mask edge.
-        # Removes the hard mask-exit weight steps + 1/PB-amplified rim contributions
-        # that produced the dark sawtooth arcs along the southern boundary.
-        ramp = np.clip((pb - PBCORR_FLOOR) / (PB_FEATHER - PBCORR_FLOOR), 0.0, 1.0)
-        wmap *= (0.5 - 0.5 * np.cos(np.pi * ramp)).astype(np.float32)
+        places = no_weight_places(lst, variant, band, product)
+        n_places += len(places)
+        wmap = weight_map(pb, sigma, wpb, places)
         omap = (om0 / n_map(wpb, pb.shape)).astype(np.float32)   # local beam solid angle
         w_hpx, _ = reproject_to_healpix((wmap, wpb), 'icrs', nside=NSIDE, order='bilinear')
         wo_hpx, _ = reproject_to_healpix(((wmap * omap), wpb), 'icrs', nside=NSIDE,
@@ -347,6 +372,9 @@ def coadd_jysr(lsts, variant, band, root=MASTER_ROOT_DEFAULT, workroot=None, las
                 ('WEIGHTS', 'PB^2/sigma_beam^2 (per-beam, point-source-optimal)'),
                 ('FEATHER', f'PB {PB_FEATHER}->{PBCORR_FLOOR} cosine weight taper'),
                 ('ALIGNED', bool(workroot)), ('FREQ', freq)]
+        if n_places:
+            base += [('NOWGTN', (n_places, 'places where one LST hour has no weight')),
+                     ('NOWGTDEG', (NO_WEIGHT_DEG, '[deg] radius around each (false compact sources)'))]
         stem = {'Vclean': f"V_deep_Taper_R0_clean_{band}",
                 'Mstruct': f"Mstruct_Taper_R0_{band}"}.get(product,
                                                            f"I_deep_{variant}_{band}")
