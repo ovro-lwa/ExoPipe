@@ -1458,6 +1458,7 @@ def test_conform_and_tables_units():
                 h0, h1, pv = h[0].header, h[1].header, h['PROVENANCE'].data
                 assert h0['PRODNAME'] == n0 == h1['PRODNAME'] and h0['NSTACK'] == 24 and 'THERMNOI' not in h0 and h0['BUNIT'] == 'Jy/sr'
                 assert h0['PROVBAS'].startswith('Coadd/') and h0['PROVBAS'].endswith('(Gregg 2026-10-31)') and h0['TPFILL'] is True
+                assert h0['WEIGHTS'] == CFG.mosaic_v5.WEIGHTS and h1.get('WEIGHTS', CFG.mosaic_v5.WEIGHTS) == CFG.mosaic_v5.WEIGHTS
                 assert list(pv['FILE']) == [CF.prov_file(x, 'Blue', TILE.format(lst=x)) for x in LSTS]
                 assert ' '.join(h0['HISTORY']).count('Mosaic Run_HYBRID_20241218-20260419: 24 constituent masters') == 1
                 assert np.array_equal(h[1].data['SIGNAL'], fits.getdata(P['filled_jysr'], 1)['SIGNAL'])

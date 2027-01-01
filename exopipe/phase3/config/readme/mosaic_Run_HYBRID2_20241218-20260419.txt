@@ -37,6 +37,11 @@ LIMITS
   count too much. Against the LWA1 survey at the same frequency Full is higher than Green by 5% in the mean sky, 9% at 10 to 25
   degrees and 15% at 3 to 15 degrees. Green agrees with the 50 MHz subband to 1%. Run_HYBRID has the same property.
 - Everything listed under LIMITS in the README of Coadd/Run_20261229_000000 for the tapered Stokes I co-adds holds here too.
+- The LST hours are not weighted by their noise (card WEIGHTS; in Run_HYBRID too, where the card says otherwise): an hour with the
+  Galactic plane overhead counts less, so the sources there are less sharp than in Run_FEATHER4. Peaks at RA 15h to 18h are 0.91 to
+  0.94 of the tapered mosaic's, at 18h to 21h 0.90 to 0.95, at 10h to 15h 1.02 to 1.04 (Robust -0.75 at 41, 64, 78 and 82 MHz);
+  psfmap has the same weights, so peak x psfmap agrees to about 2%. Kept because noise weights would raise the error at 3 to 15
+  degrees at 78 and 82 MHz from 3.8 to 4.1% of the mean sky.
 - For the flux of a compact source use Run_FEATHER4. A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, reads low here as there:
   PKCORR was measured with sources as sharp as the restoring beam, and real ones are blurred in the co-adds. Peak over sum within 2
   beam widths at isolated sources, median per scope (number of sources): Robust -0.75: 18 0.83 (11), 23 0.88 (15), 27 0.88 (17), 32
@@ -54,10 +59,10 @@ FILES of a scope, <scope>/I/
   caveats_*.csv (level of the large scales per LST hour).
 
 HOW THEY WERE MADE
-Each pixel is the mean of the beam-corrected hybrids that see it, with weights (primary beam)^2 / noise^2, faded out between 15%
-and 10% of the primary beam. Then the multipoles below 8 (a cosine to 0 at 12) are replaced by the LWA1 survey's, its scale
-matched to the map at multipoles 12 to 24 and declinations above -30 degrees, with the survey's own beam allowed for (card TPVER =
-zs-fill-2-20261231; Run_HYBRID has the first version, without that card). Code: ovro-lwa/ExoPipe, branch v2,
-`exopipe3 mosaic --generation v5`.
+Each pixel is the mean of the beam-corrected hybrids that see it, with weights (primary beam)^2 / scatter^2, faded out between 15%
+and 10% of the primary beam; the scatter is that of the hybrid itself, mostly its large-scale sky (see LIMITS). Then the multipoles
+below 8 (a cosine to 0 at 12) are replaced by the LWA1 survey's, its scale matched to the map at multipoles 12 to 24 and
+declinations above -30 degrees, with the survey's own beam allowed for (card TPVER = zs-fill-2-20261231; Run_HYBRID has the first
+version, without that card). Code: ovro-lwa/ExoPipe, branch v2, `exopipe3 mosaic --generation v5`.
 This folder is their lasting place. They were made in the working folder /lustre/gh/main/mosaics_hour_numbers_20261231, which will
 be deleted.

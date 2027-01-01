@@ -31,8 +31,8 @@ Gates (a unit refuses whole; nothing of it is copied), the cheap ones before any
   records; every conform unit whose rows the tables hold is installed (each product of its record in the run at the record's md5);
   an installed table is the one the tables stage merged from (no lost update between pushes);
   the push: a --staging-root without any conform or tables record refuses (NoInput), never a clean exit with nothing done;
-  both: G4 quarantine destinations free; G19 free space; G2 production writes ('archive:mosaic_v3' is not in the narrow cutover
-  allowance: a production apply refuses until a ruling adds it). All copies are verified (.part, checksum) before the first move.
+  both: G4 quarantine destinations free; G19 free space; G2 production writes ('archive:mosaic_v3' is in the allowance since
+  Gregg's ruling of 2027-01-01). All copies are verified (.part, checksum) before the first move.
   Content audit after the swap: class mosaic_v3_archive_copy on every file written.
 The run's README.txt gets one section per push from the push's last unit, push_<class>_readme (lib/archive/readme.py, spec
 PR-8c: archive_push.README_TEMPLATES).

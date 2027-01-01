@@ -359,12 +359,20 @@ def test_production_needs_the_permission():
         rows = [dict(unit='u', kind='I', src='x', dst=f'{AC.run_dir(E.ctx)}/x', action='publish', replaces='', md5='')]
         from exopipe.phase3.lib.archive import hybrid as AH
         q = AC.quarantine_dir(E.ctx, 'T1')
+        was = CFG.paths.PRODUCTION_WRITES_ALLOWED                # the production allowance holds 'archive:coadd' (Gregg 2027-01-01):
+        CFG.paths.PRODUCTION_WRITES_ALLOWED = {k: v for k, v in was.items() if k != 'archive:coadd'}      # taken out for this test
         try:
+            assert not CFG.writes_allowed('archive:coadd', rows[0]['dst'])
             AH.apply_unit(E.ctx, _U(), rows, 'T1', cls='coadd', adir=AC.run_dir(E.ctx), qdir=q, qman_name='m', copy_class='coadd_archive_copy')
+        except AssertionError:
+            raise
         except Exception as e:                                   # noqa: BLE001 - the write guard's own refusal class
             assert 'archive:coadd' in str(e) or 'production' in str(e).lower(), e
         else:
             raise AssertionError('a production write without the permission')
+        finally:
+            CFG.paths.PRODUCTION_WRITES_ALLOWED = was
+        assert CFG.writes_allowed('archive:coadd', rows[0]['dst']) and not CFG.writes_allowed('archive:coadd', CFG.paths.OPS_ROOT + '/x')
 
 
 if __name__ == '__main__':

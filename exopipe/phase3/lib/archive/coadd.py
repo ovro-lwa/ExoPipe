@@ -20,8 +20,8 @@ each in a checksum list and with its checksum; an image under its PRODNAME, a na
 audit clean (push.audit_mosaic); a striation-corrected image and its model with every card key of the co-add and its THERMNOI; a beam map
 of the Stokes, weighting and kind its name says, of this LST and scope; one version of the hour number, the flux scale and (Stokes V) the
 leakage correction in the whole run (archive_push.COADD_VERSIONS); no night of weights.csv now excluded in data_decisions.csv; nothing
-else in the target folder; G19 free space, for the whole push before its first copy; G2 production writes ('archive:coadd' is in no
-allowance: a production apply refuses until a ruling adds it). Copies are verified (.part, checksum) before the first rename; content
+else in the target folder; G19 free space, for the whole push before its first copy; G2 production writes ('archive:coadd' is in the
+allowance since Gregg's ruling of 2027-01-01). Copies are verified (.part, checksum) before the first rename; content
 audit after it: class coadd_archive_copy on every file written.
 """
 import csv

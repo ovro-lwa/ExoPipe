@@ -12,7 +12,9 @@ Canonical mosaic architecture (Gregg rulings 2026-07-11):
   2. Weights stay PER-BEAM inverse variance (PB^2/sigma_beam^2) -- point-source-optimal;
      an unbiased (if not min-variance-for-diffuse) surface-brightness mean. Deliberately
      NOT inverse variance in the Jy/sr domain, which would up-weight the elongated
-     low-elevation beams.
+     low-elevation beams. sigma_beam is measured on the tile itself (1.4826 MAD of image x PB). For a tapered co-add that is its
+     noise; for a hybrid it is mostly the large-scale sky, so the hours with the Galactic plane overhead count less than their
+     noise alone would give (mosaic_v5.WEIGHTS; kept by Gregg's ruling of 2027-01-01).
   3. Companion product: effective-PSF map, Omega_eff = sum(w*Omega_b)/sum(w) per HEALPix
      pixel. Point-source flux = map(Jy/sr) x Omega_eff for unresolved sources.
 

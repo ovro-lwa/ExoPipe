@@ -18,7 +18,11 @@ LIMITS
 - The largest scales of every hybrid (multipoles below 8, none left at 12: structures larger than about 15 to 22 degrees) are the
   LWA1 survey's (zero-spacing fill), not a measurement of the OVRO-LWA. Each hybrid has its own fill, made from its own image; only
   the survey's scale is that of the mosaic of its band. Full weight above 23 degrees elevation, none below 17.
-- The fill takes out much of the error of the cells that are not repaired: @FILLED@.
+- The fill takes out much of the error of the cells that are not repaired at the largest scales, and little at 3 to 15 degrees.
+  Error against the LWA1 survey, rms in units of the mean sky, median over the LST hours that are not repaired, Robust -0.75, 55 to
+  82 MHz (elevation above 25 degrees, more than 10 degrees from the Galactic plane): at all scales above 3 degrees 0.21 to 0.47
+  before the fill and 0.06 to 0.18 after it (worst hour 0.27); at 3 to 15 degrees 0.06 to 0.12 before and 0.05 to 0.11 after (worst
+  hour 0.20). Repaired cells after the fill: 0.03 to 0.08 and 0.02 to 0.03.
 - In the repaired cells the new large scales leave up to 0.78 Jy/beam at the place of a source above 20 Jy/beam.
 - Untapered reconstructions: use them for large scales, not for faint compact sources. Compact peaks that the co-add does not have
   are tested; the largest left is 1.19 units (limit 1.5 units; 6 of 720 images are above 1.0). The older run had false peaks of up

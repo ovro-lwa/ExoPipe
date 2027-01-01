@@ -275,6 +275,12 @@ class mosaic_v5(_Section):
     TAG = '_lsfill'
     #   release1_hybrid_mosaics_20261109.sh:72 (mosaic_coadd_jysr --tag _lsfill); the unfilled co-add carries it too: lsfill proves
     #   the zero spacings only with card TPFILL (PR-1 token-card rule)
+    WEIGHTS = 'PB^2/sigma^2, sigma = scatter of image x PB with large-scale sky'
+    #   card WEIGHTS of every conformed v5 product. The engine takes sigma from the tile itself (1.4826 MAD of image x PB); in a hybrid
+    #   that is mostly the large-scale sky, not the noise, so its own text (per-beam, point-source-optimal) holds for the tapered
+    #   mosaics only. Weights kept: noise weights sharpen sources (peak 0.91 -> 1.00 of the tapered map at RA 15-18h, 78 MHz) but raise
+    #   the error at 3 to 15 degrees (78 and 82 MHz, 3.8 -> 4.1 % of the mean sky). R-GREGG-20270101-ARCHIVE-PUSH-OF-NEW-COADDS-
+    #   HYBRIDS-MOSAICS-KEEP-HYBRID-MOSAIC-WEIGHTS-TWO-VERSIONS-IN-COADD
     REQUIRE_N_LSTS = 24
     #   HG14 (L3308, Gregg: "a Stokes I Hybrid for all subbands and widebands for all LSTs for both R0 and R-0.75"): every LST a hybrid
     #   tile; hybrid_unit.RULED_TAPER_ONLY is empty, so a missing tile refuses the unit (no Taper-only stand-in)
