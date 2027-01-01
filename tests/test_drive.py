@@ -139,6 +139,8 @@ class Scenario:
         with open(self.cfg, 'w') as f:
             f.write('\n'.join(lines) + '\n')
         CFG.reset()
+        self.keys = CFG.paths.PRODUCTION_WRITES_ALLOWED           # a test's front end never has its key: it writes to the test folders
+        CFG.paths.PRODUCTION_WRITES_ALLOWED = {k: v for k, v in self.keys.items() if k != 'front:epoch'}
         CFG.authorize([], out=self.d)
         CFG.apply_override_file(self.cfg)
         CFG.set('site.SCRATCH_ROOT', dict(CFG.site.SCRATCH_ROOT, nodeA='/scratchA', nodeB='/scratchB'))
@@ -155,6 +157,7 @@ class Scenario:
         from exopipe.phase3.config import CFG
         from exopipe.phase3.core import driver
         driver.free_bytes = self._free
+        CFG.paths.PRODUCTION_WRITES_ALLOWED = self.keys
         CFG.reset()
         if exc is None:
             shutil.rmtree(self.d, ignore_errors=True)
@@ -194,11 +197,16 @@ CHAIN3 = ['s1 --epochs {item} --out OUT --units 2', 's2 --epochs {item} --out OU
           's3 --epochs {item} --out OUT --units 2']
 
 
+# `python -m exopipe.phase3 ...` without the front end's key: with it the front end's roots are the production folders
+NO_KEY = ("import sys; from exopipe.phase3.config import CFG; CFG.paths.PRODUCTION_WRITES_ALLOWED.pop('front:epoch', None); "
+          "from exopipe.phase3.cli import main; sys.exit(main())")
+
+
 def _cli(*args, env=None):
     e = dict(os.environ)
     e['PYTHONPATH'] = REPO + (os.pathsep + e['PYTHONPATH'] if e.get('PYTHONPATH') else '')
     e.update(env or {})
-    return subprocess.run([PY, '-m', 'exopipe.phase3'] + list(args), cwd=REPO, env=e, capture_output=True, text=True,
+    return subprocess.run([PY, '-c', NO_KEY] + list(args), cwd=REPO, env=e, capture_output=True, text=True,
                           timeout=300)
 
 
