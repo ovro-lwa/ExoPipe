@@ -1593,8 +1593,8 @@ def submit_waiting(ps, hours):
                     ps.changed.add(h['epoch'])
             elif start_hour(ps, hours, h):
                 inflight += 1
-            elif pinned_node(h) or (h.get('waiting_reason') or '').startswith((front.NO_RECORD, front.OFF, new_hours.INCOMPLETE)):
-                continue                           # it waits for its own node, its night's calibration, its last sets or the front end: only it
+            elif pinned_node(h) or (h.get('waiting_reason') or '').startswith((front.NO_RECORD, front.NO_CROSS_TALK, front.OFF, new_hours.INCOMPLETE)):
+                continue                           # it waits for its own node, its night's calibration or recording, its last sets or the front end: only it
             else:
                 behind[part] = f'behind {h["epoch"]} ({h["waiting_reason"]})'
 

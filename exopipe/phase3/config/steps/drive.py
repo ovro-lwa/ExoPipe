@@ -310,6 +310,14 @@ class front(_Section):
     # has signed off the versions, and the hour is refused until then. ENGINE_WORK_ROOT: on the node's own disk, in the folder of user
     # pipeline.
     PLAN_FLAGS = ()
+    # The nightly recording of the signals that antennas pass to each other (phase1/cross_talk.py; Gregg 2027-01-01: "if it is not shown to
+    # be detrimental to the data, the subtraction should happen", every subband). CROSS_TALK_ROOT: the folder with one folder per night;
+    # '' = the plans name no files. An hour waits for the record of its night until CROSS_TALK_UNTIL_H (hours after 00:00 UTC; the record
+    # is expected at about 3:15). A subband whose file of the night did not pass takes what CROSS_TALK_WITHOUT_OWN says: 'last-passing',
+    # the newest earlier file made with the same analog settings, or 'none'.
+    CROSS_TALK_ROOT = ''
+    CROSS_TALK_UNTIL_H = 6.0
+    CROSS_TALK_WITHOUT_OWN = 'last-passing'
     ENGINE_FLAGS = ()
     ENGINE_WORK_ROOT = '/fast/pipeline/exopipe_engine'
     # An hour starts on the GPU route only when the file system of the Phase 1 root has room for it above the floors of the section
