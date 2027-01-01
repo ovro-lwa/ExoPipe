@@ -143,7 +143,7 @@ class paths(_Section):
     # PRODUCTION_WRITES is False, each mapped to the only roots it may write under (CFG.writes_allowed: never paths.OPS_ROOT or
     # paths.CLV15_ROOT, whatever this says). A name enters only after its parity with production has passed (the pull request
     # that adds it cites the parity). The ruling covers exactly 'hybrid', 'mosaic:v5', 'archive:hybrid' and 'archive:mosaic_v5'; any other
-    # name needs a new ruling. An injected run empties it (core/injected).
+    # name needs a new ruling ('archive:coadd' and 'archive:mosaic_v3': 2027-01-01, below). An injected run empties it (core/injected).
     #   'hybrid'          exopipe3 hybrid                          parity PR-1..PR-5 (plan/specs/hybrid.md 4)
     #   'archive:hybrid'  exopipe3 archive push --class hybrid     parity PR-5b (mirror push of the 11-11 event, 11-13 replay)
     #   'mosaic:v5'       exopipe3 mosaic --generation v5          parity PR-7a (stage, coadd), PR-7b (pkcorr, content), PR-7c
@@ -156,6 +156,11 @@ class paths(_Section):
         'mosaic:v5': ('/lustre/gh/main/phase3/lsrecon',),                                   # beside the hybrid work runs
         'archive:hybrid': ('/lustre/pipeline/exopipe/phase3', '/lustre/gh/main/phase3/archive_ops'),   # the archive; archive.RECORDS_ROOT
         'archive:mosaic_v5': ('/lustre/pipeline/exopipe/phase3', '/lustre/gh/main/phase3/archive_ops'),
+        # the co-adds with an hour number and the tapered mosaics made from them (R-GREGG-20270101-ARCHIVE-PUSH-OF-NEW-COADDS-HYBRIDS-MOSAICS-KEEP-HYBRID-MOSAIC-WEIGHTS-TWO-VERSIONS-IN-COADD;
+        # Gregg 2027-01-01 "Yes on all"): each a NEW run beside the Release 1 run, nothing installed is replaced. Check before the
+        # production apply: plan, apply and audit of both classes into a scratch archive root (the PR's body)
+        'archive:coadd': ('/lustre/pipeline/exopipe/phase3', '/lustre/gh/main/phase3/archive_ops'),
+        'archive:mosaic_v3': ('/lustre/pipeline/exopipe/phase3', '/lustre/gh/main/phase3/archive_ops'),
         # per-hour 10-minute keys (R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED; the block below):
         # each entered after its scratch first-hour check passed (RESULT-20261214-PERHOUR-TENMIN-SCRATCH-FIRST-HOUR-TRIAL-10H-
         # 2026-12-12: frames line 1 32 units, line 2 21 units, every content test passing; flow 15 units)

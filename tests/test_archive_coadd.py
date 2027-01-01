@@ -197,6 +197,25 @@ def test_config():
     assert len(AC.IMAGES) == 12 and len(AC.MAPS) == 5
 
 
+def test_readme_texts():
+    """Each opening text belongs to the run that the settings name for its class, opens no other run, and is refused while a field is unfilled."""
+    from exopipe.phase3.lib.archive import readme as RM
+    runs = {'coadd': CFG.mosaic.INPUT_COADD_ARCHIVED, 'hybrid': CFG.hybrid.ARCHIVE_HYBRID, 'mosaic_v3': CFG.mosaic_v3.ARCHIVE_RUN,
+            'mosaic_v5': CFG.hybrid_tilefill.FILLED_MOSAIC_RUN}
+    assert set(runs) == set(CFG.archive_push.README_FIRST)
+    with tempfile.TemporaryDirectory() as d:
+        for cls, run in runs.items():
+            with open(os.path.join(REPO, CFG.archive_push.README_FIRST[cls]), 'rb') as f:
+                t = f.read()
+            assert t.isascii() and max(map(len, t.splitlines())) <= CFG.archive_push.README_WIDTH and b'\nLIMITS\n' in t, cls
+            here = os.path.join(d, *run.split(os.sep)[-2:])      # a run folder without a README
+            if b'@' in t:
+                assert 'fields not filled' in _raises(Refusal, RM.first_text, cls, here), cls
+            else:
+                assert RM.first_text(cls, here + '/') == t, cls
+            assert RM.first_text(cls, here + '_2') is None, cls
+
+
 def test_push_then_keep():
     with _Env() as E:
         E.ctx.apply = False
@@ -340,12 +359,20 @@ def test_production_needs_the_permission():
         rows = [dict(unit='u', kind='I', src='x', dst=f'{AC.run_dir(E.ctx)}/x', action='publish', replaces='', md5='')]
         from exopipe.phase3.lib.archive import hybrid as AH
         q = AC.quarantine_dir(E.ctx, 'T1')
+        was = CFG.paths.PRODUCTION_WRITES_ALLOWED                # the production allowance holds 'archive:coadd' (Gregg 2027-01-01):
+        CFG.paths.PRODUCTION_WRITES_ALLOWED = {k: v for k, v in was.items() if k != 'archive:coadd'}      # taken out for this test
         try:
+            assert not CFG.writes_allowed('archive:coadd', rows[0]['dst'])
             AH.apply_unit(E.ctx, _U(), rows, 'T1', cls='coadd', adir=AC.run_dir(E.ctx), qdir=q, qman_name='m', copy_class='coadd_archive_copy')
+        except AssertionError:
+            raise
         except Exception as e:                                   # noqa: BLE001 - the write guard's own refusal class
             assert 'archive:coadd' in str(e) or 'production' in str(e).lower(), e
         else:
             raise AssertionError('a production write without the permission')
+        finally:
+            CFG.paths.PRODUCTION_WRITES_ALLOWED = was
+        assert CFG.writes_allowed('archive:coadd', rows[0]['dst']) and not CFG.writes_allowed('archive:coadd', CFG.paths.OPS_ROOT + '/x')
 
 
 if __name__ == '__main__':

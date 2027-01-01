@@ -256,7 +256,7 @@ def test_publish_rows():
         pushes = [e['name'] for e in pl['entries'] if not e.get('skipped') and e['argv'] and e['argv'][:2] == ['archive', 'push']]
         assert sorted(rd) == sorted(pushes) and len(pushes) == 3 and all(r['action'] == UP.README for r in rd.values()), rd
         h = rd['push_hybrid']
-        assert h['dst'].endswith('Coadd/Run_NOTAPER_HYBRID_20261028/README.txt') and h['quarantine'].endswith(
+        assert h['dst'].endswith(f'Coadd/{os.path.basename(CFG.hybrid.ARCHIVE_HYBRID)}/README.txt') and h['quarantine'].endswith(
             CFG.archive_push.HYBRID_QUARANTINE_PREFIX + pl['round'] + '/README/<push stamp>/README.txt'), h
         assert rd['push_mosaic_v5']['quarantine'].endswith('mosaic/Run_HYBRID_QUARANTINE_' + pl['round'] + '/README/<push stamp>/README.txt')
         rows = [r for r in rows if r['kind'] != 'readme']

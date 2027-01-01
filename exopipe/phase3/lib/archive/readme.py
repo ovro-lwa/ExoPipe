@@ -57,13 +57,19 @@ def _note(args):
 
 
 def first_text(cls, adir):
-    """bytes of archive_push.README_FIRST[cls] for a run without a README, else None."""
+    """bytes of archive_push.README_FIRST[cls] for a run without a README, else None. A text belongs to the one run its file name says
+    (<Coadd or mosaic>_<run folder>.txt): for another run None. A text with a field still to be filled (@NAME@) refuses."""
     rel = (_p().README_FIRST or {}).get(cls)
-    if not rel or os.path.lexists(os.path.join(adir, _p().README_NAME)):
+    run = os.path.normpath(adir).split(os.sep)[-2:]
+    if not rel or os.path.basename(rel) != '_'.join(run) + '.txt' or os.path.lexists(os.path.join(adir, _p().README_NAME)):
         return None
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
     with open(os.path.join(root, rel), 'rb') as fh:
-        return fh.read()
+        text = fh.read()
+    left = sorted(set(re.findall(rb'@[A-Z0-9_]+@', text)))
+    if left:
+        raise Refusal(f'{rel}: fields not filled: {b", ".join(left).decode()} - nothing pushed')
+    return text
 
 
 def precheck(ctx, args, cls, adir):

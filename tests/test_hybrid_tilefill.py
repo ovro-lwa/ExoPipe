@@ -370,7 +370,7 @@ def test_flux_scale():
     """A hybrid is filled only on the flux scale of its co-add and, with the configured mosaics, of theirs; tilefill_unit refuses before
     it makes the band field."""
     d = _tmp('tf_flux_')
-    old, new = CFG.hybrid_tilefill.MOSAIC_FLUXVER, 'fluxcorr-v3-20261229'
+    old, new = 'fluxcorr-v2-20261001', 'fluxcorr-v3-20261229'
     try:
         assert old != new
         h2, t2 = (_fits(os.path.join(d, n), FLUXVER=old + ' (text)') for n in ('h2.fits', 't2.fits'))
@@ -396,7 +396,9 @@ def test_flux_scale():
             raise Refused('reached the band field')
         from exopipe.phase3.lib.hybrid import recon as REC
         keep = HS._manifest_rows, HS.tilefill_source, HS.tilefill_field, REC.bind, REC.installed_master
+        scale = CFG.hybrid_tilefill.MOSAIC_FLUXVER
         try:
+            CFG.hybrid_tilefill.MOSAIC_FLUXVER = old
             HS._manifest_rows = lambda T: {}; HS.tilefill_field = field; REC.bind = lambda: None
             for src, tap, mosaic_out, want in ((h3, t3, None, 'configured mosaics'), (h3, t3, d, 'reached the band field'),
                                                (h2, t3, d, 'its co-add'), (h2, t2, None, 'reached the band field')):
@@ -405,6 +407,7 @@ def test_flux_scale():
                 assert want in _raises(Refused, HS.tilefill_unit, U(), '18h', '78MHz', 'R075', d, 'work', mosaic_out), (src, tap, want)
         finally:
             HS._manifest_rows, HS.tilefill_source, HS.tilefill_field, REC.bind, REC.installed_master = keep
+            CFG.hybrid_tilefill.MOSAIC_FLUXVER = scale
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

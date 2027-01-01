@@ -34,11 +34,14 @@ class mosaic(_Section):
     2026-09-26 'Case A'). Selection, inputs, refusals, lanes. Stage tunables: mosaic_coadd, mosaic_render, mosaic_qa,
     mosaic_conform. Intermittent (DESIGN 12.2): never part of the per-hour chain."""
     # --- inputs ------------------------------------------------------------------------------------------------------
-    INPUT_COADD_RUN = '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000'
+    INPUT_COADD_RUN = '/lustre/gh/main/phase3/vclean_hour_numbers_20261231/by_name'
+    #   the co-adds with an hour number (coadd_hour_numbers_v1-20261229) under their archive names, every entry a link straight to the file.
+    #   For 13 cells the cleaned Stokes V pair is the one made again with Jupiter out of the leakage templates (2026-12-31); it lies in
+    #   vclean_hour_numbers_20261231, checksums in its sha256_20261231.txt. Only the mosaics read this tree; test: vclean_tree_check.py there
     #   path; the master generation every tile is read from (PROTECTED: pinned input; the in-place stage script hard-codes
     #   the same ROOT, STG:23). Gregg 2026-09-26 'The correct Masters are on Lustre' (CASE-A-...); masters beside mosaics
     #   (R-MASTERS-BESIDE-MOSAICS).
-    INPUT_COADD_ARCHIVED = None
+    INPUT_COADD_ARCHIVED = '/lustre/pipeline/exopipe/phase3/Coadd/Run_20261229_000000'
     #   path of the archive run the co-adds of INPUT_COADD_RUN go to, when they are read before they are archived: the PROVENANCE rows and
     #   PROVBAS of the v3 mosaics then name <this>/<LST>/<scope>/<file name> (conform_v3.master_file), and `archive push --class mosaic_v3`
     #   refuses until each of those files is there with the md5 of the file the stage read. None: INPUT_COADD_RUN is the archive's own run
@@ -272,6 +275,12 @@ class mosaic_v5(_Section):
     TAG = '_lsfill'
     #   release1_hybrid_mosaics_20261109.sh:72 (mosaic_coadd_jysr --tag _lsfill); the unfilled co-add carries it too: lsfill proves
     #   the zero spacings only with card TPFILL (PR-1 token-card rule)
+    WEIGHTS = 'PB^2/sigma^2, sigma = scatter of image x PB with large-scale sky'
+    #   card WEIGHTS of every conformed v5 product. The engine takes sigma from the tile itself (1.4826 MAD of image x PB); in a hybrid
+    #   that is mostly the large-scale sky, not the noise, so its own text (per-beam, point-source-optimal) holds for the tapered
+    #   mosaics only. Weights kept: noise weights sharpen sources (peak 0.91 -> 1.00 of the tapered map at RA 15-18h, 78 MHz) but raise
+    #   the error at 3 to 15 degrees (78 and 82 MHz, 3.8 -> 4.1 % of the mean sky). R-GREGG-20270101-ARCHIVE-PUSH-OF-NEW-COADDS-
+    #   HYBRIDS-MOSAICS-KEEP-HYBRID-MOSAIC-WEIGHTS-TWO-VERSIONS-IN-COADD
     REQUIRE_N_LSTS = 24
     #   HG14 (L3308, Gregg: "a Stokes I Hybrid for all subbands and widebands for all LSTs for both R0 and R-0.75"): every LST a hybrid
     #   tile; hybrid_unit.RULED_TAPER_ONLY is empty, so a missing tile refuses the unit (no Taper-only stand-in)
@@ -280,7 +289,7 @@ class mosaic_v5(_Section):
     SUFFIX_PROC = ('lsrecon', 'lsfill')
     #   MC SUFFIX_PROC v5 ({'_lsfill': ['lsrecon', 'lsfill']}): the name tokens conform adds to mosaic_conform.BASE_PROC; the
     #   archived Run_HYBRID names carry them (lsfill = the large scales include the zero spacings, L3427)
-    HYBRID_RUNS = ()
+    HYBRID_RUNS = ('/lustre/gh/main/phase3/lsrecon/Run_20261229_hour_numbers',)
     #   the hybrid runs, besides --hybrid-out itself, whose masters may stand in --hybrid-out (a run repaired for some LST hours holds
     #   the others as links to the run it started from): a work tile of any other run refuses (HG14); card HYBRUNS lists the LST hours
     #   of each run
@@ -331,7 +340,7 @@ class mosaic_v3(_Section):
     SSUB_PATTERN = '{scope}_I_deep_{var}_shflux*_pbcorr_dewarped_aligned_coadd_{tag}_LST{lst}_*.fits'
     #   S2B: the archived striation-corrected beam-corrected master of a selected (LST, band, variant), exactly one; {tag} =
     #   masters_striation.TAG
-    SSUB_FOLDER = '{run}/{lst}/{scope}'
+    SSUB_FOLDER = '{restored}/{lst}_{scope}'
     #   where those masters are: {run} = mosaic.INPUT_COADD_RUN (beside the masters they replace), {restored} =
     #   hybrid.STRIATION_RESTORED. The co-adds with an hour number have them in '{restored}/{lst}_{scope}'
     REQUIRE_N_LSTS = 24
@@ -341,8 +350,9 @@ class mosaic_v3(_Section):
     #   = Run_FEATHER3 (both kinds; Gregg 2026-10-22 "Create a version with and without striations")
     RENDER_SCOPES = mosaic.SCOPES
     #   Run_FEATHER3 holds Mollweide and RA/Dec renders of every map: 264 = (38 plain + 9 corrected + 19 Stokes V) x 2 domains x 2
-    ARCHIVE_RUN = '/lustre/pipeline/exopipe/phase3/mosaic/Run_FEATHER3_20241218-20251029'
-    #   the FEATHER3 mosaic archive run: its name is each conformed product's HISTORY line (MC ARUN v3), its tables/ the base of this
+    ARCHIVE_RUN = '/lustre/pipeline/exopipe/phase3/mosaic/Run_FEATHER4_20241218-20260419'
+    #   the archive run of the mosaics of the co-adds of INPUT_COADD_RUN (Release 1: Run_FEATHER3_20241218-20251029), named by the first
+    #   and last night over all their tiles: its name is each conformed product's HISTORY line (MC ARUN v3), its tables/ the base of this
     #   run's tables (stage tables)
     PROVBAS = ("{input_run} current masters (exopipe3 mosaic --generation v3 stage; the striation-corrected and cleaned Stokes V "
                "masters of the same run where the job takes them); beams from the master headers")

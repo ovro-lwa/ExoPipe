@@ -167,6 +167,7 @@ def test_item1_narrow_cutover_allowance():
                for st in sts}       # R-GREGG-20261214-PERHOUR-SIZE-RULE-EXTENSION-AND-PUBLISH-ALLOWANCE-APPROVED (planned keys)
     backfill = set(CLI.PERHOUR_BACKFILLS)      # one-time backfills a per-hour step needs (cutover rows)
     assert set(CFG.paths.PRODUCTION_WRITES_ALLOWED) <= ({'hybrid', 'mosaic:v5', 'archive:hybrid', 'archive:mosaic_v5',
+                                                        'archive:coadd', 'archive:mosaic_v3',      # Gregg 2027-01-01 (new runs)
                                                         'archive:search_deep',      # the deep search's launch file (12-15)
                                                         'peelqa:epoch'}             # the closing step before the email (12-23)
                                                        | perhour | backfill)
@@ -210,11 +211,13 @@ def test_item1_narrow_cutover_allowance():
     assert CFG.writes_allowed('hybrid', work) and CFG.writes_allowed('mosaic:v5', work)
     assert CFG.writes_allowed('archive:hybrid', arch) and CFG.writes_allowed('archive:hybrid', recs)
     assert CFG.writes_allowed('archive:mosaic_v5', arch) and CFG.writes_allowed('archive:mosaic_v5', recs)   # after its scratch check
+    for k in ('archive:coadd', 'archive:mosaic_v3'):                                                         # Gregg 2027-01-01
+        assert CFG.writes_allowed(k, arch) and CFG.writes_allowed(k, recs) and not any(CFG.writes_allowed(k, x) for x in (work, ops, clv, None)), k
     for k, p in (('hybrid', arch), ('hybrid', ops), ('hybrid', None), ('mosaic:v5', arch), ('archive:hybrid', work),
                  ('archive:hybrid', ops), ('archive:hybrid', clv), ('archive:mosaic_v5', work), ('archive:mosaic_v5', ops),
                  ('archive:mosaic_v5', clv)):                                # each key only under its own roots, never ops/clv15
         assert not CFG.writes_allowed(k, p), (k, p)
-    for k in (None, 'masters', 'mosaic', 'mosaic:v3', 'archive:epoch', 'archive:mosaic', 'archive:mosaic_v3'):
+    for k in (None, 'masters', 'mosaic', 'mosaic:v3', 'archive:epoch', 'archive:mosaic', 'archive:snapshot'):
         assert not CFG.writes_allowed(k, work) and not CFG.writes_allowed(k, arch), k
     prod = os.path.join(CFG.paths.PRODUCTION_ROOTS[0], 'x')
     assert CLI._guard_out(work, 'hybrid') is None and CLI._guard_out(prod, 'hybrid') is not None
@@ -232,7 +235,7 @@ def test_item1_narrow_cutover_allowance():
     assert CLI._guard_out(os.path.join(CFG.archive.RECORDS_ROOT, 'frame_quarantine', 'x'), bl) is None
     assert CLI._guard_out(recs, 'archive:hybrid') is None and CLI._guard_out(recs, 'archive') is not None
     assert CLI._guard_out(recs, CLI._allow_key('archive', argparse.Namespace(action='push', push_class='mosaic_v5'))) is None
-    assert CLI._guard_out(recs, CLI._allow_key('archive', argparse.Namespace(action='push', push_class='mosaic_v3'))) is not None
+    assert CLI._guard_out(recs, CLI._allow_key('archive', argparse.Namespace(action='push', push_class='mosaic'))) is not None
     K.Ctx.guard_writes(None, [arch, recs], 'push --class hybrid t', allow='archive:hybrid')     # allowed: no refusal
     K.Ctx.guard_writes(None, [arch, recs], 'push --class mosaic_v5 t', allow='archive:mosaic_v5')
     from exopipe.phase3.steps import archive as SA                 # the step's own G2 (before any unit) passes the same key
@@ -240,14 +243,14 @@ def test_item1_narrow_cutover_allowance():
                               guard_writes=lambda ps, what, allow=None: K.Ctx.guard_writes(None, ps, what, allow=allow))
     for c in ('hybrid', 'mosaic_v5'):
         SA.apply_guard(sctx, argparse.Namespace(action='push', push_class=c))              # allowed: no refusal
-    for a, c in (('push', 'mosaic_v3'), ('push', 'mosaic'), ('push', 'epoch'), ('push', None), ('sync', 'hybrid'),
+    for a, c in (('push', 'mosaic'), ('push', 'epoch'), ('push', None), ('sync', 'hybrid'),
                  ('quarantine', 'hybrid'), ('rollback', None)):
         try:
             SA.apply_guard(sctx, argparse.Namespace(action=a, push_class=c))
             raise AssertionError(f'step G2 let {a} --class {c} write the production archive')
         except K.Refusal as e:
             assert 'PRODUCTION_WRITES_ALLOWED' in str(e), e
-    for a, ps in ((None, [arch]), ('archive:epoch', [arch]), ('hybrid', [arch]), ('archive:mosaic_v3', [arch]), ('archive:mosaic_v5', [arch, ops]),
+    for a, ps in ((None, [arch]), ('archive:epoch', [arch]), ('hybrid', [arch]), ('archive:mosaic', [arch]), ('archive:mosaic_v3', [work]), ('archive:mosaic_v5', [arch, ops]),
                   ('archive:hybrid', [arch, ops]), ('archive:hybrid', [clv]), ('archive:hybrid', [work])):
         try:
             K.Ctx.guard_writes(None, ps, 'push t', allow=a)

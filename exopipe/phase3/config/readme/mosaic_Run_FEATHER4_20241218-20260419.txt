@@ -1,0 +1,56 @@
+All-sky mosaics of the tapered deep co-adds of the OVRO-LWA, version hour-numbers-v1-20261229 (made 2026-12-31 and 2027-01-01)
+
+Stokes I at Robust -0.75 and 0 and cleaned Stokes V at Robust 0, for 19 scopes (15 subbands, 18 to 82 MHz, and the widebands Red =
+18 to 36, Green = 41 to 59, Blue = 64 to 82 MHz and Full = all). HEALPix, nside 2048, content tests at declinations above -30
+degrees. Input: the 24 LST hours of Coadd/Run_20261229_000000. It replaces Run_FEATHER3_20241218-20251029, which stays as it is.
+Never mix the two runs in one product: the cards FLUXVER and HRSCVER tell them apart.
+
+LIMITS
+- No large scales: these maps are for compact sources. For the diffuse sky use Run_HYBRID2_20241218-20260419.
+- Everything listed under LIMITS in the README of Coadd/Run_20261229_000000 holds here too (flux scale at 27 to 46 MHz, positions
+  of 18 subbands, leftover Stokes V leakage of up to 0.47% of Stokes I and up to 2.5% at single sources).
+- Nine tapered co-adds hold 22 false compact points beside Taurus A, Cassiopeia A, Cygnus A and Hercules A, each from the CLEAN of
+  single nights low in the sky. That LST hour has no weight within 2 degrees of each of them (cards NOWGTN = number of places,
+  NOWGTDEG), so they are not in these maps; the other hours that see the place fill it. Hours and scopes: Robust -0.75: 02h 41 and
+  59 MHz, 11h 59 MHz, 23h 64, 69 and 73 MHz, Blue and Full; Robust 0: 08h 69 MHz. The places: false_points_v1_20261231.csv in the
+  tables of the co-add run. Three weaker ones at 23h 69 MHz stay, at most 0.01 Jy/beam here.
+- FOR A FLUX, SUM the map within 2 beam widths of the source, minus the median of the ring from 3 to 4.5 beam widths (beam width =
+  square root of the solid angle in psfmap / 1.133). Mean of five calibrators (3C 48, 196, 286, 295, 380) over their Scaife & Heald
+  (2012) models: 0.96 to 1.05 at 36, 46 and 55 MHz; 0.97 and 0.96 (Robust -0.75), 0.94 and 0.94 (Robust 0) at 78 and 82 MHz, each
+  +-0.02 from the scatter of the five. At 18, 23 and 27 MHz, where those models do not reach: 1.10 +-0.05, 1.02 +-0.02 and 0.98
+  +-0.02 (Robust 0) of the 26 MHz fluxes of 37 to 59 isolated sources (Viner & Erickson 1975), moved to the band with each
+  source's own spectrum; 0.93 +-0.05 at 18 MHz when extrapolated from 38 and 74 MHz instead.
+- A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, READS LOW: PKCORR was measured with sources as sharp as the restoring beam,
+  and real ones are blurred in the co-adds. The same calibrators: on average 0.86 to 0.90 of the models at Robust -0.75 and 0.89 to
+  0.94 at Robust 0, but 0.76 to 1.03 one by one. 3C 286 (LST 13h) is the lowest, 0.76 to 0.83; its sum gives 0.95 to 1.10. The loss
+  depends on the LST hour: column peak_loss of the co-adds' table coadd_numbers_v1_20261229.csv (per hour and band, Robust -0.75).
+  It is largest at 13h, then 19h, 21h and 22h. Peak over sum at isolated sources, median per scope (number of sources): Robust
+  -0.75: 18 0.83 (11), 23 0.86 (15), 27 0.85 (17), 32 0.85 (25), 36 0.85 (30), 41 0.91 (43), 46 0.90 (53), 50 0.91 (67), 55 0.90
+  (83), 59 0.90 (102), 64 0.93 (131), 69 0.92 (146), 73 0.92 (170), 78 0.92 (188), 82 0.90 (196), Red 0.79 (23), Green 0.86 (67),
+  Blue 0.90 (160), Full 0.65 (63); Robust 0: 18 0.86 (8), 23 0.88 (11), 27 0.88 (10), 32 0.90 (13), 36 0.90 (16), 41 0.94 (19), 46
+  0.94 (25), 50 0.95 (30), 55 0.95 (40), 59 0.94 (49), 64 0.96 (57), 69 0.95 (70), 73 0.95 (79), 78 0.95 (89), 82 0.94 (100), Red
+  0.84 (13), Green 0.91 (29), Blue 0.94 (77), Full 0.71 (29).
+- DO NOT MEASURE FLUXES IN THE FULL MAPS; use the subband maps. A wideband co-add adds subband images that keep their own beams,
+  and its header names one beam, that of the middle subband. In Full the sum of the same calibrators is 0.98 to 1.22 of the
+  weighted mean of the models (on average 1.10), the peak 0.77 to 0.93 (0.87). Sums in Green (1.02 and 1.00 at Robust -0.75 and 0)
+  and Blue (0.95 at Robust 0) are as good as in the subbands. In Red they are 1.04 and 1.13 on average, a single one up to 25%
+  high.
+- In Run_FEATHER3 it was the other way round: its scale was set on peaks, so its peak fluxes agree with the same models to about 5%
+  on average (0.84 to 1.16 one by one) and its sums are 8 to 21% high. Do not compare peaks of the two runs.
+- Taurus A has real Stokes V (the Crab pulsar).
+- Stokes V within about 14 degrees of Taurus A holds raised residuals of the 05h co-add, strongest at 73 MHz: up to about 6 times
+  the noise of the mosaic, e.g. at RA 89.82 Dec +12.43 and RA 79.15 Dec +16.47. Run_FEATHER3 has the same.
+
+FILES of a scope, <scope>/<I or V>/
+- healpix/: the map in Jy/sr (jysr) and in apparent Jy/beam (jybeam), its effective primary beam (pbmap), the solid angle of its
+  beam (psfmap) and, for Stokes I, the peak recovery (pkcorr). mollweide/ and radec/: images of the maps.
+- _ssub-rst8_ in a name: from the co-adds with the striations taken out, where the co-add run has them for that scope and
+  weighting.
+- tables/: summary.csv and summary_vclean.csv (each map against its own co-adds), pkcorr_curves.csv.
+
+HOW THEY WERE MADE
+Each pixel is the mean of the beam-corrected co-adds that see it, with weights (primary beam)^2 / noise^2, faded out between 15%
+and 10% of the primary beam. The noise is measured in the plain Stokes V image of the cell. Peak recovery: sources of 50 Jy put
+into the co-adds and measured in the mosaic. Code: ovro-lwa/ExoPipe, branch v2, `exopipe3 mosaic --generation v3`.
+This folder is their lasting place. They were made in the working folder /lustre/gh/main/mosaics_hour_numbers_20261231, which will
+be deleted.

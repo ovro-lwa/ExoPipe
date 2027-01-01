@@ -225,7 +225,7 @@ def stage(scope, w, P, tiles, caveat, dest, floor, plan=None):
     items = []
     for kind, (src, sub, name, pbc) in nm.items():
         base = {'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)'), 'NSTACK': (n, 'Constituent LST tiles'),
-                'PROVBAS': provbas, 'BEAMNOTE': V5.BEAMNOTE, **vers,
+                'PROVBAS': provbas, 'BEAMNOTE': V5.BEAMNOTE, 'WEIGHTS': V5.WEIGHTS, **vers,
                 **({'HYBRUNS': (runs, 'hybrid run: its LST hours')} if runs else {})}
         if kind in ('jysr', 'unfilled_jysr'):
             ex = _hdr1(src, K.COPY_HEADER_KEYS, base)

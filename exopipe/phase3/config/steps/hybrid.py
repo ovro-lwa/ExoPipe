@@ -52,8 +52,9 @@ class hybrid(_Section):
     ARCHIVE_MASTERS = '/lustre/gh/main/phase3/coadd_hour_numbers_v1-20261229/by_name'
     #   NL 949: the Taper masters every unit is built on (read only): the co-adds corrected in 2026-12 (lib/masters/coadd_numbers.py), in the
     #   archive's layout and names (rescale.py names). Production's value: /lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000
-    ARCHIVE_HYBRID = '/lustre/pipeline/exopipe/phase3/Coadd/Run_NOTAPER_HYBRID_20261028'
-    #   NL 1514: the archived hybrid masters, CLEAN residuals, reconstructions and PB maps (written only by `archive push`)
+    ARCHIVE_HYBRID = '/lustre/pipeline/exopipe/phase3/Coadd/Run_NOTAPER_HYBRID_20261231'
+    #   NL 1514: the archived hybrid masters, CLEAN residuals, reconstructions and PB maps (written only by `archive push`);
+    #   Release 1: Run_NOTAPER_HYBRID_20261028
     WORK_ROOT = '/lustre/gh/main/phase3/lsrecon'
     #   the parent of the reconstruction work runs (production: --run-dir, no default, NL 44); a v2 work run is a new
     #   directory under it, never one of LSRECON_RUNS
@@ -416,14 +417,13 @@ class hybrid_tilefill(_Section):
     REPAIR_KEYS = ('P2RUN', 'SCALE_A', 'FLUXREF', 'ASTREF', 'P1RUN', 'CALBP', 'MDWSTAT')
     #   spec D7: the Release 1 header-repair cards (exopipe_ops/header_repair_release1.py, R-GREGG-20261107-HEADER-REPAIR-GO) carried
     #   from the installed Taper master into a filled master or renamed CLEAN residual that lacks them
-    FILLED_MOSAIC_RUN = '/lustre/pipeline/exopipe/phase3/mosaic/Run_HYBRID_20241218-20260419'
+    FILLED_MOSAIC_RUN = '/lustre/pipeline/exopipe/phase3/mosaic/Run_HYBRID2_20241218-20260419'
     FILLED_MOSAIC_GLOB = '{scope}/I/healpix/{scope}_I_deep_Taper_{robust}_pbcorr_coadd_lsrecon_mosaic_jysr_feather_lsfill_allsky_*.fits'
-    UNFILLED_MOSAIC_RUNS = ('/lustre/pipeline/exopipe/phase3/mosaic/Run_HYBRID_QUARANTINE_20261113/unfilled',
-                            '/lustre/pipeline/exopipe/phase3/mosaic/Run_HYBRID_QUARANTINE_20261111')
+    UNFILLED_MOSAIC_RUNS = ()
     #   HMF 32-33, job_inc: the band field is made from the archived filled Jy/sr mosaic and its unfilled twin (the same relative
-    #   path in the first of these runs that holds it: the 11-13 lost-sky twins of Green and Full, then the 11-11 quarantine).
-    #   Until the mosaic v5 stages are ported (PR-7) these are the field's only source
-    MOSAIC_FLUXVER = 'fluxcorr-v2-20261001'
+    #   path in the first of these runs that holds it). None yet for the Run_HYBRID2 mosaics: their hybrids are filled from the mosaic
+    #   run itself (hybrid --stages tilefill --mosaic-out). Release 1's twins: Run_HYBRID_QUARANTINE_20261113/unfilled, _20261111
+    MOSAIC_FLUXVER = 'fluxcorr-v3-20261229'
     #   the flux scale (card FLUXVER, first word) of the co-adds FILLED_MOSAIC_RUN and UNFILLED_MOSAIC_RUNS were made from (the mosaics
     #   carry no such card): tilefill refuses a hybrid on another scale. Change it together with those runs
     UNFILLED_INPUTS = {
