@@ -63,7 +63,7 @@ if __name__ == '__main__':
 
 from exopipe.common import phase2_config as cfg, sun_limits                                       # noqa: E402
 from exopipe.common.exclusions import RawUnreadable, REFUSED_EXIT_CODE, SubbandRefusal     # noqa: E402
-from exopipe.phase1 import antenna_check, aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf, sky_prior   # noqa: E402
+from exopipe.phase1 import antenna_check, aoflagger_step, cross_talk, engine_settings, known_bad_flag, line_channel_flag as lcf, sky_prior   # noqa: E402
 
 PLAN_VERSION = 2                 # 2: xy_calibration
 NIGHT_FILE = 'night_plan.json'
@@ -516,10 +516,12 @@ def sky_prior_record(subband, freq):
     return {'files': files, 'freq_hz': sky_prior.image_frequency(freq[0], freq[-1])}
 
 
-def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine='gsi', work_root=None, use_pair=None):
+def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine='gsi', work_root=None, use_pair=None,
+              cross_talk_root=None, cross_talk_without_own='last-passing'):
     """Write the plans of one LST hour; returns night_plan.json's record. Refuses to touch a run that already has one. work_root: a
     folder on the node's own disk, where the antenna check unpacks one set at a time (0.8 GB); None: the system's temporary folder.
-    use_pair: whether to take the record's X-Y phase and leakage tables (default: engine_settings.XY_CURVE_TABLES). Raises RawUnreadable,
+    use_pair: whether to take the record's X-Y phase and leakage tables (default: engine_settings.XY_CURVE_TABLES). cross_talk_root: the
+    nightly recordings (cross_talk.py), of which each subband's plan names a file (key cross_talk); None: no such key. Raises RawUnreadable,
     with no night_plan.json written, when the file system gives an error for the raw data."""
     use_pair = engine_settings.XY_CURVE_TABLES if use_pair is None else use_pair
     where = os.path.join(out, lst, date, run_label)
@@ -547,6 +549,12 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
                                     'switched_on': use_pair}
         raw_channels, list_path, list_sha = lcf.load_list()
         known_bad = known_bad_flag.list_record(known_bad_flag.load_list())
+        if cross_talk_root:
+            night_of_hour = f'{start + datetime.timedelta(hours=4):%Y-%m-%d}'                  # as record_of_night
+            try:
+                settings, unknown = cross_talk.settings_of(*(t.replace(tzinfo=datetime.timezone.utc).timestamp() for t in (start, end))), None
+            except (OSError, RuntimeError) as e:
+                settings, unknown = None, {'path': None, 'own': False, 'reason': f'the analog settings of the hour are not known: {e}'}
     except SubbandRefusal as e:
         record['subbands'] = {sb: {'status': 'refused', 'step': e.step, 'reason': str(e)} for sb in subbands}
         _write_json(night, record)
@@ -571,9 +579,13 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
                                                   set_channels=[int(j) for j in np.flatnonzero(mask)],
                                                   raw_channels=sorted(int(g) % lcf.RAW_CHANNELS_PER_SUBBAND for v in held.values() for g in v)),
                             'known_bad_baselines': known_bad, 'realtime_flags': sets['archived']})
+            if cross_talk_root:
+                plan['cross_talk'] = unknown or cross_talk.choose(cross_talk_root, night_of_hour, sb, settings, cross_talk_without_own)
             _write_json(os.path.join(where, f'{sb}.json'), plan)
             record['subbands'][sb] = {'status': 'planned', 'plan': f'{sb}.json', 'sets': sets['count'],
                                       'sha256': _file_sha256(os.path.join(where, f'{sb}.json'))}
+            if not plan.get('cross_talk', {'own': True})['own']:                          # shown with the hour (front.py)
+                record['subbands'][sb]['cross_talk'] = f"{plan['cross_talk'].get('night') or 'none'} ({plan['cross_talk']['reason'][:200]})"
         except SubbandRefusal as e:
             record['subbands'][sb] = {'status': 'gap' if isinstance(e, NoSolutions) else 'refused', 'step': e.step, 'reason': str(e)}
     _write_json(night, record)
@@ -605,6 +617,8 @@ def check_inputs(plan):
     named = [(t['path'], t['sha256'], table_sha256) for t in plan['tables'].values()]
     named += [(r.get('path') or r['list_path'], r.get('sha256') or r['list_sha256'], _file_sha256) for r in lists]
     named += [(f['path'], f['sha256'], _file_sha256) for f in (plan['sky_prior'] or {'files': []})['files']]
+    if (plan.get('cross_talk') or {}).get('path'):
+        named.append((plan['cross_talk']['path'], plan['cross_talk']['sha256'], _file_sha256))
     for path, want, digest in named:
         got = digest(path) if os.path.exists(path) else 'no such file'
         if got != want:
@@ -634,6 +648,9 @@ def main(argv=None):
     ap.add_argument('--raw_root')
     ap.add_argument('--work_root', help="a folder on the node's own disk")
     ap.add_argument('--engine', choices=('gsi', 'standin'), default='gsi')
+    ap.add_argument('--cross_talk_root', help='the nightly recordings of the signals passed between antennas (cross_talk.py)')
+    ap.add_argument('--cross_talk_without_own', choices=cross_talk.WITHOUT_OWN, default='last-passing',
+                    help='what a subband takes whose file of the night did not pass')
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     if a.raw_root:
@@ -642,7 +659,7 @@ def main(argv=None):
     for lst in a.lst:
         try:
             rec = plan_hour(lst, a.date, a.run_label, a.subbands, a.cal_record, a.xy_table, a.out, a.engine, a.work_root,
-                            a.xy_from == 'record')
+                            a.xy_from == 'record', a.cross_talk_root, a.cross_talk_without_own)
         except SubbandRefusal as e:
             logger.error(f'{lst} {a.date}: REFUSED: {e}')
             continue
