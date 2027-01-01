@@ -1308,13 +1308,16 @@ def _command(spec, key, t0):
                 return 'error', (f'exit 0 but QA/missing_subbands.csv names {missing} missing (only its header is '
                                  f'accepted: the cell is not listed in front.ALLOW_INCOMPLETE_CELLS_FILE)'), {}
             may = ex.wideband_bands_not_formed(set(refused) | set(missing or ()))
-            rows = [r[:2] for r in _csv_rows(recs['wideband_not_formed.csv']) or ()]
-            products = [f'{b} {product}' for b, product in rows if b not in may and _recipe_refused(run_dir, b, product)]
-            extra = sorted({b for b, product in rows if b not in may and f'{b} {product}' not in products})
+            rows = [(r + ['', ''])[:3] for r in _csv_rows(recs['wideband_not_formed.csv']) or ()]
+            shared, shared_rows = _slot_collisions(run_dir, rows)
+            rows = [r for r in rows if tuple(r) not in shared_rows]
+            products = [f'{b} {product}' for b, product, _ in rows if b not in may and _recipe_refused(run_dir, b, product)]
+            extra = sorted({b for b, product, _ in rows if b not in may and f'{b} {product}' not in products})
+            products += [p for b, p in shared if b not in may]
             if extra:
                 return 'error', (f'exit 0 but QA/wideband_not_formed.csv names {extra} not formed, though none of their '
                                  f'members was refused' + (' or missing' if allow else '')), {}
-            return 'done', None, {'run_dir': run_dir, 'bands_not_formed': sorted({b for b, _ in rows if b in may}),
+            return 'done', None, {'run_dir': run_dir, 'bands_not_formed': sorted({b for b, *_ in rows if b in may}),
                                   'products_not_formed': products}
         return argv, env, check
     env.update(_cfg().front.PHASE2_ENV)
@@ -1369,6 +1372,29 @@ def _recipe_refused(run_dir, band, product):
     def has(sb):
         return name not in ((_rjson(os.path.join(run_dir, sb, ex.COMPLETED_RECORD), {}) or {}).get('recipe_refused') or {})
     return bool(ex.wideband_gaps(band, [sb for sb in ex.wideband_members(band) if has(sb)]))
+
+
+def _slot_collisions(run_dir, rows):
+    """([(band, line)], {row}): the rows (band, product, reason) of wideband_not_formed.csv that the 10-minute slots explain. The imager
+    splits the sets an hour has into six equal intervals, so in an hour short by some minutes two images of a subband can lie in one
+    slot of the LST hour; exclusions.slots_of_paths then admits neither, and the band has no image of that slot. Counted: such an
+    image, and the slot t<k> that lacks exactly members with such images in that very product. Every other reason (no time in the
+    name, an image outside the hour, a member without the image) stays an error of the step."""
+    import re
+    images, slots, by = [], [], {}
+    for r in rows:
+        m = re.match(r'(.+): in no 10-minute slot, not stacked: slot collision: ', r[2])
+        if m:
+            images.append(r)
+            by.setdefault((r[0], m.group(1)), set()).add(os.path.relpath(r[1], run_dir).split(os.sep)[0])
+    for r in rows:
+        m = re.match(r'(.+) t\d{4}$', r[1])
+        gaps = re.search(r'image from member\(s\) (.+)$', r[2])
+        if m and gaps and set(gaps.group(1).split()) <= by.get((r[0], m.group(1)), set()):
+            slots.append(r)
+    lines = [(b, f'{b} {product}: two images in one 10-minute slot, none admitted ({" ".join(sorted(sbs))})')
+             for (b, product), sbs in sorted(by.items())] + [(r[0], f'{r[0]} {r[1]}') for r in slots]
+    return lines, {tuple(r) for r in images + slots}
 
 
 def _prerequisite(spec, key):
