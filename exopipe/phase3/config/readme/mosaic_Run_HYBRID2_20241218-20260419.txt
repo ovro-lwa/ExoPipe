@@ -1,4 +1,4 @@
-All-sky mosaics with large scales, from the Stokes I hybrids of the OVRO-LWA (made @DATE@)
+All-sky mosaics with large scales, from the Stokes I hybrids of the OVRO-LWA (made 2027-01-01)
 
 Robust -0.75 and 0, for 19 scopes (15 subbands, 18 to 82 MHz, and the widebands Red = 18 to 36, Green = 41 to 59, Blue = 64 to 82
 MHz and Full = all). HEALPix, nside 2048, content tests at declinations above -30 degrees. Input: the hybrids of
@@ -6,10 +6,13 @@ Coadd/Run_NOTAPER_HYBRID_20261231, before their zero-spacing fill. It replaces R
 Never mix the two runs in one product.
 
 LIMITS
-- @LST@
-- Structures of 3 to 15 degrees differ from the LWA1 survey by @ERR@ of the mean sky (rms, more than 10 degrees from the Galactic
-  plane). The sky's own structure of that size is only 0.08 to 0.09 of the mean there: do not use these maps for faint diffuse
-  structure of 3 to 15 degrees. Part of the difference is the survey's own error. RA hour 19 is the worst.
+- Large scales at 55 to 82 MHz are repaired in 8 of the 24 LST hours only: 06h to 10h and 18h at 55 to 82 MHz, 11h at 55, 59, 64,
+  78 and 82 MHz, 12h at 59 to 82 MHz (and in Green, Blue and Full of these hours). The other hours keep the error of the older
+  reconstruction at scales below those of the fill. The caveat maps (64 to 82 MHz, Blue, Full) show the level per pixel.
+- Structures of 3 to 15 degrees differ from the LWA1 survey by 3.2 to 3.8% of the mean sky (rms at 36 to 82 MHz, declination -15 to
+  65, more than 10 degrees from the Galactic plane; 3.9 to 4.7% in Run_HYBRID at 41 to 82 MHz). The sky's own structure of that
+  size is only 0.07 to 0.09 of the mean there: do not use these maps for faint diffuse structure of 3 to 15 degrees. Part of the
+  difference is the survey's own error. RA hour 19 is the worst (12 to 14%).
 - Nine hybrids hold 22 false compact points beside Taurus A, Cassiopeia A, Cygnus A and Hercules A, each from the CLEAN of
   single nights low in the sky. That LST hour has no weight within 2 degrees of each of them (cards NOWGTN = number of places,
   NOWGTDEG), so they are not in these maps; the other hours that see the place fill it. Hours and scopes: Robust -0.75: 02h 41 and
@@ -17,24 +20,31 @@ LIMITS
   tables of the co-add run. Three weaker ones at 23h 69 MHz stay, at most 0.01 Jy/beam here.
 - The largest scales (multipoles below 8, none left at 12: structures larger than about 15 to 22 degrees) are the LWA1 survey's,
   put in here, not a measurement of the OVRO-LWA. They come from its nearest map (35, 38, 40, 45, 50, 60, 70, 74 or 80 MHz), times
-  one number per scope: @SCALE@.
-  That number is measured at 7 to 15 degrees and is uncertain by about 10%, by 15% at 18 and 73 to 82 MHz: it falls toward the
-  north (78 MHz: 0.98 for the sky north of declination -30, 0.83 north of +20), cause open. The survey's own scale: 20%.
-- Level: at 7 to 15 degrees the subband maps are 0.98 to 1.11 times the LWA1 sky at the same frequency at 27 to 82 MHz. Below 35 MHz
-  there is no LWA1 map: at 18 and 23 MHz the largest scales have the shape of the 35 MHz map, and the level is 0.74 and 0.84 of the
-  LWA sky model, although the fluxes of compact sources agree with measured ones there (README of Run_FEATHER4). Cause open.
+  one number per scope: 18 1.066/1.065, 23 1.019/1.017, 27 1.055/1.053, 32 1.072, 36 1.039/1.037, 41 1.030/1.031, 46 1.017/1.018,
+  50 1.015/1.017, 55 1.030/1.028, 59 1.038, 64 1.027/1.024, 69 1.036/1.032, 73 0.985/0.981, 78 0.983/0.981, 82 0.977/0.979, Red
+  1.056/1.055, Green 1.021/1.022, Blue 0.988/0.987, Full 1.065/1.062 (Robust -0.75/0; card TPSCALE). That number is measured at 7
+  to 15 degrees and is uncertain by about 10%, by 15% at 18 and 73 to 82 MHz: it falls toward the north (78 MHz: 0.98 for the sky
+  north of declination -30, 0.83 north of +20), cause open. The survey's own scale: 20%.
+- Level: at 7 to 15 degrees the subband maps are 0.98 to 1.11 times the LWA1 sky at the same frequency at 27 to 82 MHz. Below 35
+  MHz there is no LWA1 map: at 18 and 23 MHz the largest scales have the shape of the 35 MHz map, and the level is 0.74 and 0.84 of
+  the LWA sky model, although the fluxes of compact sources agree with measured ones there (README of Run_FEATHER4). Cause open.
 - Cassiopeia A and Cygnus A are subtracted from the images and are not put back. They, Taurus A, Virgo A and Hercules A are taken
   out of the survey and of the map before the fill, so that it adds no glow around them (Run_HYBRID has one: at 50 and 78 MHz the
   sky 4 to 12 degrees from Cassiopeia A and Cygnus A is too bright there by about a quarter of the mean sky).
 - In the repaired LST hours structures larger than about 12 degrees follow the m-mode map that the hourly images start from.
 - DO NOT MEASURE BRIGHTNESSES OR FLUXES IN THE FULL MAPS; use the subband maps. A wideband co-add adds subband images that keep
-  their own beams, and Jy/sr is computed with the one beam of its header (52 MHz for Full), so the wide beams of the low bands count
-  too much. Against the LWA1 survey at the same frequency Full is higher than Green by 5% in the mean sky, 9% at 10 to 25 degrees
-  and 15% at 3 to 15 degrees. Green agrees with the 50 MHz subband to 1%. Run_HYBRID has the same property.
+  their own beams, and Jy/sr is computed with the one beam of its header (52 MHz for Full), so the wide beams of the low bands
+  count too much. Against the LWA1 survey at the same frequency Full is higher than Green by 5% in the mean sky, 9% at 10 to 25
+  degrees and 15% at 3 to 15 degrees. Green agrees with the 50 MHz subband to 1%. Run_HYBRID has the same property.
 - Everything listed under LIMITS in the README of Coadd/Run_20261229_000000 for the tapered Stokes I co-adds holds here too.
 - For the flux of a compact source use Run_FEATHER4. A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, reads low here as there:
-  PKCORR was measured with sources as sharp as the restoring beam, and real ones are blurred in the co-adds. Peak over sum within
-  2 beam widths at isolated sources, median per scope (number of sources): @PEAK_LOW@.
+  PKCORR was measured with sources as sharp as the restoring beam, and real ones are blurred in the co-adds. Peak over sum within 2
+  beam widths at isolated sources, median per scope (number of sources): Robust -0.75: 18 0.83 (11), 23 0.88 (15), 27 0.88 (17), 32
+  0.87 (25), 36 0.87 (30), 41 0.91 (43), 46 0.91 (53), 50 0.91 (67), 55 0.91 (83), 59 0.90 (102), 64 0.94 (131), 69 0.93 (146), 73
+  0.92 (170), 78 0.92 (188), 82 0.90 (196), Red 0.85 (23), Green 0.87 (67), Blue 0.91 (160), Full 0.65 (63); Robust 0: 18 0.87 (8),
+  23 0.88 (11), 27 0.89 (10), 32 0.90 (13), 36 0.91 (16), 41 0.95 (19), 46 0.94 (25), 50 0.94 (30), 55 0.95 (40), 59 0.94 (49), 64
+  0.96 (57), 69 0.95 (70), 73 0.95 (79), 78 0.94 (89), 82 0.93 (100), Red 0.89 (13), Green 0.92 (29), Blue 0.93 (77), Full 0.71
+  (29).
 
 FILES of a scope, <scope>/I/
 - healpix/: the map in Jy/sr (jysr) and in apparent Jy/beam (jybeam), its effective primary beam (pbmap), the solid angle of its
