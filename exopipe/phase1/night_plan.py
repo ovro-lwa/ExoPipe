@@ -15,7 +15,8 @@ tables with checksums, the flags before the peel, the peel settings, the switche
   Phase 1 cut. Archived sets keep their real-time flags in a file beside them (<stamp>_<subband>_flagmeta.bin), their own FLAG
   column is empty: one without that file is left out, by name. A new (raw) hour with more than 40 % of its sets missing is
   refused; an archived one is not (rule of 2026-12-26). Sets that the Sun limits cut are not missing.
-- Channels: read from the first, middle and last set; 192 (raw) or 48 (archived, averaged by 4), anything else refused.
+- Channels: read from the first, middle and last set; 192 (raw) or 48 (archived, averaged by 4), anything else refused, and so are
+  sets whose channels are another subband's than their name says (the correlator's low channel map).
 - Antennas: one list per hour, from the antenna-health record and our own check of the hour's sets (antenna_check.py).
 - Tables: --cal_record names one of the calibration's own records of the night (JSON files, the same for new and archived nights):
   the table, its sha256, the time it holds for, the status of every subband, and the antennas found turned about the vertical. A night
@@ -61,7 +62,7 @@ import numpy as np
 if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from exopipe.common import sun_limits                                       # noqa: E402
+from exopipe.common import phase2_config as cfg, sun_limits                                       # noqa: E402
 from exopipe.common.exclusions import RawUnreadable, REFUSED_EXIT_CODE, SubbandRefusal     # noqa: E402
 from exopipe.phase1 import antenna_check, aoflagger_step, engine_settings, known_bad_flag, line_channel_flag as lcf, sky_prior   # noqa: E402
 
@@ -223,6 +224,10 @@ def plan_sets(start, end, subband, held):
     freq, width = axes[files[0]]
     if any(a[0].shape != freq.shape or not np.allclose(a[0], freq, rtol=0, atol=1.0) for a in axes.values()):
         raise SubbandRefusal('the first, middle and last set of the hour have different channels', step=STEP)
+    center = cfg.SUBBAND_FREQ_HZ[subband]['center']              # of its 192 raw channels; the sets of 2023 to 2026 are 12 kHz from it
+    if abs(freq.mean() - center) > lcf.RAW_CHANNEL_HZ:
+        raise SubbandRefusal(f'the sets named {subband} have channels around {freq.mean() / 1e6:.2f} MHz, not {center / 1e6:.2f} MHz: recorded with '
+                             'another channel map', step=STEP)
     if freq.size not in es.CHANBIN:
         raise SubbandRefusal(f'the sets have {freq.size} channels, not {" or ".join(map(str, es.CHANBIN))}', step=STEP)
     archived = freq.size != max(es.CHANBIN)
