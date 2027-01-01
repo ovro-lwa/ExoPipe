@@ -52,7 +52,7 @@ TAPER_ONLY_COLS = ('lst', 'scope', 'weighting', 'staged', 'striation_restored', 
 RENDERS = (('mollweide', 'molrender'), ('radec', 'carrender'))
 # the fill cards a render carries in HDU 0, with their comments, from HDU 1 of its filled map (production's 2026-11-13 carry_renders,
 # hybrid_highband_20261031/lostsky_hybrids_20261113.py 317-346)
-TP_RENDER_KEYS = ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPJBCONV')
+TP_RENDER_KEYS = ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPJBCONV', 'TPVER', 'TPSROUT', 'TPSDEC')
 
 
 class ConformRefusal(RuntimeError):
@@ -218,10 +218,15 @@ def stage(scope, w, P, tiles, caveat, dest, floor, plan=None):
     if caveat:
         provbas += V5.PROVBAS_CAVEAT
     runs = hybrid_runs(tiles)
+    try:
+        vers = GC.version_cards(tiles)
+    except RuntimeError as e:
+        raise ConformRefusal(str(e))
     items = []
     for kind, (src, sub, name, pbc) in nm.items():
         base = {'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)'), 'NSTACK': (n, 'Constituent LST tiles'),
-                'PROVBAS': provbas, 'BEAMNOTE': V5.BEAMNOTE, **({'HYBRUNS': (runs, 'hybrid run: its LST hours')} if runs else {})}
+                'PROVBAS': provbas, 'BEAMNOTE': V5.BEAMNOTE, **vers,
+                **({'HYBRUNS': (runs, 'hybrid run: its LST hours')} if runs else {})}
         if kind in ('jysr', 'unfilled_jysr'):
             ex = _hdr1(src, K.COPY_HEADER_KEYS, base)
         elif kind in ('jybeam', 'unfilled_jybeam', 'pbmap'):
@@ -239,7 +244,7 @@ def stage(scope, w, P, tiles, caveat, dest, floor, plan=None):
     out = GC.stamp_products(items, rows, GC.mosaic_history(os.path.basename(archive_run()), n), scope=scope, stokes='I', t0=t0, t1=t1,
                             itt=itt, beam=beam, thermnoi=None, psf_name=nm['psfmap'][2])
     info = {'n': n, 't0': t0, 't1': t1, 'inttime_s': itt, 'beam': beam, 'names': {k: v[2] for k, v in nm.items()},
-            'prov_files': [r['FILE'] for r in rows]}
+            'prov_files': [r['FILE'] for r in rows], 'versions': {k: v[0] for k, v in vers.items()}}
     return out, info
 
 

@@ -6,8 +6,10 @@ copy (constants bound from hybrid_tilefill there; the test limits here from mosa
 
 THE FILL (Gregg 2026-11-10, his July design restored; R-GREGG-20261110-TOTAL-POWER-FILL-HYBRID-MOSAICS-R075-THEN-R0): inside the map's
 footprint, the multipoles l < 8 of the map are replaced by the LFSS (scaled by s = sqrt(C_l map / C_l LFSS) over l 10-30), with a
-cosine blend to l = 12. The Jy/beam map gets the same correction through its own Jy/beam per Jy/sr conversion (Gregg 2026-11-11 "go
-with your recommendations", R-GREGG-20261111-KEEP-LSFILL-NAME-FOR-ZERO-SPACING-MOSAICS).
+cosine blend to l = 12. Since version hybrid_tilefill.FILL_VERSION (card TPVER; 2026-12-31) the bright sources are taken out of the
+survey and of the map first, and s is measured at the multipoles 12 to 24 with the survey's own beam taken out, from declination
+SCALE_DEC_MIN north (lib/hybrid/tilefill.py). The Jy/beam map gets the same correction through its own Jy/beam per Jy/sr conversion
+(Gregg 2026-11-11 "go with your recommendations", R-GREGG-20261111-KEEP-LSFILL-NAME-FOR-ZERO-SPACING-MOSAICS).
 
 Differences from production (none changes a pixel):
 - production filled the conformed archive-staged map (its name plus the token tpfill), then renamed it back to the plain lsfill name
@@ -51,17 +53,22 @@ def _smooth(m, mask, fwhm):
     return np.where(w > 0.5, a / np.maximum(w, 1e-9), np.nan)
 
 
-def test_arrays(f, t, L, s, mask, am):
+def test_arrays(f, t, L, s, mask, am, fmhz):
     """The content test on arrays, degraded to mosaic_fill.TEST_NSIDE for the smoothing (MF 85): (1) large scales at LS_SMOOTH_DEG
-    FWHM in the footprint interior follow s x LFSS within LS_MAX; (2) the change filled - unfilled is smooth: its high-pass part (minus
+    FWHM in the footprint interior follow s x LFSS within LS_MAX (all three maps without the bright sources; L comes without them); (2) the change filled - unfilled is smooth: its high-pass part (minus
     the HP_SMOOTH_DEG smoothing) is at most HP_MAX of it in rms and HP_ABS_FRAC of the unfilled map's robust rms at most."""
     C = _cfg()
     n = int(C.TEST_NSIDE)
     dg = lambda x: hp.ud_grade(np.where(np.isfinite(x), x, hp.UNSEEN), n, pess=False)   # noqa: E731
+
+    def free(x):
+        """x without the bright sources, as the survey L is (the fill leaves them in the map as they are)."""
+        o = TF.sources_out(np.where(x != hp.UNSEEN, x, np.nan), fmhz)
+        return np.where(np.isfinite(o), o, 0.0)
     fm, tm, Lm = dg(f), dg(t), dg(np.where(mask, L, np.nan))
     mk = (fm != hp.UNSEEN) & (tm != hp.UNSEEN) & (Lm != hp.UNSEEN)
     inner = hp.ud_grade(am, n) > float(C.INNER_APOD_MIN)
-    f30, t30, L30 = (_smooth(x, mk, float(C.LS_SMOOTH_DEG)) for x in (fm, tm, Lm))
+    f30, t30, L30 = (_smooth(x, mk, float(C.LS_SMOOTH_DEG)) for x in (free(fm), free(tm), Lm))
     ok = inner & np.isfinite(f30) & np.isfinite(L30) & np.isfinite(t30)
     ls_f = float(np.median(np.abs(f30[ok] - s * L30[ok])) / np.median(np.abs(s * L30[ok])))
     ls_t = float(np.median(np.abs(t30[ok] - s * L30[ok])) / np.median(np.abs(s * L30[ok])))
@@ -90,6 +97,7 @@ def fill_file(src, out):
     if os.path.exists(out):
         raise FillRefusal(f'{out} exists - REFUSING')
     TF.bind()
+    TF.require_ruling()
     h1 = TF._getheader(src, 1)
     if h1.get('TPFILL'):
         raise FillRefusal(f'{src} is already filled (TPFILL) - REFUSING')
@@ -103,19 +111,20 @@ def fill_file(src, out):
         _set_cards(hl, [('TPFILL', (True, 'total-power fill: LWA1 LFSS replaces l<8, blend to 12')),
                         ('TPDONOR', ('LWA1 LFSS (Dowell+2017), LEDA zero level', 'donor')),
                         ('TPDONMHZ', (fmhz, 'donor map frequency [MHz]')),
-                        ('TPSCALE', (round(s, 5), 's = sqrt(Cl map / Cl LFSS), l 10-30')),
+                        ('TPSCALE', (round(s, 5), TF.TPSCALE_TEXT)),
                         ('TPLLO', (TF.L_LO, 'l below: survey')), ('TPLHI', (TF.L_HI, 'l above: map')),
                         ('TPSRC', (os.path.basename(src), 'unfilled map')),
-                        ('TPSRCMD5', (src_md5, 'md5 of the unfilled map'))])
+                        ('TPSRCMD5', (src_md5, 'md5 of the unfilled map')),
+                        ('TPVER', (TF.FILL_VERSION, 'fill version'))] + TF.source_cards())
         hl[0].header['HISTORY'] = (f'zero-spacing fill (lsfill): LFSS {fmhz} MHz x {s:.4f} replaces l<{TF.L_LO}, cosine to l {TF.L_HI} '
-                                   f'(Gregg 2026-11-10 July design restored; lsfill name 2026-11-11)')
+                                   f'({TF.FILL_RULING}; lsfill name 2026-11-11)')
         hl.writeto(out + '.part', overwrite=True)
     os.replace(out + '.part', out)
     if md5(src) != src_md5:
         raise FillRefusal(f'{src} changed while it was filled - REFUSING')
     fw = TF._read(out)                                       # the test reads the WRITTEN file
     rec = dict(src=src, src_md5=src_md5, out=out, out_md5=md5(out), freq_hz=f_hz, donor_mhz=fmhz, s=s)
-    rec['test'] = test_arrays(fw, t, L, s, mask, am)
+    rec['test'] = test_arrays(fw, t, L, s, mask, am, fmhz)
     rec['result'] = rec['test']['result']
     return rec
 
@@ -125,7 +134,7 @@ def fill_jybeam_file(jb_src, js_unfilled, js_filled, psf, pbeff, out):
     the map's own conversion K = Omega_eff x PB_eff x r, r = jybeam / (jysr x Omega_eff x PB_eff) at the bright pixels (|jysr| above
     its JB_BRIGHT_PERCENTILE percentile, PB_eff > JB_PBEFF_MIN), weighted by |jysr| and smoothed to JB_SMOOTH_DEG. Content test on the
     written file: (1) identity (written - unfilled jybeam) = dS x K to float32 storage precision; (2) median jybeam / (jysr x K) at the
-    bright pixels within JB_MED_TOL of 1 and its 5-95 percentile spread within JB_SPREAD. Cards TPFILL..TPLHI from the filled Jy/sr
+    bright pixels within JB_MED_TOL of 1 and its 5-95 percentile spread within JB_SPREAD. Cards TPFILL..TPLHI, TPVER, TPSROUT, TPSDEC from the filled Jy/sr
     map, TPJBCONV, TPSRC / TPSRCMD5 of the unfilled Jy/beam map."""
     C = _cfg()
     if os.path.exists(out):
@@ -147,7 +156,7 @@ def fill_jybeam_file(jb_src, js_unfilled, js_filled, psf, pbeff, out):
     new = np.where(np.isfinite(jb), jb + dS * np.nan_to_num(K), np.nan).astype(np.float32)
     with fits.open(jb_src, memmap=False) as hl, fits.open(js_filled, memmap=False) as hf:
         hl[1].data['SIGNAL'][:] = new
-        for k in ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI'):
+        for k in ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPVER', 'TPSROUT', 'TPSDEC'):
             if k in hf[1].header:
                 _set_cards(hl, [(k, (hf[1].header[k], hf[1].header.comments[k]))])
         _set_cards(hl, [('TPJBCONV', ('jybeam/jysr measured, 5-deg smooth', 'Jy/beam conversion of the fill')),

@@ -77,7 +77,8 @@ def _h(path, ext):
 @content_test('mosaic_filled_map')
 def fill_cards(path, **ctx):
     """TPFILL, TPDONOR, TPDONMHZ (the LFSS map nearest the map's FREQ), TPSCALE (> 0), TPLLO / TPLHI (hybrid_tilefill.L_LO / L_HI),
-    TPSRC / TPSRCMD5 (the unfilled map's name and md5) in HDU 0 and 1; no PRODNAME (the conform stage names the archive file); the
+    TPSRC / TPSRCMD5 (the unfilled map's name and md5), TPVER / TPSROUT / TPSDEC (the fill's version, the sources taken out, the
+    declination limit of s) in HDU 0 and 1; no PRODNAME (the conform stage names the archive file); the
     Jy/beam map also carries TPJBCONV and the Jy/sr map's TPSCALE."""
     from exopipe.phase3.lib.hybrid import tilefill as TF
     from exopipe.phase3.lib.install.steps_common import md5
@@ -87,7 +88,7 @@ def fill_cards(path, **ctx):
     h1 = _h(path, 1)
     for ext in (0, 1):
         h = _h(path, ext)
-        miss = [k for k in ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPSRC', 'TPSRCMD5') if k not in h]
+        miss = [k for k in ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPSRC', 'TPSRCMD5', 'TPVER', 'TPSROUT', 'TPSDEC') if k not in h]
         if miss:
             probs.append(f'HDU {ext} lacks {miss}')
         if 'PRODNAME' in h:
@@ -102,6 +103,8 @@ def fill_cards(path, **ctx):
         want = None
     if want is None or int(h1['TPDONMHZ']) != want:
         probs.append(f'TPDONMHZ {h1["TPDONMHZ"]} is not the LFSS map nearest FREQ {h1.get("FREQ")} ({want})')
+    if h1['TPVER'] != T.FILL_VERSION or float(h1['TPSDEC']) != float(T.SCALE_DEC_MIN):
+        probs.append(f'TPVER {h1["TPVER"]!r}, TPSDEC {h1["TPSDEC"]}: not the fill {T.FILL_VERSION!r} of this code')
     if not float(h1['TPSCALE']) > 0:
         probs.append(f'TPSCALE {h1["TPSCALE"]}')
     if (int(h1['TPLLO']), int(h1['TPLHI'])) != (int(T.L_LO), int(T.L_HI)):
@@ -314,18 +317,18 @@ def pkcorr_report_pass(path, map_path=None, rounds=None, **ctx):
 # ---- conform (staged archive products) and tables -----------------------------------------------------------------------------------
 
 @content_test('mosaic_v5_product')
-def product_conformant(path, kind=None, scope=None, nstack=None, **ctx):
+def product_conformant(path, kind=None, scope=None, nstack=None, versions=None, **ctx):
     """A product conform staged: the archive push's audit (lib/archive/push.audit_mosaic: name round-trips, PBCORR and BUNIT agree
     with the name, NSTACK = N, DATE-OBS and DATE-END, finite pixels), PRODNAME = the file name (HDU 0, and HDU 1 of a HEALPix map),
     the PROVENANCE extension holds NSTACK rows, the 'Mosaic <run>' HISTORY line, TIMEFIX of the mosaic time basis; a Jy/beam map's
-    PSFMAP names a psfmap product of the same name stem (bug B14)."""
-    probs = product_problems(path, kind, nstack, _cfg().hybrid_tilefill.FILLED_MOSAIC_RUN)
+    PSFMAP names a psfmap product of the same name stem (bug B14); the tiles' versions (gen_common.VERSION_CARDS)."""
+    probs = product_problems(path, kind, nstack, _cfg().hybrid_tilefill.FILLED_MOSAIC_RUN, versions=versions)
     return not probs, len(probs), '; '.join(probs) or 'audit, PRODNAME, PROVENANCE, HISTORY, TIMEFIX agree'
 
 
-def product_problems(path, kind, nstack, archive_run, extra=None):
+def product_problems(path, kind, nstack, archive_run, extra=None, versions=None):
     """The checks of a conformed mosaic product (mosaic_v5_product; v3's mosaic_v3_product too): [problem]. archive_run names the
-    'Mosaic <run>:' HISTORY line; extra(h0) adds the generation's own header checks."""
+    'Mosaic <run>:' HISTORY line; extra(h0) adds the generation's own header checks; versions = {card: version} of the tiles."""
     from astropy.io import fits
     from exopipe.phase3.core.fitsio import has_data
     from exopipe.phase3.lib.archive.push import audit_mosaic
@@ -351,6 +354,7 @@ def product_problems(path, kind, nstack, archive_run, extra=None):
                 psf = str(h[1].header.get('PSFMAP', ''))
                 if 'psfmap' not in psf or not psf.startswith(n.split('_deep_')[0] + '_deep_'):
                     probs.append(f'PSFMAP {psf!r} is not a psfmap product of the scope')
+            probs += [f'{k} {h0.get(k)!r} != the tiles\' {v}' for k, v in (versions or {}).items() if h0.get(k) != v]
             if extra:
                 probs += extra(h0)
     except Exception as e:

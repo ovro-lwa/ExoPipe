@@ -368,6 +368,7 @@ FORMULA_DEFS = {
     ('exopipe/phase3/lib/hybrid/recon.py', 'prior_scale'): ('other', 'discs around peeled sources (separations)'),
     ('exopipe/phase3/lib/masters/pb_apply.py', 'residual_gain'): ('other', 'the zenith angle of a zenith-centered image pixel'),
     ('exopipe/phase3/lib/mosaic/content.py', 'Tile.aperture'): ('other', 'an aperture radius (separations)'),
+    ('exopipe/phase3/lib/mosaic/coadd_jysr.py', 'weight_map'): ('other', 'separations from the places without weight'),
     ('exopipe/phase3/lib/photometry/tests.py', '_sep_arcmin'): ('other', 'an angular separation'),
     ('exopipe/phase3/lib/photometry/tests.py', '_t8'): ('other', 'separations from the bright sources'),
     ('exopipe/phase3/lib/search/removal_rules.py', 'pulsar_consistency'): ('other', 'separations from a pulsar'),

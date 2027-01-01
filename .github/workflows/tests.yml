@@ -415,3 +415,9 @@ jobs:
         run: python -m pytest -q tests/test_vclean_real_v.py
       - name: the archive push of the co-adds - every file of a cell with its checksum in the set's lists, its name, version cards and LST hour, a missing, foreign or changed file, an excluded night and a run without the permission are refused, a second push changes nothing
         run: python -m pytest -q tests/test_archive_coadd.py
+      - name: the mid-time of a co-add in the Stokes V search - the middle of the LST hour on the first night, not half of the integration of all nights
+        run: python -m pytest -q tests/test_coadd_obs_time.py
+      - name: false compact sources and strong sources of the hybrids - a reconstruction is judged against its co-add and its own older image, a filled hybrid at the strong sources; units, places and elevation limits; what is not measured is not judged; another run's file, a link, a changed md5 or a record without tests are refused
+        run: python tests/test_hybrid_pairs.py
+      - name: large scales of the hybrids from the hourly images of the co-add's own nights - from files to files on a synthetic sky, the strong sources keep the co-add's flux, the flux number and its limits, an excluded or foreign night, another grid, date or frequency and a blank image are refused, blank pixels stay blank
+        run: python tests/test_hybrid_hour_scales.py

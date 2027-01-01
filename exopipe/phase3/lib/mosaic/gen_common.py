@@ -187,6 +187,29 @@ def mosaic_history(run, n):
                          f'updates in {run}/README.txt', 72, break_long_words=False)
 
 
+VERSION_CARDS = {'FLUXVER': 'flux scale of the co-adds in this mosaic', 'HRSCVER': 'numbers per LST hour in that scale',
+                 'LEAKVER': 'Stokes I taken out of Stokes V'}
+
+
+def version_cards(tiles):
+    """{card: (version, comment)} of VERSION_CARDS, one version per mosaic, read from the tiles' own files (first word of the card; a
+    card no tile has is left out). Mosaics of the installed and of the corrected co-adds have the same names but for the archive run:
+    the header says which it is. Tiles of two versions, or with and without one, raise RuntimeError naming them."""
+    from astropy.io import fits
+    heads = {t['lst']: fits.getheader(t['path'], memmap=False) for t in tiles}
+    out = {}
+    for k, comment in VERSION_CARDS.items():
+        by = {}
+        for lst, h in heads.items():
+            by.setdefault((str(h.get(k) or '').split() or [None])[0], []).append(lst)
+        if len(by) > 1:
+            raise RuntimeError(f'tiles of different versions ({k}): ' + '; '.join(f'{v}: {" ".join(sorted(n)[:4])} ({len(n)})' for v, n in
+                                                                                  sorted(by.items(), key=lambda x: str(x[0]))))
+        if by and None not in by:
+            out[k] = (next(iter(by)), comment)
+    return out
+
+
 def stamp_products(items, rows, hist, *, scope, stokes, t0, t1, itt, beam, thermnoi, psf_name):
     """Write a conform unit's products (conform_v3.stage, conform_v5.stage): items [(kind, source, subdirectory, final path, pbcorr,
     extra cards incl. PRODNAME)] in order. Each source is copied to a temporary name beside its final path; a HEALPix map gets PRODNAME

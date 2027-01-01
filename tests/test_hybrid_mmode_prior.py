@@ -19,7 +19,7 @@ from exopipe.phase1 import sky_prior as S                                       
 from exopipe.phase1.beam_response import SOURCES                                                      # noqa: E402
 from exopipe.phase3.config import CFG                                                                 # noqa: E402
 from exopipe.phase3.core import record, validate                                                      # noqa: E402
-from exopipe.phase3.lib.hybrid import master as M, recon as REC, wideband as WB                       # noqa: E402
+from exopipe.phase3.lib.hybrid import master as M, pairs as PR, recon as REC, wideband as WB                       # noqa: E402
 from exopipe.phase3.steps import hybrid as HS                                                         # noqa: E402
 
 NS, BETA = 256, -2.5
@@ -227,6 +227,8 @@ def test_a_unit_made_with_another_map_is_not_finished():
     with mock.patch.object(REC, 'SKY_MAP', 'survey'):
         assert passed(survey) == [True] and passed(new) == [False]
     members = tuple(CFG.hybrid.WIDEBAND_MEMBERS['Green'])
+    judged = dict(pairs=[], test_absent_peaks=dict(limits=PR.peak_limits(), max_of_limit=PR.MAX_EXCESS, verdict='pass'),
+                  test_source_flux=dict(limits=PR.flux_limits(), max_of_limit=PR.MAX_FLUX, verdict='pass'))
 
     def reached(*a):
         raise REC.ReconRefusal('reached')
@@ -234,9 +236,10 @@ def test_a_unit_made_with_another_map_is_not_finished():
                                         ('hybrid', 'Green', HS.hybrid_master_unit, M, 'hybrid_unit'),
                                         ('hybrid', members[1], HS.hybrid_master_unit, M, 'hybrid_unit'),
                                         ('full', 'Full', HS.hybrid_master_unit, M, 'hybrid_unit')):
-        for prior, why in ((new, 'reached'), (survey, f'reconstructions made with another sky map than mmode: {members[1]} survey (')):
+        for prior, tests, why in ((new, judged, 'reached'), (new, {}, f"reconstructions not judged by this code's limits: {members[1]} ("),
+                                  (survey, judged, f'reconstructions made with another sky map than mmode: {members[1]} survey (')):
             with tempfile.TemporaryDirectory() as out, mock.patch.object(mod, name, reached):               # no unit record of another case
-                for b, rec in [(b, dict(lsrecon=dict(prior=prior if b == members[1] else new), hybrid={})) for b in CFG.hybrid_full.MEMBERS] \
+                for b, rec in [(b, dict(lsrecon=dict(tests, prior=prior) if b == members[1] else dict(judged, prior=new), hybrid={})) for b in CFG.hybrid_full.MEMBERS] \
                         + [('Green', dict(lsrecon_wb={}))]:
                     os.makedirs(os.path.join(out, f'18h_{b}'))
                     for k, r in rec.items():

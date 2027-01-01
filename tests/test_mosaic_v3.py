@@ -391,7 +391,7 @@ def _archive(d, kind, lsts, nights=('2025-08-09', '2025-10-29'), **cards):
             out[lst] = _img(os.path.join(d, 'A', lst, 'Blue', n), nights, PBMODEL=None, PBCHROM=None, PBRESID=None, **cards)
         else:
             n = f'Blue_V_deep_Taper_Robust+0.0_vclean_shflux_pbcorr_dewarped_aligned_coadd_LST{lst}_20250809-20251029_N002.fits'
-            out[lst] = _img(os.path.join(d, 'A', lst, 'Blue', n), nights, **cards)
+            out[lst] = _img(os.path.join(d, 'A', lst, 'Blue', n), nights, **{'FLUXVER': 'fluxcorr-v3 = fluxcorr-v2 x HRSCALE', 'LEAKVER': 'iv-leakage-v5', **cards})
     return out
 
 
@@ -903,7 +903,7 @@ def _fake_content(calls, t, result='PASS', read=None):
     def run_random(maps, root, variant, band, product='Vclean', n=None, seed=None):
         calls.append(('run_random', variant, band, list(maps), product, sorted(os.listdir(os.path.join(root, '00h')))))
         return {dom: dict(map=m, variant=variant, band=band, domain=dom, product=product, test='random-identity', n_tiles=24,
-                          n_positions=200, scale=1.0, median_absdiff_over_scale=0.01, p90_absdiff_over_scale=0.05, seed=20261110,
+                          n_positions=2000, scale=1.0, median_absdiff_over_scale=0.01, p90_absdiff_over_scale=0.05, seed=20261110,
                           read=[dict(x) for x in (read or good)], result=result) for dom, m in maps.items()}
     return run, run_random
 
@@ -1085,20 +1085,20 @@ def test_content_random_report_class():
     d = _tmp('rc_')
     try:
         pv = [dict(lst=x, file=f'/x/{x}', pb=f'/p/{x}', md5='0' * 32, symlink=True) for x in LSTS]
-        r = dict(n_positions=200, median_absdiff_over_scale=0.02, p90_absdiff_over_scale=0.08, result='PASS', provenance=pv,
+        r = dict(n_positions=2000, median_absdiff_over_scale=0.02, p90_absdiff_over_scale=0.08, result='PASS', provenance=pv,
                  provenance_matches_tiles=True)
         p = os.path.join(d, 'c.json')
         for rep, ok, msg in (({'jysr': r, 'jybeam': r}, True, 'TEST 1R and TEST 2 pass'),
                              ({'jysr': r}, False, 'jybeam: missing'),
                              ({'jysr': r, 'jybeam': dict(r, p90_absdiff_over_scale=0.2)}, False, 'jybeam TEST 1R'),
-                             ({'jysr': dict(r, n_positions=149), 'jybeam': r}, False, 'jysr TEST 1R: 149 positions'),
+                             ({'jysr': dict(r, n_positions=1499), 'jybeam': r}, False, 'jysr TEST 1R: 1499 positions'),
                              ({'jysr': r, 'jybeam': dict(r, provenance=pv[1:])}, False, 'jybeam TEST 2: 23 links')):
             json.dump(rep, open(p, 'w'))
             res = validate.run('mosaic_content_random_report', p, n_tiles=24)
             assert [x['passed'] for x in res] == [ok] and msg in res[0]['detail'], (msg, res)
-        C = CFG.mosaic_content                                         # MT 150-157 and its __main__ (--n 200), the seed
+        C = CFG.mosaic_content                                         # MT 150-157, the seed; 10 x its positions (MT: 200, 150)
         assert (C.RAND_N, C.RAND_SEED, C.RAND_TRIES_PER_POSITION, C.RAND_MIN_POSITIONS, C.RAND_MED_MAX, C.RAND_P90_MAX) == (
-            200, 20261110, 50, 150, 0.05, 0.15)
+            2000, 20261110, 50, 1500, 0.05, 0.15)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -1160,6 +1160,24 @@ def test_render_vclean_names():
             h = fits.getheader(os.path.join(d, 'r', f'Blue_V_deep_Taper_R0_clean_jysr_{proj}.fits'))
             assert h['VARIANT'] == 'V_deep_Taper_R0_clean' and h['DECMIN'] == -30.0
         _raises(ValueError, BP.build, 'Taper_R0', d, '_jysr', d, bands=['Blue'], product='Q')
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_version_cards():
+    from exopipe.phase3.lib.mosaic import gen_common as GC
+    d = _tmp('ver_')
+    try:
+        def tiles(**odd):
+            cards = dict(FLUXVER='fluxcorr-v3 = fluxcorr-v2 x HRSCALE', HRSCVER='hour-numbers-v1')
+            return [dict(lst=x, path=_img(os.path.join(d, f'{x}.fits'), **{**cards, **(odd if x == '05h' else {})})) for x in LSTS]
+        assert {k: v[0] for k, v in GC.version_cards(tiles()).items()} == {'FLUXVER': 'fluxcorr-v3', 'HRSCVER': 'hour-numbers-v1'}
+        for odd in (dict(FLUXVER='fluxcorr-v2'), dict(HRSCVER='hour-numbers-v0'), dict(LEAKVER='iv-leakage-v5')):
+            try:
+                GC.version_cards(tiles(**odd))
+                assert False, odd
+            except RuntimeError as e:
+                assert '05h' in str(e) and next(iter(odd)) in str(e), e
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -1330,6 +1348,8 @@ def test_conform_and_tables_units():
             assert sorted(u.meta['thermnoi']['md5']) == sorted([PV['jysr'], PV['psf']])
             sv = {k: x['path'] for k, x in u.meta['products'].items()}
             assert len(sv) == 8 and 'pkcorr' not in sv and all('/Blue/V/' in x for x in sv.values())
+            assert u.meta['versions'] == {'FLUXVER': 'fluxcorr-v3', 'LEAKVER': 'iv-leakage-v5'}, u.meta['versions']
+            assert all(fits.getheader(x, 0)['LEAKVER'] == 'iv-leakage-v5' for x in sv.values())
             with fits.open(sv['jysr'], memmap=False) as h:
                 h0 = h[0].header
                 assert h0['STOKES'] == 'V' and h0['THERMNOI'] == float(f'{therm:.16G}') and '_vclean_' in h0['PRODNAME']
@@ -1497,6 +1517,94 @@ def test_reprojection_equals_reproject():
     finally:
         M.NSIDE = was
         M._WHERE.clear()
+
+
+def test_places_without_weight():
+    """One LST hour has no weight around a false compact source: inside the circle all four maps are those without that hour, outside
+    they are unchanged, and the other weighting, the other scopes and Stokes V keep their weight. Without a ruling nothing changes."""
+    import contextlib
+    import io
+    import tempfile
+    import healpy as hp
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from exopipe.phase3.config import CFG
+    from exopipe.phase3.lib.mosaic import coadd_jysr as M
+    from exopipe.phase3.lib.mosaic import content as CT
+    from exopipe.phase3.lib.mosaic import steps_common as SC
+    cc = CFG.mosaic_coadd
+    was_ruling, was = cc.NO_WEIGHT_RULING, {k: getattr(M, k) for k in SC.engine_globals()}
+    n, cdelt, nside, bad = 800, 0.15, 128, (80.141, 24.132)
+    hours, rng = ['00h', '04h', '23h'], np.random.default_rng(3)
+    j, i = np.mgrid[:n, :n]
+    with tempfile.TemporaryDirectory() as root:
+        for h in hours:
+            w = WCS(naxis=2)
+            w.wcs.ctype, w.wcs.crval = ['RA---SIN', 'DEC--SIN'], [15 * (int(h[:2]) + 0.5), 37.2158]
+            w.wcs.crpix, w.wcs.cdelt = [n / 2 + 0.5, n / 2 + 0.5], [-cdelt, cdelt]
+            r = np.radians(np.hypot(i - n / 2 + 0.5, j - n / 2 + 0.5) * cdelt)
+            pb = np.where(r < 1, np.sqrt(np.clip(1 - r ** 2, 0, None)) ** 1.5, 0).astype('f4')
+            hd = w.to_header()
+            hd.update(BMAJ=0.4, BMIN=0.35, BPA=0.0, BUNIT='Jy/beam', RESTFRQ=70.8e6)
+            os.makedirs(f'{root}/{h}')
+            for v, tok in (('R075', '_R075'), ('R0', '')):
+                a = rng.normal(size=(n, n)).astype('f4') / np.where(pb > .05, pb, 1)
+                if h == '23h':
+                    x, y = (int(round(float(q))) for q in w.all_world2pix(*bad, 0))
+                    assert pb[y, x] > 0.12, pb[y, x]
+                    a[y - 1:y + 2, x - 1:x + 2] = -300
+                for name, d in ((f'I_deep_Taper_{v}_pbcorr_69MHz', a), (f'PB_deep{tok}_69MHz', pb)):
+                    fits.writeto(f'{root}/{h}/{name}.fits', d, hd)
+
+        def maps(lsts, variant='Taper_R075'):
+            out = {}
+            for dom in ('jysr', 'jybeam'):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    M.coadd_jysr(lsts, variant, '69MHz', root=root, out_dir=f'{root}/out', domain=dom)
+                for f in sorted(os.listdir(f'{root}/out')):
+                    with fits.open(f'{root}/out/{f}', memmap=False) as hh:
+                        out[f] = (np.array(hh[1].data['SIGNAL']), hh[1].header.copy())
+                shutil.rmtree(f'{root}/out')
+            assert len(out) == 4
+            return out
+
+        def bind(ruling):
+            cc.NO_WEIGHT_RULING = ruling
+            for k, val in SC.engine_globals().items():
+                setattr(M, k, val)
+            M.NSIDE, M.GRID_N, M.CDELT = nside, n, cdelt
+            M._WHERE.clear()
+        try:
+            bind(None)
+            assert M.NO_WEIGHT_PLACES == [] and M.no_weight_places('23h', 'Taper_R075', '69MHz') == []
+            before, without, before_r0 = maps(hours), maps(hours[:2]), maps(hours, 'Taper_R0')
+            bind('R-TEST')
+            assert len(M.NO_WEIGHT_PLACES) == 22 and len(M.no_weight_places('23h', 'Taper_R075', '69MHz')) == 6
+            for a in (('23h', 'Taper_R0', '69MHz'), ('22h', 'Taper_R075', '69MHz'), ('23h', 'Taper_R075', '82MHz'),
+                      ('23h', 'Taper_R0', '69MHz', 'Vclean')):
+                assert M.no_weight_places(*a) == [], a
+            after, after_r0 = maps(hours), maps(hours, 'Taper_R0')
+            pix = np.array(hp.pix2vec(nside, np.arange(hp.nside2npix(nside)))).T
+            far = np.min([np.degrees(np.arccos(np.clip(pix @ hp.ang2vec(*p, lonlat=True), -1, 1)))
+                          for p in M.no_weight_places('23h', 'Taper_R075', '69MHz')], axis=0)
+            edge = 1.5 * cdelt / 0.2                      # the bilinear step from the image to the sky map, at 11 deg elevation
+            inside, outside = far < M.NO_WEIGHT_DEG - edge, far > M.NO_WEIGHT_DEG + edge
+            assert inside.sum() > 50
+            for f in before:
+                (b, hb), (a, ha), wo = before[f], after[f], without[f][0]
+                assert np.allclose(a[inside], wo[inside], rtol=1e-6, equal_nan=True) and np.array_equal(a[outside], b[outside], equal_nan=True), f
+                assert not np.allclose(a[inside], b[inside], equal_nan=True) and np.array_equal(np.isfinite(a), np.isfinite(b)), f
+                assert (ha['NOWGTN'], ha['NOWGTDEG']) == (6, 2.0) and 'NOWGTN' not in hb, f
+            for f, (b, hb) in before_r0.items():
+                assert np.array_equal(b, after_r0[f][0], equal_nan=True) and 'NOWGTN' not in after_r0[f][1]
+            t = CT.Tile(root, '23h', 'Taper_R075', '69MHz')
+            assert t.aperture(*bad, 1.0, 'jybeam')[1] == 0 < t.aperture(bad[0] - 4, bad[1] + 6, 1.0, 'jybeam')[1]
+            assert CT.Tile(root, '04h', 'Taper_R075', '69MHz').aperture(*bad, 1.0, 'jybeam')[1] > 0
+        finally:
+            cc.NO_WEIGHT_RULING = was_ruling
+            for k, val in was.items():
+                setattr(M, k, val)
+            M._WHERE.clear()
 
 
 if __name__ == '__main__':

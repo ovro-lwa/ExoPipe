@@ -356,6 +356,41 @@ class hybrid_full(_Section):
 class hybrid_tilefill(_Section):
     """Stage `tilefill` (spec 2.14; MF band_increment 211, fill_master_unit 306, rename_cleanres 374): the per-tile zero-spacing
     fill of the hybrid masters from the band fill field of the filled mosaic."""
+    FILL_VERSION = 'zs-fill-2-20261231'
+    FILL_RULING = 'R-GREGG-20270101-ZERO-SPACING-FILL-SOURCES-OUT-EACH-HOUR-ITS-OWN-AND-FAINTER-LEVEL-APPROVED'
+    #   the version of the fill (card TPVER of every filled mosaic and hybrid: the two must agree) and the ledger ID of Gregg's ruling
+    #   that approves it: while FILL_RULING is None the fill refuses. Version 1 = the fill of November 2026 (no card TPVER)
+    SOURCES_OUT = (('CasA', 350.866, 58.812), ('CygA', 299.868, 40.734), ('TauA', 83.633, 22.014), ('VirA', 187.706, 12.391),
+                   ('HerA', 252.784, 4.993))
+    SURVEY_FWHM_DEG = {35: (4.8, 4.5), 38: (4.5, 4.1), 40: (4.3, 3.9), 45: (3.8, 3.5), 50: (3.4, 3.1), 60: (2.8, 2.6), 70: (2.4, 2.2),
+                       74: (2.3, 2.1), 80: (2.1, 2.0)}
+    SOURCE_BEAMS = 1.35
+    SOURCE_MIN_DEG = 3.0
+    SOURCE_RING_DEG = 3.0
+    SOURCE_RING_MIN = 0.5
+    #   one list for mosaic and hour (name, RA, Dec [deg, J2000]): the sources taken out of the survey and of our map before the
+    #   multipoles and before the scale s. Disc = SOURCE_BEAMS survey beams (SURVEY_FWHM_DEG by survey frequency [MHz], both axes, Table 1 of Dowell
+    #   et al. 2017; the major one here), at least
+    #   SOURCE_MIN_DEG, replaced by a plane through the ring of SOURCE_RING_DEG around it; less than SOURCE_RING_MIN of the ring inside
+    #   the map refuses. The survey holds Cas A and Cyg A, our images have them subtracted: without this the fill adds their light as a
+    #   glow (FINDING-20261231-ZERO-SPACING-FILL-FALSE-GLOW-AROUND-CYG-A-AND-CAS-A)
+    SCALE_DEC_MIN = -30.0
+    #   deg; the scale s is measured from this declination north (it transits at 23 deg elevation, where an hour's own fill has full
+    #   weight). s depends on this choice (new hybrids, sky north of -30 / -20 / 0 / +20: 78 MHz 0.98 / 0.94 / 0.89 / 0.83, 50 MHz 1.02 / 1.03 /
+    #   0.97 / 0.94, 18 MHz 1.07 / 1.05 / 1.15 / 1.24), cause open: uncertainty of the level about 10%, 15% at 18 and 73-82 MHz, besides
+    #   the survey's own 20% (table exopipe_ops/hybrid_repair_20261231/fill_v2_level.csv)
+    SCALE_NSIDE = 128
+    SCALE_L = (12, 25)
+    SCALE_TOL = 5e-4
+    SCALE_PASSES = 12
+    #   HEALPix resolution at which s is measured, the multipoles (12 to 24: from where the fill ends to where the survey's beam still
+    #   leaves half of the amplitude), and the end of the iteration: relative change of s, number of passes (more refuses)
+    OWN_NSIDE = 64
+    OWN_EL_LO = 17.0
+    OWN_EL_HI = 23.0
+    OWN_FLOOR = 0.15
+    #   the own fill of one LST hour: HEALPix resolution of its field (l < 12), elevation [deg] of weight 0 and of weight 1, and the
+    #   floor of the normalization low(e) (FINDING-20261231-TILE-FILL-FROM-THE-MOSAIC-FIELD-UNDOES-PART-OF-THE-HYBRID-REPAIR)
     LFSS_MHZ = (35, 38, 40, 45, 50, 60, 70, 74, 80)
     LMAX = 256
     APOD_DEG = 3.0
@@ -365,8 +400,10 @@ class hybrid_tilefill(_Section):
     #   apodization (deg), and the blend: the survey below l 8, cosine to the map at l 12 (Gregg 2026-11-10, his July design). The
     #   LFSS maps are read from hybrid_recon.LFSS_DIR/healpix (one copy of the path). The mosaic fill stage (PR-7) reads these keys
     TILE_RT_NSIDE = 256
-    TILE_RT_MAX = 0.02
-    #   MF 192: round trip through the mosaic's tile conversion, median |back - field| / median |field| at NSIDE 256
+    TILE_RT_MAX = 1e-4
+    #   MF 192: round trip through the mosaic's tile conversion, median |back - field| / median |field| at NSIDE 256. 0.02 in November
+    #   2026; tighter since the field is interpolated for the comparison (912 filled hybrids: 2.5e-5 at most; a field shifted by 1 deg
+    #   gives 2.9e-3 at least and passed at 0.02; exopipe_ops/hybrid_repair_20261231/tilefill_sources.py)
     COMPACT_K = 30
     COMPACT_MED_MAX = 0.005
     COMPACT_MAX = 0.02
@@ -412,4 +449,6 @@ class hybrid_tilefill(_Section):
              'TPCAVEAT_TEXT': 'DONE-20261111-HYBRID-MASTERS-ZERO-SPACING-FILL-INSTALLED',
              'UNFILLED_INPUTS': 'R-GREGG-20261118-HYBRID-Q1-Q3-GO-WITH-RECOMMENDATIONS'}
     PROTECTED_KEYS = ('TPCAVEAT_UNITS', 'TPCAVEAT_TEXT', 'UNFILLED_INPUTS', 'FILLED_MOSAIC_RUN', 'UNFILLED_MOSAIC_RUNS', 'MOSAIC_FLUXVER', 'LFSS_MHZ',
-                      'LMAX', 'APOD_DEG', 'L_LO', 'L_HI')
+                      'LMAX', 'APOD_DEG', 'L_LO', 'L_HI', 'FILL_VERSION', 'FILL_RULING', 'SOURCES_OUT', 'SURVEY_FWHM_DEG', 'SOURCE_BEAMS',
+                      'SOURCE_MIN_DEG', 'SOURCE_RING_DEG', 'SOURCE_RING_MIN', 'SCALE_DEC_MIN', 'SCALE_NSIDE', 'SCALE_L', 'SCALE_TOL', 'SCALE_PASSES',
+                      'OWN_NSIDE', 'OWN_EL_LO', 'OWN_EL_HI', 'OWN_FLOOR')
