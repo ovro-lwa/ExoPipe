@@ -554,7 +554,8 @@ def test_a_later_record_with_half_a_pair_does_not_stop_a_started_hour(site):
     NP.check_inputs(NP.load_plan(site.night(), '41MHz'))
 
 
-@pytest.mark.parametrize('night, own, listed', [(DATE, True, None), ('2026-10-27', False, '2026-10-27'), (None, False, 'none')])
+@pytest.mark.parametrize('night, own, listed', [(DATE, True, None), ('2026-10-27', False, f'2026-10-27 ({DATE}: no recording)'),
+                                                (None, False, f'none ({DATE}: no recording)')])
 def test_the_cross_talk_file_of_a_subband(site, monkeypatch, tmp_path, night, own, listed):
     """The plan names the file of the nightly recording; the engine does not start with another content. Which file: test_cross_talk.py"""
     root, log = tmp_path / 'cross_talk', tmp_path / 'settings.log'
@@ -579,6 +580,9 @@ def test_the_cross_talk_file_of_a_subband(site, monkeypatch, tmp_path, night, ow
             NP.check_inputs(plan)
     else:
         assert plan['cross_talk'] == {'path': None, 'own': False, 'reason': f'{DATE}: no recording'}
+    os.remove(log)                                                               # without the log of the loads: no file, and the hour goes on
+    assert 'analog settings of the hour are not known' in site.plan(('41MHz',), run='C', cross_talk_root=str(root))['41MHz']['cross_talk']
+    assert NP.load_plan(site.night('C'), '41MHz')['cross_talk']['path'] is None
     site.plan(('41MHz',), run='B')                                               # without a folder of recordings
     assert 'cross_talk' not in NP.load_plan(site.night('B'), '41MHz')
 

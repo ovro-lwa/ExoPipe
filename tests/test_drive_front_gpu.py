@@ -420,13 +420,24 @@ def test_an_hour_waits_for_the_cross_talk_record_of_its_night(tmp_path):
     keys = {'CROSS_TALK_ROOT': str(tmp_path), 'CROSS_TALK_WITHOUT_OWN': 'none', 'CROSS_TALK_UNTIL_H': 1e6}      # the night is long past
     with Gpu('gpu_cross_talk', plan={'plan': ['done'], 'cross_talk': {SBS[1]: '2026-01-01', SBS[2]: 'none'}}, front=keys) as S:
         out = S.tick([E])
-        assert any(l.startswith(f'{E} waits: no cross-talk record of {DATE} in {tmp_path}') for l in out) and S.names() == [], out
+        assert any(l.startswith(f'{E} waits: no usable cross-talk record of its night: none in {tmp_path}/{DATE}') for l in out) and S.names() == [], out
         CFG.front.CROSS_TALK_UNTIL_H = 6.0
         S.tick()
         S.run_ready()
         call = S.calls('plan')[0]
         assert [_arg(call, a) for a in ('--cross_talk_root', '--cross_talk_without_own')] == [str(tmp_path), 'none'], call
         assert S.stage('plan')['reason'].endswith(f'cross-talk files not of this night: 2026-01-01 for {SBS[1]}, none for {SBS[2]}')
+    evening = f'20h_{DATE}'                                                      # of the next night, whose recording is still to come
+    keys['CROSS_TALK_ROOT'] = str(tmp_path / 'two')
+    (tmp_path / 'two' / DATE).mkdir(parents=True)
+    (tmp_path / 'two' / DATE / 'record.json').write_text(json.dumps({'night': DATE.replace('-', ''), 'subbands': []}))
+    with Gpu('gpu_cross_talk_behind', front=keys) as S:
+        with open(S.allow_file, 'a') as f:
+            f.write(f'20h {DATE}\n')
+        S.record(night='2026-01-04')
+        out = S.tick([E, evening])
+        assert any(l.startswith(f'{evening} waits: no usable cross-talk record of its night') for l in out), out
+        assert any(l.startswith(f'FRONT {E}') for l in out) and S.names() == [_pre('plan')], out        # it did not wait behind the other
     with Gpu('gpu_no_cross_talk') as S:
         S.tick([E])
         S.run_ready()

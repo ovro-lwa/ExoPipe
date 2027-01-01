@@ -551,7 +551,10 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
         known_bad = known_bad_flag.list_record(known_bad_flag.load_list())
         if cross_talk_root:
             night_of_hour = f'{start + datetime.timedelta(hours=4):%Y-%m-%d}'                  # as record_of_night
-            settings = cross_talk.settings_at(start.replace(tzinfo=datetime.timezone.utc).timestamp())
+            try:
+                settings, unknown = cross_talk.settings_of(*(t.replace(tzinfo=datetime.timezone.utc).timestamp() for t in (start, end))), None
+            except (OSError, RuntimeError) as e:
+                settings, unknown = None, {'path': None, 'own': False, 'reason': f'the analog settings of the hour are not known: {e}'}
     except SubbandRefusal as e:
         record['subbands'] = {sb: {'status': 'refused', 'step': e.step, 'reason': str(e)} for sb in subbands}
         _write_json(night, record)
@@ -577,12 +580,12 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
                                                   raw_channels=sorted(int(g) % lcf.RAW_CHANNELS_PER_SUBBAND for v in held.values() for g in v)),
                             'known_bad_baselines': known_bad, 'realtime_flags': sets['archived']})
             if cross_talk_root:
-                plan['cross_talk'] = cross_talk.choose(cross_talk_root, night_of_hour, sb, settings, cross_talk_without_own)
+                plan['cross_talk'] = unknown or cross_talk.choose(cross_talk_root, night_of_hour, sb, settings, cross_talk_without_own)
             _write_json(os.path.join(where, f'{sb}.json'), plan)
             record['subbands'][sb] = {'status': 'planned', 'plan': f'{sb}.json', 'sets': sets['count'],
                                       'sha256': _file_sha256(os.path.join(where, f'{sb}.json'))}
             if not plan.get('cross_talk', {'own': True})['own']:                          # shown with the hour (front.py)
-                record['subbands'][sb]['cross_talk'] = plan['cross_talk'].get('night') or 'none'
+                record['subbands'][sb]['cross_talk'] = f"{plan['cross_talk'].get('night') or 'none'} ({plan['cross_talk']['reason'][:200]})"
         except SubbandRefusal as e:
             record['subbands'][sb] = {'status': 'gap' if isinstance(e, NoSolutions) else 'refused', 'step': e.step, 'reason': str(e)}
     _write_json(night, record)

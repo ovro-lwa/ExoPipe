@@ -121,6 +121,7 @@ import types
 
 KINDS = ('plan', 'phase1', 'wideband', 'phase2', 'copyout')
 NO_RECORD = 'no calibration record of its night that counts for it'
+NO_CROSS_TALK = 'no usable cross-talk record of its night'
 OFF = 'front.ENABLED is False'                        # a new hour (source 'raw') that has not started waits while it is
 ROUTES = ('cpu', 'gpu')
 ENDED = ('done', 'refused')
@@ -440,8 +441,9 @@ def cross_talk_wait(lst, date):
     from exopipe.phase1 import cross_talk
     from exopipe.phase3.core import calibrations
     fr = _cfg().front
-    return cross_talk.waits(fr.CROSS_TALK_ROOT, calibrations.night_of(ex.lst_hour_starts(lst, date)[0]), fr.CROSS_TALK_UNTIL_H) \
+    why = cross_talk.waits(fr.CROSS_TALK_ROOT, calibrations.night_of(ex.lst_hour_starts(lst, date)[0]), fr.CROSS_TALK_UNTIL_H) \
         if fr.CROSS_TALK_ROOT else None
+    return why and f'{NO_CROSS_TALK}: {why}'
 
 
 def cpu_refusal(lst, date):
