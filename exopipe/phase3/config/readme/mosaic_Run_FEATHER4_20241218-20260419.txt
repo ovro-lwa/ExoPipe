@@ -9,15 +9,17 @@ LIMITS
 - No large scales: these maps are for compact sources. For the diffuse sky use Run_HYBRID2_20241218-20260419.
 - Everything listed under LIMITS in the README of Coadd/Run_20261229_000000 holds here too (flux scale at 27 to 46 MHz, positions
   of 18 subbands, leftover Stokes V leakage of up to 0.47% of Stokes I and up to 2.5% at single sources).
-- Ten false compact points of the tapered co-adds (each from the CLEAN of a single night) lie where the primary beam is above 10%,
-  so they are in these maps with up to 0.6% of the weight. RA, Dec [degrees]: Robust -0.75: 41 MHz 301.31 +41.40; 59 MHz 248.81
-  +8.01; 64 MHz 81.81 +23.13, 81.76 +24.94, 81.17 +26.87; 69 MHz, Blue and Full 80.14 +24.13; 73 MHz 82.19 +22.94. Robust 0:
-  69 MHz 350.23 +60.09. Measured in these maps, in the same order [Jy/beam]: @FALSE_POINTS@. They are not
-  sources. Weaker false structure reaches up to 2 degrees from them.
+- Nine tapered co-adds hold 22 false compact points beside Taurus A, Cassiopeia A, Cygnus A and Hercules A, each from the CLEAN of
+  single nights low in the sky. That LST hour has no weight within 2 degrees of each of them (cards NOWGTN = number of places,
+  NOWGTDEG), so they are not in these maps; the other hours that see the place fill it. Hours and scopes: Robust -0.75: 02h 41 and
+  59 MHz, 11h 59 MHz, 23h 64, 69 and 73 MHz, Blue and Full; Robust 0: 08h 69 MHz. The places: false_points_v1_20261231.csv in the
+  tables of the co-add run. Three weaker ones at 23h 69 MHz stay, at most 0.01 Jy/beam here.
 - FOR A FLUX, SUM the map within 2 beam widths of the source, minus the median of the ring from 3 to 4.5 beam widths (beam width =
   square root of the solid angle in psfmap / 1.133). Mean of five calibrators (3C 48, 196, 286, 295, 380) over their Scaife & Heald
   (2012) models: 0.96 to 1.05 at 36, 46 and 55 MHz; 0.97 and 0.96 (Robust -0.75), 0.94 and 0.94 (Robust 0) at 78 and 82 MHz, each
-  +-0.02 from the scatter of the five.
+  +-0.02 from the scatter of the five. At 18, 23 and 27 MHz, where those models do not reach: 1.10 +-0.05, 1.02 +-0.02 and 0.98
+  +-0.02 (Robust 0) of the 26 MHz fluxes of 37 to 59 isolated sources (Viner & Erickson 1975), moved to the band with each
+  source's own spectrum; 0.93 +-0.05 at 18 MHz when extrapolated from 38 and 74 MHz instead.
 - A flux from the PEAK, peak [Jy/sr] x psfmap / PKCORR, READS LOW: PKCORR was measured with sources as sharp as the restoring beam,
   and real ones are blurred in the co-adds. The same calibrators: on average 0.86 to 0.90 of the models at Robust -0.75 and 0.89 to
   0.94 at Robust 0, but 0.76 to 1.03 one by one. 3C 286 (LST 13h) is the lowest, 0.76 to 0.83; its sum gives 0.95 to 1.10.

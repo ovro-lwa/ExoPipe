@@ -10,13 +10,22 @@ LIMITS
 - Structures of 3 to 15 degrees differ from the LWA1 survey by @ERR@ of the mean sky (rms, more than 10 degrees from the Galactic
   plane). The sky's own structure of that size is only 0.08 to 0.09 of the mean there: do not use these maps for faint diffuse
   structure of 3 to 15 degrees. Part of the difference is the survey's own error. RA hour 19 is the worst.
-- Ten false compact points of the tapered co-adds (each from the CLEAN of a single night) lie where the primary beam is above 10%,
-  so they are in these maps with up to 0.6% of the weight. RA, Dec [degrees]: Robust -0.75: 41 MHz 301.31 +41.40; 59 MHz 248.81
-  +8.01; 64 MHz 81.81 +23.13, 81.76 +24.94, 81.17 +26.87; 69 MHz, Blue and Full 80.14 +24.13; 73 MHz 82.19 +22.94. Robust 0:
-  69 MHz 350.23 +60.09. Measured in these maps, in the same order [Jy/beam]: @FALSE_POINTS@. They are not
-  sources. Weaker false structure reaches up to 2 degrees from them.
+- Nine hybrids hold 22 false compact points beside Taurus A, Cassiopeia A, Cygnus A and Hercules A, each from the CLEAN of
+  single nights low in the sky. That LST hour has no weight within 2 degrees of each of them (cards NOWGTN = number of places,
+  NOWGTDEG), so they are not in these maps; the other hours that see the place fill it. Hours and scopes: Robust -0.75: 02h 41 and
+  59 MHz, 11h 59 MHz, 23h 64, 69 and 73 MHz, Blue and Full; Robust 0: 08h 69 MHz. The places: false_points_v1_20261231.csv in the
+  tables of the co-add run. Three weaker ones at 23h 69 MHz stay, at most 0.01 Jy/beam here.
 - The largest scales (multipoles below 8, none left at 12: structures larger than about 15 to 22 degrees) are the LWA1 survey's,
-  put in here, not a measurement of the OVRO-LWA.
+  put in here, not a measurement of the OVRO-LWA. They come from its nearest map (35, 38, 40, 45, 50, 60, 70, 74 or 80 MHz), times
+  one number per scope: @SCALE@.
+  That number is measured at 7 to 15 degrees and is uncertain by about 10%, by 15% at 18 and 73 to 82 MHz: it falls toward the
+  north (78 MHz: 0.98 for the sky north of declination -30, 0.83 north of +20), cause open. The survey's own scale: 20%.
+- Level: at 7 to 15 degrees the subband maps are 0.98 to 1.11 times the LWA1 sky at the same frequency at 27 to 82 MHz. Below 35 MHz
+  there is no LWA1 map: at 18 and 23 MHz the largest scales have the shape of the 35 MHz map, and the level is 0.74 and 0.84 of the
+  LWA sky model, although the fluxes of compact sources agree with measured ones there (README of Run_FEATHER4). Cause open.
+- Cassiopeia A and Cygnus A are subtracted from the images and are not put back. They, Taurus A, Virgo A and Hercules A are taken
+  out of the survey and of the map before the fill, so that it adds no glow around them (Run_HYBRID has one: at 50 and 78 MHz the
+  sky 4 to 12 degrees from Cassiopeia A and Cygnus A is too bright there by about a quarter of the mean sky).
 - In the repaired LST hours structures larger than about 12 degrees follow the m-mode map that the hourly images start from.
 - DO NOT MEASURE BRIGHTNESSES OR FLUXES IN THE FULL MAPS; use the subband maps. A wideband co-add adds subband images that keep
   their own beams, and Jy/sr is computed with the one beam of its header (52 MHz for Full), so the wide beams of the low bands count
@@ -37,6 +46,8 @@ FILES of a scope, <scope>/I/
 HOW THEY WERE MADE
 Each pixel is the mean of the beam-corrected hybrids that see it, with weights (primary beam)^2 / noise^2, faded out between 15%
 and 10% of the primary beam. Then the multipoles below 8 (a cosine to 0 at 12) are replaced by the LWA1 survey's, its scale
-matched to the map at multipoles 10 to 30. Code: ovro-lwa/ExoPipe, branch v2, `exopipe3 mosaic --generation v5`.
+matched to the map at multipoles 12 to 24 and declinations above -30 degrees, with the survey's own beam allowed for (card TPVER =
+zs-fill-2-20261231; Run_HYBRID has the first version, without that card). Code: ovro-lwa/ExoPipe, branch v2,
+`exopipe3 mosaic --generation v5`.
 This folder is their lasting place. They were made in the working folder /lustre/gh/main/mosaics_hour_numbers_20261231, which will
 be deleted.

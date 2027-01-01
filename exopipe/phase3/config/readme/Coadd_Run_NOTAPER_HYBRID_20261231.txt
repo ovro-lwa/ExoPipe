@@ -16,7 +16,9 @@ LIMITS
 - In the repaired cells structures larger than about 12 degrees follow the m-mode map that the hourly images start from. They are
   no independent measurement.
 - The largest scales of every hybrid (multipoles below 8, none left at 12: structures larger than about 15 to 22 degrees) are the
-  LWA1 survey's, put in through the mosaic (zero-spacing fill), not a measurement of the OVRO-LWA.
+  LWA1 survey's (zero-spacing fill), not a measurement of the OVRO-LWA. Each hybrid has its own fill, made from its own image; only
+  the survey's scale is that of the mosaic of its band. Full weight above 23 degrees elevation, none below 17.
+- The fill takes out much of the error of the cells that are not repaired: @FILLED@.
 - In the repaired cells the new large scales leave up to 0.78 Jy/beam at the place of a source above 20 Jy/beam.
 - Untapered reconstructions: use them for large scales, not for faint compact sources. Compact peaks that the co-add does not have
   are tested; the largest left is 1.19 units (limit 1.5 units; 6 of 720 images are above 1.0). The older run had false peaks of up
@@ -32,7 +34,7 @@ LIMITS
 
 FILES of a cell, <LST>/<scope>/
 - ..._I_deep_Taper_..._lsrecon_lsfill_...fits: the hybrid, as made (Jy/beam, the beam of the tapered co-add), and divided by the
-  primary beam (_pbcorr_ in the name), with the zero-spacing fill of its mosaic (cards TPFILL, TPMOSAIC).
+  primary beam (_pbcorr_ in the name), with its zero-spacing fill (cards TPFILL, TPMOSAIC, TPVER).
 - ..._lsrecon_cleanres_...fits: its CLEAN residual, without the fill.
 - ..._I_deep_NoTaper_..._lsrecon_...fits: the reconstruction, as made and divided by the primary beam.
 - PB_deep_*: primary beam of the weighting; PBdiffuse_deep_*: the beam for the added large scales.
