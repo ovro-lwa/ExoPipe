@@ -497,6 +497,38 @@ def test_a_band_hour_with_the_wrong_shortest_baseline_is_refused(bench, monkeypa
     assert bench.gate() == REFUSED and 'shorter than the setting for' in bench.archive('REFUSED.json')['reason']
 
 
+@pytest.mark.parametrize('case', ['left out', 'imaged', 'other flags'])
+def test_the_samples_on_the_closest_antennas_are_counted_in_the_kept_hour(bench, monkeypatch, case):
+    """The engine counts every baseline, the imager all but the one of 5 m, the kept hour has them all and says which are not in the images.
+    Images made of every baseline are refused, whatever their cards say; a kept hour with other flags is one problem, not two."""
+    monkeypatch.setattr(ES, 'MIN_BASELINE_M', {SB: 7})
+    for path in glob.glob(f'{glob.escape(bench.source)}/**', recursive=True):
+        if '-image' in os.path.basename(path):
+            card(path, 7)
+    assert bench.run() == 0
+    every = [100 + i + c for i in range(N) for c in range(42)]                     # the stand-in's counts
+    with open(bench.there(f'QA/{SB}-summary.json')) as f:
+        assert json.load(f)['products']['I-Deep-Taper-Robust-0'][0]['npts'] == sum(every) - len(every)
+    if case == 'imaged':
+        summary(bench, lambda d: d['products']['I-Deep-Taper-Robust-0'][0].update(npts=sum(every)))
+        assert bench.gate() == REFUSED
+        reason = bench.archive('REFUSED.json')['reason']
+        assert reason.startswith('1 problems: channels: ') and f'{sum(every) - len(every)} unflagged visibilities in the sets of the hour' in reason
+        return
+    if case == 'other flags':
+        in_ms(bench, one((0, 7, 0), True), column='FLAG', row=5 * ROWS + 1)
+        assert bench.gate() == REFUSED
+        r = bench.archive('REFUSED.json')
+        assert r['reason'].startswith('1 problems: the kept hour: ') and r['kind'] == 'error', r['reason']
+        return
+    assert bench.gate('--dry_run') == 0 and bench.gate() == 0, bench.archive('REFUSED.json')
+    kept = bench.archive('COMPLETED.json')['kept_hour']
+    assert kept['not_imaged'] == {'baselines_shorter_than_m': 7, 'unflagged_visibilities': len(every)}
+    with open(os.path.join(bench.images, LST, DATE, RUN, SB, kept['ms'])[:-3] + '.json') as f:
+        record = json.load(f)
+    assert record['not_imaged'] == kept['not_imaged'] and len(record['sets']) == N
+
+
 @pytest.mark.parametrize('name, products', [('NoTaper-Robust-0.75-model', EG.UNTAPERED), ('Diffuse-Robust-0-image', ['I-Deep-Diffuse-Robust-0'])])
 def test_the_card_of_a_diverged_clean_of_the_recipe_refuses_its_product(bench, name, products):
     fits.setval(bench.there(f'I/deep/*{name}*'), 'CLDIVERG', value=True)
@@ -622,8 +654,8 @@ def test_every_image_says_which_frequencies_its_data_cover(bench):
         for i, s in enumerate(bench.stamps):
             lines[s]['unflagged'] = [i + 1 if i <= c <= 30 else 0 for c in range(48)]
     lines = counts(bench, change)
-    left = [s for s in bench.stamps if s != bench.stamps[3]]
-    n = {s: sum(r['unflagged']) if s in left else 0 for s, r in lines.items()}
+    left, short = [s for s in bench.stamps if s != bench.stamps[3]], SB in ES.MIN_BASELINE_M       # one visibility per channel is on a baseline of 5 m
+    n = {s: sum(k - short for k in r['unflagged'] if k) if s in left else 0 for s, r in lines.items()}
 
     def record(d):
         d['rejected'] = [3]
@@ -640,7 +672,7 @@ def test_every_image_says_which_frequencies_its_data_cover(bench):
         kind, stamp = os.path.basename(os.path.dirname(path)), re.search(r'\d{8}_\d{6}', os.path.basename(path))[0]
         i = bench.stamps.index(stamp)
         sets = [stamp] if kind.startswith('snapshots') else [s for s in bench.stamps[i:i + 2] if s in left] if kind == '10min' else left
-        data = [(f, k) for s in sets for f, k in zip(lines[s]['freqs_hz'], lines[s]['unflagged']) if k]
+        data = [(f, k) for s in sets for f, k in zip(lines[s]['freqs_hz'], [max(k - short, 0) for k in lines[s]['unflagged']]) if k]
         used = {f for f, _ in data}
         with fits.open(path, memmap=False, disable_image_compression=True) as h:
             header = h[-1 if path.endswith('.fz') else 0].header

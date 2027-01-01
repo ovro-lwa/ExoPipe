@@ -4,7 +4,8 @@ Every image at 46-82 MHz, tapered or not, Stokes I and V, leaves out the baselin
 well done on identifying this!"; 2027-01-01: "of course it applies to *all* images."); at 13-41 MHz every baseline stays. The imager
 writes the limit in meters on the image (BLMIN) and the number of baselines left out (BLMINN). In the untapered images the limit
 changes the brightness of the large scales (at 46 MHz by 19 percent on the same data); a tapered image, in which these baselines have
-about 1 percent of their weight, changes by less than its noise and may be compared with an older one without the card. So
+about 1 percent of their weight, changes by much less than its noise, so that a night with the limit may be subtracted from, or compared
+with, an installed co-add without the card. The nights of one co-add need the same limit in every kind of image. So
 
 - a band stack says which of its members have it: BLMIN when all have the same limit, else BLMINSB, e.g. '7 m: 46 50 55 59' for
   Green, the members without a limit not named;

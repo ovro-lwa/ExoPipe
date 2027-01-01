@@ -3,11 +3,12 @@ writes it into every plan file, and by the engine step. Design: STEP5B_GPU_PHASE
 2026-12-27. The commits stay None until Gregg signs the peel and the imaging off; no plan for the real engine is written before.
 """
 # The engine's pinned versions: full git commits of the gsi and TTCalX repositories.
-# TTCalX: the imager that Gregg signed off (aeca537, 2026-12-29; its corrected large-scale step afb6866 and the option that leaves
-# out the closest antenna pairs, 2026-12-30). Its options for weights by count and for exactly repeatable gridding stay off.
+# TTCalX: the imager that Gregg signed off (aeca537, 2026-12-29; its corrected large-scale step afb6866, 2026-12-30), with the limit
+# on the shortest baseline in every image (MIN_BASELINE_M; 2026-12-30 and 2027-01-01). Its options for weights by count and for exactly
+# repeatable gridding stay off.
 # The commit also carries peel code that he has not signed off: the final one is a merge with the signed-off peel and calibration.
 GSI_COMMIT = None
-TTCALX_COMMIT = '593db367c158b27d21fd9944f578f478d319ac5b'
+TTCALX_COMMIT = '51f7f5c0111c41713e492ed4e1f14fd2af6819c0'
 
 # The instant a measurement set's visibilities are taken to belong to, 'start' or 'middle' of each integration: one switch for
 # all programs, made at the signed-off versions (Gregg 2026-12-26). A calibration table made with the other one is refused.
