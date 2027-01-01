@@ -77,7 +77,8 @@ def _h(path, ext):
 @content_test('mosaic_filled_map')
 def fill_cards(path, **ctx):
     """TPFILL, TPDONOR, TPDONMHZ (the LFSS map nearest the map's FREQ), TPSCALE (> 0), TPLLO / TPLHI (hybrid_tilefill.L_LO / L_HI),
-    TPSRC / TPSRCMD5 (the unfilled map's name and md5) in HDU 0 and 1; no PRODNAME (the conform stage names the archive file); the
+    TPSRC / TPSRCMD5 (the unfilled map's name and md5), TPVER / TPSROUT / TPSDEC (the fill's version, the sources taken out, the
+    declination limit of s) in HDU 0 and 1; no PRODNAME (the conform stage names the archive file); the
     Jy/beam map also carries TPJBCONV and the Jy/sr map's TPSCALE."""
     from exopipe.phase3.lib.hybrid import tilefill as TF
     from exopipe.phase3.lib.install.steps_common import md5
@@ -87,7 +88,7 @@ def fill_cards(path, **ctx):
     h1 = _h(path, 1)
     for ext in (0, 1):
         h = _h(path, ext)
-        miss = [k for k in ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPSRC', 'TPSRCMD5') if k not in h]
+        miss = [k for k in ('TPFILL', 'TPDONOR', 'TPDONMHZ', 'TPSCALE', 'TPLLO', 'TPLHI', 'TPSRC', 'TPSRCMD5', 'TPVER', 'TPSROUT', 'TPSDEC') if k not in h]
         if miss:
             probs.append(f'HDU {ext} lacks {miss}')
         if 'PRODNAME' in h:
@@ -102,6 +103,8 @@ def fill_cards(path, **ctx):
         want = None
     if want is None or int(h1['TPDONMHZ']) != want:
         probs.append(f'TPDONMHZ {h1["TPDONMHZ"]} is not the LFSS map nearest FREQ {h1.get("FREQ")} ({want})')
+    if h1['TPVER'] != T.FILL_VERSION or float(h1['TPSDEC']) != float(T.SCALE_DEC_MIN):
+        probs.append(f'TPVER {h1["TPVER"]!r}, TPSDEC {h1["TPSDEC"]}: not the fill {T.FILL_VERSION!r} of this code')
     if not float(h1['TPSCALE']) > 0:
         probs.append(f'TPSCALE {h1["TPSCALE"]}')
     if (int(h1['TPLLO']), int(h1['TPLHI'])) != (int(T.L_LO), int(T.L_HI)):
