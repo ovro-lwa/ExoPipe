@@ -674,6 +674,40 @@ def test_an_untapered_image_that_the_recipe_refused_leaves_only_its_product_out(
         assert (status, why, out['bands_not_formed'], sorted(out['products_not_formed'])) == ('done', None, [], sorted(lost)), (status, why, out)
 
 
+@pytest.mark.parametrize('case', ['all', 'one member', 'another member', 'outside', 'no image'])
+def test_two_images_in_one_slot_do_not_fail_the_hour(tmp_path, case):
+    """LST 01h of 2027-01-01 had 311 of its 359 sets: six intervals of 8.7 minutes, two of them in slot 3 in every subband. The front
+    end gave the hour up. Now: done, with the products named; any other reason for a 10-minute product not formed is still an error"""
+    run_dir = _p1_grid_run(tmp_path)
+    made = 'I 10min Taper Robust-0'
+    why = {'outside': 'outside every window: mid-time 2027-01-01T02:10:00Z is in no window'}.get(
+        case, 'slot collision: mid-time 2027-01-01T02:31:53Z; 2 images of 23MHz in slot 3; none of them is admitted')
+    members = ['23MHz'] if case != 'all' else ['18MHz', '23MHz', '27MHz', '32MHz', '36MHz']
+    rows = [('Red', os.path.join(run_dir, sb, 'I/10min', f'{sb}-I-Taper-10min-20270101_02{t}-image.fits'),
+             f'{made}: in no 10-minute slot, not stacked: {why}') for sb in members for t in ('3153', '4035')]
+    gap = {'one member': '23MHz', 'another member': '23MHz 27MHz'}.get(case)
+    if gap:
+        rows.append(('Red', f'{made} t0003', f'no interval t0003 (2027-01-01T02:36:00Z) image from member(s) {gap}'))
+    if case == 'no image':
+        rows = [('Red', made, 'no image from member(s) 23MHz')]
+    for name in ('refused_subbands.csv', 'missing_subbands.csv'):
+        _touch(os.path.join(run_dir, 'QA', name), 2000, 'subband,reason,bands_not_formed\n')
+    EX.write_wideband_not_formed(os.path.join(run_dir, 'QA', 'wideband_not_formed.csv'), rows)
+    from exopipe.phase3.core import front
+    for name in front.WIDEBAND_RECORDS:
+        p = os.path.join(run_dir, 'QA', name)
+        if not os.path.exists(p):
+            _touch(p, 2000, 'band,product,reason\n')
+        os.utime(p, (T0 + 2000, T0 + 2000))
+    status, reason, out = _front_wideband_check(run_dir)
+    if case in ('all', 'one member'):
+        assert (status, reason, out['bands_not_formed']) == ('done', None, []), (status, reason, out)
+        assert out['products_not_formed'][0].startswith(f'Red {made}: two images in one 10-minute slot'), out
+        assert len(out['products_not_formed']) == (2 if gap else 1), out
+    else:
+        assert status == 'error' and "names ['Red'] not formed" in reason, (status, reason)
+
+
 def test_images_on_different_grids_are_never_stacked(tmp_path, monkeypatch):
     """36 MHz on the grid of 41 MHz: no Red product is formed from the other four under a header naming all five; each is
     recorded, and the front end calls the step an error, since no member of Red was refused"""
