@@ -75,7 +75,7 @@ XY_CURVE_TABLES = False
 XY_CURVES = {  # usable curves: name, sha256 of its files. The calibration uses each file for its own nights only
     'array-frame-6': ('42cc82ce4776889b1cf10a35d5c85d538910516b1e788cd4b6ff50c75042047e',     # from 2026-11-28 on
                       'c8e7ff8e760e4cfd7036a8c29c521896af706f9bd215779276d46f956b276f2d')}    # 2023-11-21 to 2026-11-18
-XY_CURVE_FILE = None             # the file, for the program that makes the pairs; needed when the switch is on
+XY_CURVE_FILE = 'xy_leakage_curve_array-frame-6.npz'      # the file, in front.CAL_ROOT, for the program that makes the pairs
 FIXED_XY = 'fixed'               # XYCURVE of images made with the fixed X-Y table; an image without the card counts as this, too
 
 # The Sun limits of a set's start (production's Phase 1: ORCA orca/utils/sun_cut.py) are in exopipe/common/sun_limits.py, for

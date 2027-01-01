@@ -556,9 +556,9 @@ def plan_hour(lst, date, run_label, subbands, cal_record, xy_table, out, engine=
         cal = calibration_record(cal_record, start, end, newest=False)
         shared = {'engine': engine_record(engine), 'stokes_v_without': turned_antennas(cal)}
         raw_folders(start, end, subbands)
-        with reading_raw_data():
-            bad = antenna_check.hour_antennas(start, end, f'{lst} {date}', logger, scratch=work_root)
         turned = shared['stokes_v_without']['correlator_numbers']
+        with reading_raw_data():
+            bad = antenna_check.hour_antennas(start, end, f'{lst} {date}', logger, scratch=work_root, turned=turned)
         shared['antennas'] = dict(bad, turned=turned, bad_correlator_numbers=sorted({*bad['bad_correlator_numbers'], *turned}))
         bp, choice = open_recorded_table(cal, engine), xy_choice(cal, use_pair)
         xy = open_xy_tables(choice, xy_table)

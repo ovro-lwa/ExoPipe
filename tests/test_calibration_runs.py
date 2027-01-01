@@ -153,9 +153,9 @@ class Cal(Gpu):
         self.write('outcomes', '["done"]')
         self.write('settings.log', '')
         self.write('job.py', FAKE_JOB)
-        self.write('curve.npz', 'a curve')
+        self.write('root/curve.npz', 'a curve')
         self.write('root/xy_antenna_pattern.npz', 'a pattern')
-        monkeypatch.setattr(ES, 'XY_CURVE_FILE', os.path.join(self.here, 'curve.npz'))
+        monkeypatch.setattr(ES, 'XY_CURVE_FILE', 'curve.npz')
         monkeypatch.setattr(ES, 'XY_CURVES', {'old': ('0' * 64,), 'of the test': (hashlib.sha256(b'a curve').hexdigest(),)})
         fr = {'CAL_ROOT': self.root if on else '', 'CAL_CODE': self.code, 'CAL_PROGRAM': (job,),
               'RESOURCES': {k: ONE for k in KINDS}}
@@ -783,10 +783,7 @@ def test_the_records_name_the_pair_of_the_curve_when_it_is_used(cal, monkeypatch
         monkeypatch.setattr(ES, 'XY_CURVE_TABLES', False)
         assert S.cals.xy_curve() == []
         monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
-        assert S.cals.xy_curve() == ['--xy-curve', S.here + '/curve.npz']
-        monkeypatch.setattr(ES, 'XY_CURVE_FILE', None)
-        with pytest.raises(ValueError, match='without an XY_CURVE_FILE'):
-            S.cals.xy_curve()
+        assert S.cals.xy_curve() == ['--xy-curve', S.root + '/curve.npz']
 
 
 @pytest.mark.parametrize('fault, said', [
@@ -796,9 +793,9 @@ def test_without_the_files_of_the_pair_nothing_is_chosen_and_the_hour_waits(cal,
     monkeypatch.setattr(ES, 'XY_CURVE_TABLES', True)
     with cal('cal_nofile') as S:
         if fault == 'another curve':
-            S.write('curve.npz', 'x')
+            S.write('root/curve.npz', 'x')
         else:
-            os.remove(S.here + {'no curve': '/curve.npz', 'no pattern': '/root/xy_antenna_pattern.npz'}[fault])
+            os.remove(S.here + {'no curve': '/root/curve.npz', 'no pattern': '/root/xy_antenna_pattern.npz'}[fault])
         S.at('2026-01-03T05:00:00Z')
         S.health = ('2026-01-03T02:30:00Z', [3, 41])
         out = S.tick([E])

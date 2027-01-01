@@ -15,6 +15,8 @@
 7. The reader: a tar and a directory, nothing left in the scratch folder, also after a failure.
 """
 import datetime
+import errno
+import json
 import logging
 import os
 import sys
@@ -35,7 +37,7 @@ for name, attrs in (('casacore', ()), ('casacore.tables', ('table',)), ('casatas
         for a in attrs:
             setattr(sys.modules[name], a, None)
 
-from exopipe.common.exclusions import SubbandRefusal      # noqa: E402
+from exopipe.common.exclusions import RawUnreadable, SubbandRefusal      # noqa: E402
 from exopipe.phase1 import antenna_check as AC            # noqa: E402
 from exopipe.phase2 import pipeline_utils as PU           # noqa: E402
 
@@ -140,11 +142,14 @@ def test_the_sets_read():
     assert AC.choose_sets({'46MHz': ['a', 'b']}) == ['a', 'b'] and AC.choose_sets({}) == []
 
 
+PLACE = np.column_stack([np.r_[np.arange(40.0), 700.0 + 40 * np.arange(21)], np.zeros((61, 2))])            # antennas 40 to 60: far out
+
+
 def levels_of(*antennas, pair=3.0, n=60, without=()):
     power, lost = np.ones((n, 2)), np.zeros((n, 2))
     power[list(antennas), 0] = 0
     lost[list(without), 1] = 0.6
-    return {'power': power, 'cross': np.ones((n, 2)), 'lost': lost, 'pair': pair}
+    return {'power': power, 'cross': np.ones((n, 2)), 'lost': lost, 'pair': pair, 'place': PLACE[:n]}
 
 
 @pytest.fixture
@@ -291,9 +296,71 @@ def test_an_hour_with_one_set_in_each_subband(store, sets, monkeypatch):
     assert got['bad_correlator_numbers'] == [4, 8, 50] and len(got['own_check']['sets']) == 6 and len(asked) == 15
 
 
+def hour_of(monkeypatch, store, sets, n=6):
+    """An hour with n sets in each subband, all with antenna 4 bad; runs the check"""
+    start = datetime.datetime(2026, 12, 29, 3)
+    monkeypatch.setattr(PU, 'find_archive_files_for_subband', lambda a, b, sb, logger, input_dir=None: [f'/r/20261229_03{i:02d}00_{sb}.ms' for i in range(n)])
+    sets.update({f'/r/20261229_03{i:02d}00_{sb}.ms': levels_of(4) for sb in AC.SUBBANDS for i in range(n)})
+    store[61402.125] = [8]
+    return lambda: AC.hour_antennas(start, start + datetime.timedelta(hours=1), '10h 2026-12-29', LOG)
+
+
+def test_the_begin_and_the_end_of_an_hour(store, sets, monkeypatch):
+    """one bad set is not enough in the middle of the hour, but it is at its begin or its end"""
+    run = hour_of(monkeypatch, store, sets)
+    at = lambda i, sb=32: f'/r/20261229_03{i:02d}00_{sb}MHz.ms'                 # noqa: E731
+    sets[at(0)], sets[at(4)], sets[at(5)] = levels_of(4, 11), levels_of(4, 12), levels_of(4, 13, without=[14])
+    got = run()
+    assert got['bad_correlator_numbers'] == [4, 8, 11, 13] and got['own_check']['bad_correlator_numbers'] == [4]
+    assert got['ends_check'] == {'bad_correlator_numbers': [4, 11, 13], 'sets': [{'set': '20261229_030000_32MHz.ms', 'bad': 2, 'vote': True},
+                                                                                 {'set': '20261229_030500_32MHz.ms', 'bad': 2, 'vote': True}]}
+    json.dumps(got)
+    # a set that cannot be used: the same time in the next subband, then the time beside it
+    sets[at(5)], sets[at(5, 55)] = OSError('short read'), levels_of(4, without=range(30, 60))
+    sets[at(5, 73)] = levels_of(4, 15)
+    assert run()['ends_check']['sets'][1]['set'] == '20261229_030500_73MHz.ms' and 15 in run()['bad_correlator_numbers']
+    sets[at(5, 73)] = OSError('short read')
+    assert run()['ends_check']['sets'][1]['set'] == '20261229_030400_32MHz.ms' and 12 in run()['bad_correlator_numbers']
+    # most antennas bad, or the array sees nothing: no vote
+    for lev in (levels_of(*range(31)), levels_of(4, 16, pair=1.3)):
+        sets[at(0)] = lev
+        got = run()
+        assert got['bad_correlator_numbers'] == [4, 8, 12] and got['ends_check']['sets'][0]['vote'] is False
+
+
+def test_no_usable_set_at_an_end_refuses(store, sets, monkeypatch):
+    run = hour_of(monkeypatch, store, sets, 12)
+    late = [f'/r/20261229_03{i:02d}00_{sb}.ms' for sb in ('32MHz', '55MHz', '73MHz') for i in (9, 10, 11)]
+    sets.update({p: ValueError('broken') for p in late})
+    with pytest.raises(SubbandRefusal, match="cannot be checked at the hour's end"):
+        run()
+    sets[late[4]] = OSError(errno.ESHUTDOWN, 'no answer')                       # the file system, not the hour: it is tried again
+    with pytest.raises(RawUnreadable, match='cannot be read'):
+        run()
+
+
+def test_an_hour_without_its_long_baselines_is_refused(store, sets, monkeypatch):
+    """20 of the 60 antennas are far out. Longer than 500 m: their baselines to the 40 inner ones, and some of their own"""
+    far = lambda bad: AC.long_baselines(PLACE[:60], bad)                        # noqa: E731
+    i, j = np.triu_indices(60, 1)
+    long = np.abs(PLACE[i, 0] - PLACE[j, 0]) > 500
+    assert far([]) == 1 and abs(far([59]) - (long & (j != 59)).sum() / long.sum()) < 1e-12 and far(range(40, 60)) == 0
+    run = hour_of(monkeypatch, store, sets)
+    assert run()['long_baselines'] == round(far([4, 8]), 3) > 0.9
+    few = next(n for n in range(20) if far([4, 8, *range(40, 40 + n)]) < AC.MIN_LONG)
+    assert 8 < few < 12
+    store[61402.125] = [8, *range(40, 40 + few - 1)]
+    assert AC.MIN_LONG <= run()['long_baselines'] < AC.MIN_LONG + 0.05
+    store[61402.125] = [8, *range(40, 40 + few)]
+    with pytest.raises(SubbandRefusal, match=r'0\.4\d of the baselines beyond 500 m have two good antennas, 0\.45 are needed') as e:
+        run()
+    assert e.value.step == 'bad antennas'
+
+
 def test_the_reader(tmp_path, monkeypatch):
     ms = tmp_path / '20261229_030000_55MHz.ms'
     (ms / 'SPECTRAL_WINDOW').mkdir(parents=True)
+    (ms / 'ANTENNA').mkdir()
     (ms / 'table.dat').write_text('x')
     with tarfile.open(str(ms) + '.tar', 'w') as t:
         t.add(str(ms), arcname=ms.name)
@@ -314,7 +381,7 @@ def test_the_reader(tmp_path, monkeypatch):
             pass
 
         def getcol(self, c):
-            return {'ANTENNA1': A1, 'ANTENNA2': A2, 'DATA': data, 'EXPOSURE': np.full(len(A1), 10.01)}[c]
+            return {'ANTENNA1': A1, 'ANTENNA2': A2, 'DATA': data, 'EXPOSURE': np.full(len(A1), 10.01), 'POSITION': PLACE}[c]
 
         def getcell(self, c, row):
             return np.full(192, 23925.78)
@@ -325,8 +392,8 @@ def test_the_reader(tmp_path, monkeypatch):
     for path in (str(ms), str(ms) + '.tar'):
         got = AC.read_levels(path, str(scratch))
         assert abs(got['pair'] - want['pair']) < 1e-6 and all(np.array_equal(got[k], want[k]) for k in ('power', 'cross', 'lost'))
-        assert os.listdir(scratch) == []
-    assert opened[0].startswith(str(ms)) and opened[2].startswith(str(scratch))
+        assert os.listdir(scratch) == [] and np.array_equal(got['place'], PLACE)
+    assert opened[0].startswith(str(ms)) and opened[2] == str(ms / 'ANTENNA') and opened[3].startswith(str(scratch))
     with open(str(ms) + '.tar', 'r+b') as f:
         f.truncate(700)
     with pytest.raises(Exception):

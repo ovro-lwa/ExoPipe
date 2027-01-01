@@ -19,6 +19,13 @@ half of the antennas are bad in at least half of the sets is refused; fewer such
 recorded data show this at 50 MHz (1.2 times the noise; the faintest sky 1.8, and 1.5 with 100 antennas dead) but not at 82 MHz (2.4
 to 5.0), where something else is common to the antennas; no such data exist at other frequencies.
 
+An hour of images has two checks more (Gregg 2027-01-01, "Sure", and "A more aggressive cut than this probably warranted. Less than
+2/3?"). (1) A set at its begin and one at its end: an antenna that is bad in either is bad for the hour, because those six sets do not
+see a loss in the last quarter. (2) The hour is refused when fewer than MIN_LONG of the array's baselines beyond 500 m have two good
+antennas: without the outer antennas the beam is several times larger. MIN_LONG is 2/3 of a normal night, which has 0.68 (0.61 to 0.69
+on 2026-12-22 to 12-31); two thirds of all would refuse normal nights. On 2026-12-31, when 73 antennas failed 9 minutes before the end
+of an hour, (1) finds them all; it adds none or one antenna to each of four normal hours.
+
 Measured on 31 nights, 2026-10-07 to 11-16, and on the front-ends-off recording of 2026-12-27:
 /lustre/gh/main/phase3/refactor_analysis/antenna_fallback_20261229/RESULT.md.
 
@@ -51,11 +58,12 @@ NO_SIGNAL = 1.5                  # the median pair's correlation, in units of pu
 CHANNELS = 48                    # per subband, as archived; raw sets have 4 times as many
 MAX_RECORD_AGE_D = 14.0
 LONG_LIST, CONFIRMED = 90, 0.5   # a longer record needs this share of its antennas confirmed
+LONG_M, MIN_LONG = 500.0, 0.45   # the share of all baselines longer than this that an hour needs
 
 
 def read_levels(path, scratch=None):
-    """{'power', 'cross', 'lost'}, arrays (antenna, feed), and 'pair', the correlation coefficient of the typical antenna with its
-    typical partner in units of pure noise, of one set (X.ms or X.ms.tar)."""
+    """{'power', 'cross', 'lost'}, arrays (antenna, feed), 'pair', the correlation coefficient of the typical antenna with its typical
+    partner in units of pure noise, and 'place', the antennas' positions in m, of one set (X.ms or X.ms.tar)."""
     from casacore.tables import table
     from exopipe._safe_copy import checked_untar
     tmp = tempfile.mkdtemp(prefix='antenna_check_', dir=scratch)
@@ -68,9 +76,11 @@ def read_levels(path, scratch=None):
             seconds = float(np.median(t.getcol('EXPOSURE')))
         with table(os.path.join(path, 'SPECTRAL_WINDOW'), ack=False) as s:
             hertz = float(np.sum(np.abs(s.getcell('CHAN_WIDTH', 0)))) / CHANNELS
+        with table(os.path.join(path, 'ANTENNA'), ack=False) as s:
+            place = s.getcol('POSITION')
     finally:
         shutil.rmtree(tmp)
-    return levels(a1, a2, data, hertz * seconds)
+    return dict(levels(a1, a2, data, hertz * seconds), place=place)
 
 
 def levels(a1, a2, data, samples):
@@ -165,6 +175,41 @@ def check_sets(paths, logger, scratch=None):
     return {'bad_correlator_numbers': [int(a) for a in np.flatnonzero(out)], 'sets': rows}
 
 
+def check_ends(files, logger, scratch=None):
+    """(record, positions): the antennas bad in the set at the hour's begin or in the one at its end, which has no vote when more than
+    half are. Each is the first that can be used of the outermost three sets of three subbands; without one the hour is refused."""
+    have, bad, rows = [files[sb] for sb in SUBBANDS if files.get(sb)][:3], set(), []
+    for end in (False, True):
+        unread, why = None, []
+        for path in sorted((p for f in have for p in (f[-3:] if end else f[:3])), key=lambda p: os.path.basename(p)[:15], reverse=end):
+            try:
+                lev = read_levels(path, scratch)
+                b = bad_in_set(lev)
+                if np.isnan(b).mean() >= 0.5:
+                    raise ValueError(f'no data of {int(np.isnan(b).sum())} of {len(b)} antennas')
+                break
+            except Exception as e:
+                logger.warning(f'antenna check: {path} is not used: {type(e).__name__}: {e}')
+                why.append(f'{os.path.basename(path)}: {type(e).__name__}: {e}')
+                unread = e if RawUnreadable.means(e) else unread
+        else:
+            if unread:
+                raise RawUnreadable(f'the raw data cannot be read: {unread}') from unread
+            raise SubbandRefusal(f"the antennas cannot be checked at the hour's {'end' if end else 'begin'}: {why}", step=STEP)
+        blind = bool(np.nanmean(b) > 0.5)
+        rows.append({'set': os.path.basename(path), 'bad': int(np.nansum(b)), 'vote': not blind})
+        bad |= set() if blind else {int(a) for a in np.flatnonzero(b == 1)}
+    return {'bad_correlator_numbers': sorted(bad), 'sets': rows}, lev['place']
+
+
+def long_baselines(place, bad):
+    """The share of the baselines longer than LONG_M whose two antennas are good."""
+    good = np.ones(len(place), bool)
+    good[list(bad)] = False
+    i, j = np.triu_indices(len(place), 1)
+    return float((good[i] & good[j])[np.linalg.norm(place[i] - place[j], axis=1) > LONG_M].mean())
+
+
 def usable_record(mjd, name, confirmed, logger):
     """The last antenna-health record before mjd that can be used, and those passed over for it. confirmed: the check's bad antennas."""
     from exopipe.phase2.pipeline_utils import lookup_bad_antennas
@@ -194,8 +239,9 @@ def bad_antennas(mjd, name, files, logger, scratch=None):
     return dict(rec, bad_correlator_numbers=sorted(set(listed) | set(own)), in_record=listed, own_check=check, records_passed_over=passed)
 
 
-def hour_antennas(start, end, name, logger, input_dir=None, scratch=None):
-    """bad_antennas of the time from start to end (UTC datetimes), at its middle."""
+def hour_antennas(start, end, name, logger, input_dir=None, scratch=None, turned=()):
+    """bad_antennas of the time from start to end (UTC datetimes), at its middle, with those bad at its begin or its end. Refuses an
+    hour that lacks too many of the long baselines; those of the turned antennas, which the caller leaves out too, count as missing."""
     from exopipe.phase2.pipeline_utils import find_archive_files_for_subband
     files = {}
     for sb in SUBBANDS:
@@ -203,7 +249,16 @@ def hour_antennas(start, end, name, logger, input_dir=None, scratch=None):
         if sum(map(bool, files.values())) >= 3 and len(choose_sets(files)) == 2 * SETS:      # enough, spare ones included
             break
     middle = start + (end - start) / 2
-    return bad_antennas((middle - datetime.datetime(1858, 11, 17)).total_seconds() / 86400.0, name, files, logger, scratch)
+    rec = bad_antennas((middle - datetime.datetime(1858, 11, 17)).total_seconds() / 86400.0, name, files, logger, scratch)
+    ends, place = check_ends(files, logger, scratch)
+    bad = sorted({*rec['bad_correlator_numbers'], *ends['bad_correlator_numbers']})
+    share = long_baselines(place, {*bad, *turned})
+    logger.info(f"{name}: {len(bad) - len(rec['bad_correlator_numbers'])} more bad antennas by the sets at its begin and end; "
+                f'{share:.2f} of the baselines beyond {LONG_M:.0f} m are good')
+    if not share >= MIN_LONG:
+        raise SubbandRefusal(f'{share:.2f} of the baselines beyond {LONG_M:.0f} m have two good antennas, {MIN_LONG} are needed '
+                             f'({len({*bad, *turned})} antennas are bad or turned)', step=STEP)
+    return dict(rec, bad_correlator_numbers=bad, ends_check=ends, long_baselines=round(share, 3))
 
 
 def main():

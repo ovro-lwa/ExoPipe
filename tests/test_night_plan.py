@@ -98,9 +98,10 @@ class Site:
     def levels(self, path, scratch=None):
         """a set in which antennas 33 and 40 have no power"""
         self.scratch = scratch
-        power = np.ones((60, 2))
+        power = np.ones((352, 2))
         power[[33, 40]] = 0
-        return {'power': power, 'cross': np.ones((60, 2)), 'lost': np.zeros((60, 2)), 'pair': 3.0}
+        place = np.column_stack([np.arange(352) + 1000.0 * (np.arange(352) >= 300), np.zeros((352, 2))])              # 52 far out
+        return {'power': power, 'cross': np.ones((352, 2)), 'lost': np.zeros((352, 2)), 'pair': 3.0, 'place': place}
 
     def lookup(self, mjd, name, logger):
         self.mjd = mjd
@@ -218,6 +219,17 @@ def test_the_turned_antennas_of_a_later_record_do_not_change_a_plan(site):
     plan = NP.load_plan(site.night(), '41MHz')
     assert plan['stokes_v_without']['correlator_numbers'] == [22, 349] and plan['tables']['bandpass']['calibration']['record'] == first
     NP.check_inputs(plan)
+
+
+def test_turned_antennas_count_as_missing_in_the_long_baselines(site):
+    """An hour needs 0.45 of the array's baselines beyond 500 m, without its bad and its turned antennas"""
+    site.sets('41MHz', 358)
+    rows = [dict(TURNED[0], index=n) for n in range(300, 340)]
+    got = site.plan(['41MHz'], cal_record=site.record(_set(turned_antennas=rows[:20])))
+    assert got['41MHz']['status'] == 'planned', got
+    got = site.plan(['41MHz'], cal_record=site.record(_set(turned_antennas=rows)), run='B')
+    assert (got['41MHz']['status'], got['41MHz']['step']) == ('refused', 'bad antennas') and '0.2' in got['41MHz']['reason'], got
+    assert 'of the baselines beyond 500 m have two good antennas, 0.45 are needed (43 antennas are bad or turned)' in got['41MHz']['reason']
 
 
 def test_a_plan_holds_everything_the_engine_needs(site):

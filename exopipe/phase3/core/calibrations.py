@@ -229,15 +229,14 @@ def xy_curve():
     from exopipe.phase1 import calibration_step, engine_settings as es
     if not es.XY_CURVE_TABLES:
         return []
-    if not es.XY_CURVE_FILE:
-        raise ValueError('engine_settings.XY_CURVE_TABLES is on without an XY_CURVE_FILE')
-    with open(es.XY_CURVE_FILE, 'rb') as f:
+    path = os.path.join(_front().CAL_ROOT, es.XY_CURVE_FILE)
+    with open(path, 'rb') as f:
         got = hashlib.sha256(f.read()).hexdigest()
     if got not in [s for sums in es.XY_CURVES.values() for s in sums]:
-        raise ValueError(f'{es.XY_CURVE_FILE} (sha256 {got}) is none of engine_settings.XY_CURVES')
+        raise ValueError(f'{path} (sha256 {got}) is none of engine_settings.XY_CURVES')
     with open(calibration_step.program_env(_front().CAL_CODE, _front().CAL_ROOT)['OVRO_FASTCAL_XY_PATTERN'], 'rb') as f:
         f.read(1)
-    return ['--xy-curve', es.XY_CURVE_FILE]
+    return ['--xy-curve', path]
 
 
 def choose(ps, st, now):
