@@ -43,10 +43,18 @@ SOURCE = {
         LOG = os.path.join(os.environ['FAKE_CAL'], 'settings.log')
         def loads():
             with open(LOG) as f:
-                return [Load(time=float(t), user=u) for t, u in map(str.split, f)]
+                return [Load(time=float(t), user=u, state=(more or ['normal'])[0]) for t, u, *more in map(str.split, f)]
         def by_hand(load):
             return load.user != 'pipeline'
+        def in_force(t, history):
+            return [x for x in history if x.time <= t][-1:] or [Load(state='normal')]
+        def state(load):
+            return (None if load.state == 'unknown' else load.state), ''
+        def can_calibrate(begin, end, history):
+            seen = {x.state for x in in_force(begin, history) + [x for x in history if begin < x.time < end]}
+            return seen in ({'normal'}, {'lowfreq'}), 'settings: ' + ' '.join(sorted(seen))
         """,
+    'arrival': 'WINDOW_S = 120.0',
     'table_choice': """
         import json, os, sys
         broken = os.path.join(os.environ['FAKE_CAL'], 'broken')
@@ -85,7 +93,7 @@ SOURCE = {
             json.dump({'argv': sys.argv[1:], 'env': {k: v for k, v in os.environ.items() if k.startswith(('OVRO_', 'NUMPY_'))}}, f)
         how = os.environ.get('FAKE_CAL_RUN', 'successful')
         for stamp in {'none': (), 'two': ('A', 'B')}.get(how, ('A',)):
-            tables = os.path.join(arg('--output-dir'), arg('--date'), '00h', 'successful', stamp, 'tables')
+            tables = os.path.join(arg('--output-dir'), 'lowfreq' if how == 'lowfreq' else '', arg('--date'), '00h', 'successful', stamp, 'tables')
             os.makedirs(tables)
             with open(os.path.join(tables, 'x.B.flagged'), 'w') as f:
                 f.write('solutions')
@@ -190,8 +198,8 @@ class Cal(Gpu):
         with open(os.path.join(self.here, name), how) as f:
             f.write(text)
 
-    def load(self, when, user='gh'):
-        self.write('settings.log', f'{self.cals._ts(when)} {user}\n', 'a')
+    def load(self, when, user='gh', state='normal'):
+        self.write('settings.log', f'{self.cals._ts(when)} {user} {state}\n', 'a')
 
     def lines(self, name):
         path = os.path.join(self.here, name)
@@ -389,6 +397,31 @@ def test_a_load_by_hand_gets_its_own_runs_and_the_hours_after_it_wait_for_them(c
         S.tick()
         assert S.runs()['2026-01-03T09:00:00Z'] == 'done' and len(S.lines('choices')) == 4
         assert not C.waits('2026-01-03', C._ts('2026-01-03T09:03:00Z'))
+
+
+@pytest.mark.parametrize('state, alarm', [('other', False), ('unknown', True)])
+def test_no_run_of_a_minute_that_cannot_be_calibrated(cal, state, alarm):
+    """Settings of a test, loaded 100 s after the start of the run of 02:15 UTC; those of the night are back for the run of 02:35"""
+    with cal('cal_cannot') as S:
+        S.load('2026-01-03T00:41:00Z', 'pipeline')
+        S.at('2026-01-03T05:00:00Z')
+        S.health = ('2026-01-03T02:30:00Z', [3])
+        S.load('2026-01-03T02:16:40Z', 'pipeline', state), S.load('2026-01-03T02:30:00Z', 'pipeline')
+        out = S.tick([E])
+        for _ in range(2):
+            S.run_ready()
+            out += S.tick()
+        said = [l for l in out if '2026-01-03T02:15:00Z not made: settings: ' in l]
+        assert len(said) == 1 and said[0].startswith('ALARM') is alarm and S.runs() == dict(zip(RUNS, ('done', 'failed', 'done'))), out
+        assert [a[a.index('--t0') + 1] for a in S.lines('jobs')] == [RUNS[0], RUNS[2]] and starts(out), out
+
+
+def test_runs_of_a_low_frequency_session_do_not_wait_for_subbands_that_are_not_recorded(cal):
+    with cal('cal_lowfreq') as S:
+        S.load('2026-01-03T00:41:00Z', 'pipeline'), S.load('2026-01-03T02:20:00Z', 'pipeline', 'lowfreq')
+        S.ready()
+        got = {a[a.index('--t0') + 1]: a[a.index('--arrival_s') + 1] if '--arrival_s' in a else None for a in S.lines('jobs')}
+        assert got == dict(zip(RUNS, (None, None, '60')))
 
 
 def test_two_loads_by_hand(cal):
@@ -603,8 +636,9 @@ def test_the_beamformer_gets_the_table_once_and_never_beside_another_publisher(c
         assert any(l.startswith('ALARM calibrations, publish: ') and 'is the daily calibration still running?' in l for l in out), out
         assert os.listdir(folder) == ['20260102_050000_18MHz.bcal']
         os.utime(folder, (S.cals._ts('2026-01-01T05:00:00Z'),) * 2)
+        session = S.record('_2', valid_from='2026-01-03T06:00:00Z', run_utc='2026-01-03T02:15:04Z', settings_state='lowfreq')     # a later part
         out = S.tick()
-        assert any('beamformer tables of ' in l for l in out) and os.listdir(folder) == ['2026-01-03T0235_18MHz.bcal'], out
+        assert os.path.exists(session) and any('beamformer tables of ' in l for l in out) and os.listdir(folder) == ['2026-01-03T0235_18MHz.bcal'], out
         assert not any('beamformer' in l for l in S.tick())
 
 
@@ -687,12 +721,12 @@ def step(tmp_path, monkeypatch):
     assert b.left_on_the_node() == []
 
 
-@pytest.mark.parametrize('how', ['successful', 'bad bandpass'])
+@pytest.mark.parametrize('how', ['successful', 'bad bandpass', 'lowfreq'])
 def test_a_run_is_copied_to_the_results(step, monkeypatch, how):
     """Also one whose own bandpass failed its check: table_choice may use its template table"""
     monkeypatch.setenv('FAKE_CAL_RUN', how)
     rc, rec = step.calibrate()
-    to = os.path.join(step.root, 'results', '2026-01-03', '00h', 'successful', 'A')
+    to = os.path.join(step.root, 'results', *(['lowfreq'] if how == 'lowfreq' else []), '2026-01-03', '00h', 'successful', 'A')
     assert (rc, rec['status'], rec['result'], rec['bad_antennas']) == (0, 'done', to, [3, 29, 37, 41]), rec
     assert rec['verdict'] == {'nightly': 'FAIL' if how == 'bad bandpass' else 'PASS', 'template': 'PASS'}
     assert not [n for n in os.listdir() if n.startswith('casa-1')]
@@ -704,7 +738,8 @@ def test_a_run_is_copied_to_the_results(step, monkeypatch, how):
         '2026-01-03', '02:15:00', '3,29,37,41', STEP.RAW, str(rec['gpu']), STEP.AOFLAG_PIN]
     assert {'--watch', '--skip_imaging', '--no-iono'} <= set(a) and not {'--no-store-update', '--skip_qa'} & set(a), a
     assert run['env'] == {'OVRO_FASTCAL_TEMPLATE_STORE': step.root + '/template_store', 'NUMPY_MADVISE_HUGEPAGE': '0',
-                          'OVRO_FASTCAL_XY_PATTERN': step.root + '/xy_antenna_pattern.npz'}
+                          'OVRO_FASTCAL_XY_PATTERN': step.root + '/xy_antenna_pattern.npz',
+                          'OVRO_FASTCAL_FILTER_RESPONSE': step.root + '/filter_response.npz'}
     assert all(a[a.index(k) + 1].startswith(step.work) for k in ('--output-dir', '--scratch-dir', '--gpu-cache-dir')) and a[0].startswith(step.work)
 
 

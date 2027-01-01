@@ -44,13 +44,16 @@ from exopipe.phase1.engine_step import AttemptFailed, NodeBusy                  
 
 # The calibration that Gregg signed off on 2026-12-29 and whose repair he approved on 2026-12-30: the gain amplitudes come from the
 # template, the phases from the night, because the calibrators scintillate and a night's amplitudes with them (12-30: far antennas 15 %
-# low at 34 MHz). Commit of ovro-lwa/ovro-lwa-calibration-pipeline, branch gh/next (its folder fast-calibration has git tree c2a19943),
+# low at 34 MHz). Commit of ovro-lwa/ovro-lwa-calibration-pipeline, branch gh/next (its folder fast-calibration has git tree a8c2a6b2),
 # made after the reviews of the calibration's document and program by another model (2026-12-30). A night whose runs are all 1.0 degrees
 # or more from the template in the phases beyond 700 m (disturbed ionosphere, or not measured) gets the template table with the delays of
 # its quietest run. It has the flux densities of Cas A as measured with the array (Gregg 2026-12-29), flags channels that neither the
 # night nor its template measured, and reads a store of earlier runs of format 5 only (CAL_ROOT). The template's phases of the outer
-# antennas were wrong in polarization Y near 39, 80 and 85 MHz before this commit (image of 12-30 at 78 MHz 0.08 pixel off; with it 0.02).
-FASTCAL_COMMIT = 'd1937003fef145f9e965e052e66d245525724509'
+# antennas were wrong in polarization Y near 39, 80 and 85 MHz before 2026-12-31 (image of 12-30 at 78 MHz 0.08 pixel off; now 0.02).
+# Low-frequency sessions (Gregg 2027-01-01: "Can we just create a sub-directory for calibrations done with those settings?"): their runs
+# lie in <results>/lowfreq/<date>/, with the template multiplied by the measured response of the open filter; a run takes sets of its own
+# two minutes only.
+FASTCAL_COMMIT = 'f8bf3243b5997fbd897a3ca52a12b4efe107a232'
 SOURCE = os.path.join('fast-calibration', 'src')         # the program's package within its repository
 GPU_PYTHON = '/opt/devel/pipeline/gsi-v5/venv/bin/python'
 AOFLAG_GPU = '/opt/devel/pipeline/fastcal-v1.1/ttcalx/python/ttcalx_imager/src'       # AOFlagger on the GPU, as the daily calibration's;
@@ -74,7 +77,8 @@ def program_env(code, root):
                 CUDA_DEVICE_ORDER='PCI_BUS_ID',                                      # as one_gpu numbers them
                 GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='safe.directory', GIT_CONFIG_VALUE_0=code,       # it asks git for its commit
                 OVRO_FASTCAL_TEMPLATE_STORE=os.path.join(root, 'template_store'),
-                OVRO_FASTCAL_XY_PATTERN=os.path.join(root, 'xy_antenna_pattern.npz'))
+                OVRO_FASTCAL_XY_PATTERN=os.path.join(root, 'xy_antenna_pattern.npz'),
+                OVRO_FASTCAL_FILTER_RESPONSE=os.path.join(root, 'filter_response.npz'))
 
 
 def program(argv, code, root, python=sys.executable):
@@ -108,7 +112,7 @@ def command(a, work, cores, gpu, bad):
             '--gpus', str(gpu), '--aoflag-gpu-path', AOFLAG_GPU, '--aoflag-gpu-pin', AOFLAG_PIN,
             '--gpu-cache-dir', os.path.join(work, 'gpucache'), '--run-record', os.path.splitext(a.record)[0] + '.run.json',
             '--bad-antennas', ','.join(map(str, bad)), '--skip_imaging', '--no-iono', '--no-verdict-gate', '--watch',
-            '--date', f'{t0:%Y-%m-%d}', '--t0', f'{t0:%H:%M:%S}', '--slow-dir', RAW, '--arrival-timeout', str(ARRIVAL_S)]
+            '--date', f'{t0:%Y-%m-%d}', '--t0', f'{t0:%H:%M:%S}', '--slow-dir', RAW, '--arrival-timeout', str(a.arrival_s)]
 
 
 def verdict_of(run):
@@ -157,7 +161,7 @@ def calibrate(a):
         cmd, log = command(a, work, cores, gpu, bad), os.path.splitext(a.record)[0] + '.log'
         logger.info(f'{a.t0}: started on GPU {gpu}: {" ".join(cmd)}')
         status = engine_step.run_engine(cmd, program_env(a.code, a.root), log, TIMEOUT_S, lambda: None, cwd=work)
-        runs = glob.glob(os.path.join(out, '*', '*h', '*', '*'))
+        runs = [r for top in ('', 'lowfreq') for r in glob.glob(os.path.join(out, top, '????-??-??', '*h', '*', '*'))]
         if status or len(runs) != 1:
             raise AttemptFailed(f'the calibration ended with status {status} and {len(runs)} finished runs (log {log})')
         verdict = verdict_of(runs[0])
@@ -175,6 +179,7 @@ def main(argv=None):
     ap.add_argument('--record', required=True)
     ap.add_argument('--work_root', required=True)
     ap.add_argument('--gpu_wait_s', type=float, default=0.0)
+    ap.add_argument('--arrival_s', type=int, default=ARRIVAL_S)
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))                      # scancel: the folder is removed on the way out

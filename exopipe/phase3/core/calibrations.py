@@ -10,7 +10,8 @@ which loads of the array's settings need a new run, `table_choice` which bandpas
   it can tell whether anything moved, so that a table from before the load may stay (Gregg 2026-12-29), and one fit for a new table.
 - Bad antennas: each run takes those of the antenna-health record of N and of its own check (phase1/antenna_check.py). The runs wait
   for the record, asked for every ASK_S, until 16:00 UTC; then they take the last one before it, up to 14 days old (Gregg 2026-12-29).
-- One Slurm job per run (exopipe/phase1/calibration_step.py), one at a time. A run that failed is made once more.
+- One Slurm job per run (exopipe/phase1/calibration_step.py), one at a time. A run that failed is made once more. No run is made of a
+  minute in which the array did not observe with normal settings, or with those of a low-frequency session (settings.can_calibrate).
 - When the runs by night have ended (all runs, if these do not give every part of the night its table), table_choice writes the
   records of N into front.CAL_RECORDS, one for each part (a load of other settings ends a part); until then the hours of N wait. It is
   asked again after every load, and after the runs that follow a load by hand; the hours that end after such a load wait for them.
@@ -60,6 +61,20 @@ for t, end in zip(hand, hand[1:] + [datetime.max]):
     after[iso(t)] = sorted({iso(s.time) for s in (schedule.check_after(t), schedule.first_after(t)) if s and s.time < end})
 print(json.dumps({'runs': runs, 'by_hand': after, 'loads': len(loads), 'log': settings.LOG, 'size': size}))
 """
+
+# Whether the sets of a run, which begin within WINDOW_S of its start, can be calibrated, why not, and the state of the settings at its
+# start; null: a settings file of these minutes is not known
+CAN = """
+import json, sys
+from ovro_fastcal import arrival, settings
+t, history = float(sys.argv[1]), settings.loads()
+end = t + arrival.WINDOW_S
+can, why = settings.can_calibrate(t, end, history)
+states = [settings.state(x)[0] for x in [settings.in_force(t, history)[0]] + [x for x in history if t < x.time < end]]
+print(json.dumps([can, why, None if None in states else states[0]]))
+"""
+LOWFREQ = 'lowfreq'              # the state of a low-frequency session: 78 and 82 MHz are not recorded, no set of theirs is waited for
+LOWFREQ_ARRIVAL_S = 60
 
 
 def _drv():
@@ -285,7 +300,7 @@ def antennas_before(ps, st, night, now):
     if e is None or e['antennas_before'] or now < _ts(e.get('ask_after') or '1970-01-01T00:00:00Z'):
         return e and e['antennas_before']
     e['ask_after'] = _iso(now + ASK_S)
-    middle = bounds(night)[1] - 12 * 3600           # 08:00 UTC; the record is made between 04:45 and 12:50 UTC from data of 02 to 03 UTC
+    middle = bounds(night)[1] - 12 * 3600           # 08:00 UTC; the record is made between 04:45 and 12:50 UTC, at first from data of 02 to 04 UTC
     before = min(now, middle)
     try:
         made = (lookup_bad_antennas(before / 86400 + 40587, f'the calibrations of {night}', logger)['matched_health_mjd'] - 40587) * 86400
@@ -317,6 +332,12 @@ def submit(ps, st, now):
             r.update(status='failed', reason='its raw data are gone')
             ps.out(f'ALARM calibration run {t0}: not made while its raw data existed')
             continue
+        if 'settings' not in r:                     # once: its minutes are over, no later load changes what was in force
+            can, why, r['settings'] = json.loads(program('-c', CAN, str(_ts(t0))).splitlines()[-1])
+            if not can:
+                r.update(status='failed', reason=f'not made: {why}')
+                ps.out(f'{"" if r["settings"] else "ALARM "}calibration run {t0} {r["reason"]}')
+                continue
         before = antennas_before(ps, st, night_of(_ts(t0)), now)
         if before is None:
             continue
@@ -329,6 +350,7 @@ def submit(ps, st, now):
         argv = [fr.PYTHON or sys.executable, *fr.CAL_PROGRAM, '--t0', t0,
                 '--antennas_before', before, '--code', fr.CAL_CODE, '--root', fr.CAL_ROOT, '--record', run_path(t0),
                 '--work_root', fr.ENGINE_WORK_ROOT, '--gpu_wait_s', str(fr.GPU_WAIT_S)]
+        argv += ['--arrival_s', str(LOWFREQ_ARRIVAL_S)] if r['settings'] == LOWFREQ else []
         cmd = drv.shell_command(r_._pkg_root(), os.environ.get('EXOPIPE3_SITE', ''), argv, cpus=res['cpus'])
         kw = dict(name=f'{drv._cfg().driver.JOB_PREFIX}calibration', partition=part, time_limit=res['time'], mem=res['mem'],
                   cpus=res['cpus'], output=run_path(t0, '.job.log'), chdir=r_._pkg_root(), nodelist=node, dependency='singleton')
@@ -345,11 +367,11 @@ def submit(ps, st, now):
 
 def publish(ps, st, now):
     """The beamformer's tables (front.CAL_BEAMFORMER; '' = not published) from the run by night that the newest records of tonight name,
-    once per run. Never beside another publisher, such as the daily calibration."""
+    those of low-frequency sessions aside, once per run. Never beside another publisher, such as the daily calibration."""
     folder, night = _front().CAL_BEAMFORMER, night_of(now)
     if not folder or ps.dry or (st['nights'].get(night) or {'chosen': None})['chosen'] is None or now < st.get('beamformer_again', 0):
         return
-    recs = [r for r in records(night) if r['kind'] == 'night']
+    recs = [r for r in records(night) if r['kind'] == 'night' and r.get('settings_state') != LOWFREQ]
     runs = [r for t, r in st['runs'].items() if recs and r.get('result') and abs(_ts(t) - _ts(recs[-1]['run_utc'])) < 120]
     if not runs or runs[0]['result'] == st.get('beamformer'):
         return
