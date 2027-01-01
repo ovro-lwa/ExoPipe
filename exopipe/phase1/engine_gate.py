@@ -587,8 +587,8 @@ def band_cards(plan, folder, summary, every, short, problems):
     """{image: its cards of the frequencies with data}, from the engine's counts of every set. The sets of a 10-minute image are the
     imager's: a sixth of the hour's sets in the order of time, less those that it left out of the hour's images. The antennas that stay
     out of Stokes V are counted in both Stokes. A set with data where the bandpass table has no gain is a fault. short: open_kept's counts
-    on the baselines that the imager leaves out, which the engine counted too. They are missing where the kept hour could not be read, a
-    fault of its own."""
+    on the baselines that the imager leaves out, which the engine counted too; None where the kept hour is at fault, which is a problem of
+    its own."""
     try:
         with open(os.path.join(folder, 'QA', CHANNELS)) as f:
             sets = {r['stem'][:15]: r for r in map(json.loads, filter(str.strip, f))}                     # the last line of a set holds
@@ -596,9 +596,9 @@ def band_cards(plan, folder, summary, every, short, problems):
         freqs, width = sets[loaded[0]]['freqs_hz'], sets[loaded[0]]['width_hz']
         if any((r['freqs_hz'], r['width_hz']) != (freqs, width) for r in sets.values()):
             raise ValueError('the sets have different channels')
-        for s, left_out in short.items():
+        for s, left_out in (short or {}).items():
             sets[s]['unflagged'] = (np.array(sets[s]['unflagged']) - left_out).tolist()
-        unknown = plan['subband'] in engine_settings.MIN_BASELINE_M and not short.keys() >= set(loaded)
+        unknown = plan['subband'] in engine_settings.MIN_BASELINE_M and short is None
         lost, n = set(plan['tables']['bandpass']['channels_without_gain']), plan['sets']['chanbin']
         if len(freqs) * n != plan['sets']['channels']:
             raise ValueError(f"{len(freqs)} channels of {n} each, the sets of the plan have {plan['sets']['channels']}")
@@ -760,7 +760,7 @@ def judge(plan, out_root, archive, record, dry_run=False):
         cleans = check_cleans(plan, summary, hour, ten, problems)
         short = {}
         kept = check_kept(plan, prov, made, imaged, short, problems)
-        bands = band_cards(plan, made, summary, every, short, problems)
+        bands = band_cards(plan, made, summary, every, None if kept is None else short, problems)
         add_measured_scale(plan['subband'], summary.get('recipe'), hour, bands, problems)
         if problems.refuse():
             return problems.refuse()
