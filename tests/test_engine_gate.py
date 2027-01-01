@@ -516,9 +516,11 @@ def test_the_samples_on_the_closest_antennas_are_counted_in_the_kept_hour(bench,
         assert reason.startswith('1 problems: channels: ') and f'{sum(every) - len(every)} unflagged visibilities in the sets of the hour' in reason
         return
     if case == 'imaged, a 10-second image missing':                                # the count is compared with this fault, too
-        for path in glob.glob(bench.there('snapshots*/*'))[:1]:
-            for both in glob.glob(bench.there(f"snapshots*/*{re.search(EG.STAMP, os.path.basename(path))['stamp']}*")):
-                os.remove(both)
+        stamp = re.search(EG.STAMP, os.path.basename(bench.there('snapshots/*')))['stamp']
+        both = glob.glob(f'{glob.escape(bench.made())}/snapshots*/*{stamp}*')
+        assert len(both) == 2
+        for path in both:
+            os.remove(path)
         summary(bench, lambda d: d['products']['I-Deep-Taper-Robust-0'][0].update(npts=sum(every)))
         assert bench.gate() == REFUSED and 'unflagged visibilities in the sets of the hour' in bench.archive('REFUSED.json')['reason']
         return
