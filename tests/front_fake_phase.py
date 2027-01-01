@@ -88,7 +88,8 @@ def main():
         rows = {sb: {'status': 'refused', 'reason': 'the table has no solutions (fake)'} if sb in out else {'status': 'planned'}
                 for sb in args.subbands[outcome == 'fewer':]}
         _wjson(os.path.join(args.out, args.lst, args.date, args.run_label, 'night_plan.json'),
-               dict({'subbands': rows}, **({'xy_calibration': plan['xy']} if plan.get('xy') else {})))
+               dict({'subbands': {sb: dict(r, **({'cross_talk': plan['cross_talk'][sb]} if sb in plan.get('cross_talk', ()) else {})) for sb, r in rows.items()}},
+                    **({'xy_calibration': plan['xy']} if plan.get('xy') else {})))
         return ex.REFUSED_EXIT_CODE if outcome == 'refuse' else 0
     if kind == 'engine':
         args.lst_label, args.hour_date, args.run_label = args.night.split(os.sep)[-4:-1]

@@ -434,6 +434,16 @@ def calibration(lst, date):
         return None, None, None if wait else str(e)
 
 
+def cross_talk_wait(lst, date):
+    """Why the hour must wait for the record of its night's cross-talk recording (phase1/cross_talk.py), or None."""
+    from exopipe.common import exclusions as ex
+    from exopipe.phase1 import cross_talk
+    from exopipe.phase3.core import calibrations
+    fr = _cfg().front
+    return cross_talk.waits(fr.CROSS_TALK_ROOT, calibrations.night_of(ex.lst_hour_starts(lst, date)[0]), fr.CROSS_TALK_UNTIL_H) \
+        if fr.CROSS_TALK_ROOT else None
+
+
 def cpu_refusal(lst, date):
     """Why Phase 1 on CPUs cannot make the hour, or None: its images of Stokes I and V hold the same antennas, and those that the
     night's own calibration found turned stay out of Stokes V (Gregg 2026-12-29)."""
@@ -461,6 +471,9 @@ def new_spec(h, rts, subbands, entry, run_label, bp_table, allow, cal_record=Non
     lst, _, date = h['epoch'].partition('_')
     gpu = entry == 'phase1' and fr.PHASE1_ROUTE == 'gpu'
     program, flags = (fr.ENGINE_PROGRAM, fr.ENGINE_FLAGS) if gpu else (fr.PHASE1_PROGRAM, fr.PHASE1_FLAGS)
+    plan_flags = list(fr.PLAN_FLAGS)
+    if fr.CROSS_TALK_ROOT:
+        plan_flags += ['--cross_talk_root', fr.CROSS_TALK_ROOT, '--cross_talk_without_own', fr.CROSS_TALK_WITHOUT_OWN]
     p2_flags = list(fr.PHASE2_FLAGS) + (['--allow_incomplete'] if allow and '--allow_incomplete' not in fr.PHASE2_FLAGS
                                          else [])
     return {'epoch': h['epoch'], 'lst': lst, 'date': date, 'made': _now(), 'entry': entry,
@@ -469,7 +482,7 @@ def new_spec(h, rts, subbands, entry, run_label, bp_table, allow, cal_record=Non
             'subbands': list(subbands), 'allow_incomplete': bool(allow),
             'python': fr.PYTHON or sys.executable, 'pkg_root': r._pkg_root(),
             'site_file': os.environ.get('EXOPIPE3_SITE', ''),
-            'plan': {'program': list(fr.PLAN_PROGRAM), 'flags': list(fr.PLAN_FLAGS)} if gpu else None,
+            'plan': {'program': list(fr.PLAN_PROGRAM), 'flags': plan_flags} if gpu else None,
             'phase1': ({'program': list(program), 'flags': list(flags), 'bp_table': bp_table, 'cal_record': cal_record,
                         'xy_table': os.path.abspath(fr.XY_TABLE), 'xy_from': 'record' if engine_settings.XY_CURVE_TABLES else 'fixed',
                         'settings': json.loads(json.dumps(fr.PHASE1_SETTINGS))}
@@ -507,6 +520,7 @@ def start(ps, hours, h):
                 bp, record = cal['record']['table'], cal['path']
             elif not no_table and why != OFF:                   # nothing else is needed from the hours before it: they go on
                 why = f'{NO_RECORD} in {cfg.front.CAL_RECORDS}'
+            why = why or not no_table and cross_talk_wait(lst, date) or None
         elif entry == 'phase1':
             no_table = table_refusal(lst, date, bp)
         if entry == 'phase1' and not why and new_hours.raw_root(epoch) == cfg.paths.RAW_BUFFER_ROOT:
@@ -1211,6 +1225,13 @@ def _command(spec, key, t0):
             why = '; '.join(f'{", ".join(sbs)} {text}' for text, sbs in left.items())
             if planned and xy.get('switched_on') and xy.get('curve') == 'fixed':
                 why += ('; ' if why else '') + f'fixed X-Y table, no leakage correction: {xy.get("reason")}'
+            other = {}
+            for sb in planned:
+                if rows[sb].get('cross_talk'):
+                    other.setdefault(rows[sb]['cross_talk'], []).append(sb)
+            if other:
+                why += ('; ' if why else '') + 'cross-talk files not of this night: ' + ', '.join(
+                    f'{n} for {" ".join(sbs)}' for n, sbs in sorted(other.items()))
             return ('done' if planned else 'refused'), why or None, {'night': night, 'planned': planned}
         return argv, env, check
     if kind == 'phase1':

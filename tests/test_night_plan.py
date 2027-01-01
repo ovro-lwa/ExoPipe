@@ -554,6 +554,35 @@ def test_a_later_record_with_half_a_pair_does_not_stop_a_started_hour(site):
     NP.check_inputs(NP.load_plan(site.night(), '41MHz'))
 
 
+@pytest.mark.parametrize('night, own, listed', [(DATE, True, None), ('2026-10-27', False, '2026-10-27'), (None, False, 'none')])
+def test_the_cross_talk_file_of_a_subband(site, monkeypatch, tmp_path, night, own, listed):
+    """The plan names the file of the nightly recording; the engine does not start with another content. Which file: test_cross_talk.py"""
+    root, log = tmp_path / 'cross_talk', tmp_path / 'settings.log'
+    log.write_text('\t1.0\tpipeline\tnight.mat\t1.0\n')
+    monkeypatch.setattr(NP.cross_talk, 'LOG', str(log))
+    if night:
+        (root / night).mkdir(parents=True)
+        (root / night / '41MHz.npz').write_text('coefficients')
+        sha = hashlib.sha256(b'coefficients').hexdigest()
+        (root / night / 'record.json').write_text(json.dumps({
+            'night': night, 'night_settings_file': 'night.mat', 'night_settings_sha256': 'a' * 64,
+            'subbands': [{'subband': '41MHz', 'pass': True, 'file': '41MHz.npz', 'sha256': sha}]}))
+    site.sets('41MHz', 358)
+    got = site.plan(('41MHz',), cross_talk_root=str(root))['41MHz']
+    plan = NP.load_plan(site.night(), '41MHz')
+    assert got['status'] == 'planned' and got.get('cross_talk') == listed and plan['cross_talk']['own'] is own
+    NP.check_inputs(plan)
+    if night:
+        assert (plan['cross_talk']['path'], plan['cross_talk']['sha256']) == (str(root / night / '41MHz.npz'), sha)
+        (root / night / '41MHz.npz').write_text('others')
+        with pytest.raises(SubbandRefusal, match='41MHz.npz changed after the plan was written'):
+            NP.check_inputs(plan)
+    else:
+        assert plan['cross_talk'] == {'path': None, 'own': False, 'reason': f'{DATE}: no recording'}
+    site.plan(('41MHz',), run='B')                                               # without a folder of recordings
+    assert 'cross_talk' not in NP.load_plan(site.night('B'), '41MHz')
+
+
 def test_a_plan_of_another_version_is_refused(site):
     site.sets('41MHz', 358)
     site.mp.setattr(NP, 'PLAN_VERSION', 1)

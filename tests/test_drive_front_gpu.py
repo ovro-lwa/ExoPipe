@@ -414,6 +414,25 @@ def test_a_record_that_gives_the_hour_no_table_refuses_it_until_a_later_one_does
         assert S.spec()['phase1']['cal_record'] == later and S.names() == [_pre('plan')]
 
 
+def test_an_hour_waits_for_the_cross_talk_record_of_its_night(tmp_path):
+    """Until the hour that is set; the folder goes into the plan's call, and files of another night are named with the plan"""
+    from exopipe.phase3.config import CFG
+    keys = {'CROSS_TALK_ROOT': str(tmp_path), 'CROSS_TALK_WITHOUT_OWN': 'none', 'CROSS_TALK_UNTIL_H': 1e6}      # the night is long past
+    with Gpu('gpu_cross_talk', plan={'plan': ['done'], 'cross_talk': {SBS[1]: '2026-01-01', SBS[2]: 'none'}}, front=keys) as S:
+        out = S.tick([E])
+        assert any(l.startswith(f'{E} waits: no cross-talk record of {DATE} in {tmp_path}') for l in out) and S.names() == [], out
+        CFG.front.CROSS_TALK_UNTIL_H = 6.0
+        S.tick()
+        S.run_ready()
+        call = S.calls('plan')[0]
+        assert [_arg(call, a) for a in ('--cross_talk_root', '--cross_talk_without_own')] == [str(tmp_path), 'none'], call
+        assert S.stage('plan')['reason'].endswith(f'cross-talk files not of this night: 2026-01-01 for {SBS[1]}, none for {SBS[2]}')
+    with Gpu('gpu_no_cross_talk') as S:
+        S.tick([E])
+        S.run_ready()
+        assert '--cross_talk_root' not in S.calls('plan')[0]['argv']
+
+
 def test_no_folder_of_records_refuses_every_hour():
     for route in ('gpu', 'cpu'):
         with Gpu(f'gpu_no_folder_{route}', front={'CAL_RECORDS': '', 'PHASE1_ROUTE': route}) as S:
