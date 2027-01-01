@@ -14,10 +14,19 @@ striation  for the units of hybrid.STRIATION_SELECTION: the kept striation model
         corrected subbands, not one number times the installed one: its model is multiplied by the wideband's HRSCALE (measured on
         bright pixels); the pixel test then proves the kept model on the installed Master, and the numbers of the subbands may differ from
         HRSCALE by WIDE_SPREAD at most: that part of the striation model is the error of this step.
+cards   the header cards of the files the step striation wrote, by the finished co-add they correct (striation does it at its end; run it
+        again when the co-add's cards were changed after that): every card key of the co-add, with its value (THERMNOI among them);
+        IMGRMS measured on the file's own pixels (coadd_cards.py); PRODNAME = the file name, for the model too. Pixels unchanged.
+hybrids the cards of hybrid_tilefill.REPAIR_KEYS and THERMNOI of the hybrids and reconstructions in <output folder>/<cell>/ by the
+        finished co-add of the same taper and weighting: their stacks and Masters were copied before those cards were final. Products and
+        records that are links to an older run (units a run took over unchanged) become files of this run first; the older run stays as it
+        is, and so do the links to its models, residuals and stacks. The record of a reconstruction from before the tests of pairs.py gets the mark
+        `taken_over` (the older record, its md5) once the pixels are proven to be the older run's: pairs.py --judge then measures it. A card present in both must agree, THERMNOI takes the co-add's value. The md5s that the cell's own
+        records (<w>_*.json) quote follow (a run that died in between is completed by the next one). Pixels unchanged. Run it before the fill stage and the mosaics, which check those md5s.
 names   for every scope: links to the new co-adds under their product names, <names>/<LST>/<scope>/ (the archive's layout, read as
         hybrid.ARCHIVE_MASTERS). Run it when the cells are finished: a cell's folder is renamed when its Stokes V is put in.
 Every file is read back. A cell that is there already, or an input that does not fit: REFUSED.
-usage: python3 -m exopipe.phase3.lib.hybrid.rescale stacks|striation|names <co-add folder> <output folder> <cell> [<cell> ...]
+usage: python3 -m exopipe.phase3.lib.hybrid.rescale stacks|striation|cards|hybrids|names <co-add folder> <output folder> <cell> [<cell> ...]
 """
 import csv
 import glob
@@ -33,12 +42,16 @@ from exopipe.phase3.core.products import build_name, parse_name
 from exopipe.phase3.lib.hybrid.common import TAPER_OF, VARIANT, diag_header
 from exopipe.phase3.lib.install.steps_common import md5
 from exopipe.phase3.lib.masters import coadd as CFP
+from exopipe.phase3.lib.masters import coadd_cards as CC
 from exopipe.phase3.lib.masters import coadd_dewarp as CD
 from exopipe.phase3.lib.masters import coadd_numbers as C
 from exopipe.phase3.lib.masters import pb_apply as PBA
 
 INSTALLED = '/lustre/pipeline/exopipe/phase3/Coadd/Run_20260909_000000'      # the co-adds the kept stacks and models belong to
 WIDE_SPREAD = 0.10
+MODEL = '_striationmodel.fits'
+OWN_CARDS = {'HISTORY', 'COMMENT', '', 'SIMPLE', 'BITPIX', 'EXTEND', 'BSCALE', 'BZERO', 'CHECKSUM', 'DATASUM',      # not the co-add's:
+             'PRODNAME', 'SSUB', 'IMGRMS'}                                                  # structure, name, state, own noise
 IDENTITY = 2e-6                                   # of the brightest pixel: float32 images, the number's card has 7 digits or more
 
 
@@ -213,8 +226,142 @@ def striation(dst, out, cell):
         sib = PBA.apply_pbcorr(f'{here}.part/{name}', pix(pb).astype(np.float32), f'{here}.part/pbcorr.tmp', meta=None)
         sh = fits.getheader(sib)
         os.rename(sib, f"{here}.part/{sh['PRODNAME']}")
+    _cards(new, f'{here}.part', scope)
     os.rename(f'{here}.part', here)
     return f'{cell}: {" ".join(units)}'
+
+
+def _cards(new, d, scope):
+    """The cards of the files in d by the co-adds in new (module docstring, cards). -> {file: [card]} of what was changed."""
+    out = {}
+    for f in sorted(os.listdir(d)):
+        q = parse_name(f.replace(MODEL, '.fits'))
+        v = {0.0: 'R0', -0.75: 'R075'}[q['robust']]
+        of = fits.getheader(f"{new}/I_deep_{q['taper']}_{v}{'_pbcorr' if 'pbcorr' in q['proc'] else ''}_{scope}.fits")
+        h, key, rms = CC._read(f'{d}/{f}')
+        want = {c.keyword: c for c in of.cards if c.keyword not in OWN_CARDS and not c.keyword.startswith('NAXIS') and h.get(c.keyword) != c.value}
+        new_cards = {k: c.value for k, c in want.items()}
+        if abs(float(h.get('IMGRMS') or 0) - rms) > CC.SAME * rms:
+            new_cards['IMGRMS'] = float(f'{rms:.9g}')
+        if h.get('PRODNAME') != f:
+            new_cards['PRODNAME'] = f
+        if new_cards:
+            CC._write(f'{d}/{f}', new_cards, key, {k: c.comment for k, c in want.items() if k not in h},
+                      'cards of the co-add this file corrects, IMGRMS of its own pixels (rescale.py cards)')
+            out[f] = sorted(new_cards)
+    return out
+
+
+def cards(dst, out, cell):
+    done = _cards(folder(dst, cell), f'{out}/{cell}', cell.split('_', 1)[1])
+    return f'{cell}: ' + ('; '.join(f'{f[-40:]} {" ".join(k)}' for f, k in done.items()) or 'nothing to change')
+
+
+MD5_NOTE = 'md5_before_cards.txt'                              # in a cell's folder while its headers change: '<old md5>  <file>'
+
+
+def own_copies(d, scope):
+    """A unit that a run took over unchanged is a set of links to the older run. Its products and records become files of this run, and the
+    records name them here; models, residuals and stacks stay links. Returns the number of files made."""
+    n, here = 0, os.path.realpath(d)
+    for p in sorted(glob.glob(f'{d}/I_deep_*_lsrecon*_{scope}.fits')):
+        src = os.path.realpath(p)
+        if os.path.dirname(src) != here:
+            shutil.copyfile(src, f'{p}.part')
+            if md5(f'{p}.part') != md5(src):
+                raise Refused(f'{p}: the copy of {src} differs; REFUSING')
+            os.replace(f'{p}.part', p)
+            n += 1
+    for p in sorted(glob.glob(f'{d}/*_lsrecon.json') + glob.glob(f'{d}/*_hybrid.json')):
+        there = os.path.dirname(os.path.realpath(p))
+        if there != here:
+            with open(p) as fh:
+                text = fh.read().replace(f'{there}/I_deep_', f'{here}/I_deep_')
+            json.loads(text)
+            with open(f'{p}.part', 'w') as fh:
+                fh.write(text)
+            os.replace(f'{p}.part', p)
+            n += 1
+    return n
+
+
+def taken_over(d, scope):
+    """The mark of the reconstructions this run did not make: their record has none of the tests of pairs.py and their sky model is a link to
+    the older run. Returns the number of marks written."""
+    from exopipe.phase3.lib.hybrid.pairs import tested
+    n = 0
+    for v in ('R075', 'R0') if scope.endswith('MHz') else ():
+        p, model = f'{d}/{v}_lsrecon.json', f'{d}/{v}_lsrecon_model.fits'
+        if not os.path.exists(p) or os.path.islink(p) or not os.path.islink(model):
+            continue
+        with open(p) as fh:
+            rec = json.load(fh)
+        if tested(rec):
+            continue
+        src = f'{os.path.dirname(os.path.realpath(model))}/{v}_lsrecon.json'
+        with open(src) as fh:
+            was = json.load(fh)
+        for k in ('product', 'product_pbcorr'):
+            if differs(pix(rec[k]['path']), pix(was[k]['path'])) != 0:
+                raise Refused(f'{rec[k]["path"]}: not the pixels of {was[k]["path"]}; REFUSING')
+        rec['taken_over'] = dict(record=src, md5=md5(src))
+        with open(f'{p}.part', 'w') as fh:
+            json.dump(rec, fh, indent=1)
+        os.replace(f'{p}.part', p)
+        n += 1
+    return n
+
+
+def hybrids(dst, out, cell):
+    """The cards of a cell's hybrids and reconstructions, and the md5s of its records (module docstring)."""
+    from exopipe.phase3.config import CFG
+    REPAIR_KEYS = CFG.hybrid_tilefill.REPAIR_KEYS
+    new, d, scope = folder(dst, cell), f'{out}/{cell}', cell.split('_', 1)[1]
+    if os.path.realpath(d) != f'{os.path.realpath(out)}/{cell}' or not os.path.isdir(d):
+        raise Refused(f'{d}: no folder of this run (a link to an older run\'s would be changed there); REFUSING')
+    did, note, made, marks = {}, f'{d}/{MD5_NOTE}', own_copies(d, scope), taken_over(d, scope)
+    for p in sorted(glob.glob(f'{d}/I_deep_*_lsrecon*_{scope}.fits')):
+        f = os.path.basename(p)
+        if os.path.islink(p):
+            continue
+        taper, v = f.split('_')[2:4]
+        of = fits.getheader(f"{new}/I_deep_{taper}_{v}{'_pbcorr' if '_pbcorr_' in f else ''}_{scope}.fits")
+        h, key, _rms = CC._read(p)
+        bad = [k for k in REPAIR_KEYS if k in h and k in of and h[k] != of[k]]
+        if bad or 'THERMNOI' not in of:
+            raise Refused(f'{p}: {bad or "THERMNOI"} differ from the co-add or are missing there; REFUSING')
+        want = {k: of[k] for k in (*REPAIR_KEYS, 'THERMNOI') if k in of and h.get(k) != of[k]}
+        if want:
+            with open(note, 'a') as fh:                       # the old md5 is on disk before the file changes
+                fh.write(f'{md5(p)}  {f}\n')
+                fh.flush()
+                os.fsync(fh.fileno())
+            CC._write(p, want, key, {k: of.comments[k] for k in want if k not in h}, 'cards of the co-add (rescale.py hybrids)')
+            did[f] = sorted(want)
+    sums = {}
+    if os.path.exists(note):
+        with open(note) as fh:
+            lines = [ln.split() for ln in fh if ln.endswith('\n')]
+        now = {f: md5(f'{d}/{f}') for f in {f for _m, f in lines}}
+        sums = {m: now[f] for m, f in lines if m != now[f]}
+    for p in sorted(glob.glob(f'{d}/*.json')) if sums else ():
+        if os.path.islink(p):
+            continue
+        with open(p) as fh:
+            text = was = fh.read()
+        for a, b in sums.items():
+            text = text.replace(a, b)
+        if text != was:
+            json.loads(text)
+            with open(f'{p}.part', 'w') as fh:
+                fh.write(text)
+            os.replace(f'{p}.part', p)
+    left = [(q, a) for q in glob.glob(f'{d}/*.json') for a in sums if a in open(q).read()]
+    if left:
+        raise Refused(f'{left[:3]}: an old md5 is left in a record; REFUSING')
+    if os.path.exists(note):
+        os.remove(note)
+    return f'{cell}: ' + (f'{made} links made files; ' if made else '') + (f'{marks} marked as taken over; ' if marks else '') + ('; '.join(f'{f} {" ".join(k)}' for f, k in did.items()) or (f'md5s of {len(sums)} files brought into the records' if sums else 'nothing to change'))
 
 
 def member_numbers(dst, lst, scope):
@@ -240,13 +387,13 @@ def names(dst, out, cell):
 
 def main(argv=None):
     a = sys.argv[1:] if argv is None else argv
-    if len(a) < 4 or a[0] not in ('stacks', 'striation', 'names'):
+    if len(a) < 4 or a[0] not in ('stacks', 'striation', 'cards', 'hybrids', 'names'):
         sys.exit(__doc__)
     bad = 0
     for cell in a[3:]:
         try:
             print(globals()[a[0]](a[1], a[2], cell), flush=True)
-        except (Refused, RuntimeError, OSError) as e:
+        except Exception as e:                    # any fault of one cell: the others are still done
             bad += 1
             print(f'{cell} REFUSED: {e}', flush=True)
     return 2 if bad else 0
