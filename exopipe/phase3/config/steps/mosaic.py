@@ -435,16 +435,19 @@ class mosaic_content(_Section):
     #   limits are production's literals (exopipe 93a0d02), not stated in a ruling: protected, not RULED
     #   TEST 2 (MT 103 hashed each tile's first 64 MB and compared it with nothing): the unit checks that TEST 1 read exactly its
     #   tile list's files, each at the full md5 it verified (lib/mosaic/content.py); no size to configure
-    RAND_N = 200
+    RAND_N = 2000
     RAND_SEED = 20261110
     RAND_TRIES_PER_POSITION = 50
-    RAND_MIN_POSITIONS = 150
+    RAND_MIN_POSITIONS = 1500
     RAND_MED_MAX = 0.05
     RAND_P90_MAX = 0.15
     #   TEST 1R, the Stokes V maps of mosaic v3 (MT run_random 157-185: n 200, seed 20261110, at most 50 x n draws, PASS at >= 150
     #   positions with median |map - recomputation| / scale <= 0.05 and 90th percentile <= 0.15). The limits were fixed before any V
     #   map was tested, from FEATHER3 Stokes I maps that pass TEST 1 (median 0.0053-0.0210, 90th percentile 0.0252-0.0885; ledger
     #   IMPL-20261110-VCLEAN-REFRESH-AND-V-MOSAICS-LAUNCHED, under R-GREGG-20261110-VCLEAN-REBUILD-ALL-456-V-MOSAICS-IN-FEATHER3)
+    #   2026-12-31: 2000 positions, at least 1500 (production: 200 and 150); limits and seed unchanged. With 200 the 90th percentile
+    #   depends on the draw: at 59 MHz nine draws gave 0.102-0.157, and the seed's own refused a map that is right (0.1565; 0.1233
+    #   with 2000). A tile replaced by its neighbor hour's is still refused with 2000 (0.0892, 0.4918).
     RULED = {'DEC_MIN': 'R-GREGG-20261016-MOSAIC-DEC-MIN-30'}
     #   Gregg 2026-10-16: "Use declination >= -30" (the products' southern limit)
     PROTECTED_KEYS = ('PARENTS', 'N_SOURCES', 'DEC_MIN', 'ISOLATION_BEAMS', 'APERTURE_BEAMS', 'MIN_SOURCES', 'MED_TOL', 'FRAC5_MIN',

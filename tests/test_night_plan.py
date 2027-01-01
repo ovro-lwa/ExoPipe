@@ -305,6 +305,20 @@ def test_a_set_of_48_channels_without_averaged_in_its_name_has_no_real_time_flag
     assert s['without_flagmeta'] == [os.path.basename(other)] and other not in s['files']
 
 
+@pytest.mark.parametrize('channels', [192, 48])
+def test_sets_with_the_channels_of_another_subband_are_refused(site, channels):
+    """The correlator's low channel map under the normal names, 2026-12-31: a table that has the other subband too would fit them"""
+    site.sets('41MHz', 358, channels=channels)
+    site.sets('50MHz', 358, channels=channels)
+    assert {r['status'] for r in site.plan().values()} == {'planned'}
+    site.channels['41MHz'] = site.channels['50MHz']
+    r = site.plan(run='Run_U')
+    assert r['50MHz']['status'] == 'planned' and r['41MHz']['status'] == 'refused', r
+    assert 'the sets named 41MHz have channels around 52.43 MHz, not 43.26 MHz' in r['41MHz']['reason'], r
+    site.channels['41MHz'] = tuple(a + b for a, b in zip(axis('41MHz', channels), (4 * LCF.RAW_CHANNEL_HZ, 0)))     # four raw channels off
+    assert site.plan(['41MHz'], run='Run_V')['41MHz']['status'] == 'refused'
+
+
 def test_other_channel_counts_are_refused(site):
     site.sets('41MHz', 358, channels=96)
     r = site.plan(['41MHz'])['41MHz']

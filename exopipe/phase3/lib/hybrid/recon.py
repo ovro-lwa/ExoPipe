@@ -27,6 +27,7 @@ from astropy.wcs import WCS
 from scipy import fft as sfft
 from scipy.ndimage import binary_dilation, zoom
 
+from exopipe.common import baseline_limit
 from exopipe.phase3.core import placement
 from exopipe.phase3.core.products import build_name, parse_name, write_standard_header
 from exopipe.phase3.lib.hybrid.common import VARIANT, diag_header, inputs_dir, log, rd
@@ -208,6 +209,22 @@ def set_sky_map(h, what, priors):
     if name != 'survey':
         h['LSSKYMAP'] = (name, 'sky map of the large-scale prior: OVRO-LWA m-mode')
     return name
+
+
+def stamp_hours(h, recs):
+    """The generation cards of a product whose large scales come from hourly images of single nights (hour_scales.py), from the records
+    {band: record} of its reconstructions: LSRGEN, and LSHOURS, the nights, in a band stack with the subbands. Others: h as it is."""
+    hours = {b: [x['date'] for x in r['hours']] for b, r in recs.items() if r.get('hours')}
+    if not hours:
+        return
+    h['LSRGEN'] = ('+'.join(sorted({r['generation'] for r in recs.values()})), 'reconstruction; v4: large scales of hourly images')
+    by_nights = {}
+    for b, d in hours.items():
+        by_nights.setdefault(' '.join(d), []).append(b.replace('MHz', ''))
+    h['LSHOURS'] = ('; '.join(d + (f': {" ".join(b)}' if len(recs) > 1 else '') for d, b in by_nights.items()), 'nights behind the large scales')
+    if len(recs) == 1:
+        n = [x['flux_number']['scale'] for r in recs.values() for x in r['hours']]
+        h['LSHSCL'] = (' '.join(f'{s:.4f}' for s in n), 'flux scale: co-add / each of these nights')
 
 
 def diffuse_prior(band, ind, freq_mhz=None, sky_map=SKY_MAP):
@@ -601,6 +618,10 @@ def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, 
         r_ = np.hypot(np.radians((xx_ + 1 - mh['CRPIX1']) * mh['CDELT1']), np.radians((yy_ + 1 - mh['CRPIX2']) * mh['CDELT2']))
         cmask = horizon & (r_ < np.cos(np.radians(10.0)))
     K, K0, R, I, crec = idclean(D, P, cmask, mh, niter=niter, test_mask=sky, maxcyc=maxcyc); crec['budget'] = dict(niter=niter, maxcyc=maxcyc); log(lst, band, v, 'CLEAN', crec['components'], 'components, residual', round(crec['residual_rms_in_mask'], 4))
+    from exopipe.phase3.lib.hybrid import pairs as PR         # components that the PSF does not see: false sources in the restored image
+    beam = beam_image(mh, K.shape)
+    a, change, pairs = PR.corrected(dict(model=K, final_residual=R, clean_residual=R, compact_restored=np.zeros_like(K)), P, beam, master, mh)
+    K, R, I = a['model'], a['final_residual'], I + change; log(lst, band, v, 'false sources:', len(pairs), 'regions made again')
     new, x, strec = ls_step(I, R, K, P, prior, horizon, mh, s0); log(lst, band, v, 'step', strec['cg_iterations'], 'iterations')
     rec = dict(lst=lst, band=band, weighting=v, generation=RECON_GEN, psf2x=psf2x_path, psf2x_md5=md5(psf2x_path), test_psf2x=tpsf, test_field_center=tfc,
                prior=prec,
@@ -610,9 +631,11 @@ def recon_variant(lst, band, v, workdir, psf2x_path, freq_mhz=None, niter=None, 
                half_stack_noise_1deg=s0, clean=crec, step=strec)
     if adm:
         rec['stack_admission'] = adm
+    rec['pairs'], rec['test_absent_peaks'] = pairs, PR.test_absent_peaks(new, master, mh, f'{lst} {band} {v}')
+    rec['test_source_flux'] = PR.judged_flux(PR.source_fluxes(new, new - change, master, mh, pairs), f'{lst} {band} {v}')
     rec['test_compact_sources'] = test_compact_sources(new, master, mh, lst, band)
     rec['test_large_scale_level'] = test_large_scale_level(K + x, prior, sky, mh, band)
-    C = conv_kernel(K0, beam_image(mh, K0.shape), K0.shape[0] // 2, K0.shape[1] // 2)       # the compact sources, restored
+    C = conv_kernel(K0, beam, K0.shape[0] // 2, K0.shape[1] // 2) + a['compact_restored']       # the compact sources, restored
     for name, arr, what in (('model', K + x, 'CLEAN + step model, Jy/pixel'), ('clean_residual', R, 'image-domain CLEAN residual, Jy/beam'),
                             ('compact_restored', C, 'restored point (scale-0) CLEAN components, Jy/beam'),
                             ('final_residual', R - conv_kernel(x, P), 'dirty stack - (CLEAN + step model) (x) PSF, Jy/beam')):
@@ -708,6 +731,11 @@ def write_master(new, mh, lst, band, v, workdir, rec, span, dropped=()):
     h['LSSIGMA'] = (round(rec['half_stack_noise_1deg'], 5), 'Jy/beam, step data noise (half-stack, 1 deg)')
     survey = set_sky_map(h, f'{lst} {band} {v}', {band: rec['prior']}) == 'survey'
     h['LSRGEN'] = (RECON_GEN, f'CLEAN, step, prior to horizon; {"survey" if survey else "map"} gradients')
+    stamp_hours(h, {band: rec})
+    if rec.get('baseline_limit'):                 # the hourly images' shortest baseline
+        baseline_limit.stamp(h, tuple(rec['baseline_limit']))
+    if 'pairs' in rec:
+        h['LSPAIRS'] = (len(rec['pairs']), 'regions re-CLEANed: components the PSF cannot see')
     h['LSCLNRGN'] = (rec['regions']['clean_region'], 'CLEAN region: horizon, or elev10 (fallback)')
     if band in CAVEAT_SCOPES:                     # the recorded caveats (Gregg 2026-10-31)
         for k, val, com in lscaveat_cards(rec['test_large_scale_level']):

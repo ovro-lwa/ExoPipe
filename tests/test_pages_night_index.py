@@ -656,6 +656,38 @@ def test_place_by_index_every_hour_and_skip_at_state():
         w.close()
 
 
+def test_an_hour_with_another_tie_table_is_placed_again():
+    """The reference tie is measured again without a new catalog state: a served version at the entry's root and state
+    is not current when its tie_members.csv differs from the one a page run made now would carry - the all-nights build's
+    (08h) or the view's own (06h); also when only one of the two exists. Equal tables, or none on both sides: current."""
+    w = World('tie')
+    try:
+        with w.ctx(), stages():
+            FL, V6 = w.allnights('08h'), w.view(A_ITEM, '06h')
+            w.index(A_ITEM, {'06h': ('view', V6, 's6', True), '08h': ('all-nights', FL, 's8', False)},
+                    '2026-12-18T01:00:00Z')
+            out, run, c = run_item(w, A_ITEM)
+            assert out == 'done' and placed(run) == ['06h', '08h'], out
+            T8 = os.path.join(w.W, 'tie', 'tie_members.csv')
+            c.frozen['08h'] = dict(c.frozen['08h'], tie=T8)
+            for L, now in (('06h', os.path.join(V6, 'tie_members.csv')), ('08h', T8)):
+                P = TS.P_of(c, L)
+                old = os.path.join(os.path.realpath(TS.target_run(c, P)), 'tie_members.csv')
+                at = lambda: TS.placed_at_state(c, L, P)        # noqa: E731,B023
+                assert not os.path.exists(old) and TS.tie_now(c, L, c.views[L]) == '' and at()[0], at()
+                put(now, 'cand_id,tie\n1,a\n')
+                assert TS.tie_now(c, L, c.views[L]) == now
+                assert not at()[0] and 'another reference-tie table' in at()[1], at()       # served without, now with
+                put(old, 'cand_id,tie\n1,b\n')                                               # the same size, other values
+                assert not at()[0] and TS.hour_skip(c, L, P) is None, at()
+                put(old, 'cand_id,tie\n1,a\n')
+                assert at()[0] and TS.hour_skip(c, L, P)[0] == 'placed', at()
+                os.remove(now)
+                assert not at()[0] and '(none)' in at()[1], at()                            # served with, now without
+    finally:
+        w.close()
+
+
 def test_build_writes_the_catalog_view_into_the_record():
     """The build's record page_blocks.json carries the catalog view of the night's hour (catalog_view_record: the index
     and its tables, the entry's kind, root, state digest, written here), and so does the placed version; outside a

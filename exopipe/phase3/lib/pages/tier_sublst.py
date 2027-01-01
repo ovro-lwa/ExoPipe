@@ -490,9 +490,9 @@ def catalog_view_record(c, lst):
 
 def placed_at_state(c, lst, P):
     """F1: (True, detail) when the version the place target serves for hour ``lst`` (target_run) already records
-    (page_blocks.json 'catalog_view') the index entry's root and state digest - the hour is skipped; else (False,
-    detail): no local target, nothing served, a version without the record (placed before it existed: placed once
-    more), or another root or state."""
+    (page_blocks.json 'catalog_view') the index entry's root and state digest, and carries the reference-tie table a page
+    run made now would carry (tie_now) - the hour is skipped; else (False, detail): no local target, nothing served, a
+    version without the record (placed before it existed: placed once more), another root or state, or another tie table."""
     from exopipe.phase3.lib.serve import versions
     e = c.views.get(lst) or {}
     U = target_run(c, P)
@@ -504,9 +504,24 @@ def placed_at_state(c, lst, P):
         return False, f'the served version {v.vid} of {U} records no catalog view (placed before F1)'
     same = (os.path.realpath(str(cv.get('root') or '')) == os.path.realpath(str(e.get('root') or ''))
             and cv.get('state_digest') == e.get('state_digest'))
+    if same:
+        # the tie is measured again without a new catalog state (`catalog --tier sublst --stages reftie`): the state digest
+        # does not see it, and the hour's pages would keep the old notes for good (LST 13h-15h, 2026-12-31)
+        now, old = tie_now(c, lst, e), os.path.join(v.run, common.CFG().pages_sublst.NIGHT_TIE)
+        if (os.path.isfile(old) != bool(now)) or (now and night._sha1(now) != night._sha1(old)):
+            return False, (f'the served version {v.vid} of {U} carries another reference-tie table ({old}) than a page run '
+                           f'made now would ({now or "none"})')
     return same, (f'the served version {v.vid} of {U} records the root {cv.get("root")} at state '
                   f'{str(cv.get("state_digest"))[:12]}; the index entry: {e.get("root")} at '
                   f'{str(e.get("state_digest"))[:12]}')
+
+
+def tie_now(c, lst, e):
+    """The reference-tie table a page run of hour ``lst`` (index entry ``e``) made now would carry (stage_prep): the
+    all-nights build's (c.frozen) or the view's own copy; '' when there is none."""
+    fz = (c.frozen or {}).get(lst)
+    p = fz['tie'] if fz else os.path.join(str(e.get('root') or ''), common.CFG().pages_sublst.NIGHT_TIE)
+    return p if p and os.path.isfile(p) else ''
 
 
 def hour_superseded(c, lst, P):

@@ -33,8 +33,9 @@ sys.path.insert(0, REPO)
 from exopipe.phase3.config import CFG  # noqa: E402
 from exopipe.phase3.core import record, validate  # noqa: E402
 from exopipe.phase3.lib.hybrid import master as M  # noqa: E402
-from exopipe.phase3.lib.hybrid import recon as REC  # noqa: E402
+from exopipe.phase3.lib.hybrid import pairs as PR, recon as REC  # noqa: E402
 import exopipe.phase3.lib.hybrid.tests  # noqa: E402,F401
+from exopipe.phase3.lib.hybrid.common import HOUR_GEN  # noqa: E402
 from exopipe.phase3.lib.install.steps_common import md5  # noqa: E402
 from exopipe.phase3.steps import hybrid as HS  # noqa: E402
 
@@ -81,6 +82,7 @@ def _good_record(scope='46MHz', root=None):
                                     test_hybrid_pbcorr=dict(verdict='pass', max_rel_err=1e-8, nan_masks_equal=True)),
                 product_cleanres=dict(_write(os.path.join(root, 'c.fits'), img, PRODNAME=NAME.format(pb='', cr='_cleanres')),
                                       test_readback=dict(verdict='pass', max_rel_err=0.0)),
+                test_strong_sources=dict(rows=[dict(of_limit=0.2)], limits=PR.flux_limits(), max_of_limit=PR.MAX_FLUX, verdict='pass', generation='hybrid-' + HOUR_GEN),
                 cleanres_skipped=None)
 
 
@@ -94,7 +96,7 @@ def _tests(cls, rec, **ctx):
 
 def test_record_content_tests():
     got = _tests('hybrid_record', _good_record(), lst='18h', scope='46MHz', weighting='R075')
-    assert set(got) == {'hybrid_record_unit', 'hybrid_test', 'hybrid_product_tests', 'hybrid_products'} and all(got.values()), got
+    assert set(got) == {'hybrid_record_unit', 'hybrid_test', 'hybrid_product_tests', 'hybrid_products', 'hybrid_strong_sources'} and all(got.values()), got
 
     def only(mutate, scope='46MHz'):
         r = _good_record(scope)
@@ -117,6 +119,9 @@ def test_record_content_tests():
     assert only(lambda r: r.update(product_cleanres=None, cleanres_skipped='T075 Taper residual stack refused: HG5')) == []
     assert only(lambda r: r.update(product_cleanres=None)) == ['hybrid_product_tests']                    # no reason recorded
     assert only(lambda r: r.update(weighting='R0')) == ['hybrid_record_unit']
+    assert only(lambda r: r.pop('test_strong_sources')) == ['hybrid_strong_sources']                       # neither hybrid_unit nor hybrid_full may leave it out
+    assert only(lambda r: r['test_strong_sources'].update(verdict='caveat')) == ['hybrid_strong_sources']  # not with hourly large scales
+    assert only(lambda r: r['test_strong_sources'].update(verdict='caveat', generation='hybrid-lsrecon-v3-horizon-grad')) == []
 
 
 def test_product_content_tests():
@@ -192,7 +197,8 @@ def test_hybrid_unit_outcomes():
     u = run()
     assert u.status == 'no-input' and 'no reconstruction record' in u.reason, (u.status, u.reason)
     with open(os.path.join(wd, 'R075_lsrecon.json'), 'w') as f:
-        json.dump(dict(prior=dict(sky_map='mmode')), f)
+        json.dump(dict(prior=dict(sky_map='mmode'), pairs=[], test_absent_peaks=dict(limits=PR.peak_limits(), max_of_limit=PR.MAX_EXCESS, verdict='pass'),
+                       test_source_flux=dict(limits=PR.flux_limits(), max_of_limit=PR.MAX_FLUX, verdict='pass')), f)
     plan = HS.hybrid_plan(out, '18h', '46MHz', 'R075')
     assert [os.path.basename(p) for p, _c in plan] == [
         'I_deep_Taper_R075_lsrecon_lsfill_46MHz.fits', 'I_deep_Taper_R075_lsrecon_lsfill_pbcorr_46MHz.fits',
@@ -261,6 +267,73 @@ def test_hybrid_unit_outcomes():
         'R0_hybrid.json']
     assert [os.path.basename(p) for p, _c in HS.hybrid_plan(out, '18h', 'Full', 'R075')] == [   # the map has one writer: R0
         'I_deep_Taper_R075_lsrecon_lsfill_Full.fits', 'I_deep_Taper_R075_lsrecon_lsfill_pbcorr_Full.fits', 'R075_hybrid.json']
+
+
+def test_builders_do_not_change_a_strong_source():
+    """hybrid_unit (18h 46 MHz) and hybrid_full (of two subbands), each from files to files: with large scales of an hourly image that change the flux at
+    Cygnus A they refuse; with a smooth sky they pass and record the test; with those of the standing reconstruction the change is recorded. Not here: the
+    nights' records, the catalog of the compact sources, the product names' and headers' validation, the other Taper residuals."""
+    from unittest import mock
+    n, cd = 128, 0.1
+    y, x = np.indices((n, n)) - 64.0
+    card = dict(CRVAL1=299.868, CRVAL2=40.734, CRPIX1=65, CRPIX2=65, CDELT1=-cd, CDELT2=cd, BMAJ=0.4, BMIN=0.4, BPA=0.0, CRVAL3=47.85e6)
+    d = tempfile.mkdtemp(prefix='builders_')
+    name = lambda scope: f'{scope}_I_deep_Taper_Robust-0.75_shflux_mdewarp_dewarped_aligned_coadd_LST18h_20250405-20251014_N015.fits'
+    bands, real = ('41MHz', '46MHz'), M.bind
+    h = fits.Header(card)
+    beam = REC.beam_image(h, (n, n))
+    taper = 40 * beam + np.random.default_rng(1).normal(0, 0.05, (n, n))
+    paths = {s: _write(f'{d}/{name(s)}', taper, **card)['path'] for s in bands + ('Full',)}
+
+    def bind():
+        g = dict(real(), ARCHIVE_MASTERS=d, WIDEBANDS=dict(M.WIDEBANDS, Full=bands))
+        vars(M).update(g)
+        return g
+
+    def tested(path, A, T, F, ok, hdr, *a):
+        return dict(small_scale_rel=M.small_scale_rel(M.rd(path), T, ok, hdr), small_scale_caveat=False)
+
+    def write(path, data, h, name, *a):
+        fits.writeto(path, data.astype(np.float32), h, overwrite=True)
+        fits.setval(path, 'PRODNAME', value=name)
+    span = dict(nights=[dict(date='2025-04-05'), dict(date='2025-10-14')])
+    level = dict(ratio_by_dec_band={'+40..+90': 0.98, '+10..+40': 1.01}, verdict='pass')
+    stand = dict(bind=bind, test_hybrid=tested, _write_product=write, hybrid_span=lambda *a: span, installed_master=lambda lst, s, *a: (paths[s], paths[s]),
+                 taper_base=lambda lst, s, v: (paths[s], paths[s], None), coadd_weights=lambda *a: ({b: 0.5 for b in bands}, 'co-add'),
+                 _subband_thermnoi=lambda *a: (1.0, 'test'), diffuse_pb_map=lambda *a: (np.ones((n, n)),), stack_refused=lambda *a: 'refused')
+    smooth, blob = 5 + 0.02 * x, 100 * np.exp(-0.5 * (x ** 2 + y ** 2) / 6 ** 2)
+    try:
+        with mock.patch.multiple(M, **stand), mock.patch.object(M.PBA, 'deep_pb_name', lambda *a: 'pb.fits'):
+            for s in bands + ('Full',):
+                _write(f'{d}/18h/{s}/pb.fits', np.ones((n, n)), **card)
+            for wide, hourly, want in ((smooth, True, 'pass'), (blob, True, None), (blob, False, 'caveat')):
+                gen = 'lsrecon-v3-horizon-grad' + ('+' + HOUR_GEN if hourly else '')
+                for b in bands:
+                    wd = f'{d}/run/18h_{b}'
+                    model = np.zeros((n, n)); model[64, 64] = 40
+                    A = _write(f'{wd}/A.fits', REC.conv_kernel(model, beam, 64, 64) + wide, **card)
+                    _write(f'{wd}/R075_lsrecon_model.fits', model, **card); _write(f'{wd}/R075_lsrecon_final_residual.fits', wide, **card)
+                    rec = dict(product=dict(path=A['path'], md5=A['md5'], prodname='A'), prior=dict(sky_map='mmode'), generation=gen, test_large_scale_level=level)
+                    if hourly:
+                        rec['hours'] = [dict(date='2025-05-05', flux_number=dict(scale=0.8))]
+                    with open(f'{wd}/R075_lsrecon.json', 'w') as f:
+                        json.dump(rec, f)
+                    # what the Full reads of a subband: a filled hybrid (here with the large scales in question)
+                    p = _write(f'{wd}/sub.fits', taper + wide, **card)
+                    with open(f'{wd}/R075_hybrid.json', 'w') as f:
+                        json.dump(dict(product=dict(path=p['path'], md5=p['md5'], prodname='sub')), f)
+                for scope in ('Full', '46MHz'):
+                    try:
+                        got = M.hybrid_unit('18h', scope, 'R075', f'{d}/run')
+                    except REC.ReconRefusal as e:
+                        assert want is None and "does not keep the co-add's flux" in str(e), (scope, e)
+                        continue
+                    t = got['test_strong_sources']
+                    assert t['verdict'] == want and (HOUR_GEN in t['generation']) == hourly and t['rows'][0]['at'] == 'strong source', (scope, want, t)
+                    assert not PR.filled_unjudged(json.load(open(f'{d}/run/18h_{scope}/R075_hybrid.json'))), (scope, want)
+    finally:
+        real()
+        shutil.rmtree(d, ignore_errors=True)
 
 
 class TestHybridMaster(unittest.TestCase):
