@@ -154,10 +154,14 @@ def stage(scope, job, P, tiles, dest, floor, therm, plan=None):
     if plan:
         plan([os.path.join(subdir(dest, scope, job, sub), name) for _src, sub, name, _p in nm.values()])
     pv = provbas()
+    try:
+        vers = GC.version_cards(tiles)
+    except RuntimeError as e:
+        raise ConformRefusal(str(e))
     items = []
     for kind, (src, sub, name, pbc) in nm.items():
         base = {'PRODNAME': (name, 'Phase 3 product name (grammar; CONTINUE cards)'), 'NSTACK': (n, 'Constituent LST tiles'),
-                'PROVBAS': pv, 'BEAMNOTE': V3.BEAMNOTE}
+                'PROVBAS': pv, 'BEAMNOTE': V3.BEAMNOTE, **vers}
         if kind == 'jysr':
             ex = CF5._hdr1(src, K.COPY_HEADER_KEYS, base)
         elif kind in ('jybeam', 'pbmap'):
@@ -172,7 +176,7 @@ def stage(scope, job, P, tiles, dest, floor, therm, plan=None):
     out = GC.stamp_products(items, rows, GC.mosaic_history(os.path.basename(archive_run()), n), scope=scope, stokes=stokes_of(job),
                             t0=t0, t1=t1, itt=itt, beam=beam, thermnoi=therm, psf_name=nm['psfmap'][2])
     info = {'n': n, 't0': t0, 't1': t1, 'inttime_s': itt, 'beam': beam, 'names': {k: v[2] for k, v in nm.items()},
-            'prov_files': [r['FILE'] for r in rows]}
+            'prov_files': [r['FILE'] for r in rows], 'versions': {k: v[0] for k, v in vers.items()}}
     return out, info
 
 

@@ -608,13 +608,14 @@ def conform_unit(u, scope, w, out, work=None):
     u.meta['tiles_md5'] = t['json_md5']
     u.meta['membership'] = {k: info[k] for k in ('n', 't0', 't1', 'inttime_s', 'beam')}
     u.meta['prov_files'] = info['prov_files']
+    u.meta['versions'] = info['versions']
     u.meta['products'] = {kind: {'path': dst, 'md5': _md5(dst), 'source': src, 'source_md5': want[src]} for dst, src, kind in staged}
     u.meta['tables'] = {'variant': variant_of(w), 'band': scope, 'content': [P['content'], want[P['content']]],
                         'curve': [P['pkcorr_curve'], want[P['pkcorr_curve']]],
                         'caveat_table': [P['caveat_table'], want[P['caveat_table']]] if caveat else None,
                         'tpfill': CF.tpfill_row(info['names']['jysr'], fi['meta']['fill']['jysr'])}
     for dst, src, kind in staged:
-        u.add_output(dst, 'mosaic_v5_product', kind=kind, scope=scope, nstack=info['n'], source=src)
+        u.add_output(dst, 'mosaic_v5_product', kind=kind, scope=scope, nstack=info['n'], source=src, versions=info['versions'])
 
 
 # ---- tables -----------------------------------------------------------------------------------------------------------------------

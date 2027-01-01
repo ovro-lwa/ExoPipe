@@ -1443,6 +1443,12 @@ def test_conform_and_tables_units():
                                              if not k.startswith('unfilled'))
             assert os.path.dirname(staged['unfilled_jysr']) == os.path.join(P['conform'], 'unfilled', 'Blue', 'I', 'healpix')
             assert os.path.basename(staged['unfilled_jysr']) == os.path.basename(staged['jysr'])
+            # every product says which version of the co-adds it holds; one that says another, or tiles of two versions, are refused
+            from exopipe.phase3.lib.mosaic import tests_v5
+            ver = FLUX.split()[0]
+            assert u.meta['versions'] == {'FLUXVER': ver} and all(fits.getheader(x, 0)['FLUXVER'] == ver for x in staged.values()), u.meta['versions']
+            bad = tests_v5.product_problems(staged['jysr'], 'jysr', 24, arun, versions={'FLUXVER': 'fluxcorr-v9'})
+            assert len(bad) == 1 and 'FLUXVER' in bad[0] and not tests_v5.product_problems(staged['jysr'], 'jysr', 24, arun, versions={'FLUXVER': ver}), bad
             with fits.open(staged['unfilled_jybeam'], memmap=False) as h:
                 assert 'TPFILL' not in h[0].header and h[1].header['PSFMAP'] == os.path.basename(staged['psfmap'])
                 assert np.array_equal(h[1].data['SIGNAL'], fits.getdata(P['unfilled_jybeam'], 1)['SIGNAL'])

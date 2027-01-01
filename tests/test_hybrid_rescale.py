@@ -238,6 +238,54 @@ def test_hybrids():
         assert (h['THERMNOI'], h['FLUXREF'], h['IMGRMS']) == (0.04, '2024-12-18', 7.0) and 'OTHER' not in h
         np.testing.assert_array_equal(fits.getdata(f"{d}/{e['path']}"), before[e['path']])
     assert R.hybrids(dst, out, CELL).endswith('nothing to change')
+    # a unit taken over from an older run: links become files, the records name them, the older run does not change
+    run, f = f'{out}_older', f'I_deep_NoTaper_R0_lsrecon_{BAND}.fits'
+    old = f'{run}/{CELL}'
+    os.makedirs(old)
+    h = header(f)
+    h['THERMNOI'], h['P1RUN'] = 0.05, 'Run_a'
+    fits.writeto(f'{old}/{f}', image(40), h)
+    g = f'I_deep_NoTaper_R0_lsrecon_pbcorr_{BAND}.fits'
+    h['PRODNAME'] = g
+    fits.writeto(f'{old}/{g}', image(41), h)
+    fits.writeto(f'{old}/R0_lsrecon_model.fits', image(42))
+    shutil.copyfile(f'{new}/I_deep_NoTaper_R075_pbcorr_{BAND}.fits', f'{new}/I_deep_NoTaper_R0_pbcorr_{BAND}.fits')
+    shutil.copyfile(f'{new}/I_deep_NoTaper_R075_pbcorr_{BAND}.fits', f'{new}/I_deep_NoTaper_R0_{BAND}.fits')
+    was = R.md5(f'{old}/{f}')
+    with open(f'{old}/R0_lsrecon.json', 'w') as fh:
+        json.dump(dict(product=dict(path=f'{os.path.realpath(old)}/{f}', md5=was), product_pbcorr=dict(path=f'{os.path.realpath(old)}/{g}', md5=R.md5(f'{old}/{g}')), dirty=f'{os.path.realpath(old)}/R0_dirty_stack.fits'), fh)
+    for x in (f, g, 'R0_lsrecon.json', 'R0_lsrecon_model.fits'):
+        os.symlink(f'{old}/{x}', f'{d}/{x}')
+    said = R.hybrids(dst, out, CELL)
+    assert '3 links made files; 1 marked as taken over' in said and 'FLUXREF' in said, said
+    with open(f'{d}/R0_lsrecon.json') as fh:
+        rec = json.load(fh)
+    assert not os.path.islink(f'{d}/{f}') and not os.path.islink(f'{d}/R0_lsrecon.json') and R.md5(f'{old}/{f}') == was
+    assert rec['product'] == dict(path=f'{os.path.realpath(d)}/{f}', md5=R.md5(f'{d}/{f}')) and rec['dirty'].startswith(os.path.realpath(old))
+    np.testing.assert_array_equal(fits.getdata(f'{d}/{f}'), fits.getdata(f'{old}/{f}'))
+    assert rec['taken_over'] == dict(record=f'{os.path.realpath(old)}/R0_lsrecon.json', md5=R.md5(f'{old}/R0_lsrecon.json')) and os.path.islink(f'{d}/R0_lsrecon_model.fits')
+    assert R.hybrids(dst, out, CELL).endswith('nothing to change')
+    del rec['taken_over']                                                     # the mark is a statement about pixels: other pixels, no mark
+    other = image(40)
+    other[5, 5] *= 1.001
+    fits.writeto(f'{d}/{f}', other, fits.getheader(f'{d}/{f}'), overwrite=True)
+    with open(f'{d}/R0_lsrecon.json', 'w') as fh:
+        json.dump(rec, fh)
+    try:
+        R.hybrids(dst, out, CELL)
+    except R.Refused as e:
+        assert 'not the pixels of' in str(e)
+    else:
+        raise AssertionError('marked as taken over with other pixels')
+    fits.writeto(f'{d}/{f}', image(40), fits.getheader(f'{d}/{f}'), overwrite=True)
+    os.makedirs(f'{out}_linked')                                              # the cell's folder is a link: the older run's files would change
+    os.symlink(old, f'{out}_linked/{CELL}')
+    try:
+        R.hybrids(dst, f'{out}_linked', CELL)
+    except R.Refused as e:
+        assert 'no folder of this run' in str(e) and R.md5(f'{old}/{f}') == was
+    else:
+        raise AssertionError('an older run was changed through a link')
     with fits.open(f'{d}/{names[0]}', mode='update') as u:
         u[0].header['P1RUN'] = 'Run_b'
     try:

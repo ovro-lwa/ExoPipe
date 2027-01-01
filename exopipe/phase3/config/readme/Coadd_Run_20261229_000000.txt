@@ -19,6 +19,7 @@ LIMITS
   17h 78 MHz 4.2 -> 12.0, 17h 82 MHz 3.2 -> 9.5, 18h 82 MHz 4.3 -> 6.7, 18h 78 MHz 5.2 -> 6.3, 15h 69 MHz 3.2 -> 4.9.
 - 13 Stokes I images hold false compact points, from the CLEAN of single nights. Tapered: 23h 64, 69, 73 MHz, Blue and Full, 02h 41
   and 59 MHz, 11h 59 MHz (all Robust -0.75), 08h 69 MHz (Robust 0), all below 20 degrees elevation, up to 310 Jy/beam (23h 69 MHz).
+  At 10 of these 22 places the primary beam is above 10%: a mosaic takes them in, with up to 0.6% of the weight.
   Untapered: 11h 69 MHz and Blue (Robust -0.75), 04h 73 MHz and Blue (Robust 0; 64 Jy/beam near the zenith).
 - 37 more untapered Robust 0 images (69 to 82 MHz and Blue) hold points that the other three images of the cell do not have. In 36
   of them they are sidelobes left 1 to 3.4 degrees from Hercules A, Virgo A, Taurus A or 3C 353: 4 to 11 Jy/beam, at most 4.2% of

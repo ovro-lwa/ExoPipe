@@ -278,6 +278,8 @@ def run(args, run):
         with run.unit(f'{st}.{lst}_{sc}_{w}', stage=st, lst=lst, scope=sc, weighting=w) as u:
             if gates[st]:
                 u.refuse('; '.join(gates[st]) + ' - REFUSED')
+            if os.path.islink(os.path.join(run.out_root, f'{lst}_{sc}')):
+                u.refuse(f'{lst}_{sc} in --out is a link to another run\'s folder, which the stage would change - REFUSED')
             if st == 'stack':
                 stack_unit(u, lst, sc, w, run.out_root, getattr(args, 'work', None))
                 continue
@@ -442,17 +444,23 @@ def _upstream_problem(out_root, unit, paths):
 
 def _sky_map_problem(out_root, lst, bands, w):
     """Why the reconstructions of these subbands may not be combined, else None: one was made with another sky map than this code
-    uses (recon.SKY_MAP), e.g. an earlier run's in the same --out when the recon stage is left out (--from wideband)."""
+    uses (recon.SKY_MAP), e.g. an earlier run's in the same --out when the recon stage is left out (--from wideband), or its tests
+    for false compact sources were only measured, or judged by other limits than this code's (pairs.judge)."""
     import json
+    from exopipe.phase3.lib.hybrid import pairs as PR
     from exopipe.phase3.lib.hybrid import recon as REC
-    bad = []
+    bad, unjudged = [], []
     for b in bands:
         p = os.path.join(out_root, f'{lst}_{b}', f'{w}_lsrecon.json')
         if os.path.exists(p):                     # a missing record: the stage's own refusal
             with open(p) as f:
-                have = REC.sky_map_of(json.load(f).get('prior'))
+                rec = json.load(f)
+            have = REC.sky_map_of(rec.get('prior'))
             if have != REC.SKY_MAP:
                 bad.append(f'{b} {have}')
+            unjudged += [b] if PR.unjudged(rec) else []
+    if unjudged and not bad:
+        return f'reconstructions not judged by this code\'s limits: {", ".join(unjudged)} (python3 -m exopipe.phase3.lib.hybrid.pairs --judge)'
     return f'reconstructions made with another sky map than {REC.SKY_MAP}: {", ".join(bad)} (run stage recon again)' if bad else None
 
 
@@ -1042,7 +1050,7 @@ def tilefill_source(out_root, lst, scope, w, rows, mode='work', plan_only=False,
     from exopipe.phase3.config import CFG
     from exopipe.phase3.core import exclusions
     from exopipe.phase3.core.record import NoInput, Refusal
-    from exopipe.phase3.lib.hybrid import master as M
+    from exopipe.phase3.lib.hybrid import master as M, pairs
     from exopipe.phase3.lib.hybrid.tilefill import TilefillRefusal
     wd = os.path.join(out_root, f'{lst}_{scope}')
     hj = os.path.join(wd, f'{w}_hybrid.json')
@@ -1068,13 +1076,15 @@ def tilefill_source(out_root, lst, scope, w, rows, mode='work', plan_only=False,
             raise Refusal(f'its hybrid may not be used: {st[0]} in the work run at stage {st[1]} ({st[2]}: {st[3][:200]}) - REFUSED')
         with open(hj) as f:
             rec = json.load(f)
+        if pairs.filled_unjudged(rec):
+            raise TilefillRefusal(f'{hj}: strong sources not judged by this code\'s limit (python3 -m exopipe.phase3.lib.hybrid.pairs --judge) - REFUSING')
         reads, src = [hj], {}
         for kind, k in (('plain', 'product'), ('pbcorr', 'product_pbcorr'), ('cleanres', 'product_cleanres')):
             p = rec.get(k)
             if not p:
                 continue
-            if not plan_only and _md5(p['path']) != p['md5']:
-                raise TilefillRefusal(f'{p["path"]}: md5 differs from the hybrid record {hj} - REFUSING')
+            if pairs.elsewhere(p['path'], hj) or (not plan_only and _md5(p['path']) != p['md5']):       # the v5 mosaic stage compares the md5 itself
+                raise TilefillRefusal(f'{p["path"]}: not beside the hybrid record {hj}, or its md5 differs from the one there - REFUSING')
             src[kind] = (p['path'], p['prodname'], p['md5'])
         if 'plain' not in src or 'pbcorr' not in src:
             raise TilefillRefusal(f'{hj}: no hybrid master or beam-corrected sibling - REFUSING')

@@ -14,6 +14,7 @@ import numpy as np
 VARIANT = {'R075': ('NoTaper_R075', 'NoTaper-Robust-0.75', -0.75), 'R0': ('NoTaper_R0', 'NoTaper-Robust-0', 0.0),
            'T075': ('Taper_R075', 'Taper-Robust-0.75', -0.75), 'T0': ('Taper_R0', 'Taper-Robust-0', 0.0)}
 TAPER_OF = {'R075': 'T075', 'R0': 'T0'}
+HOUR_GEN = 'lsrecon-v4-hour-images'                # a reconstruction whose large scales are those of hourly images (hour_scales.py)
 
 _T0 = time.time()
 
@@ -104,16 +105,16 @@ def write_atomic(path, data, header):
     placement.replace(tmp, path, drop=True)     # the product's group and ACL (core/placement.py)
 
 
-def hybrid_filter(N, cdelt_deg):
+def hybrid_filter(N, cdelt_deg, scale=1.0):
     """G on the rfft2 grid of an N x N image: 1 at baseline lengths below hybrid.HYB_U_IN wavelengths, a cosine to 0 at
-    hybrid.HYB_U_OUT, 0 beyond."""
+    hybrid.HYB_U_OUT, 0 beyond; both lengths times ``scale`` (2: 1 up to HYB_U_OUT, all that the hybrid takes)."""
     from exopipe.phase3.config import CFG
-    u_in, u_out = float(CFG.hybrid.HYB_U_IN), float(CFG.hybrid.HYB_U_OUT)
+    u_in, u_out = scale * float(CFG.hybrid.HYB_U_IN), scale * float(CFG.hybrid.HYB_U_OUT)
     u = np.hypot(np.fft.fftfreq(N)[:, None], np.fft.rfftfreq(N)[None, :]) / np.radians(cdelt_deg)
     return np.where(u <= u_in, 1.0, np.where(u >= u_out, 0.0, 0.5 * (1 + np.cos(np.pi * (u - u_in) / (u_out - u_in)))))
 
 
-def lowpass(a, cdelt_deg):
+def lowpass(a, cdelt_deg, scale=1.0):
     """G (x) a, NaN taken as 0; linear (zero-padded to twice the size), so opposite horizons never mix through the FFT's
     wrap-around."""
     from scipy import fft as sfft
@@ -121,7 +122,7 @@ def lowpass(a, cdelt_deg):
     N = a.shape[0]
     P = np.zeros((2 * N, 2 * N))
     P[:N, :N] = np.nan_to_num(a)
-    return sfft.irfft2(sfft.rfft2(P, workers=w) * hybrid_filter(2 * N, cdelt_deg), s=P.shape, workers=w)[:N, :N]
+    return sfft.irfft2(sfft.rfft2(P, workers=w) * hybrid_filter(2 * N, cdelt_deg, scale), s=P.shape, workers=w)[:N, :N]
 
 
 def sky_interior(ok, hdr):

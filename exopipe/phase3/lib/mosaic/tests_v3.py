@@ -123,10 +123,10 @@ def content_random_passes(path, n_tiles=None, **ctx):
 
 
 @content_test('mosaic_v3_product')
-def product_conformant(path, kind=None, scope=None, nstack=None, thermnoi=None, **ctx):
+def product_conformant(path, kind=None, scope=None, nstack=None, thermnoi=None, versions=None, **ctx):
     """A product conform staged (conform_v3): tests_v5.product_problems (the push audit, PRODNAME in HDU 0 and HDU 1 of a HEALPix map,
     NSTACK PROVENANCE rows, the 'Mosaic <mosaic_v3.ARCHIVE_RUN>' HISTORY line, TIMEFIX, a Jy/beam map's PSFMAP naming a psfmap product),
-    and THERMNOI the unit's value (finite, positive, in Jy/beam)."""
+    THERMNOI the unit's value (finite, positive, in Jy/beam), and the tiles' versions (gen_common.VERSION_CARDS)."""
     import math
     from exopipe.phase3.lib.mosaic.tests_v5 import product_problems
 
@@ -137,7 +137,7 @@ def product_conformant(path, kind=None, scope=None, nstack=None, thermnoi=None, 
         # the card holds the value as astropy formats it (16 significant digits)
         return [] if thermnoi is None or abs(v - float(thermnoi)) <= 1e-12 * abs(float(thermnoi)) else [
             f'THERMNOI {v!r} != the unit\'s {thermnoi!r}']
-    probs = product_problems(path, kind, nstack, _cfg().mosaic_v3.ARCHIVE_RUN, extra=therm)
+    probs = product_problems(path, kind, nstack, _cfg().mosaic_v3.ARCHIVE_RUN, extra=therm, versions=versions)
     return not probs, len(probs), '; '.join(probs) or 'audit, PRODNAME, PROVENANCE, HISTORY, TIMEFIX, THERMNOI agree'
 
 

@@ -418,6 +418,8 @@ def copy_inputs(ind, coadd_sb, lst, band, v, read, archive_masters=None):
     import io
 
     from astropy.io import fits
+    if os.path.islink(ind):                       # a cell of hour_scales.link_stacks: the copies would replace the older run's
+        raise StackRefusal(f'{ind} is a link to another run\'s folder - REFUSING', 'HG5')
     os.makedirs(ind, exist_ok=True)
     out = {}
     for src in input_copies(coadd_sb, lst, band, v):

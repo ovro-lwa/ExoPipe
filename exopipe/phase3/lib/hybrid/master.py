@@ -24,6 +24,7 @@ from exopipe.phase3.core import placement
 from exopipe.phase3.core.products import build_name, parse_name, write_standard_header
 from exopipe.phase3.lib.hybrid import recon as REC
 from exopipe.phase3.lib.hybrid import common as HC
+from exopipe.phase3.lib.hybrid import pairs as PR
 from exopipe.phase3.lib.hybrid.common import TAPER_OF, VARIANT, diag_header, log, lowpass, unit_record
 from exopipe.phase3.lib.hybrid.common import rd as _rd
 from exopipe.phase3.lib.hybrid.common import sky_interior as _sky_interior
@@ -316,12 +317,13 @@ def hybrid_unit(lst, scope, v, run_dir):
         set_lsrawnt(h, list(raw))
     recs = {b: _json(f'{run_dir}/{lst}_{b}/{v}_lsrecon.json') for b, _ in subs}
     REC.set_sky_map(h, f'{lst} {scope} {v}', {b: r.get('prior') for b, r in recs.items()})
+    REC.stamp_hours(h, recs)
     adm_b = [b for b, r in recs.items() if r.get('stack_admission')]
     if adm_b:                                     # Gregg 2026-10-31 "Admit them as hybrids": the (subband) stacks admitted at hybrid scales
         h['LSSTKADM'] = (','.join(adm_b), 'stack admitted at hybrid scales (Gregg 10-31)')
     h['HISTORY'] = f'hybrid {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}: Taper master {os.path.basename(tpath)}'
     h['HISTORY'] = f'hybrid large scales from {rrec["product"]["prodname"]}'
-    beam = (float(th['BMAJ']), float(th['BMIN']), float(th.get('BPA', 0.0))); gen = 'hybrid-' + RECON_GEN
+    beam = (float(th['BMAJ']), float(th['BMIN']), float(th.get('BPA', 0.0))); gen = 'hybrid-' + h['LSRGEN']
     path = f'{wd}/I_deep_Taper_{v}_lsrecon_lsfill_{scope}.fits'; _write_product(path, H, h, name, scope, span, beam, False, gen); ph = _getheader(path)
     nt = installed_master(lst, scope, v, False)[0]
     rec = dict(lst=lst, scope=scope, weighting=v, taper_master=tpath, striation_model=smodel, reconstruction=rrec['product']['path'], span=span, filter_wavelengths=[HYB_U_IN, HYB_U_OUT],
@@ -377,6 +379,7 @@ def hybrid_unit(lst, scope, v, run_dir):
         hr = ph.copy(); hr['CLEANRES'] = (True, 'CLEAN residual of the hybrid'); hr['HISTORY'] = f'cleanres: {how}'
         _write_product(rpath, R, hr, rname, scope, span, beam, False, gen)
         rec['product_cleanres'] = dict(path=rpath, prodname=rname, md5=md5(rpath), method=how, test_readback=test_readback(rpath, R, rname))
+    rec['test_strong_sources'] = PR.judged_filled(H, T, th, f'{lst} {scope} {v}', gen)
     _dump(rec, f'{wd}/{v}_hybrid.json')
     return rec
 
@@ -424,7 +427,7 @@ def hybrid_full(lst, v, run_dir):
         Hs = reproject_interp((rd(sh['product']['path']), sw), tw, shape_out=T.shape, order='bilinear')[0]
         Pd = reproject_interp((diffuse_pb_map(run_dir, lst, b)[0], sw), tw, shape_out=T.shape, order='bilinear')[0]
         subs.append(dict(band=b, hdr=hh, H=Hs, pbd=Pd, w=weights[b], thermnoi=tn, thermnoi_source=tsrc, name=sh['product']['prodname'],
-                         level=rr.get('test_large_scale_level') or {}, admitted=bool(rr.get('stack_admission')), prior=rr.get('prior')))
+                         level=rr.get('test_large_scale_level') or {}, admitted=bool(rr.get('stack_admission')), prior=rr.get('prior'), recon=rr))
     Wn = np.array([s['w'] for s in subs])
     A = sum(wn * s['H'] for wn, s in zip(Wn, subs)); ok = np.isfinite(A) & np.isfinite(T)
     F = lowpass(np.where(ok, A - T, 0.0), cd); F[~ok] = np.nan; H = T + F
@@ -456,6 +459,7 @@ def hybrid_full(lst, v, run_dir):
     h['LSFILL'] = (True, 'hybrid: Taper + G (x) (sum w regrid(subband hybrids) - Taper)'); h['LSFILLU'] = (f'{HYB_U_IN:g}-{HYB_U_OUT:g}', 'G: 1 below, cosine to 0 at (wavelengths)')
     h['LSRGEN'] = (RECON_GEN, 'reconstruction: CLEAN, step and prior to the true horizon')
     REC.set_sky_map(h, f'{lst} {scope} {v}', {s['band']: s['prior'] for s in subs})
+    REC.stamp_hours(h, {s['band']: s['recon'] for s in subs})
     h['LSWBSB'] = (','.join(s['band'] for s in subs), 'combined subband hybrids'); h['LSWBW'] = (','.join(f'{x:.4f}' for x in Wn), 'normalized subband weights')
     member_cards(h, [(s['band'], s['hdr']) for s in subs])
     for k, val, com in cards:
@@ -469,7 +473,7 @@ def hybrid_full(lst, v, run_dir):
     h['HISTORY'] = f'hybrid {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}: Taper master {os.path.basename(tpath)}'
     for s in subs:
         h['HISTORY'] = f'Full hybrid large scales from {s["name"]}'
-    beam = (float(th['BMAJ']), float(th['BMIN']), float(th.get('BPA', 0.0))); gen = 'hybrid-' + RECON_GEN
+    beam = (float(th['BMAJ']), float(th['BMIN']), float(th.get('BPA', 0.0))); gen = 'hybrid-' + h['LSRGEN']
     path = f'{wd}/I_deep_Taper_{v}_lsrecon_lsfill_{scope}.fits'; _write_product(path, H, h, name, scope, span, beam, False, gen); ph = _getheader(path)
     nt = installed_master(lst, scope, v, False)[0]
     rec = dict(lst=lst, scope=scope, weighting=v, taper_master=tpath, striation_model=smodel, reconstruction=None,
@@ -505,6 +509,7 @@ def hybrid_full(lst, v, run_dir):
     _write_product(ppath, P, hp, pname, scope, span, beam, True, gen)
     rec['product_pbcorr'] = dict(path=ppath, prodname=pname, md5=md5(ppath), test_hybrid_pbcorr=test_hybrid_pbcorr(ppath, F, pbd, TP))
     rec['product_cleanres'] = None; rec['cleanres_skipped'] = 'Full: no CLEAN residual product (its subbands sit on three grids)'
+    rec['test_strong_sources'] = PR.judged_filled(H, T, th, f'{lst} {scope} {v}', gen)
     _dump(rec, f'{wd}/{v}_hybrid.json')
     return rec
 
