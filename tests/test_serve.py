@@ -3482,8 +3482,10 @@ def test_production_readonly():
                 assert os.path.basename(live['code']) == os.path.basename(mine['code']), (live['code'], mine['code'])
                 live['code'] = mine['code']
             # design B's one addition (the cross-Stokes link banner, lib/serve/stokes_banner.py): the other Stokes' review
-            # pages of the same tier, which production's registry does not hold - checked here, then compared without it
-            sp = mine.pop(stokes_banner.ENTRY_KEY, None)
+            # pages of the same tier. The live registry holds it for the 10-minute pages since their switch to design B
+            # (2026-12-30), for the one-hour pages not before theirs - checked here, then compared without it
+            sp, live_sp = mine.pop(stokes_banner.ENTRY_KEY, None), live.pop(stokes_banner.ENTRY_KEY, None)
+            assert live_sp == sp or (live_sp is None and tier == 'deep'), (tier, pg.key, live_sp, sp)
             if GS.design_b() and tier in ('deep', 'sublst') and pg.family == 'review' and pg.kind in ('single', 'multi'):
                 assert sp and all(x['stokes'] == ('I' if pg.stokes == 'V' else 'V') for x in sp) \
                     and sp == stokes_banner.partners_of(pg, p.all_pages), (tier, pg.key, sp)
