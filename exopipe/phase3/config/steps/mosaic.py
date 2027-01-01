@@ -122,7 +122,7 @@ class mosaic_coadd(_Section):
     COMMON_GRID_N_PIX = 4200         # px per side of the intermediate per-tile SIN grid; CJ:43 (GRID_N)
     COMMON_GRID_CDELT_DEG = 0.0283   # deg per px of that grid; CJ:43 (CDELT)
     # ---- places without weight ----
-    NO_WEIGHT_RULING = None
+    NO_WEIGHT_RULING = 'R-GREGG-20270101-NO-WEIGHT-AROUND-22-FALSE-POINTS-IN-NINE-TAPERED-COADDS-APPROVED'
     #   ledger ID of the ruling that lets one LST hour have no weight around the places below; None = every hour keeps its weight there
     NO_WEIGHT_DEG = 2.0              # deg; radius around each place; farther out these images equal the other weighting's (measured 2026-12-31)
     NO_WEIGHT_PLACES = (
