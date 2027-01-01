@@ -356,7 +356,7 @@ class hybrid_tilefill(_Section):
     """Stage `tilefill` (spec 2.14; MF band_increment 211, fill_master_unit 306, rename_cleanres 374): the per-tile zero-spacing
     fill of the hybrid masters from the band fill field of the filled mosaic."""
     FILL_VERSION = 'zs-fill-2-20261231'
-    FILL_RULING = None
+    FILL_RULING = 'R-GREGG-20270101-ZERO-SPACING-FILL-SOURCES-OUT-EACH-HOUR-ITS-OWN-AND-FAINTER-LEVEL-APPROVED'
     #   the version of the fill (card TPVER of every filled mosaic and hybrid: the two must agree) and the ledger ID of Gregg's ruling
     #   that approves it: while FILL_RULING is None the fill refuses. Version 1 = the fill of November 2026 (no card TPVER)
     SOURCES_OUT = (('CasA', 350.866, 58.812), ('CygA', 299.868, 40.734), ('TauA', 83.633, 22.014), ('VirA', 187.706, 12.391),
