@@ -309,7 +309,8 @@ def hybrid_unit(lst, scope, v, run_dir):
     h['NCOADD'] = (len(dates), 'distinct nights: Taper master and reconstruction'); h['LSRECON'] = (True, 'large scales from the lsrecon reconstruction')
     h['LSFILL'] = (True, 'hybrid: Taper master + G (x) (reconstruction - Taper)'); h['LSFILLU'] = (f'{HYB_U_IN:g}-{HYB_U_OUT:g}', 'G: 1 below, cosine to 0 at (wavelengths)')
     h['LSRGEN'] = (RECON_GEN, 'reconstruction: CLEAN, step and prior to the true horizon')
-    hourly_resample.stack_card(h, [th, rh]); baseline_limit.stamp(h, baseline_limit.of(rh))     # the Taper images keep every baseline
+    hourly_resample.stack_card(h, [th, rh]); baseline_limit.stamp(h, baseline_limit.of(rh))
+    # ^ the limit changes the large scales, which are the reconstruction's; a Taper master from before the limit has no card
     for k, val, com in cards:
         h[k] = (val, com)
     raw = raw_night_caveats(run_dir, lst, [b for b, _ in subs], v)

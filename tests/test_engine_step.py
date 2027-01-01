@@ -203,6 +203,7 @@ def test_the_configuration_is_the_plan_s(bench):
     total, hour = p['batch_timeout_seconds'], p['hour_imaging'].pop('timeout_seconds')
     assert total == ES.TIMEOUT_S and 3600 <= hour <= total - 1800 - 300         # the engine refuses a longer hour (config.py: v3.hour_source=memory)
     assert p['hour_imaging'] == {'qa_max_over_median': 1.25, 'extra_args': [], 'env': {'CUPY_CACHE_DIR': '/w/cupy_cache',            # no starting map: no recipe
+                                                             'TTCALX_MIN_BASELINE_M': f'{ES.MIN_BASELINE_M.get(SB, 0):g}',
                                                              'PYTHONPATH': f'{EN.HERE}/engine_sitecustomize:/ttcalx/python/ttcalx_imager/src'}}
     assert p['imaging']['gpu_env'] == {}                              # the template switches repeatable gridding on, here and for the hour
     s = yaml.safe_load(open(f'{folder}/subbands.yaml'))                # v2's grid for every subband, not the template's (it had 13 MHz at 0.037 deg)
@@ -226,19 +227,23 @@ def test_the_starting_map_is_made_and_handed_over(bench):
     assert args[:2] == ['--recipe-prior', os.path.join(bench.work, rec['attempt_id'], 'prior.npz')] and not os.path.exists(args[1])
 
 
-@pytest.mark.parametrize('meters, args', [({}, []), ({'46MHz': 7}, []), ({SB: 7, '46MHz': 6}, ['--recipe-min-baseline', '7']), ({SB: 7.5}, ['--recipe-min-baseline', '7.5'])], ids=str)
-def test_the_closest_antenna_pairs_are_left_out_only_when_the_setting_says_so(bench, monkeypatch, meters, args):
-    monkeypatch.setattr(ES, 'RECIPE_MIN_BASELINE_M', meters)
+@pytest.mark.parametrize('meters, want', [({}, '0'), ({'46MHz': 7}, '0'), ({SB: 7, '46MHz': 6}, '7'), ({SB: 7.5}, '7.5')], ids=str)
+def test_the_imager_gets_the_shortest_baseline_of_the_setting(bench, monkeypatch, meters, want):
+    """In the environment that the engine, which reads the sets, and the hour imager share; the shell's own value never counts"""
+    monkeypatch.setattr(ES, 'MIN_BASELINE_M', meters)
+    monkeypatch.setenv('TTCALX_MIN_BASELINE_M', '12')
     bench.sets(SB, 300)
     bench.plan((SB,))
     assert bench.run() == 0
     with open(f'{bench.attempt()[0]}/config/pipeline.yaml') as f:
-        assert yaml.safe_load(f)['hour_imaging']['extra_args'][2:] == args
+        conf = yaml.safe_load(f)
+    assert conf['hour_imaging']['env']['TTCALX_MIN_BASELINE_M'] == want and len(conf['hour_imaging']['extra_args']) == 2
+    assert 'TTCALX_MIN_BASELINE_M' not in (conf['imaging'].get('gpu_env') or {})
 
 
 @pytest.mark.parametrize('meters', [{}, {SB: 7}], ids=str)
 def test_a_subband_without_a_sky_map_is_imaged_without_the_recipe(bench, monkeypatch, meters):
-    monkeypatch.setattr(ES, 'RECIPE_MIN_BASELINE_M', meters)
+    monkeypatch.setattr(ES, 'MIN_BASELINE_M', meters)
     bench.sets(SB, 300)
     bench.plan((SB,))
     bench.change_plan(lambda p: p.update(sky_prior=None))

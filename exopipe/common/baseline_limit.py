@@ -1,9 +1,11 @@
 """The shortest baseline of an image, in the header of what is made of it.
 
-The untapered and diffuse Stokes I images at 46-82 MHz leave out the baselines shorter than 7 m (Gregg 2026-12-30: "I approve and
-well done on identifying this!"); at 13-41 MHz, in the tapered images and in Stokes V every baseline stays. The imager writes the
-limit in meters on the image (BLMIN) and the number of baselines left out (BLMINN). The limit changes the brightness of the large
-scales (at 46 MHz by 19 percent on the same data), so
+Every image at 46-82 MHz, tapered or not, Stokes I and V, leaves out the baselines shorter than 7 m (Gregg 2026-12-30: "I approve and
+well done on identifying this!"; 2027-01-01: "of course it applies to *all* images."); at 13-41 MHz every baseline stays. The imager
+writes the limit in meters on the image (BLMIN) and the number of baselines left out (BLMINN). In the untapered images the limit
+changes the brightness of the large scales (at 46 MHz by 19 percent on the same data); a tapered image, in which these baselines have
+about 1 percent of their weight, changes by much less than its noise, so that a night with the limit may be subtracted from, or compared
+with, an installed co-add without the card. The nights of one co-add need the same limit in every kind of image. So
 
 - a band stack says which of its members have it: BLMIN when all have the same limit, else BLMINSB, e.g. '7 m: 46 50 55 59' for
   Green, the members without a limit not named;
@@ -11,6 +13,8 @@ scales (at 46 MHz by 19 percent on the same data), so
 
 BLMINN is a number of one night's image: neither has it."""
 import os
+
+from exopipe.common import phase2_config as cfg
 
 CARD, COUNT, MEMBERS = 'BLMIN', 'BLMINN', 'BLMINSB'
 
@@ -31,6 +35,14 @@ def stamp(header, limit):
     for k, v, text in zip((CARD, MEMBERS), limit, ('[m] baselines shorter than this left out', 'baselines shorter left out')):
         if v:
             header[k] = (v, text)
+
+
+def named_by_band(headers):
+    """[(name of the subband in MHz, header)] of subband images, by frequency. A name is a label (46MHz has its center at 47.84 MHz):
+    the subband whose center is nearest to the image's own frequency."""
+    center = {name[:-3]: b['center'] for name, b in cfg.SUBBAND_FREQ_HZ.items()}
+    by_freq = sorted(((h.get('CRVAL3', 0), i, h) for i, h in enumerate(headers)), key=lambda x: x[:2])
+    return [(min(center, key=lambda n: abs(center[n] - f)), h) for f, _, h in by_freq]
 
 
 def stack_card(header, members):

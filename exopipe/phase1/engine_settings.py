@@ -3,11 +3,12 @@ writes it into every plan file, and by the engine step. Design: STEP5B_GPU_PHASE
 2026-12-27. The commits stay None until Gregg signs the peel and the imaging off; no plan for the real engine is written before.
 """
 # The engine's pinned versions: full git commits of the gsi and TTCalX repositories.
-# TTCalX: the imager that Gregg signed off (aeca537, 2026-12-29; its corrected large-scale step afb6866 and the option that leaves
-# out the closest antenna pairs, 2026-12-30). Its options for weights by count and for exactly repeatable gridding stay off.
+# TTCalX: the imager that Gregg signed off (aeca537, 2026-12-29; its corrected large-scale step afb6866, 2026-12-30), with the limit
+# on the shortest baseline in every image (MIN_BASELINE_M; 2026-12-30 and 2027-01-01). Its options for weights by count and for exactly
+# repeatable gridding stay off.
 # The commit also carries peel code that he has not signed off: the final one is a merge with the signed-off peel and calibration.
 GSI_COMMIT = None
-TTCALX_COMMIT = '593db367c158b27d21fd9944f578f478d319ac5b'
+TTCALX_COMMIT = '51f7f5c0111c41713e492ed4e1f14fd2af6819c0'
 
 # The instant a measurement set's visibilities are taken to belong to, 'start' or 'middle' of each integration: one switch for
 # all programs, made at the signed-off versions (Gregg 2026-12-26). A calibration table made with the other one is refused.
@@ -51,15 +52,15 @@ V_EXCLUDE_APPLIED = False
 # plan holds the checksums that the folders' lists (SHA256SUMS) give. 13 MHz has no map and is imaged without the recipe.
 SKY_MAPS = '/lustre/gh/main/catalogs/mmode_filled_maps_1p13_20261220'
 SKY_MODEL = '/lustre/gh/main/catalogs/lwa1_lfss/lfsm'
-# {subband: meters}: baselines shorter than this stay out of the recipe's untapered and diffuse Stokes I images (weight 0): each of
-# them carries a constant signal of its own that is not the sky, and above 55 MHz they alone measure the largest scales. A subband
-# that is not named uses every baseline. Tapered images and Stokes V always have all baselines.
-# Ruling R-GREGG-20261230-SEVEN-METER-PAIR-LIMIT-46-TO-82-MHZ-APPROVED.
-RECIPE_MIN_BASELINE_M = {'46MHz': 7, '50MHz': 7, '55MHz': 7, '59MHz': 7, '64MHz': 7, '69MHz': 7, '73MHz': 7, '78MHz': 7, '82MHz': 7}
+# {subband: meters}: baselines shorter than this stay out of every image of the subband (10 s, 10 min, 1 h; tapered or not; Stokes I and
+# V): each of them carries a constant signal of its own that is not the sky, and above 55 MHz they alone measure the largest scales. A
+# subband that is not named uses every baseline. Calibration, peeling and the kept hour have all baselines. Rulings
+# R-GREGG-20261230-SEVEN-METER-PAIR-LIMIT-46-TO-82-MHZ-APPROVED and RULING-20270101-7-M-BASELINE-LIMIT-APPLIES-TO-ALL-IMAGES-....
+MIN_BASELINE_M = {'46MHz': 7, '50MHz': 7, '55MHz': 7, '59MHz': 7, '64MHz': 7, '69MHz': 7, '73MHz': 7, '78MHz': 7, '82MHz': 7}
 # {subband: degrees}: the size (full width at half maximum) of a smooth structure of which one hour's own data measure 80 percent in the
 # recipe's untapered and diffuse images; of a larger one more comes from the starting map. 30 is the largest size tested. Injected into
 # the visibilities of LST 04h 2026-12-30 at 23, 46, 64 and 73 MHz, calculated for all (exopipe_ops/imaging_paper_20261230/
-# review_answers/measured_scale/measured_scale_by_subband.csv), untapered Robust -0.75, with the limit of RECIPE_MIN_BASELINE_M; measure
+# review_answers/measured_scale/measured_scale_by_subband.csv), untapered Robust -0.75, with the limit of MIN_BASELINE_M; measure
 # again if that changes. At 46 and 73 MHz untapered Robust 0 and the diffuse images of Robust -0.75 and 0 were measured too, with a
 # structure of 10 degrees: the measured share is the same within 4 points. For diffuse Robust +0.75 the size is assumed. The gate writes it on
 # these images (card MEASSCL, common/measured_scale.py). None: no card.

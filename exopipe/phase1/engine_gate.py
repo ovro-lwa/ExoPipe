@@ -191,14 +191,15 @@ def without_diffuse(refused, by_gate):
 
 
 def check_image(path, sb):
-    """(what is wrong with the file or None, its DATE-OBS, the number of sets its header counts, the antennas left out of it)"""
+    """(what is wrong with the file or None, its DATE-OBS, the number of sets its header counts, the antennas left out of it, its
+    shortest baseline in meters or None: every baseline)"""
     why = fits_cut_short(path)
     if why:
-        return why, None, None, None
+        return why, None, None, None, None
     try:
         data, header = jupiter_flag_qa.load_image(path)
     except Exception as e:                               # whatever a broken file makes astropy or funpack raise
-        return f'does not open ({type(e).__name__}: {str(e)[:80]})', None, None, None
+        return f'does not open ({type(e).__name__}: {str(e)[:80]})', None, None, None, None
     npix, scale = GRID[sb]
     npix += npix % 2                                     # the imagers make an odd size even
     if data.shape != (npix, npix) or not np.isclose(header.get('CDELT2', 0), scale, rtol=1e-6, atol=0):
@@ -209,7 +210,7 @@ def check_image(path, sb):
         why = 'all blank'
     elif not np.nan_to_num(data).any() and '-model' not in os.path.basename(path):
         why = 'all zero'
-    return why, header.get('DATE-OBS'), header.get('NSNAP'), header.get('VANTOUT', '')
+    return why, header.get('DATE-OBS'), header.get('NSNAP'), header.get('VANTOUT', ''), header.get('BLMIN')
 
 
 def check_images(folder, plan, refused, problems):
@@ -225,11 +226,16 @@ def check_images(folder, plan, refused, problems):
         elif why:
             problems.files.append(f'{os.path.relpath(p, folder)}: {why}')
     without = ','.join(map(str, plan['stokes_v_without']['correlator_numbers']))
-    wrong = [p for p, (why, _, _, cards) in got.items()
+    wrong = [p for p, (why, _, _, cards, _) in got.items()
              if not why and cards != (without if os.path.relpath(p, folder).split(os.sep)[0] in ('V', 'snapshots') else '')]
     if wrong:
         problems.records.append(f"{len(wrong)} images do not leave out the plan's antennas ({without or 'none'}; Stokes V only), first "
                                 f'{os.path.relpath(wrong[0], folder)}: {got[wrong[0]][3] or "none"}')
+    shortest = engine_settings.MIN_BASELINE_M.get(sb)
+    wrong = [p for p, (why, *_, m) in got.items() if not why and '-image' in os.path.basename(p) and m != shortest]
+    if wrong:
+        problems.records.append(f'{len(wrong)} images do not leave out the baselines shorter than the setting for {sb} (card BLMIN, not '
+                                f'{shortest} m), first {os.path.relpath(wrong[0], folder)}: {got[wrong[0]][4]}')
     for stamp in sorted(set(sets['I']) & set(sets['V'])):
         times = [got[sets[s][stamp]][1] for s in 'IV' if not got[sets[s][stamp]][0]]
         try:
@@ -312,19 +318,6 @@ def check_large_scale(recipe, hour, problems):
     return left_out
 
 
-def check_closest_pairs(subband, recipe, hour, problems):
-    """The recipe's untapered and diffuse images say on their card BLMIN that the shortest baselines were left out, as the setting has it
-    for this subband; no other image of the hour has that card."""
-    from astropy.io import fits
-    broken = ' '.join(problems.files)                                            # files that do not open are named there already
-    for key, path in sorted(hour.items()):
-        if path and key.endswith('-image') and os.path.basename(path) not in broken:
-            want = engine_settings.RECIPE_MIN_BASELINE_M.get(subband) if recipe and key[:-6] in UNTAPERED + DIFFUSE else None
-            got = fits.getheader(path, memmap=False).get('BLMIN')
-            if got != want:
-                problems.images.append((key[:-6], f'{key[:-6]}: baselines shorter than {got} m were left out (card BLMIN), not shorter than {want} m'))
-
-
 def check_starting_map(recipe, problems):
     """The fit of the recipe's starting map to the hour: its scale times the map plus a constant sky. A constant larger than the scaled
     map's own mean brightness is a broken fit, and so is one that the imager did not record: the hour gets no untapered or diffuse image.
@@ -376,7 +369,6 @@ def check_cleans(plan, summary, hour, ten, problems):
     problems.records += [f'the CLEAN of {tag} diverged ({len(r.get("repeats", []))} tries)' for tag, r in cleans.items() if r['diverged']]
     check_starting_map(recipe, problems)
     left_out = check_large_scale(recipe, hour, problems)
-    check_closest_pairs(plan['subband'], recipe, hour, problems)
     pairs = {p: (hour.get(f'{p}-dirty'), hour.get(f'{p}-residual')) for p in TAPERED + UNTAPERED + SECOND_PASS}
     pairs.update({f'I-Taper-10min at {t}': (p, ten['I', 'residual'].get(t)) for t, p in ten['I', 'dirty'].items()})
     pairs = {k: p for k, p in pairs.items() if all(p)}
@@ -505,9 +497,10 @@ def check_solutions(plan, prov, folder, imaged, problems):
 
 
 # ---- the frequencies of an image -------------------------------------------------------------------------------------------
-def open_kept(ms, sets, lines):
+def open_kept(ms, sets, lines, limit, short):
     """What is wrong with the visibilities of the Measurement Set ms: a list of texts. sets: {stamp: its record}, lines: {stamp: the
-    engine's counts of an imaged set}"""
+    engine's counts of an imaged set}. Baselines shorter than limit [m] are kept but not imaged: short gets {imaged set: its unflagged
+    cross-correlations per channel on them}"""
     from casacore import tables as ct                                                    # ordinary reads: no file is mapped into memory
     found, stamps = [], sorted(sets)
     with ct.table(f'{ms}::POLARIZATION', ack=False) as t:
@@ -533,9 +526,13 @@ def open_kept(ms, sets, lines):
             if stamp not in lines and i not in (0, len(stamps) // 2, len(stamps) - 1):
                 continue
             use = ~t.getcol('FLAG', at, n)
-            both = (use[:, :, 0] & use[:, :, 3])[t.getcol('ANTENNA1', at, n) != t.getcol('ANTENNA2', at, n)]
-            if stamp in lines and np.count_nonzero(both, axis=0).tolist() != lines[stamp]['unflagged']:
-                wrong.append(stamp)
+            cross = t.getcol('ANTENNA1', at, n) != t.getcol('ANTENNA2', at, n)
+            both = use[:, :, 0] & use[:, :, 3]
+            if stamp in lines:
+                if np.count_nonzero(both[cross], axis=0).tolist() != lines[stamp]['unflagged']:
+                    wrong.append(stamp)
+                else:
+                    short[stamp] = np.count_nonzero(both[cross & (np.linalg.norm(t.getcol('UVW', at, n), axis=1) < limit)], axis=0)
             if i in (0, len(stamps) // 2, len(stamps) - 1):
                 data = t.getcol('DATA', at, n)[use]
                 if not np.isfinite(data).all() or (data == 0).any():
@@ -544,7 +541,7 @@ def open_kept(ms, sets, lines):
         ([f'unflagged data that are zero or no numbers in {some(no_data)}'] if no_data else [])
 
 
-def check_kept(plan, prov, folder, imaged, problems):
+def check_kept(plan, prov, folder, imaged, short, problems):
     """The kept hour against its record, the plan and the images; returns its entry for COMPLETED.json. An hour whose kept visibilities
     are at fault is made again, like one with a broken image."""
     state = (prov.get('kept_hour') or {}).get('state')
@@ -568,7 +565,7 @@ def check_kept(plan, prov, folder, imaged, problems):
                 raise ValueError(f'{len(stamps)} {what}: {some(stamps)}')
         with open(os.path.join(folder, 'QA', CHANNELS)) as f:
             lines = {r['stem'][:15]: r for r in map(json.loads, filter(str.strip, f))}
-        found = open_kept(ms, sets, {s: lines[s] for s in imaged})
+        found = open_kept(ms, sets, {s: lines[s] for s in imaged}, engine_settings.MIN_BASELINE_M.get(plan['subband'], 0), short)
         if found:
             raise ValueError('; '.join(found))
         return {'ms': os.path.join(KEPT, os.path.basename(ms)), 'sets': len(sets), 'files': len(want), 'bytes': sum(want.values()),
@@ -586,10 +583,12 @@ def channel_cards(freqs, width, count):
             ('NCHANUSE', len(used), 'number of channels with data')]
 
 
-def band_cards(plan, folder, summary, every, problems):
+def band_cards(plan, folder, summary, every, short, problems):
     """{image: its cards of the frequencies with data}, from the engine's counts of every set. The sets of a 10-minute image are the
     imager's: a sixth of the hour's sets in the order of time, less those that it left out of the hour's images. The antennas that stay
-    out of Stokes V are counted in both Stokes. A set with data where the bandpass table has no gain is a fault."""
+    out of Stokes V are counted in both Stokes. A set with data where the bandpass table has no gain is a fault. short: open_kept's counts
+    on the baselines that the imager leaves out, which the engine counted too. They are missing where the kept hour could not be read, a
+    fault of its own."""
     try:
         with open(os.path.join(folder, 'QA', CHANNELS)) as f:
             sets = {r['stem'][:15]: r for r in map(json.loads, filter(str.strip, f))}                     # the last line of a set holds
@@ -597,6 +596,9 @@ def band_cards(plan, folder, summary, every, problems):
         freqs, width = sets[loaded[0]]['freqs_hz'], sets[loaded[0]]['width_hz']
         if any((r['freqs_hz'], r['width_hz']) != (freqs, width) for r in sets.values()):
             raise ValueError('the sets have different channels')
+        for s, left_out in short.items():
+            sets[s]['unflagged'] = (np.array(sets[s]['unflagged']) - left_out).tolist()
+        unknown = plan['subband'] in engine_settings.MIN_BASELINE_M and not short.keys() >= set(loaded)
         lost, n = set(plan['tables']['bandpass']['channels_without_gain']), plan['sets']['chanbin']
         if len(freqs) * n != plan['sets']['channels']:
             raise ValueError(f"{len(freqs)} channels of {n} each, the sets of the plan have {plan['sets']['channels']}")
@@ -609,7 +611,7 @@ def band_cards(plan, folder, summary, every, problems):
         ten = [np.sum([sets[s]['unflagged'] for s in loaded[a:b] if loaded.index(s) not in out], axis=0) for a, b in zip(ends, ends[1:])]
         for what, count, r in [(f'10-minute image {k + 1}', ten[k], r) for k, r in enumerate(summary['products']['I-Taper-10min'])] + \
                               [('hour', sum(ten), r) for r in summary['products']['I-Deep-Taper-Robust-0']]:
-            if count.sum() != r['npts']:
+            if count.sum() != r['npts'] and not unknown:
                 problems.records.append(f"channels: {count.sum()} unflagged visibilities in the sets of the {what}, the imager took {r['npts']}")
         stamps, cards = [re.search(STAMP, os.path.basename(p))['stamp'] for p in every], {}
         where = [os.path.basename(os.path.dirname(p)) for p in every]
@@ -756,9 +758,10 @@ def judge(plan, out_root, archive, record, dry_run=False):
         flagger, peeled = check_records(plan, prov, made, run_record, imaged, problems)
         solutions = check_solutions(plan, prov, made, imaged, problems)
         cleans = check_cleans(plan, summary, hour, ten, problems)
-        bands = band_cards(plan, made, summary, every, problems)
+        short = {}
+        kept = check_kept(plan, prov, made, imaged, short, problems)
+        bands = band_cards(plan, made, summary, every, short, problems)
         add_measured_scale(plan['subband'], summary.get('recipe'), hour, bands, problems)
-        kept = check_kept(plan, prov, made, imaged, problems)
         if problems.refuse():
             return problems.refuse()
         out = set(problems.products) | ({COMPACT_MODEL} if without_diffuse(refused or {}, problems.products) else set())
@@ -776,6 +779,12 @@ def judge(plan, out_root, archive, record, dry_run=False):
             every, hour = [moved.get(p, p) for p in every], {k: moved.get(p, p) for k, p in hour.items()}
             write_cards(every, flagger, plan['engine'], plan['xy_calibration'], {moved.get(p, p): c for p, c in bands.items()})
             atomic_write_json(os.path.join(made, 'provenance.json'), in_archive(prov, made, archive, moved))
+            if plan['subband'] in engine_settings.MIN_BASELINE_M:               # for who images the kept hour again
+                kept['not_imaged'] = {'baselines_shorter_than_m': engine_settings.MIN_BASELINE_M[plan['subband']],
+                                      'unflagged_visibilities': int(sum(n.sum() for n in short.values()))}
+                of_hour = f"{os.path.join(made, kept['ms'])[:-3]}.json"
+                with open(of_hour) as f:
+                    atomic_write_json(of_hour, dict(json.load(f), not_imaged=kept['not_imaged']))
 
             def checksums(paths):
                 return {os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': jupiter_flag_qa.sha256(p)} for p in paths}

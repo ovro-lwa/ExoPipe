@@ -38,6 +38,7 @@ from email.mime.base import MIMEBase
 from email import encoders
 from exopipe.phase3.lib.photometry import flux_check_cutout
 from exopipe.common.image_names import of_kind
+from exopipe.common import baseline_limit
 from exopipe.common import exclusions as phase1_exclusions   # the refusal record (REFUSED.json); light imports
 
 try:
@@ -421,11 +422,12 @@ def _stack_images(img_list, weights, out_path, history_str, center_freq_hz=None)
     try:
         data_sum = None
         weight_sum = 0.0
-        ref_header = None
+        ref_header, headers = None, []
 
         for img, w in zip(img_list, weights):
             with fits.open(img) as hdul:
                 data = hdul[0].data.squeeze()
+                headers.append(hdul[0].header.copy())
                 if data_sum is None:
                     data_sum = np.zeros_like(data, dtype=np.float64)
                     ref_header = hdul[0].header.copy()
@@ -438,6 +440,7 @@ def _stack_images(img_list, weights, out_path, history_str, center_freq_hz=None)
         if weight_sum > 0:
             final_data = data_sum / weight_sum
             ref_header['BTYPE'] = 'Intensity'
+            baseline_limit.stack_card(ref_header, baseline_limit.named_by_band(headers))
             for line in ([history_str] if isinstance(history_str, str) else history_str):
                 ref_header['HISTORY'] = line
 

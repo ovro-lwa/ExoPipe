@@ -158,3 +158,37 @@ def test_the_reconstructions_and_hybrids_say_it_too():
     assert (h.get('BLMIN'), h.get('BLMINSB'), h.get('DWINTERP')) == (7.0, None, None)
     old = fits.Header({'BMAJ': .1}); WB.member_cards(old, [('41MHz', fits.Header()), ('46MHz', fits.Header())])
     assert list(old) == ['BMAJ']
+
+
+@pytest.mark.parametrize('night, master', [(SEVEN, {}), (SEVEN, SEVEN), ({}, {})], ids=['older co-add', 'new co-add', 'no limit'])
+def test_a_night_is_subtracted_from_a_co_add_without_the_limit(tmp_path, monkeypatch, night, master):
+    """A tapered night with the limit and a co-add from before it: subtracted as ever, and every product says the night's own limit"""
+    from astropy.wcs import WCS
+    from exopipe.phase3.lib.masters import coadd as CO
+    n = 64
+    sky = {**SKY, 'CRPIX1': 32., 'CRPIX2': 32., 'BUNIT': 'Jy/beam', 'CRVAL3': 47.84e6, 'RESTFRQ': 47.84e6, 'DATE-OBS': '2027-01-01T04:00:00', 'DURATION': 3580.}
+    rng = np.random.default_rng(1)
+    paths = {}
+    for s in 'IV':
+        paths[s] = str(tmp_path / f'night_{s}.fits')
+        fits.writeto(paths[s], rng.normal(1, .1, (n, n)).astype('f4'), fits.Header({**sky, **night}))
+    monkeypatch.setattr(CO, 'find_stokes_v_deep_image', lambda *a: paths['V'])
+    monkeypatch.setattr(CO, 'HEADER_STANDARD', 'none')
+    out, head, flat = tmp_path / 'subtracted', fits.Header({**sky, **master}), np.ones((n, n))
+    out.mkdir()
+    CO.subtract_night('2027-01-01', str(tmp_path), paths['I'], paths['I'], paths['V'], [1., 0., 0.], 20, 1., flat, flat, WCS(head).celestial, flat < 0, 2.5,
+                      head, (n, n), str(out), '46MHz', '46MHz')
+    made = sorted(os.listdir(str(out)))
+    assert len(made) == 6 and {_cards(out / f)[:2] for f in made} == {(night.get('BLMIN'), None)}
+    assert np.allclose(fits.getdata(str(out / '2027-01-01_I_sub_46MHz.fits')), fits.getdata(paths['I']) - 1, atol=1e-6)
+
+
+def test_the_band_stacks_of_phase_1_name_their_members(tmp_path):
+    from exopipe.common import phase2_config as cfg
+    from exopipe.phase1 import post_process_science as PP
+    for k, order in enumerate([GREEN, GREEN[::-1]]):                             # whichever image comes first
+        paths = [str(tmp_path / f'{k}_{mhz}.fits') for mhz, _ in order]
+        for p, (mhz, limit) in zip(paths, order):
+            fits.writeto(p, np.ones((16, 16), 'f4'), fits.Header({**SKY, 'CRVAL3': cfg.SUBBAND_FREQ_HZ[f'{mhz}MHz']['center'], **(SEVEN if limit else {})}))
+        assert PP._stack_images(paths, [1.] * len(paths), str(tmp_path / f'{k}.fits'), 'test', center_freq_hz=5e7)
+        assert _cards(tmp_path / f'{k}.fits') == (None, '7 m: 46 50 55 59', None)

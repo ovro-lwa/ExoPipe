@@ -24,25 +24,27 @@ from exopipe.phase1.aoflagger_step import stamp                                 
 PRODUCTS = ('I', 'V', 'snapshots', 'snapshots_clean', 'QA', 'Movies', 'peeling_solutions')
 RECIPE = [f'I-Deep-{p}-Robust{r}' for p, robusts in (('Taper2', ('-0', '-0.75')), ('NoTaper', ('-0', '-0.75')), ('Diffuse', ('-0', '-0.75', '+0.75')))
           for r in robusts]
+SHORT_M = 5.0                                         # the one short baseline of the kept hour; the imager leaves it out where the limit is longer
 SOUND = dict(diverged=False, stopped=False, niter_reached=False, max_major_reached=False, local_excess=0.0, mgain=0.8, nmajor=1, nit=0, repeats=[],
              majors=[{'phase': 2, 'peak': 0.0, 'sigma': 1.0}])
 
 
-def channels(out, band, rejected):
+def channels(out, band, rejected, limit):
     """Writes the counts per channel of the sets that are there; returns what the imager's record says of them: the sets, those left out
-    of the hour's images, and the samples in the hour's and in the 10-minute images"""
+    of the hour's images, and the samples in the hour's and in the 10-minute images, without those of baselines shorter than limit [m]"""
     stamps = sorted(re.search(r'\d{8}_\d{6}', n)[0] for n in os.listdir(os.path.join(out, 'snapshots_clean')))
     count = [[100 + i + c if c < 42 else 0 for c in range(48)] for i in range(len(stamps))]
     with open(os.path.join(out, 'QA', '.v3_channels.jsonl'), 'w') as f:
         for s, n in zip(stamps, count):
             f.write(json.dumps({'stem': f'{s}_{band}MHz', 'freqs_hz': [int(band) * 1e6 + 1e5 * c for c in range(48)], 'width_hz': 1e5, 'unflagged': n}) + '\n')
-    n = [0 if i in rejected else sum(c) for i, c in enumerate(count)]
+    n = [0 if i in rejected else sum(c) - sum(k > 0 for k in c) * (SHORT_M < limit) for i, c in enumerate(count)]
     ends = [k * len(n) // 6 for k in range(7)]
     return {'qa': [{'stem': f'{s}_{band}MHz'} for s in stamps], 'rejected': rejected}, sum(n), [sum(n[a:b]) for a, b in zip(ends, ends[1:])]
 
 
 def keep_hour(out):
-    """A Measurement Set in the place of the kept hour, of as many rows per set as its counts per channel need; its entry in provenance.json"""
+    """A Measurement Set in the place of the kept hour, of as many rows per set as its counts per channel need, the second one of a baseline
+    of SHORT_M; its entry in provenance.json"""
     import numpy as np
     from casacore import tables as ct
     with open(os.path.join(out, 'QA', '.v3_channels.jsonl')) as f:
@@ -57,6 +59,7 @@ def keep_hour(out):
         for i, r in enumerate(sets):
             t.putcol('ANTENNA2', np.arange(rows, dtype='i4'), i * rows, rows)                            # the first row: an antenna with itself
             t.putcol('FIELD_ID', np.full(rows, i, 'i4'), i * rows, rows)
+            t.putcol('UVW', np.where(np.arange(rows) == 1, SHORT_M, 100. * np.arange(rows))[:, None] * [0.6, 0.8, 0.], i * rows, rows)
             use = np.arange(rows)[:, None] <= np.array(r['unflagged'])
             t.putcol('FLAG', np.repeat(~use[:, :, None], 4, axis=2), i * rows, rows)
             t.putcol('DATA', np.where(use[:, :, None], 1 + 1j, 0) * np.ones(4, 'c8'), i * rows, rows)
@@ -77,12 +80,12 @@ def keep_hour(out):
     return {'state': 'stored', 'ms': f'{name}.ms', 'sets': len(sets)}
 
 
-def imager_record(out, subband, prior, plan, rejected):
+def imager_record(out, subband, prior, plan, rejected, limit):
     """The imager's record of the images that are there"""
     def there(folder, name):
         return len(glob.glob(os.path.join(out, 'I', folder, f'{subband}-{glob.escape(name)}-image*')))
     tags = [f'I-Deep-{t}-Robust-{r}' for t in ('Taper', 'NoTaper') for r in ('0', '0.75')]
-    sets, hour, ten = channels(out, subband[:-3], rejected)
+    sets, hour, ten = channels(out, subband[:-3], rejected, limit)
     record = dict(sets, products={t: [dict(SOUND, npts=hour)] * there('deep', t) for t in tags})
     times = sorted(glob.glob(os.path.join(out, 'I', '10min', '*-image.fits')))
     record['products']['I-Taper-10min'] = [dict(SOUND, npts=n) for n, _ in zip(ten, times)]
@@ -139,7 +142,8 @@ def main(source, gpu, config, band, batch, manifest):
     skips, rejected = os.path.join(out, 'QA', '.v3_skipped.jsonl'), os.path.join(out, 'QA', 'pilot_qa_rejected.txt')
     lines = {q: [x for x in open(q).read().split('\n') if x.strip() and x[0] != '#'] if os.path.exists(q) else [] for q in (skips, rejected)}
     with open(os.path.join(out, 'QA', f'{subband}-summary.json'), 'w') as f:
-        json.dump(imager_record(out, subband, prior, plan, [int(x.split()[0]) for x in lines[rejected]]), f)
+        json.dump(imager_record(out, subband, prior, plan, [int(x.split()[0]) for x in lines[rejected]],
+                                float(p['hour_imaging']['env']['TTCALX_MIN_BASELINE_M'])), f)
     kept = keep_hour(out) if p['v3'].get('keep_hour') else {'state': 'off'}
     flags = {k: {'list_sha256': v['list_sha256'] if isinstance(v, dict) else None, 'sets': n}
              for k, v in p['cal']['flags_before_peel'].items() if v}
