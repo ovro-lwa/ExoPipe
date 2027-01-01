@@ -4279,6 +4279,7 @@ def subtract_night(date, sci_dir, align_img_path, i_path, v_path, coeffs2, n2, m
     # Beam+RESTFRQ are stamped per Stokes at each write via
     # save_epoch_residual (R1 amendment #1) — never left as tmpl_hdr's.
     epoch_hdr = epoch_time_header(tmpl_hdr, align_img_path)
+    baseline_limit.stamp(epoch_hdr, baseline_limit.of(fits.getheader(align_img_path)))     # the night's own, not the co-add's
 
     h, w = target_shape
     yg, xg = np.indices((h, w), dtype=float)

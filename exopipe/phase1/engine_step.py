@@ -267,10 +267,11 @@ def write_config(plan, template, folder, out, work, shm, gpu, ttcalx, prior=None
                                                    PYTHONPATH=os.pathsep.join([SAFE_COPIES, os.path.join(ttcalx, IMAGER_SRC)]))
     for env in (p['hour_imaging']['env'], p['imaging'].get('gpu_env') or {}):
         env.pop('TTCALX_NUFFT_EXACT', None)                      # stays off; the provenance does not hold the hour imager's environment
+        env.pop('TTCALX_MIN_BASELINE_M', None)
+    # the engine reads the sets with this environment too; 0, every baseline, is said as well: the shell of the run may have another
+    p['hour_imaging']['env']['TTCALX_MIN_BASELINE_M'] = f"{es.MIN_BASELINE_M.get(plan['subband'], 0):g}"
     p['hour_imaging'].update(timeout_seconds=es.HOUR_TIMEOUT_S, qa_max_over_median=es.MAX_NOISE_OVER_MEDIAN)
-    meters = es.RECIPE_MIN_BASELINE_M.get(plan['subband'])
-    closest = ['--recipe-min-baseline', f'{meters:g}'] if meters else []
-    p['hour_imaging']['extra_args'] = ['--recipe-prior', prior, *closest] if prior else []       # without it the imager makes no recipe
+    p['hour_imaging']['extra_args'] = ['--recipe-prior', prior] if prior else []       # without it the imager makes no recipe
     fixed = dict(es.SWITCHED_OFF['peel'], **eng['peel'])
     p['peel'].update(fixed)
     p.pop('peel_overrides', None)                                # settings of one subband come from its plan only, never from the template

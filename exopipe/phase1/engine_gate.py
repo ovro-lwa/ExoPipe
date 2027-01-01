@@ -191,14 +191,15 @@ def without_diffuse(refused, by_gate):
 
 
 def check_image(path, sb):
-    """(what is wrong with the file or None, its DATE-OBS, the number of sets its header counts, the antennas left out of it)"""
+    """(what is wrong with the file or None, its DATE-OBS, the number of sets its header counts, the antennas left out of it, its
+    shortest baseline in meters or None: every baseline)"""
     why = fits_cut_short(path)
     if why:
-        return why, None, None, None
+        return why, None, None, None, None
     try:
         data, header = jupiter_flag_qa.load_image(path)
     except Exception as e:                               # whatever a broken file makes astropy or funpack raise
-        return f'does not open ({type(e).__name__}: {str(e)[:80]})', None, None, None
+        return f'does not open ({type(e).__name__}: {str(e)[:80]})', None, None, None, None
     npix, scale = GRID[sb]
     npix += npix % 2                                     # the imagers make an odd size even
     if data.shape != (npix, npix) or not np.isclose(header.get('CDELT2', 0), scale, rtol=1e-6, atol=0):
@@ -209,7 +210,7 @@ def check_image(path, sb):
         why = 'all blank'
     elif not np.nan_to_num(data).any() and '-model' not in os.path.basename(path):
         why = 'all zero'
-    return why, header.get('DATE-OBS'), header.get('NSNAP'), header.get('VANTOUT', '')
+    return why, header.get('DATE-OBS'), header.get('NSNAP'), header.get('VANTOUT', ''), header.get('BLMIN')
 
 
 def check_images(folder, plan, refused, problems):
@@ -225,11 +226,16 @@ def check_images(folder, plan, refused, problems):
         elif why:
             problems.files.append(f'{os.path.relpath(p, folder)}: {why}')
     without = ','.join(map(str, plan['stokes_v_without']['correlator_numbers']))
-    wrong = [p for p, (why, _, _, cards) in got.items()
+    wrong = [p for p, (why, _, _, cards, _) in got.items()
              if not why and cards != (without if os.path.relpath(p, folder).split(os.sep)[0] in ('V', 'snapshots') else '')]
     if wrong:
         problems.records.append(f"{len(wrong)} images do not leave out the plan's antennas ({without or 'none'}; Stokes V only), first "
                                 f'{os.path.relpath(wrong[0], folder)}: {got[wrong[0]][3] or "none"}')
+    shortest = engine_settings.MIN_BASELINE_M.get(sb)
+    wrong = [p for p, (why, *_, m) in got.items() if not why and '-image' in os.path.basename(p) and m != shortest]
+    if wrong:
+        problems.records.append(f'{len(wrong)} images do not leave out the baselines shorter than the setting for {sb} (card BLMIN, not '
+                                f'{shortest} m), first {os.path.relpath(wrong[0], folder)}: {got[wrong[0]][4]}')
     for stamp in sorted(set(sets['I']) & set(sets['V'])):
         times = [got[sets[s][stamp]][1] for s in 'IV' if not got[sets[s][stamp]][0]]
         try:
@@ -312,19 +318,6 @@ def check_large_scale(recipe, hour, problems):
     return left_out
 
 
-def check_closest_pairs(subband, recipe, hour, problems):
-    """The recipe's untapered and diffuse images say on their card BLMIN that the shortest baselines were left out, as the setting has it
-    for this subband; no other image of the hour has that card."""
-    from astropy.io import fits
-    broken = ' '.join(problems.files)                                            # files that do not open are named there already
-    for key, path in sorted(hour.items()):
-        if path and key.endswith('-image') and os.path.basename(path) not in broken:
-            want = engine_settings.RECIPE_MIN_BASELINE_M.get(subband) if recipe and key[:-6] in UNTAPERED + DIFFUSE else None
-            got = fits.getheader(path, memmap=False).get('BLMIN')
-            if got != want:
-                problems.images.append((key[:-6], f'{key[:-6]}: baselines shorter than {got} m were left out (card BLMIN), not shorter than {want} m'))
-
-
 def check_starting_map(recipe, problems):
     """The fit of the recipe's starting map to the hour: its scale times the map plus a constant sky. A constant larger than the scaled
     map's own mean brightness is a broken fit, and so is one that the imager did not record: the hour gets no untapered or diffuse image.
@@ -376,7 +369,6 @@ def check_cleans(plan, summary, hour, ten, problems):
     problems.records += [f'the CLEAN of {tag} diverged ({len(r.get("repeats", []))} tries)' for tag, r in cleans.items() if r['diverged']]
     check_starting_map(recipe, problems)
     left_out = check_large_scale(recipe, hour, problems)
-    check_closest_pairs(plan['subband'], recipe, hour, problems)
     pairs = {p: (hour.get(f'{p}-dirty'), hour.get(f'{p}-residual')) for p in TAPERED + UNTAPERED + SECOND_PASS}
     pairs.update({f'I-Taper-10min at {t}': (p, ten['I', 'residual'].get(t)) for t, p in ten['I', 'dirty'].items()})
     pairs = {k: p for k, p in pairs.items() if all(p)}

@@ -44,13 +44,13 @@ BAND = xy_curve.BAND_CARDS
 COMMITS = {'GSIVER': 'standin', 'TTCXVER': 'standin', 'XYCURVE': 'fixed', 'LEAKCOR': False}
 
 
-def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE, closest=0):
+def write_image(path, date_obs, n=None, value=None, side=SIDE, scale=SCALE):
     data = np.random.default_rng(len(path)).normal(size=(side, side)).astype('f4') if value is None else np.full((side, side), value, 'f4')
     header = fits.Header({'CDELT2': scale, 'BMAJ': 2 * scale, 'DATE-OBS': date_obs})
     if n is not None:
         header['NSNAP'] = n
-    if closest:
-        header['BLMIN'] = float(closest)                                         # as the pinned imager with the setting in use
+    if '-image' in os.path.basename(path) and ES.MIN_BASELINE_M.get(SB):
+        header['BLMIN'] = float(ES.MIN_BASELINE_M[SB])                           # as the pinned imager with the setting in use
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if path.endswith('.fz'):
         whole = fits.PrimaryHDU(data, header).header                              # as fpack: the table of what was a primary image
@@ -108,8 +108,7 @@ class GateBench(Bench):
         for kind in EG.KINDS + ('model',):
             value = 0.0 if kind == 'model' else None                             # a CLEAN that found nothing
             for p in EG.DEEP + EG.SECOND_PASS + EG.DIFFUSE:
-                write_image(f'{self.source}/I/deep/{SB}-{p}-{kind}-{middle}.fits', first, N, value,
-                            closest=ES.RECIPE_MIN_BASELINE_M.get(SB, 0) if kind == 'image' and p in EG.UNTAPERED + EG.DIFFUSE else 0)
+                write_image(f'{self.source}/I/deep/{SB}-{p}-{kind}-{middle}.fits', first, N, value)
             for s in self.stamps[::2]:
                 write_image(f'{self.source}/I/10min/{SB}-I-Taper-10min-{s}-{kind}.fits', first, 2, value)
         write_image(f'{self.source}/I/deep/{SB}-{EG.COMPACT_MODEL}-{middle}.fits', first, N)
@@ -276,7 +275,6 @@ def test_no_record_of_the_imager(bench):
 def test_an_hour_imaged_with_a_recipe_that_was_not_planned(bench):
     bench.change_plan(lambda p: p.update(sky_prior=None))
     assert bench.run() == 0
-    without_closest_pairs(bench, [])                             # their cards are other problems: not counted here
     assert bench.gate() == REFUSED                                               # the source's images are those of a recipe
     assert '1 files I-Deep-Taper2-Robust-0-image in I/deep, not none' in bench.archive('REFUSED.json')['reason']
     for f in glob.glob(os.path.join(bench.made(), 'I/deep/*')):
@@ -395,14 +393,6 @@ def test_a_fit_that_is_not_recorded_takes_out_the_images_with_large_scales(bench
     assert all('the fit of the starting map is not recorded' in why for why in bench.archive('COMPLETED.json')['gate_refused'].values())
 
 
-def test_a_wrong_card_on_an_image_that_goes_anyway_is_no_problem_of_the_band_hour(bench, monkeypatch):
-    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', {SB: 7})
-    without_closest_pairs(bench, EG.UNTAPERED)                               # the diffuse images lack the card
-    fits.setval(bench.there(f'I/deep/{SB}-I-Deep-Diffuse-Robust-0.75-image*'), 'CLDIVERG', value=True)
-    fits.setval(bench.there(f'I/deep/{SB}-I-Deep-Diffuse-Robust-0-image*'), 'NSNAP', value=3)
-    assert bench.gate() == 0 and gone(bench, EG.DIFFUSE)
-
-
 def test_a_blank_image_of_a_diverged_clean_goes_alone(bench):
     path = bench.there(f'I/deep/{SB}-I-Deep-Diffuse-Robust-0-image*')
     with fits.open(path, mode='update') as h:
@@ -440,8 +430,8 @@ def test_an_image_without_the_step_says_so_on_its_card(bench):
     assert 'I-Deep-Diffuse-Robust+0.75: made without its large-scale step, and no card LSUSED = F says so' in r and 'Robust-0:' not in r
 
 
-def test_the_limit_of_the_closest_antenna_pairs_names_subbands():
-    assert set(ES.RECIPE_MIN_BASELINE_M) <= set(EG.GRID)
+def test_the_limit_of_the_shortest_baselines_names_subbands():
+    assert set(ES.MIN_BASELINE_M) <= set(EG.GRID)
 
 
 def test_a_table_of_measured_sizes_names_every_subband_with_a_starting_map():
@@ -466,33 +456,45 @@ def test_a_subband_without_a_measured_size_is_refused(bench, monkeypatch):
     assert bench.gate() == REFUSED and 'no size up to which its untapered' in bench.archive('REFUSED.json')['reason']
 
 
-def without_closest_pairs(bench, names, meters=7.0):
-    """The card on the images of these names, and on no other image of the hour"""
-    for name in EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0']:
-        path = bench.there(f'I/deep/{SB}-{glob.escape(name)}-image*')
-        if name in names:
-            fits.setval(path, 'BLMIN', value=meters)
-        elif 'BLMIN' in fits.getheader(path):
-            fits.delval(path, 'BLMIN')
+IMAGES = {'10 s, I': 'snapshots_clean/*-image.fits.fz', '10 s, V': 'snapshots/*-image.fits.fz', '10 min, I': 'I/10min/*-image.fits',
+          '10 min, V': 'V/10min/*-image.fits', '1 h, V': 'V/deep/*-image-*.fits', '1 h, tapered': f'I/deep/{SB}-I-Deep-Taper-Robust-0-image-*.fits',
+          '1 h, untapered': f'I/deep/{SB}-I-Deep-NoTaper-Robust-0-image-*.fits'}
 
 
-def test_images_without_the_shortest_baselines_pass_when_the_setting_says_so(bench, monkeypatch):
-    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', {SB: 7})
-    without_closest_pairs(bench, EG.UNTAPERED + EG.DIFFUSE)
-    assert bench.gate() == 0
+def card(path, meters):
+    """BLMIN = meters on an image, None: no card"""
+    ext = int(path.endswith('.fz'))
+    with fits.open(path, mode='update') as h:
+        h[ext].header.remove('BLMIN', ignore_missing=True)
+        if meters:
+            h[ext].header['BLMIN'] = float(meters)
 
 
-@pytest.mark.parametrize('setting, cards, says', [
-    ({SB: 7}, ['I-Deep-NoTaper-Robust-0', 'I-Deep-NoTaper-Robust-0.75', 'I-Deep-Diffuse-Robust-0', 'I-Deep-Diffuse-Robust-0.75'],
-     'I-Deep-Diffuse-Robust+0.75: baselines shorter than None m were left out (card BLMIN), not shorter than 7 m'),
-    ({SB: 7}, 'all and I-Deep-Taper-Robust-0', 'I-Deep-Taper-Robust-0: baselines shorter than 7.0 m were left out (card BLMIN), not shorter than None m'),
-    ({}, ['I-Deep-NoTaper-Robust-0'], 'I-Deep-NoTaper-Robust-0: baselines shorter than 7.0 m were left out (card BLMIN), not shorter than None m'),
-    ({'46MHz': 7}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: baselines shorter than 7.0 m were left out (card BLMIN), not shorter than None m'),
-    ({SB: 6}, EG.UNTAPERED + EG.DIFFUSE, 'I-Deep-NoTaper-Robust-0: baselines shorter than 7.0 m were left out (card BLMIN), not shorter than 6 m')])
-def test_the_card_of_the_shortest_baselines_must_agree_with_the_setting(bench, monkeypatch, setting, cards, says):
-    monkeypatch.setattr(EG.engine_settings, 'RECIPE_MIN_BASELINE_M', setting)
-    without_closest_pairs(bench, cards if isinstance(cards, list) else EG.UNTAPERED + EG.DIFFUSE + ['I-Deep-Taper-Robust-0'])
-    assert bench.gate() == REFUSED and says in bench.archive('REFUSED.json')['reason']
+@pytest.mark.parametrize('limit, other', [(None, 7), (7, None), (7, 6)])
+def test_every_image_says_the_shortest_baseline_of_the_setting(bench, monkeypatch, limit, other):
+    """One image of any kind, Stokes and duration with another limit, or without the card, refuses the band-hour"""
+    monkeypatch.setattr(EG.engine_settings, 'MIN_BASELINE_M', {SB: limit} if limit else {'46MHz': 7})
+    every = [p for p in glob.glob(f'{glob.escape(bench.source)}/**', recursive=True) if '-image' in os.path.basename(p)]
+    for p in every:
+        card(p, limit)
+    with open(os.path.join(os.path.dirname(bench.night()), f'{SB}.json')) as f:
+        plan = json.load(f)
+    for what, pattern in IMAGES.items():
+        one = sorted(glob.glob(os.path.join(glob.escape(bench.source), pattern)))[0]
+        card(one, other)
+        problems = EG.Problems()
+        EG.check_images(bench.source, plan, {}, problems)
+        says = [r for r in problems.records if 'BLMIN' in r]
+        assert len(says) == 1 and says[0].startswith('1 images') and os.path.relpath(one, bench.source) in says[0], (what, problems.records)
+        card(one, limit)
+    problems = EG.Problems()
+    EG.check_images(bench.source, plan, {}, problems)
+    assert not [r for r in problems.records if 'BLMIN' in r]
+
+
+def test_a_band_hour_with_the_wrong_shortest_baseline_is_refused(bench, monkeypatch):
+    monkeypatch.setattr(EG.engine_settings, 'MIN_BASELINE_M', {SB: 5})
+    assert bench.gate() == REFUSED and 'shorter than the setting for' in bench.archive('REFUSED.json')['reason']
 
 
 @pytest.mark.parametrize('name, products', [('NoTaper-Robust-0.75-model', EG.UNTAPERED), ('Diffuse-Robust-0-image', ['I-Deep-Diffuse-Robust-0'])])
