@@ -223,7 +223,8 @@ class serve(_Section):
                                             # such run's test against the run it replaced passed (SNAPSHOT_RESTORE_DIFF status PASS)
                                             # and this file names the view (snapshot_serve.sh, exopipe_ops 8ff3fc8; same name rule)
     SNAPSHOT_RESTORE_DIFF = 'restore_wave_served_diff.json'   # a restore-only run's test result (snapshot_restore_wave_diff.py)
-    SNAPSHOT_VIEW_MEMBER_GLOB = 'Run_SNAP{tag}_2026????'   # a view's member run beside it, per tag of its summary's 'batches'
+    SNAPSHOT_VIEW_MEMBER_GLOB = 'Run_SNAP{tag}_20[0-9][0-9][01][0-9][0-3][0-9]'   # a view's member run beside it, per tag of its
+                                            # summary's 'batches'; a date of any year, and nothing after it
                                             # (snapshot_serve.sh 8ff3fc8: exactly one, else refused) [step]
     SNAPSHOT_COPY_MD5_PNG_SAMPLE = 1000     # panel PNGs in the copy's md5 completion test (G22c); every other file is compared
                                             # (rechain_copy_after_enospc_20261115.sh: md5 of all non-panel files + 1,000 panels)
