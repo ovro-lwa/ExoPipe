@@ -217,15 +217,20 @@ def plan_items(args, stages):
         if cellset and cellset != [m['cell']]:
             raise ValueError(f'--replay-attempt is an attempt of {m["cell"]}; --cells {args.cells} names other cells')
         return [Item(m['cell'], m['s'], 'replay', base=os.path.abspath(args.replay_attempt))]
-    if epochs:
+    if epochs:                                     # a cell's nights together: its alignments with the co-add are made once
+        dates_of = {}                              # (_batch_flows, kept until the cell's last unit) and its units stay one group
         for ep in epochs:
             lst, date = C.parse_epoch(ep)
+            if date not in dates_of.setdefault(lst, []):
+                dates_of[lst].append(date)
+        for lst, dates in dates_of.items():
             cands = [x for x in C.all_cells() if x.startswith(lst + '_')]
             if cellset is not None:
                 cands = [x for x in cands if x in cellset]
             for cell in cands:
                 if keep(cell):
-                    items += [Item(cell, s, 'incremental', dates=[date], base=args.replay_attempt or 'published') for s in stokes]
+                    items += [Item(cell, s, 'incremental', dates=[date], base=args.replay_attempt or 'published')
+                              for date in dates for s in stokes]
         return items
     cl = list(cellset or [])
     if getattr(args, 'lsts', None):
