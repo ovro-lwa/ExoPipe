@@ -1087,10 +1087,17 @@ def scint_cache_args(B):
     """scintillation_index.py's --cache for a build ``B``: a production build (B under a production root) passes
     the shared cache serve.SUBLST_SCINT_CACHE, the tool's own default, which it rewrites when a table is new (its
     temporary file beside it, under this guard) - G23 refuses before the tool runs unless the run may write that
-    file (its allowance key names it). A parity or scratch build passes nothing, as before."""
-    if _CFG().production_root_of(B) is None:
-        return []
+    file (its allowance key names it). A scratch build passes nothing, as before. A parity build whose guard (core/guard.py) is
+    active takes its own copy of the shared cache, beside B: the tool writes the cache whenever a table is new."""
+    from exopipe.phase3.core import guard
     cache = _CFG().serve.SUBLST_SCINT_CACHE
+    if _CFG().production_root_of(B) is None:
+        if guard.is_allowed(cache):           # no guard is active, or the cache lies inside its roots
+            return []
+        own = os.path.join(os.path.dirname(B.rstrip('/')), 'scintillation_index_cache.json')
+        if not os.path.exists(own) and os.path.exists(cache):
+            shutil.copyfile(cache, own)
+        return ['--cache', own]
     versions._guard(cache, 'the scintillation index cache')
     return ['--cache', cache]
 

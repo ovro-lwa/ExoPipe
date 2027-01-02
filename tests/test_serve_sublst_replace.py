@@ -268,6 +268,16 @@ def test_the_guards_refuse_production_without_the_key():
             why = refusal(fn)
             assert why and 'G23' in why, why
     assert SB.scint_cache_args(os.path.join(tempfile.gettempdir(), 'x', 'Run_SLSTB.build')) == []   # scratch: nothing
+    from exopipe.phase3.core import guard
+    with tempfile.TemporaryDirectory() as t:              # a parity build whose guard refuses the shared cache: its own copy, made once
+        shared, B2 = os.path.join(t, 'shared.json'), os.path.join(t, 'out', 'Run_SLSTB.build')
+        os.makedirs(B2)
+        open(shared, 'w').write('{"a": [1, 2, 3]}')
+        own = os.path.join(t, 'out', 'scintillation_index_cache.json')
+        with patched((CFG.serve, 'SUBLST_SCINT_CACHE', shared), (guard, 'is_allowed', lambda path, entry=False: path != shared)):
+            assert SB.scint_cache_args(B2) == ['--cache', own] and open(own).read() == open(shared).read()
+            open(own, 'w').write('{}')
+            assert SB.scint_cache_args(B2) == ['--cache', own] and open(own).read() == '{}'          # the tool's own file is kept
 
 
 def test_the_guards_write_only_where_the_key_opens():
