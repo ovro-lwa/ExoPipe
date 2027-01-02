@@ -800,9 +800,16 @@ def pin_lsts(plan, u, stack):
     (retention never deletes it under the merge) and stamped; the merge (production's sublst_cumulative.py, in place) reads the
     runs by their names, so after it the build refuses when any was switched meanwhile (versions.moved) - a placement during
     the build requested the one follow-up build that reads the new version (lib/serve/coalesce.py). Holds the versions until
-    ``stack`` closes (the build stage's end); records {LST: version run read} as u.meta['lst_versions']. Returns the pins."""
+    ``stack`` closes (the build stage's end); records {LST: version run read} as u.meta['lst_versions']. Returns the pins.
+    A parity run whose guard (core/guard.py) is active holds nothing when an LST run lies outside its roots: a hold is a file
+    in production's run. The same refusal after the merge covers it: the version a run names is never retired, and a run that
+    was switched refuses the build."""
+    from exopipe.phase3.core import guard
     runs = {lst_run(l): l for l in plan.lsts}
-    pins = stack.enter_context(versions.pinned(list(runs), note=f'serve --tier sublst build of {plan.run_name}'))
+    roots = tuple(os.path.realpath(r).rstrip('/') + '/' for r in guard.allowed_roots())
+    outside = [U for U in runs if not os.path.realpath(U).startswith(roots)] if guard.active() else []
+    pins = stack.enter_context(versions.pinned(list(runs), note=f'serve --tier sublst build of {plan.run_name}',
+                                             read_only=bool(outside)))
     u.meta['lst_versions'] = {runs[U]: d for U, (d, _s) in pins.items()}
     return pins
 
@@ -1975,7 +1982,7 @@ def describe(plan, stages, args):
         print(f'    {"may write" if write_allowed(path) else "REFUSED  "} {path}  ({what})')
     print(f'  not guarded, outside the roots by design: the reader hold on each LST run\'s version during the build '
           f'(versions.pinned: a hold file in <LST run>.versions/<vid>/holds, removed after the merge - the lease every '
-          f'reader of a version takes, the review servers too)')
+          f'reader of a version takes, the review servers too); a parity run whose guard is active takes none outside its roots')
 
 
 def write_allowed(path):

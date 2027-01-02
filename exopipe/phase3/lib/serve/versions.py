@@ -1634,13 +1634,25 @@ def stamp(U):
 
 
 @contextlib.contextmanager
-def pinned(Us, note=''):
+def pinned(Us, note='', read_only=False):
     """Hold the version each run of ``Us`` names (hold) for the block: yields {U: (run directory held, stamp)}. The stamp is
     taken after the hold and must name the held run (else the hold is taken again; Refusal after three tries: U is being
     switched without pause). With moved() the caller learns afterwards whether any U was switched in the block - a reader
-    that read U by its name then read more than one version."""
+    that read U by its name then read more than one version.
+    ``read_only`` (a parity run, which writes nothing outside its own roots, core/guard.py): no hold is written, the run
+    directory and the stamp alone. retire() never deletes the version a run names, so a U that moved() does not list was
+    whole for the block; the caller must refuse when it lists one."""
     with contextlib.ExitStack() as st:
         out = {}
+        if read_only:
+            for U in Us:
+                s = stamp(U)
+                d = os.path.realpath(U)
+                if not os.path.isdir(d) or stamp(U) != s:
+                    raise Refusal(f'{U} names no run directory, or was switched while it was read - not pinned')
+                out[U] = (d, s)
+            yield out
+            return
         for U in Us:
             for _ in range(3):
                 held = contextlib.ExitStack()
