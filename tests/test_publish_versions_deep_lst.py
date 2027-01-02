@@ -812,6 +812,28 @@ def test_g30():
           u.status == 'refused' and 'G31' not in (u.reason or '') and 'no deep omission' in (u.reason or '')
           and seen['holds'] == 1 and u.meta['lst_versions'] == {'05h': v5.run, '06h': os.path.abspath(U6)}
           and v5.holds() == [], (u.status, u.reason, seen, u.meta.get('lst_versions')))
+    from exopipe.phase3.core import guard
+    outside = f'{d}/elsewhere'
+    os.makedirs(outside)
+    for roots, n, why in (((outside,), 0, 'a parity guard whose roots leave the LST runs out: no hold is written in them'),
+                          ((d,), 1, 'a parity guard whose roots hold the LST runs: held as always')):
+        with patch(*common, (scripts, 'run', merge(False)), (guard, 'active', lambda: True),
+                   (guard, 'allowed_roots', lambda roots=roots: roots)):
+            u = sublst_build.build_stage(Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None), plan)
+        check(why + '; the versions read recorded', seen['holds'] == n and 'G31' not in (u.reason or '')
+              and u.meta['lst_versions'] == {'05h': v5.run, '06h': os.path.abspath(U6)} and v5.holds() == [],
+              (u.status, u.reason, seen, u.meta.get('lst_versions')))
+    with patch(*common, (scripts, 'run', merge(True)), (guard, 'active', lambda: True),
+               (guard, 'allowed_roots', lambda: (outside,))):
+        with versions.pinned([U5], read_only=True) as pins:
+            v = versions.begin(U5, note='a placement while a parity build reads')
+            for f in ('master_catalog.csv', 'pertie_detections.csv'):
+                write(os.path.join(v.run, f), 'source_id\nJ1\n')
+            check('read-only pin: nothing written in the run, no switch seen', versions.moved(pins) in ([], {}) and v5.holds() == [],
+                  versions.moved(pins))
+            versions.publish(U5, v)
+            check('read-only pin: a switch is seen afterwards', bool(versions.moved(pins)), versions.moved(pins))
+    v5 = v
     with patch(*common, (scripts, 'run', merge(True))):
         u = sublst_build.build_stage(Run('serve', ['test'], f'{d}/rec', CFG, config_sections=None), plan)
     check('an LST run switched while the merge read it: G31 refuses the build', u.status == 'refused'
