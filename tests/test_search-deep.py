@@ -276,6 +276,18 @@ def test_env_and_items():
     check('per-hour items: every selected band of the LST, incremental', [i.name for i in it] ==
           ['12h_18MHz_V_2025-05-10', '12h_18MHz_I_2025-05-10', '12h_Red_V_2025-05-10', '12h_Red_I_2025-05-10']
           and {i.mode for i in it} == {'incremental'} and it[0].base == 'published', [i.name for i in it])
+    A.epochs = '12h_2025-05-10,12h_2025-05-11,12h_2025-05-10'
+    it = DS.plan_items(A, list(CFG.search.STAGES))
+    check('several nights of one LST: a cell\'s nights together, nights in the order given, each once, V before I',
+          [i.name for i in it] == [f'12h_{b}_{s}_2025-05-{d}' for b in ('18MHz', 'Red') for d in (10, 11) for s in 'VI']
+          and all(len(i.dates) == 1 for i in it), [i.name for i in it])
+    check('several nights of one LST: one group per cell (its alignments stay until its last unit; cells run in parallel)',
+          [[i.name for i in g] for g in DS.cell_groups(it)] == [[i.name for i in it[:4]], [i.name for i in it[4:]]])
+    A.epochs = '12h_2025-05-10,13h_2025-05-10'
+    it = DS.plan_items(A, list(CFG.search.STAGES))
+    check('nights of two LSTs: each LST its own cells', [i.cell for i in it] ==
+          ['12h_18MHz'] * 2 + ['12h_Red'] * 2 + ['13h_18MHz'] * 2 + ['13h_Red'] * 2, [i.name for i in it])
+    A.epochs = '12h_2025-05-10'
     A.nights = '2025-05-10'
     try:
         DS.plan_items(A, list(CFG.search.STAGES))
