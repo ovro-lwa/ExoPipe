@@ -567,6 +567,16 @@ def test_view_gate():
         open(go, 'w').write(f'{os.path.basename(view)} - the wave totals shown; APPROVED\n')
         why, detail, used, n = snapshot_copy.restore_only_go(plan)
         assert why == '' and n == 1 and 'every test PASS' in detail, (why, detail)
+        # a member made in another year is found, and a renamed predecessor beside it is not counted
+        later = plain[:-8] + '20270102'
+        os.rename(plain, later)
+        os.makedirs(plain + '.superseded_20270102')
+        why, detail, used, n = snapshot_copy.restore_only_go(plan)
+        assert why == '' and n == 1 and later in used, (why, detail, used)
+        os.makedirs(plain)                                                  # two dated runs of one tag: refused
+        why, detail, used, n = snapshot_copy.restore_only_go(plan)
+        assert 'G27' in why and 'B9Y: 2 run directories' in why, why
+        os.rmdir(plain)
         os.remove(os.path.join(new, RW.JSON_NAME))
         why, detail, used, n = snapshot_copy.restore_only_go(plan)
         assert 'G27' in why and 'no restore_wave_served_diff.json' in why, why
